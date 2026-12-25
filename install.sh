@@ -643,7 +643,7 @@ docker run -d --name sleutel_api --restart unless-stopped --network "$NET" \
   --cap-drop ALL --security-opt no-new-privileges \
   -v sleutel_data:/data \
   "${API_FILES[@]/#/--env-file=}" -e RUNNER_URL=http://sleutel_runner:8790 -e RUNNER_TOKEN \
-  --memory 384m sleutel-api >/dev/null
+  --memory 512m -e NODE_OPTIONS=--max-old-space-size=384 sleutel-api >/dev/null
 docker network connect sleutel_internal sleutel_api
 
 if ! accept 15 30; then

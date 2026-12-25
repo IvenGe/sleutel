@@ -36,7 +36,7 @@ import './ui/markdown.js';
 import { renderList } from './ui/sidebar.js';
 import './ui/search.js';
 import { branchCommand, renderThread } from './ui/thread.js';
-import { newCommand, renderAll, setPainters } from './ui/navigation.js';
+import { newCommand, renderAll, renderNews, setPainters } from './ui/navigation.js';
 import { filesEntry, pictureThumb } from './ui/attachments.js';
 import { renderChips, syncSend } from './ui/composer.js';
 import { editing } from './ui/versions.js';
@@ -46,7 +46,7 @@ import { skillPills, skillsEntry, skillsSettings } from './features/skills.js';
 import { connectorPills, connectorsEntry, connectorsSettings } from './features/connectors.js';
 import { saveTokensEntry, saveTokensPill, saveTokensSettings } from './features/save-tokens.js';
 import { screenshotEntry } from './features/screenshot.js';
-import { maskEntry, maskPill, maskSettings } from './features/mask.js';
+import { maskEntry, maskPanelEntry, maskPill, maskSettings } from './features/mask.js';
 import { agentsCommand, councilEntry, councilPill, councilSettings } from './features/council.js';
 import { paintPlan, planCommand, planEntry, planPill, planSettings, settleStep, wirePlanButton } from './features/plan.js';
 import { createEntry, diagramCommand, imageCommand, picturesSettings, slidesCommand } from './features/visuals.js';
@@ -76,6 +76,8 @@ import { foundSettings, serviceListSettings, servicesSettings } from './features
 import { glanceSettings } from './features/glance.js';
 import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
 import { archivedSettings } from './features/archived.js';
+import { asidesSettings } from './ui/asides.js';
+import { trashSettings } from './features/trash.js';
 import { paintMoving, storageSettings } from './features/storage-page.js';
 import { passwordsSettings, vaultSettings } from './features/vault.js';
 import { vaultMoveSettings } from './features/vault-import.js';
@@ -104,7 +106,7 @@ on('settings-replaced', placeServices);         // first: the services another d
 on('settings-replaced', applyTheme);
 on('settings-replaced', ensureModel);
 on('settings-replaced', repaintOpenPage);   // last: the page of Settings that is open shows what came, except what is being typed
-on('data-changed', renderAll);
+on('data-changed', renderNews);                // news of other chats leaves the open conversation as it is
 on('data-changed', notifyTaskResults);
 on('chats-deleted', chatsGone);                // here or on another device: the uploads of those chats stop, their bytes leave this page
 on('reply-done', notifyReplyDone);
@@ -188,8 +190,10 @@ setSettingsPages([
     sections: [{ heading: null, parts: [vaultSettings] }, { heading: 'Sandbox secrets', parts: [secretsSettings] }, { heading: null, parts: [passwordsSettings] },
       { heading: 'Move to and from other password managers', parts: [vaultMoveSettings] }] },
   { id: 'data', group: DATA, label: 'Data controls', icon: I.archive, desc: 'Shared links, archive, export, delete',
-    intro: 'Shared links, archived chats, backups and deleting your chats.',
-    sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] }, { heading: 'Your chats', parts: ['exportBtn'] }] },
+    intro: 'Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.',
+    sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] },
+      { heading: 'Kept aside', desc: 'Settings and projects that another device’s copy replaced when the two were merged. Use puts a value back on every device; Dismiss drops it. A chat shows its own next to its title.', parts: [asidesSettings] },
+      { heading: 'Your chats', parts: ['exportBtn'] }, { heading: 'Deleted chats', parts: [trashSettings] }] },
   { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
     intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
     sections: [{ heading: null, parts: [storageSettings] }] },
@@ -236,11 +240,12 @@ setMessageActions({                             // the row under a message, left
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own
-// A branch of a chat keeps its project, privacy, labels, the values the privacy mask hid and the names the local model
-// found (with what it read of what goes along with the messages); the copied messages lose the answers of Compare models.
-setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen'], drop: ['compare'] });
+// A branch of a chat keeps its project, privacy, labels, the values the privacy mask hid and those it sends as they are,
+// and the names the local model found (with what it read of what goes along with the messages); the copied messages lose
+// the answers of Compare models.
+setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
-setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, maskPanelEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();

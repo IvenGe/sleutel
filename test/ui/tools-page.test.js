@@ -9,6 +9,7 @@
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 before(async () => {
@@ -115,15 +116,11 @@ const twoSkills = () => S(() => {
   sl.S.connectors = [{ id: 'tickets', name: 'tickets', url: 'https://tickets.example.com/mcp', on: false }];
   sl.saveSettings(); sl.renderModes();
 });
-// The page pulls the settings from the server every 30 s, and a pull that follows a change of this device brings its own
-// settings back as new objects (core/sync.js). This does the same at once; it says whether the first item of the list
-// (skills, connectors or prompts) is a new object now.
-const pullBack = list => S(async list => {
-  const sl = window.__sl, first = () => sl.S[list][0], was = first();
-  sl.S.maxTokens += 256; sl.saveSettings(); await sl.sync.push(); await sl.sync.pull();
-  sl.S.maxTokens -= 256; sl.saveSettings();
-  return first() !== was;
-}, list);
+// The page pulls the settings from the server every 30 s, and a pull that brings settings another device changed puts
+// new objects in place of the ones the page held (core/sync.js). This does the same at once: another device changes a
+// harmless field of the first item of the list (skills, connectors or prompts), as the server of Release 1 brings no
+// echo of what this page sent itself, and the page pulls; it says whether that item is a new object now (sync-probe.js).
+const pullBack = list => probe.anew(app, ui, { list });
 
 /* ================= Settings › Tools ================= */
 

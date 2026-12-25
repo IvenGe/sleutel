@@ -218,3 +218,60 @@ test('a copy that cannot be shown is written down in the log, so that whoever ru
   assert.equal(logged.length, 1); assert.match(logged[0], new RegExp(id + '.*cannot be shown'));
   serve(shares, '/share/' + 'c'.repeat(20)); assert.equal(logged.length, 1);      // a link that is simply not there is no failure
 });
+
+// A read of the list of links that the disk refuses for one moment (EMFILE, EIO) is not an empty list: what is written
+// after it would hold only the new link, and the person's other links could then never be taken back.
+const refuseOnce = (files, file, code = 'EMFILE') => {
+  const read = files.readText; let left = 1;
+  files.readText = f => { if (f === file && left > 0) { left--; throw Object.assign(new Error(`${code}: refused, open '${f}'`), { code }); } return read(f); };
+};
+
+test('a read of the list of links the disk refuses for one moment: sharing fails, nothing is written, and the links there were stay', async () => {
+  const { shares, files, account } = setup();
+  const first = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+  const before = [...files.disk.keys()].sort();
+  refuseOnce(files, '/users/ann/shares.json');
+  await assert.rejects(call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id: 'chat-2' }) } }), /EMFILE/);
+  assert.deepEqual([...files.disk.keys()].sort(), before);                 // no copy without a line in the list
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [first.body.id]);
+  const again = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id: 'chat-2' }) } });
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [first.body.id, again.body.id]);
+  assert.equal(shares.dropChat(account(), 'chat-1'), 1); assert.equal(files.disk.has(`/data/shares/${first.body.id}.json`), false);
+});
+
+test('a read of the list of links the disk refuses for one moment: listing and withdrawing fail, and nothing is removed', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+  refuseOnce(files, '/users/ann/shares.json', 'EIO');
+  await assert.rejects(call(shares, 'GET', '/shares', { account: account() }), /EIO/);
+  refuseOnce(files, '/users/ann/shares.json');
+  await assert.rejects(call(shares, 'DELETE', '/share/' + r.body.id, { account: account() }), /EMFILE/);
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), true); assert.equal(files.disk.get('/users/ann/shares.json').list.length, 1);
+  assert.equal((await call(shares, 'DELETE', '/share/' + r.body.id, { account: account() })).status, 200);
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), false);
+});
+
+test('a delete of a chat while the disk refuses the list of links for one moment: the delete goes on, it is logged, and the next round takes the links back', async () => {
+  const { shares, files, account, logged } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat() } });
+  const other = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id: 'chat-2' }) } });
+  refuseOnce(files, '/users/ann/shares.json');
+  assert.equal(shares.dropChat(account(), 'chat-1'), 0);                 // does not throw: who deletes a chat is not stopped
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), true);
+  assert.equal(logged.length, 1); assert.match(logged[0], /chat-1.*EMFILE/);
+  refuseOnce(files, '/users/ann/shares.json');
+  assert.equal(shares.retry(), 0);                                      // the disk still refuses: it stays owed
+  assert.equal(shares.retry(), 1);
+  assert.equal(files.disk.has(`/data/shares/${r.body.id}.json`), false);
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [other.body.id]);
+  assert.equal(shares.retry(), 0);                                      // nothing owed any more
+  assert.equal(logged.length, 1);                                       // written down once, not every half minute
+});
+
+test('a list of links that is damaged still counts as empty with the strict read: only a refused read fails', async () => {
+  const { shares, files, account } = setup();
+  files.disk.set('/users/ann/shares.json', undefined);
+  const read = files.readText; files.readText = f => (f === '/users/ann/shares.json' ? '{"list": [cut off' : read(f));
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] });
+  assert.equal(shares.dropChat(account(), 'chat-1'), 0);
+});

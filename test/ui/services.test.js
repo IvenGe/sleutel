@@ -236,6 +236,14 @@ test('Add an AI by its address: one on this computer is asked about first; what 
   const other = await open(app);
   try {
     await other.page.waitForFunction(i => window.__sl.S.services && window.__sl.S.services.some(s => s.id === i), id, { timeout: 15000 });
+    // Each device asks an added AI for its models itself: a list a device fetched is its own and does not sync
+    // (SYNC-DESIGN 5.3; core/sync-rules.js SETTINGS_SCHEMA, models.*). The other device reaches it through the same route.
+    await other.page.route('https://ai.example.test/**', async route => {
+      const req = route.request(), u = new URL(req.url());
+      const res = await other.page.context().request.fetch(app.url + 'local' + u.pathname, { method: req.method(), headers: req.headers(), data: req.postDataBuffer() || undefined });
+      await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+    });
+    await other.sl(() => window.__sl.refreshModels());
     assert.match(await modelMenu(other.page), /Example AI\s+local-test-model/);
   } finally { await other.close(); }
 
@@ -559,7 +567,12 @@ test('on a touch screen the × of a model of OpenRouter is a 40px touch target, 
     const boxes = await x.evaluateAll(l => l.map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label'), Math.round(r.width), Math.round(r.height)]; }));
     assert.deepEqual(boxes.map(([name]) => name), ['Take Kimi K3.1 Pro out of the menu', 'Take DeepSeek V4 Pro out of the menu']);
     assert.deepEqual(boxes.filter(([, w, h]) => w < 40 || h < 40), []);
-  } finally { await phone.close(); }
+  } finally {
+    // The settings this device holds go up at its next round (SYNC-DESIGN 5.12), and the first tab would take the key
+    // of OpenRouter in: what was set up here goes again before this device does.
+    await phone.sl(async () => { const S = window.__sl.S; delete S.keys.openrouter; delete S.models.openrouter; window.__sl.saveSettings(); await window.__sl.sync.push(); });
+    await phone.close();
+  }
 });
 
 // A status line is a live region, and a screen reader reads out what changes in one that is on the page; a line that is

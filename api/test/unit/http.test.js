@@ -175,3 +175,86 @@ test('a handler that does not fail is left alone', async () => {
   await new Promise(r => setImmediate(r));
   assert.equal(res.status, 200); assert.deepEqual(logged, []);
 });
+
+// A request whose reading can be paused and resumed, as a stream of node's http server can.
+function pausable() { const req = fakeReq(); req.paused = false; req.pause = () => { req.paused = true; }; req.resume = () => { req.paused = false; }; return req; }
+
+test('the bodies of all requests share one budget: a piece that takes them past it pauses its request while another goes on, and the paused ones go on, oldest first, once that one is answered (limits)', async () => {
+  const read = createBodyReader(10, { budget: 10, later: () => {} }), [a, b, c] = [pausable(), pausable(), pausable()], [ra, rb, rc] = [fakeRes(), fakeRes(), fakeRes()];
+  const pa = read(a, ra), pb = read(b, rb), pc = read(c, rc);
+  a.emit('data', Buffer.from('{"a":"12'));                       // 8 bytes held
+  b.emit('data', Buffer.from('{"b":'));                          // 13: past the budget while a goes on
+  assert.equal(b.paused, true);
+  c.emit('data', Buffer.from('{"c"'));
+  assert.equal(c.paused, true); assert.equal(a.paused, false);
+  a.emit('data', Buffer.from('"}')); a.emit('end');
+  assert.deepEqual(await pa, { a: '12' });
+  assert.equal(b.paused, true, 'a body counts until its answer is finished');
+  ra.emit('finish');
+  assert.equal(b.paused, false, 'the oldest goes on'); assert.equal(c.paused, true);
+  b.emit('data', Buffer.from('1}')); b.emit('end'); assert.deepEqual(await pb, { b: 1 });
+  rb.emit('close');                                              // its caller left, or its answer is finished: the same
+  assert.equal(c.paused, false);
+  c.emit('data', Buffer.from(':2}')); c.emit('end'); assert.deepEqual(await pc, { c: 2 });
+  rc.emit('finish'); rc.emit('close');
+  assert.equal(read.held(), 0, 'nothing held once all are answered');
+});
+
+test('the body budget never stops everything: a request alone never waits, nor does the only one that is not paused; a body over the limit counts only up to the limit (limits)', async () => {
+  const read = createBodyReader(10, { budget: 10, later: () => {} });
+  const alone = pausable(), r = fakeRes(), p = read(alone, r);
+  alone.emit('data', Buffer.from('{"t":"x"}'));
+  assert.equal(alone.paused, false); alone.emit('end'); await p; r.emit('finish');
+  // two that each take more than half: the second pauses, the first never does, though both are past the budget
+  const [x, y] = [pausable(), pausable()], [rx, ry] = [fakeRes(), fakeRes()], px = read(x, rx), py = read(y, ry);
+  x.emit('data', Buffer.from('{"x":"12')); y.emit('data', Buffer.from('{"y":"12'));
+  assert.equal(y.paused, true);
+  x.emit('data', Buffer.from('"}')); assert.equal(x.paused, false, 'the only one going goes on');
+  x.emit('end'); await px; rx.emit('finish');
+  assert.equal(y.paused, false);
+  y.emit('data', Buffer.from('"}')); y.emit('end'); await py; ry.emit('finish');
+  // a body over the limit holds what came before the limit, and lets it go when its 413 is answered
+  const big = pausable(), rbig = fakeRes(), pbig = read(big, rbig); pbig.catch(() => {});
+  big.emit('data', Buffer.from('x'.repeat(25)));
+  assert.equal(read.held(), 10);
+  big.emit('end'); await assert.rejects(pbig, e => e.code === 413); rbig.emit('finish');
+  assert.equal(read.held(), 0);
+  // without an answer to wait for (a caller of its own), a body counts until the turn after it was read
+  const turns = [], own = createBodyReader(10, { later: f => turns.push(f) }), q = pausable(), pq = own(q);
+  q.emit('data', Buffer.from('{}')); q.emit('end'); await pq;
+  assert.equal(own.held(), 2); turns.forEach(f => f()); assert.equal(own.held(), 0);
+});
+
+test('a large body (a quarter of the limit or more) has what it left collected once it is let go, before a paused one goes on; a small one does not, and a collector that fails changes nothing (limits)', async () => {
+  const seen = [], read = createBodyReader(40, { budget: 40, later: () => {}, collect: () => seen.push('collect') });
+  const [a, b] = [pausable(), pausable()], [ra, rb] = [fakeRes(), fakeRes()];
+  b.resume = () => { seen.push('b goes on'); b.paused = false; };
+  const pa = read(a, ra), pb = read(b, rb);
+  a.emit('data', Buffer.from('{"a":"' + 'x'.repeat(30) + '"}'));      // 38 of 40: a large body
+  b.emit('data', Buffer.from('{"b":'));                                // past the budget while a goes on
+  assert.equal(b.paused, true);
+  a.emit('end'); await pa;
+  assert.deepEqual(seen, [], 'nothing is collected while the body is still held');
+  ra.emit('finish');
+  assert.deepEqual(seen, ['collect', 'b goes on'], 'what the large body left is gone before the next one comes in');
+  b.emit('data', Buffer.from('1}')); b.emit('end'); await pb; rb.emit('finish');
+  assert.deepEqual(seen, ['collect', 'b goes on'], 'a small body (6 bytes) is not collected after');
+  ra.emit('close'); assert.equal(seen.length, 2, 'once per body');
+  const quiet = createBodyReader(40, { later: () => {}, collect: () => { throw new Error('no collector'); } }), q = pausable(), rq = fakeRes(), pq = quiet(q, rq);
+  q.emit('data', Buffer.from('{"q":"' + 'x'.repeat(20) + '"}')); q.emit('end');
+  assert.deepEqual(await pq, { q: 'x'.repeat(20) }); rq.emit('finish'); assert.equal(quiet.held(), 0);
+  const turns = [], own = createBodyReader(40, { later: f => turns.push(f), collect: () => seen.push('own') }), o = pausable(), po = own(o);
+  o.emit('data', Buffer.from('{"o":"' + 'x'.repeat(10) + '"}')); o.emit('end'); await po;      // 18 bytes: a quarter is 10
+  turns.forEach(f => f()); assert.equal(seen.at(-1), 'own', 'also without an answer to wait for: the turn after it was read');
+});
+
+test('a body of a known length is gathered into one buffer as it comes; one that brings more than it named still reads whole (limits)', async () => {
+  const req = fakeReq(); req.headers = { 'content-length': '9' };
+  const got = createBodyReader(1000)(req);
+  req.emit('data', Buffer.from('{"t":')); req.emit('data', Buffer.from('"é"}')); req.emit('end');
+  assert.deepEqual(await got, { t: 'é' });
+  const more = fakeReq(); more.headers = { 'content-length': '3' };
+  const got2 = createBodyReader(1000)(more);
+  more.emit('data', Buffer.from('{"a"')); more.emit('data', Buffer.from(':1}')); more.emit('end');
+  assert.deepEqual(await got2, { a: 1 });
+});

@@ -111,7 +111,7 @@ test('with encryption on, the vault of this browser is still written after such 
     const v = await until('the chat after the recording in the vault', async () => { const x = await vault(); return x && x.said.includes('say: After the recording.') && x; });
     assert.ok(['say: Before the recording.', 'say: With the recording.'].every(t => v.said.includes(t)), v.said.join(' | '));
     assert.ok(v.size < 2e6, `the recording is not in it (${v.size} characters)`);
-    assert.notEqual(await page.locator('#toast').textContent(), 'Browser storage is full. Export and delete old chats to keep saving.');
+    for (const full of ['Browser storage is full. Export and delete old chats to keep saving.', 'Browser storage is full; your latest changes are only in this tab until they reach the server.']) assert.notEqual(await page.locator('#toast').textContent(), full);
   } finally {
     await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
     await page.click('#lockRow button:has-text("Turn encryption off")'); await page.click('#cfYes');

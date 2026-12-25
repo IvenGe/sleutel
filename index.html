@@ -1339,6 +1339,33 @@ p.vm-key{line-height:1.45}
 .mask-sent-role{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin:0 0 4px}
 .mask-sent-text{margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.5 var(--mono);color:var(--text);background:var(--surface-2);border-radius:8px;padding:8px 10px}
 @media (pointer:coarse){.mask-sent > summary{min-height:40px}}
+/* ==== sync ==== */
+/* What a merge kept aside (ui/asides.js): the chip next to the title of the open chat, and the small list it opens
+   under it, which holds the same rows as Settings › Data controls › Kept aside. The dot is the colour of a warning: a
+   value waits for a choice, nothing is wrong. */
+.aside-chip{flex:none;display:inline-flex;align-items:center;gap:6px;height:var(--h-s);padding:0 11px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--surface);color:var(--text);font:500 var(--fs-xs)/1 var(--sans);white-space:nowrap;cursor:pointer}
+.aside-chip::before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--warn)}
+.aside-chip:hover,.aside-chip[aria-expanded="true"]{background:var(--surface-2)}
+.aside-chip[hidden],.main.is-home .aside-chip{display:none}
+.aside-pop{position:fixed;z-index:50;width:min(420px,calc(100vw - 16px));max-height:min(70dvh,560px);overflow-y:auto;padding:14px 14px 12px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow)}
+.aside-pop[hidden]{display:none}
+.aside-pop h2{margin:0;font-size:var(--fs-m);font-weight:600}
+.aside-pop > p{margin:4px 0 0;color:var(--muted);font-size:var(--fs-s);line-height:1.45}
+.aside-pop .set-list{margin-top:12px}
+.aside-detail .aside-val{color:var(--text);overflow-wrap:anywhere}
+.aside-detail .aside-why{margin-top:2px;font-size:var(--fs-xs)}
+.aside-pop .list-empty:focus,#setAsides .list-empty:focus{outline:none}
+.aside-pop .list-empty:focus-visible,#setAsides .list-empty:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
+/* Deleted chats (features/trash.js), in the panel opened from Settings › Data controls. Once the last row has gone, the
+   line that says the list is empty takes the focus. On a phone a row takes two lines, as a shared link does: the chat and
+   when it was deleted over the whole width, Restore and Delete for good under it. */
+#trashBox .list-empty:focus{outline:none}
+#trashBox .list-empty:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
+#trashAgain{margin-top:2px}
+@media (max-width:560px){
+  .trash-list .set-list .pn-row{grid-template-columns:minmax(0,1fr);grid-template-areas:'main' 'acts';row-gap:6px}
+  .trash-list .set-list .pn-acts{justify-content:flex-start}
+}
 
 </style>
 </head>
@@ -1538,10 +1565,11 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/core/server.js">
 <link rel="modulepreload" href="/app/core/stored-rules.js">
 <link rel="modulepreload" href="/app/core/account.js">
-<link rel="modulepreload" href="/app/core/sync-merge.js">
+<link rel="modulepreload" href="/app/core/sync-rules.js">
 <link rel="modulepreload" href="/app/core/computers.js">
 <link rel="modulepreload" href="/app/core/wire.js">
 <link rel="modulepreload" href="/app/core/sync.js">
+<link rel="modulepreload" href="/app/core/sync-status.js">
 <link rel="modulepreload" href="/app/core/save.js">
 <link rel="modulepreload" href="/app/core/stored.js">
 <link rel="modulepreload" href="/app/ui/toast.js">
@@ -1584,6 +1612,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/ui/message.js">
 <link rel="modulepreload" href="/app/ui/message-parts.js">
 <link rel="modulepreload" href="/app/ui/thread.js">
+<link rel="modulepreload" href="/app/ui/asides.js">
 <link rel="modulepreload" href="/app/ui/versions.js">
 <link rel="modulepreload" href="/app/ui/navigation.js">
 <link rel="modulepreload" href="/app/ui/attachments.js">
@@ -1643,6 +1672,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/features/notify.js">
 <link rel="modulepreload" href="/app/features/storage-page.js">
 <link rel="modulepreload" href="/app/features/archived.js">
+<link rel="modulepreload" href="/app/features/trash.js">
 <link rel="modulepreload" href="/app/features/vault.js">
 <link rel="modulepreload" href="/app/features/vault-import.js">
 <link rel="modulepreload" href="/app/features/vault-formats.js">

@@ -252,6 +252,9 @@ test('a lock leaves nothing kept of what was drawn', async () => {
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
   await ui.sl(() => { document.getElementById('toast').textContent = ''; });
   await page.click('#edSave');
+  // Chats deleted in the tests before are kept readable in the server's trash: turning encryption on asks first (ui/lock.js).
+  await page.waitForFunction(() => document.getElementById('confirm').open || document.getElementById('toast').textContent === 'Encryption is on');
+  if (await page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await page.click('#cfYes');
   await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
   await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
   await page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
@@ -288,7 +291,9 @@ test('a relock from another device leaves nothing kept of what was drawn', { tim
   // This device hears it at its next pull.
   await ui.sl(() => window.__sl.sync.pull()).catch(() => {});
   await page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 30000 });
-  assert.equal(await ui.sl(() => window.__sl.chats.length), 0, 'relocked, this device holds no chat');
+  // Asked for the new passphrase (SYNC-DESIGN 6.6, step L3a: ask-changed), this device keeps its chats; the question
+  // empties the fields of Settings, as the lock does, and what was kept of the texts goes with them ('keys-emptied').
+  assert.equal(await ui.sl(id => window.__sl.chats.some(c => c.id === id), id), true, 'asked, this device keeps its chats');
   await page.fill('#ulPass', PASS2); await page.click('#ulGo');
   await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
   await page.waitForFunction(id => window.__sl.chats.some(c => c.id === id), id, { timeout: 30000 });

@@ -36,7 +36,7 @@ function openEffortMenu(to) {
 function modelLines(p, twice) {
   return modelList(p).map(m => ({ label: m.name, title: m.id, checked: p === S.provider && m.id === S.model,
     sub: m.id !== m.name && ((PROVIDERS[p].catalog && m.id.includes('/')) || twice.has(m.name)) ? m.id : '',
-    run: () => { S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
+    run: () => { delete S._auto; S.provider = p; S.model = m.id; S.modelPicked = true; ensureModel(); saveSettings(); $('input').focus(); } }));
 }
 
 // The older and dated models are one setting for every service, so one switch after the models turns them on.

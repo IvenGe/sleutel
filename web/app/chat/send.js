@@ -2,7 +2,7 @@
 import { $, uid } from '../core/dom.js';
 import { emit } from '../core/events.js';
 import { capEffort, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
-import { app } from '../core/app.js';
+import { app, holdChat } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -24,7 +24,7 @@ import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize, syncSend } from '../ui/composer.js';
-import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, readAll, readForNames, unmaskText } from '../features/mask.js';
+import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readAll, readForNames, unmaskText } from '../features/mask.js';
 import { agentTexts, runCouncil } from '../features/council.js';
 import { makePlan, planNote, planWords } from '../features/plan.js';
 import { speak } from '../features/voice.js';
@@ -276,7 +276,8 @@ export async function runAssistant(chat, opts = {}) {
     await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
     const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
-      mask: part => maskMessages(chat, prov, part), unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+      // What the model received is noted for the panel of what the chat hides (features/mask.js openMaskPanel), as sent.
+      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
     let wire = startWire();
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     let tries = wire.variants(effort);
@@ -373,7 +374,9 @@ async function nameChat(chat) {
   // A branch keeps its name, which says where it came from: the model would name it after the first message, as the
   // chat it came from was named.
   if (!S.autoTitle || chat.branchOf) { saveChats(); return; }
-  const was = chat.title;
+  // While its title is being made the chat is busy (core/app.js holdChat): a newer copy from another device waits until
+  // the title is there, and is then merged with it.
+  const id = chat.id, was = chat.title, release = holdChat(id, 'title');
   try {
     const last = chat.messages[chat.messages.length - 1], p = last.provider || S.provider, P = PROVIDERS[p];
     if (!ready(p)) return;
@@ -386,12 +389,14 @@ async function nameChat(chat) {
     if (usage) addSpend(p, small, usage);                    // the name is a request of its own, and costs as one
     // The first line of the answer, without the quotes and the full stop around it.
     const t = text.trim().split('\n')[0].trim().replace(/^["'“”]+|["'“”.]+$/g, '').slice(0, 70);
-    // A name given by hand while the model was thinking of one is kept.
-    if (t && app.chats.includes(chat) && chat.title === was) {
-      chat.title = unmaskText(chat, t); saveChats(); renderList();
+    // The name goes on the chat as it is now, found by its id: it may have been deleted meanwhile. A name given by hand
+    // while the model was thinking of one is kept.
+    const c = app.chats.find(x => x.id === id);
+    if (t && c && c.title === was) {
+      c.title = unmaskText(c, t); saveChats(); renderList();
       // The bar above the conversation shows the name when this chat is the one on screen; another chat may be open by
       // now, a private one too.
-      if (app.currentId === chat.id) paintTop();
+      if (app.currentId === id) paintTop();
     }
-  } catch {} finally { saveChats(); }
+  } catch {} finally { saveChats(); release(); }
 }

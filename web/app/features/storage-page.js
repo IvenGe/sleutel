@@ -227,9 +227,12 @@ async function serverPart(box) {
   const rows = filesByChat(list.files).map(x => {
     const c = byId(x.chat), deleted = !c && (x.state === 'deleted' || x.state === 'trash' || gone.has(x.chat));
     const name = c ? c.title || 'Chat' : deleted ? 'A deleted chat' : 'A chat this device does not have';
-    const detail = [sizeOf(x.size), many(x.count, 'file'), x.uploading && 'Uploading', x.due != null && `Removed on ${dayOf(x.due)}`].filter(Boolean).join(' · ');
+    // A deleted chat the server keeps in its trash can still be restored (Data controls › Deleted chats): its files stay
+    // with it until it leaves the trash, and the line says where it is instead of a day.
+    const trash = deleted && x.state === 'trash';
+    const detail = [sizeOf(x.size), many(x.count, 'file'), x.uploading && 'Uploading', x.due != null && `Removed on ${dayOf(x.due)}`, trash && 'in Deleted chats'].filter(Boolean).join(' · ');
     return { key: 'srv-' + x.chat, name, detail, actions: c ? [{ label: 'Open', ariaLabel: `Open ${name}`, run: () => open(x.chat, box) }] : [],
-      menu: [{ label: 'Remove files', danger: true, run: () => removeFiles(x, { name, here: !!c, deleted }, sec, box) }] };
+      menu: [{ label: 'Remove files', danger: true, run: () => removeFiles(x, { name, here: !!c, deleted, trash }, sec, box) }] };
   });
   sec.appendChild(settingList({ id: 'storServer', columns: ['Chat'], rows, search: 'Search chats with files' }));
   return sec;
@@ -262,9 +265,9 @@ async function serverAgain(sec, box, at) {
 // The files of one chat go from the server, after a question that says what that means for the chat: one of this device
 // keeps its messages, but its attachments can no longer be opened or sent; those of a deleted chat go now instead of on
 // their date.
-async function removeFiles(x, { name, here, deleted }, sec, box) {
+async function removeFiles(x, { name, here, deleted, trash }, sec, box) {
   const what = here ? `“${name}” keeps its messages, but its attachments go from the Sleutel server: they can no longer be opened or sent.`
-    : deleted ? `The attachments of this deleted chat go from the Sleutel server now${x.due != null ? `, not on ${dayOf(x.due)}` : ''}.`
+    : deleted ? `The attachments of this deleted chat go from the Sleutel server now${x.due != null ? `, not on ${dayOf(x.due)}` : ''}.${trash ? ' Restored from Deleted chats, it comes back without them.' : ''}`
       : 'Its attachments go from the Sleutel server: where the chat is on another device, they can no longer be opened there.';
   if (!await confirmDialog('Remove the files of this chat?', `${what} This can't be undone.`, 'Remove files', { danger: true })) return;
   const at = [...sec.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]')).findIndex(r => r.dataset.key === 'srv-' + x.chat);

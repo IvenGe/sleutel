@@ -17,10 +17,17 @@ function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>>
 const sortById = l => [...l].sort((a, b) => a.id < b.id ? -1 : 1);
 let stats = { forks: 0, kept: 0, runs: 0, ops: 0, dels: 0, stale: 0, tasks: 0 };
 
-export function history(seed) { return run(seed); }
-function run(seed) {
+// opts.Server: the server the devices talk to (the prototype's by default; ../server/a-server.mjs puts the rules of
+// api/lib/sync-rules.js in its place). opts.events: the events only that server knows (SYNC-DESIGN 9.5), on top of the
+// prototype's: the process killed in the middle of a change, a restart (a new boot: each page runs its start check at
+// its next pull), the pages of a pull (each history picks a page size), days that pass (the clock, the clean-up of the
+// trash); and after the history, the revision floor (no revision below the clock it was given at, each above the one
+// before) and no cursor handed out above the account's revision. Without opts.events a history is what it always was.
+export function history(seed, opts = {}) { return run(seed, opts); }
+const killed = e => !!(e && e.constructor && e.constructor.name === 'Crash');
+function run(seed, { Server: Srv = Server, events = false } = {}) {
   const rnd = rng(seed), pick = l => l[Math.floor(rnd() * l.length)], chance = p => rnd() < p;
-  const server = new Server(), devs = ['A', 'B', 'C'].map(n => new Device(n, server));
+  const server = events ? new Srv({ page: pick([200, 600, 2500, 1 << 24]), trashDays: 2, trashMax: 6000 }) : new Srv(), devs = ['A', 'B', 'C'].map(n => new Device(n, server));
   const flaky = chance(0.5);
   devs.forEach(d => { d.loseAck = () => flaky && chance(0.08); });
   let tn = 0; const token = () => '<' + seed + '.' + (++tn) + '>';
@@ -44,7 +51,7 @@ function run(seed) {
     [6, d => { const day = 'd' + Math.floor(rnd() * 3), n = 1 + Math.floor(rnd() * 5), days = { ...d.st.S.spend.days }; days[day] = { n: ((days[day] || {}).n || 0) + n }; d.st.S.spend = { days }; spent += n; }],
     [3, d => { d.st.S.effort = pick(['low', 'medium', 'high']); }],
     [3, d => { const a = (d.st.S.asides || [])[0]; if (a) { mayBeGone.add(a.value); d.st.S.asides = d.st.S.asides.slice(1); } }],          // the person discards a kept text
-    [4, () => { const id = pick(Object.keys(server.files)); if (id && server.task(id, [write(), write()], clock++)) stats.tasks++; }],                        // a scheduled task writes its result into a chat, on the server
+    [4, () => { const id = pick(Object.keys(server.files)); if (!id) return; const texts = [write(), write()]; try { if (server.task(id, texts, clock++)) stats.tasks++; } catch (e) { if (!killed(e)) throw e; texts.forEach(t => mayBeGone.add(t)); } }],   // a scheduled task writes its result into a chat, on the server (a run the process died in may leave none)
     [8, d => { d.online = !d.online; }],
     [3, d => { d.small = d.small ? null : () => () => chance(0.5); }],                                                                     // the storage gets full, or has room again
     [4, d => { d.reload(); }],
@@ -53,14 +60,25 @@ function run(seed) {
     [14, d => { d.only('push'); return true; }],
     [8, d => { d.only('pull'); return true; }],
   ];
+  // A page whose pull brings a boot it has not seen runs its start check (5.12 p1Start): design A's devices do theirs
+  // through the server's list (partial, R.reconcile).
+  const startCheck = d => { d.st.partial = true; d.stored.partial = true; };
+  if (events) ops.push(
+    [3, () => { server.core.crashNext(Math.floor(rnd() * 6)); }],                                                   // the process is killed in the next change that writes, after some of its writes
+    [2, () => { server.core.restart(); if (chance(0.3)) server.core.crashNext(Math.floor(rnd() * 4)); }],            // the process starts again (and is killed again in its repair)
+    [2, () => { server.core.tick(86400e3 * (1 + Math.floor(rnd() * 2))); try { server.core.cleanUp(); } catch (e) { if (!killed(e)) throw e; } }],   // a day or two pass; the trash is cleaned up
+  );
+  let boot = events ? server.core.boot : 0;
   const total = ops.reduce((n, o) => n + o[0], 0), steps = 40 + Math.floor(rnd() * 160);
   for (let i = 0; i < steps; i++) {
     const d = pick(devs); let x = rnd() * total, op = ops.find(o => (x -= o[0]) < 0);
     if (!op[1](d)) d.save();                                                        // every change is stored in the browser (a round stores by itself)
     stats.ops++;
+    if (events) { server.core.tick(1 + Math.floor(rnd() * 3)); if (server.core.boot !== boot) { boot = server.core.boot; devs.forEach(startCheck); stats.restarts = (stats.restarts || 0) + 1; } }
   }
   // Everybody comes back: replies end, connections work, and the devices sync until nothing moves.
   for (const d of devs) { d.online = true; d.small = null; d.loseAck = () => false; for (const id of [...d.busy]) { const c = d.chat(id); d.busy.delete(id); if (c && chance(0.5)) c.messages = [...c.messages, { role: 'assistant', text: write() }]; } d.save(); }
+  if (events) { server.core.crash = undefined; if (server.core.boots > 1) devs.forEach(startCheck); }     // every page has seen the last boot by now
   let quiet = 0;
   for (let i = 0; i < 60 && quiet < 2; i++) { const before = server.rev; devs.forEach(d => d.round()); quiet = devs.every(d => d.unsent() === 0) ? quiet + 1 : 0; }
   const fail = m => { throw new Error(`seed ${seed}: ${m}`); };
@@ -81,7 +99,13 @@ function run(seed) {
   const sum = Object.values(S.spend.days).reduce((n, d) => n + d.n, 0);
   // An old copy of the storage that comes back, or an upload whose answer got lost and that another device built on,
   // may be counted twice: never too little.
-  if (staleSeen || flaky ? sum < spent : sum !== spent) fail(`spend counts ${sum}, ${spent} was spent`);
+  // A process killed before its answer went out is an answer lost as well.
+  if (staleSeen || flaky || (events && server.core.boots > 1) ? sum < spent : sum !== spent) fail(`spend counts ${sum}, ${spent} was spent`);
+  if (events) {
+    let last = 0;
+    for (const [rev, at] of server.core.writes) { if (!(rev >= at)) fail(`revision ${rev} is below the clock it was given at, ${at}`); if (!(rev > last)) fail(`revision ${rev} is not above the one before, ${last}`); last = rev; }
+    if (server.core.cursors > server.rev) fail(`a cursor ${server.core.cursors} was handed out above the account's revision ${server.rev}`);
+  }
   stats.forks += onServer.filter(c => c.conflictOf).length; stats.kept += devs.reduce((n, d) => n + d.notices.filter(x => x.startsWith('kept')).length, 0); stats.runs++;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {          // node sim.mjs [histories] [first seed]

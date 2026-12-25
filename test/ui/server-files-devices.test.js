@@ -10,6 +10,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto'), http = require('http'), zlib = require('zlib');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app;
 // The server keeps the files of a deleted chat for a week (FILES_GRACE_DAYS=7, its default), so that a file that goes at
@@ -76,7 +77,11 @@ const direct = (method, route, body) => new Promise((ok, no) => {
 });
 const filesOf = async id => ((await direct('GET', '/files?chat=' + id)).json || { files: [] }).files;
 const statusOf = async s => (await direct('GET', `/files/${s.chat}/${s.fid}`)).status;
-const synced = async () => (await direct('GET', '/sync?since=0')).json;
+// What the server keeps of the chats, read as a device of Release 1 reads it (test/ui/sync-probe.js): the deletes by id.
+const synced = async () => { const c = await probe.serverCopy(app); return { ...c, deleted: c.deleted.map(([id]) => id) }; };
+// The old chat on the server, as a record: today's server kept such chats, and after the update they are records. It
+// goes up as a device of Release 1 sends it.
+const keepOnServer = async x => (await probe.asDevice(app, 'laptop').put(x)).rev > 0;
 const onServer = async id => (await synced()).chats.map(r => r.data).find(c => c && c.id === id) || null;
 // The list of deleted chats whose files a page still has to remove (LSK('files.v1').gone).
 const goneList = u => u.sl(async () => { const { LSK } = await import('/app/core/storage.js'); try { return JSON.parse(localStorage.getItem(LSK('files.v1')) || '{}').gone || []; } catch { return 'unreadable'; } });
@@ -188,7 +193,7 @@ test('a chat deleted on one device while another sends a picture in it keeps tha
 
 test('a device that has not pulled since another device deleted a chat does not bring the chat back by moving its files', async () => {
   const X = oldChat('c-old-resurrect', 'Old pictures to delete');
-  assert.equal((await direct('POST', '/batch', { put: [X], del: [] })).status, 200);
+  assert.equal(await keepOnServer(X), true);
   const two = await open(app), parts = holdParts(two.page), pushes = [];
   two.page.on('request', r => { if (new URL(r.url()).pathname === '/api/batch' && (r.postData() || '').includes(X.id)) pushes.push(Date.now()); });
   try {
@@ -226,7 +231,7 @@ test('two devices moving the same old chat at once put each picture on the serve
   const one = await open(app), two = await open(app), h1 = holdParts(one.page), h2 = holdParts(two.page);
   try {
     await h1.on(); await h2.on();
-    assert.equal((await direct('POST', '/batch', { put: [X], del: [] })).status, 200);
+    assert.equal(await keepOnServer(X), true);
     await Promise.all([one.sl(() => window.__sl.sync.pull()), two.sl(() => window.__sl.sync.pull())]);
     // Both begin the move of the first picture before either hears of the other.
     await until('both devices began an upload', () => h1.creates[X.id] > 0 && h2.creates[X.id] > 0);
@@ -251,7 +256,7 @@ test('a device that finds another device moving an old chat leaves the whole cha
   const one = await open(app), two = await open(app), h1 = holdParts(one.page), h2 = holdParts(two.page);
   try {
     await h1.on(); await h2.on();
-    assert.equal((await direct('POST', '/batch', { put: [X], del: [] })).status, 200);
+    assert.equal(await keepOnServer(X), true);
     await one.sl(() => window.__sl.sync.pull());
     const first = await until('a device began the move', () => h1.creates[X.id] > 0 ? 'one' : h2.creates[X.id] > 0 ? 'two' : null);
     // The other device hears of the chat while the first one sends its first picture.
@@ -285,7 +290,7 @@ test('with no room on the server, a move that cannot begin does not send the unc
       return r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'quota', used: 0, quota: 1 }) });
     });
     one.page.on('request', r => { if (new URL(r.url()).pathname === '/api/batch' && (r.postData() || '').includes(X.id)) pushes.push((r.postData() || '').length); });
-    assert.equal((await direct('POST', '/batch', { put: [X], del: [] })).status, 200);
+    assert.equal(await keepOnServer(X), true);
     await one.sl(() => window.__sl.sync.pull());
     await until('a move tried', () => tried.length > 0);
     await sleep(4000);

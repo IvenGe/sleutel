@@ -4,8 +4,8 @@
 // chat that sends the text without being kept in any chat's own words.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, start;
 before(async () => {
@@ -58,7 +58,7 @@ const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms
 const seen = () => ui.sl(() => [...new Set(Object.values(window.__sl.S.maskSeen || {}).flat())].sort());
 const here = () => ui.sl(() => JSON.stringify(window.__sl.S));
 const words = () => ui.sl(() => window.__sl.current().maskWords || []);
-const server = () => new Promise((resolve, reject) => { http.get(app.url + 'api/sync?since=0', r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } }); }).on('error', reject); });
+const server = () => probe.serverCopy(app);      // read as a device of Release 1 reads it (test/ui/sync-probe.js)
 // Whether the settings as the server keeps them hold this, once the page has sent them (encryption is off here).
 async function onServer(re, want) {
   await ui.sl(() => window.__sl.sync.push());
@@ -324,7 +324,11 @@ test('while Sleutel is locked the page keeps no names of your own texts for a ch
   const masks = () => ui.sl(async () => { const { maskText } = await import('/app/features/mask.js'); return maskText(window.__heldChat, 'Call ELS PEETERS.'); });
   assert.equal(await masks(), 'Call ⟦NAME-1⟧.');
   await security('Encrypt with a passphrase'); await ui.page.waitForSelector('#editor[open]');
-  await noToast(); await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave'); await toast('Encryption is on');
+  await noToast(); await ui.page.fill('#ed-p1', PASS); await ui.page.fill('#ed-p2', PASS); await ui.page.click('#edSave');
+  // Chats deleted in the tests before are kept readable in the server's trash: turning encryption on asks first (ui/lock.js).
+  await ui.page.waitForFunction(() => document.getElementById('confirm').open || document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 10000 });
+  if (await ui.page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await ui.page.click('#cfYes');
+  await toast('Encryption is on');
   await closeSettings();
   const unlock = async () => {
     await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');

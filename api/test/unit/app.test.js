@@ -126,12 +126,30 @@ test('the handler of a route gets who is calling, their account, the query, the 
   const { ask, seen } = setup({ routes: { 'PUT /settings': ctx => { got = ctx; ctx.reply(201, { saved: true }); return 'done'; } } });
   const r = await ask('PUT', '/api/settings?since=5', { headers: { ...JSON_HEADERS, 'x-test-email': 'bob@example.com' }, body: { data: 1 } });
   assert.equal(r.res.status, 201); assert.deepEqual(r.json, { saved: true }); assert.equal(r.out, 'done');
-  // req is new (SERVER-FILES): a route that takes bytes reads the request as a stream. Changed on purpose.
-  assert.deepEqual(Object.keys(got), ['email', 'account', 'query', 'match', 'body', 'reply', 'res', 'req']);
+  // req is new (SERVER-FILES): a route that takes bytes reads the request as a stream. ua and addr are new (SYNC step 1):
+  // who wrote a version of an old page is its browser and address (sync-rules writerTag). Changed on purpose.
+  assert.deepEqual(Object.keys(got), ['email', 'account', 'query', 'match', 'body', 'reply', 'res', 'req', 'ua', 'addr']);
+  assert.equal(got.ua, ''); assert.equal(got.addr, '');
   assert.deepEqual(got.req.headers, { ...JSON_HEADERS, 'x-test-email': 'bob@example.com' }); assert.deepEqual(got.req.body, { data: 1 });
   assert.equal(got.email, 'bob@example.com'); assert.deepEqual(got.account, { dir: '/users/bob@example.com' }); assert.equal(got.query.get('since'), '5'); assert.deepEqual(got.match, ['/settings']); assert.equal(got.res, r.res);
   assert.deepEqual(seen, ['who', 'account bob@example.com', 'route PUT /settings']);      // the body was not read: the handler did not ask for it
   assert.deepEqual(await got.body(), { data: 1 }); assert.equal(seen[3], 'body');
+});
+
+test('the handler gets the caller\'s browser and address: the address Cloudflare names, else the first one a proxy names, else the connection\'s', async () => {
+  let got;
+  const handle = createApp({ whoIs: async () => 'ann@example.com', openAccount: () => ({}), readBody: async () => ({}), publicPages: [],
+    findRoute: (method, path) => (path === '/batch' ? { handler: ctx => { got = ctx; ctx.reply(200, {}); }, match: [path] } : null) });
+  const at = async (headers, socket) => {
+    const res = fakeRes();
+    await handle({ method: 'POST', url: '/api/batch', headers: { ...JSON_HEADERS, ...headers }, ...(socket ? { socket } : {}) }, res);
+    assert.equal(res.status, 200); return [got.ua, got.addr];
+  };
+  assert.deepEqual(await at({ 'user-agent': 'Firefox/140', 'cf-connecting-ip': '203.0.113.5', 'x-forwarded-for': '198.51.100.1, 10.0.0.2' }, { remoteAddress: '172.18.0.3' }), ['Firefox/140', '203.0.113.5']);
+  assert.deepEqual(await at({ 'x-forwarded-for': ' 198.51.100.1 , 10.0.0.2' }, { remoteAddress: '172.18.0.3' }), ['', '198.51.100.1']);
+  assert.deepEqual(await at({}, { remoteAddress: '::ffff:172.18.0.3' }), ['', '::ffff:172.18.0.3']);
+  assert.deepEqual(await at({ 'user-agent': 'x'.repeat(2000), 'cf-connecting-ip': 'y'.repeat(300) }), ['x'.repeat(512), 'y'.repeat(100)], 'no socket: what the headers say; long values are cut');
+  assert.deepEqual(await at({ 'user-agent': ['a', 'b'] }), ['', ''], 'what is no text counts as nothing');
 });
 
 test('a handler that fails makes the whole request fail, for the server to deal with', async () => {

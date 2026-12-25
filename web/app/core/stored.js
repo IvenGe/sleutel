@@ -842,7 +842,7 @@ function toMove(limits) {
 // One block of the move goes up as one of a sent message does (run). It gets the id by which it is found again, as an
 // attached one has (its chat may be replaced by a sync meanwhile), only with the first save that changes the chat for the
 // move (keepUpload, or the swap): until then the chat is as it came, so that a push meanwhile does not send it again for
-// nothing, and a delete pulled from another device still applies to it here (core/sync-merge.js deleteApplies). Until
+// nothing, and a delete pulled from another device still applies to it here (core/sync-rules.js p1Tombstone). Until
 // then the job knows the block by itself.
 async function moveOne({ chat, block }) {
   const job = { chatId: chat.id, upId: block.upId || 'u' + newFid(), tries: 0, controller: new AbortController(), timer: 0, resume: {}, move: true, block: block.upId ? null : block };

@@ -4,8 +4,8 @@
 // Each listener is checked by what only it paints, so that a listener that is lost shows here.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, other;
 before(async () => { app = await stack(); ui = await open(app); });
@@ -13,13 +13,9 @@ after(async () => { if (other) await other.close(); if (ui) await ui.close(); if
 
 const PASS = 'correct horse battery staple';
 const textOf = (u, id) => u.page.evaluate(i => document.getElementById(i).textContent, id);
-// The settings the server holds for this account now (null before any were sent).
-const serverSettings = () => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
-    let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
-  }).on('error', reject);
-});
+// The settings the server holds for this account now (null before any were sent), read as a device of Release 1 reads
+// them (test/ui/sync-probe.js).
+const serverSettings = () => probe.settingsOnServer(app);
 async function until(what, fn, ms = 30000) {
   for (const end = Date.now() + ms; !(await fn());) { if (Date.now() > end) throw new Error('waited in vain: ' + what); await sleep(200); }
 }
@@ -31,10 +27,11 @@ async function pullUntil(u, fn, arg, ms = 30000) {
   }
 }
 // Device u and the server hold the same settings: what u changed went up, and u took what the server has. Settings
-// that wait to go up would be kept over the ones another device sends.
+// that wait to go up would be kept over the ones another device sends. What each device keeps for itself (the sidebar,
+// the lists of models it fetched: core/sync-rules.js syncedSettings) never goes up.
 const inStep = u => until('the settings of a device and of the server are the same', async () => {
   await u.sl(() => window.__sl.sync.pull());
-  const mine = await u.sl(() => { const { sideClosed, ...rest } = window.__sl.S; return JSON.parse(JSON.stringify(rest)); });
+  const mine = await u.sl(async () => JSON.parse(JSON.stringify((await import('/app/core/sync-rules.js')).syncedSettings(window.__sl.S))));
   try { assert.deepEqual(mine, await serverSettings()); return true; } catch { return false; }
 });
 // A second device of the same person, opened when a test first needs it.
@@ -86,14 +83,15 @@ test('how sync is doing shows in Settings and under the name: synced, offline wh
   const state = () => ui.page.evaluate(() => { const s = document.getElementById('syncState'); return { text: s.textContent, cls: s.className, under: document.getElementById('userState').textContent }; });
   await inStep(ui);
   const start = await state();
-  assert.match(start.text, /^Synced at \S/); assert.doesNotMatch(start.text, /encrypted/); assert.equal(start.cls, 'sync-state');
+  assert.match(start.text, /^Everything is on the server\. Checked at \S/); assert.doesNotMatch(start.text, /encrypted/); assert.equal(start.cls, 'sync-state');
   assert.doesNotMatch(start.under, /Offline/);
   const away = /\/api\/(sync|settings)\b/;
   await ui.page.route(away, route => route.abort());
   try {
-    // A change waits to go up, so the push that follows the failed pull fails too, and the state stays as it is.
+    // A change waits to go up, so the push that follows the failed pull fails too, and the state stays as it is. The line
+    // counts it (SYNC-DESIGN 5.11 row 11).
     await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Ada'; sl.saveSettings(); await sl.sync.pull(); });
-    await ui.page.waitForFunction(() => document.getElementById('syncState').textContent === 'Offline. Changes sync when the server can be reached.');
+    await ui.page.waitForFunction(() => document.getElementById('syncState').textContent === 'Offline. 1 change is only on this device.');
     const offline = await state();
     assert.equal(offline.cls, 'sync-state bad');
     assert.equal(offline.under, 'Offline. Changes sync later');
@@ -101,7 +99,7 @@ test('how sync is doing shows in Settings and under the name: synced, offline wh
     await ui.sl(() => { const sl = window.__sl; sl.S.name = ''; sl.saveSettings(); });      // nothing is left to go up
     await ui.page.unroute(away);
   }
-  await pullUntil(ui, () => /^Synced at \S/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => /^Everything is on the server\. Checked at \S/.test(document.getElementById('syncState').textContent));
   const back = await state();
   assert.equal(back.cls, 'sync-state');
   assert.equal(back.under, start.under);
@@ -117,7 +115,9 @@ test('what another device changed in the settings shows here after a pull: the t
   await pullUntil(ui, () => document.documentElement.dataset.theme === 'light' && document.getElementById('modelName').textContent === 'Claude Sonnet 5');
 });
 
-test('encryption turned on on another device: this one asks for the passphrase, and shows the chats again once unlocked', async () => {
+// Step L3a (SYNC-DESIGN 6.6, ask-on): this device keeps what it holds while it asks, and says so on its sync line; before,
+// it put its chats away until it was unlocked.
+test('encryption turned on on another device: this one asks for the passphrase, keeps its chats meanwhile, and syncs encrypted once it is given', async () => {
   await second();
   await other.say('say: written before the lock');
   await other.reply(/written before the lock/);
@@ -129,11 +129,11 @@ test('encryption turned on on another device: this one asks for the passphrase, 
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
   await until('the lock on the server', async () => { const s = await serverSettings(); return !!s && !!s.lock; });
   await pullUntil(ui, () => document.getElementById('unlock').open);
-  assert.equal(await ui.page.locator('#chatList .chat-item').count(), 0, 'what this device held is put away until it is unlocked');
-  assert.equal(await textOf(ui, 'syncState'), 'Locked. Unlock to sync.');
+  assert.equal(await ui.page.locator('#chatList .chat-item').count(), 1, 'what this device holds stays while it asks');
+  assert.match(await textOf(ui, 'syncState'), /^Encryption was turned on on another device\. Enter the passphrase to go on syncing/);
   await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
   await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
-  await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
 });
 
 // With encryption on and unlocked, as the test before leaves this device; this one leaves it so too.
@@ -161,26 +161,33 @@ test('the Encryption row of an open Settings follows the lock another device rem
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
   await other.sl(() => window.__sl.sync.push());
   await until('no lock on the server', async () => { const s = await serverSettings(); return !!s && !s.lock; });
-  await pullUntil(ui, () => !window.__sl.S.lock);
+  // The other device's settings carry the proof that it turned encryption off, sealed with the key this one has: this
+  // device follows by itself (step L3b; without the proof it would ask, step L3a).
+  await pullUntil(ui, () => !window.__sl.S.lock || (document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account'));
+  assert.equal(await ui.sl(() => !!window.__sl.S.lock), false, 'it followed without a question');
   assert.deepEqual(await row(), OFF);
   assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Encrypt with a passphrase');
   assert.match(await textOf(ui, 'lockHelp'), /^Encrypt your chats/);
-  // It turns encryption on again: this one asks for the passphrase, and its open Settings closes (no key stays in it to
-  // be read while locked). Once unlocked, the row offers to lock.
+  // It turns encryption on again: this one asks for the passphrase. Changed with the repair of the no-function-lost lens:
+  // its open Settings stays under the question (it closed, and an editor open there lost what was typed in it); this
+  // device has no lock, so nothing it shows is sealed. A passphrase changed elsewhere still closes it (vault-safety).
+  // Once unlocked, the row offers to lock.
   await other.page.click('#lockRow button:has-text("Encrypt with a passphrase")');
   await other.page.fill('#ed-p1', PASS); await other.page.fill('#ed-p2', PASS); await other.page.click('#edSave');
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
   await until('the lock on the server', async () => { const s = await serverSettings(); return !!s && !!s.lock; });
   await pullUntil(ui, () => document.getElementById('unlock').open);
-  assert.equal(await ui.page.evaluate(() => document.getElementById('settings').open), false);
+  assert.equal(await ui.page.evaluate(() => document.getElementById('settings').open), true);
   await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
   await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
   await ui.sl(() => window.__sl.openSettingsTab('security'));
   assert.deepEqual(await row(), ON);
-  await pullUntil(ui, () => /^Synced at .+, encrypted$/.test(document.getElementById('syncState').textContent));
+  await pullUntil(ui, () => /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
 });
 
-// With encryption on and unlocked, as the test before leaves this device.
+// With encryption on and unlocked, as the test before leaves this device. With sync on the notice says that the latest
+// changes are only in this tab until they reach the server (core/save.js, SYNC-DESIGN 5.12); without sync it says what it
+// said before.
 test('a notice of the layers below is shown: the encrypted copy no longer fits in this browser', async () => {
   await ui.sl(() => {
     const set = Storage.prototype.setItem;
@@ -190,7 +197,7 @@ test('a notice of the layers below is shown: the encrypted copy no longer fits i
     };
     window.__sl.saveChats();
   });
-  await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Browser storage is full. Export and delete old chats to keep saving.', null, { timeout: 5000 });
+  await ui.page.waitForFunction(() => document.getElementById('toast').textContent === 'Browser storage is full; your latest changes are only in this tab until they reach the server.', null, { timeout: 5000 });
 });
 
 test('the pages logged no errors', () => {

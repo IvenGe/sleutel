@@ -1,7 +1,7 @@
 // The work plan: a large task is split into steps that run one after the other.
 import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
-import { app } from '../core/app.js';
+import { app, holdChat } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { answerOf, current, plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
@@ -156,8 +156,9 @@ async function runPlan(chat) {
 // it gets no Edit button.
 export const planStepClass = m => m.planStep && 'is-step';
 export const unlessPlanStep = entry => ctx => !ctx.m.planStep && entry(ctx);
-// The editor of the steps. What it saves goes into the plan of the chat as it is then: a sync may have put a new copy of
-// the chat in place while the editor was open.
+// The editor of the steps. What it saves goes into the plan of the chat as it is then, found by its id. While the editor
+// is open the chat is busy (core/app.js holdChat): a newer copy from another device waits until the editor closes, by
+// Save, Cancel, Esc or its close button, and is then merged with what was saved.
 function editPlan(chat) {
   const id = chat.id, p0 = chat.plan, line = s => s.title + (s.detail ? ' — ' + s.detail : '');
   openEditor({ title: 'Edit work plan', saveLabel: 'Save plan', values: { title: p0.title, steps: p0.steps.map(line).join('\n') },
@@ -176,6 +177,8 @@ function editPlan(chat) {
       const pm = [...c.messages].reverse().find(m => m.planMsg); if (pm) { pm.content[0].text = planText(p); pm.masked = false; }
       saveChats(); renderAll();
     } });
+  const d = $('editor'), release = holdChat(id, 'plan'), done = () => { if (d.open) return; d.removeEventListener('close', done); release(); };
+  d.addEventListener('close', done);
 }
 // The panel of the plan of the open chat, or the button in the top bar that brings it back. On a phone the panel is one
 // line under the top bar, which unfolds on a tap and pushes the chat down instead of lying over it (index.html: modes);

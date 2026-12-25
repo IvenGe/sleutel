@@ -386,7 +386,9 @@ test('Use this answer gives the focus to the card drawn in its place, which can 
   app.model.script(twice);
   await ui.say('Which is better, A or B?');
   await ui.reply(/Haiku says B\./);
-  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  // the chat goes up and a pull follows: today's server sent its echo back; the server of Release 1 brings none, and the
+  // push and pull stay as a guard
+  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
   await page.getByRole('group', { name: 'Claude Haiku 5.5' }).getByRole('button', { name: 'Use this answer' }).focus();
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Haiku 5.5');
@@ -404,7 +406,9 @@ test('Use this answer gives the focus to Use this answer of the card in its plac
   app.model.script(r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Haiku says B.' } : { text: 'Sonnet says A.\n\n```js\nconsole.log("A");\n```' }) : null);
   await ui.say('Which is better, A or B?');
   await ui.reply(/Haiku says B\./);
-  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });   // the echo of the chat has come
+  // the chat goes up and a pull follows: today's server sent its echo back; the server of Release 1 brings none, and the
+  // push and pull stay as a guard
+  await S(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
   await page.getByRole('group', { name: 'Claude Haiku 5.5' }).getByRole('button', { name: 'Use this answer' }).focus();
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('#toast').textContent(), 'Continuing with Claude Haiku 5.5');

@@ -6,8 +6,8 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/look.test.js
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 const COMPUTER = { width: 1280, height: 860 }, PHONE = { width: 390, height: 844 };
 let app, ui, page, phone;
@@ -19,13 +19,8 @@ const stored = (p = page) => p.evaluate(() => {
   const acct = localStorage.getItem('sleutel.account'), key = acct ? `sleutel.u.${acct}.settings.v1` : 'sleutel.settings.v1';
   return JSON.parse(localStorage.getItem(key));
 });
-// The settings the server keeps for this account.
-const serverSettings = () => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.apiPort, path: '/api/sync?since=0' }, r => {
-    let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
-  }).on('error', reject);
-});
+// The settings the server keeps for this account, read as a device of Release 1 reads them (test/ui/sync-probe.js).
+const serverSettings = () => probe.settingsOnServer(app);
 async function until(what, fn, ms = 20000) {
   for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(120); }
 }

@@ -6,7 +6,7 @@
 const { EventEmitter } = require('events');
 const crypto = require('crypto');
 const { createRouter } = require('../../lib/http');
-const { headOfText, revOfText } = require('../../lib/files');
+const { headOfText, headStartOfText, keysUpTo, revOfText, trashHeadOfText, trashOfText } = require('../../lib/files');
 const { createChange } = require('../../lib/accounts');
 
 // clock.now() gives the time; clock.tick(ms) moves it on; clock.set(ms) puts it somewhere else.
@@ -18,7 +18,9 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
 // times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 // log: the durable steps in the order they were made: ['write', file], ['remove', file], ['rename', from, to].
-// A record's head and its revision are read by the code of lib/files.js (headOfText, revOfText), from its JSON text.
+// A record's head and its revision, and a trash entry and its head, are read by the code of lib/files.js (headOfText,
+// headStartOfText, revOfText, trashHeadOfText, trashOfText), from its JSON text. The strict reads (readJsonIfThere,
+// namesStrict) are the lenient ones here: a test that wants the disk to refuse one sets its own.
 function fakeFiles(disk = new Map()) {
   const copy = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))), times = new Map(), log = [];
   const text = f => (disk.has(f) && disk.get(f) !== undefined ? JSON.stringify(disk.get(f)) : null);
@@ -26,15 +28,21 @@ function fakeFiles(disk = new Map()) {
     disk, times, log,
     modified: f => times.get(f) || 0,
     readJson: (f, d) => (disk.has(f) ? copy(disk.get(f)) : d),
+    readJsonIfThere: f => (disk.has(f) ? copy(disk.get(f)) : undefined),
     writeJson: (f, v) => { disk.set(f, copy(v)); },
     exists: f => disk.has(f),
     remove: f => { disk.delete(f); },
     names: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
+    namesStrict: dir => [...new Set([...disk.keys()].filter(f => f.startsWith(dir + '/')).map(f => f.slice(dir.length + 1).split('/')[0]))],
     writeJsonDurable: (f, v) => { log.push(['write', f]); disk.set(f, copy(v)); },
-    writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(t)); },
+    writeTextDurable: (f, t) => { log.push(['write', f]); disk.set(f, JSON.parse(Array.isArray(t) ? t.join('') : t)); },
     readText: text,
     readHead: f => headOfText(text(f)),
+    readHeadStart: f => headStartOfText(text(f)),
+    readProposalHead: f => { const t = text(f); if (t === null) return null; const top = keysUpTo(t, 0, 'data'); if (top) return top.head; const v = disk.get(f); return v && typeof v === 'object' && !Array.isArray(v) ? copy(v) : null; },
     revOf: f => revOfText(text(f)),
+    readTrashHead: f => trashHeadOfText(text(f)),
+    readTrash: f => trashOfText(text(f)),
     // the head as stored (every key but data) goes through fn; the data stays as it was, the last key
     rewriteHead: (f, fn) => {
       const v = disk.get(f);
@@ -85,8 +93,9 @@ function fakeRes() {
 // Calls one route of a part the way lib/app.js does. Gives { status, body } of the JSON answer (both undefined
 // when the route answered in another way), bodyReads (how often the route asked for the body) and res.
 // Options: email, account, body (what the request carries; an Error to make reading it fail), query, res, req (the
-// request as a stream, for the routes that read their bytes themselves).
-async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes(), req } = {}) {
+// request as a stream, for the routes that read their bytes themselves), ua and addr (the caller's browser and
+// address, as lib/app.js tells them).
+async function call(part, method, path, { email = 'ann@example.com', account, body, query = '', res = fakeRes(), req, ua = '', addr = '' } = {}) {
   const router = createRouter();
   for (const route of part.routes) router.add(...route);
   const route = router.find(method, path);
@@ -94,7 +103,7 @@ async function call(part, method, path, { email = 'ann@example.com', account, bo
   const out = { found: true, bodyReads: 0, res };
   await route.handler({ email, account, query: new URLSearchParams(query), match: route.match,
     body: async () => { out.bodyReads++; if (body instanceof Error) throw body; return body === undefined ? {} : body; },
-    reply: (status, b) => { out.status = status; out.body = b; }, res, req });
+    reply: (status, b) => { out.status = status; out.body = b; }, res, req, ua, addr });
   return out;
 }
 

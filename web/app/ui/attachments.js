@@ -19,6 +19,9 @@ const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 24 * 
 // for a site. A page loaded again, or another device, does not have them. The oldest go first above KEPT_MAX in all.
 const KEPT = new Map();
 export const keptBytes = ref => (typeof ref === 'string' && KEPT.get(ref)) || null;
+// Sleutel locks (ui/lock.js lockNow): the bytes go with what else the page held, so that a locked page keeps none of them.
+// A file attached and not sent yet keeps its name, type and size; what then needs its bytes names it as no longer here.
+export const forgetKept = () => KEPT.clear();
 function keepBytes(bytes) {
   const ref = 'f' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   KEPT.set(ref, bytes);

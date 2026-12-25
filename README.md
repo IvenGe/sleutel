@@ -106,9 +106,10 @@ Every route except `/health` and `GET /share/*` requires a valid Cloudflare Acce
 | Route | Purpose |
 |---|---|
 | `GET /api/health` | Health check |
-| `GET /api/me` | Signed-in e-mail |
-| `GET /api/sync`, `POST /api/batch` | Fetch and upload chats |
-| `PUT /api/settings`, `PUT /api/projects` | Store settings / projects |
+| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`) |
+| `GET /api/sync`, `POST /api/batch` | Fetch and upload chats: in pages of `PAGE_MB`, each upload and delete on the revision it was made on (see [Sync](#sync-of-chats-settings-and-projects)) |
+| `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
+| `GET /api/v2/trash`, `POST /api/v2/trash/fetch`, `POST /api/v2/trash/drop` | The trash of deleted chats: the list (newest first), the chats named to restore (one is put back with an upload on its delete's revision), and Delete for good (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `GET /api/kb` | Knowledge base (project files) |
 | `POST /api/anthropic/v1/messages`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
@@ -129,14 +130,134 @@ readable on the server, so the app still lists the tasks then, to be paused or d
 server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
-`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `MAX_BODY_MB`, `DATA_DIR`,
-`DEV_EMAIL` (local testing only: skips auth).
+`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `DATA_DIR`,
+`DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
+- `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
+  being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
+  an upload of chats, the knowledge files and the road to Claude. nginx's `client_max_body_size` must not be smaller.
+  install.sh runs the API with 512 MB of memory and a heap of 384 MB (`NODE_OPTIONS=--max-old-space-size=384`), so that
+  several of the largest bodies at once fit.
+  The bodies of the requests read at the same moment share that much too: a large upload that comes while another
+  one is read and handled waits for it (a body near the limit takes several times its size while it is handled).
+  What a body of a quarter of the limit or more left is collected as soon as it was handled, before the next one is
+  read: Node sizes its heap by the memory of the machine, not by what the container allows, and would otherwise
+  still hold it (three uploads near the limit at once ended the API in its container of 384 MB). A heap limit of
+  its own (`NODE_OPTIONS=--max-old-space-size=256` at 384 MB) and more memory for the container give more room.
+
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
 `SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
 
 Run one API process per data folder. `install.sh` does this; never start a second `node api/server.js` or container
 on the same `DATA_DIR`: a save reads a person's list of chats and writes it back in one step, and a second process
 in between would lose what the other one wrote.
+
+Put a backup of the data folder back only while the API is stopped. When it starts again, every pull says that it
+started anew (`boot`), and each page then compares what it holds with the server's list and sends again what the
+server lost. Put back under a running API, a backup is not noticed until the API is started again: no page compares,
+chats deleted since the backup are on the server again without any page hearing of it, newer versions the pages hold
+are not sent again, and the API still counts the proposals it knew of, so encryption cannot be turned on. Stop the
+API first, then put the backup back, then start it.
+
+### Sync of chats, settings and projects
+
+Every change of a person's records is one step of their account, made once the whole request is in, and written to
+disk durably: the records first, the index last. Each record carries the revision of the account it was written at,
+who wrote it and the revisions before it. A page uploads a chat, a delete, its settings or its projects on the
+revision it had of them; when another device wrote in between, the server changes nothing and says so (a conflict),
+and the page merges. A deleted chat goes to the trash (`trash/` of the account) and its tombstone stays. The first
+request of an account after a start puts right what a crash left. A pull comes in pages and tells a tab its own
+writes without their content.
+
+A tab still open with the page from before this version sends no label, and changes nothing on the server: its pulls
+get "nothing new", and what it uploads (chats, deletes, settings, projects) is kept aside as proposals in `legacy/`,
+answered as done, which a page of this version merges. A chat such a tab deletes stays on the server until a page
+of this version merges that delete, but its shared links stop working at once, as that page tells the person. Under
+encryption it gets 401 ("Your session ended") for anything that would turn the lock off or change it, or send
+something readable, and keeps its work. Once encryption is turned on, off or changed from a page of this version,
+every request of such a tab gets 401: it asks to be reloaded. Such a change waits while such a tab was about in the
+last 10 minutes (the page asks whether to go on) and while proposals with content wait to be merged; turning
+encryption on also removes the deleted chats in the trash that are not encrypted (the page names how many first).
+The server keeps when such a tab was last about in memory and in the account's index, also when it is stopped
+(`docker stop`, the updater); after a crash it knows of such a tab only once it asks again.
+
+A tab of the older page that says "Your session ended" after encryption was turned on, or with `SYNC_OLD=closed`,
+keeps what was written since only in that browser: reload that tab, and do not sign out there, which drops it.
+A tab of the older page whose browser storage is full shows its chats without their attachments after a reload, and
+sends no change to them, until the page of this version is loaded (it takes the attachments back from the server).
+
+- `MAX_CHAT_MB`: the largest chat, default 32. The page keeps a larger one on its device; one from an older page is
+  skipped, and the log says so.
+- `PAGE_MB`: what one answer of a pull holds at most, default 16; a chat larger than that comes alone. A first sync
+  of a large account comes in pages, so the API holds about one page at a time.
+- `PROPOSALS_MAX_MB`: what the proposals of older pages may hold per account, default 256. An upload that would pass
+  it gets 507: that page says Offline, keeps its work and tries again.
+- `SYNC_OLD`: `auto` (the default: older pages are served as above) or `closed` (every request of an older page gets
+  401, in every account). Any other value stops the start. `closed` is for good in an account that changes anything
+  while it is set: its older pages stay shut out after `SYNC_OLD` is back to `auto` (`p0` in its `index.json`); an
+  account that changed nothing is open again.
+
+Deleted chats are kept in the trash for 60 days, or up to 1 GB per account: past that the oldest go first. The page
+lists them (`GET /api/v2/trash`: who deleted each, when, its size, and the lock it is sealed under), restores one by
+fetching it (`POST /api/v2/trash/fetch`, in pages of `PAGE_MB`) and uploading it again on its id, and deletes one for
+good (`POST /api/v2/trash/drop`). The clean-up runs when the API starts and then once an hour, also with
+`NO_SCHEDULER` set (that stops scheduled tasks only). These routes are there for every account although the rest of
+`/api/v2/` is not.
+- `TRASH_DAYS`: how many days a deleted chat stays in the trash, default 60, at least 1.
+- `TRASH_MAX_MB`: how much the trash of one account keeps, default 1024 (1 GB), at least 1.
+
+### Sync in the page
+
+What a person sees of sync, on a page of this version:
+
+- **Two devices that changed the same thing before they synced keep both changes.** A chat continued on both
+  becomes one chat whose conversations are two versions of the message where they parted (Previous version and
+  Next version switch between them), and the page says that two versions were kept. A title, a setting or a
+  project text that both changed keeps the other device's value and puts this one aside. A switch or a pick (the
+  theme, the model, a toggle) is not put aside: the value that reached the server first stands.
+- **Kept aside.** A chat with something put aside shows a chip "Kept aside: *n*" next to its title. It lists each
+  value, why it was put aside and when, with **Use** (puts it back on every device) and **Dismiss** (drops it; the
+  same merge made again does not bring it back). Settings › Data controls › Kept aside does the same for the
+  settings and the projects; a key there shows only its last 4 characters.
+- **Busy chats wait.** While a message or a work plan is edited, a compared answer is on its way, a reply is written
+  or a chat is being named, another device's copy of that chat waits until that is done, and then comes in with both
+  changes kept. So a new title from another device shows once the edit box closes.
+- **Only Delete chat and Delete all chats delete.** A chat this browser lost (its storage was full, or a reload came
+  at the wrong moment) is fetched back from the server, never deleted there.
+- **Deleted chats.** Settings › Data controls › Deleted chats › Show lists the chats deleted on any device, the
+  newest first, with when, where and how large. **Restore** brings one back on every device (as a new chat when its
+  place was taken meanwhile); **Delete for good** removes it from the server after a question. They stay for 60
+  days (`TRASH_DAYS`). A chat deleted in the page takes its attached files along at once, so it comes back without
+  them, and the page says so.
+- **The sync line** in Settings › Account says "Everything is on the server. Checked at *HH:MM*." only when every
+  change of this device is there. Otherwise it says how many changes are not, and a line under it names them (a
+  chat too large for the server, the browser's storage full, offline, a question about encryption that waits).
+- **When the browser's storage is full,** the page says once "Browser storage is full; your latest changes are only
+  in this tab until they reach the server." It keeps the text of the chats and leaves pictures, files and long
+  texts to the server; opening such a chat fetches it whole again. While something is not on the server and would
+  be lost, the browser asks before the tab is closed or reloaded.
+- **Sign out** first sends what it can. When something is still not on the server, it says how many changes and
+  why, and offers **Stay signed in**, **Download them first** (the file of Export chats) or **Sign out and remove
+  them**. When another address signs in, the unsent changes of the one before stay in this browser, and the page
+  offers to download or remove them; signing in as that address again sends them.
+- **Encryption changed on another device** is never followed by emptying this one: the page keeps what it holds,
+  sends nothing over the account's lock, and asks for the passphrase (or whether to turn encryption on for the
+  account again or off here). Only encryption turned off by someone who had the passphrase is followed by itself.
+- **An older version of the page** still open on another device or tab is named once: "An older version of the
+  page was used with this account at *HH:MM* on another device or tab. Reload it there." What it sends is merged in
+  without replacing newer work. A chat it deletes is not deleted by itself: the page asks **Delete them here too**
+  or **Keep them**. Before encryption is turned on, off or changed while such a tab was about, the page asks, as
+  that tab can sync no more afterwards.
+
+Limits of this version:
+
+- **Two tabs of one browser share one copy** in the browser's storage. Work done offline in a tab that is closed
+  before it synced can be overwritten by the other tab's next save. Online, both tabs send on the revision they
+  had, so nothing is lost on the server.
+- A merge after a long time apart may put aside a value that was not a real conflict, or bring back a label that
+  was removed: **Dismiss** drops such an aside.
+- A chat larger than `MAX_CHAT_MB` (32 MB with its attachments) stays on its device; the sync line names it.
+- A tab with the older page sees nothing new from the other devices until it is reloaded, while its own line may
+  still say it synced.
 
 ### Files on the server
 
@@ -168,14 +289,15 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 - `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
-waits to be merged. Once the server has deleted a chat, its files go after `FILES_GRACE_DAYS`. A chat a person deletes
+waits to be merged. Once a chat the server deleted has left its trash (deleted for good, or by the clean-up of the
+trash after `TRASH_DAYS`), its files go after `FILES_GRACE_DAYS`. A chat a person deletes
 in the page (its Delete, or Delete all chats) takes its files along sooner: once the server has the delete, that page
 removes them itself, also when it was offline at the delete, was loaded again since, or could not send the delete for a
 while (it keeps trying for `FILES_GRACE_DAYS`, at least a day). It removes the files its own copy of the chat used: a file another
 device added meanwhile (that device may still bring the chat back with it) is left to the rules here, and so is a file
 that another chat (a branch whose copies could not be made) still uses when it cannot get a copy of its own at the
-delete either. A delete that the page only infers (a chat gone from the browser's storage) or that came from another
-device leaves them to the rules here. The files of a chat
+delete either. A delete that came from another device leaves them to the rules here (and a chat gone from the
+browser's storage is no delete at all: the page takes it back from the server). The files of a chat
 the server does not know yet (one still being made) go 7 days after they were last sent. Files sent, or still being
 sent, after their chat was deleted go 7 days after they were last sent too, also with `FILES_GRACE_DAYS=0` (a device
 that had not heard of the delete may still bring the chat back). An upload that was never finished goes after 24
@@ -667,9 +789,12 @@ bash test/unit/sync-sim/mutants.sh
 
 runs the prototypes of two sync designs (`test/unit/sync-sim/a` and `c`): random histories of three devices and a
 server (`SIM_SEEDS=60000` for more than the 300 it runs by default), the scenarios and the rules tests, and the
-probes that found holes in them. Each probe shows its hole in the prototype, and has a safe twin that waits (todo)
-for the page's own sync rules. `mutants.sh` breaks one rule at a time in a copy outside the checkout and says which
-test notices; run it by hand after a change to the rules.
+probes that found holes in them. Each probe shows its hole in the prototype, and has a safe twin that runs on the
+page's own sync rules (`web/app/core/sync-rules.js`); the twins of `probe-C2` wait (todo) for version 2's store.
+`test/unit/sync-sim/p1` runs random histories of three devices on the page's rules against the server's, and
+`p1-model-page.test.mjs` runs `api/test/sync-v1.test.js` with the page's merges. `mutants.sh` breaks one rule at a
+time (of the prototypes, the server and the page) in a copy outside the checkout and says which test notices; run
+it by hand after a change to the rules.
 
 ```bash
 node --test api/test/unit/*.test.js api/test/api.test.js
@@ -678,6 +803,14 @@ node --test api/test/unit/*.test.js api/test/api.test.js
 checks the API: every part on its own with stand-ins, and the whole server from the outside over HTTP (sign-in,
 sync, shares, scheduled tasks, fetching pages, the road to the runner). `SLEUTEL_SLOW=1` adds the tests that wait
 for a real timer.
+
+```bash
+node --test api/test/sync-v1.test.js api/test/sync-v2.test.js
+```
+
+checks sync from the outside: what an API answers today's page and the page of this version, and what it keeps on
+disk (`sync-v1`), and the trash and its clean-up (`sync-v2`; one of its tests waits half a minute for the API's
+interval).
 
 ```bash
 node --test test/ui/*.test.js

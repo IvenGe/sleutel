@@ -10,16 +10,31 @@
 //      of its own with the page's modules;
 //   3. the decisions of core/sync.js: the page's own sync and the model run the same steps against the same pretend
 //      server of today (every request, the states, the events, the timers that wait, the notes and the chats).
-// The page here is the page of this checkout. While the page part of SYNC (P1) has not landed that is bae6b0b's page,
-// the page this server ships with. When it lands, the model stands for an old page as p0-model.mjs does for ed2a796:
-// point PAGE at bae6b0b's web/app then (git show bae6b0b:<path> into a folder), and this file keeps guarding the copy.
+// The page is bae6b0b's page, the page this server ships with, and no longer the page of this checkout: the page part of
+// SYNC (P1) changes the rules and the engine there, and the model stands for an old page now, as p0-model.mjs does for
+// ed2a796. bae6b0b's web/app is copied once out of git into a folder of its own (before), so this file keeps guarding
+// the copy; without git or that commit in the history (a shallow clone) its tests skip and say why.
 const test = require('node:test'), assert = require('node:assert/strict');
-const path = require('path'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
+const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process'), { pathToFileURL } = require('url');
 
-const ROOT = path.join(__dirname, '..', '..'), PAGE = path.join(ROOT, 'web', 'app');
+const ROOT = path.join(__dirname, '..', '..'), TODAY = 'bae6b0b';
 const MODEL = path.join(ROOT, 'test', 'helpers', 'p0-today.mjs'), OLD_MODEL = path.join(ROOT, 'test', 'helpers', 'p0-model.mjs');
 const load = f => import(pathToFileURL(f).href);
-const LIMIT = { timeout: 120000 };
+const SKIP = (() => {
+  try { execFileSync('git', ['-C', ROOT, 'cat-file', '-e', TODAY + '^{commit}'], { stdio: 'ignore' }); return false; }
+  catch { return `needs git and commit ${TODAY} (the page this model stands for) in the history of this checkout`; }
+})();
+const LIMIT = { timeout: 120000, skip: SKIP };
+// PAGE: the folder of bae6b0b's web/app, made before the first test and removed after the last.
+let COPY = null, PAGE = null;
+test.before(() => {
+  if (SKIP) return;
+  COPY = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-p0-page-'));
+  const tar = execFileSync('git', ['-C', ROOT, 'archive', TODAY, 'web/app'], { maxBuffer: 1 << 30 });
+  execFileSync('tar', ['-x', '-C', COPY], { input: tar });
+  PAGE = path.join(COPY, 'web', 'app');
+});
+test.after(() => { if (COPY) fs.rmSync(COPY, { recursive: true, force: true }); });
 
 // Runs script in a Node process of its own with the page's modules loaded, and gives back what it put in `out`.
 // preload: the browser storage when the page loads. The start gives: store (the storage), the page's modules, timers
@@ -170,7 +185,7 @@ const CASES = {
   wireSize: [[{ id: 'a', t: 'é' }]],
 };
 
-test('every rule of core/sync-merge.js gives the model\'s answer on fixed inputs', async () => {
+test('every rule of core/sync-merge.js gives the model\'s answer on fixed inputs', { skip: SKIP }, async () => {
   const page = await load(path.join(PAGE, 'core', 'sync-merge.js')), model = await load(MODEL);
   const missing = Object.keys(page).filter(k => typeof page[k] === 'function' && typeof model[k] !== 'function');
   assert.deepEqual(missing, [], 'the model has every rule the page has, by the same name');

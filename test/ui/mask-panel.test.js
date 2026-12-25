@@ -4,7 +4,7 @@
 // the model received, the last request the chat sent under the mask.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
+const probe = require('./sync-probe');
 const { stack, open, done } = require('./lib');
 
 let app, ui, start;
@@ -83,7 +83,7 @@ async function hold(pick) {
 
 /* ---- the server ---- */
 const until = async (fn, what, ms = 10000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 25)); } };
-const server = () => new Promise((resolve, reject) => { http.get(app.url + 'api/sync?since=0', r => { let s = ''; r.on('data', d => { s += d; }); r.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } }); }).on('error', reject); });
+const server = () => probe.serverCopy(app);      // read as a device of Release 1 reads it (test/ui/sync-probe.js)
 // The server's copy of the open chat, once it fits.
 async function stored(fits) {
   const id = await ui.sl(() => { window.__sl.sync.push(); return window.__sl.current().id; });
@@ -610,7 +610,7 @@ test('on a phone the panel fits and its buttons are at least 40px high', async (
 
 // The menu of a chat gets its line through the Lines for the merge (main.js is another package's file for now). Its
 // line has the name of the mask menu's line and of the panel, so that both ways in read the same.
-test('the panel opens from the menu of a chat', { todo: 'needs the main.js lines of linesForMerge' }, async () => {
+test('the panel opens from the menu of a chat', async () => {
   await fresh();
   await turn('say: Write to jan.peeters@voorbeeld.be today.');
   await ui.page.click('#topTitleBtn');
@@ -626,7 +626,7 @@ test('the panel opens from the menu of a chat', { todo: 'needs the main.js lines
 
 // A branch keeps what its chat sends as it is: the keep list of main.js setBranchFields gets maskKeep through the
 // Lines for the merge as well.
-test('a branch of a chat sends as it is what its chat sends as it is', { todo: 'needs the main.js lines of linesForMerge' }, async () => {
+test('a branch of a chat sends as it is what its chat sends as it is', async () => {
   await fresh();
   await turn('say: Write to jan.peeters@voorbeeld.be and an.claes@voorbeeld.be today.');
   await openHidden();
@@ -785,7 +785,7 @@ test('a large request shows its last 20 messages, and one sent without its instr
 
 // The reply's own request gets its instructions through chat/send.js, which is another package's file for now: its line
 // is in the Lines for the merge.
-test('the instructions of a reply are shown once the send.js line is merged', { todo: 'needs the send.js line of linesForMerge' }, async () => {
+test('the instructions of a reply are shown once the send.js line is merged', async () => {
   await fresh({ set: { mask: { words: ['Numonix'] }, system: 'Always sign as Numonix.' } });
   const last = await turn('say: Hello jan.peeters@voorbeeld.be.');
   await openHidden();

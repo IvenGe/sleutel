@@ -164,6 +164,7 @@ export const storedSig = (name, s) => typeof s.up === 'string' && s.up ? `${name
 // Every list of blocks a chat holds: those of its messages and of the other versions of its answers.
 function* contents(chat) {
   for (const m of chat.messages || []) {
+    if (!m || typeof m !== 'object') continue;
     if (Array.isArray(m.content)) yield m;
     for (const tail of m.versions || []) for (const v of tail || []) if (v && Array.isArray(v.content)) yield v;
   }

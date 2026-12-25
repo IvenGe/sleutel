@@ -32,6 +32,7 @@ const createSandbox = require('./lib/sandbox');
 const createClaudeRoute = require('./lib/claude-route');
 const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
+const createTrash = require('./lib/trash');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -42,30 +43,57 @@ const now = () => Date.now();
 const webFetch = (url, options) => fetch(url, options);
 const log = (...a) => console.error(...a);
 
+const started = now();      // when this process started: a pull tells the page (boot), and the repair tells its own temporary files by it
 const files = createFiles({ now, pid: process.pid });
+// The revisions of the knowledge files: one counter for the process. The records of an account (chats, settings,
+// projects) count their revisions in the account itself (its index, through accounts.change: SYNC-DESIGN 3.2).
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
-const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started: now() });
+const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started });
 const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
 const fileStore = createFileStore({ files, now, pid: process.pid });
 const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts.at, dirs: accounts.dirs, limits: config.files, now, log });
-// A deleted chat takes its public links with it, and its files once their grace is over (chat-files.js settles it
-// right after the delete); settings with encryption on take the commands out of the sandbox log.
-const storage = createStorage({ files, nextRev: revisions.next, lastRev: revisions.last, now, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); }, settingsSaved: audit.settingsSaved });
+// A deleted chat takes its public links with it (also one an old page deleted, which is kept aside as a proposal); it goes to the trash, which keeps its files while it can come back
+// (chat-files.js settles them right after the delete, and the hourly sweep once its trash entry is gone); settings with
+// encryption on take the commands out of the sandbox log. Every change goes through the account's change. Today's page
+// (unlabelled) is served as SYNC_OLD says, its uploads kept aside as proposals up to PROPOSALS_MAX_MB per account, and a
+// chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started,
+// and comes in pages of PAGE_MB (config.sync.page). GET /me tells the page the largest body (MAX_BODY_MB) and chat. A
+// trash entry removed for good (the plain ones, when the lock is turned on) no longer keeps the files of its chat:
+// they are settled as after a delete (chat-files.js: what is due goes, the rest at its time).
+const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
+  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id) });
+// The trash of deleted chats, for the page's Trash: listed, fetched to restore one, deleted for good (/api/v2/trash, served
+// to every account although version 2 is not: SYNC-DESIGN 3.4, design gap a). What was deleted TRASH_DAYS ago goes, and
+// past TRASH_MAX_MB the oldest (config.trash); the files of a chat whose entry went are settled as after its delete.
+const trash = createTrash({ files, accountAt: accounts.at, dirs: accounts.dirs, now, days: config.trash.days, maxBytes: config.trash.maxBytes, page: config.sync.page, log,
+  trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
 const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
 const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, nextRev: revisions.next, ask: models.ask, services: models.services, now, log, spent: spend.add });
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent: spend.add });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
+
+// The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
+// collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the
+// machine, not by what the container allows (Node 22 in a 384 MB container: a heap of 8 GB), so it would still hold
+// what one large body left when the next one comes, and three of them at once ended the API in such a container.
+// With node --expose-gc that is the collector; else V8's flag is set now and the collector taken from a new context;
+// where neither works, nothing is collected by hand (NODE_OPTIONS=--max-old-space-size helps from outside as well).
+const collect = (() => {
+  if (typeof global.gc === 'function') return global.gc;
+  try { require('v8').setFlagsFromString('--expose-gc'); const gc = require('vm').runInNewContext('gc'); return typeof gc === 'function' ? gc : null; } catch { return null; }
+})();
+if (!collect) log('the garbage of large bodies is left to the collector of garbage: this Node gives no way to call it (start it with --expose-gc)');
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
-const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody), findRoute: router.find, publicPages: [shares.publicPage],
+const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody, { collect }), findRoute: router.find, publicPages: [shares.publicPage],
   takesBytes: router.takesBytes });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
@@ -78,7 +106,15 @@ for (const route of claude.routes) router.add(...route);
 // at the start, before anyone can open them: who deleted a chat meant it to be gone, also for those with a link.
 const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
 if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
-if (config.scheduler) setInterval(() => tasks.tick().catch(e => log(e)), 30000);   // scheduled tasks: a round every half minute
+// The clean-up of the trash: once now, before anyone can list it; then from the interval below.
+trash.cleanUp();
+// Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), the clean-up of the trash once its hour
+// has come (also with NO_SCHEDULER: that stops the tasks, not the trash), and the shared links a delete could not take
+// back yet (shares.retry).
+setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); }, 30000);
+// A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
+// when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });
 http.createServer(listener(handle, log)).listen(config.port, () => {
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour.

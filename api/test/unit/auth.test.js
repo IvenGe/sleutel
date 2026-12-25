@@ -218,9 +218,8 @@ test('with DEV_EMAIL everyone is that address and nothing is checked', async () 
   assert.equal(cf.asked.length, 0);
 });
 
-test('GET /me tells the caller who they are', async () => {
+test('auth brings no route of its own: GET /me, which tells the caller who they are, is answered by the part of sync, which knows the lock, the limits and the trash besides (storage.js, SYNC-DESIGN 3.3)', async () => {
   const { auth } = setup();
-  const r = await call(auth, 'GET', '/me', { email: 'ann@example.com' });
-  assert.equal(r.status, 200); assert.deepEqual(r.body, { email: 'ann@example.com' });
-  assert.equal(r.bodyReads, 0);
+  assert.deepEqual(auth.routes, []);
+  assert.deepEqual(await call(auth, 'GET', '/me', { email: 'ann@example.com' }), { found: false });
 });

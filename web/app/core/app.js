@@ -1,4 +1,5 @@
 // The state of the app that its parts share.
+import { emit } from './events.js';
 
 // What the whole app works on and more than one part changes: the chats and projects in memory, which chat is
 // open, what is being sent. A part that only needs to read a value reads it here too.
@@ -13,5 +14,20 @@ export const app = {
   streaming: null,                         // { controller, chatId } while a reply comes in
   asking: 0,                               // the answers on their way of features/council.js askOnce (agents, Compare, canvas, plan)
   waiting: new Set(),                      // the ids of the chats whose command waits for Run or Skip (sandbox/tool.js)
+  busy: new Set(),                         // what keeps a chat busy besides its reply (holdChat below): {id, why}, one per reason
   labelFilter: undefined, showArchived: undefined, setTabNext: undefined,   // first set by the parts of the screen that use them
 };
+
+// A chat is busy (SYNC-DESIGN 5.7) while a reply streams into it (app.streaming) and while one of these holds it: 'edit'
+// a question of it is being edited (ui/versions.js), 'plan' its plan editor is open (features/plan.js), 'compare' a
+// compared answer is on its way (features/compare.js), 'title' its title is being made (chat/send.js). What another
+// device wrote of a busy chat waits (core/sync.js), so that nothing takes the place of the chat that is being worked on.
+export const chatBusy = id => (!!app.streaming && app.streaming.chatId === id) || [...app.busy].some(b => b.id === id);
+// Holds the chat with this id for one reason, and gives the function that lets it go (once; again does nothing). When the
+// last reason of the chat ends, 'chat-idle' is told with its id: what waited for it is taken in then (core/sync.js). The
+// end of a reply needs no word of its own: it saves the chat, which plans a round of sync anyway.
+export function holdChat(id, why) {
+  const hold = { id, why };
+  app.busy.add(hold);
+  return () => { if (app.busy.delete(hold) && !chatBusy(id)) emit('chat-idle', id); };
+}

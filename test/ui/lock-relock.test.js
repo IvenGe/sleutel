@@ -1,9 +1,10 @@
 'use strict';
 // The text of project files when the lock changes on another device, and when a lock change is cut short here. When
-// another device turns encryption on or changes the passphrase, this browser keeps no copy of that text readable while
-// it asks for the passphrase, also after a reload, and loses no file it held only under the passphrase from before (one
-// that never reached the server, or reached it sealed with that passphrase): it keeps and sends it up with the new one
-// once it is unlocked. A copy on the server that an older Sleutel left sealed with a passphrase that is gone is sent up
+// another device turns encryption on or changes the passphrase, this browser keeps the files as it had them while it asks
+// for the passphrase (readable when encryption was off here, as its chats are; sealed with the passphrase from before),
+// also after a reload: nothing is held in memory only (step L3b, hand-off (c) of fix-2a-lock-secrets). It loses no file it
+// held only under the passphrase from before (one that never reached the server, or reached it sealed with that
+// passphrase): it keeps and sends it up with the new one once it is unlocked. A copy on the server that an older Sleutel left sealed with a passphrase that is gone is sent up
 // again by a device that keeps the text, with encryption on or off, so that every device reads it again. And the lock
 // changed here: Encrypt followed by Lock now leaves no file readable on the server once unlocked, and a reload or Lock now
 // while Change passphrase is still reading the files changes nothing. With a Sleutel of its own (see lib.js):
@@ -43,6 +44,16 @@ async function settles(see, want, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (same(v) || Date.now() > end) return v; await sleep(150); }
 }
 const pull = u => u.sl(() => window.__sl.sync.pull());
+// Encryption went from the account (another device turned it off): device u follows by itself when the account's settings
+// carry the proof of it, sealed with the key u has (SYNC-DESIGN 6.6, step L3b); without it the lock is a choice (step L3a),
+// and u follows once the person answers Turn it off here.
+async function followOff(u) {
+  await until('encryption off here too', async () => {
+    await pull(u);
+    if (await u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account')) await u.page.click('#cfAlt');
+    return u.sl(() => !window.__sl.S.lock);
+  });
+}
 const push = u => u.sl(() => window.__sl.sync.push());
 const filesIn = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? filesIn(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const idOf = (u, name) => u.sl(n => { const p = window.__sl.projects.find(x => x.id === 'p-legal'), d = p && p.kb.find(x => x.name === n); return d ? d.id : ''; }, name);
@@ -143,29 +154,35 @@ async function unlockAfterPull(u, pass) {
 
 /* ================= the tests ================= */
 
-test('when another device turns encryption on, this browser keeps no readable text of the project files while it asks for the passphrase, also after a reload', async () => {
+// Step L3b: before, the text was taken out of this browser into the memory of the page while it asked (a reload then
+// lost a file that never reached the server); now it stays as it was until the passphrase is given, and is sealed then.
+test('when another device turns encryption on, this browser keeps the project files as it had them while it asks for the passphrase, also after a reload, and sealed once unlocked', async () => {
   await addFile(a, 'lease.txt', `${W.lease}: the lease ends in March.`); await push(a);
   await until('B to list the file', () => listed(b, 'lease.txt'));
   assert.deepEqual(await reads(b, [W.lease]), [W.lease], 'B reads it before');
   assert.deepEqual(await readableIn(b, [W.lease]), [W.lease], 'and keeps it readable, as encryption is off');
   await security(a, 'Encrypt with a passphrase'); await passphrase(a, P1, 'Encryption is on'); await push(a);
   await until('B to ask for the passphrase', async () => { await pull(b); return asked(b); });
-  assert.deepEqual(await settles(() => readableIn(b, [W.lease]), []), [], 'none of it can be read in the browser of B while it asks');
+  await sleep(1500);
+  assert.deepEqual(await readableIn(b, [W.lease]), [W.lease], 'B keeps it as it had it while it asks (encryption was off here)');
   await b.page.reload(); await b.page.waitForSelector('#unlock[open]');
-  assert.deepEqual(await readableIn(b, [W.lease]), [], 'nor after a reload');
+  assert.deepEqual(await readableIn(b, [W.lease]), [W.lease], 'also after a reload: nothing was only in memory');
   await unlock(b, P1);
   await until('the pull after unlocking', () => b.sl(() => window.__sl.sync.state() === 'ok'));
   assert.deepEqual(await settles(() => reads(b, [W.lease]), [W.lease]), [W.lease], 'and B reads it once unlocked');
-  assert.deepEqual(await readableIn(b, [W.lease]), [], 'kept sealed');
+  assert.deepEqual(await settles(() => readableIn(b, [W.lease]), []), [], 'kept sealed');
 });
 
 test('a file added while the server could not be reached is not lost when another device changes the passphrase: both read it once this device is unlocked with the new one', async () => {
+  // Changed with the repair of the no-function-lost lens: a file marked to go up now goes up again after each round that
+  // ends well, so the uploads stay failing until the other device has changed the passphrase.
   const back = await failUploads(b);
   await addFile(b, 'offline.txt', `${W.offline}: written on a train without a connection.`);
-  await back(); await push(b);
+  await push(b);
   assert.equal(await serverCopy(b, 'offline.txt'), 'none', 'it did not reach the server');
   await until('A to list the file', () => listed(a, 'offline.txt'));
   await security(a, 'Change passphrase'); await passphrase(a, P2, 'Encryption is on'); await push(a);
+  await back();
   await unlockAfterPull(b, P2);
   assert.deepEqual(await settles(() => reads(b, [W.offline]), [W.offline]), [W.offline], 'this device reads it');
   assert.equal(await settles(() => serverCopy(b, 'offline.txt'), 'sealed'), 'sealed', 'and sent it up sealed');
@@ -199,7 +216,7 @@ test('a copy on the server sealed with a passphrase that is gone is sealed again
 
 test('with encryption off, a copy on the server still sealed with a passphrase that is gone is sent up readable by a device that keeps the text, once it opened', async () => {
   await turnOff(a); await push(a);
-  await until('B to take encryption off', async () => { await pull(b); return b.sl(() => !window.__sl.S.lock); });
+  await followOff(b);
   await addFile(a, 'older.txt', `${W.older}: the boiler was serviced in April.`); await push(a);
   await until('B to list the file', () => listed(b, 'older.txt'));
   await leftOldSeal(a, 'older.txt');

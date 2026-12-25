@@ -6,8 +6,8 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sweep.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 // The tab says it is in the background: the page then asks the server for news only when a test says so.
@@ -46,15 +46,9 @@ async function heard(selector, p = page) {
   } finally { await cdp.detach().catch(() => {}); }
 }
 
-/* ---- the server, as another device of the same person reaches it ---- */
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const headers = body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {};
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
-const onServer = async id => { const r = (await api('GET', '/sync?since=0')).chats.find(c => c.data && c.data.id === id); return r ? r.data : null; };
+/* ---- the server, as another device of the same person reaches it: as a device of Release 1 (test/ui/sync-probe.js) ---- */
+const phone = () => probe.asDevice(app, 'phone');
+const onServer = id => probe.chatOnServer(app, id);
 // A mark on the first reply on screen; it is gone once the thread was drawn again.
 const mark = () => page.evaluate(() => { document.querySelector('#thread .msg-assistant').dataset.mark = 'before'; });
 const marked = () => page.evaluate(() => !!document.querySelector('#thread .msg-assistant[data-mark]'));
@@ -216,7 +210,8 @@ test('Copy under a reply is called Copied while it shows the check mark, also af
 /* ================= the boxes in which questions are edited ================= */
 
 // Two questions can be edited at once: both boxes stay, each in its place, with what was typed in it and the focus in
-// the one it was in, when the server sends a newer copy of the chat.
+// the one it was in, when the server has a newer copy of the chat. While a question is being edited the chat is busy
+// (SYNC-DESIGN 5.7): the copy waits until both boxes are done, and nothing is drawn again before that.
 test('two open edit boxes both stay when the server sends the chat back', async () => {
   await page.click('#newChat');
   await ui.say('say: Elms are rare.'); await ui.reply(/Elms are rare/);
@@ -232,10 +227,10 @@ test('two open edit boxes both stay when the server sends the chat back', async 
   // a newer copy from another device, with a new name
   await until('the chat on the server', async () => { const c = await onServer(elms); return !!c && c.messages.length === 4; });
   const theirs = await onServer(elms);
-  await api('POST', '/batch', { put: [{ ...theirs, title: 'Elms and firs', updatedAt: Date.now() + 1000 }] });
-  await mark(); await pullNews();
-  assert.equal(await page.textContent('#topTitle'), 'Elms and firs');
-  assert.equal(await marked(), false, 'the thread was drawn again');
+  await phone().put({ ...theirs, title: 'Elms and firs', updatedAt: Date.now() + 1000 });
+  await mark(); await page.evaluate(() => window.__sl.sync.pull());
+  assert.notEqual(await page.textContent('#topTitle'), 'Elms and firs', 'the copy of the other device waits while the boxes are open');
+  assert.equal(await marked(), true, 'nothing was drawn again');
   assert.deepEqual(await boxes(), typed, 'both boxes are kept, with what was typed');
 });
 
@@ -246,11 +241,14 @@ test('Cancel in one of two open edit boxes leaves the other one where it is', as
   assert.deepEqual((await boxes()).map(b => b.slice(0, 2)), [['say: Firs are dark green.', 2]]);
   await page.locator('#thread > .edit-box').getByRole('button', { name: 'Cancel' }).click();
   assert.equal(await editBox(), null);
+  // both boxes are done: the copy that waited comes, with the other device's name
+  await until('the name of the other device', async () => { await page.evaluate(() => window.__sl.sync.pull()); return (await page.textContent('#topTitle')) === 'Elms and firs'; });
 });
 
 // The box stands for the question it was opened on. Another version of an earlier question brings other questions after
-// it, on this device or from another one: the box goes then, also when a question stands in its place, and what was
-// typed is not sent as an edit of that question.
+// it: the box goes then, also when a question stands in its place, and what was typed is not sent as an edit of that
+// question. Another device's copy that shows another version waits while the box is open (SYNC-DESIGN 5.7), and comes
+// once the box is done.
 test('an edit box goes when an earlier question shows another version', async () => {
   await page.click('#newChat');
   await ui.say('say: Oaks are tall.'); await ui.reply(/Oaks are tall/);
@@ -278,10 +276,14 @@ test('an edit box goes when an earlier question shows another version', async ()
   await editSecond();
   await until('the chat on the server', async () => { const c = await onServer(oaks); return !!c && c.messages[0].vi === 1; });
   const theirs = await page.evaluate(async c => { const { stepVersion } = await import('/app/chat/versions.js'); stepVersion(c, 0, -1); return c; }, await onServer(oaks));
-  await api('POST', '/batch', { put: [{ ...theirs, updatedAt: Date.now() + 1000 }] });
-  await mark(); await pullNews();
-  assert.equal(await marked(), false);
-  assert.equal(await editBox(), null, 'the box went with its question');
+  await phone().put({ ...theirs, updatedAt: Date.now() + 1000 });
+  await mark(); await page.evaluate(() => window.__sl.sync.pull());
+  assert.equal(await marked(), true, 'nothing was drawn again while the box is open');
+  assert.equal((await editBox()).text, 'say: Beeches are grey.', 'the box stays, with what was typed');
+  assert.deepEqual(await questions(), ['say: Oaks are old. (2/2)', 'say: Beeches are smooth.']);
+  await page.press('#thread > .edit-box textarea', 'Escape');
+  await until('the version of the other device', async () => { await page.evaluate(() => window.__sl.sync.pull()); return (await questions())[0] === 'say: Oaks are tall. (1/2)'; });
+  assert.equal(await editBox(), null);
   assert.match(await page.locator('#thread > .msg-user').nth(1).textContent(), /Birches are white/);
   assert.deepEqual(await questions(), ['say: Oaks are tall. (1/2)', 'say: Birches are white.']);
 });

@@ -137,11 +137,11 @@ function namings(src) {
 }
 
 // The modules that may name the store, and the reason: secrets.js says which secrets there are, settings.js reads the
-// settings, local.js writes this browser's copy (and drops them without a lock), sync.js and sync-merge.js merge them,
+// settings, local.js writes this browser's copy (and drops them without a lock), sync.js and sync-rules.js merge them,
 // wire.js seals them, passwords.js is the one way every other module reads and changes them.
-const MAY_NAME = ['core/secrets.js', 'core/settings.js', 'core/local.js', 'core/sync.js', 'core/sync-merge.js', 'core/wire.js', 'core/passwords.js'];
+const MAY_NAME = ['core/secrets.js', 'core/settings.js', 'core/local.js', 'core/sync.js', 'core/sync-rules.js', 'core/wire.js', 'core/passwords.js'];
 
-test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/sync-merge.js, core/wire.js and core/passwords.js name the property passwords', () => {
+test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/sync-rules.js, core/wire.js and core/passwords.js name the property passwords', () => {
   const naming = {};
   for (const f of files) {
     let code;
@@ -154,7 +154,7 @@ test('only core/secrets.js, core/settings.js, core/local.js, core/sync.js, core/
   assert.deepEqual(others, [], 'modules that name the saved passwords themselves:\n' + others.map(f => `  ${f}  ${naming[f].join(' | ')}`).join('\n') +
     '\nRead and change them through core/passwords.js (listItems, putItem, dropItem, ...) instead.');
   // The store is found where it is made and used, so the search above searched.
-  for (const f of ['core/secrets.js', 'core/sync-merge.js', 'core/sync.js', 'core/wire.js', 'core/passwords.js']) assert.ok(naming[f], `${f} names them, but was not found to`);
+  for (const f of ['core/secrets.js', 'core/sync-rules.js', 'core/sync.js', 'core/wire.js', 'core/passwords.js']) assert.ok(naming[f], `${f} names them, but was not found to`);
 });
 
 test('the search for the property passwords finds every form of it, and not the word in texts, comments or other names', () => {
@@ -225,12 +225,14 @@ function device(script, preload = {}) {
       if (o.body !== undefined) server.bodies.push({ where: m[1], body: String(o.body) });
       const [, where, query] = m;
       if (where === '/me') return reply(200, { email: 'me@example.com' });
+      // As the server of Release 1 answers a labelled pull: the settings or projects a tab wrote itself come to that tab as
+      // same, without their data (no echo); another device's write (set straight into server.blobs) comes with its data.
       if (where === '/sync') {
-        const since = Number(new URLSearchParams(query).get('since')) || 0, r = { now: server.rev, chats: [], deleted: [] };
-        for (const n of ['settings', 'projects']) if (server.blobs[n] && server.blobs[n].rev > since) r[n] = server.blobs[n];
+        const q = new URLSearchParams(query), since = Number(q.get('since')) || 0, r = { now: server.rev, chats: [], deleted: [] };
+        for (const n of ['settings', 'projects']) if (server.blobs[n] && server.blobs[n].rev > since) r[n] = server.blobs[n].by && server.blobs[n].by === q.get('tab') ? { rev: server.blobs[n].rev, same: 1 } : server.blobs[n];
         return reply(200, r);
       }
-      if (method === 'PUT' && (where === '/settings' || where === '/projects')) { server.blobs[where.slice(1)] = { rev: ++server.rev, data: JSON.parse(o.body).data }; return reply(200, { rev: server.rev }); }
+      if (method === 'PUT' && (where === '/settings' || where === '/projects')) { const b = JSON.parse(o.body); server.blobs[where.slice(1)] = { rev: ++server.rev, data: b.data, by: b.tab }; return reply(200, { rev: server.rev }); }
       if (method === 'POST' && where === '/batch') return reply(200, { revs: {}, now: server.rev });
       return reply(404, { error: 'not here' });
     };
@@ -239,7 +241,7 @@ function device(script, preload = {}) {
     const { on } = await import(${url('core/events.js')});
     const { LS_VAULT } = await import(${url('core/vault.js')});
     const { emptySecrets, withoutSecrets } = await import(${url('core/secrets.js')});
-    const { syncedSettings } = await import(${url('core/sync-merge.js')});
+    const { syncedSettings } = await import(${url('core/sync-rules.js')});
     const { wireSettings } = await import(${url('core/wire.js')});
     const { saveSettings } = await import(${url('core/save.js')});
     const { SYNC } = await import(${url('core/sync.js')});
@@ -253,6 +255,14 @@ function device(script, preload = {}) {
       return { key, lock: { salt, check: await seal.seal({ ok: true }, key) } };
     }
     async function lockOn() { const { key, lock } = await keyFor('a made-up passphrase'); app.vaultKey = key; S.lock = lock; saveSettings(); return key; }
+    // The answers to the questions of a lock that changed elsewhere, as ui/lock.js gives them (SYNC-DESIGN 6.6): the
+    // passphrase of the account's lock taken (what is here sealed under it), or encryption turned off here too.
+    const lockTold = { asked: [], choice: [] }; on('passphrase-needed', a => lockTold.asked.push(a.action)); on('lock-choice', a => lockTold.choice.push(a.action));
+    const takeLock = (key, lock) => { app.vaultKey = key; S.lock = lock; saveSettings(); SYNC.lockAnswered(); };
+    async function offHereToo() {
+      const V = await import(${url('core/vault.js')}), key = app.vaultKey;
+      P.dropAllPasswords(); delete S.lock; saveSettings(); V.removeVault(); V.forgetKey(); SYNC.lockAnswered(key);
+    }
     const settled = () => new Promise(done => setTimeout(done, 300));
   `;
   const end = `\nprocess.stdout.write(JSON.stringify(out) + '\\n', () => process.exit(0));`;
@@ -430,22 +440,28 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
     told = replaced.length; await SYNC.pull(); await SYNC.push();
     steps.keepSame = { told: replaced.length - told, here: ids(S.passwords) };
 
-    // 6. 'relock': the passphrase was changed on the other device, which added B4. This device cannot open that vault:
-    // it merges nothing, keeps what it has aside (the settings hold none of it while it is locked), writes nothing
-    // readable and sends nothing until it is unlocked.
+    // 6. The passphrase was changed on the other device, which added B4 (SYNC-DESIGN 6.6, p1Lock: ask-changed). This
+    // device cannot open that vault: it asks for the new passphrase, merges nothing, keeps what it has as it is (sealed in
+    // its vault, readable nowhere) and sends nothing until it is answered.
     const other = await keyFor('another made-up passphrase');
     await otherSends({ items: [B1, { id: 'b4', kind: 'login', name: 'B4', pass: 'zq-fake-b4', updatedAt: clock }], gone: [] }, { lock: other.lock }, other.key);
-    before = puts(); await SYNC.pull(); await SYNC.push();
-    steps.relock = { here: ids(S.passwords), paused: SYNC.paused(), sent: puts() - before, vault: store.has(LS_VAULT), local: [...store.values()].join('\\n').includes(${JSON.stringify(MARK)}) };
-    // Unlocked with the new passphrase (as ui/lock.js does it): the next pull merges what this device kept with the
-    // server's vault and sends the result, sealed with the new key.
-    app.vaultKey = other.key;
+    before = puts(); await SYNC.pull(); await SYNC.push(); await settled();
+    steps.relock = { here: ids(S.passwords), paused: SYNC.paused(), asked: lockTold.asked, lock: S.lock.salt !== other.lock.salt, sent: puts() - before, vault: store.has(LS_VAULT),
+      local: [...store.values()].join('\\n').includes(${JSON.stringify(MARK)}) };
+    // The new passphrase given (as ui/lock.js takes it): the next pull merges what this device kept with the server's
+    // vault and sends the result, sealed with the new key.
+    takeLock(other.key, other.lock);
     await SYNC.pull(); await SYNC.push();
     steps.unlocked = { here: ids(S.passwords), server: ids(await onServer(other.key)) };
 
     // 7. Encryption turned off on the other device: its settings come without a lock (and, as no device should send
-    // them, with saved passwords in the open). This device drops its saved passwords and takes none.
+    // them, with saved passwords in the open). This device does not follow by itself (p1Lock: follow, asked as a choice
+    // until a proof says it may): it keeps its lock and takes nothing. Turned off here too, as the person chooses, it drops
+    // its saved passwords and takes none.
     server.blobs.settings = { rev: ++server.rev, data: { ...(({ lock, vault, ...rest }) => rest)(readable()), passwords: { items: [{ id: 'x', name: 'X', pass: 'zq-alien-pass' }], gone: [] } } };
+    await SYNC.pull(); await SYNC.push(); await settled();
+    steps.follow = { choice: lockTold.choice, lock: !!S.lock, key: !!app.vaultKey, here: ids(S.passwords) };
+    await offHereToo();
     await SYNC.pull(); await SYNC.push(); await settled();
     steps.off = { has: 'passwords' in S, lock: !!S.lock, key: !!app.vaultKey, vault: store.has(LS_VAULT), push: JSON.stringify(await wireSettings()) };
     out.steps = steps;
@@ -462,9 +478,11 @@ test('sync with a pretend server: saved passwords are merged on mix, take and ke
   assert.deepEqual([s.keep.b1, s.keep.spend, s.keep.told], ['zq-fake-b1-new', { total: 0.25 }, 1], 'keep: its change too, and this device\'s settings go up');
   assert.deepEqual([s.keep.server, s.keep.local], [['A1', 'B1', 'B2', 'B3'], ['A1', 'B1', 'B2', 'B3']], 'keep: on the server and in this browser\'s vault');
   assert.deepEqual(s.keepSame, { told: 0, here: ['A1', 'B1', 'B2', 'B3'] }, 'keep: nothing gained, nothing told');
-  assert.deepEqual(s.relock, { here: [], paused: true, sent: 0, vault: false, local: false }, 'relock: none in the settings while locked');
+  assert.deepEqual(s.relock, { here: ['A1', 'B1', 'B2', 'B3'], paused: false, asked: ['ask-changed'], lock: true, sent: 0, vault: true, local: false },
+    'another passphrase: asked, nothing merged or sent, everything kept as it was, sealed');
   assert.deepEqual([s.unlocked.here, s.unlocked.server], [['A1', 'B1', 'B2', 'B3', 'B4'], ['A1', 'B1', 'B2', 'B3', 'B4']], 'unlocked: the items of both');
-  assert.deepEqual([s.off.has, s.off.lock, s.off.key, s.off.vault], [false, false, false, false], 'encryption off: no saved passwords, lock, key or vault');
+  assert.deepEqual(s.follow, { choice: ['follow'], lock: true, key: true, here: ['A1', 'B1', 'B2', 'B3', 'B4'] }, 'encryption off elsewhere: asked, nothing followed by itself');
+  assert.deepEqual([s.off.has, s.off.lock, s.off.key, s.off.vault], [false, false, false, false], 'encryption off here too: no saved passwords, lock, key or vault');
   for (const [where, text] of [['the browser storage', out.local], ['a push', s.off.push], ...out.readableBodies.map((b, i) => [`the readable part of request ${i + 1}`, b])]) {
     assert.ok(!text.includes(MARK) && !text.includes('zq-alien'), `a made-up password is readable in ${where}`);
   }
@@ -589,33 +607,51 @@ test('the app locked while the answer of a pull or of a push is on its way: none
   assert.deepEqual(push.unlocked.projects, ['Mine', 'Theirs'], 'push: once unlocked, the other device\'s project is here');
 });
 
-test('a device that joins an account whose vault an older version sealed, without the addresses, keeps those of the account: it sends no empty ones, and the vault gets them', LIMIT, () => {
+// Hand-off (b) of fix-2a-lock-secrets, step L3b: whoever can write the readable settings without the passphrase could have
+// put those addresses there, next to a vault an older version sealed (or put back). Before, this device took them and sent
+// its keys there at once. Now it still takes them (it sends no empty ones, nothing of the account is lost), but sends them
+// no key and nothing else until the person confirms them; only then are they sealed into the vault, with the signature of
+// the readable addresses (addrSig), so that every device knows them vouched for.
+test('a device that joins an account whose vault an older version sealed, without the addresses, keeps those of the account, sends no empty ones, and no key goes to them until the person confirms them; then the vault gets them', LIMIT, () => {
   const out = device(`
+    const { ready, keyOf } = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core', 'settings.js')).href)});
+    const R = await import(${JSON.stringify(pathToFileURL(path.join(APP, 'core', 'sync-rules.js')).href)});
+    const unconfirmed = []; on('addresses-unconfirmed', a => unconfirmed.push(a));
     const { key, lock } = await keyFor('a made-up passphrase'), at = l => [l.localUrl, (l.services || []).map(s => s.base)];
     const empty = { keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } };
     const services = [{ id: 'own-a1', name: 'Example AI', base: 'https://ai.example.test/v1' }];
     server.blobs.settings = { rev: ++server.rev, data: { ...empty, theme: 'light', localUrl: 'http://127.0.0.1:11434/v1', services, lock,
       vault: await seal.seal({ ...empty, keys: { 'own-a1': 'sk-test-own' } }, key) } };
-    await SYNC.init();                                                  // the lock is taken, and the passphrase asked
-    out.locked = { paused: SYNC.paused(), here: at(S) };
-    app.vaultKey = key; await SYNC.pull(); await SYNC.push();           // unlocked (ui/lock.js), and in step
-    const d = server.blobs.settings.data;
-    out.unlocked = { here: at(S), key: S.keys['own-a1'], readable: at(d), vault: at(await seal.unseal(d.vault, key)) };
+    await SYNC.init();                                                  // the passphrase of the account's lock is asked, nothing taken
+    out.locked = { asked: lockTold.asked, here: at(S) };
+    takeLock(key, lock); await SYNC.pull(); await SYNC.push();          // the passphrase given (ui/lock.js), and in step
+    let d = server.blobs.settings.data, v = await seal.unseal(d.vault, key);
+    out.unlocked = { here: at(S), key: S.keys['own-a1'], sent: [keyOf('own-a1'), ready('local')], told: unconfirmed.length,
+      readable: at(d), vault: at(v), sig: 'addrSig' in v };
+    SYNC.confirmAddresses(); await SYNC.push();                          // the person confirms them (ui/lock.js)
+    d = server.blobs.settings.data; v = await seal.unseal(d.vault, key);
+    out.confirmed = { sent: [keyOf('own-a1'), ready('local')], vault: at(v), sig: v.addrSig === R.addressSig(d), mark: '_unconfirmed' in S };
   `, { 'sleutel.account': 'me@example.com' });
   const account = ['http://127.0.0.1:11434/v1', ['https://ai.example.test/v1']];
-  assert.deepEqual(out.locked, { paused: true, here: account }, 'locked: the addresses of the account, as the server sent them');
-  assert.deepEqual(out.unlocked, { here: account, key: 'sk-test-own', readable: account, vault: account }, 'unlocked: here, on the server, and sealed in its vault');
+  assert.deepEqual(out.locked, { asked: ['ask-on'], here: ['', []] }, 'asked: nothing of the account is taken before its passphrase is given');
+  assert.deepEqual(out.unlocked, { here: account, key: 'sk-test-own', sent: ['', false], told: 1, readable: account, vault: [null, []], sig: false },
+    'unlocked: here and on the server as they were, but no key goes to them, and the vault does not vouch for them');
+  assert.deepEqual(out.confirmed, { sent: ['sk-test-own', true], vault: account, sig: true, mark: false }, 'confirmed: the keys go there, and the vault holds them');
 });
 
-test('the account\'s lock wins over settings changed here: a device that missed encryption being turned on, changed or off follows it, and a lock changed here still goes up', LIMIT, () => {
+// SYNC-DESIGN 6.6 (p1Lock, step L3a): a device that missed encryption being turned on asks for the passphrase and keeps
+// everything it has, takes nothing and sends nothing until it is given; one that missed it being turned off asks too
+// (it never follows a lock that went from the readable settings by itself), and follows once the person chooses so.
+test('the account\'s lock wins over settings changed here: a device that missed encryption being turned on, changed or off asks and sends nothing over it, and a lock changed here still goes up', LIMIT, () => {
   const out = device(`${VAULT_OF}
-    const steps = {}, asked = []; on('passphrase-needed', () => asked.push(1));
+    const steps = {}, asked = lockTold.asked;
     const lockOnServer = () => { const l = server.blobs.settings.data.lock; return l ? l.salt : 'none'; };
     const holds = async k => (await seal.unseal(server.blobs.settings.data.vault, k)).passwords.items.map(x => x.name);
     await SYNC.init(); await SYNC.push();                       // this device syncs, without encryption
 
     // 1. Another device turns encryption on and saves two passwords. This device changes a setting before it pulls:
-    // its push takes the lock in first, and asks for the passphrase instead of sending its settings over the lock.
+    // its push looks at the lock first, and asks for the passphrase instead of sending its settings over the lock. It
+    // keeps its own setting until then.
     const other = await keyFor('another made-up passphrase');
     const { vault: none, ...readable } = server.blobs.settings.data;
     server.blobs.settings = { rev: ++server.rev, data: { ...withoutSecrets(readable), lock: other.lock,
@@ -623,12 +659,12 @@ test('the account\'s lock wins over settings changed here: a device that missed 
         { id: 'o2', kind: 'note', name: 'O2', note: 'zq-fake-o2', updatedAt: 1 }], gone: [] }, other.key) } };
     let before = puts().length;
     S.theme = 'light'; saveSettings(); await later();
-    steps.turnedOn = { sent: puts().length - before, paused: SYNC.paused(), asked: asked.length, here: S.lock && S.lock.salt === other.lock.salt, theme: S.theme,
+    steps.turnedOn = { sent: puts().length - before, paused: SYNC.paused(), asked: [...asked], here: !!S.lock, theme: S.theme,
       server: lockOnServer() === other.lock.salt, items: await holds(other.key) };
 
-    // 2. Unlocked with that passphrase (as ui/lock.js does), it syncs again.
-    app.vaultKey = other.key; await SYNC.pull(); await SYNC.push();
-    steps.unlocked = { here: P.listItems().map(x => x.name), paused: SYNC.paused() };
+    // 2. That passphrase given (as ui/lock.js takes it), it syncs again: the change made here gives way to the account's.
+    takeLock(other.key, other.lock); await SYNC.pull(); await SYNC.push();
+    steps.unlocked = { here: P.listItems().map(x => x.name), paused: SYNC.paused(), theme: S.theme, server: server.blobs.settings.data.theme };
 
     // 3. The passphrase is changed here (as ui/lock.js does), and a pull comes before the push: the new lock goes up.
     const mine = await keyFor('a third made-up passphrase');
@@ -636,12 +672,15 @@ test('the account\'s lock wins over settings changed here: a device that missed 
     await SYNC.pull(); await later();
     steps.changedHere = { server: lockOnServer() === mine.lock.salt, items: await holds(mine.key), paused: SYNC.paused() };
 
-    // 4. Another device turns encryption off, while what this device spent waits to go up: it stays off, and the
-    // saved passwords go here too.
+    // 4. Another device turns encryption off, while what this device spent waits to go up: this device asks (it does
+    // not follow by itself) and sends nothing; turned off here too, as the person chooses, it stays off, and the saved
+    // passwords go here too.
     const { lock: l4, vault: v4, ...rest } = server.blobs.settings.data;
     server.blobs.settings = { rev: ++server.rev, data: { ...rest, theme: 'dark' } };
     before = puts().length;
     S.spend = { total: 1 }; saveSettings(); await later();
+    steps.askedOff = { choice: lockTold.choice, sent: puts().length - before, here: !!S.lock, server: lockOnServer() };
+    await offHereToo(); await later();
     steps.turnedOff = { server: lockOnServer(), sent: puts().slice(before).map(d => [!!d.lock, 'passwords' in d]), here: !!S.lock, has: 'passwords' in S,
       key: !!app.vaultKey, vault: store.has(LS_VAULT) };
 
@@ -658,9 +697,10 @@ test('the account\'s lock wins over settings changed here: a device that missed 
     out.steps = steps;
   `, { 'sleutel.account': 'me@example.com' });
   const s = out.steps;
-  assert.deepEqual(s.turnedOn, { sent: 0, paused: true, asked: 1, here: true, theme: 'dark', server: true, items: ['O1', 'O2'] },
-    'turned on elsewhere: nothing sent, the lock and the saved passwords stay on the server, the passphrase is asked, and the change made here gives way');
-  assert.deepEqual(s.unlocked, { here: ['O1', 'O2'], paused: false }, 'once unlocked, the saved passwords are here');
+  assert.deepEqual(s.turnedOn, { sent: 0, paused: false, asked: ['ask-on'], here: false, theme: 'light', server: true, items: ['O1', 'O2'] },
+    'turned on elsewhere: nothing sent, the lock and the saved passwords stay on the server, the passphrase is asked, and nothing here is removed or taken');
+  assert.deepEqual(s.unlocked, { here: ['O1', 'O2'], paused: false, theme: 'dark', server: 'dark' }, 'once the passphrase is given, the saved passwords are here, and the change made here gave way');
+  assert.deepEqual(s.askedOff, { choice: ['follow'], sent: 0, here: true, server: 'none' }, 'turned off elsewhere: asked, and nothing sent over it');
   assert.deepEqual(s.changedHere, { server: true, items: ['O1', 'O2'], paused: false }, 'a passphrase changed here goes up, with the saved passwords sealed with it');
   assert.deepEqual(s.turnedOff, { server: 'none', sent: [[false, false]], here: false, has: false, key: false, vault: false },
     'turned off elsewhere: it stays off, nothing sealed or saved is left here, and no lock goes back up');
@@ -678,9 +718,9 @@ test('a page from before kept no note of the server\'s lock: the lock this devic
     server.blobs.settings = { rev: 10, data: { theme: 'dark', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, lock: other.lock,
       vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 }], gone: [] }, other.key) } };
     await SYNC.init(); await later();
-    out.after = { paused: SYNC.paused(), here: !!S.lock && S.lock.salt === other.lock.salt, sent: puts().length, server: !!server.blobs.settings.data.lock };
+    out.after = { asked: lockTold.asked, here: !!S.lock, sent: puts().length, server: !!server.blobs.settings.data.lock };
   `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light' }), [A + 'sync.v1']: OLD_META });
-  assert.deepEqual(out.after, { paused: true, here: true, sent: 0, server: true }, 'without a lock here: the account\'s lock is taken, nothing is sent');
+  assert.deepEqual(out.after, { asked: ['ask-on'], here: false, sent: 0, server: true }, 'without a lock here: the account\'s passphrase is asked, nothing is sent');
   // With the same lock as the server's, unlocked, and a change waiting: the change goes up as before (keep).
   const LOCK = { salt: 'c2FtZSBzYWx0IGhlcmU=', check: { iv: 'aXY=', data: 'ZGF0YQ==' } };
   const same = device(`${VAULT_OF}
@@ -689,7 +729,43 @@ test('a page from before kept no note of the server\'s lock: the lock this devic
     server.blobs.settings = { rev: 10, data: { theme: 'dark', keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] }, lock: ${JSON.stringify(LOCK)},
       vault: await vaultOf({ items: [{ id: 'o1', kind: 'login', name: 'O1', pass: 'zq-fake-o1', updatedAt: 1 }], gone: [] }, app.vaultKey) } };
     await SYNC.init(); await later();
-    out.after = { paused: SYNC.paused(), sent: puts().map(d => [d.theme, d.lock.salt]), here: P.listItems().map(x => x.name) };
-  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light', lock: LOCK }), [A + 'sync.v1']: OLD_META });
-  assert.deepEqual(same.after, { paused: false, sent: [['light', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
+    out.after = { paused: SYNC.paused(), sent: puts().map(d => [d.theme, d.name, d.lock.salt]), here: P.listItems().map(x => x.name) };
+  `, { 'sleutel.account': 'me@example.com', [A + 'settings.v1']: JSON.stringify({ theme: 'light', name: 'Made here', lock: LOCK }), [A + 'sync.v1']: OLD_META });
+  // Since Release 1 settings changed here are merged with the server's without a base (merge3): what only this device
+  // has goes up, and a switch both have gives way to the server's (SYNC-DESIGN 11.2 item 6); before, the whole settings
+  // here went up over the server's.
+  assert.deepEqual(same.after, { paused: false, sent: [['dark', 'Made here', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
+});
+
+// Repair, lock-secrets lens (finding H1, linesForMerge J1 of step G2, decision 9(c)). What a settings merge kept aside
+// (S.asides) can hold a key's full value; with encryption on it belongs to the sealed part (SYNC-DESIGN 4.1). Seen failing
+// before the cure: the vault of this browser and of a push held no asides (a reload lost them: Kept aside said "Nothing is
+// kept aside."), and emptySecrets left them in memory at Lock now, from where "I do not know the previous passphrase"
+// wrote them readable into the settings of this browser.
+const SECRETS_URL = pathToFileURL(path.join(APP, 'core', 'secrets.js')).href;
+test('what a merge kept aside goes sealed with the secrets: the vault and a push carry it, nothing readable does, and an opened vault gives it back', LIMIT, () => {
+  const out = device(`
+    const { secretsFrom } = await import(${JSON.stringify(SECRETS_URL)});
+    await lockOn();
+    S.asides = [{ id: 'a1', at: 1, dev: 'd', path: 'keys.openai', value: 'sk-test-zq-fake-aside', why: 'both' }, { id: 'a2', dismissed: 5 }];
+    saveSettings(); await settled();
+    const push = await wireSettings(), { vault, ...readable } = push;
+    out.readable = JSON.stringify(readable);
+    out.sealed = (await seal.unseal(vault, app.vaultKey)).asides;
+    const kept = await seal.unseal(JSON.parse(store.get(LS_VAULT)), app.vaultKey);
+    out.localVault = kept.asides;
+    out.local = [...store.entries()].filter(([k]) => k !== LS_VAULT).map(([, v]) => v).join('\\n');
+    out.emptied = emptySecrets(S).asides; out.without = JSON.stringify(withoutSecrets(S));
+    out.back = secretsFrom(kept).asides;
+    out.none = 'asides' in secretsFrom({ keys: {} });
+  `);
+  const want = [{ id: 'a1', at: 1, dev: 'd', path: 'keys.openai', value: 'sk-test-zq-fake-aside', why: 'both' }, { id: 'a2', dismissed: 5 }];
+  assert.deepEqual(out.sealed, want, 'a push carries them sealed');
+  assert.deepEqual(out.localVault, want, 'the vault of this browser keeps them');
+  assert.deepEqual(out.back, want, 'an opened vault gives them back');
+  assert.equal(out.none, false, 'a vault without them leaves those of the settings as they are');
+  assert.deepEqual(out.emptied, [], 'the readable settings carry none (and Lock now empties them)');
+  for (const [where, text] of Object.entries({ 'the readable part of a push': out.readable, 'the browser storage': out.local, 'withoutSecrets(S)': out.without })) {
+    assert.ok(!text.includes('zq-fake-aside'), `the value kept aside is readable in ${where}`);
+  }
 });

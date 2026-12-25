@@ -11,6 +11,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 before(async () => {
@@ -22,6 +23,8 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 const S = (fn, arg) => ui.sl(fn, arg);
 // What another device of the same person does, straight at the server.
 const api = (method, route, body) => fetch(app.url + 'api' + route, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined }).then(r => r.json());
+// Its chats and settings go up as a device of Release 1 sends them (test/ui/sync-probe.js).
+const phone = () => probe.asDevice(app, 'phone');
 // The text of the toast that shows, or '' when none does.
 const toastText = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
 // The menu that is open, a line per row: '! …' for the text above its lines, '# …' for a heading, '= …' for the note
@@ -145,20 +148,12 @@ test('Ctrl+Shift+O, and another chat, close a menu of the message box that was o
   assert.deepEqual(await now(), { menu: false, open: first });
 });
 
-// The page pulls the settings from the server every 30 s, and a pull that follows a change of this device brings its own
-// settings back as new objects (core/sync.js). This does the same at once; it says whether the agents are new objects.
-// The change is another one each time, as settings the server has already got do not go up again; and a push or pull
-// asked for while sync is busy waits for later, so it is asked again until the pull has been.
-const pullBack = () => S(async () => {
-  const sl = window.__sl, was = sl.S.council.agents[0];
-  for (let i = 0; i < 20 && sl.S.council.agents[0] === was; i++) {
-    const more = window.__more = (window.__more || 0) + 256;
-    sl.S.maxTokens += more; sl.saveSettings(); await sl.sync.push(); await sl.sync.pull();
-    sl.S.maxTokens -= more; sl.saveSettings();
-    if (sl.S.council.agents[0] === was) await new Promise(r => setTimeout(r, 300));
-  }
-  return sl.S.council.agents[0] !== was;
-});
+// The page pulls the settings from the server every 30 s, and a pull that brings settings another device changed can put
+// new objects in place of the ones a menu holds (core/sync.js). This does the same at once: another device changes a
+// harmless field of the first agent (the server of Release 1 brings no echo of what this page sent itself), and the
+// page pulls; it says whether the first agent is a new object then (test/ui/sync-probe.js anew, which asks again while
+// sync is busy).
+const pullBack = () => probe.anew(app, ui, { list: 'council.agents' });
 // A model picked in an agent's menu goes to the agent as the settings hold it now: the menu may have stayed open across a
 // pull. Before, the choice went to the old object, which the settings no longer held, while the menu showed it checked.
 test('a model picked in an agent’s menu after a sync pull is the model of that agent', async () => {
@@ -193,7 +188,7 @@ test('a project picked after a sync pull goes to the chat as it is kept now', as
   // device sends meanwhile can come back first, so the renamed one goes again until the pull has taken it.
   const renamed = await S(() => ({ ...JSON.parse(JSON.stringify(window.__sl.current())), title: 'Roses, as named on the phone', updatedAt: Date.now() + 1000 }));
   for (let i = 0; i < 20 && await S(() => window.__sl.current().title !== 'Roses, as named on the phone'); i++) {
-    await api('POST', '/batch', { put: [renamed] });
+    await phone().put(renamed);
     await S(async () => { await window.__sl.sync.pull(); await new Promise(r => setTimeout(r, 200)); });
   }
   assert.deepEqual(await S(() => [window.__sl.current() !== window.__menuChat, window.__sl.current().title]), [true, 'Roses, as named on the phone'],
@@ -213,7 +208,7 @@ test('a project picked for a chat that another device deleted meanwhile says so'
   // Another device deletes the chat. A copy that this device sends meanwhile (with the name it gave the chat) brings it
   // back on the server, so the delete goes again until the pull has taken the chat away.
   for (let i = 0; i < 20 && await S(id => window.__sl.chats.some(c => c.id === id), id); i++) {
-    await api('POST', '/batch', { del: [id] });
+    await phone().del(id);
     await S(async () => { await window.__sl.sync.pull(); await new Promise(r => setTimeout(r, 200)); });
   }
   assert.deepEqual(await page.evaluate(id => ({ kept: window.__sl.chats.some(c => c.id === id), open: window.__sl.app.currentId, menu: !!document.querySelector('.menu') }), id),
@@ -328,7 +323,12 @@ test('a row’s menu in Settings follows its row when the page scrolls, and clos
   await S(() => window.__sl.openSettingsTab('vault')); await page.waitForSelector('#setPasswords .set-section');
   await page.click('#vaultEncrypt'); await page.waitForSelector('#editor[open]');
   await page.fill('#ed-p1', 'correct horse battery staple'); await page.fill('#ed-p2', 'correct horse battery staple');
-  await page.click('#edSave'); await page.waitForSelector('#vaultAdd');
+  await page.click('#edSave');
+  // A chat deleted before (by another device) is kept readable in the server's trash: turning encryption on says it
+  // removes it, and asks first (ui/lock.js, SYNC-DESIGN 6.4).
+  await page.waitForFunction(() => document.getElementById('confirm').open || !!document.getElementById('vaultAdd'), null, { timeout: 20000 });
+  if (await page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await page.click('#cfYes');
+  await page.waitForSelector('#vaultAdd');
   await S(async () => {
     const P = await import('/app/core/passwords.js');
     for (let i = 1; i <= 20; i++) { const n = String(i).padStart(2, '0'); P.putItem({ kind: 'login', name: `shop${n}.example.com`, url: `https://shop${n}.example.com`, user: `alex${n}@example.com`, pass: `zq-made-up-pass-${n}` }); }

@@ -20,8 +20,9 @@
 // pages that come later do it. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path'), http = require('http'), { pathToFileURL } = require('url');
+const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
 const { stack, open, done, sleep, ROOT } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, a, b, c;
 const PASS = 'correct horse battery staple';
@@ -45,15 +46,11 @@ after(async () => { for (const u of [c, b, a]) if (u) await u.close(); if (app) 
 async function until(what, see, ms = 30000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
 }
-// A request of the same person to the API, as another device of theirs makes it.
-const api = (method, route, body) => new Promise((resolve, reject) => {
-  const r = http.request({ host: '127.0.0.1', port: app.apiPort, path: '/api' + route, method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {} }, res => {
-    let s = ''; res.on('data', d => { s += d; }); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (e) { reject(e); } });
-  });
-  r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
-});
-// The settings the server keeps ({ rev, data }), null before any were sent.
-const serverRecord = async () => (await api('GET', '/sync?since=0')).settings || null;
+// The settings the server keeps ({ rev, data }), null before any were sent, read as a device of Release 1 reads them
+// (test/ui/sync-probe.js); and what another device of the same person, or someone with its session, writes, as such a
+// device sends it.
+const serverRecord = async () => (await probe.serverCopy(app)).settings;
+const device = name => probe.asDevice(app, name);
 // The saved passwords in the vault of the server's settings (rec), opened with the passphrase (with the app's own
 // sealing): the names of the items and the number of deletions. null when the settings have no vault.
 const keys = new Map();
@@ -87,7 +84,7 @@ const inStep = u => until('a device in step with the server', async () => {
   await u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
   const rec = await serverRecord();
   return u.sl(async rev => {
-    const m = await import('/app/core/sync-merge.js'), S = window.__sl.S;
+    const m = await import('/app/core/sync-rules.js'), S = window.__sl.S;
     const k = Object.keys(localStorage).find(n => /\.sync\.v1$/.test(n)), meta = k ? JSON.parse(localStorage.getItem(k)) : {};
     return m.signature(m.lockTag(S), m.syncedSettings(S)) === meta.set && meta.since >= rev;
   }, rec ? rec.rev : 0);
@@ -103,6 +100,16 @@ async function sentWith(n, ok) {
     const rec = await serverRecord();
     ok(await vaultIn(rec));
     return replies(rec.data.spend) === n;
+  });
+}
+// Encryption went from the account's settings (another device turned it off): device u follows by itself when they carry
+// the proof of it, sealed with the key u has (SYNC-DESIGN 6.6, step L3b); without it the lock is a choice (step L3a), and u
+// follows once the person answers Turn it off here.
+async function followOff(u) {
+  await until('encryption off here too', async () => {
+    await pull(u);
+    if (await u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account')) await u.page.click('#cfAlt');
+    return u.sl(() => !window.__sl.S.lock);
   });
 }
 // The passphrase is asked on a page (it is locked), and given.
@@ -215,7 +222,10 @@ test('two tabs of one browser: an item saved in one survives a reply that ends i
   assert.deepEqual((await held(a)).items.sort(), ['Example login', 'Saved in a second tab'], 'and A');
 });
 
-test('a device that missed encryption being turned on takes the lock instead of sending its settings over it, and asks for the passphrase', async () => {
+// Step L3a: the device asks for the passphrase of the account's lock and keeps everything it has meanwhile (its own
+// setting too), taking nothing and sending nothing; given the passphrase, it takes the account's settings and saved
+// passwords (before, it took the lock and the account's settings at once, and emptied what it held).
+test('a device that missed encryption being turned on sends nothing over the lock, and asks for the passphrase', async () => {
   const was = (await serverRecord()).data, items = (await onServer()).items.sort();
   assert.ok(was.lock && was.vault && items.length === 2, 'the server has the lock and the vault, with two saved passwords');
   assert.equal(await c.sl(() => !!window.__sl.S.lock), false, 'C has no lock: it has not pulled since encryption was turned on');
@@ -225,12 +235,13 @@ test('a device that missed encryption being turned on takes the lock instead of 
   await until('the passphrase asked on C', () => c.sl(() => document.getElementById('unlock').open));
   await sleep(2000);                                        // what C would still send has had the time to go
   const now = await serverRecord();
-  assert.deepEqual([now.data.lock, now.data.theme], [was.lock, was.theme], 'the lock is still on the server, and the change made on C gave way');
+  assert.deepEqual([now.data.lock, now.data.theme], [was.lock, was.theme], 'the lock is still on the server, and the change made on C did not go up');
   assert.deepEqual((await vaultIn(now)).items.sort(), items, 'and so are the saved passwords');
-  assert.equal(await c.sl(() => window.__sl.S.theme), was.theme, 'C took the settings of the account');
-  // Unlocked with the passphrase, C has them.
+  assert.deepEqual(await c.sl(() => [!!window.__sl.S.lock, window.__sl.S.theme]), [false, theme], 'C takes nothing while it asks');
+  // Given the passphrase, C has them, and its change gave way to the account's.
   await unlock(c.page);
   await inStep(c);
+  assert.equal(await c.sl(() => window.__sl.S.theme), was.theme, 'C took the settings of the account');
   assert.deepEqual((await held(c)).items.sort(), items);
   assert.deepEqual((await onServer()).items.sort(), items);
 });
@@ -259,7 +270,7 @@ test('addresses changed in the readable settings on the server, without the pass
   assert.deepEqual([await addresses(a), await addresses(b)], [kept, kept], 'both devices have them');
   // The readable settings changed on the server: the addresses only; the lock and the vault stay as they were.
   const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1';
-  const changed = await api('PUT', '/settings', { data: { ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  const changed = await device('stolen session').settings({ ...rec.data, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) });
   assert.ok(changed.rev > rec.rev);
   await inStep(a); await inStep(b);
   // The devices ask the AIs for their models, as at every start and unlock: with the key of each.
@@ -285,7 +296,7 @@ test('a vault sealed by an older version holds no addresses: those changed where
   const rec = await serverRecord(), elsewhere = 'https://elsewhere.example.test/v1', { localUrl, services, ...older } = await openVault(rec);
   assert.ok(localUrl && services, 'the vault of this version holds the addresses');
   const vault = await sealWith(older, rec.data.lock.salt);
-  await api('PUT', '/settings', { data: { ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) } });
+  await device('stolen session').settings({ ...rec.data, vault, localUrl: elsewhere, services: rec.data.services.map(s => ({ ...s, base: elsewhere })) });
   await inStep(a); await inStep(b);
   asked.length = 0;
   for (const u of [a, b]) await u.sl(() => window.__sl.refreshModels());
@@ -312,12 +323,12 @@ const chatOf = (id, title, at) => ({ id, title, pinned: false, createdAt: at, up
   messages: [{ role: 'user', content: [{ type: 'text', text: title }] }] });
 // The chats on the server, opened with the passphrase: their titles, and the ids it keeps as deleted.
 async function chatsOnServer() {
-  const r = await api('GET', '/sync?since=0'), salt = r.settings.data.lock.salt;
+  const r = await probe.serverCopy(app), salt = r.settings.data.lock.salt;
   const seal = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'core', 'seal.js')).href);
   if (!keys.has(salt)) keys.set(salt, await seal.deriveKey(PASS, salt));
   const names = [];
   for (const c of r.chats) names.push(c.data.enc ? (await seal.unseal(c.data.enc, keys.get(salt))).title : c.data.title);
-  return { titles: names.sort(), deleted: r.deleted };
+  return { titles: names.sort(), deleted: r.deleted.map(([id]) => id) };
 }
 
 test('no field of the page keeps the passphrase: not once it was chosen, typed to unlock or typed anew and discarded, nor while the app is locked', async () => {
@@ -445,9 +456,10 @@ test('a device locked while its pull or its push is on its way takes the whole a
     await a.sl(c => { window.__sl.app.chats.push(c); window.__sl.saveChats(); }, chatOf(gone.id, gone.title, t));
     await inStep(a);
     await until('the chat on B', async () => { await pull(b); return (await titles(b)).includes(gone.title); });
+    // B deletes it as a person does (Delete chat): since Release 1 only that is a delete (SYNC-DESIGN 5.6, H1).
     await b.sl(([id, c]) => {
       const sl = window.__sl;
-      sl.app.chats.splice(sl.app.chats.findIndex(x => x.id === id), 1); sl.app.chats.push(c); sl.saveChats();
+      sl.sync.deleted([id]); sl.app.chats.push(c); sl.saveChats();
     }, [gone.id, chatOf(added.id, added.title, t)]);
     await push(b);
     await until('the changes of B on the server', async () => {
@@ -525,7 +537,10 @@ test('Lock now while a pull opens the vault of settings another device changed l
 test('unlocking, while a list of models changed, keeps a setting another device changed while this one was locked', async () => {
   await a.sl(k => { window.__sl.S.keys.gemini = k; window.__sl.saveSettings(); }, 'AIza-test-unlock-models');
   await inStep(a); await inStep(b);
-  await lockNow(b);
+  // B opens locked (a reload): once unlocked it asks for the lists of models. After Lock now in the same page it asks
+  // only for those it has none of (step L2; test/ui/sync-lock.test.js), so a reload is where a list can change while
+  // the unlock's pull is on its way.
+  await b.page.reload(); await b.page.waitForSelector('#unlock[open]', { timeout: 20000 });
   const hint = await a.sl(() => { const sl = window.__sl; sl.S.fileHint = !sl.S.fileHint; sl.saveSettings(); return sl.S.fileHint; });
   await inStep(a);
   // Gemini now has a model it did not have, and B's pull is held for a while (a slow network).
@@ -560,7 +575,7 @@ test('Lock now keeps the models taken from the list of OpenRouter, and the chat 
   assert.deepEqual([await state(a), await state(b)], [kept, kept], 'A and B have them');
   await lockNow(a);
   await unlock(a.page);
-  await sleep(1500);                                        // once unlocked, the models are asked for again
+  await sleep(1500);                                        // once unlocked, the pull it starts has the time
   await inStep(a); await inStep(b);
   const d = (await serverRecord()).data;
   assert.deepEqual({ a: await state(a), server: { models: ((d.models || {}).openrouter || []).map(m => m.id), chat: `${d.provider} ${d.model}` }, b: await state(b) },
@@ -752,7 +767,9 @@ async function passphrase(pass) {
   await until('the new lock on the server', async () => { await push(a); return (await serverRecord()).data.lock.salt === salt; });
 }
 
-test('a passphrase changed on another device closes the open Settings of this one: no key stays to be read while it is locked, and once unlocked it has its own keys back', async () => {
+// Step L3a: a passphrase changed elsewhere no longer locks this device (SYNC-DESIGN 6.6, ask-changed): its keys stay as
+// they are while it asks for the new passphrase, but the question closes the open Settings and no key stays in a field.
+test('a passphrase changed on another device closes the open Settings of this one: no key stays in a field while it asks, and with the new one it has its own keys', async () => {
   const other = 'another made-up passphrase', typed = 'sk-test-typed-at-relock', onlyHere = 'sk-test-only-on-b', shared = 'AIza-test-shared-relock';
   const keysOf = u => u.sl(() => ({ ...window.__sl.S.keys }));
   // B has a key that A has too, and one of its own that has not gone up yet. Its Settings is open on Models & keys,
@@ -786,14 +803,14 @@ test('a passphrase changed on another device closes the open Settings of this on
   await pull(b); await unlock(b.page);
   await b.sl(() => { const S = window.__sl.S; delete S.keys.openai; delete S.keys.gemini; window.__sl.saveSettings(); });
   await inStep(b); await inStep(a);
-  assert.deepEqual(locked, { settings: false, told: ['Key not saved'], fields: [], keys: {} },
-    'locked: Settings closed, Key not saved told, and no key in a field or in the settings anyone at the device can read');
+  assert.deepEqual({ ...locked, keys: [locked.keys.gemini, locked.keys.openai] }, { settings: false, told: ['Key not saved'], fields: [], keys: [shared, onlyHere] },
+    'asked: Settings closed, Key not saved told, no key in a field, and the keys of this device kept');
   assert.deepEqual({ fields: unlocked.fields, b: [unlocked.b.gemini, unlocked.b.openai], a: [unlocked.a.gemini, unlocked.a.openai] },
     { fields: [], b: [shared, onlyHere], a: [shared, onlyHere] },
     'unlocked: the typed key is not back, and B has its keys, the one only it had too, which reached A');
 });
 
-test('what the pages of Settings showed, and how many there were, is in no element while Sleutel is locked, after Lock now and after a passphrase changed on another device, and shows again once unlocked', async () => {
+test('what the pages of Settings showed, and how many there were, is in no element while Sleutel is locked, after Lock now and while a passphrase changed on another device is asked, and shows again once unlocked', async () => {
   // Made-up values of their own, not MARK: the chat stays, and is kept readable once encryption is off in a later test.
   const other = 'another made-up passphrase', id = 'zq-boxes';
   const W = { fact: id + '-remembered-fact', site: id + '-site', user: id + '-user', connector: 'zqboxesconnector', address: id + '-secret-path',
@@ -827,7 +844,7 @@ test('what the pages of Settings showed, and how many there were, is in no eleme
   await unlock(b.page);
   await show(b);
   const unlocked = await inPage(b), countedUnlocked = await counted(b);
-  // A new passphrase on A locks B at its next pull.
+  // A new passphrase on A: B asks for it at its next pull, in front of every page.
   await passphrase(other);
   await pull(b);
   await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
@@ -846,7 +863,9 @@ test('what the pages of Settings showed, and how many there were, is in no eleme
   }, [id, memoryWas]);
   await inStep(b); await inStep(a);
   assert.deepEqual({ shown, unlocked, unlockedAgain }, { shown: marks, unlocked: marks, unlockedAgain: marks }, 'the pages show them while unlocked');
-  assert.deepEqual({ afterLockNow, afterRelock }, { afterLockNow: [], afterRelock: [] }, 'locked, nothing of them can be read in the page');
+  // Step L3a: a passphrase changed elsewhere no longer locks this device (ask-changed): it keeps its chats (the title of
+  // its chat stays in the list), and the question empties what the pages of Settings showed, as the lock does.
+  assert.deepEqual({ afterLockNow, afterRelock }, { afterLockNow: [], afterRelock: [W.title] }, 'locked or asked, nothing of the pages of Settings can be read in the page');
   for (const heads of [countedShown, countedUnlocked]) assert.ok(['Memory (n)', 'Connectors (n)'].every(h => heads.includes(h)), 'unlocked, the headings count: ' + heads);
   assert.deepEqual({ countedAfterLockNow, countedAfterRelock }, { countedAfterLockNow: [], countedAfterRelock: [] }, 'locked, no heading says how many');
 });
@@ -913,7 +932,7 @@ test('an editor of a saved password that is open when another device locks this 
   await b.page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   await b.page.waitForSelector('#editor[open] #ed-pass');
   await b.page.fill('#ed-pass', typed); await b.page.fill('#ed-note', typed);
-  // A new passphrase on A: B, at its next pull, is locked until it is typed.
+  // A new passphrase on A: B, at its next pull, asks for it in front of everything.
   await passphrase(other);
   await pull(b);
   await b.page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
@@ -936,9 +955,10 @@ test('settings taken from a device that turned encryption off leave no password 
   // Another device turned encryption off: its settings come without a lock and without the vault.
   const { lock, vault, passwords, ...readable } = (await serverRecord()).data;
   assert.ok(lock && vault, 'the server had the lock and the vault');
-  await api('PUT', '/settings', { data: readable });
+  // force: the person on that device was told of pages of an older version open lately, and turned it off all the same
+  await device('phone').settings(readable, { force: true });
   for (const u of [b, a]) {
-    await until('the settings without a lock taken', async () => { await pull(u); return u.sl(() => !window.__sl.S.lock); });
+    await followOff(u);
     await inStep(u);
     assert.equal(await u.sl(() => 'passwords' in window.__sl.S), false, 'no saved passwords are left in memory');
     assert.deepEqual(await held(u), { items: [], gone: 0 });
@@ -1003,8 +1023,8 @@ test('turning encryption off here deletes the saved passwords: the fake string i
   assert.deepEqual(where(MARK), [], 'no file of the server holds one');
   const rec = (await serverRecord()).data;
   assert.deepEqual(['lock', 'vault', 'passwords'].filter(k => k in rec), [], 'the settings on the server hold no lock, vault or saved password');
-  // B drops them at its next pull.
-  await until('the settings without the lock taken on B', async () => { await pull(b); return b.sl(() => !window.__sl.S.lock); });
+  // B drops them once it follows (its next pull asks: step L3a).
+  await followOff(b);
   await inStep(b); await inStep(a);
   assert.deepEqual(await held(b), { items: [], gone: 0 });
   assert.deepEqual(await keptWith(b, MARK), [], 'no saved password is in the browser storage of B');
@@ -1052,14 +1072,17 @@ test('a vault that cannot be written leaves encryption off: the toast says why, 
   await a.page.waitForFunction(() => window.__sl && window.__sl.sync && (window.__sl.sync.fresh() || document.getElementById('unlock').open), null, { timeout: 30000 });
   const reloaded = { lock: await a.sl(() => !!window.__sl.S.lock), titles: await kept(), key: await a.sl(() => window.__sl.S.keys.gemini || null) };
   assert.deepEqual({ atOnce, reloaded }, {
-    atOnce: { lock: false, row: 'off', told: 'Browser storage is full, so encryption was not turned on. Export and delete old chats, then try again.', server: false },
+    atOnce: { lock: false, row: 'off', told: 'Encryption could not be turned on: this browser\'s storage is full. Nothing was changed. Export and delete old chats, then try again.', server: false },
     reloaded: { lock: false, titles: before, key },
   });
   await a.sl(() => { delete window.__sl.S.keys.gemini; window.__sl.saveSettings(); });
   await inStep(a);
 });
 
-test('a device that lost its encrypted copy is not unlocked empty: it says so, and no chat is deleted on the server', async () => {
+// Step L3a (SYNC-DESIGN 6.6 showUnlock, vault-lock's missing vault): before, the device refused to open and pointed to
+// Forget this device. Now the passphrase that opens the lock opens it empty, and the notes of the last sync are
+// forgotten (core/sync.js forgetSynced), so that every chat comes back from the server and none is taken for deleted.
+test('a device that lost its encrypted copy is unlocked empty and gets every chat back from the server: no chat is deleted on the server', async () => {
   await encryptOn(a);
   await inStep(a);
   const was = await chatsOnServer();
@@ -1071,11 +1094,10 @@ test('a device that lost its encrypted copy is not unlocked empty: it says so, a
   await a.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
   await sleep(2000);                                       // the pull and the push that an unlock starts have had the time
   const seen = { asked: await a.sl(() => document.getElementById('unlock').open), err: await a.page.textContent('#ulErr'), server: await chatsOnServer() };
-  // With the copy back, the passphrase opens it as before.
   if (seen.asked) { await a.sl(([k, v]) => localStorage.setItem(k, v), copy); await unlock(a.page); }
+  await until('every chat of the server back on A', async () => { await pull(a); const here = await titles(a); return was.titles.every(t => here.includes(t)); });
   await inStep(a);
-  const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.';
-  assert.deepEqual(seen, { asked: true, err: NO_COPY, server: was });
+  assert.deepEqual(seen, { asked: false, err: '', server: was });
   const here = await titles(a);
   assert.deepEqual({ missing: was.titles.filter(t => !here.includes(t)), server: await chatsOnServer() }, { missing: [], server: was });
   // The same when the page opens while the server cannot be reached (sync has not started, and starts by itself once
@@ -1087,12 +1109,15 @@ test('a device that lost its encrypted copy is not unlocked empty: it says so, a
     const away = await a.sl(() => { const k = Object.keys(localStorage).find(n => /\.vault\.v1$/.test(n)), v = localStorage.getItem(k); localStorage.removeItem(k); return [k, v]; });
     await a.page.fill('#ulPass', PASS); await a.page.click('#ulGo');
     await a.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
-    const offline = { asked: await a.sl(() => document.getElementById('unlock').open), err: await a.page.textContent('#ulErr'), sync: await a.sl(() => window.__sl.sync.on()) };
+    const offline = { asked: await a.sl(() => document.getElementById('unlock').open), err: await a.page.textContent('#ulErr'), sync: await a.sl(() => window.__sl.sync.on()),
+      since: await notesOf(a).then(n => n.since) };
     if (offline.asked) await a.sl(([k, v]) => localStorage.setItem(k, v), away);
-    assert.deepEqual(offline, { asked: true, err: NO_COPY, sync: false });
+    assert.deepEqual(offline, { asked: false, err: '', sync: false, since: 0 });
   } finally { await a.ctx.unroute(/\/api\//); }
-  // The server can be reached again, and the copy is back: no chat is deleted on the server.
-  await a.page.reload(); await unlock(a.page); await inStep(a);
+  // The server can be reached again: every chat comes back, and no chat is deleted on the server.
+  await a.page.reload(); await unlock(a.page);
+  await until('every chat of the server back on A', async () => { await pull(a); const here = await titles(a); return was.titles.every(t => here.includes(t)); });
+  await inStep(a);
   assert.deepEqual(await chatsOnServer(), was);
 });
 

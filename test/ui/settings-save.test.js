@@ -4,8 +4,8 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/settings-save.test.js
 const { test, before, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('http');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page, other;
 before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
@@ -16,13 +16,9 @@ const stored = (u = ui) => u.page.evaluate(() => {
   const acct = localStorage.getItem('sleutel.account'), key = acct ? `sleutel.u.${acct}.settings.v1` : 'sleutel.settings.v1';
   return JSON.parse(localStorage.getItem(key));
 });
-// The settings the server keeps for this account (a then: the stack to ask).
-const serverSettings = (a = app) => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: a.apiPort, path: '/api/sync?since=0' }, r => {
-    let s = ''; r.on('data', d => { s += d; });
-    r.on('end', () => { try { const j = JSON.parse(s); resolve(j.settings ? j.settings.data : null); } catch (e) { reject(e); } });
-  }).on('error', reject);
-});
+// The settings the server keeps for this account (a then: the stack to ask), read as a device of Release 1 reads them
+// (test/ui/sync-probe.js).
+const serverSettings = (a = app) => probe.settingsOnServer(a);
 async function until(what, fn, ms = 30000) {
   for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(150); }
 }
@@ -211,7 +207,8 @@ test('Undo stays when the pull after the push brings back this device\'s own set
   const was = await page.isChecked('#fTitles');
   await page.click('#fTitles');
   await ui.sl(() => window.__sl.sync.push());
-  // The pull of the next half minute, at once: the server answers with the settings this device just sent.
+  // The pull of the next half minute, at once: the server answers with the settings this device just sent (the server of
+  // Release 1 names them, as same, without their data: no echo).
   const answer = page.waitForResponse(r => /\/api\/sync\?since=/.test(r.url()));
   await ui.sl(() => window.__sl.sync.pull());
   assert.ok((await (await answer).json()).settings, 'the server sent the settings back');

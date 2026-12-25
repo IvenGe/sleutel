@@ -10,6 +10,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto'), fs = require('fs'), http = require('http'), path = require('path'), zlib = require('zlib');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 const seen = [];                                     // every request of the page to /api/files: [method, path]
@@ -152,8 +153,8 @@ test('a chat with three large pictures kept in it moves to the server one file a
   await closeSettings();
 });
 
-test('Settings › Storage shows what the server keeps: used of the quota, the chats with files, largest first, and when the files of a deleted chat go', async () => {
-  // A chat with a picture on the server, deleted on another device: the server keeps its files for a week.
+test('Settings › Storage shows what the server keeps: used of the quota, the chats with files, largest first, and that the files of a deleted chat stay with it in Deleted chats', async () => {
+  // A chat with a picture on the server, deleted on another device: the server keeps it in its trash, and its files with it.
   await newChat();
   await attach(page, { name: 'gone.png', mimeType: 'image/png', buffer: png(300, 300) });
   await ui.say('say: Deleted elsewhere.');
@@ -166,12 +167,13 @@ test('Settings › Storage shows what the server keeps: used of the quota, the c
     await two.page.route(u => u.pathname.startsWith('/api/files'), r => r.abort('internetdisconnected'));
     await two.page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
     await until('the chat on the other device', () => two.sl(id => window.__sl.chats.some(c => c.id === id), id));
-    await two.sl(id => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1); sl.saveChats(); }, id);
-    await until('the delete on the server', async () => { await two.sl(() => window.__sl.sync.push()); return (await direct('GET', '/sync?since=0')).json.deleted.includes(id); });
+    // Deleted there as a person deletes it (Delete chat): only that is a delete (SYNC-DESIGN 5.6, H1).
+    await two.sl(id => { const sl = window.__sl; sl.sync.deleted([id]); sl.saveChats(); }, id);
+    await until('the delete on the server', async () => { await two.sl(() => window.__sl.sync.push()); return (await probe.serverCopy(app)).deleted.some(([d]) => d === id); });
   } finally { await two.close(); }
   await until('the delete pulled here', async () => { await ui.sl(() => window.__sl.sync.pull()); return !(await ui.sl(id => window.__sl.chats.some(c => c.id === id), id)); });
   const all = await filesOf(), mine = all.filter(f => f.chat === OLD.id), gone = all.filter(f => f.chat === id);
-  assert.deepEqual(gone.map(f => f.state), ['deleted']);
+  assert.deepEqual(gone.map(f => f.state), ['trash']);      // a delete of Release 1 puts the chat in the server's trash (Data controls › Deleted chats)
   const used = (await direct('GET', '/files')).json.used;
 
   await storage();
@@ -181,7 +183,7 @@ test('Settings › Storage shows what the server keeps: used of the quota, the c
   const meter = await page.evaluate(sel => { const m = document.querySelector(`${sel} [role=meter]`); return [m.getAttribute('aria-label'), +m.getAttribute('aria-valuenow'), +m.getAttribute('aria-valuemax')]; }, SERVER);
   assert.deepEqual(meter, ['Attachments on the server', used, 2048 * MB]);
   const sum = list => list.reduce((n, f) => n + f.size, 0);
-  assert.deepEqual(await serverList(), [['Old pictures', `${size(sum(mine))} · 3 files`], ['A deleted chat', `${size(sum(gone))} · 1 file · Removed on ${day(gone[0].due)}`]]);
+  assert.deepEqual(await serverList(), [['Old pictures', `${size(sum(mine))} · 3 files`], ['A deleted chat', `${size(sum(gone))} · 1 file · in Deleted chats`]]);
   // Open for a chat of this device, Remove files for each, after a question that says what goes.
   const opts = async name => {
     await page.locator(`${SERVER} [aria-label="Options for ${name}"]`).click(); await page.waitForSelector('.menu');
@@ -193,7 +195,7 @@ test('Settings › Storage shows what the server keeps: used of the quota, the c
   assert.deepEqual((await opts('A deleted chat')).map(s => s.trim()), ['Remove files']);
   await page.locator('.menu [role^=menuitem]', { hasText: /^Remove files$/ }).click();
   assert.deepEqual(await question(), { title: 'Remove the files of this chat?',
-    text: `The attachments of this deleted chat go from the Sleutel server now, not on ${day(gone[0].due)}. This can't be undone.`, yes: 'Remove files' });
+    text: 'The attachments of this deleted chat go from the Sleutel server now. Restored from Deleted chats, it comes back without them. This can\'t be undone.', yes: 'Remove files' });
   await answer(true);
   await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent === 'Files removed');
   await until('the row gone', async () => (await serverList()).length === 1);
@@ -341,6 +343,9 @@ test('nothing moves while Sleutel is locked; once it is unlocked the files move'
   await ui.sl(() => window.__sl.openSettingsAt('lockRow'));
   await page.click('#lockRow button:has-text("Encrypt with a passphrase")');
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+  // The chat deleted in a test before is kept readable in the server's trash: turning encryption on asks first (ui/lock.js).
+  await page.waitForFunction(() => document.getElementById('confirm').open || document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
+  if (await page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?')) await page.click('#cfYes');
   await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
   const locked = oldChat('c-old-locked', 'Locked away', [png(500, 500)]);
   try {

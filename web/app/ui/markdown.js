@@ -89,7 +89,7 @@ const draw = () => { if (!drawing) { drawing = true; draws++; queueMicrotask(() 
 const madeHtml = bounded(4000, 4e6, draw), litCode = bounded(8000, 6e6, draw);
 // What was kept of a text goes with its chat: a chat deleted (here or on another device) leaves nothing of its words
 // in the page. Locked, every chat is put away, and so is this: the unlock dialog that then shows (ui/lock.js showUnlock:
-// Lock now, the idle lock, a relock from another device, a page that opens locked) empties the fields of Settings and
+// Lock now, the idle lock, a passphrase asked by another device's change of the lock, a page that opens locked) empties the fields of Settings and
 // says so with 'keys-emptied', as features/services.js hears it too.
 export function forgetDrawn() { madeHtml.clear(); litCode.clear(); }
 on('chats-deleted', forgetDrawn);

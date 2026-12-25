@@ -272,7 +272,9 @@ test('Check the key gets the focus back when Settings closes, also when the chat
     return !d.open && !!a && a !== document.body && !d.contains(a); });
   await page.click('#newChat');
   await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
-  // the chat goes to the server and comes back from it (its echo draws the conversation anew) before the keys are pressed
+  // the chat goes to the server and a pull follows before the keys are pressed: today's server sent its echo back, which
+  // drew the conversation anew; the server of Release 1 brings none, and the push and pull stay as a guard (the
+  // conversation is drawn anew below, with Settings open)
   await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
   const check = () => page.locator('.msg-assistant').last().getByRole('button', { name: 'Check the key' });
   await check().focus(); await page.keyboard.press('Enter');

@@ -9,7 +9,7 @@ export { answerOf, plainText, reasoningOf, splitThink } from './message.js';
 // With encryption on there is nothing to read until the vault is unlocked.
 app.chats = S.lock ? [] : read(LS_CHATS, []);
 if (!Array.isArray(app.chats)) app.chats = [];
-app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
+for (const c of app.chats) for (const m of c && Array.isArray(c.messages) ? c.messages : []) if (m && typeof m === 'object') delete m.pending;
 app.projects = S.lock ? [] : read(LS_PROJ, []);
 if (!Array.isArray(app.projects)) app.projects = [];
 

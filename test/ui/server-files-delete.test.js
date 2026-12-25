@@ -10,6 +10,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto'), http = require('http'), zlib = require('zlib');
 const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
 
 let app, ui, page;
 const seen = [];                                     // what the page did, in order: [method, path] of /api/files and /api/batch
@@ -64,9 +65,10 @@ const direct = route => new Promise((ok, no) => {
 const filesOf = async id => ((await direct('/files?chat=' + id)).json || { files: [] }).files;
 // The list of deleted chats whose files this page still has to remove (LSK('files.v1').gone).
 const goneList = p => p.evaluate(async () => { const { LSK } = await import('/app/core/storage.js'); try { return JSON.parse(localStorage.getItem(LSK('files.v1')) || '{}').gone || []; } catch { return 'unreadable'; } });
-const onServer = async id => (await direct('/sync?since=0')).json.chats.map(r => r.data).find(c => c && c.id === id);
+// The server's copy of a chat, and its deletes, read as a device of Release 1 reads them (test/ui/sync-probe.js).
+const onServer = id => probe.chatOnServer(app, id);
 const pushed = id => until('the chat on the server', () => onServer(id), 30000);
-const deletedOnServer = id => until('the delete on the server', async () => (await direct('/sync?since=0')).json.deleted.includes(id), 60000);
+const deletedOnServer = id => until('the delete on the server', async () => (await probe.serverCopy(app)).deleted.some(([d]) => d === id), 60000);
 // A new chat with a picture that went to the server, and that chat on the server with its reference.
 async function chatWithPicture(p, u, say) {
   await newChat(p);
@@ -181,18 +183,16 @@ test('a chat deleted here that comes back from the server (changed on another de
   } finally { if (routed) await page.unroute(away, cut); }
 });
 
-test('a delete the page only infers leaves the files to the server: they stay a week, and the server says when they go', async () => {
+test('a chat this browser lost is no delete: the server keeps it and its file, and the page removes nothing', async () => {
   const { id, s } = await chatWithPicture(page, ui, 'Lost here.');
   const from = seen.length;
-  // The chat goes from this browser without anyone deleting it (its storage lost it): the next push tells the server it
-  // is gone (core/sync-merge.js deletedHere).
+  // The chat goes from this browser without anyone deleting it (its storage lost it). Only Delete chat and Delete all
+  // chats delete (SYNC-DESIGN 5.6, H1): the rounds after it send no delete, and the server keeps the chat and its file.
   await ui.sl(id => { const list = window.__sl.chats, i = list.findIndex(c => c.id === id); list.splice(i, 1); window.__sl.saveChats(); window.__sl.renderAll(); }, id);
-  await deletedOnServer(id);
-  await ui.sl(() => window.__sl.sync.pull());
+  for (let i = 0; i < 2; i++) await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
   await sleep(3000);
-  const f = (await listed(page, id)).files;
-  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'deleted']]);
-  assert.ok(f[0].due > Date.now() + 6.9 * DAY && f[0].due < Date.now() + 7.1 * DAY, 'the server removes it in a week');
+  assert.ok(await onServer(id), 'the chat is still on the server');
+  assert.deepEqual((await filesOf(id)).map(x => [x.fid, x.state]), [[s.fid, 'live']]);
   assert.equal(await fileStatus(page, s), 200);
   assert.deepEqual(seen.slice(from).filter(([m]) => m === 'DELETE'), [], 'the page removed nothing');
   assert.deepEqual(await goneList(page), []);
@@ -214,8 +214,8 @@ test('a delete made on another device leaves the files to the server here', asyn
   await until('the delete pulled here', async () => { await ui.sl(() => window.__sl.sync.pull()); return !(await ui.sl(id => window.__sl.chats.some(c => c.id === id), id)); });
   await sleep(3000);
   const f = (await listed(page, id)).files;
-  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'deleted']]);
-  assert.ok(f[0].due > Date.now() + 6.9 * DAY, 'the server keeps it for the grace');
+  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'trash']]);       // a delete of Release 1 puts the chat in the server's trash
+  assert.equal(f[0].due, null, 'the server keeps it while the chat is in its trash');
   assert.equal(await fileStatus(page, s), 200);
   assert.deepEqual(seen.slice(from).filter(([m]) => m === 'DELETE'), [], 'this device removed nothing');
   assert.deepEqual(await goneList(page), []);
@@ -371,8 +371,8 @@ test('a file a branch still shows stays for the server\'s rules when the branch 
     await until('the note emptied', async () => (await goneList(page)).length === 0, 30000);
   } finally { await page.unroute('**/api/files/**', cutCopies); }
   const f = await filesOf(id);
-  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'deleted']], 'the picture the branch shows stays');
-  assert.ok(f[0].due > Date.now() + 6.9 * DAY, 'for the server\'s grace');
+  assert.deepEqual(f.map(x => [x.fid, x.state]), [[s.fid, 'trash']], 'the picture the branch shows stays');   // with the chat, in the server's trash
+  assert.equal(f[0].due, null, 'for as long as the chat is in the server\'s trash');
   assert.equal(await bytesIn(branch), s.size);
 });
 

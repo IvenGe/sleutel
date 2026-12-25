@@ -5,9 +5,18 @@
 // Tries the rules of design-C.md on a model of the server and of devices: one scenario per finding of the
 // review that is about rules, the cases around them, the upgrade, and a long random run that checks that the
 // devices end up the same and that nothing anybody wrote is gone.
-import test from 'node:test';
+// They run twice (SYNC-DESIGN 9.5): as this file, on the prototype's server, and imported as rules.test.mjs?server=rules
+// by ../server/c-on-rules.test.mjs, on a server whose every decision is a rule of api/lib/sync-rules.js
+// (../server/c-server.mjs), named "on the server rules: ..."; the tests of the page's rules alone (pure) run once.
+// Where the specification differs from what the prototype's server did, the test says so (ON_RULES) and holds the
+// specification there.
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
-import { Server } from './server.mjs';
+import { Server as Prototype } from './server.mjs';
+const ON_RULES = new URL(import.meta.url).searchParams.get('server') === 'rules';
+const { Server, startCheck } = ON_RULES ? await import('../server/c-server.mjs') : { Server: Prototype };
+const test = ON_RULES ? (name, ...rest) => nodeTest('on the server rules: ' + name, ...rest) : nodeTest;
+const pure = ON_RULES ? () => {} : nodeTest;
 import { Device } from './device.mjs';
 import { MemStore } from './store.mjs';
 import { mergeChat, merge3, UNKNOWN, SETTINGS_POLICY, planPull, decideIncoming, statusOf, legacyHash, planImport, unslim, eq } from './rules.mjs';
@@ -24,7 +33,7 @@ const reload = d => { const n = new Device(d.name, d.server, d.durable); n.key =
 
 // ---------- the rules one by one ----------
 
-test('mergeChat: one side unchanged, prefix, task results, fork into versions, copy', () => {
+pure('mergeChat: one side unchanged, prefix, task results, fork into versions, copy', () => {
   const base = chat('c1', 'q1', 'a1');
   const more = { ...base, messages: [...base.messages, msg('user', 'q2'), msg('assistant', 'a2')] };
   assert.equal(mergeChat(base, base, more).kind, 'theirs');
@@ -52,7 +61,7 @@ test('mergeChat: one side unchanged, prefix, task results, fork into versions, c
   assert.equal(r3.kind, 'merged'); assert.equal(r3.chat.pinned, true); assert.equal(r3.chat.title, 'Renamed');
 });
 
-test('mergeChat: a truncation here is not undone by an unchanged server copy; versions on both sides are joined', () => {
+pure('mergeChat: a truncation here is not undone by an unchanged server copy; versions on both sides are joined', () => {
   const base = chat('c1', 'q1', 'a1', 'q2', 'a2');
   const cut = { ...base, messages: base.messages.slice(0, 2) };
   assert.equal(mergeChat(base, cut, base).kind, 'mine');
@@ -66,7 +75,7 @@ test('mergeChat: a truncation here is not undone by an unchanged server copy; ve
   assert.equal(r.chat.messages[1].content[0].text, 'a1-A');
 });
 
-test('merge3: per key, lists by id, sets, counters, text kept aside, delete against change', () => {
+pure('merge3: per key, lists by id, sets, counters, text kept aside, delete against change', () => {
   const base = { theme: 'dark', system: 'be brief', allowed: ['a', 'b'], skills: [{ id: 's1', text: 'one' }, { id: 's2', text: 'two' }], spend: { days: { d1: { 'p::m': { in: 10, out: 5, n: 1 } } } } };
   const mine = structuredClone(base), theirs = structuredClone(base);
   mine.theme = 'light'; mine.skills.push({ id: 's3', text: 'three' }); mine.allowed = ['a', 'c']; mine.spend.days.d1['p::m'] = { in: 30, out: 6, n: 2 };
@@ -92,7 +101,7 @@ test('merge3: per key, lists by id, sets, counters, text kept aside, delete agai
   assert.deepEqual(u.value.skills.map(s => s.id), ['b', 'a']);
 });
 
-test('planPull and decideIncoming: the table', () => {
+pure('planPull and decideIncoming: the table', () => {
   const recs = { clean: { rev: 5 }, dirty: { rev: 5, dirty: 1 }, same: { rev: 9 } }, tombs = { dead: { base: 5 }, dead2: { base: 5 } };
   const p = planPull([['clean', 7, 1], ['dirty', 7, 1], ['same', 9, 0], ['new', 8, 0], ['clean2', 6, 1], ['dead', 7, 1], ['dead2', 8, 0]], recs, tombs);
   assert.deepEqual(p.ops, [{ op: 'removeChat', id: 'clean' }, { op: 'rebase', id: 'dirty', rev: 7 }, { op: 'removeTomb', id: 'dead' }, { op: 'removeTomb', id: 'dead2' }]);
@@ -145,8 +154,10 @@ test('finding 3 (lock dropped by a stale device): the lock is not a setting, old
   stale.save({ ...stale.mem.get('c1aa'), title: 'SECRET-title' }); stale.setDoc('settings', s => { s.theme = 'light'; });
   const raw = server.push({ lock: 0, chats: [{ id: 'c1aa', base: server.idx.chats.c1aa, data: stale.mem.get('c1aa') }], settings: { base: server.blobs.settings.rev, data: stale.settings } });
   assert.equal(raw.status, 409);
-  assert.equal(server.oldPut('settings', { ...stale.settings }).status, 409);           // an old page without the lock
-  assert.equal(server.oldBatch({ put: [stale.mem.get('c1aa')] }).status, 409);
+  // the server of Release 1 closes the old pages once the lock changed (3.3: idx.p0 closed): 401 to all they send;
+  // the prototype's server answered them 409
+  assert.equal(server.oldPut('settings', { ...stale.settings }).status, ON_RULES ? 401 : 409);           // an old page without the lock
+  assert.equal(server.oldBatch({ put: [stale.mem.get('c1aa')] }).status, ON_RULES ? 401 : 409);
   stale.offline = false; stale.cycle();
   assert.equal(stale.locked, true);
   assert.equal(server.lock.state, 'on');
@@ -260,7 +271,8 @@ test('old pages after the upgrade: nothing they send can delete or overwrite', (
   const { server, devs: [a] } = world(1);
   a.save(chat('c1aa', 'q1', 'a1')); a.save(chat('c2aa', 'q', 'a')); a.setDoc('settings', s => { s.system = 'now'; s.skills = [{ id: 'k1', text: 'x' }]; }); settle(a);
   add(a, 'c1aa', 'newer on the server'); settle(a);
-  assert.equal(server.oldSync().status, 401);
+  // an old page's pull: on Release 1 "nothing new" (3.5), on the prototype's server 401
+  assert.equal(server.oldSync().status, ON_RULES ? 200 : 401);
   // an old page with a stale, shortened copy and an empty list of everything else
   const stale = { ...chat('c1aa', 'q1', 'a1'), _slim: true };
   const r = server.oldBatch({ put: [stale, { ...chat('c2aa', 'q', 'a', 'typed in the old tab') }], del: ['c2aa', 'c1aa'] });
@@ -273,7 +285,9 @@ test('old pages after the upgrade: nothing they send can delete or overwrite', (
   assert.equal(a.settings.system, 'now');
   assert.deepEqual(a.settings.aside.map(x => x.value), ['old tab']);
   assert.equal(a.settings.skills.length, 1);
-  assert.equal(server.legacy.length, 0, 'cleared once it is put together');
+  // on Release 1 the old page's two deletes stay, for a page that asks the person (5.4, which design C's device does
+  // not ask); what had content is cleared once it is put together
+  assert.deepEqual(server.legacy.map(p => [p.kind, p.id]), ON_RULES ? [['del', 'c2aa'], ['del', 'c1aa']] : [], 'cleared once it is put together');
   assert.ok(eq(memChats(a), serverChats(server)));
 });
 
@@ -310,14 +324,19 @@ test('the upgrade (findings 2 and 6): old storage becomes the store, a shortened
 test('the server was put back from a backup: devices offer what they have again', () => {
   const { server, devs: [a, b] } = world(2);
   a.save(chat('c1aa', 'q1', 'a1')); settle(a, b);
-  const backup = structuredClone({ idx: server.idx, files: [...server.files] });
+  // on Release 1 the folder is put back with the API stopped (README), which starts it again: a new boot
+  const backup = ON_RULES ? server.backup() : structuredClone({ idx: server.idx, files: [...server.files] });
   add(a, 'c1aa', 'after the backup'); a.save(chat('c2aa', 'new after the backup')); settle(a, b);
-  server.idx = backup.idx; server.files = new Map(backup.files); server.clock += 5;
+  if (ON_RULES) server.restoreBackup(backup); else { server.idx = backup.idx; server.files = new Map(backup.files); }
+  server.clock += 5;
+  // on Release 1 the devices see a new boot and run the start check of 5.12 (p1Start), not design C's reset: what the
+  // server lost goes up again on the revision its list holds (0 for a chat it does not have), not on the device's own
+  if (ON_RULES) for (const d of [b, a]) startCheck(server, d);
   settle(b, a);
   assert.ok(all(server.files.get('c1aa')).includes('after the backup') && server.files.has('c2aa'));
 });
 
-test('status line says why', () => {
+pure('status line says why', () => {
   assert.equal(statusOf({}).level, 'ok');
   assert.match(statusOf({ encrypted: true }).text, /encrypted/);
   assert.match(statusOf({ offline: true, dirty: 2 }).text, /2 changes are only on this device/);

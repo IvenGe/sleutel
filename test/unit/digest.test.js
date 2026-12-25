@@ -30,7 +30,7 @@ test('the fixture holds what the definition of digestOf gives', () => {
   assert.strictEqual(reference([['a', 1]]), cyrb53('a:1').toString(36));
 });
 
-test('the page\'s digestOf gives the digests of the fixture (step 2, core/sync-rules.js)', { todo: 'step 2 of the specification writes core/sync-rules.js' }, async () => {
+test('the page\'s digestOf gives the digests of the fixture (step 2, core/sync-rules.js)', async () => {
   const { digestOf } = await import(pathToFileURL(RULES).href);
   for (const c of FIXTURE.cases) assert.strictEqual(digestOf(c.pairs), c.digest, c.what);
   const pairs = FIXTURE.cases[2].pairs, copy = JSON.parse(JSON.stringify(pairs));

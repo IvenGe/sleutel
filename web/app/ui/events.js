@@ -54,7 +54,7 @@ function wireChatData() {
     if (!(await confirmDialog('Delete all chats?', `${wipeText(n, linksTo(list))} Export ${n === 1 ? 'it' : 'them'} first if you want a copy.`, 'Delete all chats'))) return;
     if (app.streaming) app.streaming.controller.abort();
     const all = app.chats, ids = all.map(c => c.id);
-    app.chats = []; app.currentId = null; saveChats();
+    SYNC.deleted(ids); app.currentId = null; saveChats();     // they leave the list, and their deletes go to the server (core/sync.js)
     filesGoWith(all);                               // their files on the server go too, once the server has the deletes (core/stored.js)
     renderAll(); toast('All chats deleted');
     emit('chats-deleted', ids);                       // the list of shared links lets theirs go at once (features/shares.js)
@@ -66,10 +66,13 @@ const saved = () => app.chats.filter(c => !c.private);             // a private 
 // links along: the server takes them back.
 let shared = [];
 const linksTo = list => shared.filter(x => list.some(c => c.id === x.chatId)).length;
-// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices. This can't be undone.',
-// and the links that stop working with them.
+// What Delete all removes, with the count in words: 'Removes all 12 chats from all your devices.', the links that stop
+// working with them, and where they stay: with an account on the Sleutel server in its trash (Settings › Data controls ›
+// Deleted chats, for up to 60 days: features/trash.js); without one they are gone for good.
 const wipeText = (n, links) => `Removes ${n === 1 ? 'your one chat' : n ? `all ${n} chats` : 'all your chats'} ${SYNC.on() ? 'from all your devices' : 'from this browser'}.${
-  !links ? '' : ` ${n === 1 ? 'Its' : 'Their'} ${links === 1 ? 'shared link stops' : `${links} shared links stop`} working too.`} This can't be undone.`;
+  !links ? '' : ` ${n === 1 ? 'Its' : 'Their'} ${links === 1 ? 'shared link stops' : `${links} shared links stop`} working too.`} ${!SYNC.on() ? 'This can\'t be undone.'
+  : n === 1 ? 'It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.'
+    : 'They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.'}`;
 // Settings › Data controls › Your chats. index.html holds the buttons, so that the page data finds the block by
 // #exportBtn and the listeners above stay; here they become rows, with the help in a fold.
 function chatRows() {
@@ -95,9 +98,29 @@ function wireAccount() {
   $('syncNow').addEventListener('click', async () => { await SYNC.pull(); await SYNC.push(); });
   $('signOut').addEventListener('click', async () => {
     if (!(await confirmDialog('Sign out?', 'Your chats stay on your Sleutel server. This browser forgets its copy and your API keys, and you sign in again with your e-mail next time.', 'Sign out'))) return;
-    SYNC.signOut();
+    await signOut();
   });
   accountRows();
+}
+// Sign out (SYNC-DESIGN 5.9): sync first sends what it can. When something is still not on the server, nothing is
+// removed before the person chose: Stay signed in; Download them first (the file of Export chats, then the question
+// comes again); or Sign out and remove them (local-copy-dropped-unsynced).
+async function signOut() {
+  const slow = setTimeout(() => toast('Sending your last changes to the server…'), 1000);
+  let ask;
+  try { ask = await SYNC.signOut(); } finally { clearTimeout(slow); }
+  while (ask) {
+    const n = ask.count, what = n === null ? 'Some changes may not be' : n === 1 ? '1 change is not' : `${n} changes are not`;
+    const answer = await confirmDialog('Not everything is on the server',
+      `${what} on the server yet${ask.reason ? ` (${ask.reason})` : ''}. Signing out removes ${n === 1 ? 'it' : 'them'} from this browser.`,
+      n === 1 ? 'Sign out and remove it' : 'Sign out and remove them', { danger: true, alt: n === 1 ? 'Download it first' : 'Download them first', cancel: 'Stay signed in' });
+    if (answer === true) { await SYNC.signOut({ remove: true }); return; }
+    if (answer !== 'alt') return;
+    await exportChats();
+    // Sent meanwhile: nothing is lost by signing out.
+    ask = SYNC.unsent();
+    if (!ask) { await SYNC.signOut({ remove: true }); return; }
+  }
 }
 // Settings › Account. index.html holds the controls, so that the page data finds the block by #acctField; here they
 // become rows: the e-mail with the state of sync (ui/syncstate.js) and Sync now, and Sign out. ui/settings.js writes
