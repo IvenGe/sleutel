@@ -16,7 +16,7 @@ import { writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local
 import { addressesIn, hasAddresses, withoutSecrets } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, addressTrust, baseOf, canon, descends, hasPasswords, keysOfBoth, listIds, lockEndProven, lockTag, merge3, mergeChat,
   mergePasswords, oldPageSeen, passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, sealedSecrets,
-  secretsOf, secretsToUse, signOutPlan, signature, switchPlan, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
+  secretsOf, secretsToUse, signOutPlan, signature, switchPlan, syncedSettings, tooBigSealed, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -610,11 +610,20 @@ async function lockGate(b) {
       const tag = lockTag(S), key = app.vaultKey;
       proven = await offProven(b);
       if (lockTag(S) !== tag || app.vaultKey !== key) return false;            // the lock here changed meanwhile: the next round looks again
+      // A proof holds for the lock it ends for good: whoever can write the server's data folder can put back the settings of
+      // a moment when encryption was off, with that moment's proof. So it is followed by itself only when no chat written
+      // here (or deleted here) waits to go up, which would then go readable, and no chat of the answer is sealed under a
+      // third lock; else it is asked.
+      const u = proven ? unsentNow() : null;
+      if (proven && (u.chats.size + u.deletes > 0 || sealedUnderAnother(b))) proven = false;
     }
   }
   await ask(action, fp, b, proven);
   return false;
 }
+// Whether a chat of the answer is sealed under a lock that is neither this device's nor none (its k).
+const kOfRecord = c => (!isObj(c) ? '' : typeof c.k === 'string' ? c.k : isObj(c.data) && typeof c.data.k === 'string' ? c.data.k : '');
+const sealedUnderAnother = b => isObj(b) && Array.isArray(b.chats) && b.chats.some(c => { const k = kOfRecord(c); return k !== '' && k !== lockTag(S); });
 // Whether the account's settings (those of the answer, or asked for with ids=settings) carry the proof that encryption
 // was turned off: sealed with the key of this device's lock, naming that lock (core/sync-rules.js lockEndProven). Turning
 // encryption off leaves it there (ui/lock.js turnLockOff); whoever takes the lock out of the readable settings without
@@ -1512,5 +1521,7 @@ function labelled(method, path, body, signal) {
 export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
+  // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.
+  tooBigSealed: tag => ({ ids: tooBigSealed(app.chats, limits, tag), mb: maxChatMB() }),
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash, restore, tabs: tabsHere,
   lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses, dropLeftovers };

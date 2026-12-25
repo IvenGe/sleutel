@@ -1154,6 +1154,13 @@ const busyOf = busy => (typeof busy === 'function' ? id => !!busy(id) : busy ins
 // signature of the copy as it travels is had (p1Push: what the engine kept of it).
 const slimClean = (c, m, slimSig = () => sigOf(wire(c))) => isObj(c._slim) && typeof c._slim.of === 'string' && c._slim.of === at(m.sig, c.id) && c._slim.sig === slimSig();
 
+// The chats that would be too large for the server once sealed under the lock tag (5.12 p1Push's estimate): a readable
+// copy of one of them on the server could not be replaced by a sealed one when encryption goes on.
+export function tooBigSealed(chats, limits, tag) {
+  const maxChat = posNum(isObj(limits) ? limits.maxChat : undefined) ?? CUT;
+  return chatsIn(chats).filter(c => !c.private && !(wireBytes(c, tag) <= maxChat)).map(c => c.id);
+}
+
 // What goes up in a round (5.12), and in which requests. chats: the chats here. meta: the notes. limits: {maxChat,
 // maxBody} of /api/me, in bytes (a missing maxBody leaves the batches at 8 MB; a missing maxChat keeps today's 95 MB).
 // busy: a function of the id, or a set of ids, of the chats whose reply is being written (5.7). ctx: {lockTag ('' when
@@ -1313,7 +1320,9 @@ export function p1AfterPush(meta, sent, answer, now) {
   }
   for (const x of Array.isArray(body.refused) ? body.refused : []) {
     if (!isObj(x) || typeof x.id !== 'string') continue;
-    if (x.why === 'lock') { res.lock = res.lock || {}; continue; }
+    // A delete refused for the lock (the server's copy is not sealed under it: a readable copy an older server wrote, or one
+    // too large to go up sealed) holds only that chat; it does not stop everything else from going up.
+    if (x.why === 'lock') { if (dels.has(x.id)) put(res.held, x.id, 'lock'); else res.lock = res.lock || {}; continue; }
     if (x.why === 'too-big') holdBig(x.id); else put(res.held, x.id, typeof x.why === 'string' ? x.why : 'refused');
   }
   const sentDone = idsOf(s.done);

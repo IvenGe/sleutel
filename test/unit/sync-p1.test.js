@@ -955,6 +955,23 @@ test('p1AfterPush row 6: a put refused for the lock, or 409 lock, hands the lock
   same(doc.lock, { fp: 'F2' }); is(doc.meta.set, meta.set, 'the settings stay changed here');
 });
 
+// Repair, lock-secrets lens (finding 'too big once sealed'). Seen failing before the cure: a delete the server refused for
+// its lock (its record is not sealed under it: readable, as an older server or a chat too large to go up sealed left it)
+// handed the lock to p1Lock like a refused sealed put, and every upload of the device stopped ('locked' while unlocked).
+// It now holds only that chat; and tooBigSealed names the chats that would be too large for the server once sealed,
+// which Encrypt refuses to leave readable on the server (ui/lock.js).
+test('p1AfterPush row 6: a delete refused for the lock holds only that chat; tooBigSealed names the chats too large once sealed', async () => {
+  const r = await rules();
+  const meta = notes(r, 100, [], { del: { gone: 40 } });
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: ['a'], sigs: { a: 'SA' }, del: ['gone'], base: { a: 0 }, done: [] },
+    { revs: { a: 120 }, conflicts: [], refused: [{ id: 'gone', why: 'lock' }] }, 1);
+  is(out.lock, undefined, 'the uploads go on');
+  same(out.held, { gone: 'lock' }); is(out.meta.del.gone, 40, 'the delete waits'); is(out.meta.rev.a, 120);
+  const small = chat('small', ['q']), big = chat('big', ['x'.repeat(900000)]), secret = { ...chat('mine', ['x'.repeat(900000)]), private: true };
+  same(r.tooBigSealed([small, big, secret], { maxChat: 1 << 20 }, 'a-lock'), ['big'], 'sealed it grows by a third, over 1 MB');
+  same(r.tooBigSealed([small, big], { maxChat: 1 << 20 }, ''), [], 'readable it fits');
+});
+
 test('p1AfterPush: settings or projects 409 conflict: both are fetched by ids= and merged without a base', async () => {
   const r = await rules();
   const meta = notes(r, 100, []);
@@ -1464,6 +1481,36 @@ test('the engine: encryption turned off with the proof of this device\'s lock is
     ['another lock', 'follow', false, ['lock-choice'], true], ['the check of the lock', 'follow', false, ['lock-choice'], true]]);
   same(out.proven, { action: 'follow', proven: true, told: ['lock-follow'], lock: true, key: true, sent: 0, line: 'ASK-ON-OR-OFF' });
   same(out.after, { asked: null, theme: 'light', proof: true, lock: false, told: 'encryption-off-elsewhere' });
+});
+
+// Repair, lock-secrets lens (probe F, a proof replayed from an older moment). Whoever can write the server's data folder
+// can put back the settings of a moment when encryption was off, with that moment's proof: a device that still has the
+// lock it ended followed it by itself and sent readable what it wrote meanwhile. Seen failing before the cure:
+// lock-follow with a chat written here and not sent, and with a chat on the server sealed under a lock this device does
+// not know. A proven 'follow' is now taken by itself only when nothing here waits to go up and no record of the answer is
+// sealed under a third lock; otherwise it is the choice (lock-choice), and nothing goes up meanwhile.
+test('the engine: a proven follow is asked when something here is not on the server, or when the answer carries a chat sealed under another lock', LIMIT, () => {
+  const out = engine(`
+    const A = await keyFor('a made-up passphrase');
+    await account({ theme: 'dark' }, A);
+    app.vaultKey = A.key; S.lock = A.lock; saveSettings();
+    await SYNC.init(); await SYNC.push(); await later();
+    const offWith = lockEnd => { server.settings = { rev: ++server.rev, data: { theme: 'light', lockEnd } }; };
+    out.tries = [];
+    // Something written here, not on the server yet.
+    app.chats.unshift(chatNamed('offline-1', 'Written offline')); saveChats();
+    told.length = 0; offWith(await seal.seal(R.lockEndOf(A.lock.salt, 1), A.key));
+    let before = sent(); await SYNC.pull();
+    let a = SYNC.lockAsk(); out.tries.push(['unsent', a && a.action, !!(a && a.proven), told.map(t => t[0]), sent() - before]);
+    await account({ theme: 'dark' }, A); await SYNC.pull(); await SYNC.push(); await later();
+    // A chat on the server sealed under a lock this device does not know.
+    const third = await keyFor('a third made-up passphrase');
+    server.chats['odd-1'] = { rev: ++server.rev, k: third.lock.salt, data: { id: 'odd-1', enc: await seal.seal(chatNamed('odd-1', 'Sealed elsewhere'), third.key), k: third.lock.salt } };
+    told.length = 0; offWith(await seal.seal(R.lockEndOf(A.lock.salt, 2), A.key));
+    before = sent(); await SYNC.pull();
+    a = SYNC.lockAsk(); out.tries.push(['third lock', a && a.action, !!(a && a.proven), told.map(t => t[0]), sent() - before]);
+  `);
+  same(out.tries, [['unsent', 'follow', false, ['lock-choice'], 0], ['third lock', 'follow', false, ['lock-choice'], 0]]);
 });
 
 test('the engine: ask-on-or-off when the lock here never reached the account; turned off here, the key is told along and the settings sync readable', LIMIT, () => {

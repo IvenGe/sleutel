@@ -736,3 +736,36 @@ test('a page from before kept no note of the server\'s lock: the lock this devic
   // here went up over the server's.
   assert.deepEqual(same.after, { paused: false, sent: [['dark', 'Made here', LOCK.salt]], here: ['O1'] }, 'with the same lock here: the change made here goes up, the saved passwords merged in');
 });
+
+// Repair, lock-secrets lens (finding H1, linesForMerge J1 of step G2, decision 9(c)). What a settings merge kept aside
+// (S.asides) can hold a key's full value; with encryption on it belongs to the sealed part (SYNC-DESIGN 4.1). Seen failing
+// before the cure: the vault of this browser and of a push held no asides (a reload lost them: Kept aside said "Nothing is
+// kept aside."), and emptySecrets left them in memory at Lock now, from where "I do not know the previous passphrase"
+// wrote them readable into the settings of this browser.
+const SECRETS_URL = pathToFileURL(path.join(APP, 'core', 'secrets.js')).href;
+test('what a merge kept aside goes sealed with the secrets: the vault and a push carry it, nothing readable does, and an opened vault gives it back', LIMIT, () => {
+  const out = device(`
+    const { secretsFrom } = await import(${JSON.stringify(SECRETS_URL)});
+    await lockOn();
+    S.asides = [{ id: 'a1', at: 1, dev: 'd', path: 'keys.openai', value: 'sk-test-zq-fake-aside', why: 'both' }, { id: 'a2', dismissed: 5 }];
+    saveSettings(); await settled();
+    const push = await wireSettings(), { vault, ...readable } = push;
+    out.readable = JSON.stringify(readable);
+    out.sealed = (await seal.unseal(vault, app.vaultKey)).asides;
+    const kept = await seal.unseal(JSON.parse(store.get(LS_VAULT)), app.vaultKey);
+    out.localVault = kept.asides;
+    out.local = [...store.entries()].filter(([k]) => k !== LS_VAULT).map(([, v]) => v).join('\\n');
+    out.emptied = emptySecrets(S).asides; out.without = JSON.stringify(withoutSecrets(S));
+    out.back = secretsFrom(kept).asides;
+    out.none = 'asides' in secretsFrom({ keys: {} });
+  `);
+  const want = [{ id: 'a1', at: 1, dev: 'd', path: 'keys.openai', value: 'sk-test-zq-fake-aside', why: 'both' }, { id: 'a2', dismissed: 5 }];
+  assert.deepEqual(out.sealed, want, 'a push carries them sealed');
+  assert.deepEqual(out.localVault, want, 'the vault of this browser keeps them');
+  assert.deepEqual(out.back, want, 'an opened vault gives them back');
+  assert.equal(out.none, false, 'a vault without them leaves those of the settings as they are');
+  assert.deepEqual(out.emptied, [], 'the readable settings carry none (and Lock now empties them)');
+  for (const [where, text] of Object.entries({ 'the readable part of a push': out.readable, 'the browser storage': out.local, 'withoutSecrets(S)': out.without })) {
+    assert.ok(!text.includes('zq-fake-aside'), `the value kept aside is readable in ${where}`);
+  }
+});

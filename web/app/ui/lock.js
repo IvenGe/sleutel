@@ -126,6 +126,15 @@ let routing = null;
 // commit() makes it here, in the same moment. An older page that was about lately is asked about first (Continue anyway
 // sends it again with force). Without an account there is no server: it is made here at once. Gives what lockRoute
 // gives, or {stop: 'cancelled'} when the person did not go on, and {stop: 'moved'} when the lock here changed meanwhile.
+// Why encryption cannot go on for the account while a chat here would be too large for the server once sealed under the
+// lock of salt ('' when none would be): its readable copy on the server could not be replaced by an encrypted one.
+function tooBigWhy(salt) {
+  const big = SYNC.tooBigSealed(salt);
+  if (!big.ids.length) return '';
+  const c = app.chats.find(x => x.id === big.ids[0]), name = c && typeof c.title === 'string' && c.title.trim() ? `“${c.title}”` : 'a chat';
+  return `${name}${big.ids.length > 1 ? ` and ${big.ids.length - 1} more` : ''} would be larger than ${big.mb} MB encrypted, which the Sleutel server does not take, `
+    + 'so its readable copy would stay there; remove big attachments from it or delete it first';
+}
 async function throughServer(word, next, commit, still) {
   if (!synced()) { commit(); return { ok: true }; }
   const send = force => { const p = SYNC.lockRoute(word, { ...next, force }, commit); routing = p; return p.finally(() => { if (routing === p) routing = null; }); };
@@ -170,6 +179,10 @@ async function enableLock(pass) {
     if (n && !(await plainTrashAsked(n))) { paintLock(); return; }
     if (!still()) { paintLock(); return; }
   }
+  // A chat that the server keeps readable and that would be too large for it once encrypted could not be replaced there by
+  // its encrypted copy: it would stay readable on the server. Nothing changes; the person is told which.
+  const big = !change && synced() ? tooBigWhy(salt) : '';
+  if (big) { failed(big); paintLock(); return; }
   let files, key, lock, vault, counts;
   try {
     // The project files are read first, with the key from before, while nothing has changed: a reload meanwhile changes
@@ -579,6 +592,8 @@ async function onForAccount() {
   if (n && !(await plainTrashAsked(n))) { SYNC.notNow(); return; }
   const lock = S.lock, still = () => lockState() === 'on' && S.lock === lock;
   if (!still()) return;
+  const big = tooBigWhy(lock.salt);
+  if (big) { notDone(what, big); SYNC.notNow(); return; }
   const r = await throughServer('on', { lock, key: app.vaultKey }, () => { delete S.lockEnd; SYNC.lockAnswered(); }, still);
   if (!r.ok) { if (r.stop !== 'cancelled' && r.stop !== 'moved') notDone(what, WHY[r.stop] || WHY.refused); SYNC.notNow(); return; }
   toast('Encryption is on for your account');

@@ -417,6 +417,28 @@ test('a change of the passphrase whose request is never answered: Lock now still
   assert.equal(await serverLock(), was, 'and on the server');
 });
 
+// Repair, lock-secrets lens (probe D). Seen failing on the branch before the repair: Encrypt turned encryption on although
+// a chat that fits the server readable would not fit it sealed (sealing adds about a third), so its readable copy stayed on
+// the server under the lock, the sync line said it was only on this device, and deleting it then stopped every upload
+// ('locked' while unlocked). Encrypt now refuses and says which chat, and changes nothing.
+test('Encrypt with a chat that would be too large for the server once encrypted: it says which chat and changes nothing', async () => {
+  const a = await stack({ repo, env: { MAX_CHAT_MB: '1' } });
+  let u;
+  try {
+    u = await open(a);
+    const big = 'zqbigplainx '.repeat(Math.floor(850000 / 12));
+    await addChats(u, [chatOf('big-plain-1', 'A long chat', big), chatOf('small-1', 'A small chat', 'nothing special here')]);
+    await until('both on the server', async () => { await round(u); const ids = (await probe.serverCopy(a)).chats.map(x => x.id); return ids.includes('big-plain-1') && ids.includes('small-1'); }, 60000);
+    await encrypt(u);
+    await toastIs(u, /could not|Encryption is/, 30000);
+    assert.equal(await u.page.textContent('#toast'), 'Encryption could not be turned on: “A long chat” would be larger than 1 MB encrypted, which the Sleutel server does not take, '
+      + 'so its readable copy would stay there; remove big attachments from it or delete it first. Nothing was changed.');
+    assert.equal(await lockHere(u), '', 'no lock here');
+    const s = await probe.settingsOnServer(a);
+    assert.ok(!(s && s.lock), 'nor on the server');
+  } finally { if (u) await u.close(); await a.stop(); }
+});
+
 test('plain trash entries on the server: the warning names their count', async () => {
   await toOff(ui);
   const n0 = await plainTrash();
@@ -984,7 +1006,7 @@ async function kbOnServer(u, name) {
 // The proof the turning off in the first test below left (and the lock it ended): the second one puts it back under a newer lock.
 let endedBy = null, D = null;
 
-test('turned off on A with the proof: B follows and keeps every chat', async () => {
+test('turned off on A with the proof: B, with a chat written offline, asks; turned off there, it keeps every chat', async () => {
   if (!C) C = await open(app);
   await noChoiceLeft(ui); await toOn(ui); await inStep(C);
   const salt = await serverLock(), pass = await passOf(), before = await titles(C);
@@ -1000,12 +1022,13 @@ test('turned off on A with the proof: B follows and keeps every chat', async () 
   assert.deepEqual({ lock: !!s.lock, proof: !!(s.lockEnd && s.lockEnd.iv && s.lockEnd.data) }, { lock: false, proof: true }, 'the account has no lock, and its settings carry the proof, sealed');
   const seal = await sealing(), opened = await seal.unseal(s.lockEnd, await seal.deriveKey(pass, salt));
   assert.deepEqual([opened.proof, opened.ends], ['lock-end', salt], 'the proof opens with the passphrase and names the lock it ends');
-  // C comes back: it follows by itself (no question), keeps every chat, and the one it wrote offline goes up readable.
-  await until('C to follow', async () => {
-    await round(C);
-    if (await choiceOpen(C)) throw new Error('C asked instead of following');
-    return !(await lockHere(C));
-  });
+  // C comes back. Changed with the repair of the lock-secrets lens (probe F, a proof replayed from an older moment): a
+  // device that holds a chat not on the server yet, which would go up readable, no longer follows by itself on the proof
+  // but asks (a device with nothing to send still follows by itself: test/unit/sync-p1.test.js). Turn it off here: C keeps
+  // every chat, and the one it wrote offline goes up readable.
+  await until('C to ask', async () => { await round(C); return choiceOpen(C); });
+  await C.page.click('#cfAlt');
+  await until('C to follow', async () => { await round(C); return !(await lockHere(C)); });
   await until('the chat written on C on the server, readable', async () => { await round(C); return (await serverChats()).some(([id, , enc]) => id === 'follow-on-c-1' && !enc); });
   const here = await kept(C);
   assert.deepEqual({ titles: await titles(C), vault: !!here.vault, chats: !!here.chats, asked: await C.sl(() => window.__sl.sync.lockAsk()) },
