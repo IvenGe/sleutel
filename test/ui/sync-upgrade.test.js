@@ -574,6 +574,52 @@ test('the way back after this page\'s storage filled up, with a kept chat writte
   });
 });
 
+/* ================= 7.1: today's page turned encryption on ================= */
+
+// The question the page has open (#confirm), or ''; answerUntil presses its first button until done() holds.
+const dialogTitle = d => d.page.evaluate(() => document.getElementById('confirm').open ? document.getElementById('cfTitle').textContent : '');
+async function answerUntil(d, done, ms = 40000) {
+  const asked = [];
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    const t = await dialogTitle(d);
+    if (t) { asked.push(t); await d.page.click('#cfYes'); await d.page.waitForFunction(() => !document.getElementById('confirm').open, null, { timeout: 10000 }).catch(() => {}); }
+    if (await done()) return asked;
+    await sleep(300);
+  }
+  throw new Error('waited in vain; asked: ' + asked.join(' | '));
+}
+// Seen failing on the branch before the repair (the upgrade-limits lens's CHECK A): 'Turn it on for the account' could
+// never succeed. The server answered 409 old-pages (this tab before its reload), then 409 proposals; the round the route
+// ran sent the settings with the word 'on' and no force and got old-pages again, reported as "the Sleutel server could not
+// be reached"; later tries pushed the merged chats sealed under a lock the account did not have yet (refused) and never
+// opened the readable settings proposal. The proposals are now merged and named done first, and what came of them goes up
+// sealed once the account has the lock.
+test('7.1: today\'s page turned encryption on and got 401; reloaded into this page it unlocks, asks, turns it on for the account and loses nothing', needsToday, async () => {
+  await withSite({ server: UNDER, page: today() }, async s => {
+    const o = await device(s);
+    await addOn(o, chat('a-one', 'A one', 'WRITTEN ON TODAY BEFORE THE LOCK'));
+    await o.sl(() => window.__sl.sync.push());
+    await encrypt(o); await toastIs(o, /^Encryption is on$/); await closeSettings(o);
+    await addOn(o, chat('a-two', 'A two', 'WRITTEN ON TODAY AFTER THE LOCK'));
+    await o.sl(() => window.__sl.sync.push()).catch(() => {});
+    await until('a-two in the old tab\'s encrypted copy', async () => ((await vaultIds(o)) || []).includes('a-two'), 15000);
+    assert.equal(await serverLock(s), '', 'the server of this version did not take the lock of today\'s page');
+    await closeTab(o);
+    await s.update({ page: UNDER });
+    await reopen(o, { locked: true });
+    await unlock(o);
+    const asked = await answerUntil(o, async () => (await serverLock(s)) !== '' && await o.sl(() => !window.__sl.sync.lockAsk()), 60000);
+    assert.ok(asked.some(t => /Encryption is off for your account/.test(t)), 'it asked whether to turn it on for the account: ' + asked.join(' | '));
+    await settle(o); await settle(o);
+    const one = await openedOnServer(s, 'a-one'), two = await openedOnServer(s, 'a-two');
+    assert.ok(one && JSON.stringify(one).includes('BEFORE THE LOCK'), 'a-one on the server, encrypted');
+    assert.ok(two && JSON.stringify(two).includes('AFTER THE LOCK'), 'a-two on the server, encrypted');
+    for (const id of ['a-one', 'a-two']) assert.ok((await serverChat(s, id)).enc, `${id} is sealed on the server`);
+    assert.deepEqual(await o.sl(() => window.__sl.sync.proposals().waiting), 0, 'no proposal waits');
+    noErrors(o);
+  });
+});
+
 /* ================= U12 and U3: on a Sleutel of stack() ================= */
 
 // One Sleutel of stack() (test/ui/lib.js) for the two tests below, of the checkout under test. U3 comes last: once the

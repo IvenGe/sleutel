@@ -705,8 +705,8 @@ function forgetSynced() {
 // The engine's requests carry the label of Release 1 (pv: 1) and this tab's id; since= stays first in a pull's query.
 const pullPath = (since, more = '') => `/sync?since=${since}&pv=1&tab=${TAB}${more}`;
 // One answer of the server as p1AfterPush reads it, {status, body}. No answer at all (the network) throws, as api() does.
-async function answerOf(method, path, body) {
-  try { return { status: 200, body: await api(method, path, body) }; }
+async function answerOf(method, path, body, signal) {
+  try { return { status: 200, body: await api(method, path, body, signal) }; }
   catch (e) { if (e.auth) return { status: 401, body: null }; if (Number.isFinite(e.status)) return { status: e.status, body: e.body }; throw e; }
 }
 const stopped = s => Object.assign(new Error(s), { stop: s });
@@ -895,7 +895,9 @@ async function proposalData(it) {
   if (it.kind === 'del') return undefined;
   if (it.kind === 'settings') {
     const d = it.data;
-    if (!isObj(d) || lockTag(d) !== lockTag(S)) return null;
+    // Readable settings of an older page are opened too while this device turns its lock on for an account without one.
+    const readableForRoute = !!routeOn && lockTag(S) === routeOn && isObj(d) && lockTag(d) === '';
+    if (!isObj(d) || (lockTag(d) !== lockTag(S) && !readableForRoute)) return null;
     const opened = d.lock && d.vault ? await open({ enc: d.vault }) : null;
     if (d.lock && !isObj(opened)) return null;
     const { vault: _vault, passwords: _passwords, ...values } = d;
@@ -1155,9 +1157,10 @@ async function pullPart() {
   if (!meta.pv || meta.stale) { if (!(await startCheck())) { setState('locked'); return false; } }
   return await pullAll() && await fetchAll();
 }
-// A whole round (5.12): the pull part, then the push. The page never uploads before it has seen the server's newer copies.
-async function wholeRound() {
-  if (!(await pullPart())) return;
+// A whole round (5.12): the pull part, then the push. The page never uploads before it has seen the server's newer copies;
+// pulledNow: the pull part ran a moment ago (the push a pull asked for), so it is not asked again.
+async function wholeRound(pulledNow = false) {
+  if (!pulledNow && !(await pullPart())) return;
   if (!(await oldPages())) return;
   // Refused for its lock: nothing more goes up while the lock here is the one the server refused.
   if (halted && halted.why === 'lock') { if (halted.tag === lockTag(S)) { setState('locked'); return; } halted = null; }
@@ -1168,7 +1171,8 @@ async function wholeRound() {
 }
 // A pull on its own (every half minute, Sync now, a page looked at again): the pull part, and then a whole round, which
 // sends what is new here, as today's page pushed after each pull.
-async function pullRound() { if (await pullPart()) schedule(0); }
+let pulledAt = 0;
+async function pullRound() { if (await pullPart()) { pulledAt = Date.now(); schedule(0); } }
 // One at a time. Asked for while one runs, it runs once after it (a whole round when a push was asked for meanwhile), and
 // whoever asked waits for that one: a pull or a push asked for after a change always sees the change.
 let running = null, queued = null, queuedWhole = false;
@@ -1177,7 +1181,11 @@ function run(whole) {
     if (whole) clearTimeout(timer);
     // A round that stopped for another reason than the server refusing the upload (413, 507) forgets that refusal: the
     // status line says what stopped the last round.
-    running = (whole ? wholeRound() : pullRound()).catch(e => { if (!e.refused) problem = null; setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
+    // The push a pull asked for a moment ago (pullRound) does not pull again: that pull is what it would see. Every pull
+    // asked the server twice before (the half-minute timer too), double the load of today's page.
+    const pulledNow = whole && Date.now() - pulledAt < 2000;
+    if (whole) pulledAt = 0;
+    running = (whole ? wholeRound(pulledNow) : pullRound()).catch(e => { if (!e.refused) problem = null; setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
       .finally(() => { running = null; });
     return running;
   }
@@ -1334,6 +1342,9 @@ function status() {
 //                                  (the settings kept changing elsewhere), 'moved' (the lock here changed meanwhile, or
 //                                  the app was locked), 'refused' (any other answer: status)
 const ROUTE_WORDS = ['on', 'off', 'change'];
+// A change of the lock whose request gets no answer in this time counts as unanswered: nothing here changes. The route holds
+// the round slot meanwhile, so no pull or push runs until it ends.
+const ROUTE_MS = 30000;
 function lockRoute(word, next = {}, commit = () => {}) {
   if (!ROUTE_WORDS.includes(word)) return Promise.reject(new TypeError('not a word of the lock: ' + word));
   return exclusive(async () => {
@@ -1353,9 +1364,12 @@ async function routeJob(word, next, commit, moved) {
     if (moved()) return { stop: 'moved' };
     const base = Number.isFinite(meta.setRev) ? meta.setRev : 0;
     let answer;
-    try { answer = await answerOf('PUT', '/settings', { pv: 1, tab: TAB, base, data, lock: word, ...(next.force ? { force: true } : {}) }); }
+    try { answer = await answerOf('PUT', '/settings', { pv: 1, tab: TAB, base, data, lock: word, ...(next.force ? { force: true } : {}) }, AbortSignal.timeout(ROUTE_MS)); }
     catch { return { stop: 'offline' }; }
     const b = isObj(answer.body) ? answer.body : {};
+    // Locked (Lock now) or the lock changed while the answer was on its way: nothing is made here; the next pull finds the
+    // account's lock and asks, as after a tab closed between the server's answer and the change here (SYNC-DESIGN 6.6).
+    if (moved()) return { stop: 'moved' };
     if (answer.status === 200 && Number.isFinite(b.rev)) {
       Object.assign(meta, { setRev: b.rev, set: sig, lockSeen: tag, setIds: listIds(view, SETTINGS_SCHEMA) });
       if (halted && halted.why === 'lock') halted = null;
@@ -1372,10 +1386,29 @@ async function routeJob(word, next, commit, moved) {
     if (b.error === 'conflict') { if (!(await fetchDocs()) || moved()) return { stop: 'moved' }; continue; }
     if (b.error !== 'proposals') return { stop: 'refused', status: 409 };
     n = b.n;
-    try { await wholeRound(); } catch (e) { return { stop: e.auth ? 'expired' : 'offline' }; }
+    // Turning on, for an account without a lock, the lock this device has already (7.1): nothing of what is here can go
+    // up before the account has it (sealed, it is refused; the settings with it are the change itself), so the proposals
+    // that keep the change waiting are merged here and named done; what came of them stays changed here and goes up
+    // sealed once the change is made.
+    if (routeOn) { if (!(await mergeForRoute())) return { stop: moved() ? 'moved' : 'offline' }; continue; }
+    try { await wholeRound(); } catch (e) { return { stop: e.auth ? 'expired' : !e.stop || e.stop === 'offline' ? 'offline' : 'refused', ...(e.stop && e.stop !== 'offline' ? { status: 409 } : {}) }; }
     if (moved()) return { stop: 'moved' };
   }
   return n === undefined ? { stop: 'conflict' } : { stop: 'proposals', n };
+}
+// The proposals of older pages merged in (the pull part, then the older pages' turn), and named done in a batch of
+// their own, which puts nothing. Says whether that went.
+async function mergeForRoute() {
+  try {
+    if (!(await pullAll()) || !(await fetchAll()) || !(await oldPages())) return false;
+    const pids = [...new Set([...carried.keys(), ...(Array.isArray(meta.legacyDone) ? meta.legacyDone : [])])];
+    if (!pids.length) return true;
+    const answer = await answerOf('POST', '/batch', { pv: 1, tab: TAB, put: [], base: {}, del: [], done: pids });
+    if (answer.status !== 200) return false;
+    for (const pid of pids) { carried.delete(pid); legacy.known.delete(pid); }
+    meta.legacyDone = []; saveMeta();
+    return true;
+  } catch { return false; }
 }
 // How many deleted chats the server keeps readable in the trash of this account (/api/me trash.plain), which turning
 // encryption on removes. Throws when the server cannot be reached.

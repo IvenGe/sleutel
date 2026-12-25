@@ -1606,3 +1606,25 @@ test('the engine: a shortened copy whose server record cannot be read here does 
   assert.ok(out.dels.includes('gone-1'), 'the delete went (this pretend server answers no revision for it, so it is sent again)');
   is(out.oddSent, false, 'the shortened copy is never sent as it is');
 });
+
+// Repair, upgrade-limits lens (decision 9g, E1's notDone): every pull asked the server twice. pullRound ran the pull part,
+// then scheduled a push whose whole round pulled again at once: the 30-second timer, the page looked at again, 'online',
+// Sync now and the start each made two GET /api/sync, double the idle load on the server and the phone's radio of
+// today's page. Seen failing before the cure: 2 pulls for one SYNC.pull() with nothing changed. The push a pull asked for
+// a moment ago does not pull again; a push asked for on its own still pulls first.
+test('the engine: a pull with nothing changed asks the server once, and a push on its own still pulls first', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push(); await later();
+    const real = globalThis.fetch; let pulls = 0;
+    globalThis.fetch = (to, o) => { const u = String(to); if (/^\\/api\\/sync\\?/.test(u) && !/[?&](list|ids)=/.test(u)) pulls++; return real(to, o); };
+    await SYNC.pull(); await new Promise(done => setTimeout(done, 1500));
+    out.pull = pulls;
+    await new Promise(done => setTimeout(done, 2500));
+    pulls = 0; await SYNC.push(); out.push = pulls;
+    // A change of another device between the pull and the push it asked for is still taken: the batch's base says so.
+    server.chats['other-1'] = { rev: ++server.rev, data: chatNamed('other-1', 'From the phone') };
+    pulls = 0; await SYNC.pull(); await new Promise(done => setTimeout(done, 1500));
+    out.taken = app.chats.some(c => c.id === 'other-1'); out.again = pulls;
+  `);
+  same(out, { pull: 1, push: 1, taken: true, again: 1 });
+});

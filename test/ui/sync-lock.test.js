@@ -387,6 +387,36 @@ test('changing the passphrase while the route is refused: the old passphrase sti
   assert.deepEqual(await titles(ui), was.titles);
 });
 
+// Repair, lock-secrets lens (probe A). Seen failing on the branch before the repair: Lock now waited for the lock's own
+// request without end ('after Lock now: locked=false in 30005 ms', the key still in memory), the idle lock could not fire,
+// and no batch went out meanwhile. The request now counts as unanswered after 30 seconds, Lock now waits for it a moment at
+// most, and an answer that comes after Lock now changes nothing here.
+test('a change of the passphrase whose request is never answered: Lock now still locks at once, and sync goes on afterwards', async () => {
+  await toOn(ui);
+  const was = await lockHere(ui);
+  const held = [];
+  const hang = r => { if (r.request().method() === 'PUT' && /"lock":"change"/.test(r.request().postData() || '')) { held.push(r); return; } return r.fallback(); };
+  await ui.page.route(/\/api\/settings$/, hang);
+  try {
+    await changeTo(ui, 'zq-a passphrase never answered');
+    await until('the change on its way', async () => held.length > 0, 20000);
+    await sleep(1000);
+    const t0 = Date.now();
+    await lockNow(ui);
+    assert.ok(Date.now() - t0 < 10000, `locked within a few seconds (${Date.now() - t0} ms)`);
+    assert.equal(await ui.sl(() => !!window.__sl.app.vaultKey), false, 'the key is no longer in memory');
+  } finally {
+    // The request is lost for good: the server never had it.
+    for (const r of held) await r.abort('connectionreset').catch(() => {});
+    await ui.page.unroute(/\/api\/settings$/, hang);
+  }
+  await unlock(ui, PASS);
+  await addChats(ui, [chatOf('after-hang-1', 'Written after the hang', 'zq-hang: written')]);
+  await until('the new chat on the server', async () => { await round(ui); return (await serverChats()).some(([id]) => id === 'after-hang-1'); }, 60000);
+  assert.equal(await lockHere(ui), was, 'the lock from before stays here');
+  assert.equal(await serverLock(), was, 'and on the server');
+});
+
 test('plain trash entries on the server: the warning names their count', async () => {
   await toOff(ui);
   const n0 = await plainTrash();

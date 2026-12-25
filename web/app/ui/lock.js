@@ -284,8 +284,9 @@ function offHere(at, proof) {
 // models taken from the list of OpenRouter are not asked for again once the app is unlocked; neither are the others,
 // while the keys and addresses the vault gives back are those of the lock (listsWith): then only a service without a
 // list is asked (one whose key came from another device, say).
-// A change of the lock that is on its way to the server ends first (routing): locked in its middle, the app would not
-// know which lock it holds. Once it ended without a lock there is nothing to lock.
+// A change of the lock that is on its way to the server (routing) is given a moment to end; once it ended without a lock
+// there is nothing to lock. Still on its way, the app locks with the lock it holds: the answer that comes later commits
+// nothing here (core/sync.js routeJob), and the next pull asks about the account's lock.
 // When what the app holds cannot be stored (the storage is full, or the vault cannot be written for another reason),
 // Sleutel is not locked: locked, what is only in this tab would be lost (SYNC-DESIGN 6.4, 6.6). It says why, and stays
 // as it was; the lock when idle tries again later.
@@ -293,7 +294,9 @@ const notLocked = why => toast(`Sleutel was not locked, so that nothing is lost:
 let listsWith = null;
 const askedWith = () => JSON.stringify({ keys: S.keys, localKey: S.localKey, ...addressesIn(S) });
 async function lockNow() {
-  while (routing) { try { await routing; } catch {} }
+  // A change of the lock on its way is waited for a moment, not for ever: its request may never be answered, and an answer
+  // that comes after the lock changes nothing here (core/sync.js routeJob).
+  if (routing) await Promise.race([routing.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   if (lockState() !== 'on') { paintLock(); return; }
   stopIdle();
   const stored = await lockVault();
@@ -651,7 +654,7 @@ export const idleSettings = { box: 'setIdle', holds: ['idleLock'], fill: fillIdl
 let idleTimer = 0, lastUse = Date.now();
 const BUSY_LOOK = 15000;
 const reading = () => 'speechSynthesis' in window && speechSynthesis.speaking;
-const busy = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0 || reading() || !!routing;
+const busy = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0 || reading();
 const idleUp = () => { const m = idleMinutes(); return !!m && lockState() === 'on' && !busy() && Date.now() - lastUse >= m * 60000; };
 function stopIdle() { clearTimeout(idleTimer); idleTimer = 0; }
 // fresh: this is use too (the app was just unlocked, encryption turned on, the time chosen).
