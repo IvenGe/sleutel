@@ -1,11 +1,12 @@
 {
- "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. A prefix whose first word is one of these is refused unless another of its words names what it runs (a word that does not start with - (or / in PowerShell and cmd), holds no = and is no number or duration), and it takes the verdict of what it runs: each such word is read as a prefix of its own from there, so that env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is the first word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1; a version at its end (python3, python3.12) does not count. PROTOCOL.md, Prefixes.",
+ "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. Such a prefix takes the verdict of what its program runs, read by its entry under wrappers (PROTOCOL.md, Prefixes): its options (a word that starts with - or +, or / in PowerShell and cmd; one under values takes the next word too, one under flags does not, one under runs is followed by what it runs, any other may or may not take the next word, and both count), -- that ends them, words that hold =, then as many words as operands says, and the first word after them that is no number is what it runs, read as a prefix of its own from there. A prefix in which nothing stands there is refused. Under permutes (terminals) only a word after an option under runs is what it runs; under subcommands only a program of these lists counts. A program with no entry is refused whatever follows (texts.unknown). Every later word that names something is also read as a prefix of its own, and the worst verdict counts: env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is the first word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1 (options there are read in lower case too); a version at its end (python3, python3.12) does not count.",
  "refuse": {
   "posix": [
    "bash",
    "sh",
    "zsh",
    "dash",
+   "ash",
    "ksh",
    "mksh",
    "fish",
@@ -172,8 +173,2411 @@
    "sudo"
   ]
  },
+ "wrappers": {
+  "bash": {
+   "values": [
+    "-o",
+    "+o",
+    "-O",
+    "+O",
+    "--rcfile",
+    "--init-file"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T",
+    "--login",
+    "--noprofile",
+    "--norc",
+    "--posix",
+    "--restricted",
+    "--verbose",
+    "--noediting",
+    "--debugger",
+    "--dump-strings",
+    "--dump-po-strings",
+    "--pretty-print",
+    "--help",
+    "--version"
+   ]
+  },
+  "sh": {
+   "values": [
+    "-o",
+    "+o"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
+  },
+  "zsh": {
+   "values": [
+    "-o",
+    "+o",
+    "--emulate"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T",
+    "-d",
+    "-g",
+    "-y",
+    "--login",
+    "--interactive",
+    "--help",
+    "--version"
+   ]
+  },
+  "dash": {
+   "values": [
+    "-o",
+    "+o"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
+  },
+  "ash": {
+   "values": [
+    "-o",
+    "+o"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
+  },
+  "ksh": {
+   "values": [
+    "-o",
+    "+o"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
+  },
+  "mksh": {
+   "values": [
+    "-o",
+    "+o",
+    "-T"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
+  },
+  "fish": {
+   "values": [
+    "-c",
+    "--command",
+    "-C",
+    "--init-command",
+    "-d",
+    "--debug",
+    "-o",
+    "--debug-output",
+    "-p",
+    "--profile",
+    "--profile-startup",
+    "-f",
+    "--features"
+   ],
+   "flags": [
+    "-i",
+    "--interactive",
+    "-l",
+    "--login",
+    "-n",
+    "--no-execute",
+    "-N",
+    "--no-config",
+    "-P",
+    "--private",
+    "-v",
+    "--version",
+    "-h",
+    "--help",
+    "--print-rusage-self",
+    "--print-debug-categories"
+   ]
+  },
+  "csh": {
+   "values": [
+    "-c"
+   ],
+   "flags": [
+    "-b",
+    "-e",
+    "-f",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-q",
+    "-s",
+    "-t",
+    "-v",
+    "-V",
+    "-x",
+    "-X",
+    "-d",
+    "-F"
+   ]
+  },
+  "tcsh": {
+   "values": [
+    "-c"
+   ],
+   "flags": [
+    "-b",
+    "-e",
+    "-f",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-q",
+    "-s",
+    "-t",
+    "-v",
+    "-V",
+    "-x",
+    "-X",
+    "-d",
+    "-F"
+   ]
+  },
+  "busybox": {
+   "flags": [
+    "--list",
+    "--list-full",
+    "--help",
+    "--install",
+    "-s"
+   ]
+  },
+  "env": {
+   "values": [
+    "-u",
+    "--unset",
+    "-C",
+    "--chdir",
+    "-S",
+    "--split-string",
+    "-a",
+    "--argv0",
+    "-P"
+   ],
+   "flags": [
+    "-i",
+    "--ignore-environment",
+    "-0",
+    "--null",
+    "-v",
+    "--debug",
+    "-",
+    "--list-signal-handling",
+    "--block-signal",
+    "--default-signal",
+    "--ignore-signal",
+    "--help",
+    "--version"
+   ]
+  },
+  "xargs": {
+   "values": [
+    "-a",
+    "--arg-file",
+    "-d",
+    "--delimiter",
+    "-E",
+    "-I",
+    "-L",
+    "--max-lines",
+    "-n",
+    "--max-args",
+    "-P",
+    "--max-procs",
+    "-s",
+    "--max-chars",
+    "--process-slot-var",
+    "--eof",
+    "--replace"
+   ],
+   "flags": [
+    "-0",
+    "--null",
+    "-o",
+    "--open-tty",
+    "-p",
+    "--interactive",
+    "-r",
+    "--no-run-if-empty",
+    "-t",
+    "--verbose",
+    "-x",
+    "--exit",
+    "--show-limits",
+    "--help",
+    "--version"
+   ]
+  },
+  "sudo": {
+   "values": [
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-C",
+    "--close-from",
+    "-D",
+    "--chdir",
+    "-h",
+    "--host",
+    "-p",
+    "--prompt",
+    "-r",
+    "--role",
+    "-t",
+    "--type",
+    "-U",
+    "--other-user",
+    "-T",
+    "--command-timeout",
+    "-R",
+    "--chroot"
+   ],
+   "flags": [
+    "-A",
+    "--askpass",
+    "-b",
+    "--background",
+    "-E",
+    "--preserve-env",
+    "-H",
+    "--set-home",
+    "-i",
+    "--login",
+    "-k",
+    "--reset-timestamp",
+    "-n",
+    "--non-interactive",
+    "-P",
+    "--preserve-groups",
+    "-S",
+    "--stdin",
+    "-s",
+    "--shell",
+    "-B",
+    "--bell",
+    "-N",
+    "--no-update"
+   ]
+  },
+  "doas": {
+   "values": [
+    "-C",
+    "-u"
+   ],
+   "flags": [
+    "-n",
+    "-s",
+    "-L"
+   ]
+  },
+  "pkexec": {
+   "values": [
+    "--user"
+   ],
+   "flags": [
+    "--disable-internal-agent",
+    "--keep-cwd"
+   ]
+  },
+  "exec": {
+   "values": [
+    "-a"
+   ],
+   "flags": [
+    "-c",
+    "-l"
+   ]
+  },
+  "eval": {},
+  "command": {
+   "flags": [
+    "-p",
+    "-v",
+    "-V"
+   ]
+  },
+  "builtin": {},
+  "source": {},
+  ".": {},
+  "nohup": {
+   "flags": [
+    "--help",
+    "--version"
+   ]
+  },
+  "setsid": {
+   "flags": [
+    "-c",
+    "--ctty",
+    "-f",
+    "--fork",
+    "-w",
+    "--wait"
+   ]
+  },
+  "nice": {
+   "values": [
+    "-n",
+    "--adjustment"
+   ],
+   "flags": [
+    "--help",
+    "--version"
+   ]
+  },
+  "ionice": {
+   "values": [
+    "-c",
+    "--class",
+    "-n",
+    "--classdata",
+    "-p",
+    "--pid",
+    "-P",
+    "--pgid",
+    "-u",
+    "--uid"
+   ],
+   "flags": [
+    "-t",
+    "--ignore"
+   ]
+  },
+  "chrt": {
+   "operands": 1,
+   "values": [
+    "-T",
+    "--sched-runtime",
+    "-P",
+    "--sched-period",
+    "-D",
+    "--sched-deadline"
+   ],
+   "flags": [
+    "-a",
+    "--all-tasks",
+    "-b",
+    "--batch",
+    "-d",
+    "--deadline",
+    "-e",
+    "--ext",
+    "-f",
+    "--fifo",
+    "-i",
+    "--idle",
+    "-o",
+    "--other",
+    "-r",
+    "--rr",
+    "-R",
+    "--reset-on-fork",
+    "-m",
+    "--max",
+    "-p",
+    "--pid",
+    "-v",
+    "--verbose"
+   ]
+  },
+  "taskset": {
+   "operands": 1,
+   "flags": [
+    "-a",
+    "--all-tasks",
+    "-c",
+    "--cpu-list",
+    "-p",
+    "--pid"
+   ]
+  },
+  "timeout": {
+   "operands": 1,
+   "values": [
+    "-k",
+    "--kill-after",
+    "-s",
+    "--signal"
+   ],
+   "flags": [
+    "--foreground",
+    "--preserve-status",
+    "-v",
+    "--verbose"
+   ]
+  },
+  "time": {
+   "values": [
+    "-f",
+    "--format",
+    "-o",
+    "--output"
+   ],
+   "flags": [
+    "-a",
+    "--append",
+    "-p",
+    "--portability",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet"
+   ]
+  },
+  "watch": {
+   "values": [
+    "-n",
+    "--interval",
+    "-q",
+    "--equexit"
+   ],
+   "flags": [
+    "-b",
+    "--beep",
+    "-c",
+    "--color",
+    "-C",
+    "--no-color",
+    "-d",
+    "--differences",
+    "-e",
+    "--errexit",
+    "-g",
+    "--chgexit",
+    "-p",
+    "--precise",
+    "-t",
+    "--no-title",
+    "-w",
+    "--no-wrap",
+    "-x",
+    "--exec",
+    "-r",
+    "--no-rerun"
+   ]
+  },
+  "stdbuf": {
+   "values": [
+    "-i",
+    "--input",
+    "-o",
+    "--output",
+    "-e",
+    "--error"
+   ]
+  },
+  "unbuffer": {
+   "flags": [
+    "-p"
+   ]
+  },
+  "strace": {
+   "values": [
+    "-e",
+    "-o",
+    "-p",
+    "-s",
+    "-S",
+    "-u",
+    "-E",
+    "-a",
+    "-b",
+    "-I",
+    "-O",
+    "-P",
+    "-X",
+    "-U",
+    "--trace",
+    "--trace-path",
+    "--signal",
+    "--status",
+    "--output",
+    "--attach",
+    "--user",
+    "--env",
+    "--string-limit",
+    "--columns",
+    "--summary-columns",
+    "--summary-sort-by",
+    "--const-print-style",
+    "--decode-fds",
+    "--quiet"
+   ],
+   "flags": [
+    "-f",
+    "-ff",
+    "-c",
+    "-C",
+    "-w",
+    "-t",
+    "-tt",
+    "-ttt",
+    "-T",
+    "-v",
+    "-V",
+    "-x",
+    "-xx",
+    "-y",
+    "-yy",
+    "-q",
+    "-qq",
+    "-r",
+    "-i",
+    "-k",
+    "-n",
+    "-Z",
+    "-z",
+    "-d",
+    "-D",
+    "-DD",
+    "-DDD",
+    "-F",
+    "-h",
+    "--follow-forks",
+    "--output-separately",
+    "--summary-only",
+    "--summary",
+    "--summary-wall-clock",
+    "--no-abbrev",
+    "--relative-timestamps",
+    "--syscall-times",
+    "--instruction-pointer",
+    "--stack-trace",
+    "--successful-only",
+    "--failed-only",
+    "--daemonize",
+    "--seccomp-bpf",
+    "--kill-on-exit"
+   ]
+  },
+  "ltrace": {
+   "values": [
+    "-e",
+    "-o",
+    "-p",
+    "-s",
+    "-u",
+    "-n",
+    "-a",
+    "-A",
+    "-D",
+    "-F",
+    "-l",
+    "-x",
+    "-w",
+    "--align",
+    "--output",
+    "--library",
+    "--indent"
+   ],
+   "flags": [
+    "-b",
+    "-c",
+    "-C",
+    "-f",
+    "-h",
+    "-i",
+    "-r",
+    "-S",
+    "-t",
+    "-tt",
+    "-ttt",
+    "-T",
+    "-V",
+    "-L",
+    "--demangle",
+    "--no-signals",
+    "--no-plt"
+   ]
+  },
+  "flock": {
+   "operands": 1,
+   "runs": [
+    "-c",
+    "--command"
+   ],
+   "values": [
+    "-w",
+    "--wait",
+    "--timeout",
+    "-E",
+    "--conflict-exit-code"
+   ],
+   "flags": [
+    "-s",
+    "--shared",
+    "-x",
+    "-e",
+    "--exclusive",
+    "-u",
+    "--unlock",
+    "-n",
+    "--nb",
+    "--nonblock",
+    "-o",
+    "--close",
+    "-F",
+    "--no-fork",
+    "--verbose"
+   ]
+  },
+  "python": {
+   "runs": [
+    "-c",
+    "-m"
+   ],
+   "values": [
+    "-W",
+    "-X",
+    "--check-hash-based-pycs"
+   ],
+   "flags": [
+    "-b",
+    "-bb",
+    "-B",
+    "-d",
+    "-E",
+    "-h",
+    "-i",
+    "-I",
+    "-O",
+    "-OO",
+    "-P",
+    "-q",
+    "-s",
+    "-S",
+    "-u",
+    "-v",
+    "-V",
+    "-x",
+    "-2",
+    "-3",
+    "--help",
+    "--version",
+    "--help-env",
+    "--help-xoptions",
+    "--help-all"
+   ]
+  },
+  "py": {
+   "runs": [
+    "-c",
+    "-m"
+   ],
+   "values": [
+    "-W",
+    "-X",
+    "--check-hash-based-pycs"
+   ],
+   "flags": [
+    "-b",
+    "-bb",
+    "-B",
+    "-d",
+    "-E",
+    "-h",
+    "-i",
+    "-I",
+    "-O",
+    "-OO",
+    "-P",
+    "-q",
+    "-s",
+    "-S",
+    "-u",
+    "-v",
+    "-V",
+    "-x",
+    "-2",
+    "-3",
+    "--help",
+    "--version",
+    "--help-env",
+    "--help-xoptions",
+    "--help-all"
+   ]
+  },
+  "pypy": {
+   "runs": [
+    "-c",
+    "-m"
+   ],
+   "values": [
+    "-W",
+    "-X",
+    "--check-hash-based-pycs"
+   ],
+   "flags": [
+    "-b",
+    "-bb",
+    "-B",
+    "-d",
+    "-E",
+    "-h",
+    "-i",
+    "-I",
+    "-O",
+    "-OO",
+    "-P",
+    "-q",
+    "-s",
+    "-S",
+    "-u",
+    "-v",
+    "-V",
+    "-x",
+    "-2",
+    "-3",
+    "--help",
+    "--version",
+    "--help-env",
+    "--help-xoptions",
+    "--help-all"
+   ]
+  },
+  "perl": {
+   "values": [
+    "-e",
+    "-E",
+    "-I",
+    "-M",
+    "-m"
+   ],
+   "flags": [
+    "-a",
+    "-c",
+    "-n",
+    "-p",
+    "-s",
+    "-S",
+    "-t",
+    "-T",
+    "-u",
+    "-U",
+    "-v",
+    "-w",
+    "-W",
+    "-X",
+    "-h"
+   ]
+  },
+  "ruby": {
+   "values": [
+    "-e",
+    "-I",
+    "-r",
+    "-C",
+    "-E",
+    "-F",
+    "--encoding",
+    "--external-encoding",
+    "--internal-encoding",
+    "--enable",
+    "--disable",
+    "--dump"
+   ],
+   "flags": [
+    "-a",
+    "-c",
+    "-d",
+    "-h",
+    "-l",
+    "-n",
+    "-p",
+    "-s",
+    "-S",
+    "-v",
+    "-w",
+    "-W",
+    "-y",
+    "--verbose",
+    "--version",
+    "--copyright",
+    "--help",
+    "--yydebug"
+   ]
+  },
+  "node": {
+   "values": [
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--input-type",
+    "--inspect-port",
+    "--title",
+    "--env-file",
+    "--watch-path",
+    "--test-name-pattern",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--disable-warning",
+    "--diagnostic-dir",
+    "--icu-data-dir",
+    "--openssl-config",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--heapsnapshot-signal"
+   ],
+   "flags": [
+    "-i",
+    "--interactive",
+    "-c",
+    "--check",
+    "-v",
+    "--version",
+    "-h",
+    "--help",
+    "--no-warnings",
+    "--trace-warnings",
+    "--watch",
+    "--test",
+    "--inspect",
+    "--inspect-brk",
+    "--enable-source-maps",
+    "--expose-gc",
+    "--abort-on-uncaught-exception",
+    "--no-deprecation",
+    "--throw-deprecation",
+    "--pending-deprecation",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--preserve-symlinks",
+    "--experimental-vm-modules",
+    "--frozen-intrinsics"
+   ]
+  },
+  "nodejs": {
+   "values": [
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--input-type",
+    "--inspect-port",
+    "--title",
+    "--env-file",
+    "--watch-path",
+    "--test-name-pattern",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--disable-warning",
+    "--diagnostic-dir",
+    "--icu-data-dir",
+    "--openssl-config",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--heapsnapshot-signal"
+   ],
+   "flags": [
+    "-i",
+    "--interactive",
+    "-c",
+    "--check",
+    "-v",
+    "--version",
+    "-h",
+    "--help",
+    "--no-warnings",
+    "--trace-warnings",
+    "--watch",
+    "--test",
+    "--inspect",
+    "--inspect-brk",
+    "--enable-source-maps",
+    "--expose-gc",
+    "--abort-on-uncaught-exception",
+    "--no-deprecation",
+    "--throw-deprecation",
+    "--pending-deprecation",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--preserve-symlinks",
+    "--experimental-vm-modules",
+    "--frozen-intrinsics"
+   ]
+  },
+  "php": {
+   "values": [
+    "-c",
+    "-d",
+    "-z",
+    "-r",
+    "-B",
+    "-R",
+    "-F",
+    "-E",
+    "-S",
+    "-t",
+    "-f",
+    "--rf",
+    "--rc",
+    "--re",
+    "--rz",
+    "--ri"
+   ],
+   "flags": [
+    "-n",
+    "-a",
+    "-e",
+    "-h",
+    "-H",
+    "-i",
+    "-l",
+    "-m",
+    "-q",
+    "-s",
+    "-v",
+    "-w",
+    "-C",
+    "--ini"
+   ]
+  },
+  "lua": {
+   "values": [
+    "-e",
+    "-l"
+   ],
+   "flags": [
+    "-i",
+    "-v",
+    "-E",
+    "-W"
+   ]
+  },
+  "luajit": {
+   "values": [
+    "-e",
+    "-l",
+    "-j",
+    "-b"
+   ],
+   "flags": [
+    "-i",
+    "-v",
+    "-E"
+   ]
+  },
+  "tclsh": {
+   "values": [
+    "-encoding"
+   ]
+  },
+  "wish": {
+   "values": [
+    "-encoding",
+    "-colormap",
+    "-display",
+    "-geometry",
+    "-name",
+    "-use",
+    "-visual",
+    "-class"
+   ],
+   "flags": [
+    "-sync"
+   ]
+  },
+  "expect": {
+   "values": [
+    "-c",
+    "-f",
+    "-b",
+    "-D"
+   ],
+   "flags": [
+    "-d",
+    "-i",
+    "-n",
+    "-N",
+    "-v"
+   ]
+  },
+  "osascript": {
+   "values": [
+    "-l",
+    "-s",
+    "-e"
+   ],
+   "flags": [
+    "-i"
+   ]
+  },
+  "powershell": {
+   "runs": [
+    "-File",
+    "-f",
+    "-Command",
+    "-c",
+    "-CommandWithArgs",
+    "-cwa"
+   ],
+   "values": [
+    "-EncodedCommand",
+    "-e",
+    "-ec",
+    "-enc",
+    "-ExecutionPolicy",
+    "-ex",
+    "-ep",
+    "-WindowStyle",
+    "-w",
+    "-WorkingDirectory",
+    "-wd",
+    "-InputFormat",
+    "-inp",
+    "-if",
+    "-OutputFormat",
+    "-o",
+    "-of",
+    "-ConfigurationName",
+    "-config",
+    "-ConfigurationFile",
+    "-CustomPipeName",
+    "-SettingsFile",
+    "-settings",
+    "-Version",
+    "-v",
+    "-PSConsoleFile",
+    "-EncodedArguments",
+    "-ea"
+   ],
+   "flags": [
+    "-NoProfile",
+    "-nop",
+    "-NoLogo",
+    "-nol",
+    "-NonInteractive",
+    "-noni",
+    "-NoExit",
+    "-noe",
+    "-Login",
+    "-l",
+    "-Interactive",
+    "-i",
+    "-MTA",
+    "-STA",
+    "-NoProfileLoadTime",
+    "-Help",
+    "-h",
+    "-?"
+   ]
+  },
+  "pwsh": {
+   "runs": [
+    "-File",
+    "-f",
+    "-Command",
+    "-c",
+    "-CommandWithArgs",
+    "-cwa"
+   ],
+   "values": [
+    "-EncodedCommand",
+    "-e",
+    "-ec",
+    "-enc",
+    "-ExecutionPolicy",
+    "-ex",
+    "-ep",
+    "-WindowStyle",
+    "-w",
+    "-WorkingDirectory",
+    "-wd",
+    "-InputFormat",
+    "-inp",
+    "-if",
+    "-OutputFormat",
+    "-o",
+    "-of",
+    "-ConfigurationName",
+    "-config",
+    "-ConfigurationFile",
+    "-CustomPipeName",
+    "-SettingsFile",
+    "-settings",
+    "-Version",
+    "-v",
+    "-PSConsoleFile",
+    "-EncodedArguments",
+    "-ea"
+   ],
+   "flags": [
+    "-NoProfile",
+    "-nop",
+    "-NoLogo",
+    "-nol",
+    "-NonInteractive",
+    "-noni",
+    "-NoExit",
+    "-noe",
+    "-Login",
+    "-l",
+    "-Interactive",
+    "-i",
+    "-MTA",
+    "-STA",
+    "-NoProfileLoadTime",
+    "-Help",
+    "-h",
+    "-?"
+   ]
+  },
+  "setpriv": {
+   "values": [
+    "--groups",
+    "--ruid",
+    "--euid",
+    "--rgid",
+    "--egid",
+    "--reuid",
+    "--regid",
+    "--inh-caps",
+    "--ambient-caps",
+    "--bounding-set",
+    "--securebits",
+    "--pdeathsig",
+    "--selinux-label",
+    "--apparmor-profile",
+    "--landlock-access",
+    "--landlock-rule",
+    "--seccomp-filter"
+   ],
+   "flags": [
+    "-d",
+    "--dump",
+    "--nnp",
+    "--no-new-privs",
+    "--clear-groups",
+    "--keep-groups",
+    "--init-groups",
+    "--reset-env"
+   ]
+  },
+  "prlimit": {
+   "values": [
+    "-p",
+    "--pid",
+    "-o",
+    "--output"
+   ],
+   "flags": [
+    "--noheadings",
+    "--raw",
+    "--verbose"
+   ]
+  },
+  "unshare": {
+   "values": [
+    "-S",
+    "--setuid",
+    "-G",
+    "--setgid",
+    "-R",
+    "--root",
+    "-w",
+    "--wd",
+    "--propagation",
+    "--setgroups",
+    "--map-user",
+    "--map-group",
+    "--map-users",
+    "--map-groups",
+    "--monotonic",
+    "--boottime",
+    "--load-interp"
+   ],
+   "flags": [
+    "-f",
+    "--fork",
+    "-r",
+    "--map-root-user",
+    "-c",
+    "--map-current-user",
+    "--map-auto",
+    "--kill-child",
+    "--mount-proc",
+    "--keep-caps",
+    "-m",
+    "--mount",
+    "-u",
+    "--uts",
+    "-i",
+    "--ipc",
+    "-n",
+    "--net",
+    "-p",
+    "--pid",
+    "-U",
+    "--user",
+    "-C",
+    "--cgroup",
+    "-T",
+    "--time"
+   ]
+  },
+  "nsenter": {
+   "values": [
+    "-t",
+    "--target",
+    "-S",
+    "--setuid",
+    "-G",
+    "--setgid",
+    "--wdns"
+   ],
+   "flags": [
+    "-a",
+    "--all",
+    "-m",
+    "--mount",
+    "-u",
+    "--uts",
+    "-i",
+    "--ipc",
+    "-n",
+    "--net",
+    "-p",
+    "--pid",
+    "-C",
+    "--cgroup",
+    "-U",
+    "--user",
+    "-T",
+    "--time",
+    "-F",
+    "--no-fork",
+    "-Z",
+    "--follow-context",
+    "--preserve-credentials",
+    "-e",
+    "--env"
+   ]
+  },
+  "chroot": {
+   "operands": 1,
+   "values": [
+    "--groups",
+    "--userspec"
+   ],
+   "flags": [
+    "--skip-chdir"
+   ]
+  },
+  "fakeroot": {
+   "values": [
+    "-l",
+    "--lib",
+    "--faked",
+    "-i",
+    "-s",
+    "-b",
+    "--fd-base"
+   ],
+   "flags": [
+    "-u",
+    "--unknown-is-real",
+    "-h",
+    "--help",
+    "-v",
+    "--version"
+   ]
+  },
+  "firejail": {
+   "flags": [
+    "--noprofile",
+    "--private",
+    "--quiet",
+    "--seccomp",
+    "--nonewprivs",
+    "--noroot",
+    "--nosound",
+    "--novideo",
+    "--no3d",
+    "--nodbus",
+    "--private-dev",
+    "--private-tmp",
+    "--disable-mnt",
+    "--deterministic-exit-code"
+   ]
+  },
+  "xterm": {
+   "permutes": true,
+   "runs": [
+    "-e"
+   ],
+   "values": [
+    "-bg",
+    "-fg",
+    "-bd",
+    "-bw",
+    "-cr",
+    "-fa",
+    "-fb",
+    "-fd",
+    "-fi",
+    "-fn",
+    "-fs",
+    "-fw",
+    "-fx",
+    "-geometry",
+    "-hc",
+    "-into",
+    "-kt",
+    "-lf",
+    "-mc",
+    "-ms",
+    "-n",
+    "-name",
+    "-nb",
+    "-selbg",
+    "-selfg",
+    "-sl",
+    "-T",
+    "-title",
+    "-ti",
+    "-tm",
+    "-tn",
+    "-xrm",
+    "-class",
+    "-display",
+    "-bcf",
+    "-bcn",
+    "-baudrate",
+    "-cc",
+    "-en",
+    "-ziconbeep"
+   ],
+   "flags": [
+    "-hold",
+    "+hold",
+    "-ls",
+    "+ls",
+    "-sb",
+    "+sb",
+    "-rv",
+    "+rv",
+    "-j",
+    "+j",
+    "-s",
+    "+s",
+    "-u8",
+    "+u8",
+    "-iconic",
+    "-maximized",
+    "-fullscreen",
+    "+fullscreen",
+    "-ut",
+    "+ut",
+    "-l",
+    "+l"
+   ]
+  },
+  "gnome-terminal": {
+   "permutes": true,
+   "runs": [
+    "--",
+    "-x",
+    "--execute"
+   ],
+   "values": [
+    "-e",
+    "--command",
+    "-t",
+    "--title",
+    "--working-directory",
+    "--profile",
+    "--geometry",
+    "--zoom",
+    "--role",
+    "--window-with-profile",
+    "--tab-with-profile",
+    "--load-config",
+    "--display",
+    "--class",
+    "--name",
+    "--fd"
+   ],
+   "flags": [
+    "--window",
+    "--tab",
+    "--maximize",
+    "--full-screen",
+    "--hide-menubar",
+    "--show-menubar",
+    "--wait",
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--preferences"
+   ]
+  },
+  "konsole": {
+   "permutes": true,
+   "runs": [
+    "-e"
+   ],
+   "values": [
+    "--workdir",
+    "-p",
+    "--profile",
+    "--tabs-from-file",
+    "--layout"
+   ],
+   "flags": [
+    "--hold",
+    "--noclose",
+    "--new-tab",
+    "--separate",
+    "--nofork",
+    "--hide-menubar",
+    "--hide-tabbar",
+    "--show-menubar",
+    "--show-tabbar",
+    "--fullscreen",
+    "--notransparency"
+   ]
+  },
+  "x-terminal-emulator": {
+   "permutes": true,
+   "runs": [
+    "-e"
+   ],
+   "values": [
+    "-T"
+   ]
+  },
+  "xfce4-terminal": {
+   "permutes": true,
+   "runs": [
+    "-x",
+    "--execute"
+   ],
+   "values": [
+    "-e",
+    "--command",
+    "-T",
+    "--title",
+    "--working-directory",
+    "--geometry",
+    "--role",
+    "--startup-id",
+    "--display",
+    "--initial-title",
+    "--font",
+    "--zoom"
+   ],
+   "flags": [
+    "-H",
+    "--hold",
+    "--tab",
+    "--window",
+    "--maximize",
+    "--fullscreen",
+    "--minimize",
+    "--disable-server",
+    "--drop-down",
+    "--show-menubar",
+    "--hide-menubar",
+    "--show-borders",
+    "--hide-borders",
+    "--show-toolbar",
+    "--hide-toolbar",
+    "--show-scrollbar",
+    "--hide-scrollbar"
+   ]
+  },
+  "alacritty": {
+   "permutes": true,
+   "runs": [
+    "-e",
+    "--command"
+   ],
+   "values": [
+    "--title",
+    "-T",
+    "--class",
+    "--working-directory",
+    "--config-file",
+    "--socket",
+    "-o",
+    "--option",
+    "--embed"
+   ],
+   "flags": [
+    "--print-events",
+    "--ref-test",
+    "--hold",
+    "-q",
+    "-qq",
+    "-v",
+    "-vv",
+    "-vvv"
+   ]
+  },
+  "dbus-run-session": {
+   "values": [
+    "--config-file",
+    "--dbus-daemon"
+   ],
+   "flags": [
+    "--help",
+    "--version"
+   ]
+  },
+  "dbus-launch": {
+   "values": [
+    "--config-file"
+   ],
+   "flags": [
+    "--sh-syntax",
+    "-s",
+    "--csh-syntax",
+    "-c",
+    "--auto-syntax",
+    "--binary-syntax",
+    "--close-stderr",
+    "--exit-with-session",
+    "--exit-with-x11",
+    "--version",
+    "--help"
+   ]
+  },
+  "systemd-cat": {
+   "values": [
+    "-t",
+    "--identifier",
+    "-p",
+    "--priority",
+    "--stderr-priority",
+    "--namespace"
+   ],
+   "flags": [
+    "--level-prefix"
+   ]
+  },
+  "systemd-inhibit": {
+   "values": [
+    "--what",
+    "--who",
+    "--why",
+    "--mode"
+   ],
+   "flags": [
+    "--list",
+    "--no-pager",
+    "--no-legend"
+   ]
+  },
+  "ssh-agent": {
+   "values": [
+    "-a",
+    "-E",
+    "-O",
+    "-P",
+    "-t"
+   ],
+   "flags": [
+    "-c",
+    "-s",
+    "-D",
+    "-d",
+    "-k"
+   ]
+  },
+  "valgrind": {
+   "flags": [
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "-h",
+    "--help",
+    "--version",
+    "--help-debug",
+    "-d"
+   ]
+  },
+  "faketime": {
+   "operands": 1,
+   "values": [
+    "--date-prog",
+    "-p"
+   ],
+   "flags": [
+    "-m",
+    "-f",
+    "--exclude-monotonic",
+    "--disable-shm"
+   ]
+  },
+  "chpst": {
+   "values": [
+    "-u",
+    "-U",
+    "-b",
+    "-e",
+    "-/",
+    "-n",
+    "-l",
+    "-L",
+    "-m",
+    "-d",
+    "-o",
+    "-p",
+    "-f",
+    "-c"
+   ],
+   "flags": [
+    "-v",
+    "-P",
+    "-0",
+    "-1",
+    "-2"
+   ]
+  },
+  "daemonize": {
+   "values": [
+    "-c",
+    "-e",
+    "-o",
+    "-E",
+    "-p",
+    "-l",
+    "-u"
+   ],
+   "flags": [
+    "-a",
+    "-v"
+   ]
+  },
+  "run-parts": {
+   "values": [
+    "-a",
+    "-u",
+    "--arg",
+    "--umask",
+    "--regex"
+   ],
+   "flags": [
+    "--test",
+    "--list",
+    "-v",
+    "--verbose",
+    "--report",
+    "--reverse",
+    "--exit-on-error",
+    "--new-session",
+    "--lsbsysinit"
+   ]
+  },
+  "nq": {
+   "flags": [
+    "-c",
+    "-q",
+    "-t",
+    "-w"
+   ]
+  },
+  "Rscript": {
+   "values": [
+    "-e",
+    "--default-packages"
+   ],
+   "flags": [
+    "--verbose",
+    "--vanilla",
+    "--no-environ",
+    "--no-site-file",
+    "--no-init-file",
+    "--restore",
+    "--no-restore",
+    "--save",
+    "--no-save",
+    "--no-echo",
+    "--version",
+    "--help"
+   ]
+  },
+  "julia": {
+   "values": [
+    "-e",
+    "--eval",
+    "-E",
+    "--print",
+    "-L",
+    "--load",
+    "-J",
+    "--sysimage",
+    "-p",
+    "--procs",
+    "-t",
+    "--threads",
+    "-C",
+    "--cpu-target",
+    "--machine-file",
+    "--project",
+    "-O",
+    "-g"
+   ],
+   "flags": [
+    "-i",
+    "-q",
+    "--quiet",
+    "-v",
+    "--version",
+    "-h",
+    "--help"
+   ]
+  },
+  "sg": {
+   "operands": 1,
+   "flags": [
+    "-",
+    "-c"
+   ]
+  },
+  "tmux": {
+   "subcommands": true,
+   "operands": 1,
+   "values": [
+    "-c",
+    "-e",
+    "-f",
+    "-F",
+    "-L",
+    "-l",
+    "-n",
+    "-s",
+    "-S",
+    "-t",
+    "-T",
+    "-x",
+    "-y",
+    "-p",
+    "-w"
+   ],
+   "flags": [
+    "-2",
+    "-C",
+    "-CC",
+    "-D",
+    "-d",
+    "-N",
+    "-u",
+    "-v",
+    "-V",
+    "-A",
+    "-P",
+    "-X",
+    "-E",
+    "-h",
+    "-b"
+   ]
+  },
+  "screen": {
+   "subcommands": true,
+   "values": [
+    "-S",
+    "-c",
+    "-e",
+    "-h",
+    "-p",
+    "-s",
+    "-T",
+    "-t",
+    "-X",
+    "-Q",
+    "-x",
+    "-r",
+    "-R",
+    "-d",
+    "-D",
+    "-Logfile"
+   ],
+   "flags": [
+    "-a",
+    "-A",
+    "-f",
+    "-fn",
+    "-fa",
+    "-i",
+    "-l",
+    "-ln",
+    "-L",
+    "-m",
+    "-O",
+    "-U",
+    "-q",
+    "-v",
+    "-ls",
+    "-list",
+    "-wipe"
+   ]
+  },
+  "dtach": {
+   "subcommands": true,
+   "values": [
+    "-a",
+    "-A",
+    "-c",
+    "-n",
+    "-N",
+    "-p",
+    "-e",
+    "-r"
+   ],
+   "flags": [
+    "-E",
+    "-z"
+   ]
+  },
+  "abduco": {
+   "subcommands": true,
+   "operands": 1,
+   "values": [
+    "-e"
+   ],
+   "flags": [
+    "-a",
+    "-A",
+    "-c",
+    "-n",
+    "-r",
+    "-l",
+    "-f",
+    "-p",
+    "-q"
+   ]
+  },
+  "xvfb-run": {
+   "values": [
+    "-e",
+    "--error-file",
+    "-f",
+    "--auth-file",
+    "-n",
+    "--server-num",
+    "-p",
+    "--xauth-protocol",
+    "-s",
+    "--server-args",
+    "-w",
+    "--wait"
+   ],
+   "flags": [
+    "-a",
+    "--auto-servernum",
+    "-l",
+    "--listen-tcp",
+    "-h",
+    "--help"
+   ]
+  },
+  "cmd": {
+   "runs": [
+    "/c",
+    "/k",
+    "/r"
+   ],
+   "flags": [
+    "/a",
+    "/u",
+    "/q",
+    "/d",
+    "/s",
+    "/e:on",
+    "/e:off",
+    "/f:on",
+    "/f:off",
+    "/v:on",
+    "/v:off",
+    "/x",
+    "/y"
+   ]
+  },
+  "Invoke-Expression": {
+   "runs": [
+    "-Command"
+   ]
+  },
+  "iex": {
+   "runs": [
+    "-Command"
+   ]
+  },
+  "Start-Process": {
+   "runs": [
+    "-FilePath",
+    "-Path",
+    "-PSPath"
+   ],
+   "values": [
+    "-ArgumentList",
+    "-Args",
+    "-Credential",
+    "-WorkingDirectory",
+    "-RedirectStandardError",
+    "-RedirectStandardInput",
+    "-RedirectStandardOutput",
+    "-WindowStyle",
+    "-Verb",
+    "-Environment"
+   ],
+   "flags": [
+    "-LoadUserProfile",
+    "-NoNewWindow",
+    "-PassThru",
+    "-Wait",
+    "-UseNewEnvironment"
+   ]
+  },
+  "saps": {
+   "runs": [
+    "-FilePath",
+    "-Path",
+    "-PSPath"
+   ],
+   "values": [
+    "-ArgumentList",
+    "-Args",
+    "-Credential",
+    "-WorkingDirectory",
+    "-RedirectStandardError",
+    "-RedirectStandardInput",
+    "-RedirectStandardOutput",
+    "-WindowStyle",
+    "-Verb",
+    "-Environment"
+   ],
+   "flags": [
+    "-LoadUserProfile",
+    "-NoNewWindow",
+    "-PassThru",
+    "-Wait",
+    "-UseNewEnvironment"
+   ]
+  },
+  "start": {
+   "runs": [
+    "-FilePath",
+    "-Path",
+    "-PSPath"
+   ],
+   "values": [
+    "-ArgumentList",
+    "-Args",
+    "-Credential",
+    "-WorkingDirectory",
+    "-RedirectStandardError",
+    "-RedirectStandardInput",
+    "-RedirectStandardOutput",
+    "-WindowStyle",
+    "-Verb",
+    "-Environment",
+    "/d",
+    "/node",
+    "/affinity"
+   ],
+   "flags": [
+    "-LoadUserProfile",
+    "-NoNewWindow",
+    "-PassThru",
+    "-Wait",
+    "-UseNewEnvironment",
+    "/i",
+    "/min",
+    "/max",
+    "/separate",
+    "/shared",
+    "/low",
+    "/normal",
+    "/high",
+    "/realtime",
+    "/abovenormal",
+    "/belownormal",
+    "/wait",
+    "/b"
+   ]
+  },
+  "wsl": {
+   "runs": [
+    "-e",
+    "--exec"
+   ],
+   "values": [
+    "-d",
+    "--distribution",
+    "-u",
+    "--user",
+    "--cd",
+    "--distribution-id",
+    "--shell-type"
+   ],
+   "flags": [
+    "--system"
+   ]
+  },
+  "wscript": {
+   "flags": [
+    "//b",
+    "//d",
+    "//i",
+    "//logo",
+    "//nologo",
+    "//s",
+    "//x",
+    "//u"
+   ]
+  },
+  "cscript": {
+   "flags": [
+    "//b",
+    "//d",
+    "//i",
+    "//logo",
+    "//nologo",
+    "//s",
+    "//x",
+    "//u"
+   ]
+  },
+  "gsudo": {
+   "values": [
+    "-u",
+    "--user",
+    "-i",
+    "--integrity",
+    "--chdir"
+   ],
+   "flags": [
+    "-n",
+    "--new",
+    "-w",
+    "--wait",
+    "-d",
+    "--direct",
+    "-s",
+    "--system",
+    "--ti",
+    "-k",
+    "--reset-timestamp",
+    "--loadProfile",
+    "--copyns",
+    "--copyev",
+    "--keepShell",
+    "--keepWindow",
+    "--close"
+   ]
+  },
+  "call": {}
+ },
  "texts": {
-  "refuse": "“{prefix}” runs whatever it is given. Name what it runs too, as “{example}”."
+  "refuse": "“{prefix}” runs whatever it is given. Name what it runs too, as “{example}”.",
+  "unknown": "“{prefix}” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
  },
  "examples": {
   "default": "python manage.py check",
@@ -203,46 +2607,75 @@
   "fish": "fish build.fish",
   "python": "python manage.py check",
   "xterm": "xterm -e make test",
-  "gnome-terminal": "gnome-terminal -e make test",
+  "gnome-terminal": "gnome-terminal -- make test",
   "konsole": "konsole -e make test",
   "x-terminal-emulator": "x-terminal-emulator -e make test",
-  "xfce4-terminal": "xfce4-terminal -e make test",
-  "kitty": "kitty -e make test",
+  "xfce4-terminal": "xfce4-terminal -x make test",
   "alacritty": "alacritty -e make test",
   "setpriv": "setpriv make test",
   "prlimit": "prlimit make test",
   "unshare": "unshare make test",
   "nsenter": "nsenter make test",
-  "chroot": "chroot make test",
+  "chroot": "chroot /srv/root make test",
   "fakeroot": "fakeroot make test",
-  "proot": "proot make test",
   "firejail": "firejail make test",
-  "bwrap": "bwrap make test",
   "dbus-run-session": "dbus-run-session make test",
   "dbus-launch": "dbus-launch make test",
   "systemd-cat": "systemd-cat make test",
   "systemd-inhibit": "systemd-inhibit make test",
   "ssh-agent": "ssh-agent make test",
   "valgrind": "valgrind make test",
-  "faketime": "faketime make test",
-  "numactl": "numactl make test",
+  "faketime": "faketime 2024-01-01 make test",
   "chpst": "chpst make test",
   "daemonize": "daemonize make test",
-  "start-stop-daemon": "start-stop-daemon make test",
   "nq": "nq make test",
-  "tsp": "tsp make test",
-  "sem": "sem make test",
-  "perf": "perf make test",
-  "sg": "sg make test",
-  "tmux": "tmux make test",
-  "screen": "screen make test",
-  "dtach": "dtach make test",
-  "abduco": "abduco make test",
+  "sg": "sg users make",
+  "tmux": "tmux new-session make test",
+  "screen": "screen -S work make test",
+  "dtach": "dtach -c /tmp/work.sock make test",
+  "abduco": "abduco -c work make test",
   "xvfb-run": "xvfb-run make test",
   "run-parts": "run-parts ./checks",
-  "emacs": "emacs notes.txt",
-  "rscript": "Rscript analysis.R",
-  "julia": "julia script.jl"
+  "julia": "julia script.jl",
+  "flock": "flock /tmp/build.lock make test",
+  "taskset": "taskset 0x1 make test",
+  "chrt": "chrt -i 0 make test",
+  "nice": "nice make test",
+  "ionice": "ionice -c 3 make test",
+  "setsid": "setsid make test",
+  "stdbuf": "stdbuf -oL make test",
+  "unbuffer": "unbuffer make test",
+  "time": "time make test",
+  "watch": "watch -n 5 make test",
+  "strace": "strace make test",
+  "ltrace": "ltrace make test",
+  "doas": "doas apt update",
+  "pkexec": "pkexec apt update",
+  "exec": "exec make test",
+  "command": "command make test",
+  "builtin": "builtin echo",
+  "ash": "ash build.sh",
+  "dash": "dash build.sh",
+  "ksh": "ksh build.sh",
+  "mksh": "mksh build.sh",
+  "csh": "csh build.csh",
+  "tcsh": "tcsh build.csh",
+  "busybox": "busybox ls",
+  "py": "py manage.py check",
+  "pypy": "pypy manage.py check",
+  "ruby": "ruby script.rb",
+  "nodejs": "nodejs server.js",
+  "php": "php script.php",
+  "lua": "lua script.lua",
+  "luajit": "luajit script.lua",
+  "tclsh": "tclsh script.tcl",
+  "wish": "wish script.tcl",
+  "expect": "expect script.exp",
+  "saps": "saps notepad",
+  "cscript": "cscript build.vbs",
+  "wscript": "wscript build.vbs",
+  "gsudo": "gsudo notepad",
+  "Rscript": "Rscript analysis.R"
  },
  "warn": {
   "git": "“{prefix}” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands.",

@@ -38,22 +38,72 @@ const matches = (prefix, command, shell) => {
 const plainPrefix = (prefix, shell) => { const w = plain(prefix, shell); return w && w.every(x => !x.startsWith("'")) ? w : null; };
 // What the Terms page says to a prefix: bad (no plain words), refuse (a program that runs whatever it is given, with
 // nothing named for it to run), warn (a program that runs others through options or files), or ok. A program that runs
-// what it is given says what the words it runs say: each later word that names something, read as a prefix from there.
-function programOf(word, shell) {
+// what it is given says what the program it runs says, read where its entry of runs-anything.json (wrappers) puts it,
+// and what each later word that names something says, read as a prefix from there.
+// A program: the word without its folder (in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com, .ps1),
+// and without a version at its end unless the name with its digits is itself on the refuse list (rundll32).
+function programOf(word, shell, ra) {
   let p = word.split(/[\\/]/).pop();
   if (windows(shell)) p = p.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
+  if (ra && refuseList(shell, ra).includes(p)) return p;
   return p.replace(/[0-9]+(?:\.[0-9]+)*$/, '') || p;
+}
+const refuseList = (shell, ra) => ra.refuse[familyOf(shell)].map(p => (windows(shell) ? p.toLowerCase() : p));
+// The entry of a program under wrappers, or null: in PowerShell and cmd the names are read in lower case.
+const entryOf = (prog, shell, ra) => {
+  const k = Object.keys(ra.wrappers || {}).find(k => (windows(shell) ? k.toLowerCase() : k) === prog);
+  return k === undefined ? null : ra.wrappers[k];
+};
+// A word names something: it is no option, holds no = and is no number or duration.
+const namesIn = shell => w => !(w.startsWith('-') || (windows(shell) && w.startsWith('/')) || w.includes('=') || /^[0-9]+(?:\.[0-9]+)?[smhd]?$/.test(w));
+// Where the program that words[from] runs can stand, by its entry: every reading of its words, a position or null for
+// a reading in which nothing stands there. An option under runs is followed by what it runs, one under values takes the
+// next word (also when it is under flags too), one under flags or holding = does not; any other may take the next word
+// or not, and both readings count. -- ends the options (unless the program permutes), a word that holds = is passed
+// over, then come the operands, and the first word after them that names something is the program. A program that
+// permutes takes its options anywhere on the line: only a word after an option under runs is what it runs.
+function programsOf(words, from, shell, e) {
+  const names = namesIn(shell), out = new Set(), seen = new Set();
+  const low = w => (windows(shell) ? w.toLowerCase() : w);
+  const has = (list, w) => (list || []).some(x => low(x) === low(w));
+  const option = w => /^[-+]/.test(w) || (windows(shell) && w.startsWith('/'));
+  const walk = (pos, need, ended) => {
+    const key = `${pos} ${need} ${ended}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (pos >= words.length) { out.add(null); return; }
+    const w = words[pos];
+    if (!ended && w === '--' && !e.permutes) return walk(pos + 1, need, true);
+    if (!ended && option(w)) {
+      if (has(e.runs, w)) { out.add(pos + 1 < words.length && names(words[pos + 1]) ? pos + 1 : null); return; }
+      if (has(e.values, w)) return walk(pos + 2, need, false);
+      if (w.includes('=') || has(e.flags, w)) return walk(pos + 1, need, false);
+      walk(pos + 1, need, false);
+      walk(pos + 2, need, false);
+      return;
+    }
+    if (e.permutes) return walk(pos + 1, need, ended);
+    if (need > 0) return walk(pos + 1, need - 1, ended);
+    if (!names(w)) return walk(pos + 1, need, ended);
+    out.add(pos);
+  };
+  walk(from + 1, e.operands || 0, false);
+  return [...out].sort((a, b) => (a === null) - (b === null) || a - b);
 }
 // judged(words, from): { verdict, at }, where at is the word whose program the verdict is about.
 function judged(words, from, shell, ra, memo = new Map()) {
   if (memo.has(from)) return memo.get(from);
-  const prog = programOf(words[from], shell), list = ra.refuse[familyOf(shell)].map(p => (windows(shell) ? p.toLowerCase() : p));
-  const names = w => !(w.startsWith('-') || (windows(shell) && w.startsWith('/')) || w.includes('=') || /^[0-9]+(?:\.[0-9]+)?[smhd]?$/.test(w));
+  const prog = programOf(words[from], shell, ra), list = refuseList(shell, ra), names = namesIn(shell);
   let out;
   if (!list.includes(prog)) out = { verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at: from };
   else {
-    const runs = words.map((w, i) => i).filter(i => i > from && names(words[i])).map(i => judged(words, i, shell, ra, memo));
-    out = !runs.length ? { verdict: 'refuse', at: from } : runs.find(r => r.verdict === 'refuse') || runs.find(r => r.verdict === 'warn') || runs[0];
+    const e = entryOf(prog, shell, ra), here = { verdict: 'refuse', at: from };
+    // A program of the lists, for a program with subcommands: a word in that place may be a name or a subcommand's own.
+    const known = p => list.includes(programOf(words[p], shell, ra)) || Object.hasOwn(ra.warn, programOf(words[p], shell, ra));
+    const readings = !e ? [here] : programsOf(words, from, shell, e).map(p => (p === null || (e.subcommands && !known(p)) ? here : judged(words, p, shell, ra, memo)));
+    const later = words.map((w, i) => i).filter(i => i > from && names(words[i])).map(i => judged(words, i, shell, ra, memo));
+    const runs = [...readings, ...later];
+    out = runs.find(r => r.verdict === 'refuse') || runs.find(r => r.verdict === 'warn') || runs[0];
   }
   memo.set(from, out);
   return out;
@@ -67,7 +117,8 @@ function verdictOf(prefix, shell, ra) {
 function verdictText(prefix, shell, ra) {
   const words = plainPrefix(prefix, shell);
   if (!words) return `“${prefix}” is not plain words: use letters, digits and _ . / : = @ % + , - only, without quotes.`;
-  const { verdict, at } = judged(words, 0, shell, ra), prog = programOf(words[at], shell);
+  const { verdict, at } = judged(words, 0, shell, ra), prog = programOf(words[at], shell, ra);
+  if (verdict === 'refuse' && !entryOf(prog, shell, ra)) return ra.texts.unknown.replace('{prefix}', prefix);
   if (verdict === 'refuse') return ra.texts.refuse.replace('{prefix}', prefix).replace('{example}', [...words.slice(0, at), ra.examples[prog] || ra.examples.default].join(' '));
   if (verdict === 'warn') return ra.warn[prog].replace('{prefix}', prefix);
   return undefined;
@@ -91,7 +142,7 @@ function decide(c, risk, ra) {
   const flagged = (kind === 'commands' || step.terminal) && risksOf(job.command || step.typed || '', job.shell, risk).length > 0;
   // A grant whose prefixes name a program that can run others (warn) can become any command: 24 hours, as for any command.
   // So does one whose program runs what it is given (refuse list, with what it runs named: xterm -e make).
-  const wraps = p => ra.refuse[familyOf(job.shell)].map(q => (windows(job.shell) ? q.toLowerCase() : q)).includes(programOf(plainPrefix(p, job.shell)[0], job.shell));
+  const wraps = p => ra.refuse[familyOf(job.shell)].map(q => (windows(job.shell) ? q.toLowerCase() : q)).includes(programOf(plainPrefix(p, job.shell)[0], job.shell, ra));
   const okPrefixes = x => x.prefixes && x.prefixes.length && x.prefixes.every(p => verdictOf(p, job.shell, ra) === 'ok' && !wraps(p));
   const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && okPrefixes(x) ? MAX.commandsWithPrefixes : MAX[k]);
   const tainted = Array.isArray(job.tainted) && job.tainted.length > 0;
@@ -202,6 +253,13 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
   assert.ok(decideJson.prefixes.some(c => c.shell === 'powershell' && c.prefix === 'cmd /c powershell' && c.verdict === 'refuse'));
+  // Such a program followed only by its operand or an option's value names nothing that it runs: refused, and with what
+  // it runs named, the verdict of what it runs.
+  for (const [prefix, verdict] of [['flock /tmp/lock', 'refuse'], ['timeout inf', 'refuse'], ['timeout 1e3', 'refuse'], ['taskset 0x1', 'refuse'], ['chroot /', 'refuse'],
+    ['env -u HOME', 'refuse'], ['xargs -a list', 'refuse'], ['sg users', 'refuse'], ['screen -S work', 'refuse'], ['tmux new-session', 'refuse'], ['sudo -u root', 'refuse'],
+    ['flock /tmp/lock make', 'warn'], ['timeout inf make', 'warn'], ['env -u HOME make', 'warn'], ['tmux new-session make', 'warn'], ['xargs -a list grep TODO', 'ok']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
   // risk.json: every reason has an id, the words of the question and patterns in the shared dialect.
   assert.deepEqual(risk.reasons.map(r => r.id), ['admin', 'startup', 'access', 'runs-download', 'deletes', 'system', 'out', 'client']);
   for (const r of risk.reasons) {
@@ -234,6 +292,40 @@ test('every plain() case and every prefix of decide.json reads as the reference 
   for (const c of d.prefixes) {
     assert.equal(verdictOf(c.prefix, c.shell, ra), c.verdict, `${c.shell}: ${c.prefix}`);
     if (c.verdict !== 'bad') assert.equal(c.text, verdictText(c.prefix, c.shell, ra), `${c.shell}: ${c.prefix}`);
+  }
+});
+
+test('runs-anything.json: every wrapper entry is well formed, every example of a program with one is a prefix the Terms page takes, and a program with no entry is refused whatever follows', () => {
+  const ra = read('runs-anything.json');
+  const all = new Set(Object.values(ra.refuse).flat());
+  assert.ok(Object.keys(ra.wrappers).length >= 80);
+  for (const [prog, e] of Object.entries(ra.wrappers)) {
+    assert.ok(all.has(prog), 'an entry for a program of a refuse list: ' + prog);
+    assert.deepEqual(Object.keys(e).filter(k => !['subcommands', 'permutes', 'operands', 'runs', 'values', 'flags'].includes(k)), [], prog);
+    for (const k of ['runs', 'values', 'flags']) assert.ok(!e[k] || (Array.isArray(e[k]) && e[k].every(o => /^([-+]|\/)/.test(o))), `${prog}: ${k} are options`);
+    assert.ok(!('operands' in e) || (Number.isInteger(e.operands) && e.operands >= 0), prog);
+    assert.ok(!('subcommands' in e || 'permutes' in e) || e.subcommands === true || e.permutes === true, prog);
+  }
+  const unknown = p => ra.texts.unknown.replace('{prefix}', p);
+  for (const shell of ['bash', 'powershell', 'cmd']) {
+    for (const prog of ra.refuse[familyOf(shell)]) {
+      const p = programOf(prog, shell, ra), prefix = prog + ' make test';
+      if (!plainPrefix(prefix, shell)) continue;
+      if (!entryOf(p, shell, ra)) {
+        assert.equal(ra.examples[p], undefined, `${prog} has no entry, so no example`);
+        assert.equal(verdictText(prefix, shell, ra), unknown(prefix), `${shell}: ${prefix}`);
+        continue;
+      }
+      assert.ok(ra.examples[p], `${shell}: an example for ${prog}`);
+      assert.notEqual(verdictOf(ra.examples[p], shell, ra), 'refuse', `${shell}: the example of ${prog}, ${ra.examples[p]}`);
+      assert.equal(programOf(plainPrefix(ra.examples[p], shell)[0], shell, ra), p, `${shell}: the example of ${prog} starts with it`);
+    }
+  }
+  // A program put on the refuse list without an entry is refused whatever follows it, and says why.
+  const more = { ...ra, refuse: { ...ra.refuse, posix: [...ra.refuse.posix, 'runwith'] } };
+  for (const prefix of ['runwith make test', 'runwith -x make', 'runwith /tmp/lock make', 'env runwith make']) {
+    assert.equal(verdictOf(prefix, 'bash', more), 'refuse', prefix);
+    assert.equal(verdictText(prefix, 'bash', more), unknown(prefix), prefix);
   }
 });
 

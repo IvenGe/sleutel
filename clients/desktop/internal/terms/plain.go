@@ -78,10 +78,15 @@ func Matches(prefix, command, shell string) bool {
 	return p != nil && c != nil && len(c) >= len(p) && slices.Equal(c[:len(p)], p)
 }
 
+// programOf is the program a word names: without its folder (in PowerShell and cmd in lower case and without .exe and
+// the like), and without a version at its end, unless the name with its digits is itself on the refuse list (rundll32).
 func programOf(word, shell string) string {
 	p := word[strings.LastIndexAny(word, `/\`)+1:]
 	if windows(shell) {
 		p = windowsExt.ReplaceAllString(strings.ToLower(p), "")
+	}
+	if runsAny(p, shell) {
+		return p
 	}
 	if bare := version.ReplaceAllString(p, ""); bare != "" {
 		return bare
@@ -108,6 +113,91 @@ func runsAny(prog, shell string) bool {
 	})
 }
 
+// entryOf is how the words after a program of the refuse list are read (runs-anything.json, wrappers); in PowerShell and
+// cmd its name is read in lower case. A program with no entry is refused whatever follows it.
+func entryOf(prog, shell string) (protocol.Wrapper, bool) {
+	for k, e := range runsAnything.Wrappers {
+		if k == prog || (windows(shell) && strings.ToLower(k) == prog) {
+			return e, true
+		}
+	}
+	return protocol.Wrapper{}, false
+}
+
+// programsOf gives where the program that words[from] runs can stand, by its entry: the place it has in each reading of
+// the words, and missing when in some reading nothing stands there (PROTOCOL.md, Prefixes). An option under Runs is
+// followed by what it runs, one under Values takes the next word (also when it is under Flags too), one under Flags or
+// holding = does not; any other may take the next word or not, and both readings count. -- ends the options (unless
+// the program permutes), a word that holds = is passed over, then come the operands, and the first word after them that
+// names something is the program. A program that permutes takes its options anywhere on the line: only a word after an
+// option under Runs is what it runs.
+func programsOf(words []string, from int, shell string, e protocol.Wrapper, names func(string) bool) (at []int, missing bool) {
+	low := func(w string) string {
+		if windows(shell) {
+			return strings.ToLower(w)
+		}
+		return w
+	}
+	has := func(list []string, w string) bool {
+		return slices.ContainsFunc(list, func(x string) bool { return low(x) == low(w) })
+	}
+	option := func(w string) bool {
+		return strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") || (windows(shell) && strings.HasPrefix(w, "/"))
+	}
+	type state struct {
+		pos, need int
+		ended     bool
+	}
+	seen, found := map[state]bool{}, map[int]bool{}
+	var walk func(pos, need int, ended bool)
+	walk = func(pos, need int, ended bool) {
+		s := state{pos, need, ended}
+		if seen[s] {
+			return
+		}
+		seen[s] = true
+		if pos >= len(words) {
+			missing = true
+			return
+		}
+		w := words[pos]
+		switch {
+		case !ended && w == "--" && !e.Permutes:
+			walk(pos+1, need, true)
+		case !ended && option(w):
+			switch {
+			case has(e.Runs, w):
+				if pos+1 < len(words) && names(words[pos+1]) {
+					found[pos+1] = true
+				} else {
+					missing = true
+				}
+			case has(e.Values, w):
+				walk(pos+2, need, false)
+			case strings.Contains(w, "=") || has(e.Flags, w):
+				walk(pos+1, need, false)
+			default: // an option the entry does not know may take the next word or not
+				walk(pos+1, need, false)
+				walk(pos+2, need, false)
+			}
+		case e.Permutes:
+			walk(pos+1, need, ended)
+		case need > 0:
+			walk(pos+1, need-1, ended)
+		case !names(w):
+			walk(pos+1, need, ended)
+		default:
+			found[pos] = true
+		}
+	}
+	walk(from+1, e.Operands, false)
+	for p := range found {
+		at = append(at, p)
+	}
+	slices.Sort(at)
+	return at, missing
+}
+
 // LongPrefix says whether a standing grant with this prefix may last 30 days: its verdict is ok, and its program is
 // not one that runs what it is given (xterm -e make runs make, which can run anything).
 func LongPrefix(prefix, shell string) bool {
@@ -119,9 +209,10 @@ func LongPrefix(prefix, shell string) bool {
 }
 
 // VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json). A program that runs
-// what it is given takes the verdict of what it runs: every later word that names something is read as a prefix of
-// its own from there ("env sh" is as wide as "sh", "nice make" warns as "make" does), every such word, since an option
-// can take a word of its own (sudo -u alice bash), and with no such word the program runs whatever it is given.
+// what it is given takes the verdict of what it runs: the program read where its entry puts it (after "flock /tmp/lock"
+// or "sudo -u root" nothing is named yet, so they run whatever they are given; a program with no entry always does),
+// and every later word that names something, read as a prefix of its own from there ("env sh" is as wide as "sh",
+// "nice make" warns as "make" does); the worst of these counts.
 func VerdictOf(prefix, shell string) Verdict {
 	words := PlainPrefix(prefix, shell)
 	if words == nil {
@@ -137,6 +228,13 @@ func VerdictOf(prefix, shell string) Verdict {
 		at      int
 	}
 	of := make([]said, len(words))
+	// A program with subcommands counts only a program of the lists where what it runs would stand: a word there may be
+	// a name or a subcommand's own word.
+	known := func(p int) bool {
+		prog := programOf(words[p], shell)
+		_, warn := runsAnything.Warn[prog]
+		return warn || runsAny(prog, shell)
+	}
 	for i := len(words) - 1; i >= 0; i-- {
 		prog := programOf(words[i], shell)
 		if !runsAny(prog, shell) {
@@ -147,18 +245,32 @@ func VerdictOf(prefix, shell string) Verdict {
 			}
 			continue
 		}
-		of[i] = said{"refuse", i}
-		named := false
+		here := said{"refuse", i}
+		var runs []said
+		if e, ok := entryOf(prog, shell); !ok {
+			runs = append(runs, here)
+		} else {
+			at, missing := programsOf(words, i, shell, e, names)
+			for _, p := range at {
+				if e.Subcommands && !known(p) {
+					runs = append(runs, here)
+				} else {
+					runs = append(runs, of[p])
+				}
+			}
+			if missing {
+				runs = append(runs, here)
+			}
+		}
 		for j := i + 1; j < len(words); j++ {
-			if !names(words[j]) {
-				continue
+			if names(words[j]) {
+				runs = append(runs, of[j])
 			}
-			if !named || of[j].verdict == "refuse" || (of[j].verdict == "warn" && of[i].verdict == "ok") {
-				of[i] = of[j]
-			}
-			named = true
-			if of[i].verdict == "refuse" {
-				break
+		}
+		of[i] = runs[0] // the first that refuses, else the first that warns, else the first
+		for _, want := range []string{"warn", "refuse"} {
+			if k := slices.IndexFunc(runs, func(r said) bool { return r.verdict == want }); k >= 0 {
+				of[i] = runs[k]
 			}
 		}
 	}
@@ -166,6 +278,9 @@ func VerdictOf(prefix, shell string) Verdict {
 	prog := programOf(words[at], shell)
 	switch of[0].verdict {
 	case "refuse":
+		if _, ok := entryOf(prog, shell); !ok {
+			return Verdict{Verdict: "refuse", Text: strings.ReplaceAll(runsAnything.Texts["unknown"], "{prefix}", prefix)}
+		}
 		example := runsAnything.Examples[prog]
 		if example == "" {
 			example = runsAnything.Examples["default"]

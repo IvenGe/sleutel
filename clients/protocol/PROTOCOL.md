@@ -13,7 +13,7 @@ and the page alike:
 | `vectors/show.json` | `show()`: how a question shows a command or typed text (§ Showing) |
 | `vectors/risk.json`, `risk.json` | the device risk list and its cases (§ The risk list) |
 | `vectors/redact.json`, `redact.json` | what a device hides in its output (§ Hiding keys and tokens) |
-| `runs-anything.json` | programs a command prefix may not be alone (§ Prefixes) |
+| `runs-anything.json` | programs a command prefix may not be alone, and how the words after each are read to find what it runs (§ Prefixes) |
 | `terminals.json` | terminals and Run dialogs per OS |
 
 Every regular expression in these files is in the dialect that RE2 (Go), Java (Kotlin) and JavaScript read alike:
@@ -202,21 +202,45 @@ means the command matches no prefix (it is asked about, not refused). A prefix m
 are exactly the prefix's words.
 
 What the Terms page says to a prefix (`vectors/decide.json`, `prefixes`): `bad` when it is not plain words (no
-quotes); `refuse` when its first word is a program of `runs-anything.json`'s `refuse` list (without its folder; in
-PowerShell and cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not
-count) and no other word names what it runs (a word that does not start with `-`, or `/` in PowerShell and cmd, holds
-no `=` and is no number or duration); `warn` when its program is under `warn` (the text with `{prefix}` filled in);
-else `ok`. A program of the `refuse` list followed by words that name something takes the verdict of what it runs:
-each of those words is read as a prefix of its own from there, and the prefix is `refuse` when one of them is, else
-`warn` when one of them is, else `ok`. So `env sh`, `nice bash`, `xterm -e sh` and `sudo -u alice bash` are refused as
-`sh` and `bash` are (every such word counts, since an option can take a word of its own), and `nice make` and
-`xterm -e make` are warned of as `make` is. The text is that of the program the verdict is about, with `{prefix}` the
-whole prefix and, for a refusal, `{example}` the words before that program followed by its example
-(`env sh build.sh`). An option with an argument alone (`sudo -u root`) counts as naming something: such programs are
-on the risk list, which asks anyway. A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is
-`ok` and none starts with a program of the `refuse` list (`xterm -e make` runs make); with one that is `warn` (it can
-run other programs through its options or files, so it can become any command) or one that starts with such a program
-it lasts at most 24 hours, as one for any command.
+quotes); `warn` when its program is under `warn` of `runs-anything.json` (the text with `{prefix}` filled in); `ok` for
+any other program that is not on its `refuse` list. A program is the first word without its folder; in PowerShell and
+cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not count, unless the
+name with its digits is itself on the list (`rundll32`).
+
+A program of the `refuse` list runs whatever it is given, so the prefix takes the verdict of what it runs, read by the
+program's entry under `wrappers`:
+
+- The words after it are read in turn. An option is a word that starts with `-` or `+`, or `/` in PowerShell and cmd
+  (there compared in lower case). An option under `runs` is followed by what it runs (`xterm -e make`, `python -m pip`,
+  `cmd /c dir`); one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
+  also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none; any other option may take the
+  next word or not, and both readings count. `--` ends the options. A word that holds `=` is passed over (`env FOO=1`).
+  Then come as many words as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration; one for
+  `chroot`, `taskset`, `chrt`, `sg` and `faketime`), and the first word after them that names something (it is no
+  option, holds no `=` and is no number or duration) is what it runs, read as a prefix of its own from there.
+- A program that `permutes` (the terminals) takes its options anywhere on the line: only a word after an option under
+  `runs` is what it runs.
+- A program with `subcommands` (`tmux`, `screen`, `dtach`, `abduco`): only a program of `runs-anything.json`'s lists
+  counts in that place, since a word there may be a session's name or a subcommand's own word.
+- A reading in which nothing stands where the program would be means that the prefix runs whatever it is given:
+  `refuse`. So `flock /tmp/lock`, `timeout inf`, `taskset 0x1`, `chroot /`, `env -u HOME`, `xargs -a list`, `sg users`,
+  `screen -S work`, `tmux new-session` and `sudo -u root` are refused: an option with its value alone names nothing that
+  the program runs. `flock /tmp/lock make` and `timeout inf make` are warned of as `make` is.
+- A program of the `refuse` list with no entry is refused whatever follows it, with `texts.unknown`: its words do not say
+  what it runs (`proot`, `bwrap`, `su`, `script`, `emacs` …).
+- As before, every later word that names something is also read as a prefix of its own from there.
+
+The verdict is the worst of all these: `refuse` when one of them is, else `warn` when one of them is, else `ok`. So
+`env sh`, `nice bash`, `xterm -e sh` and `sudo -u alice bash` are refused as `sh` and `bash` are, and `nice make` and
+`xterm -e make` are warned of as `make` is. The text is that of the program the verdict is about (the first that refuses,
+taking the readings by where the program stands and then the later words, else the first that warns), with `{prefix}`
+the whole prefix and, for a refusal, `{example}` the words before that program followed by its example
+(`env sh build.sh`); a program with no entry gives `texts.unknown`.
+
+A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok` and none starts
+with a program of the `refuse` list (`xterm -e make` runs make); with one that is `warn` (it can run other programs
+through its options or files, so it can become any command) or one that starts with such a program it lasts at most
+24 hours, as one for any command.
 
 ### Batches
 

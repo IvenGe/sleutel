@@ -676,7 +676,7 @@
    "shell": "bash",
    "prefix": "nice -n 10",
    "verdict": "refuse",
-   "text": "“nice -n 10” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“nice -n 10” runs whatever it is given. Name what it runs too, as “nice make test”."
   },
   {
    "shell": "bash",
@@ -997,13 +997,13 @@
    "shell": "bash",
    "prefix": "tmux",
    "verdict": "refuse",
-   "text": "“tmux” runs whatever it is given. Name what it runs too, as “tmux make test”."
+   "text": "“tmux” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
   },
   {
    "shell": "bash",
    "prefix": "screen",
    "verdict": "refuse",
-   "text": "“screen” runs whatever it is given. Name what it runs too, as “screen make test”."
+   "text": "“screen” runs whatever it is given. Name what it runs too, as “screen -S work make test”."
   },
   {
    "shell": "bash",
@@ -1015,7 +1015,7 @@
    "shell": "bash",
    "prefix": "bwrap",
    "verdict": "refuse",
-   "text": "“bwrap” runs whatever it is given. Name what it runs too, as “bwrap make test”."
+   "text": "“bwrap” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   },
   {
    "shell": "bash",
@@ -1093,7 +1093,7 @@
    "shell": "bash",
    "prefix": "xterm -e tmux",
    "verdict": "refuse",
-   "text": "“xterm -e tmux” runs whatever it is given. Name what it runs too, as “xterm -e tmux make test”."
+   "text": "“xterm -e tmux” runs whatever it is given. Name what it runs too, as “xterm -e tmux new-session make test”."
   },
   {
    "shell": "bash",
@@ -1158,6 +1158,365 @@
    "prefix": "call git status",
    "verdict": "warn",
    "text": "“call git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/lock",
+   "verdict": "refuse",
+   "text": "“flock /tmp/lock” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout inf",
+   "verdict": "refuse",
+   "text": "“timeout inf” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 1e3",
+   "verdict": "refuse",
+   "text": "“timeout 1e3” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "taskset 0x1",
+   "verdict": "refuse",
+   "text": "“taskset 0x1” runs whatever it is given. Name what it runs too, as “taskset 0x1 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "chroot /",
+   "verdict": "refuse",
+   "text": "“chroot /” runs whatever it is given. Name what it runs too, as “chroot /srv/root make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -u HOME",
+   "verdict": "refuse",
+   "text": "“env -u HOME” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -a list",
+   "verdict": "refuse",
+   "text": "“xargs -a list” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sg users",
+   "verdict": "refuse",
+   "text": "“sg users” runs whatever it is given. Name what it runs too, as “sg users make”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "screen -S work",
+   "verdict": "refuse",
+   "text": "“screen -S work” runs whatever it is given. Name what it runs too, as “screen -S work make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tmux new-session",
+   "verdict": "refuse",
+   "text": "“tmux new-session” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 0x5",
+   "verdict": "refuse",
+   "text": "“timeout 0x5” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock -w 5 /tmp/lock",
+   "verdict": "refuse",
+   "text": "“flock -w 5 /tmp/lock” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/lock -c",
+   "verdict": "refuse",
+   "text": "“flock /tmp/lock -c” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "chrt -f 10",
+   "verdict": "refuse",
+   "text": "“chrt -f 10” runs whatever it is given. Name what it runs too, as “chrt -i 0 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ionice -c 3",
+   "verdict": "refuse",
+   "text": "“ionice -c 3” runs whatever it is given. Name what it runs too, as “ionice -c 3 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo -u root",
+   "verdict": "refuse",
+   "text": "“sudo -u root” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S make",
+   "verdict": "refuse",
+   "text": "“env -S make” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -x make",
+   "verdict": "refuse",
+   "text": "“nice -x make” runs whatever it is given. Name what it runs too, as “nice make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tmux new-session htop",
+   "verdict": "refuse",
+   "text": "“tmux new-session htop” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "dtach -c make",
+   "verdict": "refuse",
+   "text": "“dtach -c make” runs whatever it is given. Name what it runs too, as “dtach -c /tmp/work.sock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gnome-terminal make",
+   "verdict": "refuse",
+   "text": "“gnome-terminal make” runs whatever it is given. Name what it runs too, as “gnome-terminal -- make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +o posix",
+   "verdict": "refuse",
+   "text": "“bash +o posix” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -W ignore",
+   "verdict": "refuse",
+   "text": "“python -W ignore” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ash",
+   "verdict": "refuse",
+   "text": "“ash” runs whatever it is given. Name what it runs too, as “ash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "busybox ash",
+   "verdict": "refuse",
+   "text": "“busybox ash” runs whatever it is given. Name what it runs too, as “busybox ash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env ash",
+   "verdict": "refuse",
+   "text": "“env ash” runs whatever it is given. Name what it runs too, as “env ash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "proot -r /srv/root make",
+   "verdict": "refuse",
+   "text": "“proot -r /srv/root make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bwrap --ro-bind / / make",
+   "verdict": "refuse",
+   "text": "“bwrap --ro-bind / / make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "emacs notes.txt",
+   "verdict": "refuse",
+   "text": "“emacs notes.txt” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "su root",
+   "verdict": "refuse",
+   "text": "“su root” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "script out.log",
+   "verdict": "refuse",
+   "text": "“script out.log” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/lock make",
+   "verdict": "warn",
+   "text": "“flock /tmp/lock make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/lock -c make",
+   "verdict": "warn",
+   "text": "“flock /tmp/lock -c make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout inf make",
+   "verdict": "warn",
+   "text": "“timeout inf make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout -s KILL 10 make",
+   "verdict": "warn",
+   "text": "“timeout -s KILL 10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "taskset 0x1 make",
+   "verdict": "warn",
+   "text": "“taskset 0x1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "taskset -c 0,1 make",
+   "verdict": "warn",
+   "text": "“taskset -c 0,1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "chroot / make",
+   "verdict": "warn",
+   "text": "“chroot / make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -u HOME make",
+   "verdict": "warn",
+   "text": "“env -u HOME make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -C /tmp make",
+   "verdict": "warn",
+   "text": "“env -C /tmp make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -a list grep TODO",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -I x grep x",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "sg users make",
+   "verdict": "warn",
+   "text": "“sg users make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "screen -S work make",
+   "verdict": "warn",
+   "text": "“screen -S work make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tmux new-session make",
+   "verdict": "warn",
+   "text": "“tmux new-session make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "dtach -c /tmp/work.sock make",
+   "verdict": "warn",
+   "text": "“dtach -c /tmp/work.sock make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gnome-terminal -- make",
+   "verdict": "warn",
+   "text": "“gnome-terminal -- make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "konsole -e make",
+   "verdict": "warn",
+   "text": "“konsole -e make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "chrt -f 10 make",
+   "verdict": "warn",
+   "text": "“chrt -f 10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -W ignore manage.py",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Start-Process -Verb RunAs",
+   "verdict": "refuse",
+   "text": "“Start-Process -Verb RunAs” runs whatever it is given. Name what it runs too, as “Start-Process notepad”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Start-Process -FilePath notepad",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell -NoProfile",
+   "verdict": "refuse",
+   "text": "“powershell -NoProfile” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell -NoProfile -File build.ps1",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell -EncodedCommand SQBFAFgA",
+   "verdict": "refuse",
+   "text": "“powershell -EncodedCommand SQBFAFgA” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Invoke-Command -FilePath x.ps1",
+   "verdict": "refuse",
+   "text": "“Invoke-Command -FilePath x.ps1” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "start /d build",
+   "verdict": "refuse",
+   "text": "“start /d build” runs whatever it is given. Name what it runs too, as “start notepad”."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "start /d build notepad",
+   "verdict": "ok"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd /c dir",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "rundll32 shell32.dll,Control_RunDLL",
+   "verdict": "refuse",
+   "text": "“rundll32 shell32.dll,Control_RunDLL” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "regsvr32 x.dll",
+   "verdict": "refuse",
+   "text": "“regsvr32 x.dll” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   }
  ],
  "decide": [

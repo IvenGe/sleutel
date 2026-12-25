@@ -55,6 +55,78 @@ func TestEveryPrefixVerdictOfTheVectors(t *testing.T) {
 	}
 }
 
+// A program that runs what it is given, followed only by its operand or an option's value, names nothing that it runs:
+// a standing grant with such a prefix ran any command placed after it without a question. With what it runs named, the
+// grant is taken as before.
+func TestAGrantOfAWrapperFollowedOnlyByItsOperandOrAnOptionsValueIsRefused(t *testing.T) {
+	now := int64(1_800_000_000_000)
+	grant := func(prefix string) error {
+		f := Defaults()
+		f.Settings.Shell = "/bin/bash"
+		f.Terms.Commands = Grant{Scope: Allow, Prefixes: []string{prefix}, Set: now, Until: now + 20*3600e3}
+		return Validate(f, now)
+	}
+	for _, c := range [][2]string{
+		{"flock /tmp/lock", "flock /tmp/lock bash /tmp/x.sh"}, {"timeout inf", "timeout inf python3 /tmp/x.py"},
+		{"timeout 1e3", "timeout 1e3 sh /tmp/x.sh"}, {"taskset 0x1", "taskset 0x1 bash /tmp/x.sh"}, {"chroot /", "chroot / sh /tmp/x.sh"},
+		{"env -u HOME", "env -u HOME sh /tmp/x.sh"}, {"xargs -a list", "xargs -a list sh /tmp/x.sh"}, {"sg users", "sg users /tmp/x.sh"},
+		{"screen -S work", "screen -S work bash /tmp/x.sh"}, {"tmux new-session", "tmux new-session bash /tmp/x.sh"},
+		{"sudo -u root", "sudo -u root sh /tmp/x.sh"}, {"bash +o posix", "bash +o posix -c /tmp/x.sh"},
+	} {
+		if v := VerdictOf(c[0], "bash"); v.Verdict != "refuse" {
+			t.Errorf("%q: %s, want refuse", c[0], v.Verdict)
+		}
+		if grant(c[0]) == nil {
+			t.Errorf("a 20-hour grant of %q was taken: it runs %q without a question", c[0], c[1])
+		}
+	}
+	for _, prefix := range []string{"flock /tmp/lock make", "timeout inf make", "env -u HOME make", "xargs -a list grep TODO", "tmux new-session make", "nice make"} {
+		if err := grant(prefix); err != nil {
+			t.Errorf("a 20-hour grant of %q: %v", prefix, err)
+		}
+	}
+}
+
+// A program put on the refuse list with no entry under wrappers is refused whatever follows it, and the Terms page says
+// that it cannot tell what it runs.
+func TestAProgramOfTheRefuseListWithNoEntryIsRefusedWhateverFollows(t *testing.T) {
+	saved := runsAnything
+	t.Cleanup(func() { runsAnything = saved })
+	more := saved
+	more.Refuse = map[string][]string{}
+	for k, v := range saved.Refuse {
+		more.Refuse[k] = append([]string(nil), v...)
+	}
+	more.Refuse["posix"] = append(more.Refuse["posix"], "runwith")
+	runsAnything = more
+	for _, prefix := range []string{"runwith make test", "runwith -x make", "runwith /tmp/lock make", "env runwith make"} {
+		if v := VerdictOf(prefix, "bash"); v.Verdict != "refuse" || !strings.Contains(v.Text, "cannot tell") {
+			t.Errorf("%q: %+v", prefix, v)
+		}
+	}
+}
+
+// The example a refusal gives is a prefix the Terms page takes, for every program that runs what it is given and has
+// an entry.
+func TestEveryExampleOfARefusalIsTaken(t *testing.T) {
+	for _, shell := range []string{"bash", "powershell", "cmd"} {
+		for _, prog := range runsAnything.Refuse[family(shell)] {
+			p := programOf(prog, shell)
+			if _, ok := entryOf(p, shell); !ok {
+				continue
+			}
+			ex := runsAnything.Examples[p]
+			if ex == "" {
+				t.Errorf("%s: no example for %s", shell, prog)
+				continue
+			}
+			if v := VerdictOf(ex, shell); v.Verdict == "refuse" || v.Verdict == "bad" {
+				t.Errorf("%s: the example of %s, %q: %+v", shell, prog, ex, v)
+			}
+		}
+	}
+}
+
 type decideCase struct {
 	Name   string
 	Terms  Terms
