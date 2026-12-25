@@ -14,12 +14,37 @@ This folder holds:
 | `desktop/` | the client for Linux (Windows and macOS follow), in Go: `go test ./...` there |
 | `sign/` | `sleutel-sign`, which signs the manifest of a release with the release key |
 | `build.sh` | every build of the Linux client, the same bytes each time |
+| `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
-**commands**. The client's own windows (the question it asks before a command, the confirmation of wider terms, the
-first-run screen), the Terms page, the tray icon, notifications and the stop key come in the next part. Until then a
-build of this folder answers every question of its own window with No: it cannot pair, its terms cannot be widened, and
-so it runs nothing. Nothing of it is released before those windows are there.
+**commands**. Seeing the screen and using the mouse and keyboard come later; the Terms page shows those kinds as Off
+and says this client cannot do them yet.
+
+## What you see of the client
+
+- **Its own window asks.** Before a command runs (unless your terms allow it without asking), the client opens a
+  window of its own: what will run, exactly, in a box (hard-to-see characters as marks such as `⟦U+202E⟧`), where it
+  runs, for which chat, where its output goes, and **Allow once**, **Allow this chat for 15 minutes** and **Don't
+  allow**. Don't allow is the default; Enter and Escape never allow. The buttons take nothing for the first second,
+  nor while another window covers the question, and they act only on a click or key that came from your own mouse or
+  keyboard: input that a program sent (through XTEST, or straight to the window) does nothing. A question nobody
+  answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
+  (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and
+  where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.
+- **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
+- **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
+  menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once. There you
+  narrow the terms at once, and ask for wider ones, which the client's own window then asks you to confirm. It also
+  shows what Sleutel did here, pairs, unpairs, and makes a new key.
+- **The tray icon** (KDE, or GNOME with the AppIndicator extension) says what the client does, and its menu has
+  **Stop and pause** (or **Resume…**), **What Sleutel did**, **Terms…**, **Unpair…**, **Unpair and remove…**, **Quit**,
+  and **End them** while programs that Sleutel commands started still run. Where the desktop shows no tray icons, the
+  client says so on its Terms page and shows a notification when it connects.
+- **Notifications** say when a command ran under a grant (`Sleutel ran “git status” for “Plan the trip” (allowed until
+  Fri 18:00).`), when the stop key was pressed, and when something changed the client's terms.
+- **The stop key**, Ctrl+Alt+Shift+Esc (on an X server), ends every program that Sleutel commands started, closes an
+  open question as a No, ends every chat grant and pauses the client, also when the server cannot be reached. Resume
+  it in the client's own window (tray › Resume…, or the Terms page).
 
 ## What the client cannot stop
 
@@ -56,12 +81,18 @@ What the client does about the rest:
 
 1. Download `sleutel-client-linux-amd64.tar.gz` (or `-arm64`) from the release that **Settings › Computer › Paired
    devices › Get the Sleutel client** names, and unpack it: `tar xf sleutel-client-linux-amd64.tar.gz`.
-2. In Sleutel: **Settings › Computer › Paired devices › Pair a device…** shows an address, a code and a pairing link.
-3. On this computer: `./sleutel-client-linux-amd64/sleutel-client pair '<the pairing link>' --name Laptop`, or with the
-   address and the code: `sleutel-client pair https://sleutel.example.org K7Q4-M2XD --name Laptop`. The client asks
-   you in its own window first. It then shows a check code: `Waiting for you to confirm in Sleutel. Check code: 482 913`.
-4. In Sleutel, check that the page shows the same code, and press **Pair “Laptop”**. The client says `Paired with
+2. Start it as yourself (it refuses root): `./sleutel-client-linux-amd64/sleutel-client`. Its first-run screen comes
+   first, then its Terms page in your browser.
+3. In Sleutel: **Settings › Computer › Paired devices › Pair a device…** shows an address, a code and a pairing link.
+4. On this computer, in the Terms page: the address, the code and a name for this computer, then **Pair**. Or in a
+   terminal: `sleutel-client pair '<the pairing link>' --name Laptop`, or with the address and the code: `sleutel-client
+   pair https://sleutel.example.org K7Q4-M2XD --name Laptop`. The client asks you in its own window first (`Pair this
+   computer with sleutel.example.org?`). It then shows a check code: `Waiting for you to confirm in Sleutel. Check code:
+   482 913`.
+5. In Sleutel, check that the page shows the same code, and press **Pair “Laptop”**. The client says `Paired with
    sleutel.example.org. Everything is off until you turn it on here, in Terms.`
+6. Turn on what you want in the Terms page: for commands, **Ask every time** is the place to start. The client's own
+   window asks you to confirm.
 
 Pairing again (with the same or another Sleutel) unpairs the old one first, and the new terms start with everything Off.
 The client writes `~/.local/share/applications/io.github.ivenge.sleutel.desktop` and, with **Start the client when I
@@ -74,7 +105,7 @@ or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare
 
 | Command | Does |
 |---|---|
-| `sleutel-client` | runs the client. A second start shows the first one's window and ends. |
+| `sleutel-client` | runs the client. A second start opens the first one's Terms page and ends. |
 | `sleutel-client pair <link> [--name N]` | pairs (above) |
 | `sleutel-client terms` | shows the terms |
 | `sleutel-client terms commands off` (or `ask`, for a kind that allows without asking) | narrows a kind: `commands`, `input`, `files`, `screen` |
@@ -84,11 +115,12 @@ or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare
 | `sleutel-client pause` | pauses the client; it stays paused until you resume it in its window |
 | `sleutel-client log` | what Sleutel asked and did here (kept 30 days, never sent anywhere) |
 | `sleutel-client unpair` | unpairs: stops everything, tells Sleutel, deletes the key and the terms |
-| `sleutel-client uninstall` | unpairs, and removes the key (also from the keyring), the terms, the log and the start-at-sign-in file |
+| `sleutel-client uninstall` | unpairs (and tells Sleutel), and removes the key (also from the keyring), the terms, the log, the start-at-sign-in file, the `.desktop` file, and the program itself when it is in your home folder; it lists what it could not remove |
 | `sleutel-client version` | the version |
 
 Every widening (Off to Ask, Ask to Allow, a later end, a new prefix, Resume, a longer question time) is refused on the
-command line.
+command line: `Widen the terms in the client's window.` The tray menu's **Unpair and remove…** does what `uninstall`
+does, after the client's own window asked.
 
 ## What the client keeps
 
@@ -99,14 +131,27 @@ command line.
 | `~/.local/state/sleutel-client/log.jsonl` | the local log |
 | `~/.local/state/sleutel-client/` | the lock that keeps the client to one run per user, the mark of a running command |
 | `~/Sleutel` | the folder commands start in (they can reach everything you can, not only that folder) |
+| `~/.local/share/applications/io.github.ivenge.sleutel.desktop` | by which your desktop knows the client |
+| `~/.config/autostart/sleutel-client.desktop` | while **Start the client when I sign in** is on (it is, by default) |
 
 ## Building
 
 `clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz` and `sleutel-sign`
 in `clients/dist`, the same bytes every time from the same commit (no cgo, `-trimpath`, `-buildvcs=false`, fixed
 `-ldflags`, archives with the commit's time). It needs Go 1.24 and nothing else. It stops when a release binary holds
-the test hook. The tests: `cd clients/desktop && go vet ./... && go test ./...`; `cd clients/sign && go test ./...`;
-from the repository's root, `node --test test/client/*.test.js`.
+the test hook: `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
+`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read.
+
+The client's dependencies are pure Go, BSD licensed: `golang.org/x/sys`, `github.com/godbus/dbus/v5` (the Secret
+Service, notifications, the tray), `github.com/jezek/xgb` (the X server), `golang.org/x/image` with the Go Mono font
+(the text of the client's own windows) and `golang.org/x/text`, which it needs.
+
+The tests: `cd clients/desktop && go vet ./... && go test ./...` (the tests of the client's own windows start an X
+server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...`; from the repository's root, `node
+--test test/client/*.test.js`. `test/client/linux-commands.test.js` runs the real client end to end: built with the
+test hook (`go build -tags sleutel_testhooks`, which answers the client's questions from files of the test and can set
+its terms; never released), as an unprivileged user (uid 65534, with `setpriv`), under `xvfb-run`, against the API
+started from `api/`. It needs root for that, `setpriv`, `xvfb-run` and `git`, and skips without them.
 
 ## Making a release (the owner)
 
