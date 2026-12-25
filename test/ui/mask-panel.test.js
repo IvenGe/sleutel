@@ -434,7 +434,8 @@ test('Esc right after Hide closes the panel and asks nothing', async () => {
         await ui.page.fill('#ed-words', word);
         // whether the Esc came before the close event of the editor, the moment this is about
         await ui.sl(() => {
-          const log = window.__esc = { closed: false, early: null };
+          const log = window.__esc = { closed: false, early: null, trail: [] };
+          addEventListener('focusin', e => { if (window.__esc === log) log.trail.push(e.target.id || e.target.tagName); }, true);
           document.getElementById('editor').addEventListener('close', () => { log.closed = true; }, { once: true });
           addEventListener('keydown', function first(e) { if (e.key !== 'Escape') return; log.early = !log.closed; removeEventListener('keydown', first, true); }, true);
         });
@@ -452,6 +453,9 @@ test('Esc right after Hide closes the panel and asks nothing', async () => {
         words.push(word);
         assert.deepEqual((await chat()).maskWords, words, `${how}: the word is hidden`);
         await focusOn('attach');
+        // on the way the focus goes from the closed editor to the + button, never to the message box in between,
+        // where a screen reader would read it out for nothing
+        if (early) assert.ok(!(await ui.sl(() => window.__esc.trail)).includes('input'), `${how}: the focus never went to the message box on the way (${(await ui.sl(() => window.__esc.trail)).join(' > ')})`);
       }
       assert.ok(early, `${how}: an Esc came before the close event of the editor`);
     }

@@ -66,6 +66,9 @@ function giveFocusBack(dialog) {
   const again = opener && !opener.isConnected ? standIn(place) : null;
   if (usable(opener)) opener.focus();
   else if (again) again.focus();
+  // The focus already left the dialog for a control in sight (a key pressed in the moment before the close event, which
+  // closed what the dialog stood on as well): it stays there, and does not pass through the message box on its way.
+  else if (usable(document.activeElement) && !dialog.contains(document.activeElement)) { /* stays */ }
   else if (!isSmall()) $('input').focus();
   // Opened from the sidebar that has closed since: the button that shows it again, which is in sight and is the way
   // back to that opener, and brings up no keyboard.
