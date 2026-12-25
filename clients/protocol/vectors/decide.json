@@ -734,7 +734,8 @@
   {
    "shell": "bash",
    "prefix": "env make test",
-   "verdict": "ok"
+   "verdict": "warn",
+   "text": "“env make test” runs what the Makefile says, and that file can be changed by other commands."
   },
   {
    "shell": "bash",
@@ -1015,6 +1016,148 @@
    "prefix": "bwrap",
    "verdict": "refuse",
    "text": "“bwrap” runs whatever it is given. Name what it runs too, as “bwrap make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env sh",
+   "verdict": "refuse",
+   "text": "“env sh” runs whatever it is given. Name what it runs too, as “env sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice bash",
+   "verdict": "refuse",
+   "text": "“nice bash” runs whatever it is given. Name what it runs too, as “nice bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setpriv bash",
+   "verdict": "refuse",
+   "text": "“setpriv bash” runs whatever it is given. Name what it runs too, as “setpriv bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xterm -e sh",
+   "verdict": "refuse",
+   "text": "“xterm -e sh” runs whatever it is given. Name what it runs too, as “xterm -e sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 5 sh",
+   "verdict": "refuse",
+   "text": "“timeout 5 sh” runs whatever it is given. Name what it runs too, as “timeout 5 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs sh",
+   "verdict": "refuse",
+   "text": "“xargs sh” runs whatever it is given. Name what it runs too, as “xargs sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env python3",
+   "verdict": "refuse",
+   "text": "“env python3” runs whatever it is given. Name what it runs too, as “env python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env FOO=1 bash",
+   "verdict": "refuse",
+   "text": "“env FOO=1 bash” runs whatever it is given. Name what it runs too, as “env FOO=1 bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -n 10 env sh",
+   "verdict": "refuse",
+   "text": "“nice -n 10 env sh” runs whatever it is given. Name what it runs too, as “nice -n 10 env sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo -u alice bash",
+   "verdict": "refuse",
+   "text": "“sudo -u alice bash” runs whatever it is given. Name what it runs too, as “sudo -u alice bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/lock sh",
+   "verdict": "refuse",
+   "text": "“flock /tmp/lock sh” runs whatever it is given. Name what it runs too, as “flock /tmp/lock sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -c sh",
+   "verdict": "refuse",
+   "text": "“bash -c sh” runs whatever it is given. Name what it runs too, as “bash -c sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xterm -e tmux",
+   "verdict": "refuse",
+   "text": "“xterm -e tmux” runs whatever it is given. Name what it runs too, as “xterm -e tmux make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice make",
+   "verdict": "warn",
+   "text": "“nice make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xterm -e make",
+   "verdict": "warn",
+   "text": "“xterm -e make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 10 npm test",
+   "verdict": "warn",
+   "text": "“timeout 10 npm test” runs what package.json says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -m pip install",
+   "verdict": "warn",
+   "text": "“python -m pip install” runs the setup code of what it installs."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env sh build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs grep TODO",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cmd /c powershell",
+   "verdict": "refuse",
+   "text": "“cmd /c powershell” runs whatever it is given. Name what it runs too, as “cmd /c powershell -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Start-Process pwsh",
+   "verdict": "refuse",
+   "text": "“Start-Process pwsh” runs whatever it is given. Name what it runs too, as “Start-Process pwsh -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cmd /c npm.cmd test",
+   "verdict": "warn",
+   "text": "“cmd /c npm.cmd test” runs what package.json says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "start cmd",
+   "verdict": "refuse",
+   "text": "“start cmd” runs whatever it is given. Name what it runs too, as “start cmd /c build.cmd”."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "call git status",
+   "verdict": "warn",
+   "text": "“call git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
   }
  ],
  "decide": [

@@ -37,20 +37,40 @@ const matches = (prefix, command, shell) => {
 // A prefix is plain words only: no quotes.
 const plainPrefix = (prefix, shell) => { const w = plain(prefix, shell); return w && w.every(x => !x.startsWith("'")) ? w : null; };
 // What the Terms page says to a prefix: bad (no plain words), refuse (a program that runs whatever it is given, with
-// nothing named for it to run), warn (a program that runs others through options or files), or ok.
+// nothing named for it to run), warn (a program that runs others through options or files), or ok. A program that runs
+// what it is given says what the words it runs say: each later word that names something, read as a prefix from there.
 function programOf(word, shell) {
   let p = word.split(/[\\/]/).pop();
   if (windows(shell)) p = p.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '');
   return p.replace(/[0-9]+(?:\.[0-9]+)*$/, '') || p;
 }
+// judged(words, from): { verdict, at }, where at is the word whose program the verdict is about.
+function judged(words, from, shell, ra, memo = new Map()) {
+  if (memo.has(from)) return memo.get(from);
+  const prog = programOf(words[from], shell), list = ra.refuse[familyOf(shell)].map(p => (windows(shell) ? p.toLowerCase() : p));
+  const names = w => !(w.startsWith('-') || (windows(shell) && w.startsWith('/')) || w.includes('=') || /^[0-9]+(?:\.[0-9]+)?[smhd]?$/.test(w));
+  let out;
+  if (!list.includes(prog)) out = { verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at: from };
+  else {
+    const runs = words.map((w, i) => i).filter(i => i > from && names(words[i])).map(i => judged(words, i, shell, ra, memo));
+    out = !runs.length ? { verdict: 'refuse', at: from } : runs.find(r => r.verdict === 'refuse') || runs.find(r => r.verdict === 'warn') || runs[0];
+  }
+  memo.set(from, out);
+  return out;
+}
 function verdictOf(prefix, shell, ra) {
   const words = plainPrefix(prefix, shell);
-  if (!words) return 'bad';
-  const prog = programOf(words[0], shell), list = ra.refuse[familyOf(shell)].map(p => (windows(shell) ? p.toLowerCase() : p));
-  const names = w => !(w.startsWith('-') || (windows(shell) && w.startsWith('/')) || w.includes('=') || /^[0-9]+(?:\.[0-9]+)?[smhd]?$/.test(w));
-  if (list.includes(prog) && !words.slice(1).some(names)) return 'refuse';
-  if (Object.hasOwn(ra.warn, windows(shell) ? prog.toLowerCase() : prog)) return 'warn';
-  return 'ok';
+  return words ? judged(words, 0, shell, ra).verdict : 'bad';
+}
+// The text the Terms page shows with the verdict: the refusal names the words before the program it is about and that
+// program's example; the warning is that program's.
+function verdictText(prefix, shell, ra) {
+  const words = plainPrefix(prefix, shell);
+  if (!words) return `“${prefix}” is not plain words: use letters, digits and _ . / : = @ % + , - only, without quotes.`;
+  const { verdict, at } = judged(words, 0, shell, ra), prog = programOf(words[at], shell);
+  if (verdict === 'refuse') return ra.texts.refuse.replace('{prefix}', prefix).replace('{example}', [...words.slice(0, at), ra.examples[prog] || ra.examples.default].join(' '));
+  if (verdict === 'warn') return ra.warn[prog].replace('{prefix}', prefix);
+  return undefined;
 }
 // The reasons of the device risk list (risk.json) that a command meets, in the list's order.
 function risksOf(command, shell, risk) {
@@ -175,6 +195,13 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   for (const prog of ['git', 'find', 'make', 'npm', 'npx', 'cargo', 'go', 'tar', 'rsync', 'ssh']) assert.ok(Object.hasOwn(ra.warn, prog), 'warned: ' + prog);
   assert.ok(decideJson.prefixes.some(c => c.prefix === 'python manage.py check' && c.verdict === 'ok'));
   assert.ok(decideJson.prefixes.some(c => /^git /.test(c.prefix) && c.verdict === 'warn'));
+  // A program that runs what it is given takes the verdict of what it runs: env sh as sh, nice make as make, and an
+  // option's own word does not hide it (sudo -u alice bash).
+  for (const [prefix, verdict] of [['env sh', 'refuse'], ['nice bash', 'refuse'], ['setpriv bash', 'refuse'], ['xterm -e sh', 'refuse'], ['timeout 5 sh', 'refuse'], ['xargs sh', 'refuse'],
+    ['env python3', 'refuse'], ['sudo -u alice bash', 'refuse'], ['nice make', 'warn'], ['xterm -e make', 'warn'], ['env make test', 'warn'], ['env sh build.sh', 'ok']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
+  assert.ok(decideJson.prefixes.some(c => c.shell === 'powershell' && c.prefix === 'cmd /c powershell' && c.verdict === 'refuse'));
   // risk.json: every reason has an id, the words of the question and patterns in the shared dialect.
   assert.deepEqual(risk.reasons.map(r => r.id), ['admin', 'startup', 'access', 'runs-download', 'deletes', 'system', 'out', 'client']);
   for (const r of risk.reasons) {
@@ -206,8 +233,7 @@ test('every plain() case and every prefix of decide.json reads as the reference 
   }
   for (const c of d.prefixes) {
     assert.equal(verdictOf(c.prefix, c.shell, ra), c.verdict, `${c.shell}: ${c.prefix}`);
-    if (c.verdict === 'refuse') assert.equal(c.text, ra.texts.refuse.replace('{prefix}', c.prefix).replace('{example}', ra.examples[programOf(c.prefix.split(' ')[0], c.shell)] || ra.examples.default));
-    if (c.verdict === 'warn') assert.equal(c.text, ra.warn[programOf(c.prefix.split(' ')[0], c.shell)].replace('{prefix}', c.prefix));
+    if (c.verdict !== 'bad') assert.equal(c.text, verdictText(c.prefix, c.shell, ra), `${c.shell}: ${c.prefix}`);
   }
 });
 

@@ -63,6 +63,8 @@ easy ways fail and the others visible (see below), but the real line is what you
   24 hours. Commands that start with listed words ("only commands that start with `ls`") may last 30 days, but only
   24 hours when one of those words is a program that can run others through its options or files (`git`, `make`,
   `find`, `npm` …), and never one that runs whatever it is given (`bash`, `xterm -e`, `setpriv`, `tmux` …). A
+  word that runs what follows it counts as what it runs: `env sh`, `nice bash` and `xterm -e sh` are refused as `sh`
+  and `bash` are, and `nice make` lasts 24 hours as `make` does. A
   quoted word of a command never carries `; | & < > ( ) { } $ \` or a backtick into a listed command.
 - No grant covers a command that the device's risk list flags (`sudo`, `crontab`, `rm -r ~`, a pipe into `sh`, …):
   those are always asked. No standing grant covers a job whose chat read text from outside this computer.

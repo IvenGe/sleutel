@@ -206,8 +206,14 @@ quotes); `refuse` when its first word is a program of `runs-anything.json`'s `re
 PowerShell and cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not
 count) and no other word names what it runs (a word that does not start with `-`, or `/` in PowerShell and cmd, holds
 no `=` and is no number or duration); `warn` when its program is under `warn` (the text with `{prefix}` filled in);
-else `ok`. An option with an argument (`sudo -u root`) counts as naming something: such programs are on the risk list,
-which asks anyway. A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is
+else `ok`. A program of the `refuse` list followed by words that name something takes the verdict of what it runs:
+each of those words is read as a prefix of its own from there, and the prefix is `refuse` when one of them is, else
+`warn` when one of them is, else `ok`. So `env sh`, `nice bash`, `xterm -e sh` and `sudo -u alice bash` are refused as
+`sh` and `bash` are (every such word counts, since an option can take a word of its own), and `nice make` and
+`xterm -e make` are warned of as `make` is. The text is that of the program the verdict is about, with `{prefix}` the
+whole prefix and, for a refusal, `{example}` the words before that program followed by its example
+(`env sh build.sh`). An option with an argument alone (`sudo -u root`) counts as naming something: such programs are
+on the risk list, which asks anyway. A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is
 `ok` and none starts with a program of the `refuse` list (`xterm -e make` runs make); with one that is `warn` (it can
 run other programs through its options or files, so it can become any command) or one that starts with such a program
 it lasts at most 24 hours, as one for any command.

@@ -98,7 +98,6 @@ type Verdict struct {
 
 var runsAnything = protocol.RunsAnything()
 
-// VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json).
 // runsAny says whether a program is on the refuse list of runs-anything.json: it runs whatever it is given.
 func runsAny(prog, shell string) bool {
 	return slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool {
@@ -119,24 +118,62 @@ func LongPrefix(prefix, shell string) bool {
 	return !runsAny(programOf(words[0], shell), shell)
 }
 
+// VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json). A program that runs
+// what it is given takes the verdict of what it runs: every later word that names something is read as a prefix of
+// its own from there ("env sh" is as wide as "sh", "nice make" warns as "make" does), every such word, since an option
+// can take a word of its own (sudo -u alice bash), and with no such word the program runs whatever it is given.
 func VerdictOf(prefix, shell string) Verdict {
 	words := PlainPrefix(prefix, shell)
 	if words == nil {
 		return Verdict{Verdict: "bad", Text: "“" + prefix + "” is not plain words: use letters, digits and _ . / : = @ % + , - only, without quotes."}
 	}
-	prog := programOf(words[0], shell)
 	names := func(w string) bool {
 		return !(strings.HasPrefix(w, "-") || (windows(shell) && strings.HasPrefix(w, "/")) || strings.Contains(w, "=") || number.MatchString(w))
 	}
-	if runsAny(prog, shell) && !slices.ContainsFunc(words[1:], names) {
+	// The verdict of words[i:] for each i, from the last word back: what it says, and at which word the program it
+	// says it of stands (a refusal names the words before that program in its example).
+	type said struct {
+		verdict string
+		at      int
+	}
+	of := make([]said, len(words))
+	for i := len(words) - 1; i >= 0; i-- {
+		prog := programOf(words[i], shell)
+		if !runsAny(prog, shell) {
+			if _, ok := runsAnything.Warn[prog]; ok {
+				of[i] = said{"warn", i}
+			} else {
+				of[i] = said{"ok", i}
+			}
+			continue
+		}
+		of[i] = said{"refuse", i}
+		named := false
+		for j := i + 1; j < len(words); j++ {
+			if !names(words[j]) {
+				continue
+			}
+			if !named || of[j].verdict == "refuse" || (of[j].verdict == "warn" && of[i].verdict == "ok") {
+				of[i] = of[j]
+			}
+			named = true
+			if of[i].verdict == "refuse" {
+				break
+			}
+		}
+	}
+	at := of[0].at
+	prog := programOf(words[at], shell)
+	switch of[0].verdict {
+	case "refuse":
 		example := runsAnything.Examples[prog]
 		if example == "" {
 			example = runsAnything.Examples["default"]
 		}
+		example = strings.Join(append(slices.Clone(words[:at]), example), " ")
 		return Verdict{Verdict: "refuse", Text: strings.NewReplacer("{prefix}", prefix, "{example}", example).Replace(runsAnything.Texts["refuse"])}
-	}
-	if text, ok := runsAnything.Warn[prog]; ok {
-		return Verdict{Verdict: "warn", Text: strings.ReplaceAll(text, "{prefix}", prefix)}
+	case "warn":
+		return Verdict{Verdict: "warn", Text: strings.ReplaceAll(runsAnything.Warn[prog], "{prefix}", prefix)}
 	}
 	return Verdict{Verdict: "ok"}
 }

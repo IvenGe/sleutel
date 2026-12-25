@@ -325,3 +325,41 @@ func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {
 		t.Errorf("%v", ch)
 	}
 }
+
+// A program that runs what it is given (env, nice, setpriv, xterm -e, timeout, sudo -u alice, flock FILE, chroot DIR …)
+// takes the verdict of what it runs: "env sh" is as wide as "sh", and "nice make" warns as "make" does. Every named word
+// after it counts as what it may run, since an option can take a word of its own (sudo -u alice bash).
+func TestAProgramThatRunsWhatItIsGivenTakesTheVerdictOfWhatItRuns(t *testing.T) {
+	for _, c := range []struct{ prefix, verdict, text string }{
+		{"env sh", "refuse", "“env sh” runs whatever it is given. Name what it runs too, as “env sh build.sh”."},
+		{"nice bash", "refuse", ""}, {"setpriv bash", "refuse", ""}, {"xterm -e sh", "refuse", ""}, {"timeout 5 sh", "refuse", ""},
+		{"xargs sh", "refuse", ""}, {"env python3", "refuse", "“env python3” runs whatever it is given. Name what it runs too, as “env python manage.py check”."},
+		{"nohup sh", "refuse", ""}, {"env FOO=1 bash", "refuse", ""}, {"nice -n 10 env sh", "refuse", ""}, {"sudo -u alice bash", "refuse", ""},
+		{"flock /tmp/lock sh", "refuse", ""}, {"chroot / sh", "refuse", ""}, {"xvfb-run tmux", "refuse", ""}, {"bash -c sh", "refuse", ""},
+		{"nice make", "warn", "“nice make” runs what the Makefile says, and that file can be changed by other commands."},
+		{"xterm -e make", "warn", ""}, {"env make test", "warn", ""}, {"timeout 10 npm test", "warn", ""}, {"python -m pip install", "warn", ""},
+		{"env sh build.sh", "ok", ""}, {"sudo apt update", "ok", ""}, {"python manage.py check", "ok", ""}, {"xargs grep TODO", "ok", ""}, {"bash build.sh", "ok", ""},
+	} {
+		got := VerdictOf(c.prefix, "bash")
+		if got.Verdict != c.verdict || (c.text != "" && got.Text != c.text) {
+			t.Errorf("%q: got %+v, want %s %q", c.prefix, got, c.verdict, c.text)
+		}
+	}
+	// The Terms page refuses such a prefix, and none of them lasts 30 days.
+	now := int64(1766650000000)
+	for _, p := range []string{"env sh", "nice bash", "setpriv bash", "xterm -e sh", "env python3"} {
+		f := Defaults()
+		f.Terms.Commands = standing(now, now+20*hour, p)
+		if err := Validate(f, now); err == nil || !strings.Contains(err.Error(), "runs whatever it is given") {
+			t.Errorf("a standing grant for %q: %v", p, err)
+		}
+		if LongPrefix(p, "bash") {
+			t.Errorf("%q may last 30 days", p)
+		}
+	}
+	for _, p := range []string{"nice make", "env make test", "xterm -e make"} {
+		if LongPrefix(p, "bash") {
+			t.Errorf("%q may last 30 days", p)
+		}
+	}
+}
