@@ -1334,3 +1334,9 @@ Thu Dec  3 16:34:14 UTC 2026
 - MC run 2 (wf_c6936afa-345): 19 confirmed (2 must), 2 repair rounds (3303ee5, 5d20579, 4dc82c2), recheck: closed; open: isolation 5 (nit, deleted env offered as Default, as at 0cace56, left on purpose). New nit: aside for a moved envId with a base (optional fix in recheck-2/try-base-aside.diff, later SYNC round). Report $S/ux/build/mc-page/run-2/REPORT.md. Pushed claude/wip-mc-page 4dc82c2.
 - $S/merge/mc2 (branch merge-mc2 from main e42eb38): 2cbf798 = merge of pkg-mc-page + README limits line (older tab merges by older rules, computersAt aside). Full check: $S/check-logs/merge-mc2.log (task b4bm2yn28). When green: ff solid + main + eloquent to 2cbf798, push.
 - Later for SANDBOX-AFTER: run run-2/check-isolation/stop-probe.test.js against a runner from this branch before stops by chat are sent (shared runner on 18790 is the old single-file runner).
+- Planning workflow wf_54600df3-91a (task wt7q1ivko): plans for MATH-TABLES and UX-FEATURES (palette, welcome, undo, delete one message) -> each checked; result plans go to pkg-args/<id>.checked.json, then make-pkg.js (UPDATE its BASE text: base = main after MC run 2, counts from merge-mc2 check) builds wf-pkg-<id>-<part>.js.
+
+## 2026-12-25 MC run 2 ON MAIN (2cbf798)
+- main = eloquent = 2cbf798 (merge of pkg-mc-page 4dc82c2 + README limits line). Full check: lint 0e/4w, arch 10, unit 733, api 914 (3 skip), runner 445, install 123, ui 1460 pass / 1 fail / 1 skip. The fail: computers.test.js:901 '/branch' did not branch (timeout 30 s); reruns 47/47 x2.
+- Flake workflow wf_6dc3507f-7af (task w4sevf33t) in $S/fix/branch-slash (branch fix-branch-slash from 2cbf798): lead = prompts.js wireSlash blur timer closes the / list even when the focus came back to #input -> Enter may send '/branch' to the AI. Fix test-first + verifier. Merge into main after.
+- Running too: device 1c (wf_4a53e1ff-fde), plans (wf_54600df3-91a).
