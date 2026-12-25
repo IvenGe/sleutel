@@ -628,18 +628,22 @@ const sharedStack = async () => shared || (shared = await stack({ repo: UNDER })
 // What a tab says and is told: the ids it labels its requests with, the revisions its uploads got (id@rev), and the
 // records a pull answered as its own write (same).
 function overhear(d) {
-  const seen = { tabs: new Set(), ups: new Set(), same: [] };
+  // settled(): every answer heard so far has been read (a body read once the tab reloaded is gone, and its revisions with it).
+  const reads = new Set(), seen = { tabs: new Set(), ups: new Set(), same: [], settled: () => Promise.all([...reads]) };
   d.page.on('request', r => {
     const u = new URL(r.url());
     if (/\/api\/sync$/.test(u.pathname) && u.searchParams.get('tab')) seen.tabs.add(u.searchParams.get('tab'));
     if (r.method() === 'POST' && /\/api\/batch$/.test(u.pathname)) { try { const b = JSON.parse(r.postData() || '{}'); if (b.tab) seen.tabs.add(b.tab); } catch {} }
   });
-  d.page.on('response', async r => {
+  d.page.on('response', r => {
     const u = new URL(r.url());
-    try {
-      if (r.request().method() === 'POST' && /\/api\/batch$/.test(u.pathname)) for (const [id, rev] of Object.entries((await r.json()).revs || {})) seen.ups.add(id + '@' + rev);
-      if (/\/api\/sync$/.test(u.pathname)) for (const c of (await r.json()).chats || []) if (c && c.same) seen.same.push(c.id + '@' + c.rev);
-    } catch {}
+    const read = (async () => {
+      try {
+        if (r.request().method() === 'POST' && /\/api\/batch$/.test(u.pathname)) for (const [id, rev] of Object.entries((await r.json()).revs || {})) seen.ups.add(id + '@' + rev);
+        if (/\/api\/sync$/.test(u.pathname)) for (const c of (await r.json()).chats || []) if (c && c.same) seen.same.push(c.id + '@' + c.rev);
+      } catch {}
+    })();
+    reads.add(read); read.then(() => reads.delete(read));
   });
   return seen;
 }
@@ -670,7 +674,9 @@ test('U12: a duplicated tab (it shares sessionStorage) has an id of its own: bot
     await until('the first tab\'s line on the server', async () => { await round(one); return (await serverText(app, 'dup-chat-1')).includes('FROM TAB ONE'); });
     await lineOn(two, 'dup-chat-1', 'FROM TAB TWO');
     await until('both lines on the server', async () => { await round(two); const t = await serverText(app, 'dup-chat-1'); return t.includes('FROM TAB ONE') && t.includes('FROM TAB TWO'); });
-    // One of them is reloaded; the rounds go on.
+    // One of them is reloaded; the rounds go on. What its tab was answered before is read first: the answer of an upload
+    // whose body is read only after the reload is lost to the test (the lens of upgrade-limits found U12 failing on that).
+    await round(one); await heardOne.settled();
     await one.page.reload(); await fresh(one.page);
     for (let i = 0; i < 3; i++) { await round(one); await round(two); await sleep(500); }
     const t = await serverText(app, 'dup-chat-1');
