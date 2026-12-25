@@ -2,12 +2,6 @@
 
 package main
 
-import "sleutel/client/internal/ui"
-
-// newUI gives the client's windows, notifications and tray. A build without windows asks nothing (every answer is
-// No) and writes its notices to the terminal; the windows of each desktop, and the test hook of a test build, are
-// put here by files of their own.
-var newUI = func() (ui.Asker, ui.Notifier, ui.Window) {
-	n := ui.None{}
-	return n, n, n
-}
+// newDesk gives what the client shows on this computer: its own windows, notifications, the tray, the stop key and
+// the browser for its Terms page. The test hook of a test build wraps it in a file of its own (ui_testhook.go).
+var newDesk = realDesk

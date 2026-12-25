@@ -20,6 +20,7 @@ const (
 	TermsPage   Source = "terms page"
 	CommandLine Source = "command line"
 	TermsFile   Source = "file"
+	Tray        Source = "tray menu" // any program can click a menu: like the Terms page, it may only ask the window
 )
 
 func (s Source) where() string {
@@ -30,6 +31,8 @@ func (s Source) where() string {
 		return "in the Terms page"
 	case CommandLine:
 		return "from the command line"
+	case Tray:
+		return "in the tray menu"
 	}
 	return "by another program"
 }
@@ -53,7 +56,7 @@ const QuietMs = 30e3
 // command line or a file, and not while a job runs, within 30 seconds after one, or while programs that Sleutel
 // commands started still run.
 func MayWiden(src Source, a Activity, now int64) error {
-	if src != Window && src != TermsPage {
+	if src != Window && src != TermsPage && src != Tray {
 		return ErrWidenInWindow
 	}
 	if a.Running || a.Left > 0 || (a.LastEnd > 0 && now-a.LastEnd < QuietMs) {
@@ -82,6 +85,9 @@ func (c Change) Line(src Source) string {
 }
 
 func (c Change) String() string { return c.Line(Window) }
+
+// Where says where a change was made, as the log writes it.
+func (s Source) Where() string { return s.where() }
 
 // KindName is the name of a kind on the Terms page.
 func KindName(kind string) string {

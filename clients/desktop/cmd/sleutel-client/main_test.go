@@ -190,3 +190,32 @@ func TestTermsArgumentsReadAsNarrowings(t *testing.T) {
 		}
 	}
 }
+
+// Start the client when I sign in keeps the autostart file as the setting says, once the client runs (§1.2, §6.2);
+// the .desktop file, by which the desktop knows the client, stays either way.
+func TestStartAtSignInWritesAndRemovesTheAutostartFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+		t.Setenv(k, "")
+	}
+	c := newCore(noDesk())
+	c.setUp = true
+	s := terms.Defaults().Settings
+	c.a.Apply(s)
+	autostart := filepath.Join(home, ".config", "autostart", "sleutel-client.desktop")
+	desktop := filepath.Join(home, ".local", "share", "applications", "io.github.ivenge.sleutel.desktop")
+	for _, f := range []string{autostart, desktop} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	s.StartAtSignIn = false
+	c.a.Apply(s)
+	if _, err := os.Stat(autostart); !os.IsNotExist(err) {
+		t.Error("the autostart file stays after Start the client when I sign in was turned off")
+	}
+	if _, err := os.Stat(desktop); err != nil {
+		t.Error("the .desktop file went too")
+	}
+}

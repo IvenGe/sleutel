@@ -685,6 +685,40 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	return nil
 }
 
+// LeftRunning counts the programs that Sleutel commands started and that still run.
+func (a *Agent) LeftRunning() int { return len(a.Runner.Left()) }
+
+// EndLeft ends the programs that Sleutel commands left running (the tray's End them), which only narrows.
+func (a *Agent) EndLeft(src terms.Source) int {
+	n := a.Runner.EndLeft()
+	if n > 0 {
+		a.note(logbook.Entry{From: "terms", Event: "Ended " + programs(n) + " that Sleutel commands left running (" + where(src) + ")"})
+	}
+	return n
+}
+
+// EndedText says what EndLeft did.
+func EndedText(n int) string {
+	if n == 0 {
+		return "No program that Sleutel commands started is running."
+	}
+	return "Ended " + programs(n) + " that Sleutel commands started."
+}
+
+// ClearLog empties the local log, once the client's own window asked; the clearing itself is the first new line.
+func (a *Agent) ClearLog(src terms.Source) error {
+	if a.Log == nil {
+		return nil
+	}
+	if err := a.Log.Clear(); err != nil {
+		return err
+	}
+	a.note(logbook.Entry{From: "terms", Event: "The log was cleared (" + where(src) + ")"})
+	return nil
+}
+
+func where(src terms.Source) string { return src.Where() }
+
 // Pause pauses the client; it stays paused until Resume.
 func (a *Agent) Pause(src terms.Source) error {
 	next := a.State().Terms

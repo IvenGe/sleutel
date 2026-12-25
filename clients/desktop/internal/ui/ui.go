@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"sleutel/client/internal/show"
@@ -58,3 +59,31 @@ func (None) Confirm(context.Context, Confirmation) bool { return false }
 func (None) Notify(text string)                         { fmt.Fprintln(os.Stderr, text) }
 func (None) Status(string)                              {}
 func (None) Show()                                      { fmt.Fprintln(os.Stderr, "Sleutel client was started again; this is its window.") }
+
+// Plain writes a line from outside the client (a chat's title, a server's name) with every character that is hard to
+// see as a mark, so that a terminal or a dialog program shows it as it is and runs no escape sequence of it.
+func Plain(s string) string { return show.Show(s).Text }
+
+// Text is the question as plain text, for a dialog program or a terminal: every line as the window shows it, the
+// command in a box with its line numbers, its size and the notes.
+func (q Question) Text() string {
+	var b strings.Builder
+	b.WriteString(Plain(q.Title) + "\n")
+	for _, l := range q.Lines {
+		b.WriteString(Plain(l) + "\n")
+	}
+	lines := strings.Split(q.Box.Text, "\n")
+	b.WriteString("┌──\n")
+	for i, l := range lines {
+		if len(lines) > 1 {
+			fmt.Fprintf(&b, "│ %*d  %s\n", len(fmt.Sprint(len(lines))), i+1, l)
+		} else {
+			b.WriteString("│ " + l + "\n")
+		}
+	}
+	b.WriteString("└──\n" + q.Box.Size() + "\n")
+	for _, n := range q.Notes {
+		b.WriteString("! " + Plain(n) + "\n")
+	}
+	return b.String()
+}

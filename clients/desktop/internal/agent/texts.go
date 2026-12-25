@@ -11,6 +11,18 @@ const (
 	NotPairedText = "This computer is not paired with a Sleutel. In Sleutel: Settings › Computer › Paired devices › Pair a device…, then run: sleutel-client pair <the pairing link> --name <a name for this computer>"
 )
 
+// FirstRun is the client's first-run screen (§1.2).
+func FirstRun() (title string, lines []string) {
+	return "Sleutel client", []string{
+		"This program lets your own Sleutel use this computer, but only as you allow here:",
+		"  · run commands, see the screen, use the mouse and keyboard, or read and write chosen folders;",
+		"  · each of these is off until you turn it on, and you can choose to be asked every time;",
+		"  · a frame shows while Sleutel uses the screen, and Ctrl+Alt+Shift+Esc stops it at once;",
+		"  · everything it does is written in a log that stays on this computer.",
+		"A command that Sleutel runs can do anything you can do. Allow commands only where you would let someone type at this computer.",
+	}
+}
+
 // ClonedText is said when two programs answer with this computer's key.
 func ClonedText(name string) string {
 	return fmt.Sprintf("Two programs answer as “%s”. Its key may have been copied. Unpair it, then pair it again.", name)

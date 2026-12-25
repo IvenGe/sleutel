@@ -19,6 +19,7 @@ import (
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
+	"sleutel/client/internal/ui/localui"
 	"sleutel/client/internal/update"
 )
 
@@ -28,26 +29,51 @@ type core struct {
 	st     *store.Store
 	a      *agent.Agent
 	runner *shell.Runner
+	desk   *desk
 	asker  ui.Asker
 	notify ui.Notifier
-	window ui.Window
+	page   *localui.Server // the Terms page, in a run of the client
 
-	mu       sync.Mutex
-	client   *proto.Client
-	stopLoop context.CancelFunc
-	paired   chan struct{}
+	mu        sync.Mutex
+	client    *proto.Client
+	stopLoop  context.CancelFunc
+	paired    chan struct{}
+	setUp     bool   // a run of the client: it keeps its .desktop and autostart files as the settings say
+	pairLine  string // what a pairing from the Terms page says now
+	quit      chan struct{}
+	quitOnce  sync.Once
+	stopKeyOK error
+	noTray    bool
 }
 
-func newCore() *core {
+func newCore(d *desk) *core {
 	p := store.Default()
-	asker, notify, window := newUI()
-	c := &core{p: p, asker: asker, notify: notify, window: window, paired: make(chan struct{}, 1)}
+	c := &core{p: p, desk: d, asker: d.asker, notify: d.notify, paired: make(chan struct{}, 1), quit: make(chan struct{})}
 	c.st = store.Open(p, store.OpenKeyring(p.Config))
 	c.runner = &shell.Runner{Home: p.Home}
-	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: asker, Notify: notify, Server: noServer{}}
-	c.a.Apply = func(s terms.Settings) { c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell }
+	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}}
+	c.a.Apply = func(s terms.Settings) {
+		c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell
+		c.mu.Lock()
+		setUp := c.setUp
+		c.mu.Unlock()
+		if setUp {
+			c.desktopFiles(s.StartAtSignIn)
+		}
+	}
 	return c
 }
+
+// desktopFiles writes the .desktop file, by which the desktop knows the client, and the autostart file while Start
+// the client when I sign in is on.
+func (c *core) desktopFiles(autostart bool) {
+	if exe, err := os.Executable(); err == nil {
+		store.WriteDesktopFiles(c.p, exe, autostart)
+	}
+}
+
+// stop ends this run of the client.
+func (c *core) stop() { c.quitOnce.Do(func() { close(c.quit) }) }
 
 // noServer is the server of a client that is not paired.
 type noServer struct{}
@@ -210,9 +236,7 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 	}
 	now := time.Now().UnixMilli()
 	c.a.SetPairing(store.Pairing{Origin: got.Origin, Device: got.Device, Name: name, Paired: now, KeyAt: now})
-	if exe, err := os.Executable(); err == nil {
-		store.WriteDesktopFiles(c.p, exe, c.a.State().Terms.Settings.StartAtSignIn)
-	}
+	c.desktopFiles(c.a.State().Terms.Settings.StartAtSignIn)
 	select {
 	case c.paired <- struct{}{}:
 	default:
