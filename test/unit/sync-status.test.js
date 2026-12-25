@@ -61,6 +61,9 @@ test('row 7: the passphrase was changed on another device', async () => {
 
 test('row 8: encryption was turned off on another device', async () => {
   await row({ lock: 'ASK-OFF', unsent: three }, 8, 'waiting', 'Encryption was turned off on another device. Enter your passphrase once to open what is stored here.');
+  // Unlocked, a lock that went from the account (or never reached it) is a choice (step L3a, p1Lock's follow and ask-on-or-off).
+  await row({ lock: 'ASK-ON-OR-OFF', unsent: three }, 8, 'waiting', 'Encryption is on on this device but not for your account. Choose to turn it on for the account or off here to go on syncing; 3 changes wait here.');
+  await row({ lock: 'ASK-ON-OR-OFF' }, 8, 'waiting', 'Encryption is on on this device but not for your account. Choose to turn it on for the account or off here to go on syncing.');
 });
 
 test('row 9: locked', async () => {
@@ -141,7 +144,7 @@ test('the first match wins', async () => {
   }
   is((await line(JSON.parse(JSON.stringify(s)))).row, 20);
   // Each net and lock word has its own row, before the busy work: offline is said while a round would be running.
-  for (const [extra, n] of [[{ net: 'sync2' }, 3], [{ lock: 'ASK-ON' }, 6], [{ lock: 'ASK-CHANGED' }, 7], [{ lock: 'ASK-OFF' }, 8], [{ net: 'auth' }, 10], [{ net: 'offline' }, 11]])
+  for (const [extra, n] of [[{ net: 'sync2' }, 3], [{ lock: 'ASK-ON' }, 6], [{ lock: 'ASK-CHANGED' }, 7], [{ lock: 'ASK-OFF' }, 8], [{ lock: 'ASK-ON-OR-OFF' }, 8], [{ net: 'auth' }, 10], [{ net: 'offline' }, 11]])
     is((await line({ ...extra, busy: true, toFetch: 3 })).row, n);
   // The line never says everything is on the server before a round has ended well: without lastOk it is still syncing.
   const s0 = (await load()).statusOf(frozen({ unsent: { chats: 0, deletes: 0, docs: 0 } }));

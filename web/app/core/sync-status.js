@@ -5,7 +5,7 @@
 //   phase 'local' (not signed in); net 'old-server' | 'sync2' | 'auth' (the session ended) | 'offline', and refused
 //   (413 or 507) when the server answered but did not take the upload; quota true (the storage is full), 'no-store' or
 //   'not-saved' (the encrypted copy in this browser could not be written for another reason, which saveWhy says);
-//   tabNewer (chats newer in this tab than in the storage); lock 'ASK-ON' | 'ASK-CHANGED' | 'ASK-OFF' | 'LOCKED';
+//   tabNewer (chats newer in this tab than in the storage); lock 'ASK-ON' | 'ASK-CHANGED' | 'ASK-OFF' | 'ASK-ON-OR-OFF' | 'LOCKED';
 //   busy, toFetch, converting (with decrypting when the lock went); held {tooBig, otherKey, conflict} and undecodable;
 //   lostOnServer; unsent {chats, deletes, docs} (N, their sum); room; proposals; lastOk (when a round last ended well);
 //   encrypted; maxChatMB; oldSeen (an older page used the account then, in the last day); names: the titles behind the
@@ -59,6 +59,7 @@ export function statusOf(state) {
   if (s.lock === 'ASK-ON') return go(6, 'waiting', `Encryption was turned on on another device. Enter the passphrase to go on syncing${wait}.`);
   if (s.lock === 'ASK-CHANGED') return go(7, 'waiting', `The passphrase was changed on another device. Enter the new passphrase${wait}.`);
   if (s.lock === 'ASK-OFF') return go(8, 'waiting', 'Encryption was turned off on another device. Enter your passphrase once to open what is stored here.');
+  if (s.lock === 'ASK-ON-OR-OFF') return go(8, 'waiting', `Encryption is on on this device but not for your account. Choose to turn it on for the account or off here to go on syncing${wait}.`);
   if (s.lock === 'LOCKED') return go(9, 'waiting', `Locked.${N ? ` ${many(N, 'change waits', 'changes wait')} for your passphrase.` : ''}`);
   if (s.net === 'auth') return go(10, 'waiting', `Your session ended.${only('on this device')} Reload to sign in again.`);
   if (s.net === 'offline' && (s.refused === 413 || s.refused === 507)) {

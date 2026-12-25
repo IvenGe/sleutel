@@ -1,9 +1,10 @@
 // The passphrase lock: sealing what is kept in this browser, and opening it again. Settings › Security shows it as the
 // rows of Encryption and, while encryption is on, the row of Locking: locking when idle, set per device.
 import { $, el } from '../core/dom.js';
-import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, LSK, read } from '../core/storage.js';
+import { ACCT, LS_CHATS, LS_PROJ, LSK, read } from '../core/storage.js';
 import { forgetFiles } from '../core/account.js';
 import { app } from '../core/app.js';
+import { on } from '../core/events.js';
 import { placeServices, S } from '../core/settings.js';
 import { b64, deriveKey, forgetKey, isFull, lockVault, LS_VAULT, removeVault, seal, unseal, vaultOpened } from '../core/vault.js';
 import { addressesIn, emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
@@ -331,63 +332,167 @@ export async function keyFor(typed, lock) {
 // the name of Remove connector, the fields of the editor (the text of a memory, the name and address of a connector).
 // Both are made anew each time they open.
 function emptyAsked() { $('cfTitle').textContent = ''; $('cfText').textContent = ''; $('edBody').textContent = ''; }
-const NO_COPY = 'This device has no encrypted copy. Use Forget this device, then sign in and unlock to get your chats back.';
-// The passphrase is asked: after Lock now, when the page opens locked, or when another device turned encryption on or
-// changed the passphrase. Every other dialog closes first, and takes what was typed in it along: the editor is emptied,
-// and so is the question, which, when it was open, is answered with Cancel (emptyAsked). No key is left in a field of
-// Settings to be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor anything
-// a page of Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown. The dialog
-// cannot be closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close from elsewhere opens
-// it again.
-export function showUnlock() {
+// The ways the dialog asks for a passphrase (SYNC-DESIGN 6.4, 6.6). 'locked': Sleutel is locked here (Lock now, a page that
+// opens locked). The others are the questions of a lock that changed elsewhere (core/sync.js p1Lock, told as
+// 'passphrase-needed'): 'ask-on' (encryption was turned on elsewhere, and is off here), 'ask-changed' (another passphrase,
+// this device unlocked: only the new one is asked), 'ask-both' (another passphrase, this device locked: the previous one
+// opens what is here, the new one the account's lock), 'ask-off' (turned off elsewhere, this device locked: the passphrase
+// once, to open what is here; then the choice of 'lock-choice'). What this device holds is never removed for it. The
+// questions of an unlocked device have Not now: sync stays paused, and the sync line of Settings › Account keeps a button
+// to come back (core/sync.js notNow, askAgain). Locked, the dialog cannot be closed.
+const ASK_MODES = {
+  locked: { title: 'Unlock your chats', label: 'Passphrase',
+    help: 'Your chats and API keys are encrypted on this device. Without the passphrase they cannot be read, by anyone.' },
+  'ask-on': { title: 'Encryption was turned on on another device', label: 'Passphrase', later: true, state: 'off',
+    help: 'Type the passphrase that was set there. What this device holds stays here and is encrypted with it. Until then nothing syncs.' },
+  'ask-changed': { title: 'The passphrase was changed on another device', label: 'New passphrase', later: true, state: 'on',
+    help: 'Type the new passphrase. What this device holds is encrypted with it. Until then nothing syncs.' },
+  'ask-both': { title: 'The passphrase was changed on another device', label: 'Previous passphrase', second: 'New passphrase', state: 'locked',
+    help: 'The previous passphrase opens what is stored on this device, the new one is the one of your account now.' },
+  'ask-off': { title: 'Encryption was turned off on another device', label: 'Passphrase', state: 'locked',
+    help: 'Type your passphrase once to open what is stored on this device.' },
+};
+const WRONG = 'That passphrase does not unlock the vault.', WRONG_NEW = 'That passphrase is not the one set on the other device.';
+// The parts of the dialog that the questions add: a field for the new passphrase (ask-both), Not now, and "I do not know
+// the previous passphrase" (ask-both, in the place of Forget this device). Made once, shown as the way asks.
+function askParts() {
+  let second = $('ulPass2');
+  if (!second) {
+    const field = el('div', 'field'), label = el('label');
+    label.htmlFor = 'ulPass2'; label.id = 'ulLabel2';
+    second = el('input', 'input'); second.id = 'ulPass2'; second.type = 'password'; second.autocomplete = 'new-password';
+    field.append(label, second); field.id = 'ulField2';
+    $('ulPass').closest('.field').after(field);
+    const later = el('button', 'btn'); later.id = 'ulLater'; later.type = 'button'; later.textContent = 'Not now';
+    $('ulGo').before(later);
+    const forgot = el('button', 'btn'); forgot.id = 'ulForgot'; forgot.type = 'button'; forgot.textContent = 'I do not know the previous passphrase';
+    forgot.style.marginRight = 'auto';
+    $('ulWipe').after(forgot);
+  }
+  return { second, field: $('ulField2'), label: $('ulLabel2'), later: $('ulLater'), forgot: $('ulForgot') };
+}
+// Which way the dialog asks: the question given, when it fits the lock here as it is now; else the question of the lock
+// that waits when it is one the unlock dialog asks; else 'locked' while locked, and nothing otherwise.
+function modeOf(ask) {
+  const a = ask && ASK_MODES[ask.action] && ask.action !== 'locked' ? ask : SYNC.lockAsk();
+  if (a && ASK_MODES[a.action] && a.action !== 'locked' && ASK_MODES[a.action].state === lockState()) {
+    if (a.action === 'ask-both' && !a.lock) return { mode: 'locked' };   // the account's lock could not be read: the previous passphrase first
+    if (a.action !== 'ask-off' && !a.lock) return { mode: lockState() === 'locked' ? 'locked' : null };
+    return { mode: a.action, ask: a };
+  }
+  return { mode: lockState() === 'locked' ? 'locked' : null };
+}
+// What this device keeps in the vault, opened with key into the app. A vault that is gone while the lock is not (a lock an
+// earlier version left half on, its storage cleaned) gives empty lists, and the notes of the last sync are forgotten
+// (core/sync.js forgetSynced): every chat comes back from the server and none is taken for deleted.
+async function openHere(key) {
+  const raw = localStorage.getItem(LS_VAULT), v = JSON.parse(raw || 'null');
+  const data = v ? await unseal(v, key) : {};
+  if (!v && synced()) SYNC.forgetSynced();
+  app.vaultKey = key; vaultOpened(raw);
+  app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : [];
+  Object.assign(S, secretsFrom(data));
+  placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
+  app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
+}
+// What this device holds, sealed under the account's lock (the questions of p1Lock, SYNC-DESIGN 6.6): steps 2 and 3 of
+// enableLock (everything sealed with key, the vault written, read back and opened, and as much in it as was sealed), then
+// step 5 (the app takes the key and the lock, the settings are saved without the secrets, the readable copies go). The
+// route is not asked: the server has that lock already. A step that fails changes nothing (the vault from before is put
+// back). When the storage has no room for the vault next to the readable copies of a device without a lock, those make
+// room (the tab holds what they hold, and they are written again if the vault cannot be kept all the same). Gives '' or
+// why it could not.
+async function sealUnder(key, lock) {
+  let vault, counts, madeRoom = false;
+  try {
+    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
+    counts = countsOf(contents); vault = JSON.stringify(await seal(contents, key));
+  } catch (e) { return isFull(e) ? FULL : 'this browser could not encrypt what it keeps'; }
+  const old = (() => { try { return localStorage.getItem(LS_VAULT); } catch { return null; } })();
+  const back = () => {
+    try { if (old === null) localStorage.removeItem(LS_VAULT); else localStorage.setItem(LS_VAULT, old); } catch {}
+    if (madeRoom && !S.lock) { writeChatsLocal(); writeProjectsLocal(); }
+  };
+  try {
+    try { localStorage.setItem(LS_VAULT, vault); }
+    catch (e) { if (!isFull(e) || S.lock) throw e; madeRoom = true; remove(LS_CHATS); remove(LS_PROJ); localStorage.setItem(LS_VAULT, vault); }
+    const read = localStorage.getItem(LS_VAULT);
+    if (read !== vault || countsOf(await unseal(JSON.parse(read), key)) !== counts) throw new Error('The vault read back is not the one written.');
+  } catch (e) { back(); return isFull(e) ? FULL : 'the encrypted copy could not be read back'; }
+  const oldKey = app.vaultKey, before = S.lock;
+  forgetKey(); app.vaultKey = key; S.lock = lock;
+  if (!saveSettings()) {
+    forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock;
+    back(); saveSettings();
+    return FULL;
+  }
+  vaultOpened(vault);
+  remove(LS_CHATS); remove(LS_PROJ);
+  return '';
+}
+// The passphrase is asked: after Lock now, when the page opens locked, or when the lock changed on another device (ask:
+// the question core/sync.js tells). Every other dialog closes first, and takes what was typed in it along: the editor is
+// emptied, and so is the question, which, when it was open, is answered with Cancel (emptyAsked). No key is left in a
+// field of Settings to be read while locked (a key typed and not saved cannot be kept sealed: Key not saved says so), nor
+// anything a page of Settings showed in its boxes (ui/settings-pages.js emptyBoxes): they are filled again when shown.
+// Locked, the dialog cannot be closed until Sleutel is unlocked or this device forgotten: Esc does nothing, and a close
+// from elsewhere opens it again. A question of an unlocked device closes with Not now (and Esc).
+export function showUnlock(ask) {
+  const { mode, ask: a } = modeOf(ask);
+  if (!mode) return;
+  const way = ASK_MODES[mode];
   document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); });
   emptyKeyFields(); emptyBoxes(); emptyAsked(); stopIdle();
-  const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'); inp.value = ''; err.textContent = '';
-  d.setAttribute('closedby', 'none');
+  const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'), parts = askParts(); inp.value = ''; parts.second.value = ''; err.textContent = '';
+  $('ulTitle').textContent = way.title;
+  d.querySelector('label[for="ulPass"]').textContent = way.label;
+  inp.closest('.field').querySelector('.help').textContent = way.help;
+  parts.field.hidden = !way.second; parts.label.textContent = way.second || '';
+  parts.later.hidden = !way.later; parts.forgot.hidden = mode !== 'ask-both';
+  d.setAttribute('closedby', way.later ? 'closerequest' : 'none');
   let busy = false;
+  const later = () => { SYNC.notNow(); d.close(); armIdle(true); };
   const go = async () => {
     if (busy) return;
     busy = true; err.textContent = ''; btn.disabled = true;
     try {
-      const lock = S.lock, key = lock ? await keyFor(inp.value, lock) : null;
-      const raw = localStorage.getItem(LS_VAULT), v = JSON.parse(raw || 'null');
-      // A lock that another device replaced while this one was tried is not opened with it.
-      if (!key || S.lock !== lock) err.textContent = 'That passphrase does not unlock the vault.';
-      // Synced before, and the encrypted copy gone (its storage cleaned, a lock an earlier version left half on): opened
-      // empty, this device would send the deletion of every chat it synced. That holds before sync started too (the page
-      // opened while the server could not be reached, and sync starts by itself once it answers): the account and the
-      // notes of the last sync say so. After a passphrase set elsewhere the copy is gone too, but this device then starts
-      // its sync anew (core/sync.js relock) and takes everything from the server.
-      else if (!v && synced() && read(LS_SYNC, {}).since > 0) err.textContent = NO_COPY;
-      else if (!app.vaultKey) {
-        const data = v ? await unseal(v, key) : {};
-        app.vaultKey = key; vaultOpened(raw);
-        app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : [];
-        Object.assign(S, secretsFrom(data));
-        placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
-        app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
-        const back = takeBack();
-        // The Encryption row of an open Settings shows the lock: one that another device set comes without news of the settings.
-        // The services are asked for their models once the pull that unlocking starts has taken the news: a list that
-        // changed would count as a change made here, and the settings here, from before another device changed one of
-        // them, would then go up whole over that change (core/sync.js settingsVerdict). After Lock now in this page the
-        // lists stay as they were: while the keys and addresses are those of the lock, only a service without a list is
-        // asked (lockNow).
-        const same = listsWith !== null && listsWith === askedWith();
-        listsWith = null;
-        d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); if (back) toBottom();
-        $('input').focus(); armIdle(true); SYNC.resume().finally(() => refreshModels(same ? p => !(S.models[p] || []).length : undefined));
+      if (mode === 'ask-on' || mode === 'ask-changed') {
+        const key = await keyFor(inp.value, a.lock), now = SYNC.lockAsk();
+        if (!key) err.textContent = WRONG_NEW;
+        else if (lockState() !== way.state || !now || now.fp !== a.fp) d.close();         // answered or moved meanwhile
+        else {
+          const why = await sealUnder(key, a.lock);
+          if (why) err.textContent = `Encryption could not be ${mode === 'ask-on' ? 'turned on here' : 'changed here'}: ${why}. Nothing was changed.`;
+          else { SYNC.lockAnswered(); opened(d, false); toast('Encryption is on'); }
+        }
+      } else {
+        const lock = S.lock, key = lock ? await keyFor(inp.value, lock) : null, next = mode === 'ask-both' ? await keyFor(parts.second.value, a.lock) : null;
+        // A lock that another device replaced while this one was tried is not opened with it.
+        if (!key || S.lock !== lock) err.textContent = WRONG;
+        else if (mode === 'ask-both' && !next) err.textContent = WRONG_NEW;
+        else if (!app.vaultKey) {
+          await openHere(key);
+          const back = takeBack(), same = listsWith !== null && listsWith === askedWith();
+          listsWith = null;
+          // The new passphrase: what was opened is sealed with it at once, under the account's lock.
+          const why = next ? await sealUnder(next, a.lock) : '';
+          if (next && !why) SYNC.lockAnswered();
+          opened(d, same, back);
+          if (why) toast(`The new passphrase could not be taken here: ${why}. Sleutel is unlocked with the previous one.`);
+        }
       }
-    } catch { err.textContent = 'That passphrase does not unlock the vault.'; }
+    } catch { err.textContent = WRONG; }
     btn.disabled = false; busy = false;
   };
-  btn.onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
-  d.oncancel = e => e.preventDefault();
+  btn.onclick = go; inp.onkeydown = parts.second.onkeydown = e => { if (e.key === 'Enter') go(); };
+  parts.later.onclick = later;
+  d.oncancel = e => { e.preventDefault(); if (way.later) later(); };
   // Unlocked, or the device forgotten: the passphrase does not stay in the field of the closed dialog. Closed any other
   // way while Sleutel is still locked, it opens again.
-  d.onclose = () => { inp.value = ''; if (S.lock && !app.vaultKey) { d.showModal(); inp.focus(); } };
+  d.onclose = () => { inp.value = ''; parts.second.value = ''; if (S.lock && !app.vaultKey) { d.showModal(); inp.focus(); } };
   // With an account it forgets this device and signs out; without one it deletes what this browser keeps encrypted.
   const wipe = $('ulWipe');
+  wipe.hidden = !!way.later || mode === 'ask-both';
   wipe.textContent = synced() ? 'Forget this device' : 'Delete everything';
   wipe.onclick = synced()
     ? async () => {
@@ -400,8 +505,79 @@ export function showUnlock() {
         + 'Without the passphrase there is no other way in.', 'Delete everything'))) return;
       localStorage.removeItem(LS_VAULT); forgetFiles(); delete S.lock; saveSettings(); d.close(); paintLock(); paintUser(); renderAll();
     };
+  // Without the previous passphrase what is stored here cannot be opened: it goes (after a question), and the question is
+  // then the one of a device without a lock, the new passphrase alone; everything comes again from the server.
+  parts.forgot.onclick = async () => {
+    if (!(await confirmDialog('Remove what this device keeps encrypted?', 'Without the previous passphrase, what is stored on this device cannot be opened. '
+      + 'It is removed, and once the new passphrase is typed everything comes again from your Sleutel server. Changes made on this device that never reached the server are lost.',
+    'Remove and go on', { danger: true }))) return;
+    if (lockState() !== 'locked') return;
+    removeVault(); SYNC.forgetSynced(); delete S.lock; app.chats = []; app.projects = []; saveSettings();
+    paintLock(); renderAll();
+    const again = SYNC.lockAgain();
+    if (again) showUnlock(again); else d.close();
+  };
   if (!d.open) d.showModal();
   inp.focus();
+}
+// Unlocked, or the passphrase of the account taken: the dialog closes and the app shows what it holds; the chat that was
+// open comes back (back). The Encryption row of an open Settings shows the lock: one that another device set comes without
+// news of the settings. The services are asked for their models once the pull that this starts has taken the news: a list
+// that changed would count as a change made here, and the settings here, from before another device changed one of them,
+// would then be merged with the server's without a base. After Lock now in this page the lists stay as they were: while the
+// keys and addresses are those of the lock, only a service without a list is asked (same, lockNow).
+function opened(d, same, back) {
+  d.close(); paintLock(); ensureModel(); paintUser(); renderAll(); if (back) toBottom();
+  $('input').focus(); armIdle(true); SYNC.resume().finally(() => refreshModels(same ? p => !(S.models[p] || []).length : undefined));
+}
+
+// The choice of a lock that went from the account while this device has one (core/sync.js p1Lock: 'follow', encryption
+// turned off elsewhere; 'ask-on-or-off', this device's lock never reached the account). It is always asked: a lock that is
+// gone from the readable settings is never followed by itself (step L3b follows only with a proof sealed under the key).
+// Turn it on for the account sends this device's lock through the lock's own route; Turn it off here does what turning
+// encryption off does here (its steps 2 and 3: the saved passwords go, as they are only kept encrypted, what was sealed is
+// written readable, then the vault and the key go). Not now: sync stays paused.
+on('lock-choice', a => chooseLock(a));
+let choosing = false;
+async function chooseLock(a) {
+  if (choosing || !a || lockState() !== 'on') return;
+  choosing = true;
+  try {
+    const tag = lockTag(), n = itemCount();
+    const why = a.action === 'follow' ? 'Encryption was turned off for your account, on another device or on the server.'
+      : 'Encryption is on on this device, but your account does not have it.';
+    const pw = !n ? '' : n === 1 ? ' Turning it off here deletes your saved password, as it is only kept encrypted.' : ` Turning it off here deletes your ${n} saved passwords, as they are only kept encrypted.`;
+    const answer = await confirmDialog('Encryption is off for your account', `${why} What this device holds stays encrypted until you choose; until then nothing syncs.${pw}`,
+      'Turn it on for the account', { alt: 'Turn it off here', cancel: 'Not now', danger: false });
+    const now = SYNC.lockAsk();
+    if (lockTag() !== tag || lockState() !== 'on' || !now || now.fp !== a.fp) return;
+    if (answer === true) await onForAccount();
+    else if (answer === 'alt') offHereToo();
+    else SYNC.notNow();
+  } finally { choosing = false; paintLock(); }
+}
+async function onForAccount() {
+  const what = 'Encryption could not be turned on for the account';
+  let n;
+  try { n = await SYNC.plainTrash(); } catch (e) { notDone(what, WHY[e && e.auth ? 'expired' : 'offline']); SYNC.notNow(); return; }
+  if (n && !(await plainTrashAsked(n))) { SYNC.notNow(); return; }
+  const lock = S.lock, still = () => lockState() === 'on' && S.lock === lock;
+  if (!still()) return;
+  const r = await throughServer('on', { lock, key: app.vaultKey }, () => SYNC.lockAnswered(), still);
+  if (!r.ok) { if (r.stop !== 'cancelled' && r.stop !== 'moved') notDone(what, WHY[r.stop] || WHY.refused); SYNC.notNow(); return; }
+  toast('Encryption is on for your account');
+}
+function offHereToo() {
+  const key = app.vaultKey;
+  dropAllPasswords();
+  delete S.lock;
+  const chats = writeChatsLocal();
+  writeProjectsLocal();
+  const settings = saveSettings();
+  if (chats !== 'none' && settings && !SYNC.storeBehind()) removeVault();
+  forgetKey();
+  SYNC.lockAnswered(key);
+  toast('Encryption is off');
 }
 
 /* ---------------- Settings › Security › Locking: Lock when idle ---------------- */

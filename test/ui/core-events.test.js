@@ -115,7 +115,9 @@ test('what another device changed in the settings shows here after a pull: the t
   await pullUntil(ui, () => document.documentElement.dataset.theme === 'light' && document.getElementById('modelName').textContent === 'Claude Sonnet 5');
 });
 
-test('encryption turned on on another device: this one asks for the passphrase, and shows the chats again once unlocked', async () => {
+// Step L3a (SYNC-DESIGN 6.6, ask-on): this device keeps what it holds while it asks, and says so on its sync line; before,
+// it put its chats away until it was unlocked.
+test('encryption turned on on another device: this one asks for the passphrase, keeps its chats meanwhile, and syncs encrypted once it is given', async () => {
   await second();
   await other.say('say: written before the lock');
   await other.reply(/written before the lock/);
@@ -127,8 +129,8 @@ test('encryption turned on on another device: this one asks for the passphrase, 
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
   await until('the lock on the server', async () => { const s = await serverSettings(); return !!s && !!s.lock; });
   await pullUntil(ui, () => document.getElementById('unlock').open);
-  assert.equal(await ui.page.locator('#chatList .chat-item').count(), 0, 'what this device held is put away until it is unlocked');
-  assert.equal(await textOf(ui, 'syncState'), 'Locked.');
+  assert.equal(await ui.page.locator('#chatList .chat-item').count(), 1, 'what this device holds stays while it asks');
+  assert.match(await textOf(ui, 'syncState'), /^Encryption was turned on on another device\. Enter the passphrase to go on syncing/);
   await ui.page.fill('#ulPass', PASS); await ui.page.click('#ulGo');
   await ui.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 15000 });
   await pullUntil(ui, () => document.querySelectorAll('#chatList .chat-item').length === 1 && /^Everything is on the server, encrypted\. Checked at /.test(document.getElementById('syncState').textContent));
@@ -159,6 +161,9 @@ test('the Encryption row of an open Settings follows the lock another device rem
   await other.page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is off');
   await other.sl(() => window.__sl.sync.push());
   await until('no lock on the server', async () => { const s = await serverSettings(); return !!s && !s.lock; });
+  // This device does not follow by itself (step L3a): it asks, and follows once Turn it off here is chosen.
+  await pullUntil(ui, () => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
+  await ui.page.click('#cfAlt');
   await pullUntil(ui, () => !window.__sl.S.lock);
   assert.deepEqual(await row(), OFF);
   assert.equal(await ui.page.evaluate(() => document.activeElement.textContent), 'Encrypt with a passphrase');

@@ -1135,3 +1135,185 @@ test('the push rules change nothing they are given and never read the clock', as
   same(plan.put.map(c => c.id).sort(), ['a', 'b']);
   assert.notStrictEqual(after.meta, meta); assert.notStrictEqual(after.meta.rev, meta.rev); assert.notStrictEqual(after.meta.held, meta.held);
 });
+
+/* ---- The engine's use of p1Lock (step L3a, SYNC-DESIGN 6.6): core/sync.js with a pretend server of Release 1 ---- */
+
+// Seen failing on the branch before the cure (at 01dbc7c, the engine of L2): the lock went through today's relock
+// branch, which emptied the chats, the projects and the vault, reset the notes and locked the app ('ask-on': S.lock was
+// taken, the chats were gone and nothing was told but 'passphrase-needed' without a question; 'follow' turned encryption
+// off by itself), and the engine had no lockAsk, lockAnswered, notNow, askAgain, lockAgain or forgetSynced.
+const { execFileSync } = require('child_process');
+const APP = path.join(__dirname, '..', '..', 'web', 'app');
+const LIMIT = { timeout: 120000 };
+// Runs script in a Node process of its own, after the start below, and gives back what it put in `out`. The pretend server
+// answers as Release 1 does where the lock is concerned: every pull answer and /api/me say the account's lock (lock: its
+// salt, '' without one); a settings PUT under another lock than the account's, without the word that names the change, is
+// refused with 409 lock; a batch keeps each chat on a new revision. server.lock is the account's lock object (or null);
+// server.settings its settings ({rev, data}). Every body it was sent is in server.bodies.
+function engine(script, { preload = {} } = {}) {
+  const url = f => JSON.stringify(pathToFileURL(path.join(APP, f)).href);
+  const start = `
+    const store = new Map(Object.entries(${JSON.stringify({ 'sleutel.account': 'me@example.com', ...preload })}));
+    globalThis.localStorage = { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: k => { store.delete(k); }, key: i => [...store.keys()][i] ?? null, get length() { return store.size; } };
+    globalThis.location = { protocol: 'https:', href: '', reload() {} };
+    globalThis.document = { visibilityState: 'visible', addEventListener() {} };
+    globalThis.window = { addEventListener() {} };
+    const server = { rev: 0, chats: {}, settings: null, bodies: [] };
+    const fp = () => server.settings && server.settings.data.lock ? server.settings.data.lock.salt : '';
+    const reply = (status, x) => new Response(JSON.stringify(x), { status, headers: { 'content-type': 'application/json' } });
+    globalThis.fetch = async (to, o = {}) => {
+      const m = /^\\/api(\\/[^?]*)(?:\\?(.*))?$/.exec(String(to)), method = o.method || 'GET';
+      if (!m) return new Response('not here', { status: 404 });
+      const [, where, query] = m, body = o.body === undefined ? undefined : JSON.parse(o.body);
+      if (body !== undefined) server.bodies.push({ where, method, body });
+      if (where === '/me') return reply(200, { email: 'me@example.com', sync: 1, lock: fp() });
+      if (where === '/sync') {
+        const q = new URLSearchParams(query), since = Number(q.get('since')) || 0, tab = q.get('tab'), r = { now: server.rev, chats: [], deleted: [], lock: fp() };
+        const rec = (x, id) => x.by && x.by === tab && !q.get('ids') ? { ...(id ? { id } : {}), rev: x.rev, same: 1 } : { ...(id ? { id } : {}), rev: x.rev, data: x.data };
+        if (q.get('ids')) { for (const id of q.get('ids').split(',')) if (id === 'settings' && server.settings) r.settings = rec(server.settings); else if (server.chats[id]) r.chats.push(rec(server.chats[id], id)); return reply(200, r); }
+        for (const [id, c] of Object.entries(server.chats)) if (c.rev > since) r.chats.push(rec(c, id));
+        if (server.settings && server.settings.rev > since) r.settings = rec(server.settings);
+        return reply(200, r);
+      }
+      if (method === 'PUT' && where === '/settings') {
+        const theirs = body.data && body.data.lock ? body.data.lock.salt : '';
+        if (theirs !== fp() && !body.lock) return reply(409, { error: 'lock', lock: fp() });
+        server.settings = { rev: ++server.rev, data: body.data, by: body.tab }; return reply(200, { rev: server.rev });
+      }
+      if (method === 'PUT' && where === '/projects') return reply(200, { rev: ++server.rev });
+      if (method === 'POST' && where === '/batch') {
+        const revs = {};
+        for (const c of body.put || []) { server.chats[c.id] = { rev: ++server.rev, data: c, by: body.tab }; revs[c.id] = server.rev; }
+        return reply(200, { revs, now: server.rev });
+      }
+      return reply(404, { error: 'not here' });
+    };
+    const { S } = await import(${url('core/settings.js')});
+    const { app } = await import(${url('core/app.js')});
+    const { on } = await import(${url('core/events.js')});
+    const { saveSettings, saveChats } = await import(${url('core/save.js')});
+    const { SYNC } = await import(${url('core/sync.js')});
+    const seal = await import(${url('core/seal.js')});
+    const out = {};
+    if (!Array.isArray(app.chats)) app.chats = [];
+    if (!Array.isArray(app.projects)) app.projects = [];
+    const told = []; for (const n of ['passphrase-needed', 'lock-choice', 'relocked', 'encryption-off-elsewhere']) on(n, a => told.push([n, a && a.action !== undefined ? a.action : typeof a]));
+    async function keyFor(passphrase) {
+      const salt = seal.b64(crypto.getRandomValues(new Uint8Array(16))), key = await seal.deriveKey(passphrase, salt);
+      return { key, lock: { salt, check: await seal.seal({ ok: true }, key) } };
+    }
+    // The account's settings, as another device leaves them: with lock (sealed secrets in a vault) or without.
+    const account = async (data, l) => { server.settings = { rev: ++server.rev, data: l ? { ...data, lock: l.lock, vault: await seal.seal({ keys: {}, localKey: '', connectors: [], memory: { on: true, items: [] } }, l.key) } : data }; };
+    const chatNamed = (id, title) => ({ id, title, pinned: false, createdAt: 1, updatedAt: 1, messages: [{ role: 'user', content: [{ type: 'text', text: title }] }] });
+    const later = () => new Promise(done => setTimeout(done, 2500));
+    const sent = () => server.bodies.filter(b => b.method !== 'GET').length;
+  `;
+  const end = `\nprocess.stdout.write(JSON.stringify(out) + '\\n', () => process.exit(0));`;
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', start + script + end], { encoding: 'utf8', timeout: 100000 }));
+}
+
+test('the engine: the same lock goes on; ask-on (turned on elsewhere, none here) asks, keeps everything, takes and sends nothing; the passphrase given, it syncs sealed', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push();
+    out.same = { theme: S.theme, asked: SYNC.lockAsk(), told: told.length };
+    const A = await keyFor('a made-up passphrase');
+    await account({ theme: 'light' }, A);
+    app.chats.unshift(chatNamed('only-here-1', 'Written here, not synced')); S.keys.openai = 'sk-test-here'; saveChats(); saveSettings();
+    const before = sent(); await SYNC.pull(); await SYNC.push(); await later();
+    const a = SYNC.lockAsk();
+    out.asked = { action: a.action, fp: a.fp === A.lock.salt, lock: a.lock && a.lock.salt === A.lock.salt, sent: sent() - before, theme: S.theme, lock: !!S.lock,
+      chats: app.chats.map(c => c.id), notes: JSON.parse(store.get('sleutel.u.me@example.com.sync.v1')).lockWait === A.lock.salt, line: SYNC.status().lock, told: [...told] };
+    // Another pull: the question is not told again.
+    await SYNC.pull(); out.again = told.length;
+    // The passphrase given (ui/lock.js sealUnder, then lockAnswered): the round goes on, and what was only here goes up sealed.
+    app.vaultKey = A.key; S.lock = A.lock; saveSettings(); SYNC.lockAnswered();
+    await SYNC.pull(); await SYNC.push();
+    const c = server.chats['only-here-1'];
+    out.answered = { asked: SYNC.lockAsk(), sealed: !!(c && c.data.enc && c.data.k === A.lock.salt), key: (await seal.unseal(server.settings.data.vault, A.key)).keys.openai,
+      lock: server.settings.data.lock.salt === A.lock.salt, line: SYNC.status().lock ?? null };
+  `);
+  same(out.same, { theme: 'dark', asked: null, told: 0 });
+  same(out.asked, { action: 'ask-on', fp: true, lock: true, sent: 0, theme: 'dark', lock: false, chats: ['only-here-1'], notes: true, line: 'ASK-ON',
+    told: [['relocked', 'object'], ['passphrase-needed', 'ask-on']] });
+  is(out.again, 2);
+  same(out.answered, { asked: null, sealed: true, key: 'sk-test-here', lock: true, line: null });
+});
+
+test('the engine: ask-changed (another passphrase, unlocked) keeps the lock and the key; ask-both (locked) is found by /api/me, with the account\'s lock', LIMIT, () => {
+  const out = engine(`
+    const A = await keyFor('a made-up passphrase'), B = await keyFor('another made-up passphrase');
+    await account({ theme: 'dark' }, A);
+    app.vaultKey = A.key; S.lock = A.lock; saveSettings();
+    await SYNC.init(); await SYNC.push();
+    await account({ theme: 'light' }, B);
+    const before = sent(); await SYNC.pull(); await SYNC.push();
+    const a = SYNC.lockAsk();
+    out.changed = { action: a.action, lock: a.lock.salt === B.lock.salt, mine: S.lock.salt === A.lock.salt, key: app.vaultKey === A.key, sent: sent() - before, theme: S.theme, line: SYNC.status().lock };
+    // Locked here (Lock now) before it was answered: locked, nothing is pulled, and the question becomes ask-both.
+    app.vaultKey = null; await new Promise(done => setTimeout(done, 3100));
+    await SYNC.pull();
+    const b = SYNC.lockAsk();
+    out.both = { action: b.action, lock: b.lock.salt === B.lock.salt, line: SYNC.status().lock, told: told.map(t => t[1]).filter(x => x !== 'object') };
+  `);
+  same(out.changed, { action: 'ask-changed', lock: true, mine: true, key: true, sent: 0, theme: 'dark', line: 'ASK-CHANGED' });
+  same(out.both, { action: 'ask-both', lock: true, line: 'ASK-CHANGED', told: ['ask-changed', 'ask-both'] });
+});
+
+test('the engine: a lock gone from the account is never followed by itself (follow and ask-on-or-off are a choice), locked it is ask-off; Not now and askAgain', LIMIT, () => {
+  const out = engine(`
+    const A = await keyFor('a made-up passphrase');
+    await account({ theme: 'dark' }, A);
+    app.vaultKey = A.key; S.lock = A.lock; saveSettings();
+    await SYNC.init(); await SYNC.push();
+    // The lock goes from the account's settings (another device, or the server's file).
+    await account({ theme: 'light' });
+    const before = sent(); await SYNC.pull(); await SYNC.push();
+    out.follow = { action: SYNC.lockAsk().action, lock: !!S.lock, key: !!app.vaultKey, sent: sent() - before, theme: S.theme, line: SYNC.status().lock, told: told.map(t => t[0]) };
+    // Not now: asked no more by itself; askAgain asks again.
+    SYNC.notNow(); await SYNC.pull(); const n = told.length;
+    SYNC.askAgain(); out.later = { pulled: n, again: told.length, last: told[told.length - 1] };
+    // The lock here never reached the account: ask-on-or-off.
+    const s = JSON.parse(store.get('sleutel.u.me@example.com.sync.v1'));
+    // Locked here: ask-off.
+    app.vaultKey = null; await new Promise(done => setTimeout(done, 3100)); await SYNC.pull();
+    out.off = { action: SYNC.lockAsk().action, line: SYNC.status().lock, lockWait: s.lockWait };
+  `);
+  same(out.follow, { action: 'follow', lock: true, key: true, sent: 0, theme: 'dark', line: 'ASK-ON-OR-OFF', told: ['lock-choice'] });
+  same(out.later, { pulled: 1, again: 2, last: ['lock-choice', 'follow'] });
+  same(out.off, { action: 'ask-off', line: 'ASK-OFF', lockWait: '' });
+});
+
+test('the engine: ask-on-or-off when the lock here never reached the account; turned off here, the key is told along and the settings sync readable', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push();
+    // A lock set here that the account never took (the notes saw none on the server).
+    const A = await keyFor('a made-up passphrase');
+    app.vaultKey = A.key; S.lock = A.lock;
+    await account({ theme: 'light' });
+    await SYNC.pull();
+    out.asked = SYNC.lockAsk().action;
+    // Turn it off here (ui/lock.js offHereToo): the lock and the key go, and the answer is told.
+    const key = app.vaultKey; delete S.lock; app.vaultKey = null; saveSettings(); SYNC.lockAnswered(key);
+    await SYNC.pull(); await SYNC.push();
+    out.after = { asked: SYNC.lockAsk(), theme: S.theme, told: told.map(t => t[0]).slice(-1)[0], server: !server.settings.data.lock };
+  `);
+  is(out.asked, 'ask-on-or-off');
+  same(out.after, { asked: null, theme: 'light', told: 'encryption-off-elsewhere', server: true });
+});
+
+test('the engine: while a question waits, the text of a project file does not go up; forgetSynced forgets what the notes knew of the server', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push();
+    app.chats.unshift(chatNamed('kept-chat-1', 'Synced')); saveChats(); await SYNC.push();
+    const A = await keyFor('a made-up passphrase');
+    await account({ theme: 'light' }, A); await SYNC.pull();
+    let refused = null; try { await SYNC.api('PUT', '/kb/doc-1', { data: { text: 'readable' } }); } catch (e) { refused = e.message; }
+    out.kb = { refused, sent: server.bodies.some(b => b.where === '/kb/doc-1') };
+    SYNC.forgetSynced();
+    const n = JSON.parse(store.get('sleutel.u.me@example.com.sync.v1'));
+    out.notes = { since: n.since, sig: n.sig, rev: n.rev, del: n.del, pv: n.pv, set: n.set, proj: n.proj, setRev: n.setRev ?? null };
+  `);
+  same(out.kb, { refused: 'the lock of the account is asked', sent: false });
+  same(out.notes, { since: 0, sig: {}, rev: {}, del: {}, pv: 1, set: '', proj: '', setRev: null });
+});

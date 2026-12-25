@@ -5,7 +5,7 @@ import { LS_CHATS, LS_PROJ, LS_SET } from './storage.js';
 import { app } from './app.js';
 import { S } from './settings.js';
 import { withoutSecrets } from './secrets.js';
-import { forgetKey, removeVault, saveVault } from './vault.js';
+import { saveVault } from './vault.js';
 import { lockTag, slimChat } from './sync-rules.js';
 
 // Every write of the copy in this browser is told as 'local-store' with the part ('settings', 'projects', 'chats'; the
@@ -59,9 +59,5 @@ export function writeChatsLocal() {
   return kept;
 }
 
-// Encryption was turned off on another device: the key and the vault go, and chats and projects are written in the
-// open again.
-export function leaveVault() { forgetKey(); removeVault(); writeChatsLocal(); writeProjectsLocal(); }
-// Another passphrase was set on another device. What this browser keeps was not sealed with it: the chats, the
-// projects and the vault leave its storage.
-export function dropLocalCopy() { try { localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ); } catch {} removeVault(); }
+// A lock changed on another device removes nothing here (SYNC-DESIGN 6.6): what this browser keeps stays as it is until
+// the person answers the question of it (ui/lock.js), which seals it or writes it readable as the account's lock is.

@@ -43,6 +43,16 @@ async function settles(see, want, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (same(v) || Date.now() > end) return v; await sleep(150); }
 }
 const pull = u => u.sl(() => window.__sl.sync.pull());
+// Encryption went from the account (another device turned it off): device u does not follow by itself (SYNC-DESIGN 6.6,
+// step L3a: a lock that went from the readable settings is a choice), and follows once the person answers Turn it off here.
+async function followOff(u) {
+  await until('the choice of the lock asked', async () => {
+    await pull(u);
+    return u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
+  });
+  await u.page.click('#cfAlt');
+  await until('B to take encryption off', () => u.sl(() => !window.__sl.S.lock));
+}
 const push = u => u.sl(() => window.__sl.sync.push());
 const filesIn = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? filesIn(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 const idOf = (u, name) => u.sl(n => { const p = window.__sl.projects.find(x => x.id === 'p-legal'), d = p && p.kb.find(x => x.name === n); return d ? d.id : ''; }, name);
@@ -199,7 +209,7 @@ test('a copy on the server sealed with a passphrase that is gone is sealed again
 
 test('with encryption off, a copy on the server still sealed with a passphrase that is gone is sent up readable by a device that keeps the text, once it opened', async () => {
   await turnOff(a); await push(a);
-  await until('B to take encryption off', async () => { await pull(b); return b.sl(() => !window.__sl.S.lock); });
+  await followOff(b);
   await addFile(a, 'older.txt', `${W.older}: the boiler was serviced in April.`); await push(a);
   await until('B to list the file', () => listed(b, 'older.txt'));
   await leftOldSeal(a, 'older.txt');

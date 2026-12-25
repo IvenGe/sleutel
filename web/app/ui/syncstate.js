@@ -19,12 +19,30 @@ let soon = 0;
 export function paintSyncState() {
   clearTimeout(soon); soon = 0;
   const st = $('syncState'); if (!st) return;
-  const s = statusOf(SYNC.status());
+  const now = SYNC.status(), s = statusOf(now);
   st.textContent = s.text;
   st.className = 'sync-state' + (s.level === 'bad' || s.row === 10 || s.row === 11 ? ' bad' : '');
   st.dataset.level = s.level;
   const d = detailOf(st);
   if (d) { d.textContent = s.detail.join(' '); d.hidden = !s.detail.length; }
+  askButton(d, now.lock);
+}
+// While a question of the lock waits that the person put off (Not now), the line keeps a button that asks it again
+// (core/sync.js askAgain): the passphrase of the account, or the choice of turning encryption on for it or off here.
+// Locked, the unlock dialog asks it itself.
+const ASK_LABEL = { 'ASK-ON': 'Enter the passphrase', 'ASK-CHANGED': 'Enter the new passphrase', 'ASK-ON-OR-OFF': 'Choose' };
+function askButton(d, lock) {
+  if (!d) return;
+  let b = $('syncAsk');
+  const label = !SYNC.paused() && ASK_LABEL[lock];
+  if (!label) { if (b) b.hidden = true; return; }
+  if (!b) {
+    const line = el('p', 'set-row-desc'); line.id = 'syncAskLine';
+    b = el('button', 'btn btn-small'); b.id = 'syncAsk'; b.type = 'button';
+    b.addEventListener('click', () => SYNC.askAgain());
+    line.append(b); d.after(line);
+  }
+  b.textContent = label; b.hidden = false;
 }
 on('sync-counts-changed', () => { if (!soon) soon = setTimeout(paintSyncState, 250); });
 // The detail goes under the line, as a second line of the row's description (ui/events.js accountRows makes the row).

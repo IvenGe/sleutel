@@ -44,6 +44,16 @@ async function settles(see, want, ms = 20000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (same(v) || Date.now() > end) return v; await sleep(150); }
 }
 const pull = u => u.sl(() => window.__sl.sync.pull());
+// Encryption went from the account (another device turned it off): device u does not follow by itself (SYNC-DESIGN 6.6,
+// step L3a: a lock that went from the readable settings is a choice), and follows once the person answers Turn it off here.
+async function followOff(u) {
+  await until('the choice of the lock asked', async () => {
+    await pull(u);
+    return u.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Encryption is off for your account');
+  });
+  await u.page.click('#cfAlt');
+  await until('B to take encryption off', () => u.sl(() => !window.__sl.S.lock));
+}
 const push = u => u.sl(() => window.__sl.sync.push());
 const filesIn = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? filesIn(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 // The id of the file of the project Legal that device u lists by that name.
@@ -212,7 +222,7 @@ test('a file another device added with the lock it still had goes up readable on
   // B has not pulled since encryption went off on A: the file it adds is sealed with the key it still has.
   await addFile(b, 'notice.txt', `${NOTICE}: the notice period is two months.`);
   assert.equal(await serverCopy(b, 'notice.txt'), 'sealed', 'sealed with the lock B still had');
-  await until('B to take encryption off', async () => { await pull(b); return b.sl(() => !window.__sl.S.lock); });
+  await followOff(b);
   assert.equal(await settles(() => serverCopy(b, 'notice.txt'), 'readable'), 'readable', 'readable on the server once B took that in');
   assert.equal((await settles(async () => (await readableIn(b)).includes(NOTICE), true)), true, 'and in the browser of B');
   assert.deepEqual(await reads(b, [NOTICE]), [NOTICE]);
