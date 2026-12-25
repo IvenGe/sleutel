@@ -343,7 +343,10 @@ function decide(c, risk, ra) {
   const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && okPrefixes(x) ? MAX.commandsWithPrefixes : MAX[k]);
   const tainted = Array.isArray(job.tainted) && job.tainted.length > 0;
   let standing = standingHolds(t, kind) && !tainted && !flagged;
-  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell));
+  // A program the shell finds by its name in the PATH, as a file that commands can change (job.changeable), may have been
+  // put there by another command: the prefix that names it holds only when it names the file by its folder.
+  const planted = !!job.changeable && (plain(job.command, job.shell) || []).length > 0 && !hasFolder(plain(job.command, job.shell)[0], job.shell);
+  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell)) && !planted;
   if (standing && step.terminal) standing = standingHolds(cmd, 'commands') && !(cmd.prefixes && cmd.prefixes.length);
   if (standing) return { result: 'allow', via: 'standing' };
   const chatGrant = k => grants.some(g => g.chat === job.chat && g.kind === k && g.until > now);

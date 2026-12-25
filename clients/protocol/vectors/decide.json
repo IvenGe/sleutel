@@ -1,5 +1,5 @@
 {
- "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant lasts at most 30 days only when every prefix starts with a program under alone of runs-anything.json; one whose prefixes name any other program, under warn or one the client does not know, lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant lasts at most 30 days only when every prefix starts with a program under alone of runs-anything.json; one whose prefixes name any other program, under warn or one the client does not know, lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted, changeable: the file its first word runs, as the shell finds it, is one that commands can change), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
  "plain": [
   {
    "shell": "bash",
@@ -6748,6 +6748,210 @@
    "now": 1766650000000,
    "out": {
     "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 30 days of ls asks for ls when the ls the shell finds is a file commands can change (changeable: another command may have put it in ~/.local/bin)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -l",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of make asks for make test when the make the shell finds is a file commands can change",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "make test",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of ./build.sh allows ./build.sh --fast although that file can be changed: the prefix names the file by its folder, and lasts 24 hours at most",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "./build.sh"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "./build.sh --fast",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of /usr/bin/ls -l allows /usr/bin/ls -l when that file can be changed: the prefix names it by its folder",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "/usr/bin/ls -l"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "/usr/bin/ls -l",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant of 30 days of ls allows ls when the ls the shell finds is no file commands can change",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -l",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": false
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a chat grant allows ls when the ls the shell finds is a file commands can change: a chat grant allows any command of that chat",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650600000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1",
+    "changeable": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
    }
   }
  ]

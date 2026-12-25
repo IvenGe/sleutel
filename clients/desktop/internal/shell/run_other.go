@@ -13,6 +13,7 @@ type Runner struct {
 	Systemctl            string
 	Self                 string
 	OnEscape             func(job string)
+	IDs                  func() (uid int, gids []int)
 }
 
 const notYet = "Commands are not built for this system yet."
@@ -27,6 +28,7 @@ func (r *Runner) AdoptLeft() int                         { return 0 }
 func (r *Runner) Running() bool                          { return false }
 func (r *Runner) ShellPath() string                      { return r.Shell }
 func (r *Runner) Dir() string                            { return r.Workdir }
+func (r *Runner) Program(string) (string, bool)          { return "", false }
 
 // Init and HideMemory are the Linux client's sentinel of a command and its hidden memory.
 func Init() error       { return nil }

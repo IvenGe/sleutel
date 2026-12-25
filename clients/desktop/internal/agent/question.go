@@ -18,6 +18,9 @@ type Where struct {
 	Dir         string // ~/Sleutel
 	Seconds     int    // the question's time
 	ChatMinutes int    // Allow this chat for N minutes
+	// Planted is the file the command's first word runs when a standing grant would allow it but for this: it is one that
+	// commands can change (~/.local/bin/ls).
+	Planted string
 }
 
 var taintWords = map[string]string{"sandbox": "the output of a sandbox", "device": "the output of another device", "web": "a web page", "files": "an attached file"}
@@ -56,6 +59,10 @@ func QuestionFor(j proto.Job, w Where) ui.Question {
 	}
 	if line := terms.RiskLine(terms.RisksOf(j.Act.Command, w.Shell)); line != "" {
 		q.Notes = append(q.Notes, line)
+	}
+	if words := terms.Plain(j.Act.Command, w.Shell); w.Planted != "" && len(words) > 0 {
+		name := OneLine(words[0])
+		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because “"+name+"” is "+OneLine(w.Planted)+" here, a file that other commands can change.")
 	}
 	if len(j.Tainted) > 0 {
 		var what []string

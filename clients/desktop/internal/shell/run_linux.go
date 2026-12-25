@@ -42,6 +42,8 @@ type Runner struct {
 	// OnEscape is told when a command's sentinel was ended by a program the client did not start: what that command
 	// started may then run where the client cannot see it.
 	OnEscape func(job string)
+	// IDs are the person's user and groups, for what commands can change (Program); nil: this process's.
+	IDs func() (uid int, gids []int)
 
 	mu      sync.Mutex
 	running map[string]*job // the jobs whose command runs now
@@ -166,16 +168,44 @@ func (r *Runner) self(scoped bool) (string, error) {
 	return "/proc/self/exe", nil
 }
 
+// defaultPath is the PATH of a command when the client started without one.
+const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// commandPath is the PATH commands run with: the one the client started with.
+func commandPath() string {
+	if p, ok := os.LookupEnv("PATH"); ok {
+		return p
+	}
+	return defaultPath
+}
+
+// environment is what a command runs with: the client's own environment, without BASH_ENV and ENV (files a shell reads
+// before the command, which another command could write), with its PATH and Sleutel's marks.
 func environment(jobID, owner string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if k == markVar || k == ownerVar || k == "SLEUTEL" || k == "NO_COLOR" || k == "TERM" {
+		if k == markVar || k == ownerVar || k == "SLEUTEL" || k == "NO_COLOR" || k == "TERM" || k == "BASH_ENV" || k == "ENV" || k == "PATH" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "SLEUTEL=1", "NO_COLOR=1", "TERM=dumb", markVar+"="+jobID, ownerVar+"="+owner)
+	return append(env, "PATH="+commandPath(), "SLEUTEL=1", "NO_COLOR=1", "TERM=dumb", markVar+"="+jobID, ownerVar+"="+owner)
+}
+
+// shellArgs is how a shell runs a command: without its login and start-up files (bash --noprofile --norc, zsh -f, fish
+// --no-config, csh -f), so that a file another command wrote in the home folder (~/.profile, ~/.bashrc, ~/.zshenv) is
+// not read by the commands after it. The PATH is the one the client started with, that of the person's session.
+func shellArgs(sh, command string) []string {
+	switch strings.TrimSuffix(filepath.Base(sh), "-static") {
+	case "bash":
+		return []string{sh, "--noprofile", "--norc", "-c", command}
+	case "zsh", "csh", "tcsh":
+		return []string{sh, "-f", "-c", command}
+	case "fish":
+		return []string{sh, "--no-config", "-c", command}
+	}
+	return []string{sh, "-c", command}
 }
 
 // Run runs a command and gives its result. It ends at its limit, at Stop, or when ctx ends, with every program it
@@ -192,7 +222,7 @@ func (r *Runner) Run(ctx context.Context, s Spec) Result {
 	if err != nil {
 		return Result{Text: "The command could not start: " + err.Error(), Exit: -1}
 	}
-	args := []string{self, sentinelArg, s.Job, r.owner(), "--", r.ShellPath(), "-lc", s.Command}
+	args := append([]string{self, sentinelArg, s.Job, r.owner(), "--"}, shellArgs(r.ShellPath(), s.Command)...)
 	j := &job{id: s.Job, mine: true, stop: make(chan struct{})}
 	if scoped {
 		j.unit = "sleutel-cmd-" + s.Job

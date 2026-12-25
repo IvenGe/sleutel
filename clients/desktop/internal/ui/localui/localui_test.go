@@ -64,7 +64,7 @@ func newPage(t *testing.T, setup func(*terms.File)) *page {
 	st.Save(store.State{Terms: f, Pairing: &store.Pairing{Origin: "https://sleutel.example.org", Device: "pd-k3m9q2x7v1c8a4tz", Name: "Laptop"}})
 	win := &window{}
 	log := &logbook.Book{Path: p.Log(), Days: 30}
-	a := &agent.Agent{Store: st, Log: log, Runner: &shell.Runner{Shell: "/bin/bash", Home: home, Scope: func() bool { return false }}, Asker: win, Notify: win}
+	a := &agent.Agent{Store: st, Log: log, Runner: &shell.Runner{Shell: "/bin/bash", Home: home, Scope: func() bool { return false }, IDs: func() (int, []int) { return 65534, nil }}, Asker: win, Notify: win}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := a.Start(ctx); err != nil {

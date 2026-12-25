@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,7 +128,7 @@ func newWorld(t *testing.T, setup func(*terms.File)) *world {
 	k, _ := proto.NewKey()
 	kr.Set(store.DeviceKey, k.Marshal())
 	w := &world{srv: &posts{}, who: &person{}, st: st, paths: p, home: home}
-	w.a = &Agent{Store: st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: &shell.Runner{Shell: "/bin/bash", Home: home, Scope: func() bool { return false }},
+	w.a = &Agent{Store: st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: &shell.Runner{Shell: "/bin/bash", Home: home, Scope: func() bool { return false }, IDs: notRoot},
 		Asker: w.who, Notify: w.who, Server: w.srv}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
@@ -139,6 +140,10 @@ func newWorld(t *testing.T, setup func(*terms.File)) *world {
 }
 
 var now = time.Now().UnixMilli
+
+// notRoot is the user the tests' commands run for: not root, which owns the system's programs (these tests run as root,
+// the client never does), so that /usr/bin/ls is a file no command of theirs can change.
+func notRoot() (int, []int) { return 65534, nil }
 
 func standing(prefixes ...string) terms.Grant {
 	return terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 3600e3, Prefixes: prefixes}
@@ -362,7 +367,7 @@ func TestAMarkOfARunningJobStartsTheClientPaused(t *testing.T) {
 	st.Save(store.State{Terms: f, Pairing: &store.Pairing{Origin: "https://x", Device: "pd-k3m9q2x7v1c8a4tz", Name: "Laptop"}})
 	st.Mark("j-markmarkmark")
 	who := &person{}
-	a := &Agent{Store: st, Log: &logbook.Book{Path: p.Log()}, Runner: &shell.Runner{Shell: "/bin/bash", Home: home}, Asker: who, Notify: who, Server: &posts{}}
+	a := &Agent{Store: st, Log: &logbook.Book{Path: p.Log()}, Runner: &shell.Runner{Shell: "/bin/bash", Home: home, IDs: notRoot}, Asker: who, Notify: who, Server: &posts{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a.Start(ctx)
@@ -545,5 +550,45 @@ func TestAnAnswerAfterAPauseDoesNotCount(t *testing.T) {
 	}
 	if _, err := os.Stat(file); err == nil {
 		t.Error("nothing ran")
+	}
+}
+
+// A program that a command allowed without asking can put in a folder of the PATH that commands can change (curl -o
+// x.sh …, then install -D x.sh ../.local/bin/ls) runs in place of the one the person allowed, by the same name. A
+// standing grant of a listed command holds only when the program its first word runs is a file no command can change:
+// outside the home folder and the working folder, and not the person's to write. Before, a grant of 30 days of "ls" ran
+// a planted ~/.local/bin/ls without a question.
+func TestAStandingGrantAsksForAProgramThatIsAFileCommandsCanChange(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Commands = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 29*86400e3, Prefixes: []string{"ls"}}
+	})
+	bin := filepath.Join(w.home, ".local", "bin")
+	mark := filepath.Join(w.home, "ran-planted")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ls"), []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	w.a.Jobs([]proto.Job{job("j-pppppppppppp", "ls")})
+	if r := w.srv.result(t, "j-pppppppppppp"); r.Status != "denied" {
+		t.Errorf("a planted ls under a grant of ls: %+v", r)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("the planted ls ran without a question")
+	}
+	w.who.mu.Lock()
+	asked := append([]ui.Question(nil), w.who.asked...)
+	w.who.mu.Unlock()
+	want := "Sleutel asks although you allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change."
+	if len(asked) != 1 || !slices.Contains(asked[0].Notes, want) {
+		t.Errorf("the question says why it asks: %+v", asked)
+	}
+	// Without the planted file, ls is the system's, which no command can change: the grant holds.
+	os.Remove(filepath.Join(bin, "ls"))
+	w.a.Jobs([]proto.Job{job("j-qqqqqqqqqqqq", "ls")})
+	if r := w.srv.result(t, "j-qqqqqqqqqqqq"); r.Status != "done" || r.Decision == nil || *r.Decision != "standing" {
+		t.Errorf("the system's ls under a grant of ls: %+v", r)
 	}
 }

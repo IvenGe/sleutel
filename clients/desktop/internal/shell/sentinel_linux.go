@@ -16,7 +16,7 @@ import (
 
 // Every command runs under a sentinel of its own: the client's own program, started again as
 //
-//	sleutel-client __job <job> <owner> -- <shell> -lc <command>
+//	sleutel-client __job <job> <owner> -- <shell> -c <command>   (with the words that keep the shell from its start-up files)
 //
 // It is the subreaper of the command (prctl PR_SET_CHILD_SUBREAPER), so that every program the command starts stays
 // its descendant, whatever that program does to its group, its session, its environment or its memory (a double

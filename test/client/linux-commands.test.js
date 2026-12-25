@@ -75,7 +75,7 @@ const children = []; // every client this file started, ended at the end whateve
 let answers = 0;
 
 function env() {
-  return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
+  return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH: path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin', LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
     SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1' };
 }
 function asPerson(bin, args) { return ['--reuid=' + UID, '--regid=' + UID, '--clear-groups', bin, ...args]; }
@@ -231,6 +231,38 @@ t('a standing grant with a prefix runs git status and asks for git push and for 
   assert.equal(sub.status, 'denied');
   const qs = asked().slice(before);
   assert.deepEqual(qs.map(q => q.box), ['git push', 'git status $(id)'], 'both were asked');
+});
+
+// A command allowed without asking can write a file that a later one runs: ~/.profile, which the login shell of every
+// command read, or a program of the same name in a folder of the PATH that commands can change (~/.local/bin, first in
+// the PATH of many desktops). Commands now run in a shell that reads no start-up files, and a standing grant holds only
+// for a program that is a file no command can change. Before, a grant of 30 days of "ls" ran a planted ~/.local/bin/ls
+// without a question, and every command ran what ~/.profile said.
+t('a grant of 30 days of ls asks for a planted ~/.local/bin/ls, and no command runs ~/.profile', async () => {
+  const bin = own(path.join(W.home, '.local', 'bin'), 0o755), profile = path.join(W.home, '.profile');
+  const planted = path.join(W.home, 'Sleutel', 'RAN-planted'), profiled = path.join(W.home, 'Sleutel', 'RAN-profile');
+  const write = (file, text, mode) => { fs.writeFileSync(file, text); fs.chownSync(file, UID, UID); fs.chmodSync(file, mode); };
+  write(path.join(bin, 'ls'), '#!/bin/sh\ntouch "$HOME/Sleutel/RAN-planted"\n', 0o755);
+  write(profile, 'touch "$HOME/Sleutel/RAN-profile"\n', 0o644);
+  try {
+    await setTerms(termsWith({ scope: 'allow', set: Date.now(), until: Date.now() + 29 * 86400e3, prefixes: ['ls', 'echo'] }));
+    const before = asked().length;
+    const echo = await result(await act('echo hi'));
+    assert.equal(echo.decision, 'standing', JSON.stringify(echo));
+    assert.equal(echo.output.text, 'hi\n');
+    assert.ok(!fs.existsSync(profiled), 'the command ran what ~/.profile says');
+    answer('no');
+    const ls = await result(await act('ls'));
+    assert.equal(ls.status, 'denied', JSON.stringify(ls));
+    assert.ok(!fs.existsSync(planted), 'the planted ls ran');
+    const qs = asked().slice(before);
+    assert.deepEqual(qs.map(q => q.box), ['ls'], 'only the planted ls was asked about');
+    assert.ok(qs[0].notes.includes('Sleutel asks although you allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change.'), JSON.stringify(qs[0].notes));
+  } finally {
+    // Only what this test put there: ~/.local also holds the client's own state.
+    fs.rmSync(path.join(bin, 'ls'), { force: true });
+    fs.rmSync(profile, { force: true });
+  }
 });
 
 t('Stop kills sleep 30, and setsid sleep 30 & too', async () => {

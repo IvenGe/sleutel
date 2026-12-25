@@ -9,14 +9,17 @@ type ChatGrant struct {
 	Until int64  `json:"until"`
 }
 
-// A Job, as decide reads it: its kind, for commands the command and the shell it runs in, the chat, and what the chat
-// has read from outside this device (tainted: sandbox, device, web, files).
+// A Job, as decide reads it: its kind, for commands the command and the shell it runs in, the chat, what the chat has
+// read from outside this device (tainted: sandbox, device, web, files), and whether the file the command's first word
+// runs, as the shell finds it, is one that commands can change (Changeable: in the home folder or the working folder, or
+// the person's to write; the platform finds it, shell.Runner.Program on Linux).
 type Job struct {
-	Kind    string   `json:"kind"`
-	Command string   `json:"command"`
-	Shell   string   `json:"shell"`
-	Chat    string   `json:"chat"`
-	Tainted []string `json:"tainted"`
+	Kind       string   `json:"kind"`
+	Command    string   `json:"command"`
+	Shell      string   `json:"shell"`
+	Chat       string   `json:"chat"`
+	Tainted    []string `json:"tainted"`
+	Changeable bool     `json:"changeable"`
 }
 
 // A Step is what the platform found for one step of the mouse and keyboard (or the screen): the app at the point or in
@@ -70,6 +73,15 @@ func MaxOf(kind string, g Grant, shell string) int64 {
 
 func refuse(reason string) Decision { return Decision{Result: Refuse, Reason: reason} }
 
+// planted says whether a command names its program by a name the shell looks up in the PATH and finds a file there that
+// commands can change: another command allowed without asking may have put it there (install -D x.sh ../.local/bin/ls),
+// and it is not the program the person listed. A prefix that names the file by its folder (./build.sh) names that very
+// file; it is never ok, so its grant lasts 24 hours at most, as one for make, whose Makefile commands can change too.
+func planted(job Job) bool {
+	words := Plain(job.Command, job.Shell)
+	return job.Changeable && len(words) > 0 && !hasFolder(words[0], job.Shell)
+}
+
 func standingHolds(g Grant, kind, shell string, now int64) bool {
 	return g.Scope == Allow && g.Until > now && g.Until-g.Set <= MaxOf(kind, g, shell)
 }
@@ -110,7 +122,7 @@ func Decide(t Terms, grants []ChatGrant, job Job, step Step, now int64) Decision
 	isFlagged := (job.Kind == Commands || step.Terminal) && len(RisksOf(text, job.Shell)) > 0
 	standing := standingHolds(g, job.Kind, job.Shell, now) && len(job.Tainted) == 0 && !isFlagged
 	if standing && job.Kind == Commands && len(g.Prefixes) > 0 {
-		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) })
+		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) }) && !planted(job)
 	}
 	if standing && step.Terminal {
 		standing = standingHolds(cmd, Commands, job.Shell, now) && len(cmd.Prefixes) == 0

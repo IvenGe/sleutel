@@ -98,6 +98,18 @@ What the client does about the rest:
   and Sleutel is paused. Set the terms again if that was you.` A program you allowed can still read the keyring.
 - **A client that ends during a command starts paused** (a crash, a reboot, `pkill`): it leaves a mark while a command
   runs, and the server tells it when its last run ended during a job.
+- **Commands run in a shell that reads none of your start-up files** (`bash --noprofile --norc -c`, `zsh -f -c`, `fish
+  --no-config -c`, `sh -c`, without `BASH_ENV` and `ENV`), with the PATH the client started with, that of your desktop
+  session. So a command that writes `~/.profile`, `~/.bashrc` or `~/.zshenv` does not change what the commands after it
+  run. A change to the PATH in `~/.profile` reaches Sleutel's commands when you sign in again and the client starts
+  anew.
+- **A program another command could have put there is asked about.** A grant of listed commands holds only when the
+  program the command's first word runs, as the shell finds it in the PATH, is a file no command can change: outside
+  your home folder and the working folder, and not yours to write. `ls` found as `~/.local/bin/ls` is asked about
+  under a grant of `ls`, and the question says so: `Sleutel asks although you allowed commands that start with “ls”,
+  because “ls” is ~/.local/bin/ls here, a file that other commands can change.` The same holds for programs you
+  installed in your home folder (pipx, cargo, npm): list them by their folder (`~/.local/bin/black` written out as
+  `/home/you/.local/bin/black`) for a grant of 24 hours at most, or answer the question.
 - **Every program a command starts is followed.** Each command runs in a session of its own (no program of it shares
   the terminal the client may ask in), under a small *sentinel*: the client's own program, started again for that
   command, which is the subreaper of everything the command starts. So the time limit, Stop and the stop key end every

@@ -29,7 +29,7 @@ import (
 // again starts the next run of the client on the same home: a new runner and agent, that know nothing of the run before.
 func again(t *testing.T, w *world) *Agent {
 	t.Helper()
-	r := &shell.Runner{Shell: "/bin/bash", Home: w.home, Scope: func() bool { return false }}
+	r := &shell.Runner{Shell: "/bin/bash", Home: w.home, Scope: func() bool { return false }, IDs: notRoot}
 	a := &Agent{Store: w.st, Log: &logbook.Book{Path: w.paths.Log(), Days: 30}, Runner: r, Asker: w.who, Notify: w.who, Server: w.srv}
 	r.OnEscape = a.Escaped
 	ctx, cancel := context.WithCancel(context.Background())

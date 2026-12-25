@@ -41,6 +41,8 @@ type Runner interface {
 	Running() bool
 	ShellPath() string
 	Dir() string
+	// Program is the file a command's first word runs, as the shell finds it, and whether commands can change it.
+	Program(word string) (path string, changeable bool)
 }
 
 // ErrNotChanged: the person did not confirm a widening.
@@ -236,8 +238,10 @@ func (a *Agent) Report() any {
 		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
 }
 
-func (a *Agent) shownDir() string {
-	d := a.Runner.Dir()
+func (a *Agent) shownDir() string { return a.shown(a.Runner.Dir()) }
+
+// shown is a path as the person reads it, the home folder written as ~.
+func (a *Agent) shown(d string) string {
 	if home := a.Store.P.Home; home != "" && (d == home || strings.HasPrefix(d, home+string(filepath.Separator))) {
 		return "~" + strings.TrimPrefix(d, home)
 	}
@@ -511,14 +515,29 @@ func (a *Agent) isStopped(id string) bool {
 	return a.stopped[id]
 }
 
-// decide reads the terms for a job now.
-func (a *Agent) decide(j proto.Job) terms.Decision {
+// decide reads the terms for a job now. planted is the file the command's first word runs when it is one that commands
+// can change and a standing grant would allow the command but for that, for the question to say why it asks.
+func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string) {
 	a.mu.Lock()
 	t := a.st.Terms.Terms
 	t.Cloned = a.cloned
 	a.mu.Unlock()
 	now := a.ms()
-	return terms.Decide(t, a.Grants.List(now), terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: shell.Family(a.Runner.ShellPath()), Chat: j.Chat.ID, Tainted: j.Tainted}, terms.Step{}, now)
+	fam := shell.Family(a.Runner.ShellPath())
+	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: j.Chat.ID, Tainted: j.Tainted}
+	var path string
+	if words := terms.Plain(j.Act.Command, fam); len(words) > 0 {
+		path, job.Changeable = a.Runner.Program(words[0])
+	}
+	grants := a.Grants.List(now)
+	d = terms.Decide(t, grants, job, terms.Step{}, now)
+	if d.Result == terms.Asks && job.Changeable {
+		job.Changeable = false
+		if was := terms.Decide(t, grants, job, terms.Step{}, now); was.Result == terms.Allowed && was.Via == "standing" {
+			planted = a.shown(path)
+		}
+	}
+	return d, planted
 }
 
 // handle does one job: decide, ask when the terms say so, run, post, log.
@@ -546,7 +565,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		a.refuse(ctx, j, "bad-job")
 		return
 	}
-	d := a.decide(j)
+	d, planted := a.decide(j)
 	if d.Result == terms.Refuse {
 		a.refuse(ctx, j, d.Reason)
 		return
@@ -554,7 +573,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	via, asked := d.Via, d.Result == terms.Asks
 	settings := a.State().Terms.Settings
 	if asked {
-		answer, stopped := a.ask(ctx, j, settings)
+		answer, stopped := a.ask(ctx, j, settings, planted)
 		e := a.entry(j)
 		switch {
 		case stopped:
@@ -578,7 +597,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 			a.Grants.Add(j.Chat.ID, terms.Commands, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
 		}
 		// Paused, turned off or unpaired while the question was open: the answer no longer counts.
-		if d := a.decide(j); d.Result == terms.Refuse {
+		if d, _ := a.decide(j); d.Result == terms.Refuse {
 			a.refuse(ctx, j, d.Reason)
 			return
 		}
@@ -586,7 +605,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	a.run(ctx, j, via, asked, settings)
 }
 
-func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings) (terms.Answer, bool) {
+func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string) (terms.Answer, bool) {
 	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
@@ -598,7 +617,7 @@ func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings) (terms.A
 	a.mu.Unlock()
 	answer := terms.No
 	if !stopped {
-		answer = a.Asker.Ask(qctx, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes}))
+		answer = a.Asker.Ask(qctx, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
 	}
 	a.mu.Lock()
 	delete(a.active, j.ID)

@@ -106,7 +106,7 @@ func TestTheLimitEndsItsScope(t *testing.T) {
 	if !res.TimedOut || res.Text != "in\n" {
 		t.Fatalf("%+v", res)
 	}
-	if !strings.Contains(calls, "systemd-run --user --scope --collect --quiet --unit=sleutel-cmd-j-cccccccccccc") || !strings.Contains(calls, " -- /bin/bash -lc echo in; sleep 30") {
+	if !strings.Contains(calls, "systemd-run --user --scope --collect --quiet --unit=sleutel-cmd-j-cccccccccccc") || !strings.Contains(calls, " -- /bin/bash --noprofile --norc -c echo in; sleep 30") {
 		t.Errorf("the command in a transient user scope: %s", calls)
 	}
 	if !strings.Contains(calls, "systemctl --user kill --signal=SIGTERM sleutel-cmd-j-cccccccccccc") {
