@@ -26,7 +26,15 @@ import { openPlusMenu } from '../ui/plusmenu.js';
 // The files marked unsynced that this page knows of: their number is told (core/sync.js counts them among the changes
 // not on the server yet: the sync line and Sign out), whenever it changes.
 const marked = new Set();
-const mark = (id, on) => { const was = marked.size; if (on) marked.add(id); else marked.delete(id); if (marked.size !== was) emit('kb-unsent', marked.size); };
+// A file that could not go up is tried again after a round of sync that ended well, but not after every one (an idle page
+// pulls every half minute, and a file the server kept refusing went up each time): 30 s after it failed, then after twice
+// as long each time, up to 30 minutes. The wait starts again when the page opens, at the unlock, and once sync works again
+// after the server could not be reached or the session had ended. A file that is used or kept anew is tried at once.
+const RETRY_FIRST = 30e3, RETRY_MAX = 30 * 60e3;
+const retry = new Map();             // id -> {wait, at}: the last wait, and when the file may be tried again
+const failedUp = id => { const r = retry.get(id), wait = r ? Math.min(2 * r.wait, RETRY_MAX) : RETRY_FIRST; retry.set(id, { wait, at: Date.now() + wait }); };
+const dueUp = id => { const r = retry.get(id); return !r || r.at <= Date.now(); };
+const mark = (id, on) => { const was = marked.size; if (on) marked.add(id); else { marked.delete(id); retry.delete(id); } if (marked.size !== was) emit('kb-unsent', marked.size); };
 const KBDB = (() => {
   const mem = new Map(); let dbp = null, left = false;
   // The account is being forgotten here (core/account.js): the page is about to be left, and no file is written again.
@@ -126,7 +134,7 @@ function notSent(e) {
   return 'the server cannot be reached';
 }
 // A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now.
-async function goUp(d) { if (!(await kbUpload(d))) { delete d.unsynced; await KBDB.unmark(d.id); } }
+async function goUp(d) { if (!(await kbUpload(d))) { delete d.unsynced; await KBDB.unmark(d.id); } else failedUp(d.id); }
 // Whether this browser keeps a file that is not on the server yet as it keeps it (the mark unsynced, which stands next to
 // a sealed copy too, so that it can be read without the key).
 const notUp = async id => { const m = KBDB.mem(id); if (m) return !!m.unsynced; const k = await KBDB.kept(id); return !!(k && k.unsynced); };
@@ -233,18 +241,26 @@ async function kbOpenAgain(key) {
 }
 let settled = false;           // the page has pulled with encryption off, and kbSettle ran
 let relocking = Promise.resolve();
-on('unlocked', kbSettle);
+let lastState = '';            // where sync stood before: a round that ends well after it could not reach the server starts the waits again
+on('unlocked', () => { retry.clear(); return kbSettle(); });
 on('sync-state-changed', s => {
+  if (s === 'ok' && (lastState === 'offline' || lastState === 'expired')) retry.clear();
+  lastState = s;
   if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); }
   else if (s === 'ok' && marked.size) againUp();
 });
-// After a round that ended well, the files marked unsynced that this page knows of go up again (one try at a time).
+// After a round that ended well, the files marked unsynced that this page knows of go up again, one try at a time, each
+// once its wait is over.
 let trying = false;
 async function againUp() {
   if (trying || SYNC.paused()) return;
   trying = true;
-  try { for (const id of [...marked]) await inTurn(id, async () => { const d = await held(id); if (d && d.unsynced && !SYNC.paused()) await goUp(d); }); }
-  finally { trying = false; }
+  try {
+    for (const id of [...marked]) {
+      if (!dueUp(id)) continue;
+      await inTurn(id, async () => { const d = dueUp(id) && await held(id); if (d && d.unsynced && !SYNC.paused()) await goUp(d); });
+    }
+  } finally { trying = false; }
 }
 on('relocked', key => { relocking = kbOpenAgain(key).catch(() => {}); });
 on('encryption-off-elsewhere', kbOpenAgain);
@@ -268,7 +284,7 @@ export async function kbAdd(pr, files) {
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, 3e6) };
     const why = await kbUpload(doc);
-    if (why && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why }); }
+    if (why && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why }); failedUp(doc.id); }
     await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); added++;
   }
   saveProjects(); renderAll();

@@ -154,7 +154,9 @@ test('B writes offline while A turns on encryption: after the passphrase the cha
 // Repair, no-function-lost lens (probe 'status'). Seen failing on the branch before the repair: a project file whose upload
 // failed was marked 'only on this device' by features/kb.js, but the sync line said "Everything is on the server", and Sign
 // out asked only its first question and removed it with the browser's copy. It now counts as a change not on the server:
-// the line says so, Sign out asks, and the file goes up after the next round that ends well.
+// the line says so, Sign out asks, and the file goes up after the next round that ends well. Since the second repair it
+// waits before it is tried again (the test below); once sync works again after the server could not be reached, it is
+// tried at the next good round, which is the round this test makes.
 test('a project file that could not go up: the line counts it, Sign out asks, and it goes up after the next good round', async () => {
   const app = await signOutStack(), c = await open(app);
   try {
@@ -177,8 +179,35 @@ test('a project file that could not go up: the line counts it, Sign out asks, an
     await c.page.click('#cfNo');
     assert.equal(await c.page.evaluate(() => localStorage.getItem('sleutel.account')), app.email, 'still signed in');
     await c.page.unroute(/\/api\/kb\//, refuse);
+    const away = r => r.abort('connectionrefused');                  // a round that cannot reach the server
+    await c.page.route(SYNC_ROUTES, away); await round(c); await c.page.unroute(SYNC_ROUTES, away);
     await until('the file on the server', async () => { await round(c); return (await fetch(`http://127.0.0.1:${app.apiPort}/api/kb/${id}`)).status === 200; });
     await until('the line to say everything is on the server', async () => { await round(c); return /^Everything is on the server/.test((await line()).text); });
+  } finally { await c.close(); }
+});
+
+// Repair round 2, no-function-lost lens (probe kb-retry). Seen failing on the branch before the cure: after the first
+// repair every round that ended well sent every project file marked to go up again, with no wait, so a file the server
+// kept refusing (507, no room) went up at every round, the half-minute pull of an idle page too (four times in 95 s for a
+// 1 MB file: about 120 MB an hour for each MB, on a phone's data as well). It is now tried again after 30 s, then after
+// twice as long each time, up to 30 minutes.
+test('a project file the server keeps refusing is not sent again at every round that ends well, only after a wait that grows', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await c.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'proj-refused', name: 'Refused', instructions: '', files: [], kb: [] }); sl.saveProjects(); sl.renderAll(); });
+    await until('the project on the server', async () => { await round(c); const s = await probe.serverCopy(app); return !!(s.projects && JSON.stringify(s.projects.data).includes('proj-refused')); });
+    const puts = [];
+    await c.page.route(/\/api\/kb\//, r => { if (r.request().method() === 'PUT') puts.push(Date.now()); return r.fulfill({ status: 507, contentType: 'application/json', body: '{"error":"no room"}' }); });
+    await c.sl(async () => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'proj-refused'); await sl.kbAdd(pr, [new File(['The budget of 2026: rent 900, food 400.'], 'budget.txt', { type: 'text/plain' })]); });
+    const first = puts.length;
+    assert.equal(first, 1, 'it was sent once when it was added');
+    for (let i = 0; i < 8; i++) { await round(c); await sleep(400); }
+    assert.equal(puts.length, first, 'the rounds right after do not send it again');
+    await until('the next try', async () => { await round(c); return puts.length > first; }, 50000);
+    const waited = (puts[first] - puts[first - 1]) / 1000;
+    assert.ok(waited >= 29, `tried again after ${waited.toFixed(1)} s, not at once`);
+    for (let i = 0; i < 8; i++) { await round(c); await sleep(400); }
+    assert.equal(puts.length, first + 1, 'and not again at once after that: the wait has grown');
   } finally { await c.close(); }
 });
 
