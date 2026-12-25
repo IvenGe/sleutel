@@ -1,0 +1,738 @@
+'use strict';
+// Paired devices (lib/paired.js, DESIGN device-control §3): pairing, the records, how a device proves itself, the relay
+// between the page and a device, run ids, the limits, the activity log and the sweep. A data folder in a temporary
+// place (lib/files.js as the server has it), a clock and timers that only move when a test says so (fakes.js),
+// made-up random bytes, and ECDSA keys made here at run time. No server runs and nothing goes to the network.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
+const createPaired = require('../../lib/paired');
+const createAudit = require('../../lib/audit');
+const createFiles = require('../../lib/files');
+const createLimiter = require('../../lib/limiter');
+const { fakeClock, fakeTimers, fakeRes, call } = require('./fakes');
+
+const ORIGIN = 'https://sleutel.example.org', HOST = 'sleutel.example.org';
+const MIN = 60e3, DAY = 86400e3;
+const VECTORS = path.join(__dirname, '..', '..', '..', 'clients', 'protocol', 'vectors');
+const flush = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
+const hex = n => crypto.randomBytes(n).toString('hex');
+const folderOf = email => crypto.createHash('sha256').update(email).digest('hex').slice(0, 32);
+const CODE = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
+
+function newKey(curve = 'prime256v1') {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: curve });
+  return { privateKey, pub: publicKey.export({ type: 'spki', format: 'der' }).toString('base64') };
+}
+const sign = (key, text) => crypto.sign('sha256', Buffer.from(text), { key: key.privateKey, dsaEncoding: 'der' }).toString('base64url');
+
+// A server: its data folder with three people in it (ann and bob may sign in), the activity log of audit.js, the limits
+// of server.js, and the part. page(...) calls a page route as ann (or email); client(...) a client route as app.js does.
+function server(t, { limits = {}, enter = ['ann@example.com', 'bob@example.com'] } = {}) {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const clock = fakeClock(), timers = fakeTimers(clock), real = createFiles({ now: clock.now, pid: process.pid }), writes = [];
+  // lib/files.js as the server has it, and the order in which its durable writes came (paths below the data folder)
+  const files = { ...real, writeJsonDurable: (f, v) => { writes.push(path.relative(data, f)); return real.writeJsonDurable(f, v); },
+    writeTextDurable: (f, t) => { writes.push(path.relative(data, f)); return real.writeTextDurable(f, t); } };
+  let seq = 0;
+  const random = n => crypto.createHash('sha256').update('made-up ' + (++seq)).digest().subarray(0, n);      // made up, and other bytes every time
+  const allowed = new Set(enter), settings = new Map(), logged = [];
+  const dirOf = email => path.join(data, 'users', folderOf(email));
+  for (const email of ['ann@example.com', 'bob@example.com', 'cas@example.com']) {
+    fs.mkdirSync(dirOf(email), { recursive: true });
+    fs.writeFileSync(path.join(dirOf(email), 'meta.json'), JSON.stringify({ email, createdAt: '2026-01-01T00:00:00.000Z', seenAt: '2026-01-15' }));
+  }
+  const audit = createAudit({ settingsOf: dir => settings.get(dir) || {}, now: clock.now, log: (...a) => logged.push(a.join(' ')) });
+  const L = { codes: createLimiter({ max: 10, per: 3600e3, now: clock.now }), acts: createLimiter({ max: 60, now: clock.now }), actsOfAccount: createLimiter({ max: 120, now: clock.now }),
+    pairTries: createLimiter({ max: 100, now: clock.now }), pairTriesFrom: createLimiter({ max: 20, now: clock.now }), bad: createLimiter({ max: 300, now: clock.now }), badFrom: createLimiter({ max: 30, now: clock.now }), ...limits };
+  const paired = createPaired({ dataDir: data, files, mayEnter: e => allowed.has(e), record: audit.record, now: clock.now, random, later: timers.later, cancelLater: timers.cancel,
+    log: (...a) => logged.push(a.join(' ')), limits: L, clientVersion: 'none' });
+  const s = { data, clock, timers, files, writes, allowed, settings, paired, audit, logged, dirOf, bodyReads: 0 };
+  s.page = async (method, route, body, { email = 'ann@example.com', res, host = HOST, proto = 'https' } = {}) => {
+    const r = await call(paired, method, route, { email, account: { dir: dirOf(email) }, body, res, req: { headers: { host, ...(proto ? { 'x-forwarded-proto': proto } : {}) } } });
+    assert.ok(r.found, 'a route ' + method + ' ' + route);
+    return { status: r.status, body: r.body };
+  };
+  s.client = (method, pathname, { headers = {}, text = '', host = HOST, addr = '203.0.113.7' } = {}) => {
+    const res = fakeRes();
+    let answer; const done = new Promise(r => { answer = r; });
+    const reply = (status, body) => { res.status = status; res.writableEnded = true; answer({ status, body }); };
+    const req = { headers: { host, 'content-type': 'application/json', 'x-sleutel': '1', ...headers } };
+    const body = async ({ raw } = {}) => { s.bodyReads++; const bytes = Buffer.from(text); const b = text ? JSON.parse(text) : {}; return raw ? { body: b, bytes } : b; };
+    Promise.resolve(paired.clientGate.handle({ req, res, method, path: pathname.replace(/^\/api/, ''), pathname, body, reply, ua: 'sleutel-client/0.1.0 (linux)', addr }))
+      .catch(e => answer({ status: 500, error: e }));
+    return { done, res };
+  };
+  s.lines = (email = 'ann@example.com') => { try { return fs.readFileSync(path.join(dirOf(email), 'sandbox-log.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } };
+  s.record = (email = 'ann@example.com') => JSON.parse(fs.readFileSync(path.join(dirOf(email), 'paired.json'), 'utf8'));
+  s.index = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'paired', 'index.json'), 'utf8')); } catch { return null; } };
+  s.count = () => { try { return fs.readFileSync(path.join(data, 'paired', 'count'), 'utf8'); } catch { return null; } };
+  // a page request that waits (act, wait): it gets to its wait, the clock moves on by ms, and its answer comes
+  s.after = async (ms, promise) => { await flush(); timers.advance(ms); await flush(); return promise; };
+  return s;
+}
+
+// A Sleutel client as far as the server can tell: a key made now, a run id, and requests signed as PROTOCOL.md says.
+function device(s, { name = 'Laptop', system = 'windows', osText = 'Windows 11', origin = ORIGIN, key = newKey(), run = hex(16) } = {}) {
+  const d = { key, origin, run, name, id: null, check: null };
+  d.headers = (method, pathname, text, o = {}) => {
+    const time = String((typeof o.time === 'function' ? o.time() : o.time) ?? s.clock.now()), nonce = o.nonce ?? hex(16), run = o.run ?? d.run, id = o.id ?? d.id;
+    const base = createPaired.canonical.request({ origin: o.origin ?? d.origin, device: id, method, path: pathname, time, nonce, run,
+      bodySha256: crypto.createHash('sha256').update(text).digest('hex') });
+    return { 'x-sleutel-device': id, 'x-sleutel-time': time, 'x-sleutel-nonce': nonce, 'x-sleutel-run': run, 'x-sleutel-sig': sign(o.key ?? d.key, base) };
+  };
+  // A signed request; o: time, nonce, run, key, origin (what is signed), host (where it arrives), headers (laid over it).
+  d.send = (route, body = {}, o = {}) => {
+    const text = JSON.stringify(body), pathname = '/api/client/' + route;
+    return s.client('POST', pathname, { headers: { ...d.headers('POST', pathname, text, o), ...(o.headers || {}) }, text, host: o.host, addr: o.addr });
+  };
+  d.ask = (route, body, o) => d.send(route, body, o).done;
+  d.poll = (body = {}, o) => d.send('poll', body, o);
+  d.pair = async (code, o = {}) => {
+    const c = createPaired.normalCode(code);
+    const body = { code, key: d.key.pub, name, os: system, osText, kind: system === 'android' ? 'phone' : 'computer', client: '0.1.0', can: ['commands'],
+      proof: sign(o.proofKey ?? d.key, createPaired.canonical.pair({ origin: o.proofOrigin ?? d.origin, code: o.proofCode ?? c, key: d.key.pub })), ...o.body };
+    const r = await s.client('POST', '/api/client/pair', { text: JSON.stringify(body), addr: o.addr, host: o.host }).done;
+    if (r.status === 200) { d.id = r.body.id; d.check = r.body.check; }
+    return r;
+  };
+  return d;
+}
+
+// A device paired with ann (or email), confirmed on the page.
+async function pairOne(s, opts = {}) {
+  const email = opts.email || 'ann@example.com';
+  const code = (await s.page('POST', '/paired/code', {}, { email })).body.code;
+  const d = device(s, opts);
+  const r = await d.pair(code);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const c = await s.page('POST', '/paired/confirm', { id: d.id }, { email });
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  return d;
+}
+const RUN = { do: 'run', command: 'git status', timeout: 60 };
+const act = (s, d, job = RUN, more = {}, o = {}) => s.page('POST', '/paired/act', { device: d.id, chat: { id: 'chat-1', title: 'Plan the trip' }, from: 'model', to: 'Anthropic', tainted: [], job, ...more }, o);
+// The device takes the jobs a poll brought: it says so in its next poll, which stays open.
+async function take(d, first) {
+  const got = await first.done;
+  assert.equal(got.status, 200, JSON.stringify(got.body));
+  const next = d.poll({ acked: got.body.jobs.map(j => j.id) });
+  await flush();
+  return { jobs: got.body.jobs, next };
+}
+
+/* ---------------- pairing ---------------- */
+
+test('a pairing code belongs to the account that made it, works once and lasts 10 minutes', async t => {
+  const s = server(t), t0 = s.clock.now();
+  const made = await s.page('POST', '/paired/code', {});
+  assert.equal(made.status, 200);
+  assert.match(made.body.code, CODE, '8 characters of Crockford base32, shown with a dash');
+  assert.equal(made.body.expires, t0 + 10 * MIN);
+  assert.equal(made.body.link, `${ORIGIN}/#pair=${made.body.code}`);
+  assert.equal((await s.page('POST', '/paired/code', {}, { host: '127.0.0.1:8787', proto: null })).body.link.startsWith('http://127.0.0.1:8787/#pair='), true, 'a server reached without Cloudflare: its own address');
+
+  const d = device(s), other = device(s, { name: 'Phone', system: 'android', osText: 'Android 15' });
+  assert.deepEqual((await s.page('POST', '/paired/pending', { code: made.body.code })).body, { waiting: true, expires: t0 + 10 * MIN });
+  const r = await d.pair(made.body.code.toLowerCase());
+  assert.equal(r.status, 200, 'the code is read in any case, with or without its dash');
+  assert.match(r.body.id, /^pd-[0-9abcdefghjkmnpqrstvwxyz]{16}$/);
+  assert.match(r.body.check, /^\d{6}$/);
+  assert.deepEqual((await s.page('POST', '/paired/pending', { code: made.body.code }, { email: 'bob@example.com' })).body, { expired: true }, 'bob does not see ann\'s pairing');
+  assert.equal((await s.page('POST', '/paired/confirm', { id: d.id }, { email: 'bob@example.com' })).status, 404, 'nor can he confirm it');
+  assert.deepEqual((await s.page('POST', '/paired/pending', { code: made.body.code })).body, { device: { id: d.id, name: 'Laptop', os: 'windows', osText: 'Windows 11', kind: 'computer', check: d.check } });
+  assert.deepEqual(await other.pair(made.body.code), { status: 401, body: { error: 'code' } }, 'a code works once');
+  assert.equal((await s.page('POST', '/paired/confirm', { id: d.id })).status, 200);
+  assert.deepEqual((await s.page('GET', '/paired', undefined)).body.devices.map(x => x.name), ['Laptop']);
+  assert.deepEqual((await s.page('GET', '/paired', undefined, { email: 'bob@example.com' })).body.devices, []);
+
+  const late = await s.page('POST', '/paired/code', {});
+  s.clock.tick(10 * MIN - 1);
+  assert.equal((await device(s).pair(late.body.code)).status, 200, 'a moment before its 10 minutes are up');
+  const later = await s.page('POST', '/paired/code', {});
+  s.timers.advance(10 * MIN);
+  assert.deepEqual(await device(s).pair(later.body.code), { status: 401, body: { error: 'code' } }, 'after 10 minutes');
+  assert.deepEqual((await s.page('POST', '/paired/pending', { code: later.body.code })).body, { expired: true });
+  assert.deepEqual(await device(s).pair('K7Q4-M2XD'), { status: 401, body: { error: 'code' } }, 'a code nobody made');
+});
+
+test('pairing tries are capped for the whole server; the per-address cap only helps', async t => {
+  const s = server(t);
+  const tries = (n, addr) => Promise.all(Array.from({ length: n }, (_, k) => device(s).pair('0000-000' + (k % 10), { addr: typeof addr === 'function' ? addr(k) : addr })));
+  const one = await tries(20, '198.51.100.1');
+  assert.deepEqual([...new Set(one.map(r => r.status))], [401], 'a wrong code, 20 times from one address');
+  assert.deepEqual(await device(s).pair('0000-0000', { addr: '198.51.100.1' }), { status: 429, body: { error: 'busy' } }, 'the 21st from that address in the minute');
+  const many = await tries(80, k => `198.51.100.${k + 2}`);
+  assert.deepEqual([...new Set(many.map(r => r.status))], [401], 'others are not held up by that one');
+  const code = (await s.page('POST', '/paired/code', {})).body.code;
+  assert.deepEqual(await device(s).pair(code, { addr: '192.0.2.200' }), { status: 429, body: { error: 'busy' } },
+    'the 101st try of the minute is refused, from a new address and with a good code: addresses can be made up, the whole server\'s cap is the guard');
+  s.clock.tick(MIN);
+  assert.equal((await device(s).pair(code, { addr: '192.0.2.200' })).status, 200, 'a minute later');
+});
+
+test('pairing needs proof of the key: a signature over the origin and the code by the new key', async t => {
+  const s = server(t), code = (await s.page('POST', '/paired/code', {})).body.code, d = device(s);
+  assert.equal((await d.pair(code, { body: { proof: undefined } })).status, 400, 'no proof');
+  assert.deepEqual(await d.pair(code, { proofKey: newKey() }), { status: 401, body: { error: 'proof' } }, 'signed by another key');
+  assert.deepEqual(await d.pair(code, { proofOrigin: 'https://other.example.org' }), { status: 401, body: { error: 'proof' } }, 'over another server\'s address');
+  assert.deepEqual(await d.pair(code, { host: 'other.example.org' }), { status: 401, body: { error: 'proof' } }, 'reached at another address than it signed');
+  assert.deepEqual(await d.pair(code, { proofCode: 'ZZZZZZZZ' }), { status: 401, body: { error: 'proof' } }, 'over another code');
+  for (const key of [newKey('secp384r1').pub, crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64'), 'not a key', '', 42])
+    assert.equal((await d.pair(code, { body: { key } })).status, 400, 'a key that is no P-256 public key: ' + String(key).slice(0, 20));
+  assert.equal((await d.pair(code)).status, 200, 'none of those used the code up');
+  const local = device(s, { origin: 'http://127.0.0.1:8787' }), c2 = (await s.page('POST', '/paired/code', {})).body.code;
+  assert.equal((await local.pair(c2, { host: '127.0.0.1:8787' })).status, 200, 'a server reached by plain http (on your own computer) is that address');
+});
+
+test('the check code is the first 8 bytes of sha256 of the key, modulo 1,000,000, as 6 digits', async t => {
+  const s = server(t);
+  const own = key => String(crypto.createHash('sha256').update(Buffer.from(key, 'base64')).digest().readBigUInt64BE(0) % 1000000n).padStart(6, '0');
+  let small = null;
+  for (let k = 0; k < 200 && !small; k++) { const key = newKey(); if (own(key.pub) < '100000') small = key; }
+  assert.ok(small, 'a key whose number has fewer than 6 digits');
+  for (const key of [newKey(), small]) {
+    const d = device(s, { key }), code = (await s.page('POST', '/paired/code', {})).body.code;
+    assert.equal((await d.pair(code)).body.check, own(key.pub));
+    assert.equal(createPaired.checkCode(key.pub), own(key.pub));
+    assert.equal((await s.page('POST', '/paired/pending', { code })).body.device.check, own(key.pub), 'the page shows the same one');
+  }
+  assert.match(createPaired.checkCode(small.pub), /^0\d{5}$/, 'written with its zeros in front');
+});
+
+test('a pairing waits for the page and is gone 10 minutes later without it; cancel drops it', async t => {
+  const s = server(t), code = (await s.page('POST', '/paired/code', {})).body.code, d = device(s), t0 = s.clock.now();
+  await d.pair(code);
+  const first = d.poll(); await flush();
+  s.timers.advance(50e3 - 1); await flush();
+  assert.equal(first.res.status, null, 'it waits for the page');
+  s.timers.advance(1);
+  assert.deepEqual(await first.done, { status: 200, body: { pending: true, now: t0 + 50e3 } });
+  s.timers.advance(10 * MIN - 50e3 - 10e3);
+  const second = d.poll(); await flush();
+  s.timers.advance(10e3);
+  assert.deepEqual(await second.done, { status: 401, body: { error: 'expired' } }, '10 minutes after the code was used, also to a poll that waits');
+  assert.deepEqual(await d.ask('poll'), { status: 401, body: { error: 'expired' } }, 'and it stays so');
+  assert.deepEqual((await s.page('POST', '/paired/pending', { code })).body, { expired: true });
+  assert.equal((await s.page('POST', '/paired/confirm', { id: d.id })).status, 404);
+
+  const e = device(s, { name: 'Phone' }), c2 = (await s.page('POST', '/paired/code', {})).body.code;
+  await e.pair(c2);
+  const waiting = e.poll(); await flush();
+  assert.equal((await s.page('POST', '/paired/cancel', { id: e.id }, { email: 'bob@example.com' })).status, 404, 'not bob\'s');
+  assert.equal((await s.page('POST', '/paired/cancel', { id: e.id })).status, 200);
+  assert.deepEqual(await waiting.done, { status: 401, body: { error: 'cancelled' } }, 'the device hears at once');
+  assert.deepEqual(await e.ask('poll'), { status: 401, body: { error: 'cancelled' } });
+  assert.equal((await s.page('POST', '/paired/confirm', { id: e.id })).status, 404);
+  assert.equal(fs.existsSync(path.join(s.dirOf('ann@example.com'), 'paired.json')), false, 'nothing was stored');
+  assert.equal(s.index(), null);
+
+  const f = device(s, { name: 'Desk' }), c3 = (await s.page('POST', '/paired/code', {})).body.code;
+  await f.pair(c3);
+  const hears = f.poll(); await flush();
+  await s.page('POST', '/paired/confirm', { id: f.id });
+  assert.deepEqual((await hears.done).body, { paired: true, jobs: [], cancel: [], now: s.clock.now() }, 'a confirm reaches the waiting device at once');
+});
+
+test('the record keeps the public key and what the device reports, with the home folder as ~ or %USERPROFILE%, and the synced settings do not change', async t => {
+  const s = server(t), ann = s.dirOf('ann@example.com');
+  fs.writeFileSync(path.join(ann, 'settings.json'), '{"rev":4,"data":{"theme":"dark"}}');
+  fs.writeFileSync(path.join(ann, 'index.json'), '{"rev":9,"chats":{"chat-1":9},"deleted":{}}');
+  const before = n => fs.readFileSync(path.join(ann, n), 'utf8');
+  const settings = before('settings.json'), index = before('index.json');
+  const d = await pairOne(s);
+  const report = { terms: { commands: 'ask', screen: 'off', input: 'off', files: 'off', bogus: 'allow' }, standing: { commands: s.clock.now() + DAY, files: 'soon' },
+    paused: false, locked: false, screen: [1920, 1080], shell: 'PowerShell', workdir: 'C:\\Users\\Ann Smith\\Sleutel', can: ['commands', 'screen', 'climb'], extra: 'not kept' };
+  const p = d.poll({ report }); await flush();
+  const rec = s.record().devices[0];
+  assert.equal(rec.key, d.key.pub, 'the public key, nothing else of it');
+  assert.equal(rec.id, d.id); assert.equal(rec.name, 'Laptop'); assert.equal(rec.os, 'windows'); assert.equal(rec.osText, 'Windows 11'); assert.equal(rec.client, '0.1.0'); assert.equal(rec.state, 'paired');
+  assert.deepEqual(rec.report, { terms: { commands: 'ask', screen: 'off', input: 'off', files: 'off' }, standing: { commands: s.clock.now() + DAY }, paused: false, locked: false,
+    screen: [1920, 1080], shell: 'PowerShell', workdir: '%USERPROFILE%\\Sleutel', can: ['commands', 'screen'] });
+  const listed = (await s.page('GET', '/paired', undefined)).body;
+  assert.deepEqual(Object.keys(listed), ['devices', 'pausedAll']);
+  assert.deepEqual(listed.devices[0].report, rec.report);
+  assert.equal(listed.devices[0].online, true);
+  assert.equal(JSON.stringify(listed).includes(d.key.pub), false, 'the page never gets the key');
+  for (const [workdir, shown] of [['/home/ann/Sleutel', '~/Sleutel'], ['/Users/ann', '~'], ['/var/home/ann/work/x', '~/work/x'], ['/root/Sleutel', '~/Sleutel'],
+    ['/data/data/com.termux/files/home/Sleutel', '~/Sleutel'], ['c:\\users\\ann\\Sleutel', '%USERPROFILE%\\Sleutel'], ['/srv/build', '/srv/build'], ['D:\\Work', 'D:\\Work']]) {
+    s.clock.tick(1000);
+    await d.poll({ report: { ...report, workdir } }).res;
+    await flush();
+    assert.equal(s.record().devices[0].report.workdir, shown, workdir);
+  }
+  assert.equal(before('settings.json'), settings, 'the synced settings are as they were');
+  assert.equal(before('index.json'), index, 'and so is the list of chats');
+  assert.deepEqual(fs.readdirSync(ann).filter(f => !/\.tmp$/.test(f)).sort(), ['index.json', 'meta.json', 'paired.json', 'sandbox-log.jsonl', 'settings.json']);
+  void p;
+});
+
+/* ---------------- how a device proves itself ---------------- */
+
+test('a client request with no signature, a bad one, another origin, a time 2 minutes off or a nonce seen before is refused and queues nothing', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const asked = act(s, d);
+  const { jobs, next } = await take(d, open);
+  const job = jobs[0].id, result = { job, status: 'done', decision: 'once', output: { text: 'clean', exit: 0, ms: 5 } };
+  const used = hex(16);
+  assert.equal((await d.ask('state', { job, state: 'running' }, { nonce: used })).status, 200, 'a request as it should be');
+  const refusals = [
+    ['no signature', { headers: { 'x-sleutel-sig': undefined } }],
+    ['no device', { headers: { 'x-sleutel-device': undefined } }],
+    ['a signature by another key', { key: newKey() }],
+    ['a signature that is no signature', { headers: { 'x-sleutel-sig': 'AAAA' } }],
+    ['signed for another server', { origin: 'https://other.example.org' }],
+    ['sent to another server than it signed for', { host: 'other.example.org' }],
+    ['a time 2 minutes behind', { time: () => s.clock.now() - 120e3 }],
+    ['a time 2 minutes ahead', { time: () => s.clock.now() + 120e3 }],
+    ['a nonce seen before', { nonce: used }],
+    ['a nonce that is no nonce', { nonce: 'abc' }],
+    ['a run that is no run', { run: 'x' }],
+    ['another device\'s id', { id: 'pd-0000000000000000' }],
+  ];
+  for (const [what, o] of refusals) assert.deepEqual(await d.ask('result', result, o), { status: 401, body: {} }, what);
+  // Nothing but the cheap checks runs for what a stranger can send: the body is not even read.
+  for (const [what, o] of [['no device', { headers: { 'x-sleutel-device': undefined } }], ['another device\'s id', { id: 'pd-0000000000000000' }], ['another server', { host: 'other.example.org' }],
+    ['a time 2 minutes off', { time: () => s.clock.now() - 120e3 }], ['a nonce seen before', { nonce: used }]]) {
+    const reads = s.bodyReads;
+    assert.equal((await d.ask('result', result, o)).status, 401, what);
+    assert.equal(s.bodyReads, reads, 'no body was read: ' + what);
+  }
+  // A body other than the one that was signed.
+  const text = JSON.stringify(result), forged = JSON.stringify({ ...result, output: { text: 'forged', exit: 0 } });
+  assert.deepEqual(await s.client('POST', '/api/client/result', { headers: d.headers('POST', '/api/client/result', text), text: forged }).done, { status: 401, body: {} }, 'a body that was not signed');
+  assert.deepEqual(await s.client('POST', '/api/client/result', { headers: d.headers('POST', '/api/client/poll', text), text }).done, { status: 401, body: {} }, 'signed for another route');
+  const still = await s.after(25e3, s.page('POST', '/paired/wait', { job, state: 'running' }));
+  assert.deepEqual(still.body, { job, state: 'running' }, 'none of them ended the job');
+  void asked;
+  assert.equal((await d.ask('result', result, { time: s.clock.now() - 119e3 })).status, 200, 'within the 2 minutes');
+  assert.equal((await s.page('POST', '/paired/wait', { job, state: 'running' })).body.done.status, 'done');
+  // A poll that is refused takes no job: the next good one gets it.
+  next.res.emit('close'); await flush();
+  const queued = act(s, d, { do: 'run', command: 'ls' });
+  await flush();
+  for (const [what, o] of refusals.slice(2, 9)) assert.equal((await d.ask('poll', {}, o)).status, 401, what);
+  const got = await d.ask('poll');
+  assert.deepEqual(got.body.jobs.map(j => j.act.command), ['ls']);
+  await s.after(2000, queued);
+});
+
+test('a revoked device gets revoked and its key is gone; after 30 days its id is unknown', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  assert.equal((await s.page('POST', '/paired/unpair', { id: d.id }, { email: 'bob@example.com' })).status, 404, 'bob cannot unpair ann\'s device');
+  assert.equal((await s.page('POST', '/paired/unpair', { id: d.id })).status, 200);
+  assert.deepEqual(await open.done, { status: 401, body: { error: 'revoked' } }, 'the open poll hears it at once');
+  assert.deepEqual(s.record().devices, [], 'the record and its key are gone');
+  assert.equal(JSON.stringify(s.index()).includes(d.key.pub), false);
+  assert.equal(s.index()[d.id].revoked, s.clock.now());
+  assert.deepEqual(await d.ask('poll'), { status: 401, body: { error: 'revoked' } });
+  assert.deepEqual(await d.ask('poll', {}, { key: newKey() }), { status: 401, body: { error: 'revoked' } }, 'no key is left to check a signature with');
+  assert.deepEqual((await s.page('GET', '/paired', undefined)).body.devices, []);
+  s.clock.tick(30 * DAY - 1); s.paired.sweep();
+  assert.deepEqual(await d.ask('poll'), { status: 401, body: { error: 'revoked' } }, 'a moment before 30 days');
+  s.clock.tick(1); s.paired.sweep();
+  assert.equal(s.index()[d.id], undefined);
+  assert.deepEqual(await d.ask('poll'), { status: 401, body: {} }, 'then its id is unknown');
+});
+
+test('unpair cancels every job of the device', async t => {
+  const s = server(t), d = await pairOne(s);
+  const first = d.poll(); await flush(); s.timers.advance(50e3); await first.done;      // it polled: online, with no poll open now
+  const one = act(s, d), two = act(s, d, { do: 'run', command: 'ls' });
+  await flush();
+  const { jobs } = await take(d, d.poll());
+  assert.equal(jobs.length, 2);
+  await d.ask('state', { job: jobs[0].id, state: 'running' });
+  const [a, b] = await Promise.all([s.after(2000, one), two]);
+  assert.deepEqual([a.body.state, b.body.state], ['running', 'queued']);
+  const waits = jobs.map(j => s.page('POST', '/paired/wait', { job: j.id, state: j.id === jobs[0].id ? 'running' : 'queued' }));
+  await flush();
+  await s.page('POST', '/paired/unpair', { id: d.id });
+  assert.deepEqual((await Promise.all(waits)).map(w => w.body), [{ done: { status: 'refused', reason: 'unpaired' } }, { done: { status: 'refused', reason: 'unpaired' } }]);
+});
+
+test('a device whose account may no longer enter is refused', async t => {
+  const s = server(t), d = await pairOne(s);
+  assert.equal((await d.ask('state', { job: 'j-x', state: 'running' })).status, 200);
+  s.allowed.delete('ann@example.com');
+  assert.deepEqual(await d.ask('state', { job: 'j-x', state: 'running' }), { status: 401, body: {} }, 'read on every request');
+  assert.deepEqual(await d.ask('poll'), { status: 401, body: {} });
+  s.allowed.add('ann@example.com');
+  const code = (await s.page('POST', '/paired/code', {})).body.code;
+  s.allowed.delete('ann@example.com');
+  assert.deepEqual(await device(s).pair(code), { status: 401, body: { error: 'code' } }, 'nor can a code of such an account pair');
+});
+
+/* ---------------- the relay ---------------- */
+
+test('an act names only the caller\'s own devices', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const refused = { status: 200, body: { done: { status: 'refused', reason: 'unpaired' } } };
+  assert.deepEqual(await act(s, d, RUN, {}, { email: 'bob@example.com' }), refused, 'bob names ann\'s device');
+  assert.deepEqual(await act(s, { id: 'pd-0000000000000000' }), refused, 'an id nobody has');
+  assert.deepEqual(await act(s, { id: '../../etc' }), refused);
+  await flush();
+  assert.equal(open.res.status, null, 'nothing reached the device');
+  assert.equal((await s.page('POST', '/paired/rename', { id: d.id, name: 'Mine' }, { email: 'bob@example.com' })).status, 404);
+  assert.equal((await s.page('POST', '/paired/asks', { id: d.id, pageAsks: 'always' }, { email: 'bob@example.com' })).status, 404);
+});
+
+test('an act is answered by the device\'s result; a closed page request queues a cancel', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const asked = act(s, d);
+  const { jobs, next } = await take(d, open);
+  const result = { job: jobs[0].id, status: 'done', decision: 'once', output: { text: 'On branch main', exit: 0, ms: 412, timedOut: false, clipped: false, hidden: 0, left: 0 } };
+  assert.deepEqual((await d.ask('result', result)).body, { ok: true, cancel: [], now: s.clock.now() });
+  assert.deepEqual((await asked).body, { done: { status: 'done', decision: 'once', output: { text: 'On branch main', exit: 0, ms: 412, timedOut: false, clipped: false, hidden: 0, left: 0 } } },
+    'within its 2 seconds, the act gives the result');
+  assert.deepEqual((await d.ask('result', { ...result, output: { text: 'again', exit: 1 } })).body.ignored, true, 'a second result for a job is ignored');
+
+  const res = fakeRes(), slow = act(s, d, RUN, {}, { res });
+  const second = await take(d, next);
+  const pending = await s.after(2000, slow);
+  assert.deepEqual(pending.body, { job: second.jobs[0].id, state: 'queued' }, 'no result within 2 seconds: the job and its state');
+  const wres = fakeRes(), waiting = s.page('POST', '/paired/wait', { job: second.jobs[0].id, state: 'queued' }, { res: wres });
+  await flush();
+  wres.emit('close'); await flush();
+  assert.deepEqual((await second.next.done).body, { jobs: [], cancel: [second.jobs[0].id], now: s.clock.now() }, 'the page\'s request closed early: the device hears of the cancel at once');
+  void waiting;
+  // The act itself closed before it was answered.
+  const third = d.poll(); await flush();
+  const ares = fakeRes(), gone = act(s, d, RUN, {}, { res: ares });
+  const got = await take(d, third);
+  ares.emit('close'); await flush();
+  assert.deepEqual((await got.next.done).body.cancel.includes(got.jobs[0].id), true);
+  void gone;
+  // A job that has not reached the device yet is not sent at all.
+  const fres = fakeRes(), fourth = act(s, d, RUN, {}, { res: fres });
+  await flush();
+  fres.emit('close'); await flush();
+  assert.deepEqual((await fourth).body, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } });
+  const fifth = d.poll(); await flush();
+  s.timers.advance(50e3);
+  assert.deepEqual((await fifth.done).body.jobs, []);
+});
+
+test('an act for a device that did not poll for 70 seconds ends as offline at once; a job not picked up in 2 minutes too', async t => {
+  const s = server(t), d = await pairOne(s);
+  const first = d.poll(); await flush();
+  s.timers.advance(50e3); await first.done;
+  const seen = s.clock.now();
+  s.clock.tick(70e3 - 1);
+  const online = act(s, d);
+  await flush();
+  const queued = await s.after(2000, online);
+  assert.equal(queued.body.state, 'queued', 'polled 70 seconds ago less a moment: online');
+  const waiting = s.page('POST', '/paired/wait', { job: queued.body.job, state: 'queued' });
+  await flush();
+  assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'offline', seen } } }, 'no poll for 70 seconds: offline at once');
+  for (let k = 0; k < 4; k++) s.timers.advance(25e3);
+  assert.deepEqual((await waiting).body, { job: queued.body.job, state: 'queued' });
+  s.timers.advance(2 * MIN - 2000 - 4 * 25e3 - 1);
+  const w2 = s.page('POST', '/paired/wait', { job: queued.body.job, state: 'queued' });
+  await flush();
+  s.timers.advance(1); await flush();
+  assert.deepEqual((await w2).body, { done: { status: 'offline', seen } }, 'not picked up within 2 minutes');
+  assert.deepEqual((await s.page('GET', '/paired', undefined)).body.devices[0].online, false);
+});
+
+test('a poll ends after 50 seconds with no jobs, and at once when a job comes; a second poll of the same run ends the first', async t => {
+  const s = server(t), d = await pairOne(s);
+  const p = d.poll(); await flush();
+  s.timers.advance(50e3 - 1); await flush();
+  assert.equal(p.res.status, null);
+  s.timers.advance(1);
+  assert.deepEqual(await p.done, { status: 200, body: { jobs: [], cancel: [], now: s.clock.now() } });
+  const q = d.poll(); await flush();
+  s.clock.tick(3000);
+  const asked = act(s, d);
+  const got = await q.done;
+  assert.equal(got.body.jobs.length, 1, 'at once');
+  assert.equal(got.body.now, s.clock.now());
+  const a1 = d.poll({ acked: [got.body.jobs[0].id] }); await flush();
+  const a2 = d.poll(); await flush();
+  assert.deepEqual(await a1.done, { status: 200, body: { jobs: [], cancel: [], now: s.clock.now() } }, 'one open poll per device and run');
+  assert.equal(a2.res.status, null, 'the second one waits');
+  void asked;
+});
+
+test('wait reports asking, running and the step of a batch as the device says, and the result; a state post during a batch is answered with the cancels', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const batch = { do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: [412, 300] }, { do: 'type', text: 'hello world' }, { do: 'key', text: 'Return' }] };
+  const asked = act(s, d, batch);
+  const { jobs, next } = await take(d, open);
+  const job = jobs[0].id;
+  assert.deepEqual(jobs[0].act, batch);
+  assert.deepEqual((await s.after(2000, asked)).body, { job, state: 'queued' });
+  const w1 = s.page('POST', '/paired/wait', { job, state: 'queued' }); await flush();
+  assert.deepEqual((await d.ask('state', { job, state: 'asking' })).body, { cancel: [], now: s.clock.now() });
+  assert.deepEqual((await w1).body, { job, state: 'asking' });
+  const w2 = s.page('POST', '/paired/wait', { job, state: 'asking' }); await flush();
+  await d.ask('state', { job, state: 'running', step: 0 });
+  assert.deepEqual((await w2).body, { job, state: 'running', step: 0 });
+  const w3 = s.page('POST', '/paired/wait', { job, state: 'running', step: 0 }); await flush();
+  await d.ask('state', { job, state: 'running', step: 1 });
+  assert.deepEqual((await w3).body, { job, state: 'running', step: 1 }, 'the step of the batch');
+  const w4 = s.page('POST', '/paired/wait', { job, state: 'running', step: 1 });
+  assert.deepEqual((await s.after(25e3, w4)).body, { job, state: 'running', step: 1 }, 'nothing new within 25 seconds: the same');
+  assert.deepEqual((await s.page('POST', '/paired/stop', { jobs: [job, 'j-nobody'] })).body, { ok: true, stopped: 1 });
+  assert.deepEqual((await d.ask('state', { job, state: 'running', step: 2 })).body, { cancel: [job], now: s.clock.now() }, 'the Stop of the page, in the answer to its state');
+  assert.deepEqual((await next.done).body.cancel, [job], 'and in the open poll');
+  const w5 = s.page('POST', '/paired/wait', { job, state: 'running', step: 2 }); await flush();
+  await d.ask('result', { job, status: 'stopped', steps: [{ status: 'done' }, { status: 'done' }, { status: 'stopped' }] });
+  assert.deepEqual((await w5).body, { done: { status: 'stopped', decision: null, steps: [{ status: 'done' }, { status: 'done' }, { status: 'stopped' }] } });
+  assert.deepEqual((await s.page('POST', '/paired/wait', { job: 'j-nobody', state: 'queued' })).body, { done: { status: 'failed', reason: 'lost' } }, 'a job the server does not know');
+  assert.deepEqual((await s.page('POST', '/paired/wait', { job, state: 'queued' }, { email: 'bob@example.com' })).body, { done: { status: 'failed', reason: 'lost' } }, 'nor one of someone else');
+});
+
+test('a new run id while a job runs ends that job as failed and tells the new run restarted', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const asked = act(s, d), other = act(s, d, { do: 'run', command: 'ls' });
+  const { jobs } = await take(d, open);
+  await d.ask('state', { job: jobs[0].id, state: 'running' });
+  await s.after(2000, Promise.all([asked, other]));
+  const w = s.page('POST', '/paired/wait', { job: jobs[0].id, state: 'running' }); await flush();
+  // The second job was sent but not taken yet when the client ended.
+  const later = act(s, d, { do: 'run', command: 'pwd' }); await flush();
+  d.run = hex(16);
+  const first = await d.ask('poll');
+  assert.deepEqual((await w).body, { done: { status: 'failed', reason: 'restarted' } });
+  assert.equal(first.body.restarted, jobs[0].id, 'the new run hears which job was cut off');
+  assert.deepEqual(first.body.jobs.map(j => j.act.command).sort(), ['ls', 'pwd'].sort(), 'what the old run had taken ended; what it had not taken goes to the new one');
+  const again = d.poll({ acked: first.body.jobs.map(j => j.id) }); await flush();
+  s.timers.advance(50e3);
+  assert.equal((await again.done).body.restarted, undefined, 'once');
+  assert.ok(s.lines().some(l => l.do === 'restarted' && l.dev === d.id));
+  await s.after(2000, later);
+});
+
+test('two run ids taking turns mark the device cloned: its jobs are refused, both runs are told cloned, the page sees it, and only unpair clears it', async t => {
+  const s = server(t), d = await pairOne(s), A = d.run, B = hex(16);
+  assert.equal((await d.ask('state', { job: 'j-x', state: 'running' }, { run: A })).status, 200);
+  const open = d.poll({}, { run: B }); await flush();
+  const asked = act(s, d);
+  const got = await open.done;
+  assert.equal(got.body.jobs.length, 1, 'B alone: a restart, not yet two programs');
+  assert.deepEqual(await d.ask('poll', {}, { run: A }), { status: 401, body: { error: 'cloned' } }, 'A again within 10 minutes: two programs hold the key');
+  assert.deepEqual((await asked).body, { done: { status: 'refused', reason: 'cloned' } }, 'its jobs end');
+  assert.deepEqual(await d.ask('poll', {}, { run: B }), { status: 401, body: { error: 'cloned' } }, 'both are told');
+  assert.deepEqual(await d.ask('poll', {}, { run: hex(16) }), { status: 401, body: { error: 'cloned' } }, 'and any other run');
+  assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'refused', reason: 'cloned' } } });
+  assert.equal((await s.page('GET', '/paired', undefined)).body.devices[0].state, 'cloned', 'the page sees it');
+  assert.equal(s.record().devices[0].state, 'cloned', 'it is written down: a restart of the API does not clear it');
+  assert.ok(s.lines().some(l => l.do === 'cloned' && l.dev === d.id));
+  s.clock.tick(DAY); s.paired.sweep();
+  assert.deepEqual(await d.ask('poll', {}, { run: A }), { status: 401, body: { error: 'cloned' } }, 'time does not clear it');
+  await s.page('POST', '/paired/unpair', { id: d.id });
+  assert.deepEqual(await d.ask('poll', {}, { run: A }), { status: 401, body: { error: 'revoked' } }, 'only unpair');
+  // A restart (A, then B) and no more A is no clone; nor is A coming back after 10 minutes of B alone.
+  const e = await pairOne(s, { name: 'Desk' }), C = e.run;
+  await e.ask('state', { job: 'j-x', state: 'running' }, { run: C });
+  await e.ask('state', { job: 'j-x', state: 'running' }, { run: hex(16) });
+  s.clock.tick(10 * MIN);
+  assert.equal((await e.ask('state', { job: 'j-x', state: 'running' }, { run: C })).status, 200);
+});
+
+test('the job carries tainted and from as the page sent them; a private chat\'s job is titled A private chat', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const t0 = s.clock.now();
+  const asked = act(s, d, { do: 'run', command: 'git status', timeout: 500 }, { from: 'terminal', to: 'Anthropic', tainted: ['sandbox', 'web', 'bogus', 'files'] });
+  const { jobs, next } = await take(d, open);
+  assert.deepEqual(jobs[0], { id: jobs[0].id, chat: { id: 'chat-1', title: 'Plan the trip' }, from: 'terminal', to: 'Anthropic', tainted: ['sandbox', 'web', 'files'], created: t0, expires: t0 + 2 * MIN,
+    act: { do: 'run', command: 'git status', timeout: 90 } });
+  assert.match(jobs[0].id, /^j-[0-9a-z]{12}$/);
+  const secret = act(s, d, RUN, { chat: { id: 'chat-2', title: 'My secret plans', private: true }, tainted: [] });
+  const got = await next.done;
+  assert.deepEqual(got.body.jobs[0].chat, { id: 'chat-2', title: 'A private chat' });
+  assert.equal(got.body.jobs[0].private, true);
+  assert.equal(JSON.stringify(got.body).includes('secret plans'), false);
+  assert.deepEqual(got.body.jobs[0].from, 'model', 'from the model unless it says the terminal');
+  assert.deepEqual(got.body.jobs[0].tainted, []);
+  for (const job of [null, { do: 'format-disk' }, { do: 'run' }, { do: 'run', command: '' }, { do: 'run', command: 'x'.repeat(100001) }, 'run', [RUN]])
+    assert.equal((await act(s, d, job)).status, 400, 'an act that is no act: ' + JSON.stringify(job).slice(0, 40));
+  await s.after(2000, Promise.all([asked, secret]));
+});
+
+test('limits: 60 acts a minute per device, 120 per account, 20 queued per device, 10 codes an hour', async t => {
+  const s = server(t), d = await pairOne(s);
+  const p = d.poll(); await flush(); s.timers.advance(50e3); await p.done;      // polled, then no poll open: jobs queue up
+  const queued = [];
+  for (let k = 0; k < 20; k++) queued.push(act(s, d));
+  const all = await s.after(2000, Promise.all(queued));
+  assert.deepEqual([...new Set(all.map(r => r.body.state))], ['queued']);
+  assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'busy' } } }, 'the 21st waiting job of a device');
+  await s.page('POST', '/paired/stop', { jobs: all.map(r => r.body.job) });
+  assert.equal((await s.after(2000, act(s, d))).body.state, 'queued', 'once those are stopped, there is room again');
+
+  // Devices that never polled: every act ends at once as offline, and counts.
+  const o = server(t), x = await pairOne(o), y = await pairOne(o, { name: 'Desk' }), z = await pairOne(o, { name: 'Phone' });
+  for (let k = 0; k < 60; k++) assert.equal((await act(o, x)).body.done.status, 'offline');
+  assert.equal((await act(o, x)).status, 429, 'the 61st act of the minute on one device');
+  for (let k = 0; k < 60; k++) assert.equal((await act(o, y)).status, 200);
+  assert.equal((await act(o, z)).status, 429, 'the 121st of the account within the minute');
+  assert.equal((await act(o, z, RUN, {}, { email: 'bob@example.com' })).status, 200, 'bob\'s acts are his own (and name no device of his)');
+  o.clock.tick(MIN);
+  assert.equal((await act(o, z)).status, 200, 'a minute later');
+
+  const c = server(t);
+  for (let k = 0; k < 10; k++) { assert.equal((await c.page('POST', '/paired/code', {})).status, 200); c.clock.tick(MIN); }
+  assert.equal((await c.page('POST', '/paired/code', {})).status, 429, 'the 11th code of the hour');
+  assert.equal((await c.page('POST', '/paired/code', {}, { email: 'bob@example.com' })).status, 200, 'per account');
+  c.clock.tick(50 * MIN);
+  assert.equal((await c.page('POST', '/paired/code', {})).status, 200, 'an hour after the first');
+});
+
+test('the activity log has a line per job with the length of typed text, never the text; with encryption on, no command; for a private chat, no chat id and no command', async t => {
+  const s = server(t), d = await pairOne(s), ann = s.dirOf('ann@example.com');
+  assert.deepEqual(s.lines().map(l => l.do), ['pairing', 'pair']);
+  assert.deepEqual(s.lines()[1], { t: s.clock.now(), what: 'paired', dev: d.id, name: 'Laptop', do: 'pair', osText: 'Windows 11' });
+  let open = d.poll(); await flush();
+  const run = async (job, more = {}, result = { status: 'done', decision: 'once', output: { text: 'secret output', exit: 0, ms: 412 } }) => {
+    const asked = act(s, d, job, more);
+    const got = await take(d, open);
+    await d.ask('result', { job: got.jobs[0].id, ...result });
+    await asked;
+    open = got.next;
+    return s.lines().pop();
+  };
+  const t0 = s.clock.now();
+  assert.deepEqual(await run(RUN), { t: t0, what: 'paired', dev: d.id, name: 'Laptop', chat: 'chat-1', do: 'run', cmd: 'git status', status: 'done', decision: 'once', exit: 0, ms: 412 });
+  const typed = await run({ do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: [1, 2] }, { do: 'type', text: 'hello world' }, { do: 'key', text: 'ctrl+s' }, { do: 'type', text: 'é!' }] },
+    {}, { status: 'denied', decision: null });
+  assert.deepEqual(typed, { t: t0, what: 'paired', dev: d.id, name: 'Laptop', chat: 'chat-1', do: 'batch', acts: ['left_click', 'type', 'key', 'type'], typed: 13, status: 'denied' });
+  const shot = await run({ do: 'screenshot', fit: { edge: 1456 } }, {}, { status: 'done', decision: 'chat', image: { type: 'image/jpeg', data: 'A'.repeat(4096), w: 1456, h: 819 } });
+  assert.deepEqual([shot.do, shot.px, shot.kb, shot.decision], ['screenshot', [1456, 819], 3, 'chat']);
+  s.settings.set(ann, { lock: { v: 1 } });
+  assert.equal((await run({ do: 'run', command: 'cat notes.txt' })).cmd, undefined, 'with encryption on, no command');
+  s.settings.delete(ann);
+  const hidden = await run({ do: 'run', command: 'cat diary.txt' }, { chat: { id: 'chat-9', title: 'Diary', private: true } });
+  assert.equal(hidden.chat, 'private'); assert.equal(hidden.cmd, undefined);
+  const text = fs.readFileSync(path.join(ann, 'sandbox-log.jsonl'), 'utf8');
+  for (const never of ['hello world', 'secret output', 'cat notes.txt', 'diary', 'chat-9', 'Diary', 'ctrl+s', d.key.pub]) assert.equal(text.includes(never), false, never);
+  // A job that never reached the device has its line too.
+  open.res.emit('close'); await flush(); s.clock.tick(71e3);
+  await act(s, d);
+  assert.deepEqual([s.lines().pop().status], ['offline']);
+  // The server takes the commands out when encryption is turned on, these lines among them.
+  s.audit.settingsSaved({ dir: ann }, { lock: { v: 1 } });
+  assert.equal(fs.readFileSync(path.join(ann, 'sandbox-log.jsonl'), 'utf8').includes('git status'), false);
+});
+
+test('pause all refuses every act', async t => {
+  const s = server(t), d = await pairOne(s), e = await pairOne(s, { name: 'Phone' });
+  const ep = e.poll(); await flush(); s.timers.advance(50e3); await ep.done;      // e polled: online, but no poll open
+  const open = d.poll(); await flush();
+  const before = act(s, d);
+  const { jobs, next } = await take(d, open);
+  const waiting = act(s, e); await flush();
+  assert.equal((await s.page('POST', '/paired/pause', { on: true })).status, 200);
+  assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'refused', reason: 'paused-all' } } });
+  assert.deepEqual(await act(s, e), { status: 200, body: { done: { status: 'refused', reason: 'paused-all' } } });
+  assert.deepEqual((await next.done).body.cancel, [jobs[0].id], 'what was sent already is cancelled on the device');
+  assert.deepEqual((await waiting).body, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } }, 'and what was not sent yet is not sent');
+  assert.equal((await s.page('GET', '/paired', undefined)).body.pausedAll, true);
+  assert.equal((await s.page('GET', '/paired', undefined, { email: 'bob@example.com' })).body.pausedAll, false, 'per account');
+  await s.page('POST', '/paired/pause', { on: false });
+  const again = d.poll(); await flush();
+  const after = act(s, d);
+  assert.equal((await again.done).body.jobs.length, 1, 'off again: acts go through');
+  await s.after(2000, Promise.all([before, after]));
+  assert.ok(s.lines().some(l => l.do === 'pause-all' && l.on === true));
+});
+
+test('rotation: signed by the old key with proof of the new one; the old key fails after', async t => {
+  const s = server(t), d = await pairOne(s), fresh = newKey(), keyAt = s.record().devices[0].keyAt;
+  const proof = key => sign(key, createPaired.canonical.rotate({ origin: ORIGIN, device: d.id, key: fresh.pub }));
+  s.clock.tick(90 * DAY);
+  assert.deepEqual(await d.ask('rotate', { key: fresh.pub, proof: proof(d.key) }), { status: 401, body: { error: 'proof' } }, 'the proof must come from the new key');
+  assert.deepEqual(await d.ask('rotate', { key: fresh.pub, proof: proof(fresh) }, { key: fresh }), { status: 401, body: {} }, 'and the request from the old one');
+  assert.equal((await d.ask('rotate', { key: d.key.pub, proof: sign(d.key, createPaired.canonical.rotate({ origin: ORIGIN, device: d.id, key: d.key.pub })) })).status, 400, 'the same key is no new key');
+  assert.deepEqual(await d.ask('rotate', { key: fresh.pub, proof: proof(fresh) }), { status: 200, body: { ok: true, keyAt: s.clock.now() } });
+  assert.equal(s.record().devices[0].key, fresh.pub); assert.notEqual(s.record().devices[0].keyAt, keyAt);
+  assert.deepEqual(await d.ask('state', { job: 'j-x', state: 'running' }), { status: 401, body: {} }, 'the old key fails from now on');
+  assert.equal((await d.ask('state', { job: 'j-x', state: 'running' }, { key: fresh })).status, 200, 'the new one works');
+  assert.ok(s.lines().some(l => l.do === 'rotate'));
+});
+
+test('the hourly sweep unpairs devices unseen for 180 days', async t => {
+  const s = server(t), d = await pairOne(s), e = await pairOne(s, { name: 'Phone' });
+  assert.equal(s.count(), '2\n');
+  for (let k = 0; k < 179; k++) { s.clock.tick(DAY); await d.ask('state', { job: 'j-x', state: 'running' }); s.paired.sweep(); }
+  assert.deepEqual(s.record().devices.map(x => x.name), ['Laptop', 'Phone'], '179 days');
+  s.clock.tick(DAY - 1); s.paired.sweep();
+  assert.deepEqual(s.record().devices.map(x => x.name), ['Laptop', 'Phone']);
+  s.clock.tick(1); s.paired.sweep();
+  assert.deepEqual(s.record().devices.map(x => x.name), ['Laptop'], 'the one seen every day stays');
+  assert.equal(s.index()[e.id].revoked, s.clock.now());
+  assert.deepEqual(await e.ask('poll'), { status: 401, body: { error: 'revoked' } });
+  assert.equal(s.count(), '1\n');
+  assert.ok(s.lines().some(l => l.do === 'revoked' && l.dev === e.id));
+});
+
+test('the server\'s updater can tell whether a device is paired: paired/count, raised before a device can be used, lowered once it is gone, put right at the start', async t => {
+  const s = server(t);
+  s.paired.start();
+  assert.equal(s.count(), null, 'a server that never paired a device has no folder for it: the updater reads that as none');
+  const d = await pairOne(s);
+  assert.equal(s.count(), '1\n');
+  const order = () => s.writes.filter(w => /^paired\/(count|index\.json)$/.test(w));
+  assert.deepEqual(order(), ['paired/count', 'paired/index.json'], 'one more: the count goes up before the device is in the index');
+  const e = await pairOne(s, { name: 'Phone', email: 'bob@example.com' });
+  assert.equal(s.count(), '2\n');
+  s.writes.length = 0;
+  await s.page('POST', '/paired/unpair', { id: d.id });
+  assert.equal(s.count(), '1\n');
+  assert.deepEqual(order(), ['paired/index.json', 'paired/count'], 'one less: the count goes down only once it is out of the index');
+  await e.ask('bye');
+  assert.equal(s.count(), '0\n', 'a device that unpaired itself');
+  assert.deepEqual(await e.ask('poll'), { status: 401, body: { error: 'revoked' } });
+  fs.writeFileSync(path.join(s.data, 'paired', 'count'), '7\n');
+  s.paired.start();
+  assert.equal(s.count(), '0\n', 'a count that is not the index\'s is put right when the API starts');
+  fs.rmSync(path.join(s.data, 'paired', 'count'));
+  s.paired.start();
+  assert.equal(s.count(), '0\n');
+});
+
+test('GET /api/client/version says which client this server\'s checkout names, and the time', async t => {
+  const s = server(t);
+  assert.deepEqual(await s.client('GET', '/api/client/version').done, { status: 200, body: { version: 'none', now: s.clock.now() } });
+  assert.deepEqual(await s.client('GET', '/api/client/nothing').done, { status: 404, body: { error: 'Not found' } });
+  assert.deepEqual(await s.client('POST', '/api/client/nothing', { text: '{}' }).done, { status: 404, body: { error: 'Not found' } });
+});
+
+test('rename, Ask in Sleutel too and the list the page gets', async t => {
+  const s = server(t), d = await pairOne(s);
+  assert.equal((await s.page('POST', '/paired/rename', { id: d.id, name: '  Work\u202e laptop\n ' })).status, 200);
+  assert.equal((await s.page('POST', '/paired/rename', { id: d.id, name: '   ' })).status, 400);
+  assert.equal((await s.page('POST', '/paired/asks', { id: d.id, pageAsks: 'risky' })).status, 200);
+  assert.equal((await s.page('POST', '/paired/asks', { id: d.id, pageAsks: 'sometimes' })).status, 400);
+  const [listed] = (await s.page('GET', '/paired', undefined)).body.devices;
+  assert.deepEqual(Object.keys(listed).sort(), ['client', 'created', 'id', 'keyAt', 'kind', 'name', 'online', 'os', 'osText', 'pageAsks', 'report', 'seen', 'state'].sort());
+  assert.equal(listed.name, 'Work laptop'); assert.equal(listed.pageAsks, 'risky');
+  assert.ok(s.lines().some(l => l.do === 'rename' && l.name === 'Work laptop'));
+});
+
+test('the canonical texts match the protocol vectors', () => {
+  const v = JSON.parse(fs.readFileSync(path.join(VECTORS, 'canonical.json'), 'utf8'));
+  assert.ok(v.request.length >= 3 && v.pair.length >= 2 && v.rotate.length >= 1 && v.check.length >= 3 && v.code.length >= 5);
+  for (const c of v.request) {
+    const sha = crypto.createHash('sha256').update(Buffer.from(c.body, 'utf8')).digest('hex');
+    assert.equal(sha, c.bodySha256, 'the sha256 of the body as sent: ' + c.name);
+    assert.equal(createPaired.canonical.request({ ...c, bodySha256: sha }), c.text, c.name);
+    assert.equal(createPaired.verifyText(c.key, c.text, c.sig), true, 'its signature, made by a key thrown away after: ' + c.name);
+    assert.equal(createPaired.verifyText(c.key, c.text + 'x', c.sig), false);
+  }
+  for (const c of v.pair) { assert.equal(createPaired.canonical.pair(c), c.text, c.name); assert.equal(createPaired.verifyText(c.key, c.text, c.sig), true, c.name); }
+  for (const c of v.rotate) { assert.equal(createPaired.canonical.rotate(c), c.text, c.name); assert.equal(createPaired.verifyText(c.key, c.text, c.sig), true, c.name); }
+  for (const c of v.check) assert.equal(createPaired.checkCode(c.key), c.check);
+  for (const c of v.code) { assert.equal(createPaired.normalCode(c.typed), c.code, c.typed); if (c.code) assert.equal(createPaired.shownCode(c.code), c.shown); }
+});

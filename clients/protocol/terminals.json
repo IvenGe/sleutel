@@ -1,0 +1,28 @@
+{
+ "about": "Terminals and Run dialogs, per OS (DESIGN device-control §5.4, §2.3): a click or typing whose window is one of these is decided as Run commands too. match is what the OS names the window's program by: Windows the image name of its process (Run: Explorer's Run dialog, by its window class #32770 and title), macOS the bundle id, Linux the WM_CLASS (its class part), Android the package. The list knows the common terminals, not every program that can run commands; the Terms page says so.",
+ "windows": [
+  { "match": "WindowsTerminal.exe", "name": "Windows Terminal" }, { "match": "OpenConsole.exe", "name": "Windows Terminal" }, { "match": "conhost.exe", "name": "Console" },
+  { "match": "cmd.exe", "name": "Command Prompt" }, { "match": "powershell.exe", "name": "Windows PowerShell" }, { "match": "pwsh.exe", "name": "PowerShell" },
+  { "match": "powershell_ise.exe", "name": "PowerShell ISE" }, { "match": "wsl.exe", "name": "WSL" }, { "match": "wslhost.exe", "name": "WSL" }, { "match": "bash.exe", "name": "Bash" },
+  { "match": "mintty.exe", "name": "Git Bash" }, { "match": "alacritty.exe", "name": "Alacritty" }, { "match": "wezterm-gui.exe", "name": "WezTerm" }, { "match": "putty.exe", "name": "PuTTY" },
+  { "match": "Run", "name": "the Run dialog" }
+ ],
+ "macos": [
+  { "match": "com.apple.Terminal", "name": "Terminal" }, { "match": "com.googlecode.iterm2", "name": "iTerm2" }, { "match": "com.apple.ScriptEditor2", "name": "Script Editor" },
+  { "match": "com.apple.Automator", "name": "Automator" }, { "match": "com.apple.shortcuts", "name": "Shortcuts" }, { "match": "dev.warp.Warp-Stable", "name": "Warp" },
+  { "match": "io.alacritty", "name": "Alacritty" }, { "match": "com.github.wez.wezterm", "name": "WezTerm" }, { "match": "net.kovidgoyal.kitty", "name": "kitty" },
+  { "match": "com.mitchellh.ghostty", "name": "Ghostty" }, { "match": "co.zeit.hyper", "name": "Hyper" }
+ ],
+ "linux": [
+  { "match": "gnome-terminal-server", "name": "GNOME Terminal" }, { "match": "org.gnome.Console", "name": "Console" }, { "match": "kgx", "name": "Console" }, { "match": "org.gnome.Ptyxis", "name": "Ptyxis" },
+  { "match": "konsole", "name": "Konsole" }, { "match": "xterm", "name": "xterm" }, { "match": "UXTerm", "name": "xterm" }, { "match": "XTerm", "name": "xterm" },
+  { "match": "xfce4-terminal", "name": "Xfce Terminal" }, { "match": "terminator", "name": "Terminator" }, { "match": "tilix", "name": "Tilix" }, { "match": "Alacritty", "name": "Alacritty" },
+  { "match": "kitty", "name": "kitty" }, { "match": "org.wezfurlong.wezterm", "name": "WezTerm" }, { "match": "foot", "name": "foot" }, { "match": "urxvt", "name": "urxvt" }, { "match": "URxvt", "name": "urxvt" },
+  { "match": "st-256color", "name": "st" }, { "match": "lxterminal", "name": "LXTerminal" }, { "match": "mate-terminal", "name": "MATE Terminal" }, { "match": "qterminal", "name": "QTerminal" },
+  { "match": "sakura", "name": "Sakura" }, { "match": "guake", "name": "Guake" }, { "match": "yakuake", "name": "Yakuake" }, { "match": "com.mitchellh.ghostty", "name": "Ghostty" },
+  { "match": "krunner", "name": "KRunner" }
+ ],
+ "android": [
+  { "match": "com.termux", "name": "Termux" }, { "match": "com.termux.float", "name": "Termux" }, { "match": "jackpal.androidterm", "name": "Terminal Emulator" }
+ ]
+}

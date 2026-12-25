@@ -15,6 +15,31 @@ function fakeClock(start = Date.UTC(2026, 0, 15, 12, 0, 0)) {
   return { now: () => t, tick: ms => (t += ms), set: ms => (t = ms) };
 }
 
+// Timers on such a clock (paired devices: long polls, waits, codes that expire): later(fn, ms) runs fn once the clock has
+// been moved to its moment by advance(ms), never by itself; cancel(id) takes it back; pending() says how many wait.
+// advance moves the clock from one due timer to the next, in order, so that a timer set by another sees the time it ran.
+function fakeTimers(clock) {
+  const due = new Map();
+  let n = 0;
+  return {
+    later: (fn, ms) => { const id = ++n; due.set(id, { at: clock.now() + Math.max(0, ms || 0), fn }); return id; },
+    cancel: id => { due.delete(id); },
+    pending: () => due.size,
+    advance(ms) {
+      const end = clock.now() + ms;
+      for (;;) {
+        let next = null;
+        for (const [id, d] of due) if (d.at <= end && (!next || d.at < next[1].at || (d.at === next[1].at && id < next[0]))) next = [id, d];
+        if (!next) break;
+        due.delete(next[0]);
+        if (next[1].at > clock.now()) clock.set(next[1].at);
+        next[1].fn();
+      }
+      clock.set(end);
+    },
+  };
+}
+
 // The functions of lib/files.js, on a Map from file name to record. What is read is a copy, as from a real disk.
 // times: when a file or folder was changed last (milliseconds), for the few tests that ask; nothing set reads as 0.
 // log: the durable steps in the order they were made: ['write', file], ['remove', file], ['rename', from, to].
@@ -168,4 +193,4 @@ function fakeStore({ now = () => 0, free = () => Infinity } = {}) {
   return store;
 }
 
-module.exports = { fakeClock, fakeFiles, fakeChange, fakeAccount, fakeRes, call, fakeStore };
+module.exports = { fakeClock, fakeTimers, fakeFiles, fakeChange, fakeAccount, fakeRes, call, fakeStore };

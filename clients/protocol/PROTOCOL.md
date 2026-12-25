@@ -1,0 +1,246 @@
+# The Sleutel client protocol
+
+How a Sleutel client (the program on a paired device) talks to a Sleutel server, and the rules every client shares.
+The design is `DESIGN device-control` (§3.4 and §3.5 for this protocol, §1.6 and §2.3 for the rules); the server side
+is `api/lib/paired.js`. The files next to this one are read by the server's tests, the Go client, the Kotlin client
+and the page alike:
+
+| File | What |
+|---|---|
+| `vectors/canonical.json` | the texts a client signs, with signatures to check; check codes; pairing codes as typed |
+| `vectors/decide.json` | `plain()`, what the Terms page says to a prefix, and `decide()` (§ Deciding) |
+| `vectors/batch.json` | how a batch of the mouse and keyboard goes (§ Batches) |
+| `vectors/show.json` | `show()`: how a question shows a command or typed text (§ Showing) |
+| `vectors/risk.json`, `risk.json` | the device risk list and its cases (§ The risk list) |
+| `vectors/redact.json`, `redact.json` | what a device hides in its output (§ Hiding keys and tokens) |
+| `runs-anything.json` | programs a command prefix may not be alone (§ Prefixes) |
+| `terminals.json` | terminals and Run dialogs per OS |
+
+Every regular expression in these files is in the dialect that RE2 (Go), Java (Kotlin) and JavaScript read alike:
+no lookaround, no back-references, no inline flags; the flags are given apart (`i`: case does not matter, `m`: `^`
+and `$` at every line).
+
+## Names and numbers
+
+- **Device id**: `pd-` and 16 characters of Crockford's base32 in lower case (`0-9a-z` without `i l o u`): 80 bits.
+- **Job id**: `j-` and 12 such characters.
+- **Pairing code**: 8 characters of Crockford's base32 in upper case (40 bits), shown with a dash after the fourth
+  (`K7Q4-M2XD`). Read as typed: any case, with or without the dash or spaces, `O` for `0`, `I` and `L` for `1`. The
+  code in a signed text is the 8 characters without the dash.
+- **Check code**: sha256 over the bytes of the device's public key (SPKI DER), its first 8 bytes as an unsigned
+  big-endian number, modulo 1,000,000, written as 6 digits with zeros in front. Shown as `482 913`.
+- **Times**: milliseconds since 1970 (UTC), as decimal numbers.
+- **Run id**: 16 random bytes in lower-case hex, new at every start of the client. **Nonce**: 16 random bytes in
+  lower-case hex, new for every request.
+
+## Keys and signatures
+
+- A device key is ECDSA P-256. Its public half travels as SPKI DER in standard base64 with padding, written the one
+  way it can be written. The private half never leaves the device.
+- A signature is DER ECDSA over SHA-256, in base64url without padding.
+- The **origin** of a server is the address the client paired with, as a browser writes an origin: `https://` or
+  `http://`, the host in lower case, and the port only when it is not the default one
+  (`https://sleutel.example.org`, `http://127.0.0.1:8787`). The server reads it from the Host it was reached at.
+
+The texts that are signed, each line ended by `\n` except the last:
+
+```
+SLEUTEL-PAIR-2\n<origin>\n<code>\n<key>                                   (pairing: by the new key)
+SLEUTEL-CLIENT-2\n<origin>\n<device id>\n<METHOD>\n<path>\n<time>\n<nonce>\n<run>\n<sha256 hex of the body>
+SLEUTEL-ROTATE-2\n<origin>\n<device id>\n<new key>                         (a new key: by the new key)
+```
+
+`<path>` is the path as requested (`/api/client/poll`), `<METHOD>` in upper case, and the sha256 is over the exact
+bytes of the body as sent (an empty body: the sha256 of nothing). A client hashes what it sends, never the JSON
+written again.
+
+## Pairing
+
+1. The page makes a code (`POST /api/paired/code`, signed in): `{ code, expires, link }`, the link being
+   `<origin>/#pair=<code>`. The client takes the address and the code, or the link.
+2. The client asks the person in its own window first, makes its key pair, and posts, without a signature:
+   `POST /api/client/pair` `{ code, key, name, os, osText, kind, client, can, proof }` with `os` one of `linux`,
+   `windows`, `macos`, `android`, `kind` `computer` or `phone`, `client` its version (`0.1.0`), `can` what it can do
+   (of `commands`, `input`, `files`, `screen`) and `proof` the signature of the pairing text above.
+3. Answers: `200 { id, check, now }`; `400 { error: 'bad' }` (no key, no code, no proof, an OS that is none of
+   those); `401 { error: 'code' }` (no such code, used, expired, or its account may no longer sign in);
+   `401 { error: 'proof' }`; `429 { error: 'busy' }` (too many tries on the server).
+4. The client shows the check code and polls, signed, as below. While the page has not confirmed, a poll waits up to
+   50 seconds and answers `{ pending: true, now }`. Once the page confirms it answers `{ paired: true, jobs: [],
+   cancel: [], now }`; when the page cancels, `401 { error: 'cancelled' }`; 10 minutes after the code was used without
+   a confirm, `401 { error: 'expired' }`. Both stay the answer for 10 minutes.
+
+A client is paired with one server at a time, and a new pairing starts with everything off.
+
+## Signed requests
+
+Every request to `/api/client/*` but `pair` and `GET version` carries:
+
+```
+x-sleutel: 1
+content-type: application/json
+x-sleutel-device: <device id>
+x-sleutel-time:   <time>
+x-sleutel-nonce:  <nonce>
+x-sleutel-run:    <run id>
+x-sleutel-sig:    <signature of the SLEUTEL-CLIENT-2 text>
+```
+
+The server refuses, with `401 {}` and nothing more, a request whose device is unknown, whose origin is not the one
+the device paired with, whose time is 120 seconds or more from the server's clock, whose nonce it saw from that
+device in the last 5 minutes, whose signature does not hold, or whose account may no longer sign in. It says more in
+four cases only: `401 { error: 'revoked' }` (the device was unpaired: its key is gone, so this is said without a
+signature), `401 { error: 'cloned' }` (two programs answer with this key), and `cancelled` and `expired` (pairing,
+above). After too many failed requests it answers `429 { error: 'busy' }` for a minute.
+
+Every answer of the server carries `now`, and every HTTP answer a `Date` header: a client whose requests are refused
+for their time sets its offset by that, or by `GET /api/client/version` (`{ version, now }`, no signature and no
+`x-sleutel` needed).
+
+**Run ids.** A request with a new run id after another one is a restart: the jobs the old run had taken (acked or
+posted a state for) and not finished end as `{ status: 'failed', reason: 'restarted' }`, and the next poll of the new
+run carries `restarted: <the first such job id>` (the client then starts paused). A run seen in the last 10 minutes,
+then another, then the first again means two programs hold the key: the device is marked cloned, its jobs end, and
+every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
+
+## The routes of a device
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/client/poll` | `{ report, acked: [job ids] }` | `{ jobs, cancel, now, restarted? }`, at once when there is something new, else after 50 seconds with what there is |
+| `POST /api/client/state` | `{ job, state: 'asking' \| 'running', step? }` | `{ cancel, now }` |
+| `POST /api/client/result` | `{ job, status, decision, reason?, words?, output?, image?, steps? }` | `{ ok: true, cancel, now }`; `ignored: true` for a job that ended already |
+| `POST /api/client/rotate` | `{ key, proof }` (signed by the old key; proof by the new one) | `{ ok: true, keyAt }`; the old key fails from then on |
+| `POST /api/client/bye` | `{}` | `{ ok: true }`: the device unpaired itself |
+| `GET /api/client/version` | | `{ version, now }`: `clients/VERSION` of the server's checkout (`none` before the first release) |
+
+- **One open poll per device and run**: a second poll of the same run ends the first with `{ jobs: [], cancel: [] }`.
+- **acked** names every job the last answer brought, also those the client refuses (it then posts their result).
+  The server sends a job until it is acked; a job it sent that the next poll does not ack is sent again, at most a few
+  times. A client runs a job id once, and refuses a job past its `expires` (by its own clock and offset).
+- **report** is what the device says about itself, shown in the page and never trusted:
+  `{ terms: { commands, input, files, screen: 'off' | 'ask' | 'allow' }, standing: { <kind>: <end time> }, paused,
+  locked, screen: [w, h], shell, workdir, can }`. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
+  server writes it so in any case).
+- **cancel** lists the jobs the page stopped that the device may have. The device ends them (and every program they
+  started) and posts their result as `stopped`. During a batch it posts its state every 10 seconds and stops when an
+  answer cancels it, when the batch has run 60 seconds, or when it has not reached the server for 30 seconds.
+
+**A job** (in `jobs`):
+
+```json
+{ "id": "j-3f9k2m8qa1b2", "chat": { "id": "<chat id>", "title": "Plan the trip" }, "from": "model", "to": "Anthropic",
+  "tainted": ["sandbox"], "created": 1766650000000, "expires": 1766650120000,
+  "act": { "do": "run", "command": "git status", "timeout": 60 } }
+```
+
+- `from` is `model` or `terminal` (typed in Sleutel's terminal: the device shows that as the server's word).
+- `to` is the service that gets what the job brings back, as the device's question names it.
+- `tainted` lists what the chat has read from outside this device: `sandbox`, `device`, `web`, `files`. A tainted
+  job never runs under a standing grant.
+- A job of a private chat has the title `A private chat` and `"private": true`; the device's log keeps no chat id
+  for it.
+- `act.do` is `run` (`command`, `timeout` 1 to 90 seconds), `screenshot`, `batch` (`space`, `steps`) or `files`.
+
+**A result**: `status` is `done`, `denied`, `timeout`, `refused`, `failed` or `stopped`; `decision` is `once`, `chat`,
+`standing` or null; `reason` (when refused or stopped) one of `off`, `paused`, `cloned`, `locked`, `secure-desktop`,
+`elevated`, `blanked`, `own`, `terminal`, `not-in-apps`, `changed`, `takeover`, `batch-time`, `server-lost`,
+`refused-by-os`, `no-termux`, `no-accessibility`, `restarted`, `expired`, `seen-before`, `bad-job`, `too-many-keys`,
+`no-screen`, `no-input`; `words` what the OS said when it refused. `output`: `{ text, exit, ms, timedOut, clipped,
+hidden, left, binary }` (text cut to 16,000 characters by the client, `hidden` how many values it hid, `left` how many
+programs the command started still run). `image`: `{ type: 'image/jpeg' | 'image/png', data (base64, at most 4 MB),
+w, h }`. A batch gives `steps: [{ status, reason?, text?, image? }]`.
+
+**What the server answers for a job itself**, to the page: `{ status: 'offline', seen }` (the device did not poll for
+70 seconds, or did not take the job within 2 minutes, or went away with it), `{ status: 'busy' }` (20 jobs wait for
+that device), `{ status: 'refused', reason: 'unpaired' | 'cloned' | 'paused-all' }`, `{ status: 'failed', reason:
+'restarted' | 'lost' }`, `{ status: 'stopped', reason: 'stopped-in-sleutel' }` (stopped before the device had it).
+
+## The routes of the page
+
+Signed in, as every route of the API: `GET /api/paired` (the devices, with `online`, `seen`, `state`, `report`,
+`pageAsks`; `pausedAll`), `POST /api/paired/code`, `pending { code }` (`{ waiting, expires }`, `{ device: { id, name,
+os, osText, kind, check } }` or `{ expired: true }`), `confirm { id }`, `cancel { id }`, `rename { id, name }`,
+`asks { id, pageAsks: 'never' | 'risky' | 'always' }`, `unpair { id }`, `pause { on }`, `act { device, chat: { id,
+title, private }, from, to, tainted, job }` (waits up to 2 seconds: `{ done: result }` or `{ job, state }`), `wait {
+job, state, step? }` (up to 25 seconds for another state or step, or the result) and `stop { jobs }`. An `act` or
+`wait` whose request is closed before it was answered cancels its job.
+
+Limits: 10 pairing codes an hour per account; 60 acts a minute per device and 120 per account (then 429); 20 waiting
+jobs per device; 100 pairing tries a minute for the whole server and 20 per caller address; 300 failed signatures a
+minute for the whole server and 30 per caller address, then 429 for a minute.
+
+## Deciding
+
+`decide(terms, grants, job, step, now)` gives `refuse` with a reason, `allow` (by a `standing` or a `chat` grant) or
+`ask`, in this order (`vectors/decide.json`, `decide`):
+
+1. Paused → `paused`; told cloned → `cloned`.
+2. The kind is off → `off`. A step into a terminal or a Run dialog (`step.terminal`) while Run commands is off →
+   `terminal`.
+3. The facts of the step: `locked`, `secure-desktop`, `elevated`, `blanked`, `own`; a standing grant limited to some
+   apps (`apps`) and this app is none of them → `not-in-apps`; a step the question named another app for
+   (`step.asked`) → `changed`.
+4. A **standing grant** of the kind holds when its end is in the future, it lasts no longer than its kind may (24
+   hours for the screen, the mouse and keyboard and any command; 30 days for commands with prefixes and for files,
+   counted from when it was set), the job is not tainted, the command (or the text typed into a terminal) is not
+   flagged by the risk list, a command matches one of the prefixes when there are some, and for a terminal Run
+   commands holds a standing grant without prefixes too → allow, `standing`.
+5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
+   is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
+6. Otherwise → `ask`.
+
+### Prefixes
+
+`plain(command, shell)` (`vectors/decide.json`, `plain`): the command is one line; its words are separated by spaces
+or tabs; each word is made of letters, digits and `_ . / : = @ % + , -` only, or, in bash, sh, zsh and PowerShell, is a
+single-quoted string with no quote, space or tab inside; in PowerShell and cmd there is no `@` and no `%`; in zsh no
+word starts with `=`; fish and cmd take no quoted words. Anything else, and every character outside printable ASCII,
+means the command matches no prefix (it is asked about, not refused). A prefix matches when the command's first words
+are exactly the prefix's words.
+
+What the Terms page says to a prefix (`vectors/decide.json`, `prefixes`): `bad` when it is not plain words (no
+quotes); `refuse` when its first word is a program of `runs-anything.json`'s `refuse` list (without its folder; in
+PowerShell and cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not
+count) and no other word names what it runs (a word that does not start with `-`, or `/` in PowerShell and cmd, holds
+no `=` and is no number or duration); `warn` when its program is under `warn` (the text with `{prefix}` filled in);
+else `ok`. An option with an argument (`sudo -u root`) counts as naming something: such programs are on the risk list,
+which asks anyway.
+
+### Batches
+
+`vectors/batch.json`: steps that decide allows run; at the first step that asks, one question covers it and every
+later step that asks; a No (or no answer) ends the batch there, and the later steps are not done; a refused step stops
+the batch.
+
+## Showing
+
+`show(text)` (`vectors/show.json`) gives what a question shows, its lines and characters, and its warnings:
+
+- every character that is hard to see is shown as `⟦U+XXXX⟧` (4 to 6 hex digits, upper case): the control
+  characters but newline and tab (Cc), format characters (Cf: bidi controls, zero-width characters and joiners, the
+  byte-order mark, the soft hyphen, tags), private use (Co), unassigned (Cn), surrogates, line and paragraph
+  separators, every space but the plain space (Zs), variation selectors, U+034F, the Hangul fillers (U+115F, U+1160,
+  U+3164, U+FFA0) and U+180B–U+180F;
+- a final line break is no empty line; empty lines (or of spaces and tabs only) at the start or the end, and more
+  than two in a row, are shown as `⟦N empty lines⟧` (`⟦1 empty line⟧`);
+- `lines` and `chars` (code points) are those of the text as it came;
+- the warnings, in this order: `This text holds N characters that are hard to see; they are shown as ⟦U+…⟧.` (`1
+  character that is … it is shown`), `This text has empty lines at its start or end, or many in a row; they are shown
+  as ⟦… empty lines⟧.`, and for each word (letters and their marks, none of them hard to see) of more than one script,
+  three at most: `The word “сurl” mixes Latin and Cyrillic letters.`
+
+Text is always shown as plain text, never as markup, in a scrolling box, in full.
+
+## The risk list
+
+`risk.json`: commands that are asked about although a grant covers them, whatever the device's network. A command
+meets a reason when one of its patterns for the command's shell family (`posix` for bash, sh, zsh and fish;
+`powershell`; `cmd`) matches anywhere in it. The question says `Sleutel asks although you allowed commands, because
+this command <text>.` It is a help, not a guarantee, and only adds questions.
+
+## Hiding keys and tokens
+
+`redact.json`: with **Hide what looks like private keys and tokens** on, each pattern in order replaces every match
+by `[hidden on the device: looks like a <what>]` (after the text of group `keep`, so the name of a `KEY=value` line
+stays), and `output.hidden` counts the replacements.

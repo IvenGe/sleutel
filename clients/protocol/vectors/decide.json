@@ -1,0 +1,2686 @@
+{
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands, apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "plain": [
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status",
+   "match": true
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status --short",
+   "match": true,
+   "why": "more plain words after the prefix"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git  status\t-s",
+   "match": true,
+   "why": "words are split at spaces and tabs"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status 'x'",
+   "match": true,
+   "why": "a single-quoted word with no quote, space or tab inside"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git statusx",
+   "match": false,
+   "why": "the prefix is whole words"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git -c core.pager=x status",
+   "match": false,
+   "why": "the first words must be the prefix"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "GIT status",
+   "match": false,
+   "why": "words are compared exactly"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git",
+   "match": false,
+   "why": "fewer words than the prefix"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "",
+   "match": false,
+   "why": "no words"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status $(id)",
+   "match": false,
+   "why": "$(…)"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status `id`",
+   "match": false,
+   "why": "backticks"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status & id",
+   "match": false,
+   "why": "a single &"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status && id",
+   "match": false,
+   "why": "&&"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status > /tmp/x",
+   "match": false,
+   "why": ">"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status <(id)",
+   "match": false,
+   "why": "<(…)"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status ${IFS}id",
+   "match": false,
+   "why": "${IFS}"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status ; id",
+   "match": false,
+   "why": ";"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status | sh",
+   "match": false,
+   "why": "|"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status\nid",
+   "match": false,
+   "why": "a second line"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status\rid",
+   "match": false,
+   "why": "a carriage return"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status 'a b'",
+   "match": false,
+   "why": "a quoted space splits the word, and neither half is plain"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status 'it''s'",
+   "match": false,
+   "why": "a quote inside"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status \"x\"",
+   "match": false,
+   "why": "double quotes"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status ~",
+   "match": false,
+   "why": "~"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status *",
+   "match": false,
+   "why": "a glob"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status #x",
+   "match": false,
+   "why": "#"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status !1",
+   "match": false,
+   "why": "!"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status {a,b}",
+   "match": false,
+   "why": "braces"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status [ab]",
+   "match": false,
+   "why": "brackets"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status \\x",
+   "match": false,
+   "why": "a backslash"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status (x)",
+   "match": false,
+   "why": "parentheses"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status ?",
+   "match": false,
+   "why": "?"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status ^x",
+   "match": false,
+   "why": "^"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status é",
+   "match": false,
+   "why": "outside printable ASCII"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "command": "git status x",
+   "match": false,
+   "why": "a no-break space is no space between words, and no plain character"
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls",
+   "command": "ls -la /tmp",
+   "match": true
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls",
+   "command": "ls a=b @x %y +z ,w :v",
+   "match": true,
+   "why": "the other characters of plain words, in bash"
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls",
+   "command": "ls ~/x",
+   "match": false,
+   "why": "~"
+  },
+  {
+   "shell": "bash",
+   "prefix": "npm test",
+   "command": "npm test -- --watch",
+   "match": true
+  },
+  {
+   "shell": "sh",
+   "prefix": "git status",
+   "command": "git status 'x'",
+   "match": true
+  },
+  {
+   "shell": "sh",
+   "prefix": "git status",
+   "command": "git status $HOME",
+   "match": false,
+   "why": "$"
+  },
+  {
+   "shell": "zsh",
+   "prefix": "git status",
+   "command": "git status =ls",
+   "match": false,
+   "why": "zsh: a word that starts with = runs a path lookup"
+  },
+  {
+   "shell": "zsh",
+   "prefix": "git status",
+   "command": "git status $(id)",
+   "match": false,
+   "why": "$(…)"
+  },
+  {
+   "shell": "zsh",
+   "prefix": "git status",
+   "command": "git status 'x'",
+   "match": true
+  },
+  {
+   "shell": "zsh",
+   "prefix": "git status",
+   "command": "git status a=b",
+   "match": true,
+   "why": "an = inside a word is plain in zsh too"
+  },
+  {
+   "shell": "fish",
+   "prefix": "git status",
+   "command": "git status --short",
+   "match": true
+  },
+  {
+   "shell": "fish",
+   "prefix": "git status",
+   "command": "git status 'x'",
+   "match": false,
+   "why": "fish reads \\' and \\\\ inside single quotes: no quoted words there"
+  },
+  {
+   "shell": "fish",
+   "prefix": "git status",
+   "command": "git status (id)",
+   "match": false,
+   "why": "fish runs (…)"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem -Force",
+   "match": true
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem 'C:x'",
+   "match": true,
+   "why": "a single-quoted word in PowerShell"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem '$env:x'",
+   "match": true,
+   "why": "single quotes are verbatim in PowerShell"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem $(id)",
+   "match": false,
+   "why": "PowerShell $(…)"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem & calc",
+   "match": false,
+   "why": "PowerShell &"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem @(1)",
+   "match": false,
+   "why": "PowerShell @(…)"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem `n",
+   "match": false,
+   "why": "a backtick escape"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem x`;calc",
+   "match": false,
+   "why": "a backtick escape inside a word"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem @args",
+   "match": false,
+   "why": "no @ in PowerShell"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem %",
+   "match": false,
+   "why": "no % in PowerShell"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem --% & calc",
+   "match": false,
+   "why": "the stop-parsing token"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem;calc",
+   "match": false,
+   "why": ";"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "Get-ChildItem | iex",
+   "match": false,
+   "why": "|"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "command": "get-childitem",
+   "match": false,
+   "why": "words are compared exactly"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir /b",
+   "match": true
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir & calc",
+   "match": false,
+   "why": "cmd &"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir ^& calc",
+   "match": false,
+   "why": "cmd ^"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir %PATH%",
+   "match": false,
+   "why": "cmd %VAR%"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir @x",
+   "match": false,
+   "why": "no @ in cmd"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir 'x'",
+   "match": false,
+   "why": "cmd has no single quotes"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir \"x\"",
+   "match": false,
+   "why": "double quotes"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir > x",
+   "match": false,
+   "why": ">"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir | more",
+   "match": false,
+   "why": "|"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "command": "dir !x!",
+   "match": false,
+   "why": "! (delayed expansion)"
+  }
+ ],
+ "prefixes": [
+  {
+   "shell": "bash",
+   "prefix": "bash",
+   "verdict": "refuse",
+   "text": "“bash” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh",
+   "verdict": "refuse",
+   "text": "“sh” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "zsh",
+   "verdict": "refuse",
+   "text": "“zsh” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env",
+   "verdict": "refuse",
+   "text": "“env” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs",
+   "verdict": "refuse",
+   "text": "“xargs” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo",
+   "verdict": "refuse",
+   "text": "“sudo” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python",
+   "verdict": "refuse",
+   "text": "“python” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "node",
+   "verdict": "refuse",
+   "text": "“node” runs whatever it is given. Name what it runs too, as “node server.js”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "perl",
+   "verdict": "refuse",
+   "text": "“perl” runs whatever it is given. Name what it runs too, as “perl script.pl”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eval",
+   "verdict": "refuse",
+   "text": "“eval” runs whatever it is given. Name what it runs too, as “eval make”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "source",
+   "verdict": "refuse",
+   "text": "“source” runs whatever it is given. Name what it runs too, as “source ./env.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": ".",
+   "verdict": "refuse",
+   "text": "“.” runs whatever it is given. Name what it runs too, as “. ./env.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nohup",
+   "verdict": "refuse",
+   "text": "“nohup” runs whatever it is given. Name what it runs too, as “nohup ./server”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout",
+   "verdict": "refuse",
+   "text": "“timeout” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "osascript",
+   "verdict": "refuse",
+   "text": "“osascript” runs whatever it is given. Name what it runs too, as “osascript script.scpt”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3",
+   "verdict": "refuse",
+   "text": "“python3” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/bin/python3.12",
+   "verdict": "refuse",
+   "text": "“/usr/bin/python3.12” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -c",
+   "verdict": "refuse",
+   "text": "“python -c” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -m",
+   "verdict": "refuse",
+   "text": "“python -m” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -c",
+   "verdict": "refuse",
+   "text": "“bash -c” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env FOO=1",
+   "verdict": "refuse",
+   "text": "“env FOO=1” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 10",
+   "verdict": "refuse",
+   "text": "“timeout 10” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 1.5s",
+   "verdict": "refuse",
+   "text": "“timeout 1.5s” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -n 10",
+   "verdict": "refuse",
+   "text": "“nice -n 10” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -0",
+   "verdict": "refuse",
+   "text": "“xargs -0” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "zsh",
+   "verdict": "refuse",
+   "text": "“zsh” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+  },
+  {
+   "shell": "fish",
+   "prefix": "fish",
+   "verdict": "refuse",
+   "text": "“fish” runs whatever it is given. Name what it runs too, as “fish build.fish”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python manage.py check",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo apt update",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "node server.js",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls -la",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "cat",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "grep TODO",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "env make test",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status",
+   "verdict": "warn",
+   "text": "“git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "git -c",
+   "verdict": "warn",
+   "text": "“git -c” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "npm test",
+   "verdict": "warn",
+   "text": "“npm test” runs what package.json says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "find .",
+   "verdict": "warn",
+   "text": "“find .” can run other programs through its options (-exec)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "make",
+   "verdict": "warn",
+   "text": "“make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "cargo build",
+   "verdict": "warn",
+   "text": "“cargo build” runs build scripts of the project, and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "go test",
+   "verdict": "warn",
+   "text": "“go test” can run programs named in the project's files (go generate, go run), and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tar xf",
+   "verdict": "warn",
+   "text": "“tar xf” can run other programs through its options (--to-command, --use-compress-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rsync -a",
+   "verdict": "warn",
+   "text": "“rsync -a” can run other programs through its options (-e, --rsh)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ssh myserver",
+   "verdict": "warn",
+   "text": "“ssh myserver” can run any command on the other computer, and other programs through its options (-o ProxyCommand)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "npx eslint",
+   "verdict": "warn",
+   "text": "“npx eslint” runs a package by its name, also one it downloads first."
+  },
+  {
+   "shell": "bash",
+   "prefix": "docker ps",
+   "verdict": "warn",
+   "text": "“docker ps” can run any program in a container, with what it is given of this computer."
+  },
+  {
+   "shell": "bash",
+   "prefix": "git status;",
+   "verdict": "bad"
+  },
+  {
+   "shell": "bash",
+   "prefix": "'git' status",
+   "verdict": "bad"
+  },
+  {
+   "shell": "bash",
+   "prefix": "git $x",
+   "verdict": "bad"
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls ~",
+   "verdict": "bad"
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls\nrm",
+   "verdict": "bad"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell",
+   "verdict": "refuse",
+   "text": "“powershell” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "pwsh",
+   "verdict": "refuse",
+   "text": "“pwsh” runs whatever it is given. Name what it runs too, as “pwsh -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cmd",
+   "verdict": "refuse",
+   "text": "“cmd” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Invoke-Expression",
+   "verdict": "refuse",
+   "text": "“Invoke-Expression” runs whatever it is given. Name what it runs too, as “Invoke-Expression Get-Date”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Start-Process",
+   "verdict": "refuse",
+   "text": "“Start-Process” runs whatever it is given. Name what it runs too, as “Start-Process notepad”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "iex",
+   "verdict": "refuse",
+   "text": "“iex” runs whatever it is given. Name what it runs too, as “iex Get-Date”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "wsl",
+   "verdict": "refuse",
+   "text": "“wsl” runs whatever it is given. Name what it runs too, as “wsl ls”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell -File",
+   "verdict": "refuse",
+   "text": "“powershell -File” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cmd /c",
+   "verdict": "refuse",
+   "text": "“cmd /c” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "pwsh.exe",
+   "verdict": "refuse",
+   "text": "“pwsh.exe” runs whatever it is given. Name what it runs too, as “pwsh -File build.ps1”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Start-Process notepad",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "powershell -File build.ps1",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cmd /c build.cmd",
+   "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "git status",
+   "verdict": "warn",
+   "text": "“git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "npm.cmd test",
+   "verdict": "warn",
+   "text": "“npm.cmd test” runs what package.json says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem @x",
+   "verdict": "bad"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:\\Windows\\System32\\cmd.exe",
+   "verdict": "bad"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem %",
+   "verdict": "bad"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd",
+   "verdict": "refuse",
+   "text": "“cmd” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "start",
+   "verdict": "refuse",
+   "text": "“start” runs whatever it is given. Name what it runs too, as “start notepad”."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "call",
+   "verdict": "refuse",
+   "text": "“call” runs whatever it is given. Name what it runs too, as “call build.cmd”."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir",
+   "verdict": "ok"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "git status",
+   "verdict": "warn",
+   "text": "“git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir %x%",
+   "verdict": "bad"
+  }
+ ],
+ "decide": [
+  {
+   "name": "paused refuses, whatever the terms",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    },
+    "paused": true
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "paused"
+   }
+  },
+  {
+   "name": "cloned refuses, whatever the terms",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    },
+    "cloned": true
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "cloned"
+   }
+  },
+  {
+   "name": "off refuses",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "off"
+   }
+  },
+  {
+   "name": "ask every time asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant before its end allows",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant after its end asks",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766649999999
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant at its end asks (after its end)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766650000000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant for any command longer than 24 hours asks",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766736400000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant for any command of 24 hours allows",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766650000000,
+     "until": 1766736400000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant with prefixes of 30 days allows a command that matches",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git status --short",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant with prefixes longer than 30 days asks",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400001,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git status",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant with prefixes asks for a command that does not match",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git log",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant with prefixes asks for git status $(id)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git status $(id)",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant with prefixes asks for git push, which is flagged as well",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "git"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "git push origin main",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant with two prefixes allows a command that matches the second",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "git status",
+      "ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -la",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a flagged command under a standing grant asks (runs as administrator)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "sudo apt update",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a flagged command under a standing grant asks (a line that ends in &)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "sleep 30 &",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a flagged command under a chat grant asks (changes what starts on its own)",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "crontab -e",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a flagged command under a standing grant in PowerShell asks (Remove-Item -Recurse)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "Remove-Item C:\\work -Recurse",
+    "shell": "powershell",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a chat grant allows its chat and kind",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
+   }
+  },
+  {
+   "name": "a chat grant of another chat asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c2",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a chat grant of another kind asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "screen",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a chat grant after its end asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650000000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a chat grant does not turn on a kind that is off",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "off"
+   }
+  },
+  {
+   "name": "a tainted job under a standing grant asks",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1",
+    "tainted": [
+     "sandbox"
+    ]
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a tainted job under a chat grant is allowed",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1",
+    "tainted": [
+     "web"
+    ]
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
+   }
+  },
+  {
+   "name": "a tainted job under a standing grant and a chat grant is allowed by the chat grant",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1",
+    "tainted": [
+     "device",
+     "files"
+    ]
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
+   }
+  },
+  {
+   "name": "a job that read nothing from outside (tainted empty) runs under a standing grant",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls",
+    "shell": "bash",
+    "chat": "c1",
+    "tainted": []
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "PowerShell: a standing grant with the prefix Get-ChildItem allows Get-ChildItem -Force",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "Get-ChildItem"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "Get-ChildItem -Force",
+    "shell": "powershell",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "cmd: a standing grant with the prefix dir asks for dir & calc",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "prefixes": [
+      "dir"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "dir & calc",
+    "shell": "cmd",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "screen: a standing grant within 24 hours allows",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "screen",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "screen: a standing grant longer than 24 hours asks",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800001
+    }
+   },
+   "job": {
+    "kind": "screen",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "screen: off refuses",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "screen",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "off"
+   }
+  },
+  {
+   "name": "screen: the locked screen refuses, also under a standing grant",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "screen",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "locked": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "locked"
+   }
+  },
+  {
+   "name": "files: a standing grant of 30 days allows",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "files",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "files: a standing grant longer than 30 days asks",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769242000000
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "files",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "input: off refuses",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "off"
+   }
+  },
+  {
+   "name": "input: ask every time asks",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "ask"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "input: a step into a terminal while Run commands is off is refused",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "ls"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "terminal"
+   }
+  },
+  {
+   "name": "input: typing into a terminal under a standing grant asks when Run commands has prefixes only",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766736400000,
+     "prefixes": [
+      "git status"
+     ]
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "git status"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "input: typing into a terminal under standing grants for input and for any command is allowed",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "ls"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "input: typing into a terminal with a chat grant for input but not for commands asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "ask"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "input",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "ls"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "input: typing into a terminal with chat grants for input and commands is allowed",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "ask"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "input",
+     "until": 1766650900000
+    },
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "ls"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "chat"
+   }
+  },
+  {
+   "name": "input: typing a flagged command into a terminal under chat grants asks",
+   "terms": {
+    "commands": {
+     "scope": "ask"
+    },
+    "input": {
+     "scope": "ask"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "grants": [
+    {
+     "chat": "c1",
+     "kind": "input",
+     "until": 1766650900000
+    },
+    {
+     "chat": "c1",
+     "kind": "commands",
+     "until": 1766650900000
+    }
+   ],
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "terminal": true,
+    "typed": "sudo rm -rf /"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "input: the locked screen refuses",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox",
+    "locked": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "locked"
+   }
+  },
+  {
+   "name": "input: the secure desktop refuses",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox",
+    "secureDesktop": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "secure-desktop"
+   }
+  },
+  {
+   "name": "input: a window that runs as administrator refuses",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Registry Editor",
+    "elevated": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "elevated"
+   }
+  },
+  {
+   "name": "input: a blanked app refuses, also under a standing grant",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "1Password",
+    "blanked": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "blanked"
+   }
+  },
+  {
+   "name": "input: the client's own window refuses, also under a standing grant",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Sleutel client",
+    "own": true
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "own"
+   }
+  },
+  {
+   "name": "input: a standing grant only in some apps refuses another app",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "apps": [
+      "Firefox",
+      "Files"
+     ]
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Mail"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "not-in-apps"
+   }
+  },
+  {
+   "name": "input: a standing grant only in some apps allows one of them",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000,
+     "apps": [
+      "Firefox",
+      "Files"
+     ]
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "input: a step asked about in Firefox, with Terminal in front now, is refused as changed",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "ask"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Terminal",
+    "asked": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "refuse",
+    "reason": "changed"
+   }
+  },
+  {
+   "name": "input: a standing grant for 25 hours is longer than input may have, and asks",
+   "terms": {
+    "commands": {
+     "scope": "off"
+    },
+    "input": {
+     "scope": "allow",
+     "set": 1766642800000,
+     "until": 1766732800000
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "input",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "step": {
+    "app": "Firefox"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  }
+ ]
+}

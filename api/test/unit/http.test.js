@@ -258,3 +258,22 @@ test('a body of a known length is gathered into one buffer as it comes; one that
   more.emit('data', Buffer.from('{"a"')); more.emit('data', Buffer.from(':1}')); more.emit('end');
   assert.deepEqual(await got2, { a: 1 });
 });
+
+test('a body can be read with its bytes as they came, for a route that checks a signature over them (paired devices)', async () => {
+  const req = fakeReq(), got = createBodyReader(1000)(req, null, { raw: true }), sent = Buffer.from('{ "a" : 1,\n "t":"\\u00e9 é" }');
+  req.emit('data', sent.subarray(0, 5)); req.emit('data', sent.subarray(5)); req.emit('end');
+  const { body, bytes } = await got;
+  assert.deepEqual(body, { a: 1, t: 'é é' });
+  assert.ok(Buffer.isBuffer(bytes)); assert.ok(bytes.equals(sent), 'the bytes as sent, not the JSON written again');
+  const none = fakeReq(), empty = createBodyReader(1000)(none, null, { raw: true });
+  none.emit('end');
+  const e = await empty;
+  assert.deepEqual(e.body, {}); assert.equal(e.bytes.length, 0);
+  const named = fakeReq(); named.headers = { 'content-length': String(sent.length) };
+  const whole = createBodyReader(1000)(named, null, { raw: true });
+  named.emit('data', sent); named.emit('end');
+  assert.ok((await whole).bytes.equals(sent), 'also when the length was named');
+  const plain = fakeReq(), p = createBodyReader(1000)(plain);
+  plain.emit('data', sent); plain.emit('end');
+  assert.deepEqual(await p, { a: 1, t: 'é é' }, 'without the option, the body alone as before');
+});

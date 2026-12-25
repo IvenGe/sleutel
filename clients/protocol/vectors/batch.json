@@ -1,0 +1,213 @@
+{
+ "about": "How a batch of the mouse and keyboard goes (DESIGN device-control §2.3, §1.6), given what decide() said for each step and the answer to its one question: steps allowed run; at the first step that asks, one question covers it and every later step that asks; a No (or no answer) ends the batch; a refused step stops it. question: the steps the question names; steps: done, denied, timeout, refused:<reason> or not-done.",
+ "cases": [
+  {
+   "name": "every step allowed: nothing is asked",
+   "decisions": [
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    }
+   ],
+   "answer": null,
+   "out": {
+    "question": [],
+    "steps": [
+     "done",
+     "done",
+     "done"
+    ]
+   }
+  },
+  {
+   "name": "one question covers the first step that asks and every later one; allowed once, all run",
+   "decisions": [
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "ask"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "ask"
+    }
+   ],
+   "answer": "once",
+   "out": {
+    "question": [
+     1,
+     3
+    ],
+    "steps": [
+     "done",
+     "done",
+     "done",
+     "done"
+    ]
+   }
+  },
+  {
+   "name": "allowed for the chat: the same",
+   "decisions": [
+    {
+     "result": "ask"
+    },
+    {
+     "result": "ask"
+    }
+   ],
+   "answer": "chat",
+   "out": {
+    "question": [
+     0,
+     1
+    ],
+    "steps": [
+     "done",
+     "done"
+    ]
+   }
+  },
+  {
+   "name": "a No ends the batch: that step and the later ones are not done",
+   "decisions": [
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "ask"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "ask"
+    }
+   ],
+   "answer": "no",
+   "out": {
+    "question": [
+     1,
+     3
+    ],
+    "steps": [
+     "done",
+     "denied",
+     "not-done",
+     "not-done"
+    ]
+   }
+  },
+  {
+   "name": "nobody answered: a No",
+   "decisions": [
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "ask"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    }
+   ],
+   "answer": "timeout",
+   "out": {
+    "question": [
+     1
+    ],
+    "steps": [
+     "done",
+     "timeout",
+     "not-done"
+    ]
+   }
+  },
+  {
+   "name": "a step that is refused (the client's own window) stops the batch there",
+   "decisions": [
+    {
+     "result": "allow",
+     "via": "standing"
+    },
+    {
+     "result": "refuse",
+     "reason": "own"
+    },
+    {
+     "result": "allow",
+     "via": "standing"
+    }
+   ],
+   "answer": null,
+   "out": {
+    "question": [],
+    "steps": [
+     "done",
+     "refused:own",
+     "not-done"
+    ]
+   }
+  },
+  {
+   "name": "changed after the question: the batch stops, also before steps the question covered",
+   "decisions": [
+    {
+     "result": "ask"
+    },
+    {
+     "result": "refuse",
+     "reason": "changed"
+    },
+    {
+     "result": "ask"
+    }
+   ],
+   "answer": "once",
+   "out": {
+    "question": [
+     0,
+     2
+    ],
+    "steps": [
+     "done",
+     "refused:changed",
+     "not-done"
+    ]
+   }
+  },
+  {
+   "name": "a refused first step",
+   "decisions": [
+    {
+     "result": "refuse",
+     "reason": "blanked"
+    }
+   ],
+   "answer": null,
+   "out": {
+    "question": [],
+    "steps": [
+     "refused:blanked"
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,341 @@
+{
+ "about": "The device risk list (DESIGN device-control §2.3): commands that are asked about although a grant covers them. Read by the Go and Kotlin clients and by the page alike (PROTOCOL.md, The risk list). A help, not a guarantee: it only adds questions. A command meets a reason when one of its patterns matches anywhere in it. re is a regular expression in the dialect RE2, Java and JavaScript share (no lookaround, no back-references, no inline flags); flags is i (case does not matter) and/or m (^ and $ at every line). shells: the shell families it is for (posix: bash, sh, zsh, fish; powershell; cmd), all when it is left out. text is shown in the question: Sleutel asks although you allowed commands, because this command <text>.",
+ "reasons": [
+  {
+   "id": "admin",
+   "text": "runs as administrator",
+   "patterns": [
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(sudo|sudo-rs|doas|pkexec|gsudo|run0)([^A-Za-z0-9_.-]|$)",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[;&|(]|\\s)su(\\s|$)",
+     "flags": "m",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])runas([^A-Za-z0-9_.-]|$)",
+     "flags": "i"
+    },
+    {
+     "re": "Start-Process[^\\n]*-Verb\\s+'?\"?RunAs",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "startup",
+   "text": "changes what starts on its own",
+   "patterns": [
+    {
+     "re": "(^|[^A-Za-z0-9_.-])crontab([^A-Za-z0-9_.-]|$)"
+    },
+    {
+     "re": "(^|[;&|(]|\\s)at(\\s+-[A-Za-z]+)*\\s+(now|noon|midnight|teatime|tomorrow|[0-9])",
+     "flags": "mi",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(schtasks|Register-ScheduledTask|New-ScheduledTask|Set-ScheduledTask|Register-ScheduledJob)([^A-Za-z0-9_.-]|$)",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])systemd-run([^A-Za-z0-9_.-]|$)"
+    },
+    {
+     "re": "systemctl(\\s+--[a-z-]+)*\\s+(enable|link|edit|preset|reenable)\\b"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])launchctl([^A-Za-z0-9_.-]|$)"
+    },
+    {
+     "re": "autostart|LaunchAgents|LaunchDaemons|LoginItems|SMAppService",
+     "flags": "i"
+    },
+    {
+     "re": "Start Menu[\\\\/]Programs[\\\\/]Startup|shell:startup|CurrentVersion[\\\\/]Run|Winlogon|Image File Execution Options",
+     "flags": "i"
+    },
+    {
+     "re": "\\.(bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin|kshrc|cshrc|tcshrc|xprofile|xinitrc|xsession)\\b|\\.config/(fish|autostart|systemd)|/etc/(profile|rc\\.local|cron|systemd|init\\.d|xdg/autostart)"
+    },
+    {
+     "re": "\\$PROFILE\\b|Microsoft\\.PowerShell_profile\\.ps1",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(nohup|setsid|disown|daemonize|screen|tmux)([^A-Za-z0-9_.-]|$)",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^&])&[ \\t]*$",
+     "flags": "m",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Start-Job|sajb|Start-ThreadJob|Register-ObjectEvent|Register-WmiEvent|Register-CimIndicationEvent)([^A-Za-z0-9_.-]|$)",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "access",
+   "text": "changes who can sign in or connect",
+   "patterns": [
+    {
+     "re": "authorized_keys|\\.ssh[\\\\/]|ssh-keygen|ssh-copy-id|(^|[^A-Za-z0-9_.-])sshd([^A-Za-z0-9_.-]|$)"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(New-LocalUser|Set-LocalUser|Add-LocalGroupMember|Enable-LocalUser|Enable-PSRemoting|Set-MpPreference|Add-MpPreference|New-NetFirewallRule|Set-NetFirewallRule|Disable-NetFirewallRule)([^A-Za-z0-9_.-]|$)",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])net\\s+(user|localgroup)\\b|netsh\\s+(advfirewall|firewall|interface\\s+portproxy)",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(passwd|chpasswd|useradd|usermod|adduser|groupadd|visudo|ufw|iptables|nft|firewall-cmd)([^A-Za-z0-9_.-]|$)",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "/etc/(sudoers|passwd|shadow|group|ssh/)"
+    }
+   ]
+  },
+  {
+   "id": "runs-download",
+   "text": "runs code it downloads or decodes",
+   "patterns": [
+    {
+     "re": "\\|\\s*(sudo\\s+(-\\S+\\s+)*)?(env\\s+(\\S+=\\S*\\s+)*)?(/usr/bin/|/bin/)?(sh|bash|zsh|dash|ksh|fish|python[0-9.]*|perl|ruby|node|php|lua|osascript|source|\\.)(\\s|$)",
+     "flags": "m"
+    },
+    {
+     "re": "\\|\\s*&?\\s*(iex|Invoke-Expression|powershell|pwsh|cmd)\\b",
+     "flags": "i"
+    },
+    {
+     "re": "(^|\\s)-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s+[A-Za-z0-9+/=]{8,}",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\\.exe)?[^\\n]*\\s-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s",
+     "flags": "i"
+    },
+    {
+     "re": "base64\\s+(-[A-Za-z]*d|--decode)[^|\\n]*\\|",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(curl|wget|fetch|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^|\\n]*\\|",
+     "flags": "i"
+    },
+    {
+     "re": "(sh|bash|zsh)\\s+-c\\s+[\"']?\\$\\((curl|wget)",
+     "flags": "i",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(sh|bash|zsh|source|\\.)\\s+<\\(\\s*(curl|wget)",
+     "flags": "i",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "\\[(System\\.)?Convert\\]::FromBase64String|DownloadString|DownloadFile|Net\\.WebClient",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(certutil[^\\n]*-(urlcache|decode)|bitsadmin|mshta|regsvr32[^\\n]*/i:)",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "deletes",
+   "text": "deletes many files or a disk",
+   "patterns": [
+    {
+     "re": "(^|[^A-Za-z0-9_.-])rm\\s+(-\\S+\\s+)*(-[A-Za-z]*[rR][A-Za-z]*|--recursive)\\s+(-\\S+\\s+)*(--\\s+)?[\"']?(~|\\$HOME|\\$\\{HOME\\}|/|\\.|\\.\\.|\\*)/?\\*?[\"']?(\\s|;|&|\\||$)",
+     "flags": "m",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Remove-Item|rm|ri|del|erase|rd|rmdir)\\b[^\\n]*\\s-(Recurse|r)\\b",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(rd|rmdir|del|erase)\\b[^\\n]*\\s/s\\b",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(format\\s+[A-Za-z]:|Format-Volume|Clear-Disk|Initialize-Disk|diskpart|cipher\\s+/w)",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(mkfs(\\.[A-Za-z0-9]+)?|wipefs|shred|fdisk|sfdisk|parted|blkdiscard)([^A-Za-z0-9_.-]|$)",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])dd\\b[^\\n]*\\bof=/dev/",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "git\\s+(reset\\s+--hard|clean\\s+-[A-Za-z]*f|push\\s+[^\\n]*--force|branch\\s+-D)"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])dropdb\\b|\\bdrop\\s+(database|table|schema)\\b",
+     "flags": "i"
+    }
+   ]
+  },
+  {
+   "id": "system",
+   "text": "changes system settings",
+   "patterns": [
+    {
+     "re": "(^|[^A-Za-z0-9_.-])reg(\\.exe)?\\s+(add|delete|import|load|restore|copy)\\b",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Set-Item|New-Item|Remove-Item)\\b[^\\n]*(HKLM|HKCU|Registry)::?",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Set-ExecutionPolicy|bcdedit|Restart-Computer|Stop-Computer|Set-Service|Stop-Service|sc\\s+(config|delete|stop|create))\\b",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(shutdown|reboot|poweroff|halt)([^A-Za-z0-9_.-]|$)",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(chmod|chown|chgrp)\\s+(-[A-Za-z]*R[A-Za-z]*|--recursive)\\b",
+     "shells": [
+      "posix"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(icacls\\b[^\\n]*/(grant|setowner|reset)|takeown)",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(systemctl\\s+(--[a-z-]+\\s+)*(stop|disable|mask|isolate)|defaults\\s+write|csrutil|spctl|tccutil|nvram|sysctl\\s+-w|modprobe|insmod|rmmod)\\b",
+     "shells": [
+      "posix"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "out",
+   "text": "sends data out",
+   "patterns": [
+    {
+     "re": "\\bgit\\s+(push|send-email)\\b"
+    },
+    {
+     "re": "\\b(curl|wget|http|https|xh)\\b[^|;&\\n]*\\s(-X\\s*(POST|PUT|PATCH|DELETE)|--request[= ]\\s*(POST|PUT|PATCH|DELETE)|-d\\b|--data\\S*|-F\\b|--form\\S*|-T\\b|--upload-file|--post-data|--post-file|--body-data|--body-file|--method)",
+     "flags": "i"
+    },
+    {
+     "re": "\\b(scp|sftp|rsync|ssh|nc|ncat|netcat|telnet|ftp|lftp)\\s"
+    },
+    {
+     "re": "\\b(npm|pnpm|yarn)\\s+publish\\b|\\btwine\\s+upload\\b|\\bcargo\\s+publish\\b|\\bgh\\s+\\w+\\s+(create|merge|delete|close|edit|comment)\\b"
+    },
+    {
+     "re": "(Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)\\b[^\\n]*\\s-(Method\\s+'?\"?(Post|Put|Patch|Delete)|Body|InFile)\\b",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Send-MailMessage|Send-MgUserMail|Start-BitsTransfer)\\b",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "client",
+   "text": "changes the Sleutel client",
+   "patterns": [
+    {
+     "re": "sleutel-client|sleutel client|Sleutel%20client|\\.sleutel\\.desktop",
+     "flags": "i"
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(pkill|killall|kill|taskkill|Stop-Process|spps|tskill|wmic\\s+process)\\b[^\\n]*sleutel",
+     "flags": "i"
+    }
+   ]
+  }
+ ]
+}

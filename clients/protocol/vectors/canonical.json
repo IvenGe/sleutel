@@ -1,0 +1,139 @@
+{
+ "about": "The texts a Sleutel client signs (PROTOCOL.md, Signed requests). key is the public key (SPKI, base64) of a key pair made for these vectors and thrown away after signing; sig is its signature (DER ECDSA-SHA256, base64url) over text. A client signs with its own key: these check that its text is the same, and that its verify accepts what Node signs.",
+ "request": [
+  {
+   "name": "a poll",
+   "origin": "https://sleutel.example.org",
+   "device": "pd-k3m9q2x7v1c8a4tz",
+   "method": "POST",
+   "path": "/api/client/poll",
+   "time": 1766650000000,
+   "nonce": "00112233445566778899aabbccddeeff",
+   "run": "ffeeddccbbaa99887766554433221100",
+   "body": "{\"report\":{\"terms\":{\"commands\":\"ask\",\"screen\":\"off\",\"input\":\"off\",\"files\":\"off\"}},\"acked\":[]}",
+   "bodySha256": "452ee9e91a172b8a75c9c31a56586cd6de3398b61a30d90dd1ca37bc49992105",
+   "text": "SLEUTEL-CLIENT-2\nhttps://sleutel.example.org\npd-k3m9q2x7v1c8a4tz\nPOST\n/api/client/poll\n1766650000000\n00112233445566778899aabbccddeeff\nffeeddccbbaa99887766554433221100\n452ee9e91a172b8a75c9c31a56586cd6de3398b61a30d90dd1ca37bc49992105",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENgk07uQHTSUIDhexmZuWKO9mq/jpCGY2unwg7xVSzskhcYF1UPjybEYxDri4g8g2VgW3dezSpHewCylrW96dIw==",
+   "sig": "MEUCIA5dMpAs9ndCXWFzRRZrScQAkh9PjTi4-nBn297TLSMFAiEArlgOS7zuklcHNxl5kH41uO4uRVvhcSMViM9ESkLnRfs"
+  },
+  {
+   "name": "a result, with text that is not ASCII and HTML escapes as Go writes them",
+   "origin": "https://sleutel.example.org",
+   "device": "pd-k3m9q2x7v1c8a4tz",
+   "method": "POST",
+   "path": "/api/client/result",
+   "time": 1766650001234,
+   "nonce": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "run": "ffeeddccbbaa99887766554433221100",
+   "body": "{\"job\":\"j-3f9k2m8q\",\"status\":\"done\",\"decision\":\"once\",\"output\":{\"text\":\"café \\u003cb\\u003e €\",\"exit\":0,\"ms\":412}}",
+   "bodySha256": "868758e05918ff46c5ed63933dfa62c5174d4eb9cd56cfe79f81636cf9b3d861",
+   "text": "SLEUTEL-CLIENT-2\nhttps://sleutel.example.org\npd-k3m9q2x7v1c8a4tz\nPOST\n/api/client/result\n1766650001234\n0f1e2d3c4b5a69788796a5b4c3d2e1f0\nffeeddccbbaa99887766554433221100\n868758e05918ff46c5ed63933dfa62c5174d4eb9cd56cfe79f81636cf9b3d861",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECAOrmcHaTVxwgY7B7GloiYY/G4o1ezc9bfiH+eXphTYVjL0jdFs4R4XejOFA4syekYn0JUzkQwIRyHXpcNQ2hA==",
+   "sig": "MEUCIHOrwsUraUT0Z4A8Xi-9KWtlhGUuIea-Mk-edQb9DiORAiEAocET9Cmt5HGiWSNQ_EGfrzrd68TTLkY3nUhmhW7eSd4"
+  },
+  {
+   "name": "an empty body, on a server reached by plain http on its own port",
+   "origin": "http://127.0.0.1:8787",
+   "device": "pd-0123456789abcdef",
+   "method": "POST",
+   "path": "/api/client/bye",
+   "time": 1766650002000,
+   "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "run": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "body": "",
+   "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "text": "SLEUTEL-CLIENT-2\nhttp://127.0.0.1:8787\npd-0123456789abcdef\nPOST\n/api/client/bye\n1766650002000\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2xi9ZQs+SEt2PfzrP1n9R0VB5oNFgzNVB/VTeUOiMPjU7VF9DS+neIZXfk1+Ynj44A7vFjyJ7NRHTkQAVFvNgg==",
+   "sig": "MEYCIQD5nj5x1On2yveOHyeMb9LmhHlYEBbbLH9BcFhOdBFbKQIhALBjqgbsm-UTKFRPXWpI6nVTQNr8F7g1WaOTrQv5jeDm"
+  }
+ ],
+ "pair": [
+  {
+   "name": "a pairing",
+   "origin": "https://sleutel.example.org",
+   "code": "K7Q4M2XD",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnhvVHrSXJa12TZ8gYBlzoAviH8zDgmIpgxIPIPMkg/WaLFXuTWKrG2aoR95r/1C4/PVYwM+fZzVeAYbx3TKMAw==",
+   "text": "SLEUTEL-PAIR-2\nhttps://sleutel.example.org\nK7Q4M2XD\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnhvVHrSXJa12TZ8gYBlzoAviH8zDgmIpgxIPIPMkg/WaLFXuTWKrG2aoR95r/1C4/PVYwM+fZzVeAYbx3TKMAw==",
+   "sig": "MEYCIQDw4PJLjIfwpO3_Ujf1QZjfVwIXklNvQKHUQcL-HvJ9TgIhAMvD8RtAS27jeF9ek8fVfjGmO9T0IykmxaDs4sNQ7xZ-"
+  },
+  {
+   "name": "a pairing with a server on its own port",
+   "origin": "http://192.168.1.20:8787",
+   "code": "0123ABCD",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa5C1sxE0RAY0t/8YfV68fgjnH6whYUX30eMJCwtnKBZttU1XoOqxkSk7Hcpk09U1hJtXic0ijSoImDNO0S6y5g==",
+   "text": "SLEUTEL-PAIR-2\nhttp://192.168.1.20:8787\n0123ABCD\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa5C1sxE0RAY0t/8YfV68fgjnH6whYUX30eMJCwtnKBZttU1XoOqxkSk7Hcpk09U1hJtXic0ijSoImDNO0S6y5g==",
+   "sig": "MEUCIQD0RIu2o1r4dWW2NL7yAayMHyigwbYqzQCS1i8INoKKzAIgQtfg_PJWSic-P4GCRCu1VlTBJc3HzdtBZ2BtrVbd6MI"
+  }
+ ],
+ "rotate": [
+  {
+   "name": "a new key, its proof signed by the new key",
+   "origin": "https://sleutel.example.org",
+   "device": "pd-k3m9q2x7v1c8a4tz",
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOjMxUvwSSxAifDIPrL+G2j8YI1CVxrOkgdJBHAXgMbE50LPx+xtc6NsOc9D8lYfeFlbLKFNkWU8sb270IsH0Ww==",
+   "text": "SLEUTEL-ROTATE-2\nhttps://sleutel.example.org\npd-k3m9q2x7v1c8a4tz\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOjMxUvwSSxAifDIPrL+G2j8YI1CVxrOkgdJBHAXgMbE50LPx+xtc6NsOc9D8lYfeFlbLKFNkWU8sb270IsH0Ww==",
+   "sig": "MEUCIHboJDNqkyM0O1dSvFmUMjRlfxWNJul5BzxsDz7BpJSuAiEA3lXVqL9yzpr_f_rBkqZ2P05a_FMMFMIgKfZfosxAPuQ"
+  }
+ ],
+ "check": [
+  {
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJ9azDc6OSKeVLOKs8xDMm8OkUi+AT19im44e3TPlHwzstciw34h3St4hXMPmCLVpUBaulZjY19KtOTNNDFB9pw==",
+   "check": "258591"
+  },
+  {
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgYMh2iBU/Iar5G+ivIpwmAV/Qb5UlWBSFEkmhy2IKY4fAYm/Y3wyvlHQSMXG9w2+TbtJaX1JU7xL5sMaVpfHOw==",
+   "check": "050717"
+  },
+  {
+   "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAER83grMH4NoVcG3DabkGkAqeZEdVJv3dDE0i48WwFSyRu7xOtDIwrPBhNpG0kpPoOfHMvSTK3sGTXpggoxbl/MQ==",
+   "check": "012001"
+  }
+ ],
+ "code": [
+  {
+   "typed": "K7Q4-M2XD",
+   "code": "K7Q4M2XD",
+   "shown": "K7Q4-M2XD"
+  },
+  {
+   "typed": "k7q4-m2xd",
+   "code": "K7Q4M2XD",
+   "shown": "K7Q4-M2XD"
+  },
+  {
+   "typed": "K7Q4 M2XD",
+   "code": "K7Q4M2XD",
+   "shown": "K7Q4-M2XD"
+  },
+  {
+   "typed": " k7q4m2xd ",
+   "code": "K7Q4M2XD",
+   "shown": "K7Q4-M2XD"
+  },
+  {
+   "typed": "O1IL-oiLl",
+   "code": "01110111",
+   "shown": "0111-0111"
+  },
+  {
+   "typed": "K7Q4-M2X",
+   "code": ""
+  },
+  {
+   "typed": "K7Q4-M2XDX",
+   "code": ""
+  },
+  {
+   "typed": "K7Q4-M2XU",
+   "code": ""
+  },
+  {
+   "typed": "K7Q4_M2XD",
+   "code": ""
+  },
+  {
+   "typed": "",
+   "code": ""
+  }
+ ]
+}

@@ -1,7 +1,9 @@
 'use strict';
-// What every request goes through, in this order: the health check, the pages anyone may open, signing in, the
-// guard against other websites, opening the caller's account, and then the route that fits (or "Not found").
-// This is the only file that knows the order. It does not know what any route does.
+// What every request goes through, in this order: the health check, the pages anyone may open, the requests of paired
+// devices (/api/client/*: the guard against other websites, then the client gate, which checks the device's own
+// signature instead of a sign-in), signing in, the guard against other websites, opening the caller's account, and
+// then the route that fits (or "Not found"). This is the only file that knows the order. It does not know what any
+// route does.
 const { send } = require('./http');
 
 // The caller as far as the server can tell, for naming the version an old page wrote (sync-rules writerTag): its browser
@@ -21,13 +23,22 @@ function callerOf(req) {
 // publicPages: what is answered without signing in, each { under: start of the address, serve(res, pathname) }.
 // takesBytes(method, path): does the route that fits read raw bytes (router option {bytes: true})? A pure lookup, apart
 // from findRoute, so that the guard keeps its place before the account is opened.
-module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, publicPages, takesBytes = () => false }) {
+// clientGate: what answers paired devices without a sign-in, { under: '/client/', handle(ctx) } (paired.js). Cloudflare
+// Access lets /api/client/ through (a Bypass, README: Paired devices), so every request there proves itself with the
+// device's key instead; nothing else is answered without signing in. ctx: req, res, method, path (without /api),
+// pathname (as requested: what the device signed), body(opts) (readBody; {raw: true} gives the bytes too), reply, ua, addr.
+module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, publicPages, takesBytes = () => false, clientGate = null }) {
   return async function handle(req, res) {
     // Anyone can send any request line, also one that is no address at all ("GET //"): that is a bad request.
     let url; try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, { error: 'Bad request' }); }
     const p = url.pathname.replace(/^\/api/, '') || '/';
     if (p === '/health') return send(res, 200, { ok: true });
     if (req.method === 'GET') for (const page of publicPages) if (url.pathname.startsWith(page.under)) return page.serve(res, url.pathname);   // public: no sign-in
+    // Paired devices: no sign-in, but the same guard against other websites for everything but a GET (the version).
+    if (clientGate && p.startsWith(clientGate.under)) {
+      if (req.method !== 'GET' && (req.headers['x-sleutel'] !== '1' || !/^application\/json/.test(req.headers['content-type'] || ''))) return send(res, 403, { error: 'Missing X-Sleutel header' });
+      return clientGate.handle({ req, res, method: req.method, path: p, pathname: url.pathname, body: opts => readBody(req, res, opts), reply: (code, obj) => send(res, code, obj), ...callerOf(req) });
+    }
 
     let email;
     try { email = await whoIs(req.headers); }
