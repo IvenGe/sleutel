@@ -199,3 +199,27 @@ func TestCapshIsRefusedWhateverFollowsIt(t *testing.T) {
 	}
 	checkVerdicts(t, cases)
 }
+
+// env reads the value of -S and --split-string as words of its own, and runs the program they name: "env
+// --split-string=flock /tmp/l" runs flock, which runs whatever follows it. Before, a word with = was passed over as an
+// option that takes nothing, so that prefix was taken for 24 hours while "env -Sflock /tmp/l" was refused. Such a value
+// that names nothing, as an option of env ("env -S-i", "env -S-Ssh", which env reads as -S sh) or a word with =, does not
+// say what env runs: refused.
+func TestTheValueOfAnOptionThatRunsItIsWhatItRunsAlsoAfterAnEqualsSign(t *testing.T) {
+	checkVerdicts(t, []verdictCase{
+		{"bash", "env --split-string=flock /tmp/l", "refuse", false}, {"bash", "env --split-string=chroot /", "refuse", false},
+		{"bash", "env --split-string=sg users", "refuse", false}, {"bash", "env --split-string=sh", "refuse", false},
+		{"bash", "env -S=sh", "refuse", false}, {"bash", "env -S-Ssh", "refuse", false}, {"bash", "env -S-i", "refuse", false},
+		{"bash", "env --split-string=-i", "refuse", false}, {"bash", "env -S-uHOME", "refuse", false}, {"bash", "env -iS-i", "refuse", false},
+		{"bash", "env --split-string=", "refuse", false}, {"bash", "env --split-string=FOO=1", "refuse", false},
+		{"bash", "flock --command=sh /tmp/l", "refuse", false},
+		{"bash", "env --split-string=make test", "warn", false}, {"bash", "flock /tmp/l --command=make", "warn", false},
+		{"bash", "env --split-string=ls", "ok", false}, {"bash", "env -Sls", "ok", false},
+	})
+	if v := VerdictOf("env --split-string=make test", "bash"); v.Text != "“env --split-string=make test” runs what the Makefile says, and that file can be changed by other commands." {
+		t.Errorf("the warning of env --split-string=make test: %q", v.Text)
+	}
+	if v := VerdictOf("env --split-string=flock /tmp/l", "bash"); v.Text != "“env --split-string=flock /tmp/l” runs whatever it is given. Name what it runs too, as “env make test”." {
+		t.Errorf("the refusal of env --split-string=flock /tmp/l: %q", v.Text)
+	}
+}

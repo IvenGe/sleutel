@@ -166,14 +166,15 @@ type reading struct {
 
 // programsOf gives where the program that words[from] runs can stand, by its entry: the place it has in each reading of
 // the words, and missing when in some reading nothing stands there (PROTOCOL.md, Prefixes). An option under Runs is
-// followed by what it runs, one under Values takes the next word (also when it is under Flags too), one under Flags or
-// holding = does not; any other may take the next word or not, and both readings count. Under Clusters a word of short
-// options run together is read letter by letter (shortOptions), and under Numbers -10 is an option without a value. --
-// ends the options (unless the program permutes), then come the operands, and the first word after them that names
-// something is the program. A word that holds = is the program too (nice ./a=b/sh runs that shell), unless the program
-// sets a variable with it (env, sudo: Assigns) or gives what follows to a shell, which does so with NAME=value (eval,
-// watch: Evaluates); in PowerShell and cmd such a word is passed over. A program that permutes takes its options
-// anywhere on the line: only a word after an option under Runs is what it runs.
+// followed by what it runs, or runs its value when it is written with one (env --split-string=make; a value that names
+// nothing, as in env -S-i, does not say what it runs); one under Values takes the next word (also when it is under
+// Flags too), one under Flags or holding = does not; any other may take the next word or not, and both readings count.
+// Under Clusters a word of short options run together is read letter by letter (shortOptions), and under Numbers -10
+// is an option without a value. -- ends the options (unless the program permutes), then come the operands, and the
+// first word after them that names something is the program. A word that holds = is the program too (nice ./a=b/sh
+// runs that shell), unless the program sets a variable with it (env, sudo: Assigns) or gives what follows to a shell,
+// which does so with NAME=value (eval, watch: Evaluates); in PowerShell and cmd such a word is passed over. A program
+// that permutes takes its options anywhere on the line: only a word after an option under Runs is what it runs.
 func programsOf(words []string, from int, shell string, e protocol.Wrapper, names func(string) bool) (at []reading, missing bool) {
 	low := func(w string) string {
 		if windows(shell) {
@@ -192,6 +193,17 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 		ended     bool
 	}
 	seen, found := map[state]bool{}, map[reading]bool{}
+	// runsValue is what an option under Runs runs when its value is written with it (env -Smake, env
+	// --split-string=make): the value, when it names something. One that names nothing is read again by the program as
+	// words of its own (env -S-i is env -i, env -S-Ssh is env -S sh) or holds no program at all: what it runs is not
+	// plain from its words.
+	runsValue := func(pos int, value string) {
+		if value != "" && names(value) {
+			found[reading{pos, value}] = true
+		} else {
+			missing = true
+		}
+	}
 	var walk func(pos, need int, ended bool)
 	// shortOptions reads words[pos], short options run together (-oL, -iu, -lc), letter by letter. A letter under Flags
 	// is followed by the next letter; one under Runs by what it runs: the rest of the word (getopt) or the next word. One
@@ -205,7 +217,7 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 			switch {
 			case has(e.Runs, o):
 				if rest != "" && e.Clusters == "getopt" {
-					found[reading{pos, rest}] = true
+					runsValue(pos, rest)
 				} else if next < len(words) && names(words[next]) {
 					found[reading{at: next}] = true
 				} else {
@@ -254,6 +266,8 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 				}
 			case has(e.Values, w):
 				walk(pos+2, need, false)
+			case strings.Contains(w, "=") && has(e.Runs, w[:strings.Index(w, "=")]):
+				runsValue(pos, w[strings.Index(w, "=")+1:]) // env --split-string=make runs make
 			case strings.Contains(w, "=") || has(e.Flags, w) || (e.Numbers && niceness.MatchString(w)):
 				walk(pos+1, need, false)
 			case e.Clusters != "" && family(shell) == "posix" && len(w) > 2 && w[0] == '-' && w[1] != '-':

@@ -2472,6 +2472,89 @@
    "prefix": "env capsh --",
    "verdict": "refuse",
    "text": "“env capsh --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=flock /tmp/l",
+   "verdict": "refuse",
+   "text": "“env --split-string=flock /tmp/l” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=chroot /",
+   "verdict": "refuse",
+   "text": "“env --split-string=chroot /” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=sg users",
+   "verdict": "refuse",
+   "text": "“env --split-string=sg users” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=sh",
+   "verdict": "refuse",
+   "text": "“env --split-string=sh” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S=sh",
+   "verdict": "refuse",
+   "text": "“env -S=sh” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S-Ssh",
+   "verdict": "refuse",
+   "text": "“env -S-Ssh” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S-i",
+   "verdict": "refuse",
+   "text": "“env -S-i” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=-i",
+   "verdict": "refuse",
+   "text": "“env --split-string=-i” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S-uHOME",
+   "verdict": "refuse",
+   "text": "“env -S-uHOME” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=",
+   "verdict": "refuse",
+   "text": "“env --split-string=” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock --command=sh /tmp/l",
+   "verdict": "refuse",
+   "text": "“flock --command=sh /tmp/l” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=make test",
+   "verdict": "warn",
+   "text": "“env --split-string=make test” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flock /tmp/l --command=make",
+   "verdict": "warn",
+   "text": "“flock /tmp/l --command=make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-string=ls",
+   "verdict": "ok"
   }
  ],
  "decide": [

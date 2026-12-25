@@ -220,7 +220,10 @@ program's entry under `wrappers`:
 
 - The words after it are read in turn. An option is a word that starts with `-` or `+`, or `/` in PowerShell and cmd
   (there compared in lower case). An option under `runs` is followed by what it runs (`xterm -e make`, `python -m pip`,
-  `cmd /c dir`); one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
+  `cmd /c dir`); written with its value after `=` (`env --split-string=make`), or under `clusters` as the rest of its
+  word (`env -Smake`), it runs that value when the value names something, and a value that names nothing (`env -S-i`,
+  which env reads again as its own `-i`, `env --split-string=FOO=1`, an empty one) does not say what it runs: `refuse`;
+  one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
   also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none; any other option may take the
   next word or not, and both readings count. Under `clusters`, in bash, sh, zsh and fish, a word that starts with one
   `-` and holds more than one letter is short options run together, read letter by letter: a letter whose option (`-x`)

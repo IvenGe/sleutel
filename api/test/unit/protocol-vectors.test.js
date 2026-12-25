@@ -65,9 +65,10 @@ const assigns = (w, shell) => familyOf(shell) === 'posix' && /^[A-Za-z_][A-Za-z0
 const programAt = (words, shell) => { let k = 0; while (k < words.length && assigns(words[k], shell)) k++; return k; };
 // Where the program that words[from] runs can stand, by its entry: every reading of its words, { at } for the word at
 // that place, { at, rest } when it is the rest of the word at, written together with an option under runs (env -Smake),
-// or null for a reading in which nothing stands there. An option under runs is followed by what it runs, one under
-// values takes the next word (also when it is under flags too), one under flags or holding = does not; any other may
-// take the next word or not, and both readings count. Under clusters a word of short options run together is read letter
+// or null for a reading in which nothing stands there. An option under runs is followed by what it runs, or runs its
+// value when it is written with one (env --split-string=make; a value that names nothing, as in env -S-i, does not say
+// what it runs); one under values takes the next word (also when it is under flags too), one under flags or holding =
+// does not; any other may take the next word or not, and both readings count. Under clusters a word of short options run together is read letter
 // by letter (getopt's way or the shells'), and under numbers -10 is an option without a value. -- ends the options
 // (unless the program permutes), then come the operands, and the first word after them that names something is the
 // program. A word that holds = is the program too, unless the program sets a variable with it (assigns: env, sudo) or
@@ -80,6 +81,10 @@ function programsOf(words, from, shell, e) {
   const has = (list, w) => (list || []).some(x => low(x) === low(w));
   const option = w => /^[-+]/.test(w) || (windows(shell) && w.startsWith('/'));
   const found = r => out.set(r ? `${r.at} ${r.rest || ''}` : 'none', r);
+  // What an option under runs runs when its value is written with it (env -Smake, env --split-string=make): the value,
+  // when it names something; one that names nothing is read again by the program as its own words (env -S-i is env -i)
+  // or holds no program at all.
+  const runsValue = (pos, value) => found(value && names(value) ? { at: pos, rest: value } : null);
   // A word of short options run together, letter by letter: a letter under flags is followed by the next letter, one
   // under runs by what it runs (the rest of the word, getopt's way, or the next word), one under values by its value:
   // getopt's way the rest of the word or, when it is the last letter, the next word; the shells' way the next word, one
@@ -90,7 +95,7 @@ function programsOf(words, from, shell, e) {
     for (let k = 1; k < w.length; k++) {
       const o = '-' + w[k], rest = w.slice(k + 1);
       if (has(e.runs, o)) {
-        if (rest && e.clusters === 'getopt') found({ at: pos, rest });
+        if (rest && e.clusters === 'getopt') runsValue(pos, rest);
         else found(next < words.length && names(words[next]) ? { at: next } : null);
         return;
       }
@@ -116,6 +121,7 @@ function programsOf(words, from, shell, e) {
     if (!ended && option(w)) {
       if (has(e.runs, w)) { found(pos + 1 < words.length && names(words[pos + 1]) ? { at: pos + 1 } : null); return; }
       if (has(e.values, w)) return walk(pos + 2, need, false);
+      if (w.includes('=') && has(e.runs, w.slice(0, w.indexOf('=')))) return runsValue(pos, w.slice(w.indexOf('=') + 1));
       if (w.includes('=') || has(e.flags, w) || (e.numbers && /^-[-+]?[0-9]+$/.test(w))) return walk(pos + 1, need, false);
       if (e.clusters && familyOf(shell) === 'posix' && /^-[^-]./.test(w)) return shortOptions(pos, need);
       walk(pos + 1, need, false);
@@ -341,6 +347,12 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   assert.ok(ra.refuse.posix.includes('capsh') && !ra.wrappers.capsh && !ra.examples.capsh, 'capsh is refused whatever follows');
   for (const prefix of ['capsh', 'capsh --', 'capsh -- -c make']) {
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === 'refuse'), `${prefix}: refuse`);
+  }
+  // The value of an option under runs is what it runs also when it follows an equals sign (env --split-string=flock /tmp/l
+  // runs flock); a value written with such an option that names nothing (env -S-i, which env reads as its own -i) is refused.
+  for (const [prefix, verdict] of [['env --split-string=flock /tmp/l', 'refuse'], ['env --split-string=sh', 'refuse'], ['env --split-string=make test', 'warn'],
+    ['env -S-Ssh', 'refuse'], ['env -S-i', 'refuse'], ['env --split-string=ls', 'ok']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
   // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
   // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
