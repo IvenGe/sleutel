@@ -821,7 +821,9 @@ const chatsIn = local => (Array.isArray(local) ? local : isObj(local) && Array.i
 // after a restore from a backup). For each chat here the first row that holds:
 //   the list's revision (live or deleted) is below rev[id], or the chat is on neither list while this device had synced
 //     it (rev[id] or sig[id] set: today's notes know no revisions): the server went back or lost it. It counts as
-//     changed here (sig[id] goes), on the list's revision, or 0, and goes up in this round.
+//     changed here (sig[id] goes), on the list's revision, or 0, and goes up in this round. When the server still holds
+//     it and the copy here is not the one the notes name (nor a clean shortened copy of it), it is fetched first and
+//     merged: an older copy kept by a full storage never goes up over the newer one the server went back to.
 //   on neither list and never synced: new here, nothing to fetch; it goes up on 0.
 //   the copy is what was last synced (its signature is sig[id]): live on the list at most since, rev[id] is the list's
 //     revision; above since it has no base yet (rev[id] as it was) and the pull brings the newer copy. Deleted on the
@@ -845,7 +847,12 @@ export function p1Start(meta, local, list, ctx) {
     if (c.private || own(out.del, id)) continue;
     const L = live.has(id) ? live.get(id) : gone.get(id), mine = revAt(out.rev, id), synced = at(out.sig, id);
     if (L !== undefined ? mine !== undefined && L < mine : mine !== undefined || synced !== undefined) {
-      delete out.sig[id]; put(out.rev, id, L ?? 0); continue;
+      delete out.sig[id]; put(out.rev, id, L ?? 0);
+      // The server went back (put back from a backup): the copy here goes up again, but only when it is the one the notes
+      // say went up; an older copy (the storage was full, so the notes are newer than it) is fetched and merged first, so
+      // it never replaces the newer copy the server went back to.
+      if (L !== undefined && signature(tag, c) !== synced && !slimClean(c, m)) wanted.add(id);
+      continue;
     }
     if (L === undefined) continue;
     if (signature(tag, c) !== synced) { wanted.add(id); continue; }
@@ -876,9 +883,11 @@ export function p1Start(meta, local, list, ctx) {
 //     no readable chat of this id in rec.data        unreadable: nothing taken (status row 14)
 //   3 no copy here                                   take
 //   4 the copy here and rec.data sign the same       same: sig[id] and rev[id] set; nothing replaced (sync-echo-redraw)
-//   5 not forced, not shortened, unchanged here       take
-//     (sig is the copy's), and the server's copy
-//     grew from rev[id] (descends, 0 when unknown)
+//   5 not forced, unchanged here (sig is the copy's,  take
+//     or it is a shortened copy of the copy sig
+//     names that nothing changed since: slimClean),
+//     and the server's copy grew from rev[id]
+//     (descends, 0 when unknown)
 //   6 otherwise                                      merge: mergeChat without a base (a shortened copy given back its
 //                                                    attachments first, unslim); rev[id] = rec.rev. changed: the result
 //                                                    holds something the server's copy lacks, so it stays changed here
@@ -899,7 +908,10 @@ export function p1Incoming(local, rec, ctx) {
   if (!isObj(local)) { const chat = wire(r.data); return { action: 'take', chat, sig: signature(tag, chat) }; }
   const here = signature(tag, local);
   if (here === signature(tag, r.data)) return { action: 'same', sig: here };
-  if (!c.forced && !local._slim && c.sig === here && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {
+  // Unchanged here: the copy the notes say is synced, or the shortened copy of it (slimClean: _slim.of is that signature
+  // and nothing changed it since). Either takes the server's copy whole when it grew from what was known.
+  const clean = local._slim ? slimClean(local, { sig: { [id]: c.sig } }) : c.sig === here;
+  if (!c.forced && clean && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {
     const chat = wire(r.data);
     return { action: 'take', chat, sig: signature(tag, chat) };
   }

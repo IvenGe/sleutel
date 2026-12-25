@@ -389,3 +389,75 @@ test('notes marked stale name the signature only of the chats this browser keeps
   assert.deepEqual(sealed.onServer, ['chat-sealed', 'chat-sealed-new']);
   assert.deepEqual(sealed.after, ['chat-sealed', 'chat-sealed-new']);
 });
+
+// Repair, data-loss lens (seed 5169 of test/unit/sync-sim/p1 and the lens's probe B). A chat deleted here while the storage
+// refuses the chat list stays in the copy this browser keeps. Seen failing before the cure: once the server had the delete
+// the notes forgot it, and at the next start the chat was shown again and the start check took the copy, with no
+// signature, for one changed here (p1Tombstone keep), so the push sent it up again: deleted on no device ({here: [chat-x,
+// chat-y], onServer: [chat-x, chat-y]}). A delete still waiting in the notes was shown again the same way, and what the
+// person wrote into it was then removed with it.
+test('a chat deleted while the storage refuses the chat list is not shown again after a reload and stays deleted on the server, also while its delete still waits', LIMIT, () => {
+  const first = page(`
+    app.chats = [${JSON.stringify(chat('chat-x', 'Delete me.'))}, ${JSON.stringify(chat('chat-y', 'Keep me.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push();
+    refuse = k => k.endsWith('chats.v1');            // the storage is full: the chat list can no longer be written
+    app.chats = app.chats.filter(c => c.id !== 'chat-x'); SYNC.deleted(['chat-x']); saveChats(); await settled();
+    await SYNC.push(); await SYNC.pull(); await settled();
+    out.deleted = Object.keys(server.deleted); out.kept = chatsHere().map(c => c.id).sort();
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: ACCOUNT });
+  assert.deepEqual(first.deleted, ['chat-x'], 'the delete reached the server');
+  assert.deepEqual(first.kept, ['chat-x', 'chat-y'], 'the list this browser keeps still holds it');
+  const next = page(`
+    app.chats = chatsHere();
+    const started = SYNC.init(); out.shown = app.chats.map(c => c.id).sort(); await started;
+    await SYNC.push(); await SYNC.pull(); await settled();
+    out.here = app.chats.map(c => c.id).sort(); out.onServer = Object.keys(server.chats).sort(); out.deleted = Object.keys(server.deleted);
+    out.puts = server.bodies.filter(b => b.where === '/batch').map(b => (b.body.put || []).map(c => c.id)).flat();
+  `, { preload: first.store, server: first.server });
+  assert.deepEqual(next.shown, ['chat-y'], 'it is not shown again');
+  assert.deepEqual(next.here, ['chat-y']);
+  assert.deepEqual(next.onServer, ['chat-y'], 'it stays deleted on the server');
+  assert.deepEqual(next.puts, [], 'nothing goes up again');
+  // The delete has not reached the server yet (the tab was closed first): it is not shown either, and it goes at the start.
+  const waits = page(`
+    app.chats = [${JSON.stringify(chat('chat-x', 'Delete me.'))}, ${JSON.stringify(chat('chat-y', 'Keep me.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push();
+    refuse = k => k.endsWith('chats.v1');
+    app.chats = app.chats.filter(c => c.id !== 'chat-x'); SYNC.deleted(['chat-x']); saveChats();
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: ACCOUNT });
+  const after = page(`
+    app.chats = chatsHere();
+    const started = SYNC.init(); out.shown = app.chats.map(c => c.id).sort(); await started;
+    await SYNC.push(); await settled();
+    out.onServer = Object.keys(server.chats).sort(); out.deleted = Object.keys(server.deleted);
+  `, { preload: waits.store, server: waits.server });
+  assert.deepEqual(after.shown, ['chat-y'], 'a delete that waits is not shown again');
+  assert.deepEqual([after.onServer, after.deleted], [['chat-y'], ['chat-x']], 'and goes up at the start');
+});
+
+// Repair, upgrade-limits lens (the way back after a full storage, SYNC-DESIGN 10.1 step 2). While the chat list is behind,
+// the copy this browser keeps of a chat is older than the one the tab sent. Seen failing before the cure: the notes named
+// the newer copy's signature and a cursor past its revision, so today's page opened on them took the older stored copy for
+// a change made here, pulled nothing and sent it whole over the newer one. The notes now name each kept chat as this
+// browser keeps it, with a cursor no later than that copy: today's page sees it unchanged and pulls the newer one.
+test('while the chat list is behind, the notes name each chat this browser keeps as it keeps it, with a cursor that still brings the newer copy', LIMIT, () => {
+  const out = page(`
+    app.chats = [${JSON.stringify(chat('chat-a', 'First words.'))}, ${JSON.stringify(chat('chat-b', 'Other.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull();
+    const was = server.chats['chat-a'].rev;
+    refuse = k => k.endsWith('chats.v1');
+    app.chats[0] = { ...app.chats[0], messages: [...app.chats[0].messages, { role: 'user', content: [{ type: 'text', text: 'A LATER MESSAGE' }] }], updatedAt: 9 };
+    saveChats(); await SYNC.push(); await SYNC.pull(); await settled();
+    const kept = chatsHere().find(c => c.id === 'chat-a'), n = notes();
+    out.laterOnServer = JSON.stringify(server.chats['chat-a'].data).includes('A LATER MESSAGE');
+    out.keptHasIt = JSON.stringify(kept).includes('A LATER MESSAGE');
+    out.namesKept = n.sig['chat-a'] === rules.signature('', kept);
+    out.cursorBrings = n.since < server.chats['chat-a'].rev && n.since >= 0;
+    out.revKept = n.rev['chat-a'] === was;
+    refuse = () => false; saveChats(); await settled();
+    out.afterNamesTab = notes().sig['chat-a'] === rules.signature('', app.chats[0]);
+  `, { preload: ACCOUNT });
+  assert.deepEqual(out, { laterOnServer: true, keptHasIt: false, namesKept: true, cursorBrings: true, revKept: true, afterNamesTab: true });
+});

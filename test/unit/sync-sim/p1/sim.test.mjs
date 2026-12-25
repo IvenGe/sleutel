@@ -17,3 +17,18 @@ test(`P1 on the page's rules: ${N} random histories (seeds ${FIRST} to ${FIRST +
   // the histories reach what they are for: merges that keep both sides, deletes, restores, full storage, tasks
   for (const k of ['kept', 'deletes', 'restores', 'restarts', 'stale', 'slim', 'tasks']) assert.ok(stats[k] > N / 10, `${k}: ${stats[k]}`);
 });
+
+// Histories that broke a promise beyond the 300 above (the 12000-history run of the data-loss lens), kept checked by seed.
+// Seen failing before the repair: 4265 lost a title the same device had sent (p1Start row 1 sent an older stored copy over
+// the copy a restored server went back to); 3473 left a device's view different from the server (p1Incoming row 5 merged a
+// clean shortened copy without a base); 5169 lost a text written into a chat deleted here that the stored list still held
+// (the start showed it again); 2861, 3718 and 4033 are Release 1's restoreDeletes limit for a delete made before a restore
+// and sent after it, and 8637 a skill only a device that got an older storage back held, which the oracle now counts
+// (both limits of the history itself, not of the page: ./sim.mjs).
+test('P1 on the page\'s rules: the named histories 2861, 3473, 3718, 4033, 4265, 5169 and 8637 keep every promise', () => {
+  const broken = [];
+  for (const seed of [2861, 3473, 3718, 4033, 4265, 5169, 8637]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});

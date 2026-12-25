@@ -669,3 +669,62 @@ test('the status line: offline, held too big, a full store, a session that ended
   }, { MAX_CHAT_MB: '1' }).catch(e => { if (wrong.length) e.message += `\nThe line's words before: ${wrong.join('; ')}`; throw e; });
   assert.deepEqual(wrong, [], 'the line\'s words in each state');
 });
+
+/* ================= the repair of the lenses (data-loss) ================= */
+
+// Seen failing on the branch before the repair (the data-loss lens's probe B, 1a058cd): after the reload the deleted chat
+// was shown again and went up again, {kept: [chat-x, chat-y], shownAfterReload: [chat-x, chat-y], onServer: [chat-y,
+// chat-x], deleted: []}: the copy of the list this browser kept still held it, and the start took it for a chat changed
+// here (core/sync.js dropLeftovers and meta.left now; the unit test in test/unit/sync-local.test.js).
+test('a chat deleted while the storage is full stays deleted after a reload, here and on the server', async () => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await addOn(d, chat('chat-x', 'Old notes', 'Delete me later.'), chat('chat-y', 'Diary', 'Day one.'));
+    await until('both on the server', async () => { await roundOf(d); return onServerAll(a, ['chat-x', 'chat-y']); });
+    await fillUp(d, 2000);
+    // The person goes on writing in the diary: the chat list no longer fits (it goes to the server all the same).
+    await d.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'chat-y'); c.messages.push({ role: 'user', content: [{ type: 'text', text: 'Day two. '.repeat(3000) }] }); sl.saveChats(); });
+    await until('the diary on the server', async () => { await roundOf(d); const r = await probe.chatOnServer(a, 'chat-y'); return r && r.messages.length === 3; });
+    await d.sl(() => window.__sl.openChat('chat-x'));
+    await d.page.click('#topTitleBtn'); await d.page.click('.menu button:has-text("Delete")'); await d.page.click('#cfYes');
+    await until('the delete on the server', async () => { await roundOf(d); return (await deletedOn(a)).includes('chat-x'); });
+    for (let i = 0; i < 2; i++) await roundOf(d);
+    assert.deepEqual((await storedOn(d)).map(c => c.id).sort(), ['chat-x', 'chat-y'], 'the list this browser keeps still holds it');
+    await d.page.reload();
+    await d.page.waitForFunction(() => window.__sl && window.__sl.app && Array.isArray(window.__sl.app.chats) && window.__sl.sync.fresh());
+    await settle(d);
+    const shown = await d.page.evaluate(() => document.getElementById('chatList').innerText);
+    assert.ok(!(await d.sl(() => window.__sl.app.chats.some(c => c.id === 'chat-x'))), 'it is not here again');
+    assert.ok(!/Old notes/.test(shown), 'nor in the list of chats: ' + shown);
+    const copy = await probe.serverCopy(a);
+    assert.ok(!copy.chats.some(c => c.id === 'chat-x'), 'it stays deleted on the server');
+    assert.ok(copy.deleted.some(([id]) => id === 'chat-x'));
+  });
+});
+
+// Seen failing on the branch before the repair (the data-loss lens's probe A): {here: {title: 'Renamed on the phone',
+// asides: [{path: 'title', value: 'Holiday photos', why: 'no-base'}]}, serverAsides: [the same], puts: ['photos-one']}: a
+// shortened copy nothing changed here was merged without a base (p1Incoming row 5 left out every shortened copy), so the
+// device that changed nothing sent a write, and every device showed the old title kept aside.
+test('a shortened copy nothing changed here takes another device\'s new title: nothing is kept aside and this device sends nothing', async () => {
+  await withStack(async (a, device) => {
+    const d = await device();
+    await noFileStore(d);
+    const ids = ['photos-one', 'photos-two'];
+    await seedOn(a, [photoChat(ids[0], 'Holiday photos', 2.8e6), photoChat(ids[1], 'More photos', 2.8e6)]);
+    await until('both chats here and kept shortened', async () => { await roundOf(d); return (await storedOn(d)).filter(c => ids.includes(c.id) && c.slim).length === 2; });
+    await d.page.reload();
+    await d.page.waitForFunction(id => window.__sl && window.__sl.app && (window.__sl.app.chats || []).some(c => c.id === id && c._slim), ids[0]);
+    await settle(d);
+    const puts = [];
+    d.page.on('request', r => { if (/\/api\/batch$/.test(r.url())) { try { puts.push(...(JSON.parse(r.postData() || '{}').put || []).map(c => c.id)); } catch {} } });
+    await probe.asDevice(a, 'phone').editChat(ids[0], c => { c.title = 'Renamed on the phone'; c.updatedAt = Date.now(); });
+    await until('the new title here', async () => { await roundOf(d); return (await d.sl(id => window.__sl.app.chats.find(c => c.id === id).title, ids[0])) === 'Renamed on the phone'; });
+    await settle(d);
+    const here = await d.sl(id => window.__sl.app.chats.find(x => x.id === id).asides || [], ids[0]);
+    const server = await probe.chatOnServer(a, ids[0]);
+    assert.deepEqual(here, [], 'nothing is kept aside here');
+    assert.deepEqual((server && server.asides) || [], [], 'nor on the server');
+    assert.deepEqual(puts, [], 'this device, which changed nothing, sends nothing');
+  });
+});

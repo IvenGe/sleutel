@@ -66,6 +66,24 @@ test('p1Start row 1: a chat this device had synced that is in neither list: the 
   same(again.meta.rev, { a: 0 }); same(again.fetchIds, []);
 });
 
+// Repair, data-loss lens (decision 9a, seed 4265 of test/unit/sync-sim/p1/sim.mjs). Seen failing before the cure: fetchIds
+// was [] and p1Push sent the older copy ('New chat') on the restored revision, over the newer one the server went back to.
+// A device whose storage was full keeps an older copy; its notes (marked stale) say the newer copy went up at 200. The
+// server is then put back from a backup holding that newer copy at 100: the copy here is not the one the notes name, so it
+// is fetched and merged first instead of being sent over the server's.
+test('p1Start row 1: the server went back and the copy here is not the one the notes say went up: it is fetched and merged, not sent over the server\'s copy', async () => {
+  const r = await rules();
+  const newer = chat('x', ['a'], { title: 'Newer title', updatedAt: 2 }), older = chat('x', ['a'], { title: 'New chat', updatedAt: 1 });
+  const meta = notes(r, 300, [[newer, 200]], { stale: { at: 1, parts: ['chats'] } });
+  const out = start(r, meta, [older], list([['x', 100]], { boot: 'b2' }), { lockTag: '' });
+  same(out.fetchIds, ['x'], 'the server\'s copy is fetched first');
+  is(out.meta.rev.x, 100); is(out.meta.sig.x, undefined);
+  // The copy that the notes name is still sent again without a fetch (the rule above, unchanged).
+  const again = start(r, notes(r, 300, [[newer, 200]]), [newer], list([['x', 100]], { boot: 'b2' }), { lockTag: '' });
+  same(again.fetchIds, []);
+  same(r.p1Push([newer], again.meta, { maxChat: 1e7 }, () => false, { lockTag: '' }).put.map(c => c.title), ['Newer title']);
+});
+
 test('p1Start row 2: the copy is what was last synced: its revision is the list\'s when that is at most since; above since it has no base yet', async () => {
   const r = await rules();
   const a = chat('a', ['q', 'a']), b = chat('b', ['q', 'b']);
@@ -292,6 +310,26 @@ test('p1Incoming row 6: a shortened copy is given its attachments back first (sl
   is(out.action, 'merge'); is(out.changed, true);
   assert.ok(holds(out.chat, 'and this one?')); assert.ok(holds(out.chat.messages[0], 'AAAA'), 'the attachment came back');
   is('_slim' in out.chat, false);
+});
+
+// Repair, data-loss lens (decision 9a, seed 3473). Seen failing before the cure: action 'merge' with the old title and the
+// pin kept aside as 'no-base', and changed, so a device that changed nothing sent a write and every device showed
+// 'Kept aside: 1'. A shortened copy that nothing changed here (_slim.of is the noted signature, as p1Push and p1Tombstone
+// read it through slimClean) takes the server's newer copy whole by row 5, as an unshortened one does.
+test('p1Incoming row 5: a shortened copy nothing changed here takes the server\'s newer copy, without asides or a write', async () => {
+  const r = await rules();
+  const synced = chat('y', ['q', { role: 'user', content: [{ type: 'text', text: 'pic' }, { type: 'image', fileName: 'p.png', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(400000) } }] }], { title: 'Old title', pinned: true });
+  const slim = r.slimChat(synced, { lockTag: '' });
+  assert.ok(slim._slim && slim._slim.of === sig(r, synced), 'slimChat marks the copy with what it was made from');
+  const theirs = { ...synced, title: 'Renamed elsewhere', pinned: false, updatedAt: 5 };
+  const res = inc(r, slim, { id: 'y', rev: 20, hist: [[10, 'h'], [20, 'h2']], data: theirs }, { sig: sig(r, synced), rev: 10 });
+  is(res.action, 'take', JSON.stringify({ action: res.action, asides: (res.chat || {}).asides }));
+  same(res.chat, theirs); is(res.sig, sig(r, theirs));
+  // Written on since it was shortened: merged, as before (row 6).
+  const written = { ...copy(slim), messages: [...copy(slim).messages, msg('user', 'added here')] };
+  is(inc(r, written, { id: 'y', rev: 20, hist: [[10, 'h'], [20, 'h2']], data: theirs }, { sig: sig(r, synced), rev: 10 }).action, 'merge');
+  // Not grown from what was known (the server went back): merged, as before.
+  is(inc(r, slim, { id: 'y', rev: 20, hist: [[20, 'h2']], data: theirs }, { sig: sig(r, synced), rev: 10 }).action, 'merge');
 });
 
 test('p1Incoming: a chat deleted here (ctx.del) is not taken back from a pull; its own write moves the delete\'s base', async () => {
@@ -1540,4 +1578,31 @@ test('the engine: a shortened copy the server holds no record of goes up as it i
   same(out.travels, [], 'without the mark, as a chat travels');
   same(out.rev, [true, true]);
   same(out.asked, { chats: 0, deletes: 0, docs: 0 });
+});
+
+// Repair, data-loss lens (decision 9e, G1's open risk). A shortened copy changed here whose record on the server this page
+// cannot read (sealed under another passphrase, or a chat of another shape that isChat refuses) went to needIds at every
+// pass; the fetch brought 'unreadable', the next pass asked again, and after four passes pushChats ended without a batch.
+// Seen failing before the cure: {onServer: [gone-1, odd-1], status {chats: 2, deletes: 1}}: the new chat never went up and
+// the delete never went, round after round. It is now asked for once per push; the other chats and the deletes go.
+test('the engine: a shortened copy whose server record cannot be read here does not hold back the other chats and the deletes', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init();
+    app.chats.unshift(chatNamed('gone-1', 'To delete'), chatNamed('odd-1', 'Odd one')); saveChats(); await SYNC.push();
+    // The server's copy of odd-1 is now one this page cannot read (content a text where a list is expected).
+    server.chats['odd-1'] = { rev: ++server.rev, data: { id: 'odd-1', title: 'Odd one', messages: [{ role: 'user', content: 'a string' }] } };
+    await SYNC.pull();
+    // This browser keeps odd-1 shortened, and a line was added to it here; then a new chat and a delete.
+    const i = app.chats.findIndex(c => c.id === 'odd-1');
+    app.chats[i] = { ...app.chats[i], _slim: true, messages: [...app.chats[i].messages, { role: 'user', content: [{ type: 'text', text: 'added here' }] }] };
+    app.chats.unshift(chatNamed('new-1', 'Written after')); saveChats();
+    app.chats = app.chats.filter(c => c.id !== 'gone-1'); SYNC.deleted(['gone-1']); saveChats();
+    for (let k = 0; k < 3; k++) { await SYNC.push(); await SYNC.pull(); }
+    out.puts = server.bodies.filter(b => b.where === '/batch').map(b => (b.body.put || []).map(c => c.id)).flat();
+    out.dels = server.bodies.filter(b => b.where === '/batch').map(b => b.body.del || []).flat();
+    out.oddSent = out.puts.includes('odd-1') && server.bodies.some(b => b.where === '/batch' && (b.body.put || []).some(c => c.id === 'odd-1' && c._slim));
+  `);
+  assert.ok(out.puts.includes('new-1'), 'the new chat reached the server: ' + JSON.stringify(out));
+  assert.ok(out.dels.includes('gone-1'), 'the delete went (this pretend server answers no revision for it, so it is sent again)');
+  is(out.oddSent, false, 'the shortened copy is never sent as it is');
 });

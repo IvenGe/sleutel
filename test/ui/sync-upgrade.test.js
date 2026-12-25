@@ -543,7 +543,34 @@ test('the way back after this page\'s storage filled up: today\'s page, opened o
     await reopen(a); await settle(a);
     assert.deepEqual((await deletedOn(s)).filter(id => /^full-/.test(id)), [], 'nothing is deleted on the server');
     assert.ok(await onServerAll(s, [...old, 'full-new']), 'every chat is on the server');
-    assert.deepEqual((await hereOn(a)).map(x => x.id).filter(id => /^full-/.test(id)).sort(), old, 'today\'s page holds what this browser kept');
+    assert.deepEqual((await hereOn(a)).map(x => x.id).filter(id => /^full-/.test(id)).sort(), [...old, 'full-new'].sort(),
+      'today\'s page holds every chat: the one this browser could not keep comes from the server');
+  });
+});
+
+// Seen failing on the branch before the repair (the upgrade-limits lens's probe): the server's full-old-1 lost 'A LATER
+// MESSAGE'. While the list was behind, the notes named the newer copy's signature and a cursor past its revision, so
+// today's page took the older copy this browser kept for a change made here and sent it whole over the newer one. The
+// test above changed with the cure: today's page now also gets the chat this browser could not keep (SYNC-DESIGN 11.2(2)).
+test('the way back after this page\'s storage filled up, with a kept chat written on afterwards: its newer text stays on the server', needsToday, async () => {
+  await withSite({ server: UNDER, page: UNDER }, async s => {
+    const a = await device(s);
+    const old = ['full-old-1', 'full-old-2', 'full-old-3'];
+    await addOn(a, ...old.map(id => chat(id, 'Before ' + id, words(50000))));
+    await until('the chats on the server', async () => { await round(a); return onServerAll(s, old); });
+    await fillUp(a, 120000);
+    await addOn(a, chat('full-new', 'Made as the storage filled', words(200000)));
+    await until('the new chat on the server', async () => { await round(a); return !!(await serverChat(s, 'full-new')); });
+    await lineOn(a, 'full-old-1', 'A LATER MESSAGE');
+    await until('the later message on the server', async () => { await round(a); return (await serverText(s, 'full-old-1')).includes('A LATER MESSAGE'); });
+    assert.ok(!(await storedOn(a)).find(c => c.id === 'full-old-1').text.includes('A LATER MESSAGE'), 'this browser keeps the older copy');
+    await lastPull(a); await closeTab(a);
+    await s.update({ server: today(), page: today() });
+    await reopen(a); await settle(a);
+    assert.ok((await serverText(s, 'full-old-1')).includes('A LATER MESSAGE'), 'the newer text stays on the server');
+    const here = (await hereOn(a)).find(x => x.id === 'full-old-1');
+    assert.ok(here && here.text.includes('A LATER MESSAGE'), 'and today\'s page has it');
+    assert.deepEqual((await deletedOn(s)).filter(id => /^full-/.test(id)), [], 'nothing is deleted on the server');
   });
 });
 

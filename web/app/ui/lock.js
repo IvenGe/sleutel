@@ -399,6 +399,7 @@ async function openHere(key) {
   if (!v && synced()) SYNC.forgetSynced();
   app.vaultKey = key; vaultOpened(raw);
   app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : [];
+  if (synced()) SYNC.dropLeftovers();                // a chat deleted here that the vault still holds is not shown again
   Object.assign(S, secretsFrom(data));
   placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
   // A reply that was being written when the page was left is no longer on its way. A message that is no object (a chat of

@@ -148,7 +148,7 @@ prun() {
   printf '%-84s %s unit tests, %s probes, %s of 300 histories fail: %s\n' "$name" "$1" "$2" "$3" "$verdict"
   rm -rf "$dir"
 }
-prun "p1Incoming row 5 takes the server's copy without asking whether it grew from this one" "if (!c.forced && !local._slim && c.sig === here && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {" "if (!c.forced && !local._slim && c.sig === here) {"
+prun "p1Incoming row 5 takes the server's copy without asking whether it grew from this one" "if (!c.forced && clean && descends(Number.isFinite(c.rev) ? c.rev : 0, r)) {" "if (!c.forced && clean) {"
 prun "p1Tombstone removes a copy changed here" "if (signature(tagOf(ctx), local) === at(m.sig, id) || slimClean(local, m)) return { action: 'remove' };" "return { action: 'remove' };"
 prun "p1Push sends every chat without its base (0)" "const rev = revAt(m.rev, id) ?? 0, n = memo(x, 'bytes', () => sizeOf(x))" "const rev = 0, n = memo(x, 'bytes', () => sizeOf(x))"
 prun "mergeChat keeps theirs' tail where the conversations fork, not both as versions" "else { messages = fork(M, T, p, !!ctx && ctx.shown === 'theirs'); notes.push({ code: 'forked', at: p }); }" "else { messages = T; notes.push({ code: 'forked', at: p }); }"

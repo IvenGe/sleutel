@@ -62,7 +62,11 @@ export class P1Device {
     this.history.push(this.disk);
     if (this.history.length > 40) this.history.splice(1, 1);
   }
-  reload(snapshot) { this.mem = clone(snapshot || this.disk); this.disk = clone(this.mem); this.busy.clear(); this.newTab(); }
+  reload(snapshot) {
+    this.mem = clone(snapshot || this.disk); this.disk = clone(this.mem); this.busy.clear(); this.newTab();
+    // as the engine's start (core/sync.js dropLeftovers): a chat deleted here that the stored list still holds is not shown
+    this.mem.chats = this.mem.chats.filter(c => !own(this.mem.meta.del, c.id));
+  }
 
   /* ---- requests ---- */
   call(fn) {

@@ -39,7 +39,7 @@ const at = (o, k) => (own(o, k) ? o[k] : undefined);
 const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
 const notesOf = m => {
   const n = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, isObj(m) ? m : {});
-  for (const k of ['sig', 'rev', 'del', 'held']) if (!isObj(n[k])) n[k] = {};
+  for (const k of ['sig', 'rev', 'del', 'held', 'left']) if (!isObj(n[k])) n[k] = {};
   return n;
 };
 let meta = notesOf(read(LS_SYNC, {}));
@@ -64,20 +64,29 @@ function staleMark() {
   return parts.size ? { at: behind.size ? behindSince : pendingSince, parts: [...parts].sort() } : undefined;
 }
 // The chats the copy in this browser holds (the ids the last write of the chats, or of the vault, told; at the start the
-// chats it was read from), null while not known. While that copy is behind, the notes name the signature only of those:
-// today's page takes a chat its notes name and its list lacks for deleted here, so opened on these notes (the way back of
-// an update, SYNC-DESIGN 10.1 step 2) it would delete on the server a chat this tab sent but the storage could not keep.
-// The start check on them reads no signature of a chat that is not here (p1Start: it comes back by the list).
-let storedIds = null;
-const keptHere = () => { if (storedIds === null) storedIds = new Set(app.chats.filter(c => !c.private).map(c => c.id)); };
-const storedSig = () => {
-  if (storedIds === null) return meta.sig;
-  const o = {};
-  for (const id of Object.keys(meta.sig)) if (storedIds.has(id)) put(o, id, meta.sig[id]);
-  return o;
-};
+// chats it was read from), null while not known. keptAs: the notes' cursor, signatures and revisions as they were last
+// written while the chats were not behind (or read at the start), which name the chats as that copy holds them. While the
+// copy of the chats is behind, the notes name each chat it holds as it was then, with a cursor no later, and no
+// signature of a chat it does not hold. Today's page opened on these notes (the way back of an update, SYNC-DESIGN 10.1
+// step 2) takes a chat its notes name and its list lacks for deleted here, and an older copy here whose signature is not
+// the noted one for a change made here, which it sends over the newer one; on these notes it does neither, and its pull
+// brings the newer copies. The start check reads them the same way (p1Start: a chat that is not here comes back by the list).
+let storedIds = null, keptAs = null;
+const chatsBehind = () => behind.has('chats') || behind.has('vault') || vaultPending;
+const keepNotes = () => { keptAs = { since: meta.since || 0, sig: { ...meta.sig }, rev: { ...meta.rev } }; };
+const keptHere = () => { if (storedIds === null) { storedIds = new Set(app.chats.filter(c => !c.private).map(c => c.id)); keepNotes(); } };
+function storedNotes() {
+  if (storedIds === null || !keptAs) return {};
+  const sig = {}, rev = { ...meta.rev };
+  for (const id of storedIds) {
+    if (own(keptAs.sig, id)) put(sig, id, keptAs.sig[id]);
+    if (own(keptAs.rev, id)) put(rev, id, keptAs.rev[id]); else delete rev[id];
+  }
+  return { sig, rev, since: Math.min(meta.since || 0, keptAs.since) };
+}
 function saveMeta() {
-  const mark = staleMark(), notes = mark ? { ...meta, stale: mark, sig: storedSig() } : meta;
+  const mark = staleMark(), notes = mark ? { ...meta, stale: mark, ...(chatsBehind() ? storedNotes() : {}) } : meta;
+  if (!chatsBehind()) keepNotes();
   try { localStorage.setItem(LS_SYNC, JSON.stringify(notes)); staleWritten = !!mark; return; } catch {}
   // The notes do not fit either: the mark goes at least into the notes this browser has, which are no newer than what it
   // keeps (a few bytes more).
@@ -91,9 +100,14 @@ function saveMeta() {
 let shortened = new Set(), vaultWhy = '';
 listen('local-store', (part, kept, what, ids) => {
   const was = behind.size, wasWhy = vaultWhy;
-  if ((part === 'chats' || part === 'vault') && Array.isArray(ids)) storedIds = new Set(ids);
+  let leftGone = false;
+  if ((part === 'chats' || part === 'vault') && Array.isArray(ids)) {
+    storedIds = new Set(ids);
+    // A write of the chats landed: the copy here no longer holds a chat deleted here while it was behind (meta.left).
+    if (Object.keys(meta.left).length) { meta.left = {}; leftGone = true; }
+  }
   if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(what) ? what : []);
-  if (part === 'vault' && kept === 'pending') { if (!vaultPending) pendingSince = Date.now(); vaultPending = true; return; }
+  if (part === 'vault' && kept === 'pending') { if (!vaultPending) pendingSince = Date.now(); vaultPending = true; if (leftGone) saveMeta(); return; }
   if (part === 'vault') { vaultPending = false; vaultWhy = kept === 'none' && typeof what === 'string' ? what : ''; }
   if (kept === 'none') { if (!was) behindSince = Date.now(); behind.add(part); }
   else {
@@ -102,6 +116,7 @@ listen('local-store', (part, kept, what, ids) => {
     if (part === 'vault' && kept === 'all') { behind.delete('chats'); behind.delete('projects'); shortened = new Set(); }
   }
   if (behind.size !== was) { saveMeta(); emit('sync-counts-changed'); }
+  else if (leftGone) saveMeta();
   else if (vaultWhy !== wasWhy) emit('sync-counts-changed');
   else if (staleWritten && !staleMark()) saveMeta();             // the notes say stale, and are no longer
 });
@@ -230,8 +245,21 @@ listen('chat-opened', id => {
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
 
+// The chats the person deleted here that the copy in this browser may still hold (a write of it was refused): the deletes
+// waiting to go (meta.del) and those the server took while that copy was behind (meta.left). They are never shown again,
+// and so the start check never takes such a copy for one changed here (p1Tombstone keep), which would bring it back on
+// every device. The page reads the chats before the engine starts (and the vault at the unlock: ui/lock.js).
+function dropLeftovers() {
+  const gone = c => own(meta.del, c.id) || own(meta.left, c.id);
+  if (!Array.isArray(app.chats) || !app.chats.some(gone)) return;
+  const ids = app.chats.filter(gone).map(c => c.id);
+  app.chats = app.chats.filter(c => !gone(c));
+  if (ids.includes(app.currentId)) app.currentId = null;
+  emit('data-changed', ids);
+}
 async function init() {
   if (location.protocol === 'file:') { setState('local'); return; }
+  dropLeftovers();
   let me;
   try { me = await api('GET', '/me'); }
   catch (e) { setState(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
@@ -1064,10 +1092,14 @@ function resendTaskChatsSealed() {
 async function pushChats() {
   // The notices of the answers (a delete met a newer copy: the chat comes back) are told once the chat is here again.
   const later = [], tellLater = () => later.splice(0).forEach(tell);
+  // A shortened copy is asked for once in a push: one that the fetch could not give back (its record on the server cannot
+  // be read here) stays out of the puts (p1Push), and the other chats and the deletes still go.
+  const askedFor = new Set();
   for (let pass = 0; pass < 4; pass++) {
     const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
-    if (p.needIds.length) { for (const id of p.needIds) wanted.add(id); if (!(await fetchAll())) return false; continue; }
+    const need = p.needIds.filter(id => !askedFor.has(id));
+    if (need.length) { for (const id of need) { wanted.add(id); askedFor.add(id); } if (!(await fetchAll())) return false; continue; }
     for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
     for (const id of toldTooBig) if (p.held[id] !== 'too-big' && !busy(id)) toldTooBig.delete(id);
     if (!p.steps.length) return true;
@@ -1091,6 +1123,9 @@ async function pushChats() {
       later.push(...a.notices);
       // A chat the person deleted while it was on its way: its delete is of the revision it just got.
       for (const id of sent) if (removed.has(id) && !app.chats.some(c => c.id === id) && Number.isFinite(at(meta.rev, id))) put(meta.del, id, meta.rev[id]);
+      // A delete the server took while the copy in this browser still holds the chat: it stays a leftover there (meta.left).
+      const took = answer.status === 200 && isObj(answer.body) && isObj(answer.body.revs) ? answer.body.revs : {};
+      for (const id of step.del) if (own(took, id) && !own(meta.del, id) && (storedIds !== null ? storedIds.has(id) : !!staleMark())) put(meta.left, id, 1);
       for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
       saveMeta();
       if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw Object.assign(stopped('offline'), { refused: true }); }
@@ -1445,4 +1480,4 @@ export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsen
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash, restore, tabs: tabsHere,
-  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses };
+  lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses, dropLeftovers };

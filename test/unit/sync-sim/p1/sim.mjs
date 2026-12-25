@@ -54,6 +54,9 @@ export function history(seed, { trace } = {}) {
       + devs.filter(x => x !== d).map(x => JSON.stringify(x.mem.chats) + JSON.stringify(x.mem.S) + JSON.stringify(x.disk.chats) + JSON.stringify(x.disk.S)).join('');
     for (const t of tokensOf(d.mem.chats) .concat(tokensOf(d.mem.S))) if (!keep.includes(t)) mayBeGone.add(t);
     for (const c of d.chats) if (server.index().chats[c.id] === undefined && !(snap.chats || []).some(x => x.id === c.id) && !devs.some(x => x !== d && x.chat(c.id))) lostInRestore.add(c.id);
+    // so is a skill only it held
+    const skillIn = (S, id) => ((S && S.skills) || []).some(x => x.id === id);
+    for (const sk of (d.mem.S && d.mem.S.skills) || []) if (!skillIn(snap.S, sk.id) && !skillIn(server.disk.docs.settings && server.disk.docs.settings.data, sk.id) && !devs.some(x => x !== d && (skillIn(x.mem.S, sk.id) || skillIn(x.disk.S, sk.id)))) skillsGone.add(sk.id);
   };
   let spent = 0, backup = null, backupTasks = new Set(), tasks = new Set();
   const ops = [
@@ -105,6 +108,14 @@ export function history(seed, { trace } = {}) {
       const was = new Set((((backup.docs || {}).settings || {}).data || {}).skills ? backup.docs.settings.data.skills.map(x => x.id) : []);
       for (const x of (server.disk.docs.settings && server.disk.docs.settings.data.skills) || []) if (!was.has(x.id) && !devs.some(d => (d.S.skills || []).some(y => y.id === x.id))) skillsGone.add(x.id);
       for (const t of tasks) if (!backupTasks.has(t)) mayBeGone.add(t);
+      // The same limit for a delete made before the restore and sent after it: its base is the revision the backup
+      // went back to, so the server takes it, and a device holding a newer acknowledged copy takes the tombstone for a
+      // later delete of that copy.
+      const atBackup = id => (backup.index && backup.index.chats ? backup.index.chats[id] : undefined);
+      for (const d of devs) for (const [id, base] of Object.entries(d.meta.del || {})) {
+        if (atBackup(id) === undefined || base !== atBackup(id)) continue;
+        for (const x of devs) { const y = x !== d && x.chat(id); if (y && (x.meta.rev[id] || 0) > base) { gone(y); stats.restoreDeletes++; } }
+      }
       server.restoreBackup(backup); server.tick(86400e3); restoreBoot = server.boot; }],
     [2, 'days', () => { server.tick(86400e3 * (1 + Math.floor(rnd() * 2))); try { server.cleanUp(); } catch (e) { if (e.constructor.name !== 'Crash') throw e; } }],
     [20, 'round', d => { d.round(); return true; }],
