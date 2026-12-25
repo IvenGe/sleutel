@@ -237,8 +237,10 @@ setMessageActions({                             // the row under a message, left
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own
 // A branch of a chat keeps its project, privacy, labels, the values the privacy mask hid and the names the local model
-// found (with what it read of what goes along with the messages); the copied messages lose the answers of Compare models.
-setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen'], drop: ['compare'] });
+// found (with what it read of what goes along with the messages), and its computers with the main one in envId, which
+// older pages read (their sandboxes are new: the branch is a chat of its own); the copied messages lose the answers of
+// Compare models.
+setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'namesSeen', 'computers', 'envId'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps

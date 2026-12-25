@@ -2,7 +2,8 @@
 // Several computers in one chat: the computers switched on for the next message are offered to the model together,
 // one run_command tool names them, and the commands of one round run on them at the same time. With one computer the
 // request, the texts and the steps stay what they were. The person switches computers on and off per chat in
-// + › Computer (or a pill's menu), and each computer switched on has a pill of its own.
+// + › Computer (or a pill's menu), and each computer switched on has a pill of its own. Each step says which computer
+// it ran on, the files under a reply are listed per computer, and the terminal of the chat offers each of its computers.
 // These tests need a sandbox runner:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:8788 SLEUTEL_RUNNER_TOKEN=... node --test test/ui/computers.test.js
 // The tests of the reply loop switch computers on through window.__sl; those of the composer use the menu.
@@ -32,6 +33,9 @@ beforeEach(async () => {
   // The switches of the screen of a new chat stay until that chat is sent: a test that stopped before it sent one
   // leaves them for the next new chat.
   if (page) await ui.sl(() => { const sl = window.__sl; if (sl.app.draftComputers) { sl.app.draftComputers = null; sl.renderModes(); } });
+  // A terminal, Settings or a menu that a test left open would take the clicks of the next one.
+  if (page) await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d && d.open) d.close(); } });
+  if (page && await page.locator('.menu').count()) await page.keyboard.press('Escape');
 });
 
 const sent = () => app.model.requests.filter(r => r.stream);       // the requests for a reply, oldest first
@@ -682,6 +686,232 @@ test('Space on a computer\'s switch keeps the focus there and flips aria-checked
   assert.deepEqual(await focusedLine(), ['Quiet room', 'false']);
   assert.deepEqual(await pillTexts(), ['Computer']);
   await page.keyboard.press('Escape');
+});
+
+/* ---------------- where each command ran, its files and its terminal ---------------- */
+// The line above the steps of the last reply, without its clock.
+const headLine = () => reply().locator('.steps-head .step-label').evaluate(l => { const c = l.cloneNode(true); c.querySelectorAll('.is-timed').forEach(n => n.remove()); return c.textContent; });
+// Waits until the steps of the last reply read so, and the line above them too; says what they read when they never did.
+const reading = async (labels, line) => {
+  const now = () => page.evaluate(() => {
+    const m = [...document.querySelectorAll('.msg-assistant')].pop(), h = m.querySelector('.steps-head .step-label'), c = h && h.cloneNode(true);
+    if (c) c.querySelectorAll('.is-timed').forEach(n => n.remove());
+    return { labels: [...m.querySelectorAll('.step')].filter(s => s.querySelector('.cmd-in')).map(s => s.querySelector('.step-row .step-label').textContent), line: c ? c.textContent : '' };
+  });
+  const seen = [];
+  for (let i = 0; i < 1200; i++) {
+    const got = await now();
+    if (JSON.stringify(got) === JSON.stringify({ labels, line })) return;
+    if (!seen.length || JSON.stringify(seen[seen.length - 1]) !== JSON.stringify(got)) seen.push(got);
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.fail(`the steps never read ${JSON.stringify({ labels, line })}; they read, one after another: ${JSON.stringify(seen)}`);
+};
+// The files under the last reply: per line its words and its buttons.
+const fileLines = () => reply().locator('.sbx-files').evaluateAll(ws => ws.map(w => [w.querySelector(':scope > span').textContent, ...[...w.querySelectorAll('button')].map(b => b.textContent.trim())]));
+const fileButton = name => reply().locator('.sbx-files button', { hasText: name });
+// Downloads a file, and gives it with what the page asked the server for it.
+const download = async from => {
+  const n = calls.length, [d] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), from.click()]);
+  return { name: d.suggestedFilename(), text: fs.readFileSync(await d.path(), 'utf8'), asked: calls.slice(n).filter(c => c.what === 'file').map(c => c.body) };
+};
+const older = c => ui.sl(c => { const sl = window.__sl; sl.app.chats.push({ title: c.id, pinned: false, createdAt: Date.now(), updatedAt: Date.now(), ...c }); sl.saveChats(); sl.openChat(c.id); }, c);
+const slash = async text => { await page.fill('#input', text); await page.press('#input', 'Enter'); };
+const menuOpen = (ms = 10000) => page.waitForFunction(() => { const b = document.querySelector('.menu button'); return !!b && b.textContent === 'Back'; }, null, { timeout: ms, polling: 50 });
+const panelTitle = () => page.locator('#pnTitle').innerText();
+const panelOpen = () => page.evaluate(() => !!document.getElementById('panel').open);
+const closePanel = async () => { await page.click('#pnClose'); await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 }); };
+const SEVERAL_NOTE = name => `You are in “${name}”, one of the computers of the chat that is open. What you run is in the activity log, like the commands of the model. A command may take 90 seconds; start longer work with “job start NAME COMMAND”.`;
+// Types a command in the open terminal and waits for what it printed.
+const typeIn = async (command, printed) => {
+  await page.fill('#panel .term-in input', command);
+  await page.press('#panel .term-in input', 'Enter');
+  await page.waitForFunction(t => document.querySelector('#pnBody .term-out').textContent.includes(t), printed, { timeout: 60000, polling: 50 });
+};
+
+test('each step names its computer when the reply was offered two', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'never'; sl.saveSettings(); });
+  await fresh(['', 'cquiet']);
+  await ask(tell({ tools: [run('echo on default', 'Default'), run('echo in quiet', 'Quiet room'), run('echo again in quiet', 'Quiet room')] }));
+  assert.deepEqual((await steps()).map(s => s.label), ['Ran a command on “Default”', 'Ran a command on “Quiet room”', 'Ran a command on “Quiet room”']);
+  assert.equal(await headLine(), 'Ran 3 commands on 2 computers');
+  // The row of a step is what a screen reader calls it: the computer is in its name, before the command.
+  const rows = await reply().locator('.step summary.step-row').evaluateAll(rs => rs.map(r => r.querySelector('.step-label').textContent + ' · ' + r.querySelector('.step-sub').textContent));
+  assert.deepEqual(rows, ['Ran a command on “Default” · echo on default', 'Ran a command on “Quiet room” · echo in quiet', 'Ran a command on “Quiet room” · echo again in quiet']);
+  // Only the commands that ran count for the computers of the line.
+  await ask(tell({ tools: [run('echo only here', 'Default')] }));
+  assert.equal(await headLine(), 'Ran 1 command');
+  assert.deepEqual((await steps()).map(s => s.label), ['Ran a command on “Default”']);
+});
+
+test('a running command that is not the last step is drawn running, and the one waiting for it says Waiting to run a command', { skip }, async () => {
+  await fresh(['', 'cquiet']);
+  // Making sandboxes is one at a time for the server: both are made first, so that the commands below start together.
+  await ask(tell({ tools: [run('true', 'Default'), run('true', 'Quiet room')] }));
+  await say(tell({ tools: [run('sleep 4; echo a', 'Default'), run('sleep 4; echo b', 'Quiet room'), run('echo c', 'Quiet room')] }));
+  await reading(['Running a command on “Default”', 'Running a command on “Quiet room”', 'Waiting to run a command on “Quiet room”'], 'Running 2 commands…');
+  await ended();
+  assert.deepEqual((await steps()).map(s => s.label), ['Ran a command on “Default”', 'Ran a command on “Quiet room”', 'Ran a command on “Quiet room”']);
+  assert.equal(await headLine(), 'Ran 3 commands on 2 computers');
+  assert.equal((await lastReply()).steps.some(x => 'queued' in x), false, 'nothing of the wait is kept');
+});
+
+test('a chat with one computer keeps today\'s step texts', { skip }, async () => {
+  await fresh(['']);
+  await say(tell({ tools: [run('sleep 3; echo one > /workspace/out/one.txt'), run('echo two')] }));
+  // The one exception of a chat with one computer: the second command of a round no longer says it runs while it waits.
+  await reading(['Running a command', 'Waiting to run a command'], 'Running a command…');
+  await ended();
+  assert.deepEqual((await steps()).map(s => s.label), ['Ran a command', 'Ran a command']);
+  assert.equal(await headLine(), 'Ran 2 commands');
+  assert.deepEqual(await fileLines(), [['From the sandbox:', 'one.txt (1 KB)']]);
+  const m = await lastReply();
+  assert.deepEqual([m.computers, m.computerOut, m.steps.filter(x => x.t === 'cmd').map(x => [x.computer, x.computerName])], [undefined, undefined, [[undefined, undefined], [undefined, undefined]]]);
+});
+
+test('files from two computers are listed per computer and each downloads from its own sandbox', { skip }, async () => {
+  await fresh(['', 'cquiet']);
+  await ask(tell({ tools: [run('echo from default > /workspace/out/d.txt', 'Default'), run('echo from quiet > /workspace/out/q.txt', 'Quiet room')] }));
+  assert.deepEqual(await fileLines(), [['From “Default”:', 'd.txt (1 KB)'], ['From “Quiet room”:', 'q.txt (1 KB)']]);
+  const m = await lastReply();
+  assert.deepEqual(await download(fileButton('d.txt')), { name: 'd.txt', text: 'from default\n', asked: [{ box: m.computerOut[''].box, path: 'd.txt' }] });
+  assert.deepEqual(await download(fileButton('q.txt')), { name: 'q.txt', text: 'from quiet\n', asked: [{ box: m.computerOut.cquiet.box, path: 'q.txt' }] });
+  // A later round on one of them changes its line only, in the order of the steps.
+  await ask(tell({ tools: [run('echo later > /workspace/out/later.txt', 'Quiet room'), run('rm /workspace/out/d.txt', 'Default')] }));
+  assert.deepEqual(await fileLines(), [['From “Quiet room”:', 'later.txt (1 KB)', 'q.txt (1 KB)']]);
+});
+
+test('a reply of an older page still downloads by its sandboxBox', { skip }, async () => {
+  await fresh(['']);
+  await ask(tell({ tools: [run('echo older > /workspace/out/old.txt')] }));
+  const c = await chat(), m = c.messages[c.messages.length - 1];
+  assert.ok(m.sandboxBox && !m.computerOut);
+  // As an older page keeps a chat: envId alone on the chat, sandboxBox and sandboxFiles on the reply.
+  await older({ id: 'olderfiles', envId: '', messages: c.messages.slice(-2) });
+  assert.deepEqual(await fileLines(), [['From the sandbox:', 'old.txt (1 KB)']]);
+  assert.deepEqual(await download(fileButton('old.txt')), { name: 'old.txt', text: 'older\n', asked: [{ box: m.sandboxBox, path: 'old.txt' }] });
+  // A reply from before replies kept their sandbox downloads from the sandbox of its chat.
+  await ui.sl(id => { const sl = window.__sl; sl.openChat(id); const r = sl.current().messages[sl.current().messages.length - 1]; delete r.sandboxBox; sl.saveChats(); sl.renderAll(); }, c.id);
+  assert.deepEqual(await download(fileButton('old.txt')), { name: 'old.txt', text: 'older\n', asked: [{ session: c.id, path: 'old.txt' }] });
+});
+
+test('Running now names the chat for both sandboxes', { skip }, async () => {
+  await fresh(['', 'cquiet']);
+  await ask(tell({ tools: [run('echo here', 'Default'), run('echo there', 'Quiet room')] }));
+  const c = await chat();
+  await computerMenu();
+  await flip('Environments, sandboxes and log');
+  await page.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-sbxRunning"]'); return !!s && !s.querySelector('.sbx-running[aria-busy]') && !/Loading…/.test(s.innerText); }, null, { timeout: 20000, polling: 50 });
+  const names = await page.locator('#setSandbox section[aria-labelledby="ss-sbxRunning"] .pn-row').evaluateAll(rs => rs.map(r => r.innerText.split('\n')[0].trim()));
+  for (const where of ['Default', 'Quiet room']) assert.ok(names.includes(`${where} · sandbox of “${c.title}”`), JSON.stringify(names));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('settings').open, null, { polling: 50 });
+});
+
+test('Terminal offers each computer of the chat and runs in the chosen one', { skip }, async () => {
+  await fresh(['', 'cstill']);
+  await ask(tell({ tools: [run('echo still', 'Still room')] }));
+  await switchTo(['', 'cquiet']);
+  const c = await chat();
+  await computerMenu();
+  const line = await lineOf('Terminal');
+  assert.deepEqual([lines(await line.innerText()), await line.getAttribute('aria-haspopup')], ['Terminal | Run commands yourself on a computer of this chat', 'menu']);
+  await line.click();
+  await menuOpen();
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Default | Switched on'], ['menuitem', null, 'Quiet room | Switched on'],
+    ['menuitem', null, 'Still room | Used earlier in this chat']]);
+  await flip('Quiet room');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Quiet room');
+  assert.equal(await page.locator('#pnBody .pn-note').first().innerText(), SEVERAL_NOTE('Quiet room'));
+  const from = runs().length;
+  await typeIn('echo typed in quiet', 'typed in quiet\n');
+  const body = runs().slice(from).pop();
+  assert.deepEqual([body.session, body.env && body.env.id, body.command], [c.id, 'cquiet', 'echo typed in quiet']);
+  await closePanel();
+  // Back from the choice is the Computer menu.
+  await computerMenu();
+  await flip('Terminal');
+  await menuOpen();
+  await flip('Back');
+  await page.waitForFunction(() => [...document.querySelectorAll('.menu .menu-head')].some(h => h.textContent === 'Computers for your next message'), null, { polling: 50 });
+  await page.keyboard.press('Escape');
+});
+
+test('a terminal on another computer opens while the main computer\'s environment is gone, and /terminal then refuses as today', { skip }, async () => {
+  const FADED = { ...QUIET, id: 'cfaded', name: 'Faded room' };
+  await setEnvs([QUIET, FRONT, STILL, FADED]);
+  await fresh(['cquiet', 'cfaded']);
+  await ask('say: the main computer goes');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'cfaded'); sl.saveSettings(); sl.renderModes(); });
+  await computerMenu();
+  await flip('Terminal');
+  await menuOpen();
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Quiet room | Switched on']], 'the computer whose environment is gone has no terminal');
+  await flip('Quiet room');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Quiet room');
+  await closePanel();
+  // The terminal of a computer checks its own environment, not the main computer of the chat.
+  await ui.sl(() => { const sl = window.__sl; sl.openTerminal(sl.sbxEnvs().find(e => e.id === 'cquiet'), sl.current()); });
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Quiet room');
+  await closePanel();
+  // With only the one that is gone switched on, the terminal of the chat refuses as before, from / and from the menu.
+  await switchTo(['cfaded']);
+  await slash('/terminal');
+  await toast(/^The environment of this chat no longer exists\. Pick another one first\.$/);
+  assert.equal(await panelOpen(), false);
+  await computerMenu();
+  assert.equal(lines(await (await lineOf('Terminal')).innerText()), 'Terminal | Run commands yourself in the sandbox of this chat');
+  await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+  await flip('Terminal');
+  await toast(/^The environment of this chat no longer exists\. Pick another one first\.$/);
+  assert.equal(await panelOpen(), false);
+});
+
+test('/terminal with several computers opens the choice', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await fresh(['', 'cquiet']);
+  await ask('say: two computers for the terminal');
+  await slash('/terminal');
+  await menuOpen(5000);
+  assert.equal(await page.getAttribute('#attach', 'aria-expanded'), 'true', 'at the + button');
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Default | Switched on'], ['menuitem', null, 'Quiet room | Switched on']]);
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Back', 'it opens on Back');
+  await flip('Default');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Default');
+  assert.equal(await page.locator('#pnBody .pn-note').first().innerText(), SEVERAL_NOTE('Default'));
+  await closePanel();
+});
+
+test('a branch starts on the computers of its chat, and its envId is the main one', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await fresh(['', 'cquiet']);
+  await ask('say: branch me');
+  const first = await chat();
+  await slash('/branch');
+  await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id, first.id, { polling: 50 });
+  const b = await chat();
+  assert.deepEqual([b.computers, b.envId, b.branchOf], [['', 'cquiet'], 'cquiet', first.id]);
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+  const from = runs().length, n = sent().length;
+  await ask(tell({ tools: [run('echo in the branch')] }));
+  assert.deepEqual(toolOf(sent()[n]).input_schema.properties.computer.enum, ['Default', 'Quiet room']);
+  const body = runs().slice(from).pop();
+  assert.deepEqual([body.session, body.env && body.env.id], [b.id, 'cquiet'], 'on the main computer, in a sandbox of the branch');
+  // A chat of an older page has its environment in envId alone: its branch starts there as well.
+  const q = { role: 'user', content: [{ type: 'text', text: 'hello' }] }, a = { role: 'assistant', content: [{ type: 'text', text: 'hi' }], provider: 'anthropic', model: 'claude-haiku-5-5' };
+  await older({ id: 'olderbranch', envId: 'cquiet', messages: [q, a] });
+  await slash('/branch');
+  await page.waitForFunction(() => window.__sl.current() && window.__sl.current().branchOf === 'olderbranch', null, { polling: 50 });
+  const ob = await chat();
+  assert.deepEqual([ob.computers, ob.envId], [undefined, 'cquiet']);
+  assert.deepEqual(await pillTexts(), ['Computer: Quiet room']);
 });
 
 test('on a phone, pills with a long name wrap and cut the name, and nothing scrolls sideways', { skip }, async () => {

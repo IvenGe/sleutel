@@ -203,6 +203,8 @@ export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg,
   calls.forEach((c, i) => {
     const asked = c.name === RUN_TOOL.name && c.input ? c.input.computer : undefined, key = computerFor(chat, offer, asked);
     if (key === null) { results[i] = noComputer(chat, prov, offer, c, asked, queue); return; }
+    // Each step says its computer from the start of the round, also while it waits for an earlier one there.
+    if (offer.multi && c.st) Object.assign(c.st, { computer: key, computerName: offer.shown[offer.keys.indexOf(key)] });
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(i);
   });
@@ -615,21 +617,39 @@ async function realFile(chat, blob) {
     .replace(/&#(?:10214|x27e6);([A-Z]+-\d+)&#(?:10215|x27e7);/gi, (x, k) => back(x, k, v => v.replace(/[&<>"']/g, XML_CHAR)));
   return real === t ? blob : new Blob([real], { type: blob.type });
 }
-async function sandboxDownload(chat, m, f) {
+// A file under a reply comes from the sandbox it was made in, by its box (box): the one of its computer, or the one an
+// older page kept with the reply (sandboxBox). A reply from before replies kept a box has none: its file then comes from
+// the sandbox of its chat in the default environment.
+async function sandboxDownload(chat, box, f) {
   // A file whose name holds a sandbox secret goes by its real path, which only this page knows (hideRun), and is saved
   // under the name it shows.
   const path = f.hidden ? realPath.get(f) : f.path;
   if (!path) { toast('The name of this file holds a sandbox secret, which Sleutel does not keep. Ask Sleutel to give the file another name, then download it.'); return; }
   try {
-    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(m.sandboxBox ? { box: m.sandboxBox, path } : { session: chat.id, path }) });
+    const res = await fetch('/api/sandbox/file', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(box ? { box, path } : { session: chat.id, path }) });
     if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
     const url = URL.createObjectURL(await realFile(chat, await res.blob())), a = el('a'); a.href = url; a.download = realName(chat, f.path.split('/').pop()); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
 }
-// For the parts under a reply (a list that main.js gives to ui/message.js): the files a command left to download.
-export const sandboxFilesPart = ({ chat, m }) => m.sandboxFiles && m.sandboxFiles.length ? sandboxFilesEl(chat, m) : null;
-export function sandboxFilesEl(chat, m) {
-  const w = el('div', 'sbx-files'), t = el('span'); t.textContent = 'From the sandbox:'; w.appendChild(t);
-  m.sandboxFiles.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${realName(chat, f.path)} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, m, f)); w.appendChild(b); });
+// For the parts under a reply (a list that main.js gives to ui/message.js): the files commands left to download. A reply
+// with several computers in play keeps them per computer (computerOut): a line for each computer that has files, in the
+// order its steps ran, each downloading from that computer's own sandbox. Otherwise the line of before, from the box
+// the reply kept, which is also what an older page wrote.
+export const sandboxFilesPart = ({ chat, m }) => {
+  const per = filesPerComputer(m);
+  if (per.length) { const w = el('div'); per.forEach(([name, o]) => w.appendChild(filesLine(chat, `From “${name}”:`, o.box, o.files))); return w; }
+  return m.sandboxFiles && m.sandboxFiles.length ? sandboxFilesEl(chat, m) : null;
+};
+// The computers of a reply that left files, as [name, { box, files }], in the order of its steps.
+function filesPerComputer(m) {
+  const out = m.computerOut && typeof m.computerOut === 'object' ? m.computerOut : {};
+  const steps = Array.isArray(m.steps) ? m.steps.filter(x => x && x.t === 'cmd' && typeof x.computer === 'string').map(x => x.computer) : [];
+  const keys = [...new Set([...steps, ...Object.keys(out)])].filter(k => Object.hasOwn(out, k));
+  return keys.map(k => [(out[k] && out[k].name) || envName(envOfKey(k)), out[k]]).filter(([, o]) => o && typeof o.box === 'string' && Array.isArray(o.files) && o.files.length);
+}
+export function sandboxFilesEl(chat, m) { return filesLine(chat, 'From the sandbox:', m.sandboxBox, m.sandboxFiles); }
+function filesLine(chat, words, box, files) {
+  const w = el('div', 'sbx-files'), t = el('span'); t.textContent = words; w.appendChild(t);
+  files.forEach(f => { const b = el('button', 'code-copy', I.down + `<span></span>`); b.type = 'button'; b.querySelector('span').textContent = `${realName(chat, f.path)} (${f.size >= 1e6 ? (f.size / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1000)) + ' KB'})`; b.addEventListener('click', () => sandboxDownload(chat, box, f)); w.appendChild(b); });
   return w;
 }

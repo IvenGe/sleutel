@@ -201,3 +201,72 @@ test('holding: a command that waits for an OK or for its environment holds the w
   // what the row of the final answer says meanwhile
   assert.deepEqual(rowWords('agent-final'), { label: 'Final answer', writing: 'Writing…', waiting: 'Waiting…', stopped: 'Stopped' });
 });
+
+/* ---- several computers in one reply (sandbox/tool.js names the computer of a step when more than one is in play) ---- */
+const NAMES = { '': 'Default', q: 'Quiet room', f: 'Front desk' };
+const on = (computer, more = {}) => cmd({ computer, computerName: NAMES[computer], ...more });
+const masking = () => ({ t: 'route', label: 'Masking private values', reason: '' });       // the mask's step, at work
+// A command that waits for an earlier one of its computer in the same round: it has not started (no done yet).
+const QUEUED = { queued: true, done: undefined, exit: undefined };
+
+test('commands on two computers: Ran 3 commands on 2 computers', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([on(''), on('q'), on('q')]), 'Ran 3 commands on 2 computers');
+  assert.strictEqual(summary([on(''), on('q'), on('f')]), 'Ran 3 commands on 3 computers');
+  assert.strictEqual(summary([on(''), on('q'), on('q', { skipped: true })]), 'Ran 2 commands on 2 computers, skipped 1', 'the rest of the line as before');
+  assert.strictEqual(summary([on(''), on(''), on('q', { skipped: true })]), 'Ran 2 commands, skipped 1', 'the commands that ran, ran on one computer');
+  assert.strictEqual(summary([on(''), on('')]), 'Ran 2 commands', 'the steps name one computer');
+  assert.strictEqual(summary([on('', { exit: undefined, stopped: true }), on('q', { exit: undefined, stopped: true })]), 'Stopped 2 commands on 2 computers');
+  assert.strictEqual(summary([search(), on(''), on('q'), think()]), 'Searched the web, ran 2 commands on 2 computers, thought it through');
+  assert.strictEqual(summary([on('', { error: 'Command failed' }), on('q')]), 'Ran 2 commands on 2 computers', 'a command that failed was still run');
+});
+
+test('two commands running at once: Running 2 commands…', async () => {
+  const { liveLabel } = await load();
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q', { done: false })]), 'Running 2 commands…');
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q', { done: false }), on('f', { done: false })]), 'Running 3 commands…');
+  assert.strictEqual(liveLabel([on(''), on('q', { done: false })]), 'Running a command…', 'one of them is done');
+  // A call the model is still writing has not started (no done yet): it runs nothing yet.
+  assert.strictEqual(liveLabel([on('', { done: false }), { t: 'cmd', command: '' }]), 'Running a command…');
+});
+
+test('a queued command is not counted as running', async () => {
+  const { liveLabel } = await load();
+  assert.strictEqual(liveLabel([on('q', { done: false }), on('q', QUEUED)]), 'Running a command…');
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q', { done: false }), on('q', QUEUED)]), 'Running 2 commands…');
+});
+
+test('a command running under a later step still speaks (lasting)', async () => {
+  const { liveLabel } = await load();
+  assert.strictEqual(liveLabel([on('', { done: false }), masking()]), 'Running a command…');
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q', { done: false }), masking()]), 'Running 2 commands…');
+  assert.strictEqual(liveLabel([cmd({ done: false }), masking()]), 'Running a command…', 'with one computer too');
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q')]), 'Running a command…', 'the command of the other computer ended first');
+  assert.strictEqual(liveLabel([cmd(), masking()]), 'Working…', 'nothing runs any more');
+  // Of two steps that go on under later ones, the later one speaks.
+  const talked = PANEL.map(who => seat(who, 1, 1));
+  assert.strictEqual(liveLabel([...talked, final(), cmd({ done: false }), masking()]), 'Running a command…');
+  assert.strictEqual(liveLabel([...talked, final(), cmd(), masking()]), 'Writing the final answer with Claude Sonnet 5…');
+});
+
+test('setting up names the computer', async () => {
+  const { liveLabel, holding } = await load();
+  const wait = 'The setup of “Quiet room” is running.';
+  assert.strictEqual(liveLabel([on('q', { wait, done: false })]), 'Setting up “Quiet room”…');
+  assert.strictEqual(liveLabel([on('', { done: false }), on('q', { wait, done: false })]), 'Setting up “Quiet room”…', 'while another one runs');
+  assert.strictEqual(liveLabel([on('q', { wait, done: false }), on('q', { wait, done: false })]), 'Setting up “Quiet room”…');
+  assert.strictEqual(liveLabel([on('', { wait, done: false }), on('q', { wait, done: false })]), 'Setting up 2 computers…');
+  assert.strictEqual(liveLabel([on('q', { wait, done: false }), on('', { ask: true, done: false })]), 'Waiting for your OK…', 'a question comes first');
+  assert.strictEqual(holding([on('q', { wait, done: false })]), true);
+});
+
+test('one computer: today\'s words', async () => {
+  const { liveLabel, summary } = await load();
+  assert.strictEqual(summary([cmd(), cmd()]), 'Ran 2 commands');
+  assert.strictEqual(summary([cmd(), cmd({ skipped: true }), cmd({ exit: undefined, stopped: true })]), 'Ran 1 command, stopped 1, skipped 1');
+  assert.strictEqual(liveLabel([cmd({ done: false })]), 'Running a command…');
+  assert.strictEqual(liveLabel([cmd({ done: false }), cmd(QUEUED)]), 'Running a command…');
+  assert.strictEqual(liveLabel([cmd({ wait: 'Getting the image…', done: false })]), 'Setting up the environment…');
+  assert.strictEqual(liveLabel([cmd({ ask: true, done: false })]), 'Waiting for your OK…');
+  assert.strictEqual(liveLabel([cmd()]), 'Working…');
+});

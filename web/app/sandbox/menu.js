@@ -6,10 +6,10 @@ import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { offerOf, usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
-import { chatComputers, computerEnv, computerGone, envById, envName, envNet, envOfChat, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
+import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
 import { envSummary, sbxLoad, sbxPerUser } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
-import { openTerminal } from './terminal.js';
+import { chatTerminal, chatTerminals } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -98,8 +98,9 @@ export function openComputerMenu() {
   subMenu([
     { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
-    { label: 'Terminal', sub: chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, dialog: true,
-      run: () => openTerminal(envOfChat(chat), chat) },
+    // With several computers in the chat the terminal is a choice of them (sandbox/terminal.js), which leads back here.
+    chatTerminals(chat).length > 1 ? { label: 'Terminal', sub: 'Run commands yourself on a computer of this chat', icon: I.terminal, menu: true, run: () => chatTerminal(chat, openComputerMenu) }
+      : { label: 'Terminal', sub: chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, dialog: true, run: () => chatTerminal(chat) },
     // setSandbox is the box of sandbox/settings.js.
     { label: 'Environments, sandboxes and log', sub: 'Settings › Computer', icon: I.gear, dialog: true, run: () => openSettingsAt('setSandbox') },
     { heading: 'Computers for your next message' },
