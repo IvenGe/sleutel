@@ -356,9 +356,8 @@ func (r *Runner) members(t table, v view, skip map[int]bool) []int {
 			out = append(out, p)
 		}
 	}
-	owner := r.owner()
 	if s := v.sentinel; s > 0 && t.runs(s) {
-		if job, o := sentinelOf(s); v.mine || (job == v.id && o == owner) {
+		if r.isSentinel(s, v) {
 			own := map[int]bool{}
 			for k := range skip {
 				own[k] = k != s
@@ -374,7 +373,7 @@ func (r *Runner) members(t table, v view, skip map[int]bool) []int {
 			if seen[pid] || skip[pid] || uidOf(pid) != uid {
 				continue
 			}
-			if job, o := marksOf(pid); job != v.id || o != owner {
+			if job, o := marksOf(pid); job != v.id || o != r.owner() {
 				continue
 			}
 			if j, _ := sentinelOf(pid); j != "" {
@@ -387,6 +386,16 @@ func (r *Runner) members(t table, v view, skip map[int]bool) []int {
 		}
 	}
 	return out
+}
+
+// isSentinel says whether a process is still the sentinel of a job: this run's own, or one of this person's whose
+// arguments name the job and this home (a process of another person can carry the same arguments).
+func (r *Runner) isSentinel(pid int, v view) bool {
+	if v.mine {
+		return true
+	}
+	job, o := sentinelOf(pid)
+	return job == v.id && o == r.owner() && uidOf(pid) == os.Getuid()
 }
 
 // all gives the programs of jobs that run now, each once.
@@ -482,7 +491,7 @@ func (r *Runner) end(js []*job) map[int]bool {
 	if len(r.all(vs, skip)) == 0 {
 		for i, v := range vs {
 			if v.sentinel > 0 {
-				if job, o := sentinelOf(v.sentinel); v.mine || (job == v.id && o == r.owner()) {
+				if r.isSentinel(v.sentinel, v) {
 					killed[js[i]] = true
 					syscall.Kill(v.sentinel, syscall.SIGKILL)
 				}
@@ -601,8 +610,8 @@ func (r *Runner) Adopt(id string) {
 	}
 	owner, s := r.owner(), 0
 	for _, pid := range pids() {
-		if job, o := sentinelOf(pid); job == id && o == owner && pid != os.Getpid() {
-			s = pid
+		if job, o := sentinelOf(pid); job == id && o == owner && pid != os.Getpid() && uidOf(pid) == os.Getuid() {
+			s = pid // another person's process can carry the same arguments: only one of this person's is the sentinel
 		}
 	}
 	r.take(map[string]int{id: s})

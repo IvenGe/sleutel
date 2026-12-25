@@ -269,3 +269,44 @@ func TestAnIdleClientLooksAtNoProcess(t *testing.T) {
 		t.Errorf("%v", left)
 	}
 }
+
+// A process of another person whose arguments are those of the sentinel of the job this client ran when it ended (the
+// job and the owner can be read in /proc by everyone) is not taken on: what it runs is not counted as left running by
+// this client, so it cannot hold back a widening or a pairing. Here root is the client and uid 65534 the other person.
+func TestAdoptTakesNoSentinelOfAnotherPerson(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("another person's process needs root to start")
+	}
+	if _, err := exec.LookPath("setpriv"); err != nil {
+		t.Skip("no setpriv")
+	}
+	r, _ := runner(t)
+	dir := t.TempDir()
+	os.Chmod(dir, 0o755)
+	bin := filepath.Join(dir, "shell.test")
+	src, _ := os.Open("/proc/self/exe")
+	dst, _ := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY, 0o755)
+	io.Copy(dst, src)
+	src.Close()
+	dst.Close()
+	status, w, _ := os.Pipe()
+	defer status.Close()
+	other := exec.Command("setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--", bin, sentinelArg, "j-forgeforge01", r.owner(), "--", "/bin/sh", "-c", "exec sleep 60")
+	other.Dir, other.ExtraFiles = "/", []*os.File{w}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
+	line := make([]byte, 64)
+	n, _ := status.Read(line)
+	child, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(string(line[:n]), "pid ")))
+	if child <= 0 {
+		t.Fatalf("the other person's sentinel said %q", line[:n])
+	}
+	killLater(t, child)
+	r.Adopt("j-forgeforge01")
+	if left := r.Left(); len(left) > 0 {
+		t.Errorf("programs of another person are counted as left running by this client: %+v", left)
+	}
+}
