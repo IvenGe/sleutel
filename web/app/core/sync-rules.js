@@ -873,11 +873,15 @@ export function p1Start(meta, local, list, ctx) {
 // (undefined when there is none). ctx: {busy (true, or a function of the id), forced (p1Start asked for it), lockTag,
 // sig: meta.sig[id], rev: meta.rev[id], del: meta.del[id], now, dev}. The first row that holds (5.12):
 //   1 busy (a reply is being written in it, 5.7)     skip: the cursor must not pass it (p1Cursor)
-//   2 same (this tab's own write)                    own: rev[id] = rec.rev, nothing else (no echo). When the chat was
-//                                                    deleted here after that write, the delete is of it: del gives the
-//                                                    revision for del[id]. So it does when the chat is no longer here
-//                                                    at all: the person deleted it before the write's answer came, so
-//                                                    p1Delete knew no revision and only removed it
+//   2 same (this tab's own write)                    own: rev[id] = rec.rev, nothing else (no echo). When the notes
+//                                                    do not know that revision (rev[id] is another: the write's answer
+//                                                    was lost), sig is null: the signature of what was sent is not
+//                                                    known either, so sig[id] goes and the copy here goes up once more
+//                                                    (a change undone here meanwhile would else look synced). When the
+//                                                    chat was deleted here after that write, the delete is of it: del
+//                                                    gives the revision for del[id]. So it does when the chat is no
+//                                                    longer here at all: the person deleted it before the write's
+//                                                    answer came, so p1Delete knew no revision and only removed it
 //     deleted here (ctx.del), any other record       deleted: nothing taken; the push's delete decides (a delete in its
 //                                                    conflicts brings the chat back with changed-after-delete)
 //     no readable chat of this id in rec.data        unreadable: nothing taken (status row 14)
@@ -896,13 +900,13 @@ export function p1Start(meta, local, list, ctx) {
 //                                                    went back and another device sent an older copy); otherwise it is
 //                                                    the server's copy, and sig is its signature. kept: versions or
 //                                                    asides were made (the toast "Two versions of ... were kept").
-// take, same and merge give sig, the signature to note (null: none, sig[id] goes). A taken chat is as it travels (wire:
-// no local marks, no pending).
+// take, same and merge give sig, the signature to note (null: none, sig[id] goes), and own gives sig null only as row 2
+// says. A taken chat is as it travels (wire: no local marks, no pending).
 export function p1Incoming(local, rec, ctx) {
   const c = isObj(ctx) ? ctx : {}, r = isObj(rec) ? rec : {}, id = r.id, tag = tagOf(c);
   if (typeof c.busy === 'function' ? c.busy(id) : c.busy) return { action: 'skip' };
   const del = Number.isFinite(c.del) ? c.del : undefined;
-  if (r.same) return del === undefined && isObj(local) ? { action: 'own' } : { action: 'own', del: r.rev };
+  if (r.same) return del === undefined && isObj(local) ? (c.rev === r.rev ? { action: 'own' } : { action: 'own', sig: null }) : { action: 'own', del: r.rev };
   if (del !== undefined) return { action: 'deleted' };
   if (!isChat(r.data) || r.data.id !== id) return { action: 'unreadable' };
   if (!isObj(local)) { const chat = wire(r.data); return { action: 'take', chat, sig: signature(tag, chat) }; }
@@ -1251,7 +1255,10 @@ export function p1Push(chats, meta, limits, busy, ctx) {
 //                                           third conflict on one chat within a minute holds it 'conflict' a minute
 //                                           (meta.held[id] = {why, until})
 //              conflicts, of a delete       del[id] goes, fetchIds += id, the notice changed-after-delete: the chat
-//                                           comes back, as it was changed elsewhere
+//                                           comes back, as it was changed elsewhere. Until the server's answer for it
+//                                           is taken, the notes keep it to come back (back[id] = the conflict's
+//                                           revision): a reload before that fetch still makes it (the cursor may be
+//                                           past the chat, and a reload runs no start check)
 //              refused too-big              held: meta.held[id] = {why: 'too-big', sig}, not sent again until it changes
 //              refused lock                 lock: {}: the next pull says the account's lock, and p1Lock runs first
 //              done                         its pids leave meta.legacyDone; a carried proposal whose record got its
@@ -1268,10 +1275,11 @@ export function p1Push(chats, meta, limits, busy, ctx) {
 //   413 of a batch with one chat            that chat held too-big, as a refusal
 //   anything else                           state 'offline': nothing changes, the round is tried again later
 // Gives {meta, fetchIds, held, notices} and, where a row says so, state, oldSeen, lock, legacy. The notes are new
-// objects (sig, rev, del, held, conflicts and legacyDone copied).
+// objects (sig, rev, del, held, conflicts, back and legacyDone copied).
 export function p1AfterPush(meta, sent, answer, now) {
   const m = isObj(meta) ? meta : {}, s = isObj(sent) ? sent : {}, t = Number.isFinite(now) ? now : 0;
   const out = { ...m, sig: mapOf(m.sig), rev: mapOf(m.rev), del: mapOf(m.del), held: mapOf(m.held), conflicts: mapOf(m.conflicts) };
+  if (isObj(m.back)) out.back = mapOf(m.back);
   if (Array.isArray(m.legacyDone)) out.legacyDone = [...m.legacyDone];
   const res = { meta: out, fetchIds: [], held: {}, notices: [] };
   const a = isObj(answer) ? answer : {}, withStatus = Number.isFinite(a.status);
@@ -1313,7 +1321,11 @@ export function p1AfterPush(meta, sent, answer, now) {
     if (!isObj(x) || typeof x.id !== 'string') continue;
     const id = x.id;
     if (!res.fetchIds.includes(id)) res.fetchIds.push(id);
-    if (dels.has(id)) { delete out.del[id]; res.notices.push({ code: 'changed-after-delete', id }); continue; }
+    if (dels.has(id)) {
+      delete out.del[id]; res.notices.push({ code: 'changed-after-delete', id });
+      out.back = out.back || {}; put(out.back, id, Number.isFinite(x.rev) ? x.rev : 0);
+      continue;
+    }
     const before = at(out.conflicts, id), times = (Array.isArray(before) ? before : []).filter(x2 => Number.isFinite(x2) && t - x2 < 60000).concat(t);
     put(out.conflicts, id, times);
     if (times.length >= 3) { put(res.held, id, 'conflict'); put(out.held, id, { why: 'conflict', until: t + 60000 }); }

@@ -17,8 +17,12 @@
 // The browser's storage of a device is `disk`: the chats, the settings and the notes as the page last wrote them.
 //   save()     what the page writes after a change and after each round: everything; with `small` (storage nearly
 //              full) the chats it holds as the server has them are shortened (slimChat); with `full` the chat list
-//              cannot be written at all, and only the notes go, with the stale mark (5.12 p1WriteLocal)
-//   reload()   the tab is opened again: memory is what the storage holds, a new tab id, no reply being written
+//              cannot be written at all, and only the notes go, with the stale mark (5.12 p1WriteLocal), naming each
+//              chat the storage still holds as it holds it (its signature and revision as the notes said when that
+//              list was written, a cursor no later), as core/sync.js storedNotes writes them; a delete the server took
+//              meanwhile of a chat that list still holds is noted (meta.left)
+//   reload()   the tab is opened again: memory is what the storage holds, a new tab id, no reply being written; a chat
+//              deleted here (meta.del, meta.left) is not shown (core/sync.js dropLeftovers)
 import * as R from '../../../../web/app/core/sync-rules.js';
 export { R as rules };
 
@@ -39,10 +43,13 @@ export class P1Device {
     Object.assign(this, { name, server, maxChat });
     this.online = true; this.loseAck = () => false; this.busy = new Set(); this.notices = []; this.small = false; this.full = false;
     this.mem = { chats: [], S: SETTINGS(), meta: NOTES() };
-    this.disk = clone(this.mem); this.history = [clone(this.disk)];
+    this.disk = clone(this.mem); this.history = [clone(this.disk)]; this.keptAs = { since: 0, sig: {}, rev: {} };
     this.newTab();
   }
-  newTab() { this.tab = `${this.name}-${++tabs}`; this.fetch = new Set(); this.forced = new Set(); this.docs = false; }
+  // A new tab knows nothing of the last one's fetches, except the chats the notes keep to come back (meta.back: a delete
+  // here met a newer copy, as core/sync.js starts its fetch list from them).
+  newTab() { this.tab = `${this.name}-${++tabs}`; this.fetch = new Set(Object.keys((this.mem && this.mem.meta && this.mem.meta.back) || {})); this.forced = new Set(); this.docs = false; }
+  backHere(id) { const b = this.mem.meta.back; if (own(b, id)) delete b[id]; }
   get chats() { return this.mem.chats; }
   get S() { return this.mem.S; }
   get meta() { return this.mem.meta; }
@@ -54,10 +61,19 @@ export class P1Device {
   /* ---- the browser's storage ---- */
   save() {
     const m = this.mem;
-    if (this.full) this.disk = { chats: this.disk.chats, S: clone(m.S), meta: { ...clone(m.meta), stale: { at: this.server.now } } };
-    else {
+    if (this.full) {
+      // core/sync.js storedNotes: the notes name the chats the stored list holds as it holds them
+      const k = this.keptAs, sig = {}, rev = { ...m.meta.rev };
+      for (const c of this.disk.chats) {
+        if (own(k.sig, c.id)) sig[c.id] = k.sig[c.id];
+        if (own(k.rev, c.id)) rev[c.id] = k.rev[c.id]; else delete rev[c.id];
+      }
+      this.disk = { chats: this.disk.chats, S: clone(m.S), meta: { ...clone(m.meta), sig, rev, since: Math.min(m.meta.since || 0, k.since), stale: { at: this.server.now } } };
+    } else {
       const chats = this.small ? m.chats.map(c => (this.sigOf(c) === m.meta.sig[c.id] ? R.slimChat(c, { lockTag: '' }) : c)) : m.chats;
+      if (m.meta.left && Object.keys(m.meta.left).length) m.meta.left = {};    // the list is written: it holds them no more
       this.disk = clone({ chats, S: m.S, meta: m.meta });
+      this.keptAs = { since: m.meta.since || 0, sig: { ...m.meta.sig }, rev: { ...m.meta.rev } };
     }
     this.history.push(this.disk);
     if (this.history.length > 40) this.history.splice(1, 1);
@@ -65,7 +81,8 @@ export class P1Device {
   reload(snapshot) {
     this.mem = clone(snapshot || this.disk); this.disk = clone(this.mem); this.busy.clear(); this.newTab();
     // as the engine's start (core/sync.js dropLeftovers): a chat deleted here that the stored list still holds is not shown
-    this.mem.chats = this.mem.chats.filter(c => !own(this.mem.meta.del, c.id));
+    this.mem.chats = this.mem.chats.filter(c => !own(this.mem.meta.del, c.id) && !own(this.mem.meta.left, c.id));
+    this.keptAs = { since: this.mem.meta.since || 0, sig: { ...this.mem.meta.sig }, rev: { ...this.mem.meta.rev } };
   }
 
   /* ---- requests ---- */
@@ -113,8 +130,8 @@ export class P1Device {
       const id = rec.id, local = this.chat(id);
       const res = R.p1Incoming(local, rec, { busy: this.busy.has(id), forced: this.forced.has(id), lockTag: '', sig: meta.sig[id], rev: meta.rev[id], del: own(meta.del, id) ? meta.del[id] : undefined, now, dev: this.name });
       if (res.action === 'skip') { if (paged) skipped.push(rec.rev); else this.fetch.add(id); continue; }
-      this.forced.delete(id); this.fetch.delete(id);
-      if (res.action === 'own') { meta.rev[id] = rec.rev; if (res.del !== undefined) meta.del[id] = res.del; }
+      this.forced.delete(id); this.fetch.delete(id); this.backHere(id);
+      if (res.action === 'own') { meta.rev[id] = rec.rev; if (res.sig === null) delete meta.sig[id]; if (res.del !== undefined) meta.del[id] = res.del; }
       else if (res.action === 'take' || res.action === 'same') { if (res.action === 'take') this.replace(res.chat); meta.sig[id] = res.sig; meta.rev[id] = rec.rev; }
       else if (res.action === 'merge') {
         this.replace(res.chat); meta.rev[id] = rec.rev;
@@ -125,7 +142,7 @@ export class P1Device {
     for (const [id, rev] of deleted) {
       const local = this.chat(id);
       if (local && this.busy.has(id)) { if (paged) skipped.push(rev); else this.fetch.add(id); continue; }
-      this.forced.delete(id); this.fetch.delete(id);
+      this.forced.delete(id); this.fetch.delete(id); this.backHere(id);
       const t = R.p1Tombstone(local, [id, rev], meta, { lockTag: '' });
       if (t.action === 'both' || t.action === 'remove') { delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id]; if (local) this.removeHere(id); }
       else if (t.action === 'keep') { meta.rev[id] = rev; if (t.chat) this.replace(t.chat); this.notices.push('kept: deleted elsewhere, changed here: ' + id); }
@@ -156,7 +173,7 @@ export class P1Device {
         if (b.settings) this.takeSettings(b.settings);
         const found = new Set([...(b.chats || []).map(c => c.id), ...(b.deleted || []).map(d => d[0])]);
         this.take(b.chats, b.deleted, false);
-        for (const id of want) if (!found.has(id) && !(b.left || []).includes(id)) { this.fetch.delete(id); this.forced.delete(id); }
+        for (const id of want) if (!found.has(id) && !(b.left || []).includes(id)) { this.fetch.delete(id); this.forced.delete(id); this.backHere(id); }
         if (!b.more) break;
         want = b.left;
       }
@@ -178,6 +195,9 @@ export class P1Device {
         } else continue;
         const a = R.p1AfterPush(this.mem.meta, step, answer, now);
         this.mem.meta = a.meta;
+        // a delete the server took while the stored list, which cannot be written, still holds the chat (meta.left)
+        const took = answer && answer.status === 200 && answer.body && answer.body.revs ? answer.body.revs : {};
+        if (step.kind === 'batch' && this.full) for (const id of step.del || []) if (own(took, id) && !own(a.meta.del, id) && this.disk.chats.some(c => c.id === id)) { a.meta.left = { ...(a.meta.left || {}), [id]: 1 }; }
         for (const n of a.notices) this.notices.push(n.code + ': ' + n.id);
         for (const id of a.fetchIds) { if (id === 'settings') this.docs = true; else if (id !== 'projects') this.fetch.add(id); }
         if (a.state) throw new Lost('state ' + a.state);

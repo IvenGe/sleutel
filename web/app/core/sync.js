@@ -39,7 +39,7 @@ const at = (o, k) => (own(o, k) ? o[k] : undefined);
 const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
 const notesOf = m => {
   const n = Object.assign({ since: 0, sig: {}, set: '', proj: '' }, isObj(m) ? m : {});
-  for (const k of ['sig', 'rev', 'del', 'held', 'left']) if (!isObj(n[k])) n[k] = {};
+  for (const k of ['sig', 'rev', 'del', 'held', 'left', 'back']) if (!isObj(n[k])) n[k] = {};
   return n;
 };
 let meta = notesOf(read(LS_SYNC, {}));
@@ -150,8 +150,11 @@ let on = false, state = ACCT ? 'starting' : 'local', timer = null, lastOk = 0, p
 let limits = {}, halted = null, problem = null;
 // wanted: the chats to fetch by ids= (the start check, conflicts, shortened copies changed here, a chat this tab wrote
 // that is no longer here), and forced those of the start check, which are merged whatever the notes say. removed: the
-// chats the person deleted in this page load.
-const wanted = new Set(), forced = new Set(), removed = new Set();
+// chats the person deleted in this page load. A chat whose delete here met a newer copy on the server comes back
+// (p1AfterPush: changed-after-delete), and the notes keep it to come back until the server's answer for it is taken
+// (meta.back): a tab closed before that fetch asks for it again at the next load, as the pull may be past it already.
+const wanted = new Set(Object.keys(meta.back)), forced = new Set(), removed = new Set();
+const backHere = id => { if (own(meta.back, id)) delete meta.back[id]; };
 const toldTooBig = new Set();
 // fetching: a fetch by ids= is under way (the status line says how many chats it brings). sealedElsewhere: the chats
 // whose copy on the server is sealed with a passphrase this device does not have, so they could not be taken.
@@ -538,11 +541,14 @@ async function takeRecord(rec) {
   if (res.action === 'skip') { wait(id, local); return 'skip'; }
   if (res.action === 'unreadable' && sealed && !data) sealedElsewhere.add(id); else sealedElsewhere.delete(id);
   const w = waiting.get(id);
-  waiting.delete(id); forced.delete(id); wanted.delete(id);
+  waiting.delete(id); forced.delete(id); wanted.delete(id); backHere(id);
   // The copy waited while the chat was busy, and grew from what this device had then: merged on that (5.7, onIdle).
   if (res.action === 'merge' && w && w.base && !force && !local._slim && descends(w.rev, rec)) res = onBase(w.base, local, data);
   if (res.action === 'own') {
     put(meta.rev, id, rec.rev);
+    // The answer of that write was lost (the notes did not know its revision): what was sent is not known, so the copy
+    // here counts as changed and goes up once more (a change undone here meanwhile would else look synced).
+    if (res.sig === null) delete meta.sig[id];
     // This tab's write of a chat that is no longer here. Deleted by the person (before the write's answer came, or
     // after it): the delete is of that revision. Gone for another reason (the list here lost it): fetched again.
     if (res.del !== undefined) { if (own(meta.del, id) || removed.has(id)) put(meta.del, id, res.del); else if (!local) wanted.add(id); }
@@ -572,7 +578,7 @@ function takeTomb(pair) {
   if (!Array.isArray(pair) || typeof pair[0] !== 'string') return false;
   const [id, rev] = pair, i = app.chats.findIndex(c => c.id === id), local = i >= 0 ? app.chats[i] : undefined;
   if (local && busy(id)) { wait(id, local); return 'skip'; }
-  waiting.delete(id); forced.delete(id); wanted.delete(id); sealedElsewhere.delete(id);
+  waiting.delete(id); forced.delete(id); wanted.delete(id); sealedElsewhere.delete(id); backHere(id);
   const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
   if (t.action === 'both' || t.action === 'remove') {
     delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
@@ -720,7 +726,7 @@ function lockAgain() {
 // every chat, the settings and the projects come back from it, and nothing is taken for deleted (vault-lock's missing
 // vault, SYNC-DESIGN 6.6 showUnlock).
 function forgetSynced() {
-  Object.assign(meta, { since: 0, sig: {}, rev: {}, del: {}, held: {}, conflicts: {}, pv: 1, set: '', proj: '', setIds: {}, projIds: {} });
+  Object.assign(meta, { since: 0, sig: {}, rev: {}, del: {}, held: {}, conflicts: {}, back: {}, pv: 1, set: '', proj: '', setIds: {}, projIds: {} });
   delete meta.setRev; delete meta.projRev; delete meta.stale;
   wanted.clear(); forced.clear(); waiting.clear(); removed.clear(); sealedElsewhere.clear();
   chatsChanged(); saveMeta();
@@ -886,7 +892,7 @@ async function fetchSome() {
       // it keeps shortened): on revision 0 it goes up as it is, as p1Push sends a shortened copy the server holds no
       // record of. Without it the push asked for that copy again at each pass, and sent nothing else either.
       for (const id of want) if (!seen.has(id) && !left.has(id)) {
-        wanted.delete(id); forced.delete(id);
+        wanted.delete(id); forced.delete(id); backHere(id);
         if (at(meta.rev, id) === undefined && app.chats.some(c => c.id === id)) { put(meta.rev, id, 0); saveMeta(); }
       }
       want = want.filter(id => left.has(id));

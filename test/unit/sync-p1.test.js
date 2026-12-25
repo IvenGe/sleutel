@@ -204,7 +204,24 @@ test('p1Incoming row 1: a busy chat is skipped (task-result-lost-while-chat-answ
 
 test('p1Incoming row 2: this tab\'s own write comes back as same: own, nothing taken (own-push-echo)', async () => {
   const r = await rules();
-  same(inc(r, chat('c', ['q']), { id: 'c', rev: 12, same: 1 }, { sig: 'x', rev: 10 }), { action: 'own' });
+  same(inc(r, chat('c', ['q']), { id: 'c', rev: 12, same: 1 }, { sig: 'x', rev: 12 }), { action: 'own' });
+});
+
+// Repair round 2, data-loss lens (the random histories of test/unit/sync-sim/p1, seed 24624). Seen failing before the cure:
+// own gave { action: 'own' } whatever the notes knew, so the engine noted the record's revision beside the signature of
+// the copy synced before the write. A write whose answer was lost, and then the change undone here (a pin, then an unpin):
+// the copy here signed as that older copy, looked synced at the new revision, and never went up; the device differed from
+// the server for good. When the notes do not know the record's revision, its signature is not known either: sig null,
+// sig[id] goes, and the copy here goes up once more (the same copy again at worst).
+test('p1Incoming row 2: this tab\'s own write whose answer was lost (the notes do not know its revision): own with sig null, so the copy here goes up again', async () => {
+  const r = await rules();
+  const before = chat('c', ['q']), pinned = { ...before, pinned: true };
+  same(inc(r, before, { id: 'c', rev: 12, same: 1 }, { sig: sig(r, before), rev: 10 }), { action: 'own', sig: null });
+  same(inc(r, pinned, { id: 'c', rev: 12, same: 1 }, { sig: sig(r, before) }), { action: 'own', sig: null }, 'no revision known: no signature either');
+  // the engine: rev[id] = rec.rev, and sig[id] goes; p1Push then sends the copy here on that revision
+  const meta = { ...notes(r, 20, [[before, 10]]), rev: { c: 12 }, sig: {} };
+  const push = r.p1Push([before], frozen(meta), { maxChat: 1e6 }, () => false);
+  same(push.put.map(c => c.id), ['c']); is(push.base.c, 12);
 });
 
 // Found by the random histories of test/unit/sync-sim/p1 (seed 4 of 300): this tab put a new chat, the answer was lost,
@@ -931,6 +948,23 @@ test('p1AfterPush row 4: a delete in conflicts: the delete goes, the chat is fet
   same(out.meta.del, {}); same(out.fetchIds, ['d']);
   same(out.notices, [{ code: 'changed-after-delete', id: 'd' }]);
   same(out.held, {}, 'a delete is never held for its conflicts');
+});
+
+// Repair round 2, data-loss lens (the random histories of test/unit/sync-sim/p1, seed 29908). Seen failing before the cure:
+// the chat that comes back was only in fetchIds, which the engine keeps in the tab; a tab closed before that fetch, with
+// a cursor already past the chat (a plain reload runs no start check), never showed it again, while the server and every
+// other device kept it. The notes now keep it to come back (meta.back, with the revision the server answered), until the
+// server's answer for it is taken.
+test('p1AfterPush row 4: a delete in conflicts is kept in the notes to come back (meta.back), so that a reload before its fetch still fetches it', async () => {
+  const r = await rules();
+  const meta = frozen({ ...notes(r, 100, [[chat('d', ['q']), 30], [chat('e', ['q']), 31]]), del: { d: 30, e: 31 } });
+  const out = r.p1AfterPush(meta, { kind: 'batch', put: [], sigs: {}, del: ['d', 'e'], base: { d: 30, e: 31 }, done: [] },
+    { revs: { e: 40 }, conflicts: [{ id: 'd', rev: 35, gone: false }], refused: [] }, 1);
+  same(out.meta.back, { d: 35 }, 'only the delete that met a newer copy');
+  same(out.meta.del, {}); is(out.meta.rev.e, undefined, 'the delete that went: its notes go');
+  is(meta.back, undefined, 'what it was given stays as it was');
+  const again = r.p1AfterPush(frozen(out.meta), { kind: 'batch', put: [], sigs: {}, del: [], base: {}, done: [] }, { revs: {}, conflicts: [], refused: [] }, 2);
+  same(again.meta.back, { d: 35 }, 'another answer leaves it: only the chat\'s own answer takes it away (the engine)');
 });
 
 test('p1AfterPush row 5: a put refused as too big is held, with its signature, so that it is not sent again until it changes', async () => {

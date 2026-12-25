@@ -26,11 +26,14 @@ const K = n => `sleutel.u.me@example.com.${n}`;
 // The pretend server answers as Release 1 does: a labelled pull gives what changed since the cursor (this tab's own
 // writes as same), list=1 the content-free list, ids= the records asked for; a batch puts each chat on a new revision and
 // deletes those named; PUT /settings and /projects keep the data on a new revision. Every body it was sent is in bodies.
+// With server.strict a batch checks each base as Release 1 does (a put or a delete on another revision than the server's
+// is a conflict). A test may set failIds (a fetch by ids= does not reach the server) and loseNext (the server does the next
+// batch, and its answer never comes).
 function page(script, { preload = {}, quota = 1e7, server = {} } = {}) {
   const url = f => JSON.stringify(pathToFileURL(path.join(APP, f)).href);
   const start = `
     const store = new Map(Object.entries(${JSON.stringify(preload)}));
-    let quota = ${JSON.stringify(quota)}, refuse = () => false;
+    let quota = ${JSON.stringify(quota)}, refuse = () => false, failIds = false, loseNext = false;
     const used = () => [...store].reduce((n, [k, v]) => n + k.length + v.length, 0);
     globalThis.localStorage = { getItem: k => store.has(k) ? store.get(k) : null,
       setItem: (k, v) => { v = String(v); const old = store.has(k) ? k.length + store.get(k).length : 0;
@@ -59,6 +62,7 @@ function page(script, { preload = {}, quota = 1e7, server = {} } = {}) {
           deleted: Object.entries(server.deleted).map(([id, r]) => [id, r]), settings: server.settings ? server.settings.rev : 0, projects: server.projects ? server.projects.rev : 0 } });
         const r = { now: server.rev, boot: 'b1', chats: [], deleted: [] };
         if (q.get('ids')) {
+          if (failIds) throw new TypeError('Failed to fetch');
           for (const id of q.get('ids').split(',')) {
             if (id === 'settings' || id === 'projects') { if (server[id]) r[id] = rec(undefined, server[id], tab); continue; }
             if (server.chats[id]) r.chats.push(rec(id, server.chats[id], tab)); else if (server.deleted[id]) r.deleted.push([id, server.deleted[id]]);
@@ -72,10 +76,13 @@ function page(script, { preload = {}, quota = 1e7, server = {} } = {}) {
       }
       if (method === 'PUT' && (where === '/settings' || where === '/projects')) { server[where.slice(1)] = { rev: ++server.rev, data: body.data, by: body.tab }; return reply(200, { rev: server.rev }); }
       if (method === 'POST' && where === '/batch') {
-        const revs = {};
-        for (const c of body.put || []) { server.chats[c.id] = { rev: ++server.rev, data: c, by: body.tab }; delete server.deleted[c.id]; revs[c.id] = server.rev; }
-        for (const id of body.del || []) { delete server.chats[id]; server.deleted[id] = ++server.rev; revs[id] = server.rev; }
-        return reply(200, { revs, now: server.rev });
+        const revs = {}, conflicts = [], base = body.base || {};
+        const at = id => server.chats[id] ? server.chats[id].rev : server.deleted[id] || 0;
+        const clash = id => server.strict && (Number.isFinite(base[id]) ? base[id] : 0) !== at(id) && (conflicts.push({ id, rev: at(id), gone: !server.chats[id] }), true);
+        for (const c of body.put || []) { if (clash(c.id)) continue; server.chats[c.id] = { rev: ++server.rev, data: c, by: body.tab }; delete server.deleted[c.id]; revs[c.id] = server.rev; }
+        for (const id of body.del || []) { if (clash(id)) continue; delete server.chats[id]; server.deleted[id] = ++server.rev; revs[id] = server.rev; }
+        if (loseNext) { loseNext = false; throw new TypeError('Failed to fetch'); }
+        return reply(200, { revs, conflicts, refused: [], now: server.rev });
       }
       return reply(404, { error: 'not here' });
     };
@@ -460,4 +467,60 @@ test('while the chat list is behind, the notes name each chat this browser keeps
     out.afterNamesTab = notes().sig['chat-a'] === rules.signature('', app.chats[0]);
   `, { preload: ACCOUNT });
   assert.deepEqual(out, { laterOnServer: true, keptHasIt: false, namesKept: true, cursorBrings: true, revKept: true, afterNamesTab: true });
+});
+
+// Repair round 2, data-loss lens (the random histories of test/unit/sync-sim/p1, seed 29908). Seen failing before the cure:
+// a delete here met a newer copy on the server (another device wrote into the chat first): the server kept the chat, and
+// the fetch that brings it back (changed-after-delete) lived only in the tab. The tab was closed before that fetch, and as
+// the pull had already gone past the chat's revision and a reload runs no start check, this browser never showed it again
+// ('here' was ['chat-y']), while the server and every other device kept it. The notes keep it to come back (meta.back).
+test('a chat whose delete met a newer copy on the server comes back after a reload, also when the tab was closed before it was fetched', LIMIT, () => {
+  const first = page(`
+    app.chats = [${JSON.stringify(chat('chat-x', 'Delete me.'))}, ${JSON.stringify(chat('chat-y', 'Keep me.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull();
+    server.strict = true;
+    const was = server.chats['chat-x'].data;                    // another device writes into it
+    server.chats['chat-x'] = { rev: ++server.rev, data: { ...was, messages: [...was.messages, { role: 'user', content: [{ type: 'text', text: 'WRITTEN ELSEWHERE' }] }], updatedAt: 5 }, by: 'p1-other' };
+    app.chats = app.chats.filter(c => c.id !== 'chat-x'); SYNC.deleted(['chat-x']); saveChats(); await settled();
+    failIds = true;                                             // the fetch that would bring it back does not get through
+    await SYNC.pull(); await SYNC.push(); await settled();      // the pull goes past the chat (its delete waits), the push meets it
+    out.since = notes().since; out.at = server.chats['chat-x'].rev;
+    out.here = app.chats.map(c => c.id).sort(); out.onServer = Object.keys(server.chats).sort();
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: ACCOUNT });
+  assert.deepEqual(first.onServer, ['chat-x', 'chat-y'], 'the server kept it: the delete met a newer copy');
+  assert.deepEqual(first.here, ['chat-y'], 'the fetch did not get through before the tab was closed');
+  assert.ok(first.since >= first.at, 'the cursor is past the chat: a pull does not bring it again');
+  const next = page(`
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const x = app.chats.find(c => c.id === 'chat-x');
+    out.here = app.chats.map(c => c.id).sort(); out.text = !!x && JSON.stringify(x).includes('WRITTEN ELSEWHERE');
+    out.back = notes().back || {}; out.deleted = Object.keys(server.deleted);
+  `, { preload: first.store, server: first.server });
+  assert.deepEqual(next.here, ['chat-x', 'chat-y'], 'it comes back after the reload');
+  assert.equal(next.text, true, 'as the server has it');
+  assert.deepEqual(next.back, {}, 'and the notes no longer keep it to come back');
+  assert.deepEqual(next.deleted, [], 'nothing was deleted on the server');
+});
+
+// Repair round 2, data-loss lens (the random histories of test/unit/sync-sim/p1, seed 24624). Seen failing before the cure
+// (the server kept the chat pinned, this browser unpinned): a write whose answer never came came back with the next pull as
+// this tab's own, and the notes took its revision beside the signature of the copy before that write; the person had
+// undone the change here meanwhile, so the copy here looked synced and its unpin never went up. Now it goes up.
+test('a write whose answer was lost, and the change undone here before the next round: what is here still reaches the server', LIMIT, () => {
+  const out = page(`
+    app.chats = [{ ...${JSON.stringify(chat('chat-p', 'Pin me.'))}, pinned: false }]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull();
+    server.strict = true;
+    app.chats[0] = { ...app.chats[0], pinned: true }; saveChats();
+    loseNext = true;                                            // the server takes it; its answer never comes
+    await SYNC.push(); await settled();
+    out.pinnedOnServer = server.chats['chat-p'].data.pinned === true;
+    app.chats[0] = { ...app.chats[0], pinned: false }; saveChats();   // the person unpins it again
+    await SYNC.push(); await SYNC.pull(); await SYNC.push(); await settled();
+    out.server = !!server.chats['chat-p'].data.pinned; out.here = !!app.chats[0].pinned;
+  `, { preload: ACCOUNT });
+  assert.equal(out.pinnedOnServer, true, 'the write reached the server');
+  assert.deepEqual([out.server, out.here], [false, false], 'the server has the chat as it is here');
 });

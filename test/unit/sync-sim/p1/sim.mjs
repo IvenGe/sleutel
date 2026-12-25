@@ -46,6 +46,8 @@ export function history(seed, { trace } = {}) {
   const touch = (d, c, next) => { d.replace({ ...c, ...next, updatedAt: clock++ }); };
   const lostInRestore = new Set();
   let restoreBoot = 0;
+  // The copies a device holds on a revision a restore of the server lost (acknowledged before it): '<device> <id> <rev>'.
+  const atRisk = new Set();
   // A device that forgets what it held (its memory replaced by its storage) before it learnt of a restore of the
   // server (its notes' boot is older): what it held that the server lost, and nobody else holds, is gone with both.
   const forgets = (d, snap) => {
@@ -77,9 +79,11 @@ export function history(seed, { trace } = {}) {
     [4, 'delete', d => { const c = pick(free(d)); if (!c) return; gone(c); if (c._slim) gone((server.disk.chats.get(c.id) || {}).data); deleted.add(c.id);
       // A limit of Release 1, named: after a restore, a delete of the copy the server went back to wins over a newer copy
       // another device acknowledged before the restore and has not sent again yet (a tombstone carries no base, so that
-      // device takes it for a later delete of its own copy). Version 2's history of writers tells them apart.
+      // device takes it for a later delete of its own copy). Version 2's history of writers tells them apart. So it does
+      // when a device put the chat on the revision the server went back to before it was deleted (the delete's base is
+      // then that put, above the other device's revision): the other device's copy is on a revision the restore lost.
       const at = server.index().chats[c.id];
-      for (const x of devs) { const y = x !== d && x.chat(c.id); if (restoreBoot && y && at !== undefined && (x.meta.rev[c.id] || 0) > at) { gone(y); stats.restoreDeletes++; } } stats.deletes++; d.remove(c.id); }],
+      for (const x of devs) { const y = x !== d && x.chat(c.id); if (restoreBoot && y && ((at !== undefined && (x.meta.rev[c.id] || 0) > at) || atRisk.has(`${x.name} ${c.id} ${x.meta.rev[c.id]}`))) { gone(y); stats.restoreDeletes++; } } stats.deletes++; d.remove(c.id); }],
     [4, 'skill add', d => { const s = { id: `s${seed}-${++cn}`, name: 'Skill', on: false, instructions: write() }; skills.add(s.id); d.mem.S = { ...d.S, skills: [...(d.S.skills || []), s] }; }],
     [2, 'skill remove', d => { const s = pick(d.S.skills || []); if (!s) return; gone(s); skillsGone.add(s.id);
       const was = (d.S._gone && d.S._gone.skills) || []; d.mem.S = { ...d.S, skills: d.S.skills.filter(x => x !== s), _gone: { ...(d.S._gone || {}), skills: [...was, s.id] } }; }],
@@ -116,6 +120,9 @@ export function history(seed, { trace } = {}) {
         if (atBackup(id) === undefined || base !== atBackup(id)) continue;
         for (const x of devs) { const y = x !== d && x.chat(id); if (y && (x.meta.rev[id] || 0) > base) { gone(y); stats.restoreDeletes++; } }
       }
+      // The copies acknowledged before the restore on a revision it loses (above the backup's): until the device sends
+      // its copy again (its revision then changes), a later tombstone of the chat takes it away (the 'delete' op).
+      for (const d of devs) for (const c of d.chats) { const r = d.meta.rev[c.id]; if (Number.isFinite(r) && r > (atBackup(c.id) || 0)) atRisk.add(`${d.name} ${c.id} ${r}`); }
       server.restoreBackup(backup); server.tick(86400e3); restoreBoot = server.boot; }],
     [2, 'days', () => { server.tick(86400e3 * (1 + Math.floor(rnd() * 2))); try { server.cleanUp(); } catch (e) { if (e.constructor.name !== 'Crash') throw e; } }],
     [20, 'round', d => { d.round(); return true; }],

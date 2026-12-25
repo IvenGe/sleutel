@@ -32,3 +32,26 @@ test('P1 on the page\'s rules: the named histories 2861, 3473, 3718, 4033, 4265,
   }
   assert.deepEqual(broken, []);
 });
+
+// Histories that broke a promise in the recheck's run past the lens's range (sim.mjs 12000 20001), kept checked by seed.
+// Seen failing before this repair (at cdfa75c, and the same at 1a058cd):
+//   29908 left a device different from the server: its delete met a newer copy (changed-after-delete), and the fetch that
+//     brings the chat back lived only in the tab; the tab was closed before it, and the cursor was already past the chat,
+//     so this device never showed it again (a fault of the page: the notes now keep it, meta.back, until it is here).
+//   24624 left a device different from the server: a write whose answer was lost came back as this tab's own ('own'),
+//     which noted the server's revision beside the signature of the copy before, and the person had undone the change
+//     here (a pin, then an unpin): the copy here looked synced and its change never went up (a fault of the page: 'own'
+//     now drops the signature when the notes did not know that revision, so the copy goes up once more).
+//   23943 lost a text: Release 1's restoreDeletes limit in a form the history did not count (a device puts the chat on the
+//     revision a restored server went back to and deletes it; the tombstone carries no base, so a third device takes it
+//     for a delete of its newer copy, acknowledged before the restore). The history now counts it (./sim.mjs).
+//   21885 lost a text: the history's stand-in of the page wrote, with the storage full, notes newer than the chats kept,
+//     which the engine does not (core/sync.js storedNotes); after a reload a delete went on the newer revision without
+//     its text ever being shown. The stand-in now writes the notes as the engine does (./device.mjs).
+test('P1 on the page\'s rules: the named histories 21885, 23943, 24624 and 29908 keep every promise', () => {
+  const broken = [];
+  for (const seed of [21885, 23943, 24624, 29908]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
