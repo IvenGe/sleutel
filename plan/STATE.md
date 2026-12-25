@@ -1278,3 +1278,10 @@ Thu Dec  3 16:34:14 UTC 2026
 - Merge notes: setBranchFields keep must hold both: ['projectId','private','labels','maskMap','maskWords','namesSeen','computers','envId','maskKeep'];
   index.html style-block end: take mask-after and sync blocks (SYNC's conflict vs base); optional navigation.js `app.draftComputers = null;` in newChat()/openChat().
 - Next: after SYNC page on main, merge pkg-mc-page onto it, then run 2 (lenses) via make-mc-page.js 2 <earlier> <base>.
+
+## 2026-12-25 SYNC page D done, E launched
+- Run D wf_bc764d1e-0e8: 7/7 agents, pkg-sync-page at 1a058cd (7 commits on f7c3b4b), pushed claude/wip-sync-page. Gate g3: check-all unit 663 / api 914 / runner 445, sync-v1/v2 120/120, sim 158+2 todo, mutants exit 0, whole browser set passes (6 outside files need their linesForMerge hunks).
+- Open: 5 P1 sim seeds (2861 3718 4033 4265 lose a text; 3473 device differs) -> decision (9a) for the data-loss lens; R6 restoreDeletes (server work); G1, G2 (J1), B1 words, E1.
+- earlier-D.json built; make-page.js got decision (9) and a harder slim for E (full text in earlier-D.json). E script edited to run lenses 2 at a time (no-function-lost first).
+- Run E launched: wf_c75e51a0-e1d (task wwuj93w9a).
+- Trial merges (merge-tree): solid+pkg-sync-page -> only index.html conflicts (mask-after vs sync style block); pkg-sync-page+pkg-mc-page -> only index.html too.
