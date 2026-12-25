@@ -1,5 +1,5 @@
 {
- "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. In bash, sh, zsh and fish the words at the start of a prefix that set a variable (NAME=value, NAME+=value) are passed over, as the shell does, and the program is the first word after them; a prefix of only such words is refused. A prefix whose program is on the refuse list takes the verdict of what that program runs, read by its entry under wrappers (PROTOCOL.md, Prefixes): its options (a word that starts with - or +, or / in PowerShell and cmd; one under values takes the next word too, one under flags does not, one under runs is followed by what it runs, any other may or may not take the next word, and both count), -- that ends them, then as many words as operands says, and the first word after them that is no number is what it runs, read as a program of its own from there. A word that holds = is what it runs there too, but under assigns (env, sudo) such a word sets a variable and is passed over, and under evaluates (eval, watch, time, sg, firejail: what follows is given to a shell) the words that set a variable are passed over as the shell does. A prefix in which nothing stands where the program would be is refused. Under permutes (terminals) only a word after an option under runs is what it runs; under subcommands only a program of these lists counts. A program with no entry, or whose name matches a pattern of refusePatterns (the dynamic loader, ld-linux-x86-64.so.2), is refused whatever follows (texts.unknown). Every later word that names something is also read as a prefix of its own, and the worst verdict counts: env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is a word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1 (options there are read in lower case too); a version at its end (python3, python3.12) does not count.",
+ "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. In bash, sh, zsh and fish the words at the start of a prefix that set a variable (NAME=value, NAME+=value) are passed over, as the shell does, and the program is the first word after them; a prefix of only such words is refused. A prefix whose program is on the refuse list takes the verdict of what that program runs, read by its entry under wrappers (PROTOCOL.md, Prefixes): its options (a word that starts with - or +, or / in PowerShell and cmd; one under values takes the next word too, one under flags does not, one under runs is followed by what it runs, any other may or may not take the next word, and both count; under clusters a word of short options run together, as -oL or -iu, is read letter by letter: getopt's way, where a letter that takes a value takes the rest of the word or, when it is the last, the next word, or the shells' way, where it takes the next word and the letters after it are read on; under numbers -10 is an option without a value, as nice reads it), -- that ends them, then as many words as operands says, and the first word after them that is no number is what it runs, read as a program of its own from there. A word that holds = is what it runs there too, but under assigns (env, sudo) such a word sets a variable and is passed over, and under evaluates (eval, watch, time, sg, firejail: what follows is given to a shell) the words that set a variable are passed over as the shell does. A prefix in which nothing stands where the program would be is refused. Under permutes (terminals) only a word after an option under runs is what it runs; under subcommands only a program of these lists counts. A program with no entry, or whose name matches a pattern of refusePatterns (the dynamic loader, ld-linux-x86-64.so.2), is refused whatever follows (texts.unknown). Every later word that names something is also read as a prefix of its own, and the worst verdict counts: env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is a word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1 (options there are read in lower case too); a version at its end (python3, python3.12) does not count.",
  "refuse": {
   "posix": [
    "bash",
@@ -234,6 +234,7 @@
  },
  "wrappers": {
   "bash": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o",
@@ -298,6 +299,7 @@
    ]
   },
   "sh": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o"
@@ -345,6 +347,7 @@
    ]
   },
   "zsh": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o",
@@ -400,6 +403,7 @@
    ]
   },
   "dash": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o"
@@ -447,6 +451,7 @@
    ]
   },
   "ash": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o"
@@ -494,6 +499,7 @@
    ]
   },
   "ksh": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o"
@@ -541,6 +547,7 @@
    ]
   },
   "mksh": {
+   "clusters": "shell",
    "values": [
     "-o",
     "+o",
@@ -589,6 +596,7 @@
    ]
   },
   "fish": {
+   "clusters": "shell",
    "values": [
     "-c",
     "--command",
@@ -624,6 +632,7 @@
    ]
   },
   "csh": {
+   "clusters": "shell",
    "values": [
     "-c"
    ],
@@ -647,6 +656,7 @@
    ]
   },
   "tcsh": {
+   "clusters": "shell",
    "values": [
     "-c"
    ],
@@ -679,13 +689,17 @@
    ]
   },
   "env": {
+   "assigns": true,
+   "clusters": "getopt",
+   "runs": [
+    "-S",
+    "--split-string"
+   ],
    "values": [
     "-u",
     "--unset",
     "-C",
     "--chdir",
-    "-S",
-    "--split-string",
     "-a",
     "--argv0",
     "-P"
@@ -704,10 +718,10 @@
     "--ignore-signal",
     "--help",
     "--version"
-   ],
-   "assigns": true
+   ]
   },
   "xargs": {
+   "clusters": "getopt",
    "values": [
     "-a",
     "--arg-file",
@@ -746,6 +760,8 @@
    ]
   },
   "sudo": {
+   "assigns": true,
+   "clusters": "getopt",
    "values": [
     "-u",
     "--user",
@@ -795,10 +811,10 @@
     "--bell",
     "-N",
     "--no-update"
-   ],
-   "assigns": true
+   ]
   },
   "doas": {
+   "clusters": "getopt",
    "values": [
     "-C",
     "-u"
@@ -819,6 +835,7 @@
    ]
   },
   "exec": {
+   "clusters": "getopt",
    "values": [
     "-a"
    ],
@@ -831,6 +848,7 @@
    "evaluates": true
   },
   "command": {
+   "clusters": "getopt",
    "flags": [
     "-p",
     "-v",
@@ -847,6 +865,7 @@
    ]
   },
   "setsid": {
+   "clusters": "getopt",
    "flags": [
     "-c",
     "--ctty",
@@ -857,6 +876,8 @@
    ]
   },
   "nice": {
+   "clusters": "getopt",
+   "numbers": true,
    "values": [
     "-n",
     "--adjustment"
@@ -867,6 +888,7 @@
    ]
   },
   "ionice": {
+   "clusters": "getopt",
    "values": [
     "-c",
     "--class",
@@ -885,6 +907,7 @@
    ]
   },
   "chrt": {
+   "clusters": "getopt",
    "operands": 1,
    "values": [
     "-T",
@@ -922,6 +945,7 @@
    ]
   },
   "taskset": {
+   "clusters": "getopt",
    "operands": 1,
    "flags": [
     "-a",
@@ -933,6 +957,7 @@
    ]
   },
   "timeout": {
+   "clusters": "getopt",
    "operands": 1,
    "values": [
     "-k",
@@ -948,6 +973,8 @@
    ]
   },
   "time": {
+   "evaluates": true,
+   "clusters": "getopt",
    "values": [
     "-f",
     "--format",
@@ -963,10 +990,11 @@
     "--verbose",
     "-q",
     "--quiet"
-   ],
-   "evaluates": true
+   ]
   },
   "watch": {
+   "evaluates": true,
+   "clusters": "getopt",
    "values": [
     "-n",
     "--interval",
@@ -996,10 +1024,10 @@
     "--exec",
     "-r",
     "--no-rerun"
-   ],
-   "evaluates": true
+   ]
   },
   "stdbuf": {
+   "clusters": "getopt",
    "values": [
     "-i",
     "--input",
@@ -1015,6 +1043,7 @@
    ]
   },
   "strace": {
+   "clusters": "getopt",
    "values": [
     "-e",
     "-o",
@@ -1094,6 +1123,7 @@
    ]
   },
   "ltrace": {
+   "clusters": "getopt",
    "values": [
     "-e",
     "-o",
@@ -1134,6 +1164,7 @@
    ]
   },
   "flock": {
+   "clusters": "getopt",
    "operands": 1,
    "runs": [
     "-c",
@@ -1691,6 +1722,7 @@
    ]
   },
   "setpriv": {
+   "clusters": "getopt",
    "values": [
     "--groups",
     "--ruid",
@@ -1722,6 +1754,7 @@
    ]
   },
   "prlimit": {
+   "clusters": "getopt",
    "values": [
     "-p",
     "--pid",
@@ -1735,6 +1768,7 @@
    ]
   },
   "unshare": {
+   "clusters": "getopt",
    "values": [
     "-S",
     "--setuid",
@@ -1784,6 +1818,7 @@
    ]
   },
   "nsenter": {
+   "clusters": "getopt",
    "values": [
     "-t",
     "--target",
@@ -1832,6 +1867,7 @@
    ]
   },
   "fakeroot": {
+   "clusters": "getopt",
    "values": [
     "-l",
     "--lib",
@@ -2113,6 +2149,7 @@
    ]
   },
   "systemd-cat": {
+   "clusters": "getopt",
    "values": [
     "-t",
     "--identifier",
@@ -2139,6 +2176,7 @@
    ]
   },
   "ssh-agent": {
+   "clusters": "getopt",
    "values": [
     "-a",
     "-E",
@@ -2401,6 +2439,7 @@
    ]
   },
   "xvfb-run": {
+   "clusters": "getopt",
    "values": [
     "-e",
     "--error-file",
@@ -2622,6 +2661,7 @@
   },
   "call": {},
   "setarch": {
+   "clusters": "getopt",
    "operands": 1,
    "flags": [
     "-B",
@@ -2657,6 +2697,7 @@
    ]
   },
   "linux32": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2691,6 +2732,7 @@
    ]
   },
   "linux64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2725,6 +2767,7 @@
    ]
   },
   "uname26": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2759,6 +2802,7 @@
    ]
   },
   "i386": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2793,6 +2837,7 @@
    ]
   },
   "i486": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2827,6 +2872,7 @@
    ]
   },
   "i586": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2861,6 +2907,7 @@
    ]
   },
   "i686": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2895,6 +2942,7 @@
    ]
   },
   "x86_64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2929,6 +2977,7 @@
    ]
   },
   "aarch64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2963,6 +3012,7 @@
    ]
   },
   "s390": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -2997,6 +3047,7 @@
    ]
   },
   "s390x": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3031,6 +3082,7 @@
    ]
   },
   "ppc": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3065,6 +3117,7 @@
    ]
   },
   "ppc32": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3099,6 +3152,7 @@
    ]
   },
   "ppc64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3133,6 +3187,7 @@
    ]
   },
   "sparc": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3167,6 +3222,7 @@
    ]
   },
   "sparc32": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3201,6 +3257,7 @@
    ]
   },
   "sparc64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3235,6 +3292,7 @@
    ]
   },
   "mips": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3269,6 +3327,7 @@
    ]
   },
   "mips32": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3303,6 +3362,7 @@
    ]
   },
   "mips64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3337,6 +3397,7 @@
    ]
   },
   "ia64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3371,6 +3432,7 @@
    ]
   },
   "parisc": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3405,6 +3467,7 @@
    ]
   },
   "parisc32": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",
@@ -3439,6 +3502,7 @@
    ]
   },
   "parisc64": {
+   "clusters": "getopt",
    "flags": [
     "-B",
     "--32bit",

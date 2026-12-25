@@ -63,30 +63,61 @@ const namesIn = shell => w => !(w.startsWith('-') || (windows(shell) && w.starts
 // word after it. programAt is where the program of a prefix stands: after such words, or words.length when it is only those.
 const assigns = (w, shell) => familyOf(shell) === 'posix' && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w);
 const programAt = (words, shell) => { let k = 0; while (k < words.length && assigns(words[k], shell)) k++; return k; };
-// Where the program that words[from] runs can stand, by its entry: every reading of its words, a position or null for
-// a reading in which nothing stands there. An option under runs is followed by what it runs, one under values takes the
-// next word (also when it is under flags too), one under flags or holding = does not; any other may take the next word
-// or not, and both readings count. -- ends the options (unless the program permutes), then come the operands, and the
-// first word after them that names something is the program. A word that holds = is the program too, unless the program
-// sets a variable with it (assigns: env, sudo) or gives what follows to a shell, which does so with NAME=value
-// (evaluates: eval, watch); in PowerShell and cmd it is passed over. A program that permutes takes its options anywhere
-// on the line: only a word after an option under runs is what it runs.
+// Where the program that words[from] runs can stand, by its entry: every reading of its words, { at } for the word at
+// that place, { at, rest } when it is the rest of the word at, written together with an option under runs (env -Smake),
+// or null for a reading in which nothing stands there. An option under runs is followed by what it runs, one under
+// values takes the next word (also when it is under flags too), one under flags or holding = does not; any other may
+// take the next word or not, and both readings count. Under clusters a word of short options run together is read letter
+// by letter (getopt's way or the shells'), and under numbers -10 is an option without a value. -- ends the options
+// (unless the program permutes), then come the operands, and the first word after them that names something is the
+// program. A word that holds = is the program too, unless the program sets a variable with it (assigns: env, sudo) or
+// gives what follows to a shell, which does so with NAME=value (evaluates: eval, watch); in PowerShell and cmd it is
+// passed over. A program that permutes takes its options anywhere on the line: only a word after an option under runs
+// is what it runs.
 function programsOf(words, from, shell, e) {
-  const names = namesIn(shell), out = new Set(), seen = new Set();
+  const names = namesIn(shell), out = new Map(), seen = new Set();
   const low = w => (windows(shell) ? w.toLowerCase() : w);
   const has = (list, w) => (list || []).some(x => low(x) === low(w));
   const option = w => /^[-+]/.test(w) || (windows(shell) && w.startsWith('/'));
+  const found = r => out.set(r ? `${r.at} ${r.rest || ''}` : 'none', r);
+  // A word of short options run together, letter by letter: a letter under flags is followed by the next letter, one
+  // under runs by what it runs (the rest of the word, getopt's way, or the next word), one under values by its value:
+  // getopt's way the rest of the word or, when it is the last letter, the next word; the shells' way the next word, one
+  // for each such letter, the letters after it being read on. A letter the entry does not know may take the next word or not.
+  const shortOptions = (pos, need) => {
+    const w = words[pos];
+    let next = pos + 1;
+    for (let k = 1; k < w.length; k++) {
+      const o = '-' + w[k], rest = w.slice(k + 1);
+      if (has(e.runs, o)) {
+        if (rest && e.clusters === 'getopt') found({ at: pos, rest });
+        else found(next < words.length && names(words[next]) ? { at: next } : null);
+        return;
+      }
+      if (has(e.values, o)) {
+        if (e.clusters === 'getopt') return walk(rest ? next : next + 1, need, false);
+        next++;
+        continue;
+      }
+      if (has(e.flags, o)) continue;
+      walk(next, need, false);
+      walk(next + 1, need, false);
+      return;
+    }
+    walk(next, need, false);
+  };
   const walk = (pos, need, ended) => {
     const key = `${pos} ${need} ${ended}`;
     if (seen.has(key)) return;
     seen.add(key);
-    if (pos >= words.length) { out.add(null); return; }
+    if (pos >= words.length) { found(null); return; }
     const w = words[pos];
     if (!ended && w === '--' && !e.permutes) return walk(pos + 1, need, true);
     if (!ended && option(w)) {
-      if (has(e.runs, w)) { out.add(pos + 1 < words.length && names(words[pos + 1]) ? pos + 1 : null); return; }
+      if (has(e.runs, w)) { found(pos + 1 < words.length && names(words[pos + 1]) ? { at: pos + 1 } : null); return; }
       if (has(e.values, w)) return walk(pos + 2, need, false);
-      if (w.includes('=') || has(e.flags, w)) return walk(pos + 1, need, false);
+      if (w.includes('=') || has(e.flags, w) || (e.numbers && /^-[-+]?[0-9]+$/.test(w))) return walk(pos + 1, need, false);
+      if (e.clusters && familyOf(shell) === 'posix' && /^-[^-]./.test(w)) return shortOptions(pos, need);
       walk(pos + 1, need, false);
       walk(pos + 2, need, false);
       return;
@@ -94,24 +125,31 @@ function programsOf(words, from, shell, e) {
     if (e.permutes) return walk(pos + 1, need, ended);
     if (need > 0) return walk(pos + 1, need - 1, ended);
     if (w.includes('=') && (windows(shell) || e.assigns || (e.evaluates && assigns(w, shell)))) return walk(pos + 1, need, ended);
-    if (w.includes('=')) { out.add(pos); return; }
+    if (w.includes('=')) { found({ at: pos }); return; }
     if (!names(w)) return walk(pos + 1, need, ended);
-    out.add(pos);
+    found({ at: pos });
   };
   walk(from + 1, e.operands || 0, false);
-  return [...out].sort((a, b) => (a === null) - (b === null) || a - b);
+  const byRest = (a, b) => ((a.rest || '') < (b.rest || '') ? -1 : (a.rest || '') > (b.rest || '') ? 1 : 0); // as Go's strings.Compare
+  return [...out.values()].sort((a, b) => (a === null) - (b === null) || (a && b && (a.at - b.at || byRest(a, b))) || 0);
 }
-// judged(words, from): { verdict, at }, where at is the word whose program the verdict is about.
+// judged(words, from): { verdict, at, prog }, where prog is the program the verdict is about and at where it stands.
 function judged(words, from, shell, ra, memo = new Map()) {
   if (memo.has(from)) return memo.get(from);
+  const plainly = (prog, at) => ({ verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at, prog });
   const prog = programOf(words[from], shell, ra), names = namesIn(shell);
   let out;
-  if (!onRefuseList(prog, shell, ra)) out = { verdict: Object.hasOwn(ra.warn, prog) ? 'warn' : 'ok', at: from };
+  if (!onRefuseList(prog, shell, ra)) out = plainly(prog, from);
   else {
-    const e = entryOf(prog, shell, ra), here = { verdict: 'refuse', at: from };
+    const e = entryOf(prog, shell, ra), here = { verdict: 'refuse', at: from, prog };
     // A program of the lists, for a program with subcommands: a word in that place may be a name or a subcommand's own.
     const known = p => onRefuseList(programOf(words[p], shell, ra), shell, ra) || Object.hasOwn(ra.warn, programOf(words[p], shell, ra));
-    const readings = !e ? [here] : programsOf(words, from, shell, e).map(p => (p === null || (e.subcommands && !known(p)) ? here : judged(words, p, shell, ra, memo)));
+    const reading = r => {
+      if (r === null) return here;
+      if (r.rest) { const p = programOf(r.rest, shell, ra); return onRefuseList(p, shell, ra) ? here : plainly(p, r.at); }
+      return e.subcommands && !known(r.at) ? here : judged(words, r.at, shell, ra, memo);
+    };
+    const readings = !e ? [here] : programsOf(words, from, shell, e).map(reading);
     const later = words.map((w, i) => i).filter(i => i > from && names(words[i])).map(i => judged(words, i, shell, ra, memo));
     const runs = [...readings, ...later];
     out = runs.find(r => r.verdict === 'refuse') || runs.find(r => r.verdict === 'warn') || runs[0];
@@ -121,7 +159,7 @@ function judged(words, from, shell, ra, memo = new Map()) {
 }
 // The verdict of a whole prefix: that of its program, after the words that set a variable; only such words run
 // whatever follows them.
-const prefixJudged = (words, shell, ra) => { const k = programAt(words, shell); return k < words.length ? judged(words, k, shell, ra) : { verdict: 'refuse', at: words.length }; };
+const prefixJudged = (words, shell, ra) => { const k = programAt(words, shell); return k < words.length ? judged(words, k, shell, ra) : { verdict: 'refuse', at: words.length, prog: '' }; };
 function verdictOf(prefix, shell, ra) {
   const words = plainPrefix(prefix, shell);
   return words ? prefixJudged(words, shell, ra).verdict : 'bad';
@@ -131,7 +169,7 @@ function verdictOf(prefix, shell, ra) {
 function verdictText(prefix, shell, ra) {
   const words = plainPrefix(prefix, shell);
   if (!words) return `“${prefix}” is not plain words: use letters, digits and _ . / : = @ % + , - only, without quotes.`;
-  const { verdict, at } = prefixJudged(words, shell, ra), prog = at < words.length ? programOf(words[at], shell, ra) : '';
+  const { verdict, at, prog } = prefixJudged(words, shell, ra);
   if (verdict === 'refuse' && prog && !entryOf(prog, shell, ra)) return ra.texts.unknown.replace('{prefix}', prefix);
   if (verdict === 'refuse') return ra.texts.refuse.replace('{prefix}', prefix).replace('{example}', [...words.slice(0, at), ra.examples[prog] || ra.examples.default].join(' '));
   if (verdict === 'warn') return ra.warn[prog].replace('{prefix}', prefix);
@@ -295,6 +333,15 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
   assert.ok(ra.refuse.posix.includes('run-parts') && !ra.wrappers['run-parts'] && !ra.examples['run-parts'], 'run-parts is refused whatever follows');
+  // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
+  // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
+  for (const [prefix, verdict] of [['stdbuf -oL make', 'warn'], ['bash -lc make', 'warn'], ['env -uHOME make', 'warn'], ['env -iu HOME make', 'warn'], ['env -iu HOME', 'refuse'],
+    ['sudo -iu root', 'refuse'], ['nice -10 make', 'warn'], ['timeout -sKILL 5 make', 'warn'], ['xargs -n1 grep', 'ok'], ['env -Smake test', 'warn'], ['bash -oe pipefail', 'refuse']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
+  assert.deepEqual(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh'].filter(k => ra.wrappers[k].clusters !== 'shell'), []);
+  for (const k of ['env', 'xargs', 'sudo', 'nice', 'stdbuf', 'timeout', 'setsid', 'ionice', 'strace', 'unshare', 'setarch']) assert.equal(ra.wrappers[k].clusters, 'getopt', k);
+  for (const k of ['python', 'xterm', 'tmux', 'powershell', 'expect']) assert.equal(ra.wrappers[k].clusters, undefined, k);
   for (const name of ['ld.so', 'ld-linux.so.2', 'ld-linux-x86-64.so.2', 'ld-linux-aarch64.so.1', 'ld64.so.2', 'ld-musl-x86_64.so.1', 'ld-2.31.so']) {
     assert.equal(verdictOf(name, 'bash', ra), 'refuse', name);
   }
@@ -340,10 +387,12 @@ test('runs-anything.json: every wrapper entry is well formed, every example of a
   assert.ok(Object.keys(ra.wrappers).length >= 80);
   for (const [prog, e] of Object.entries(ra.wrappers)) {
     assert.ok(all.has(prog), 'an entry for a program of a refuse list: ' + prog);
-    assert.deepEqual(Object.keys(e).filter(k => !['subcommands', 'permutes', 'assigns', 'evaluates', 'operands', 'runs', 'values', 'flags'].includes(k)), [], prog);
+    assert.deepEqual(Object.keys(e).filter(k => !['subcommands', 'permutes', 'assigns', 'evaluates', 'numbers', 'clusters', 'operands', 'runs', 'values', 'flags'].includes(k)), [], prog);
+    assert.ok(!('clusters' in e) || ['getopt', 'shell'].includes(e.clusters), `${prog}: clusters`);
+    assert.ok(!('clusters' in e) || (!e.permutes && ra.refuse.posix.includes(prog)), `${prog}: only a program of bash, sh, zsh and fish that does not permute reads options run together`);
     for (const k of ['runs', 'values', 'flags']) assert.ok(!e[k] || (Array.isArray(e[k]) && e[k].every(o => /^([-+]|\/)/.test(o))), `${prog}: ${k} are options`);
     assert.ok(!('operands' in e) || (Number.isInteger(e.operands) && e.operands >= 0), prog);
-    for (const k of ['subcommands', 'permutes', 'assigns', 'evaluates']) assert.ok(!(k in e) || e[k] === true, `${prog}: ${k}`);
+    for (const k of ['subcommands', 'permutes', 'assigns', 'evaluates', 'numbers']) assert.ok(!(k in e) || e[k] === true, `${prog}: ${k}`);
   }
   // The patterns of refusePatterns are in the shared dialect, as risk.json's are.
   for (const [family, list] of Object.entries(ra.refusePatterns || {})) {

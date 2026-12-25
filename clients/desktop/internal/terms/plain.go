@@ -29,6 +29,8 @@ var (
 	number     = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
 	// A word that sets a variable for the command after it, as bash, sh, zsh and fish read the start of a command.
 	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+	// The niceness as nice reads it among its options: -10, --10, -+10.
+	niceness = regexp.MustCompile(`^-[-+]?[0-9]+$`)
 )
 
 // Plain gives the words of a command as its shell's strict reader takes them, or nil when the command is anything but
@@ -155,16 +157,24 @@ func entryOf(prog, shell string) (protocol.Wrapper, bool) {
 	return protocol.Wrapper{}, false
 }
 
+// A reading is where the program that a program of the refuse list runs stands: the word at, or, when rest is set,
+// the rest of the word at, written together with an option under Runs (env -Smake).
+type reading struct {
+	at   int
+	rest string
+}
+
 // programsOf gives where the program that words[from] runs can stand, by its entry: the place it has in each reading of
 // the words, and missing when in some reading nothing stands there (PROTOCOL.md, Prefixes). An option under Runs is
 // followed by what it runs, one under Values takes the next word (also when it is under Flags too), one under Flags or
-// holding = does not; any other may take the next word or not, and both readings count. -- ends the options (unless
-// the program permutes), then come the operands, and the first word after them that names something is the program. A
-// word that holds = is the program too (nice ./a=b/sh runs that shell), unless the program sets a variable with it (env,
-// sudo: Assigns) or gives what follows to a shell, which does so with NAME=value (eval, watch: Evaluates); in PowerShell
-// and cmd such a word is passed over. A program that permutes takes its options anywhere on the line: only a word after
-// an option under Runs is what it runs.
-func programsOf(words []string, from int, shell string, e protocol.Wrapper, names func(string) bool) (at []int, missing bool) {
+// holding = does not; any other may take the next word or not, and both readings count. Under Clusters a word of short
+// options run together is read letter by letter (shortOptions), and under Numbers -10 is an option without a value. --
+// ends the options (unless the program permutes), then come the operands, and the first word after them that names
+// something is the program. A word that holds = is the program too (nice ./a=b/sh runs that shell), unless the program
+// sets a variable with it (env, sudo: Assigns) or gives what follows to a shell, which does so with NAME=value (eval,
+// watch: Evaluates); in PowerShell and cmd such a word is passed over. A program that permutes takes its options
+// anywhere on the line: only a word after an option under Runs is what it runs.
+func programsOf(words []string, from int, shell string, e protocol.Wrapper, names func(string) bool) (at []reading, missing bool) {
 	low := func(w string) string {
 		if windows(shell) {
 			return strings.ToLower(w)
@@ -181,8 +191,45 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 		pos, need int
 		ended     bool
 	}
-	seen, found := map[state]bool{}, map[int]bool{}
+	seen, found := map[state]bool{}, map[reading]bool{}
 	var walk func(pos, need int, ended bool)
+	// shortOptions reads words[pos], short options run together (-oL, -iu, -lc), letter by letter. A letter under Flags
+	// is followed by the next letter; one under Runs by what it runs: the rest of the word (getopt) or the next word. One
+	// under Values takes a value: getopt's way the rest of the word or, when it is the last letter, the next word; the
+	// shells' way the next word, one for each such letter, and the letters after it are read on (bash -oe pipefail X
+	// runs X). A letter the entry does not know may take the next word or not, as such an option may.
+	shortOptions := func(pos, need int) {
+		w, next := words[pos], pos+1
+		for k := 1; k < len(w); k++ {
+			o, rest := "-"+w[k:k+1], w[k+1:]
+			switch {
+			case has(e.Runs, o):
+				if rest != "" && e.Clusters == "getopt" {
+					found[reading{pos, rest}] = true
+				} else if next < len(words) && names(words[next]) {
+					found[reading{at: next}] = true
+				} else {
+					missing = true
+				}
+				return
+			case has(e.Values, o):
+				if e.Clusters == "getopt" {
+					if rest == "" {
+						next++
+					}
+					walk(next, need, false)
+					return
+				}
+				next++
+			case has(e.Flags, o):
+			default:
+				walk(next, need, false)
+				walk(next+1, need, false)
+				return
+			}
+		}
+		walk(next, need, false)
+	}
 	walk = func(pos, need int, ended bool) {
 		s := state{pos, need, ended}
 		if seen[s] {
@@ -201,14 +248,16 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 			switch {
 			case has(e.Runs, w):
 				if pos+1 < len(words) && names(words[pos+1]) {
-					found[pos+1] = true
+					found[reading{at: pos + 1}] = true
 				} else {
 					missing = true
 				}
 			case has(e.Values, w):
 				walk(pos+2, need, false)
-			case strings.Contains(w, "=") || has(e.Flags, w):
+			case strings.Contains(w, "=") || has(e.Flags, w) || (e.Numbers && niceness.MatchString(w)):
 				walk(pos+1, need, false)
+			case e.Clusters != "" && family(shell) == "posix" && len(w) > 2 && w[0] == '-' && w[1] != '-':
+				shortOptions(pos, need)
 			default: // an option the entry does not know may take the next word or not
 				walk(pos+1, need, false)
 				walk(pos+2, need, false)
@@ -220,18 +269,23 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 		case strings.Contains(w, "=") && (windows(shell) || e.Assigns || (e.Evaluates && assigns(w, shell))):
 			walk(pos+1, need, ended) // a variable it sets
 		case strings.Contains(w, "="):
-			found[pos] = true // a program whose name holds =
+			found[reading{at: pos}] = true // a program whose name holds =
 		case !names(w):
 			walk(pos+1, need, ended)
 		default:
-			found[pos] = true
+			found[reading{at: pos}] = true
 		}
 	}
 	walk(from+1, e.Operands, false)
-	for p := range found {
-		at = append(at, p)
+	for r := range found {
+		at = append(at, r)
 	}
-	slices.Sort(at)
+	slices.SortFunc(at, func(a, b reading) int {
+		if a.at != b.at {
+			return a.at - b.at
+		}
+		return strings.Compare(a.rest, b.rest)
+	})
 	return at, missing
 }
 
@@ -259,11 +313,18 @@ func VerdictOf(prefix, shell string) Verdict {
 	names := func(w string) bool {
 		return !(strings.HasPrefix(w, "-") || (windows(shell) && strings.HasPrefix(w, "/")) || strings.Contains(w, "=") || number.MatchString(w))
 	}
-	// The verdict of words[i:] for each i, from the last word back: what it says, and at which word the program it
-	// says it of stands (a refusal names the words before that program in its example).
+	// The verdict of words[i:] for each i, from the last word back: what it says, and the program it says it of and
+	// where that stands (a refusal names the words before that program in its example).
 	type said struct {
 		verdict string
 		at      int
+		prog    string
+	}
+	plainly := func(prog string, at int) said { // a program of no refuse list
+		if _, ok := runsAnything.Warn[prog]; ok {
+			return said{"warn", at, prog}
+		}
+		return said{"ok", at, prog}
 	}
 	of := make([]said, len(words))
 	// A program with subcommands counts only a program of the lists where what it runs would stand: a word there may be
@@ -276,24 +337,25 @@ func VerdictOf(prefix, shell string) Verdict {
 	for i := len(words) - 1; i >= 0; i-- {
 		prog := programOf(words[i], shell)
 		if !runsAny(prog, shell) {
-			if _, ok := runsAnything.Warn[prog]; ok {
-				of[i] = said{"warn", i}
-			} else {
-				of[i] = said{"ok", i}
-			}
+			of[i] = plainly(prog, i)
 			continue
 		}
-		here := said{"refuse", i}
+		here := said{"refuse", i, prog}
 		var runs []said
 		if e, ok := entryOf(prog, shell); !ok {
 			runs = append(runs, here)
 		} else {
 			at, missing := programsOf(words, i, shell, e, names)
-			for _, p := range at {
-				if e.Subcommands && !known(p) {
+			for _, r := range at {
+				switch p := programOf(r.rest, shell); {
+				case r.rest != "" && runsAny(p, shell): // what it runs, written together with the option (env -Ssh)
 					runs = append(runs, here)
-				} else {
-					runs = append(runs, of[p])
+				case r.rest != "":
+					runs = append(runs, plainly(p, r.at))
+				case e.Subcommands && !known(r.at):
+					runs = append(runs, here)
+				default:
+					runs = append(runs, of[r.at])
 				}
 			}
 			if missing {
@@ -312,14 +374,11 @@ func VerdictOf(prefix, shell string) Verdict {
 			}
 		}
 	}
-	top := said{"refuse", len(words)} // only words that set a variable: whatever follows them runs
+	top := said{"refuse", len(words), ""} // only words that set a variable: whatever follows them runs
 	if k := programAt(words, shell); k < len(words) {
 		top = of[k]
 	}
-	at, prog := top.at, ""
-	if at < len(words) {
-		prog = programOf(words[at], shell)
-	}
+	at, prog := top.at, top.prog
 	switch top.verdict {
 	case "refuse":
 		if _, ok := entryOf(prog, shell); prog != "" && !ok {

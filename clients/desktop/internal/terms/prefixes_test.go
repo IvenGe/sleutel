@@ -134,8 +134,40 @@ func TestProgramsFoundOnLinuxThatStartWhatTheyAreGivenAreRead(t *testing.T) {
 // is warned of and lasts 24 hours at most, as one with make or npm does. Before, "uv run" was taken for 30 days.
 func TestProjectToolsThatRunAnyProgramAreWarnedOf(t *testing.T) {
 	var cases []verdictCase
-	for _, p := range []string{"uv run", "uvx", "poetry run", "pipenv run", "pipx run", "pdm run", "hatch run", "bundle exec", "bundler exec", "conda run", "mamba run", "micromamba run"} {
+	for _, p := range []string{"uv run", "uvx", "poetry run", "pipenv run", "pipx run", "pdm run", "hatch run", "bundle exec", "bundler exec",
+		"conda run", "mamba run", "micromamba run"} {
 		cases = append(cases, verdictCase{"bash", p, "warn", false})
 	}
 	checkVerdicts(t, cases)
+}
+
+// A word of short options run together (stdbuf -oL, nice -n10, env -iu HOME, bash -lc) is read letter by letter, as
+// the program reads it: a letter that takes a value takes the rest of the word, or the next word when it is the last
+// one (getopt), or in the shells always the next word, the letters after it being read on (bash -oe pipefail X runs X).
+// Before, such a word was taken as one option the client did not know, so "stdbuf -oL make" was refused with a text that
+// asked to name what it runs, which it does. nice reads -10 as its niceness. A letter the entry does not know still
+// counts both ways, and a program whose options are no such letters (python) is read as before.
+func TestShortOptionsRunTogetherAreReadAsTheProgramReadsThem(t *testing.T) {
+	checkVerdicts(t, []verdictCase{
+		{"bash", "stdbuf -oL make", "warn", false}, {"bash", "stdbuf -oL -eL make", "warn", false}, {"bash", "stdbuf -oL", "refuse", false},
+		{"bash", "nice -n10 make", "warn", false}, {"bash", "nice -10 make", "warn", false}, {"bash", "nice --10 make", "warn", false},
+		{"bash", "nice -10", "refuse", false}, {"bash", "nice -xn10 make", "refuse", false}, {"bash", "ionice -c3 make", "warn", false},
+		{"bash", "env -uHOME make", "warn", false}, {"bash", "env -iu HOME make", "warn", false}, {"bash", "env -iu HOME", "refuse", false},
+		{"bash", "env -Smake test", "warn", false}, {"bash", "env -S sh", "refuse", false}, {"bash", "sudo -iu root", "refuse", false},
+		{"bash", "sudo -uroot make", "warn", false}, {"bash", "xargs -n1 grep", "ok", false}, {"bash", "xargs -n1", "refuse", false},
+		{"bash", "timeout -sKILL 5 make", "warn", false}, {"bash", "timeout -sKILL 5", "refuse", false}, {"bash", "setsid -fw make", "warn", false},
+		{"bash", "strace -fqq make", "warn", false}, {"bash", "unshare -rn make", "warn", false}, {"bash", "setarch x86_64 -vR make", "warn", false},
+		{"bash", "bash -lc make", "warn", false}, {"bash", "bash -ec make", "warn", false}, {"bash", "bash -lc", "refuse", false},
+		{"bash", "bash -oe pipefail", "refuse", false}, {"bash", "bash -oe pipefail build.sh", "ok", false}, {"bash", "bash -eopipefail build.sh", "refuse", false},
+		{"bash", "sh -ec make", "warn", false}, {"bash", "python -Bc make", "refuse", false},
+	})
+	for prefix, text := range map[string]string{
+		"stdbuf -oL make": "“stdbuf -oL make” runs what the Makefile says, and that file can be changed by other commands.",
+		"stdbuf -oL sh":   "“stdbuf -oL sh” runs whatever it is given. Name what it runs too, as “stdbuf -oL sh build.sh”.",
+		"env -uHOME sh":   "“env -uHOME sh” runs whatever it is given. Name what it runs too, as “env -uHOME sh build.sh”.",
+	} {
+		if v := VerdictOf(prefix, "bash"); v.Text != text {
+			t.Errorf("%s: %q", prefix, v.Text)
+		}
+	}
 }

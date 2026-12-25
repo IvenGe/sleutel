@@ -1258,8 +1258,8 @@
   {
    "shell": "bash",
    "prefix": "env -S make",
-   "verdict": "refuse",
-   "text": "“env -S make” runs whatever it is given. Name what it runs too, as “env make test”."
+   "verdict": "warn",
+   "text": "“env -S make” runs what the Makefile says, and that file can be changed by other commands."
   },
   {
    "shell": "bash",
@@ -2080,6 +2080,290 @@
    "prefix": "run-parts ./checks",
    "verdict": "refuse",
    "text": "“run-parts ./checks” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "stdbuf -oL make",
+   "verdict": "warn",
+   "text": "“stdbuf -oL make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "stdbuf -oL -eL make",
+   "verdict": "warn",
+   "text": "“stdbuf -oL -eL make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "stdbuf -oL",
+   "verdict": "refuse",
+   "text": "“stdbuf -oL” runs whatever it is given. Name what it runs too, as “stdbuf -oL make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "stdbuf -oL sh",
+   "verdict": "refuse",
+   "text": "“stdbuf -oL sh” runs whatever it is given. Name what it runs too, as “stdbuf -oL sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -n10 make",
+   "verdict": "warn",
+   "text": "“nice -n10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -n10",
+   "verdict": "refuse",
+   "text": "“nice -n10” runs whatever it is given. Name what it runs too, as “nice make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -10 make",
+   "verdict": "warn",
+   "text": "“nice -10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice --10 make",
+   "verdict": "warn",
+   "text": "“nice --10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -+5 make",
+   "verdict": "warn",
+   "text": "“nice -+5 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -10",
+   "verdict": "refuse",
+   "text": "“nice -10” runs whatever it is given. Name what it runs too, as “nice make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice -xn10 make",
+   "verdict": "refuse",
+   "text": "“nice -xn10 make” runs whatever it is given. Name what it runs too, as “nice make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ionice -c3 make",
+   "verdict": "warn",
+   "text": "“ionice -c3 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ionice -c3 -n7 make",
+   "verdict": "warn",
+   "text": "“ionice -c3 -n7 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -uHOME make",
+   "verdict": "warn",
+   "text": "“env -uHOME make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -uHOME sh",
+   "verdict": "refuse",
+   "text": "“env -uHOME sh” runs whatever it is given. Name what it runs too, as “env -uHOME sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -iu HOME make",
+   "verdict": "warn",
+   "text": "“env -iu HOME make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -iu HOME",
+   "verdict": "refuse",
+   "text": "“env -iu HOME” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -iuHOME make",
+   "verdict": "warn",
+   "text": "“env -iuHOME make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -iu",
+   "verdict": "refuse",
+   "text": "“env -iu” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -Smake test",
+   "verdict": "warn",
+   "text": "“env -Smake test” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S sh",
+   "verdict": "refuse",
+   "text": "“env -S sh” runs whatever it is given. Name what it runs too, as “env -S sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -0v make",
+   "verdict": "warn",
+   "text": "“env -0v make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo -iu root",
+   "verdict": "refuse",
+   "text": "“sudo -iu root” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo -uroot make",
+   "verdict": "warn",
+   "text": "“sudo -uroot make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -n1 grep",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -0n1 grep",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "xargs -n1",
+   "verdict": "refuse",
+   "text": "“xargs -n1” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout -sKILL 5 make",
+   "verdict": "warn",
+   "text": "“timeout -sKILL 5 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout -vk5 10 make",
+   "verdict": "warn",
+   "text": "“timeout -vk5 10 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout -sKILL 5",
+   "verdict": "refuse",
+   "text": "“timeout -sKILL 5” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setsid -fw make",
+   "verdict": "warn",
+   "text": "“setsid -fw make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setsid -fw",
+   "verdict": "refuse",
+   "text": "“setsid -fw” runs whatever it is given. Name what it runs too, as “setsid make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "strace -fqq make",
+   "verdict": "warn",
+   "text": "“strace -fqq make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "strace -o/tmp/log make",
+   "verdict": "warn",
+   "text": "“strace -o/tmp/log make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "unshare -rn make",
+   "verdict": "warn",
+   "text": "“unshare -rn make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "setarch x86_64 -vR make",
+   "verdict": "warn",
+   "text": "“setarch x86_64 -vR make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -lc make",
+   "verdict": "warn",
+   "text": "“bash -lc make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -ec make",
+   "verdict": "warn",
+   "text": "“bash -ec make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -lc",
+   "verdict": "refuse",
+   "text": "“bash -lc” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -lc sh",
+   "verdict": "refuse",
+   "text": "“bash -lc sh” runs whatever it is given. Name what it runs too, as “bash -lc sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -oe pipefail",
+   "verdict": "refuse",
+   "text": "“bash -oe pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -eo pipefail",
+   "verdict": "refuse",
+   "text": "“bash -eo pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -oe pipefail build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -lO extglob build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -eopipefail build.sh",
+   "verdict": "refuse",
+   "text": "“bash -eopipefail build.sh” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh -ec make",
+   "verdict": "warn",
+   "text": "“sh -ec make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "zsh -fc make",
+   "verdict": "warn",
+   "text": "“zsh -fc make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python -Bc make",
+   "verdict": "refuse",
+   "text": "“python -Bc make” runs whatever it is given. Name what it runs too, as “python manage.py check”."
   }
  ],
  "decide": [
