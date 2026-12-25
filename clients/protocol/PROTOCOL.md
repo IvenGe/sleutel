@@ -218,22 +218,40 @@ word alone, never what a program does with the words after it:
     `ld-musl-x86_64.so.1`, which runs the program it is given). The lists hold the wrappers (`env`, `nice`, `flock`,
     `timeout`, `sudo`, `xargs` …), the shells, the interpreters (`python`, `node`, `perl` …), the terminals, setarch
     and the names of its links (`linux32`, `linux64`, `i386`, `x86_64`, `uname26`, `athlon`, `arm64` and the other
-    architectures), `capsh`, `run-parts`, `busybox` and `toybox`, and the shells' own words that run what follows them
-    (`coproc`, `noglob`, `not` …). The name is read without its folder, in lower case (Windows and a Mac's disk ignore
-    case), without dots at its end and without `.exe`, `.cmd`, `.bat`, `.com` or `.ps1`, and with or without a version
-    at its end (`python3.12`): `/usr/bin/env`, `./env`, `../bin/nice`, `ENV.EXE` and `nice2` are `env` and `nice`. In
-    PowerShell and cmd every part of the word between `/`, `\`, `:` and `,` counts but the folders `.` and `..`, as cmd
-    ends a program's name at `/` and `,` (`cmd/c` is `cmd /c`) and reads `C:cmd` as `cmd` in a folder of `C:`. With
-    `texts.starts` (or `texts.startsAny`) when the program has an entry under `wrappers` and is on the refuse list of
-    this shell's family, else `texts.unknown`: the client cannot tell from its words what it runs.
-- `warn` when its program, its name read the same way, is under `warn` of `runs-anything.json` (the text with
-  `{prefix}` filled in): it can run other programs through its options or files.
-- `ok` otherwise.
+    architectures), `capsh`, `run-parts`, `busybox` and `toybox`, the shells' own words that run what follows them
+    (`coproc`, `noglob`, `not` …), and programs that were seen to run what follows them for real (`debconf`,
+    `logsave`, `lldb`, `gtester`, `nodemon`, `pg_virtualenv`, `npx`, `pnpx`, `bunx`, `java`, `pdb`, more terminals and
+    shells …). The name is read without its folder, in lower case (Windows and a Mac's disk ignore case), without dots
+    at its end and without `.exe`, `.cmd`, `.bat`, `.com` or `.ps1`, and with or without the parts that do not change
+    which program it is: a version at its end (`python3.12`, `lldb-18`, `gcc-13`), a build of it (`-static`, `.static`,
+    `.bin`, `.real`, `-dbg`: `bash-static`, `valgrind.bin`, `python3-dbg`) and an architecture before or after it
+    (`x86_64-linux-gnu-gdb`, `arm-none-eabi-gdb`, `perl5.38-x86_64-linux-gnu`), one after another: `/usr/bin/env`,
+    `./env`, `../bin/nice`, `ENV.EXE` and `nice2` are `env` and `nice`. In PowerShell the name is the last part of the
+    word after `/`, `\` and `:`. In cmd it is what cmd reads as the program, the text before the first `/` or `,`
+    (`cmd/c` is `cmd /c`), after a drive's `:` (`C:cmd` is `cmd` in a folder of `C:`), and the last part of the word as
+    well; a folder between them never names the program (`C:/Program-Files/Git/cmd/git.exe` is `git`, and
+    `C:/tools/python/black.exe` is `black`). A program that runs others as administrator (the risk list's `admin`:
+    `sudo`, `doas`, `pkexec` …) has `texts.admin`: every such command is asked about, whatever the terms say, so
+    there is nothing to list instead. Any other has `texts.starts` (or `texts.startsAny`) when it has an entry under
+    `wrappers` and is on the refuse list of this shell's family, else `texts.unknown`: the client cannot tell from its
+    words what it runs.
+- `ok` when its first word, without a folder, is the name of a program under `alone` of this shell's family, exactly
+  (in PowerShell and cmd in any case): a program that starts no other program and writes nothing but its output,
+  whatever its words and its files (`ls`, `cat`, `grep`, `du`, `df`, `wc`, `head`, `tail`, `Get-ChildItem`, `dir` …).
+  `LS`, `ls.exe`, `ls2` and `cat.ps1` are other programs.
+- `warn` for any other program: it can run other programs through its options or a file another command can change,
+  or the client does not know whether it can, as it cannot read every program there is. Its text is that of its
+  program under `warn` of `runs-anything.json`, its name read as above, also by another name of it under `aliases`
+  (`mawk` is `awk`, `vimdiff` is `vim`, `cc` and `g++` are `gcc`, `gmake` is `make`), with `{prefix}` filled in (`gcc`
+  runs any program through `-wrapper`, `rg` through `--pre`, `sort` through `--compress-program`, `make` a Makefile
+  or a shell its words name); else `texts.folder` for a program under `alone` named by its folder (`/usr/bin/ls`, a
+  file other commands may be able to change; listed by its name it may last 30 days), `texts.file` for another one
+  named by its folder (`./build.sh`) and `texts.other` for a program the client does not know (`black .`).
 
 So `nice make`, `flock /tmp/lock make`, `timeout inf make`, `env -u HOME make`, `xargs -a list grep TODO`,
 `tmux new-session make`, `chroot /srv/root make test`, `python manage.py check`, `sudo apt update`, `Start-Process
 -FilePath notepad` and `start /d build notepad` are refused, for any length of time; `make`, `grep TODO`, `./manage.py
-check` and `notepad` are what to list instead.
+check` (24 hours at most) and `notepad` are what to list instead.
 
 The refusal says what to list instead. `texts.starts` and `texts.assigns` name, as `{instead}`, the program the prefix
 runs with the words after it (`nice make` → `make`, `flock /tmp/lock make test` → `make test`, `LANG=C make` → `make`;
@@ -245,8 +263,11 @@ something stands where the program would be, the program is not one with no entr
 program of `runs-anything.json`'s lists counts there. When the words do not say it for certain (`nice`, `flock
 /tmp/lock`, `env sh`, `env -S=ls`), `texts.startsAny` and `texts.assignsAny` name as `{before}` the words up to the last
 program that starts others that was read for certain (`env sh`), and as `{instead}` the program that its example under
-`examples` runs (`sh build.sh` → `build.sh`), or that of the `default` example. What a refusal names to list is a prefix
-the Terms page takes.
+`examples` runs (`sh build.sh` → `./build.sh`), or that of the `default` example. A script without a folder, a name that
+ends in `.sh`, `.py`, `.js`, `.pl`, `.rb` and the like, is named as a file of the working folder (`python manage.py
+check` → `./manage.py check`, `bash build.sh` → `./build.sh`), which is what runs it on its own (a bare `manage.py` is
+no program in the PATH), with `texts.startsScript`, which says so; in cmd, which runs a file of the working folder by
+its name, it stays as it is. What a refusal names to list is a prefix the Terms page takes.
 
 #### The strict reader (for the text of a refusal only)
 
@@ -293,8 +314,9 @@ where that program stands:
   `sudo -u root`) does not say what runs.
 
 A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok`; with one that is
-`warn` (it can run other programs through its options or files, so it can become any command) it lasts at most 24
-hours, as one for any command.
+`warn` (it can run other programs through its options or files, or the client does not know whether it can, so it can
+become any command) it lasts at most 24 hours, as one for any command, and the Terms page says why with that prefix's
+text.
 
 ### Batches
 

@@ -36,12 +36,16 @@ type RiskList struct {
 
 // RunsAnythingList: programs that run whatever they are given (refuse, per shell family, and by the patterns their
 // names match: RefusePatterns), how the words after each are read to find what it runs (wrappers), programs that run
-// others through their options or files (warn, with the Terms page's text), the texts and the examples of the refusal.
+// others through their options or files (warn, with the Terms page's text, and Aliases: other names of them), the
+// programs a grant may name for 30 days (Alone, per shell family: they start no other program and write nothing but
+// their output), the texts and the examples of the refusal.
 type RunsAnythingList struct {
 	Refuse         map[string][]string `json:"refuse"`
 	RefusePatterns map[string][]string `json:"refusePatterns"`
 	Wrappers       map[string]Wrapper  `json:"wrappers"`
 	Warn           map[string]string   `json:"warn"`
+	Aliases        map[string]string   `json:"aliases"`
+	Alone          map[string][]string `json:"alone"`
 	Texts          map[string]string   `json:"texts"`
 	Examples       map[string]string   `json:"examples"`
 }

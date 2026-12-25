@@ -126,7 +126,7 @@ func TestTheRefusalSaysWhatToListInstead(t *testing.T) {
 	for _, c := range []struct{ shell, prefix, text string }{
 		{"bash", "nice make", "“nice make” starts make through nice, which can start any program. List the program itself, as “make”, not what starts it."},
 		{"bash", "nice", "“nice” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."},
-		{"bash", "env sh", "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."},
+		{"bash", "env sh", "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."},
 		{"bash", "flock /tmp/lock make test", "“flock /tmp/lock make test” starts make through flock /tmp/lock, which can start any program. List the program itself, as “make test”, not what starts it."},
 		{"bash", "LANG=C make", "“LANG=C make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it."},
 		{"bash", "LC_ALL=C", "“LC_ALL=C” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."},
@@ -148,7 +148,7 @@ func TestTheRefusalSaysWhatToListInstead(t *testing.T) {
 		v := VerdictOf(c[1], c[0])
 		m := listInstead.FindStringSubmatch(v.Text)
 		switch {
-		case m == nil && !strings.Contains(v.Text, "cannot tell"):
+		case m == nil && !strings.Contains(v.Text, "cannot tell") && !strings.Contains(v.Text, "so it cannot be listed"):
 			if failed++; failed <= 20 {
 				t.Errorf("%s: %q names nothing to list: %q", c[0], c[1], v.Text)
 			}

@@ -1,5 +1,5 @@
 {
- "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant whose prefixes name a program under warn of runs-anything.json lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant lasts at most 30 days only when every prefix starts with a program under alone of runs-anything.json; one whose prefixes name any other program, under warn or one the client does not know, lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
  "plain": [
   {
    "shell": "bash",
@@ -538,19 +538,19 @@
    "shell": "bash",
    "prefix": "bash",
    "verdict": "refuse",
-   "text": "“bash” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh",
    "verdict": "refuse",
-   "text": "“sh” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“sh” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "zsh",
    "verdict": "refuse",
-   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -568,25 +568,25 @@
    "shell": "bash",
    "prefix": "sudo",
    "verdict": "refuse",
-   "text": "“sudo” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
+   "text": "“sudo” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
    "prefix": "python",
    "verdict": "refuse",
-   "text": "“python” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python” starts with python, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "node",
    "verdict": "refuse",
-   "text": "“node” starts with node, which can start any program, and its words do not say which. List the program itself, for example “server.js”, not what starts it."
+   "text": "“node” starts with node, which can start any program, and its words do not say which. List the program itself, for example “./server.js”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "perl",
    "verdict": "refuse",
-   "text": "“perl” starts with perl, which can start any program, and its words do not say which. List the program itself, for example “script.pl”, not what starts it."
+   "text": "“perl” starts with perl, which can start any program, and its words do not say which. List the program itself, for example “./script.pl”, not what starts it."
   },
   {
    "shell": "bash",
@@ -622,37 +622,37 @@
    "shell": "bash",
    "prefix": "osascript",
    "verdict": "refuse",
-   "text": "“osascript” starts with osascript, which can start any program, and its words do not say which. List the program itself, for example “script.scpt”, not what starts it."
+   "text": "“osascript” starts with osascript, which can start any program, and its words do not say which. List the program itself, for example “./script.scpt”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python3",
    "verdict": "refuse",
-   "text": "“python3” starts with python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python3” starts with python3, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "/usr/bin/python3.12",
    "verdict": "refuse",
-   "text": "“/usr/bin/python3.12” starts with /usr/bin/python3.12, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“/usr/bin/python3.12” starts with /usr/bin/python3.12, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -c",
    "verdict": "refuse",
-   "text": "“python -c” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python -c” starts with python, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -m",
    "verdict": "refuse",
-   "text": "“python -m” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python -m” starts with python, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -c",
    "verdict": "refuse",
-   "text": "“bash -c” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -c” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -688,37 +688,37 @@
    "shell": "zsh",
    "prefix": "zsh",
    "verdict": "refuse",
-   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "fish",
    "prefix": "fish",
    "verdict": "refuse",
-   "text": "“fish” starts with fish, which can start any program, and its words do not say which. List the program itself, for example “build.fish”, not what starts it."
+   "text": "“fish” starts with fish, which can start any program, and its words do not say which. List the program itself, for example “./build.fish”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python manage.py check",
    "verdict": "refuse",
-   "text": "“python manage.py check” starts manage.py through python, which can start any program. List the program itself, as “manage.py check”, not what starts it."
+   "text": "“python manage.py check” starts manage.py through python, which can start any program. List the program itself, as “./manage.py check”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash build.sh",
    "verdict": "refuse",
-   "text": "“bash build.sh” starts build.sh through bash, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash build.sh” starts build.sh through bash, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo apt update",
    "verdict": "refuse",
-   "text": "“sudo apt update” starts apt through sudo, which can start any program. List the program itself, as “apt update”, not what starts it."
+   "text": "“sudo apt update” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
    "prefix": "node server.js",
    "verdict": "refuse",
-   "text": "“node server.js” starts server.js through node, which can start any program. List the program itself, as “server.js”, not what starts it."
+   "text": "“node server.js” starts server.js through node, which can start any program. List the program itself, as “./server.js”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
@@ -757,7 +757,7 @@
    "shell": "bash",
    "prefix": "npm test",
    "verdict": "warn",
-   "text": "“npm test” runs what package.json says, and that file can be changed by other commands."
+   "text": "“npm test” runs what package.json says, and that file can be changed by other commands. It can also run any program (npm exec)."
   },
   {
    "shell": "bash",
@@ -769,7 +769,7 @@
    "shell": "bash",
    "prefix": "make",
    "verdict": "warn",
-   "text": "“make” runs what the Makefile says, and that file can be changed by other commands."
+   "text": "“make” runs what the Makefile says, and that file can be changed by other commands. Its words can also name another Makefile or another shell (-f, SHELL=)."
   },
   {
    "shell": "bash",
@@ -804,8 +804,8 @@
   {
    "shell": "bash",
    "prefix": "npx eslint",
-   "verdict": "warn",
-   "text": "“npx eslint” runs a package by its name, also one it downloads first."
+   "verdict": "refuse",
+   "text": "“npx eslint” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   },
   {
    "shell": "bash",
@@ -842,13 +842,13 @@
    "shell": "powershell",
    "prefix": "powershell",
    "verdict": "refuse",
-   "text": "“powershell” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“powershell” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "pwsh",
    "verdict": "refuse",
-   "text": "“pwsh” starts with pwsh, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“pwsh” starts with pwsh, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -884,7 +884,7 @@
    "shell": "powershell",
    "prefix": "powershell -File",
    "verdict": "refuse",
-   "text": "“powershell -File” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“powershell -File” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -896,7 +896,7 @@
    "shell": "powershell",
    "prefix": "pwsh.exe",
    "verdict": "refuse",
-   "text": "“pwsh.exe” starts with pwsh.exe, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“pwsh.exe” starts with pwsh.exe, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -908,7 +908,7 @@
    "shell": "powershell",
    "prefix": "powershell -File build.ps1",
    "verdict": "refuse",
-   "text": "“powershell -File build.ps1” starts build.ps1 through powershell -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+   "text": "“powershell -File build.ps1” starts build.ps1 through powershell -File, which can start any program. List the program itself, as “./build.ps1”, if it can run on its own, not what starts it."
   },
   {
    "shell": "powershell",
@@ -931,7 +931,7 @@
    "shell": "powershell",
    "prefix": "npm.cmd test",
    "verdict": "warn",
-   "text": "“npm.cmd test” runs what package.json says, and that file can be changed by other commands."
+   "text": "“npm.cmd test” runs what package.json says, and that file can be changed by other commands. It can also run any program (npm exec)."
   },
   {
    "shell": "powershell",
@@ -1028,73 +1028,73 @@
    "shell": "bash",
    "prefix": "env sh",
    "verdict": "refuse",
-   "text": "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice bash",
    "verdict": "refuse",
-   "text": "“nice bash” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“nice bash” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setpriv bash",
    "verdict": "refuse",
-   "text": "“setpriv bash” starts with setpriv bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“setpriv bash” starts with setpriv bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xterm -e sh",
    "verdict": "refuse",
-   "text": "“xterm -e sh” starts with xterm -e sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“xterm -e sh” starts with xterm -e sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 5 sh",
    "verdict": "refuse",
-   "text": "“timeout 5 sh” starts with timeout 5 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“timeout 5 sh” starts with timeout 5 sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs sh",
    "verdict": "refuse",
-   "text": "“xargs sh” starts with xargs sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“xargs sh” starts with xargs sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env python3",
    "verdict": "refuse",
-   "text": "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env FOO=1 bash",
    "verdict": "refuse",
-   "text": "“env FOO=1 bash” starts with env FOO=1 bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env FOO=1 bash” starts with env FOO=1 bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -n 10 env sh",
    "verdict": "refuse",
-   "text": "“nice -n 10 env sh” starts with nice -n 10 env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“nice -n 10 env sh” starts with nice -n 10 env sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo -u alice bash",
    "verdict": "refuse",
-   "text": "“sudo -u alice bash” starts with sudo -u alice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“sudo -u alice bash” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock sh",
    "verdict": "refuse",
-   "text": "“flock /tmp/lock sh” starts with flock /tmp/lock sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“flock /tmp/lock sh” starts with flock /tmp/lock sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -c sh",
    "verdict": "refuse",
-   "text": "“bash -c sh” starts with bash -c sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -c sh” starts with bash -c sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1130,7 +1130,7 @@
    "shell": "bash",
    "prefix": "env sh build.sh",
    "verdict": "refuse",
-   "text": "“env sh build.sh” starts build.sh through env sh, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“env sh build.sh” starts build.sh through env sh, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
@@ -1142,13 +1142,13 @@
    "shell": "powershell",
    "prefix": "cmd /c powershell",
    "verdict": "refuse",
-   "text": "“cmd /c powershell” starts with cmd /c powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“cmd /c powershell” starts with cmd /c powershell, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process pwsh",
    "verdict": "refuse",
-   "text": "“Start-Process pwsh” starts with Start-Process pwsh, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“Start-Process pwsh” starts with Start-Process pwsh, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -1262,7 +1262,7 @@
    "shell": "bash",
    "prefix": "sudo -u root",
    "verdict": "refuse",
-   "text": "“sudo -u root” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
+   "text": "“sudo -u root” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
@@ -1298,31 +1298,31 @@
    "shell": "bash",
    "prefix": "bash +o posix",
    "verdict": "refuse",
-   "text": "“bash +o posix” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +o posix” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -W ignore",
    "verdict": "refuse",
-   "text": "“python -W ignore” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python -W ignore” starts with python, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ash",
    "verdict": "refuse",
-   "text": "“ash” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“ash” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "busybox ash",
    "verdict": "refuse",
-   "text": "“busybox ash” starts with busybox ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“busybox ash” starts with busybox ash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env ash",
    "verdict": "refuse",
-   "text": "“env ash” starts with env ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env ash” starts with env ash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1346,7 +1346,7 @@
    "shell": "bash",
    "prefix": "su root",
    "verdict": "refuse",
-   "text": "“su root” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+   "text": "“su root” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
@@ -1466,13 +1466,13 @@
    "shell": "bash",
    "prefix": "python -W ignore manage.py",
    "verdict": "refuse",
-   "text": "“python -W ignore manage.py” starts manage.py through python -W ignore, which can start any program. List the program itself, as “manage.py”, not what starts it."
+   "text": "“python -W ignore manage.py” starts manage.py through python -W ignore, which can start any program. List the program itself, as “./manage.py”, if it can run on its own, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process -Verb RunAs",
    "verdict": "refuse",
-   "text": "“Start-Process -Verb RunAs” starts with Start-Process, which can start any program, and its words do not say which. List the program itself, for example “notepad”, not what starts it."
+   "text": "“Start-Process -Verb RunAs” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "powershell",
@@ -1484,19 +1484,19 @@
    "shell": "powershell",
    "prefix": "powershell -NoProfile",
    "verdict": "refuse",
-   "text": "“powershell -NoProfile” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“powershell -NoProfile” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -NoProfile -File build.ps1",
    "verdict": "refuse",
-   "text": "“powershell -NoProfile -File build.ps1” starts build.ps1 through powershell -NoProfile -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+   "text": "“powershell -NoProfile -File build.ps1” starts build.ps1 through powershell -NoProfile -File, which can start any program. List the program itself, as “./build.ps1”, if it can run on its own, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -EncodedCommand SQBFAFgA",
    "verdict": "refuse",
-   "text": "“powershell -EncodedCommand SQBFAFgA” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
+   "text": "“powershell -EncodedCommand SQBFAFgA” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “./build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -1556,13 +1556,13 @@
    "shell": "bash",
    "prefix": "FOO=1 sh",
    "verdict": "refuse",
-   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
+   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “./build.sh”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO+=1 sh",
    "verdict": "refuse",
-   "text": "“FOO+=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
+   "text": "“FOO+=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “./build.sh”, without what comes before it."
   },
   {
    "shell": "bash",
@@ -1598,7 +1598,7 @@
    "shell": "fish",
    "prefix": "FOO=1 sh",
    "verdict": "refuse",
-   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
+   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “./build.sh”, without what comes before it."
   },
   {
    "shell": "powershell",
@@ -1706,7 +1706,7 @@
    "shell": "bash",
    "prefix": "nice ./a=b/sh",
    "verdict": "refuse",
-   "text": "“nice ./a=b/sh” starts with nice ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“nice ./a=b/sh” starts with nice ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1742,13 +1742,13 @@
    "shell": "bash",
    "prefix": "sudo FOO=1 make",
    "verdict": "refuse",
-   "text": "“sudo FOO=1 make” starts make through sudo FOO=1, which can start any program. List the program itself, as “make”, not what starts it."
+   "text": "“sudo FOO=1 make” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
    "prefix": "doas FOO=1 sh",
    "verdict": "refuse",
-   "text": "“doas FOO=1 sh” starts with doas, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
+   "text": "“doas FOO=1 sh” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
@@ -1766,7 +1766,7 @@
    "shell": "bash",
    "prefix": "eval ./a=b/sh",
    "verdict": "refuse",
-   "text": "“eval ./a=b/sh” starts with eval ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“eval ./a=b/sh” starts with eval ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1808,7 +1808,7 @@
    "shell": "bash",
    "prefix": "setarch x86_64 sh",
    "verdict": "refuse",
-   "text": "“setarch x86_64 sh” starts with setarch x86_64 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“setarch x86_64 sh” starts with setarch x86_64 sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1838,7 +1838,7 @@
    "shell": "bash",
    "prefix": "linux64 sh",
    "verdict": "refuse",
-   "text": "“linux64 sh” starts with linux64 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“linux64 sh” starts with linux64 sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1862,7 +1862,7 @@
    "shell": "bash",
    "prefix": "uname26 sh",
    "verdict": "refuse",
-   "text": "“uname26 sh” starts with uname26 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“uname26 sh” starts with uname26 sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1910,7 +1910,7 @@
    "shell": "bash",
    "prefix": "toybox sh",
    "verdict": "refuse",
-   "text": "“toybox sh” starts with toybox sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“toybox sh” starts with toybox sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1928,7 +1928,7 @@
    "shell": "bash",
    "prefix": "rlwrap sh",
    "verdict": "refuse",
-   "text": "“rlwrap sh” starts with rlwrap sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“rlwrap sh” starts with rlwrap sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1958,7 +1958,7 @@
    "shell": "bash",
    "prefix": "proxychains -q sh",
    "verdict": "refuse",
-   "text": "“proxychains -q sh” starts with proxychains -q sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“proxychains -q sh” starts with proxychains -q sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2126,7 +2126,7 @@
    "shell": "bash",
    "prefix": "stdbuf -oL sh",
    "verdict": "refuse",
-   "text": "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2192,7 +2192,7 @@
    "shell": "bash",
    "prefix": "env -uHOME sh",
    "verdict": "refuse",
-   "text": "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2228,7 +2228,7 @@
    "shell": "bash",
    "prefix": "env -S sh",
    "verdict": "refuse",
-   "text": "“env -S sh” starts with env -S sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env -S sh” starts with env -S sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2240,13 +2240,13 @@
    "shell": "bash",
    "prefix": "sudo -iu root",
    "verdict": "refuse",
-   "text": "“sudo -iu root” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
+   "text": "“sudo -iu root” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
    "prefix": "sudo -uroot make",
    "verdict": "refuse",
-   "text": "“sudo -uroot make” starts make through sudo -uroot, which can start any program. List the program itself, as “make”, not what starts it."
+   "text": "“sudo -uroot make” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
   },
   {
    "shell": "bash",
@@ -2336,43 +2336,43 @@
    "shell": "bash",
    "prefix": "bash -lc",
    "verdict": "refuse",
-   "text": "“bash -lc” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -lc” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lc sh",
    "verdict": "refuse",
-   "text": "“bash -lc sh” starts with bash -lc sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -lc sh” starts with bash -lc sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -oe pipefail",
    "verdict": "refuse",
-   "text": "“bash -oe pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -oe pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -eo pipefail",
    "verdict": "refuse",
-   "text": "“bash -eo pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -eo pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -oe pipefail build.sh",
    "verdict": "refuse",
-   "text": "“bash -oe pipefail build.sh” starts build.sh through bash -oe pipefail, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash -oe pipefail build.sh” starts build.sh through bash -oe pipefail, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lO extglob build.sh",
    "verdict": "refuse",
-   "text": "“bash -lO extglob build.sh” starts build.sh through bash -lO extglob, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash -lO extglob build.sh” starts build.sh through bash -lO extglob, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -eopipefail build.sh",
    "verdict": "refuse",
-   "text": "“bash -eopipefail build.sh” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -eopipefail build.sh” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2390,7 +2390,7 @@
    "shell": "bash",
    "prefix": "python -Bc make",
    "verdict": "refuse",
-   "text": "“python -Bc make” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
+   "text": "“python -Bc make” starts with python, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2402,7 +2402,7 @@
    "shell": "bash",
    "prefix": "choom -n0 sh",
    "verdict": "refuse",
-   "text": "“choom -n0 sh” starts with choom -n0 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“choom -n0 sh” starts with choom -n0 sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2438,13 +2438,13 @@
    "shell": "bash",
    "prefix": "hush",
    "verdict": "refuse",
-   "text": "“hush” starts with hush, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“hush” starts with hush, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "busybox hush",
    "verdict": "refuse",
-   "text": "“busybox hush” starts with busybox hush, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“busybox hush” starts with busybox hush, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2588,91 +2588,91 @@
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ooo pipefail errexit nounset",
    "verdict": "refuse",
-   "text": "“bash +ooo pipefail errexit nounset” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +ooo pipefail errexit nounset” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +Oo extglob pipefail",
    "verdict": "refuse",
-   "text": "“bash +Oo extglob pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +Oo extglob pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh +oo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh +oo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“sh +oo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -koo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash -koo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -koo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ko pipefail",
    "verdict": "refuse",
-   "text": "“bash +ko pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +ko pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -Voo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh -Voo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“sh -Voo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -Ioo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh -Ioo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“sh -Ioo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dash -Voo errexit nounset",
    "verdict": "refuse",
-   "text": "“dash -Voo errexit nounset” starts with dash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“dash -Voo errexit nounset” starts with dash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ash -qoo errexit nounset",
    "verdict": "refuse",
-   "text": "“ash -qoo errexit nounset” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“ash -qoo errexit nounset” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "zsh -Goo a b",
    "verdict": "refuse",
-   "text": "“zsh -Goo a b” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“zsh -Goo a b” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -Doo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash -Doo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash -Doo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice bash +oo pipefail errexit",
    "verdict": "refuse",
-   "text": "“nice bash +oo pipefail errexit” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“nice bash +oo pipefail errexit” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env bash -koo pipefail errexit",
    "verdict": "refuse",
-   "text": "“env bash -koo pipefail errexit” starts with env bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“env bash -koo pipefail errexit” starts with env bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit sh",
    "verdict": "refuse",
-   "text": "“bash +oo pipefail errexit sh” starts with bash +oo pipefail errexit sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“bash +oo pipefail errexit sh” starts with bash +oo pipefail errexit sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2696,25 +2696,25 @@
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit build.sh",
    "verdict": "refuse",
-   "text": "“bash +oo pipefail errexit build.sh” starts build.sh through bash +oo pipefail errexit, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash +oo pipefail errexit build.sh” starts build.sh through bash +oo pipefail errexit, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -koo pipefail errexit build.sh",
    "verdict": "refuse",
-   "text": "“bash -koo pipefail errexit build.sh” starts build.sh through bash -koo pipefail errexit, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash -koo pipefail errexit build.sh” starts build.sh through bash -koo pipefail errexit, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ex build.sh",
    "verdict": "refuse",
-   "text": "“bash +ex build.sh” starts build.sh through bash +ex, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“bash +ex build.sh” starts build.sh through bash +ex, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dash -Ie build.sh",
    "verdict": "refuse",
-   "text": "“dash -Ie build.sh” starts build.sh through dash -Ie, which can start any program. List the program itself, as “build.sh”, not what starts it."
+   "text": "“dash -Ie build.sh” starts build.sh through dash -Ie, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
@@ -2888,7 +2888,7 @@
    "shell": "bash",
    "prefix": "powershell.exe -File build.ps1",
    "verdict": "refuse",
-   "text": "“powershell.exe -File build.ps1” starts build.ps1 through powershell.exe -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+   "text": "“powershell.exe -File build.ps1” starts build.ps1 through powershell.exe -File, which can start any program. List the program itself, as “./build.ps1”, if it can run on its own, not what starts it."
   },
   {
    "shell": "bash",
@@ -2936,17 +2936,19 @@
    "shell": "bash",
    "prefix": "ppc64le sh",
    "verdict": "refuse",
-   "text": "“ppc64le sh” starts with ppc64le sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+   "text": "“ppc64le sh” starts with ppc64le sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "./build.sh",
-   "verdict": "ok"
+   "verdict": "warn",
+   "text": "“./build.sh” runs the file ./build.sh, and other commands may be able to change that file."
   },
   {
    "shell": "bash",
    "prefix": "./manage.py check",
-   "verdict": "ok"
+   "verdict": "warn",
+   "text": "“./manage.py check” runs the file ./manage.py, and other commands may be able to change that file."
   },
   {
    "shell": "bash",
@@ -2964,7 +2966,7 @@
    "shell": "bash",
    "prefix": "/usr/bin/make test",
    "verdict": "warn",
-   "text": "“/usr/bin/make test” runs what the Makefile says, and that file can be changed by other commands."
+   "text": "“/usr/bin/make test” runs what the Makefile says, and that file can be changed by other commands. Its words can also name another Makefile or another shell (-f, SHELL=)."
   },
   {
    "shell": "zsh",
@@ -3006,7 +3008,7 @@
    "shell": "powershell",
    "prefix": "pwsh.exe -File build.ps1",
    "verdict": "refuse",
-   "text": "“pwsh.exe -File build.ps1” starts build.ps1 through pwsh.exe -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+   "text": "“pwsh.exe -File build.ps1” starts build.ps1 through pwsh.exe -File, which can start any program. List the program itself, as “./build.ps1”, if it can run on its own, not what starts it."
   },
   {
    "shell": "powershell",
@@ -3070,6 +3072,1131 @@
   {
    "shell": "cmd",
    "prefix": "dir /s",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "logsave LOG",
+   "verdict": "refuse",
+   "text": "“logsave LOG” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "debconf",
+   "verdict": "refuse",
+   "text": "“debconf” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "debconf-apt-progress",
+   "verdict": "refuse",
+   "text": "“debconf-apt-progress” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "dpkg-architecture -c",
+   "verdict": "refuse",
+   "text": "“dpkg-architecture -c” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gpg-agent --daemon",
+   "verdict": "refuse",
+   "text": "“gpg-agent --daemon” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "valgrind.bin",
+   "verdict": "refuse",
+   "text": "“valgrind.bin” starts with valgrind.bin, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lldb -b -o run --",
+   "verdict": "refuse",
+   "text": "“lldb -b -o run --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lldb-18",
+   "verdict": "refuse",
+   "text": "“lldb-18” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gp-collect-app",
+   "verdict": "refuse",
+   "text": "“gp-collect-app” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gprofng collect app",
+   "verdict": "refuse",
+   "text": "“gprofng collect app” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "scan-build-18",
+   "verdict": "refuse",
+   "text": "“scan-build-18” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "scan-build-py-18",
+   "verdict": "refuse",
+   "text": "“scan-build-py-18” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "intercept-build-18",
+   "verdict": "refuse",
+   "text": "“intercept-build-18” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "analyze-build",
+   "verdict": "refuse",
+   "text": "“analyze-build” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nodemon --exec",
+   "verdict": "refuse",
+   "text": "“nodemon --exec” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rdbg -n -c --",
+   "verdict": "refuse",
+   "text": "“rdbg -n -c --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pg_virtualenv",
+   "verdict": "refuse",
+   "text": "“pg_virtualenv” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gtester",
+   "verdict": "refuse",
+   "text": "“gtester” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "fstab-decode",
+   "verdict": "refuse",
+   "text": "“fstab-decode” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gio-launch-desktop",
+   "verdict": "refuse",
+   "text": "“gio-launch-desktop” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/libexec/docker/docker-init",
+   "verdict": "refuse",
+   "text": "“/usr/libexec/docker/docker-init” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tini",
+   "verdict": "refuse",
+   "text": "“tini” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uxterm",
+   "verdict": "refuse",
+   "text": "“uxterm” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lxterm",
+   "verdict": "refuse",
+   "text": "“lxterm” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sensible-terminal -e",
+   "verdict": "refuse",
+   "text": "“sensible-terminal -e” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rbash",
+   "verdict": "refuse",
+   "text": "“rbash” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "perl5.38-x86_64-linux-gnu",
+   "verdict": "refuse",
+   "text": "“perl5.38-x86_64-linux-gnu” starts with perl5.38-x86_64-linux-gnu, which can start any program, and its words do not say which. List the program itself, for example “./script.pl”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash-static",
+   "verdict": "refuse",
+   "text": "“bash-static” starts with bash-static, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "zsh-static",
+   "verdict": "refuse",
+   "text": "“zsh-static” starts with zsh-static, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mksh-static",
+   "verdict": "refuse",
+   "text": "“mksh-static” starts with mksh-static, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "yash",
+   "verdict": "refuse",
+   "text": "“yash” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "posh",
+   "verdict": "refuse",
+   "text": "“posh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lksh",
+   "verdict": "refuse",
+   "text": "“lksh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "oksh",
+   "verdict": "refuse",
+   "text": "“oksh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sash",
+   "verdict": "refuse",
+   "text": "“sash” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3.12-dbg",
+   "verdict": "refuse",
+   "text": "“python3.12-dbg” starts with python3.12-dbg, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3-dbg",
+   "verdict": "refuse",
+   "text": "“python3-dbg” starts with python3-dbg, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ipython3",
+   "verdict": "refuse",
+   "text": "“ipython3” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "micropython",
+   "verdict": "refuse",
+   "text": "“micropython” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "jruby",
+   "verdict": "refuse",
+   "text": "“jruby” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "php-cgi",
+   "verdict": "refuse",
+   "text": "“php-cgi” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "php-cgi8.3",
+   "verdict": "refuse",
+   "text": "“php-cgi8.3” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "phpdbg",
+   "verdict": "refuse",
+   "text": "“phpdbg” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "phpdbg8.3",
+   "verdict": "refuse",
+   "text": "“phpdbg8.3” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gdb-multiarch",
+   "verdict": "refuse",
+   "text": "“gdb-multiarch” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gdbtui",
+   "verdict": "refuse",
+   "text": "“gdbtui” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "R",
+   "verdict": "refuse",
+   "text": "“R” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "flatpak-spawn",
+   "verdict": "refuse",
+   "text": "“flatpak-spawn” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "toolbox",
+   "verdict": "refuse",
+   "text": "“toolbox” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "distrobox-enter",
+   "verdict": "refuse",
+   "text": "“distrobox-enter” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "schroot",
+   "verdict": "refuse",
+   "text": "“schroot” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nsjail",
+   "verdict": "refuse",
+   "text": "“nsjail” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "minijail0",
+   "verdict": "refuse",
+   "text": "“minijail0” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mispipe",
+   "verdict": "refuse",
+   "text": "“mispipe” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "zrun",
+   "verdict": "refuse",
+   "text": "“zrun” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "fakeroot-sysv",
+   "verdict": "refuse",
+   "text": "“fakeroot-sysv” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "fakeroot-tcp",
+   "verdict": "refuse",
+   "text": "“fakeroot-tcp” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "systemd-socket-activate",
+   "verdict": "refuse",
+   "text": "“systemd-socket-activate” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "terminator",
+   "verdict": "refuse",
+   "text": "“terminator” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tilix",
+   "verdict": "refuse",
+   "text": "“tilix” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "urxvt",
+   "verdict": "refuse",
+   "text": "“urxvt” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "st",
+   "verdict": "refuse",
+   "text": "“st” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "foot",
+   "verdict": "refuse",
+   "text": "“foot” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "wezterm",
+   "verdict": "refuse",
+   "text": "“wezterm” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ghostty",
+   "verdict": "refuse",
+   "text": "“ghostty” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mate-terminal",
+   "verdict": "refuse",
+   "text": "“mate-terminal” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "lxterminal",
+   "verdict": "refuse",
+   "text": "“lxterminal” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "qterminal",
+   "verdict": "refuse",
+   "text": "“qterminal” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "terminology",
+   "verdict": "refuse",
+   "text": "“terminology” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "guake",
+   "verdict": "refuse",
+   "text": "“guake” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "npx",
+   "verdict": "refuse",
+   "text": "“npx” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "npx /bin/touch",
+   "verdict": "refuse",
+   "text": "“npx /bin/touch” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "npx -c",
+   "verdict": "refuse",
+   "text": "“npx -c” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pnpx",
+   "verdict": "refuse",
+   "text": "“pnpx” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bunx",
+   "verdict": "refuse",
+   "text": "“bunx” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "x86_64-linux-gnu-gdb",
+   "verdict": "refuse",
+   "text": "“x86_64-linux-gnu-gdb” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "aarch64-linux-gnu-gdb",
+   "verdict": "refuse",
+   "text": "“aarch64-linux-gnu-gdb” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gdb-16",
+   "verdict": "refuse",
+   "text": "“gdb-16” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3.12-static",
+   "verdict": "refuse",
+   "text": "“python3.12-static” starts with python3.12-static, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "busybox.static",
+   "verdict": "refuse",
+   "text": "“busybox.static” starts with busybox.static, which can start any program, and its words do not say which. List the program itself, for example “ls”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "perl.real",
+   "verdict": "refuse",
+   "text": "“perl.real” starts with perl.real, which can start any program, and its words do not say which. List the program itself, for example “./script.pl”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pdb3 -c continue",
+   "verdict": "refuse",
+   "text": "“pdb3 -c continue” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "java X.java",
+   "verdict": "refuse",
+   "text": "“java X.java” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "jshell",
+   "verdict": "refuse",
+   "text": "“jshell” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "run0",
+   "verdict": "refuse",
+   "text": "“run0” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo-rs",
+   "verdict": "refuse",
+   "text": "“sudo-rs” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
+  },
+  {
+   "shell": "bash",
+   "prefix": "du -sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "df -h",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "wc -l",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "head",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "tail -n 50",
+   "verdict": "ok"
+  },
+  {
+   "shell": "zsh",
+   "prefix": "ls",
+   "verdict": "ok"
+  },
+  {
+   "shell": "fish",
+   "prefix": "uptime",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "rg TODO",
+   "verdict": "warn",
+   "text": "“rg TODO” can run other programs through its options (--pre)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sort big.txt",
+   "verdict": "warn",
+   "text": "“sort big.txt” can run other programs through its options (--compress-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gcc -E",
+   "verdict": "warn",
+   "text": "“gcc -E” can run any program through its options (-wrapper, -B, -fplugin)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "split -l 500",
+   "verdict": "warn",
+   "text": "“split -l 500” can run other programs through its options (--filter)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "install -D",
+   "verdict": "warn",
+   "text": "“install -D” can run other programs through its options (--strip-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sdiff",
+   "verdict": "warn",
+   "text": "“sdiff” can run other programs through its options (--diff-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "diff3",
+   "verdict": "warn",
+   "text": "“diff3” can run other programs through its options (--diff-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "wget",
+   "verdict": "warn",
+   "text": "“wget” can run other programs through its options (--use-askpass) and its settings file (.wgetrc)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pandoc",
+   "verdict": "warn",
+   "text": "“pandoc” can run other programs through its options (--filter, --lua-filter)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "google-chrome --headless",
+   "verdict": "warn",
+   "text": "“google-chrome --headless” can run other programs through its options (--renderer-cmd-prefix, --utility-cmd-prefix)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "cmake --build build",
+   "verdict": "warn",
+   "text": "“cmake --build build” can run any program (cmake -E env, cmake -P) and runs what CMakeLists.txt says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ctest",
+   "verdict": "warn",
+   "text": "“ctest” can run any program (ctest -S) and runs the tests the build set up, and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mawk -f x.awk",
+   "verdict": "warn",
+   "text": "“mawk -f x.awk” can run commands (system())."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nawk",
+   "verdict": "warn",
+   "text": "“nawk” can run commands (system())."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ex",
+   "verdict": "warn",
+   "text": "“ex” can run commands (:!)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "view",
+   "verdict": "warn",
+   "text": "“view” can run commands (:!)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "vimdiff",
+   "verdict": "warn",
+   "text": "“vimdiff” can run commands (:!)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "vim.basic",
+   "verdict": "warn",
+   "text": "“vim.basic” can run commands (:!)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gmake -f x.mk",
+   "verdict": "warn",
+   "text": "“gmake -f x.mk” runs what the Makefile says, and that file can be changed by other commands. Its words can also name another Makefile or another shell (-f, SHELL=)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "yarnpkg run x",
+   "verdict": "warn",
+   "text": "“yarnpkg run x” runs what package.json says, and that file can be changed by other commands. It can also run any program (yarn exec, yarn dlx)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "composer run x",
+   "verdict": "warn",
+   "text": "“composer run x” runs what composer.json says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rake",
+   "verdict": "warn",
+   "text": "“rake” runs what the Rakefile says, and that file can be changed by other commands. It can also run any Ruby code it is given (-e)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "erb x.erb",
+   "verdict": "warn",
+   "text": "“erb x.erb” runs the Ruby code of the templates it is given, and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "prove x.t",
+   "verdict": "warn",
+   "text": "“prove x.t” runs the test files it is given, and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pydoc3",
+   "verdict": "warn",
+   "text": "“pydoc3” runs the Python files it is given (pydoc ./x.py), and those can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uvicorn",
+   "verdict": "warn",
+   "text": "“uvicorn” runs the Python app it is given, and its code can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "x86_64-linux-gnu-gcc",
+   "verdict": "warn",
+   "text": "“x86_64-linux-gnu-gcc” can run any program through its options (-wrapper, -B, -fplugin)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "g++-13",
+   "verdict": "warn",
+   "text": "“g++-13” can run any program through its options (-wrapper, -B, -fplugin)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "clang-18",
+   "verdict": "warn",
+   "text": "“clang-18” can run any program through its options (-B, -fplugin, -Xclang -load)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ldd ./a.out",
+   "verdict": "warn",
+   "text": "“ldd ./a.out” starts ldd, and the client does not know whether ldd can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ld -o a a.o",
+   "verdict": "warn",
+   "text": "“ld -o a a.o” starts ld, and the client does not know whether ld can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "curl -s",
+   "verdict": "warn",
+   "text": "“curl -s” starts curl, and the client does not know whether curl can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "black .",
+   "verdict": "warn",
+   "text": "“black .” starts black, and the client does not know whether black can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/bin/ls -l",
+   "verdict": "warn",
+   "text": "“/usr/bin/ls -l” names ls by its folder, and other commands may be able to change the file there. List it by its name, as “ls -l”, to allow it for up to 30 days."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls2",
+   "verdict": "warn",
+   "text": "“ls2” starts ls2, and the client does not know whether ls2 can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls.exe",
+   "verdict": "warn",
+   "text": "“ls.exe” starts ls.exe, and the client does not know whether ls.exe can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3 manage.py check",
+   "verdict": "refuse",
+   "text": "“python3 manage.py check” starts manage.py through python3, which can start any program. List the program itself, as “./manage.py check”, if it can run on its own, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh build.sh",
+   "verdict": "refuse",
+   "text": "“sh build.sh” starts build.sh through sh, which can start any program. List the program itself, as “./build.sh”, if it can run on its own, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "perl script.pl",
+   "verdict": "refuse",
+   "text": "“perl script.pl” starts script.pl through perl, which can start any program. List the program itself, as “./script.pl”, if it can run on its own, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ruby x.rb",
+   "verdict": "refuse",
+   "text": "“ruby x.rb” starts x.rb through ruby, which can start any program. List the program itself, as “./x.rb”, if it can run on its own, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python3.12-dbg manage.py check",
+   "verdict": "refuse",
+   "text": "“python3.12-dbg manage.py check” starts manage.py through python3.12-dbg, which can start any program. List the program itself, as “./manage.py check”, if it can run on its own, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "python ./manage.py check",
+   "verdict": "refuse",
+   "text": "“python ./manage.py check” starts ./manage.py through python, which can start any program. List the program itself, as “./manage.py check”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash scripts/build.sh",
+   "verdict": "refuse",
+   "text": "“bash scripts/build.sh” starts scripts/build.sh through bash, which can start any program. List the program itself, as “scripts/build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -c make",
+   "verdict": "refuse",
+   "text": "“bash -c make” starts make through bash -c, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/Python312/Scripts/black.exe",
+   "verdict": "warn",
+   "text": "“C:/Python312/Scripts/black.exe” runs the file C:/Python312/Scripts/black.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/Python312/Scripts/black.exe",
+   "verdict": "warn",
+   "text": "“C:/Python312/Scripts/black.exe” runs the file C:/Python312/Scripts/black.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/tools/python/black.exe",
+   "verdict": "warn",
+   "text": "“C:/tools/python/black.exe” runs the file C:/tools/python/black.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/tools/python/black.exe",
+   "verdict": "warn",
+   "text": "“C:/tools/python/black.exe” runs the file C:/tools/python/black.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/Users/me/AppData/Local/Programs/Python/Python312/Scripts/pytest.exe",
+   "verdict": "warn",
+   "text": "“C:/Users/me/AppData/Local/Programs/Python/Python312/Scripts/pytest.exe” runs what the project's test files and conftest.py say, and those can be changed by other commands."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/Users/me/AppData/Local/Programs/Python/Python312/Scripts/pytest.exe",
+   "verdict": "warn",
+   "text": "“C:/Users/me/AppData/Local/Programs/Python/Python312/Scripts/pytest.exe” runs what the project's test files and conftest.py say, and those can be changed by other commands."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/Program-Files/Git/cmd/git.exe status",
+   "verdict": "warn",
+   "text": "“C:/Program-Files/Git/cmd/git.exe status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/Program-Files/Git/cmd/git.exe status",
+   "verdict": "warn",
+   "text": "“C:/Program-Files/Git/cmd/git.exe status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "./node/build.cmd",
+   "verdict": "warn",
+   "text": "“./node/build.cmd” runs the file ./node/build.cmd, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "./node/build.cmd",
+   "verdict": "warn",
+   "text": "“./node/build.cmd” runs the file ./node/build.cmd, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/tools/env/check.exe",
+   "verdict": "warn",
+   "text": "“C:/tools/env/check.exe” runs the file C:/tools/env/check.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/tools/env/check.exe",
+   "verdict": "warn",
+   "text": "“C:/tools/env/check.exe” runs the file C:/tools/env/check.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "./scripts/sh/lint.ps1",
+   "verdict": "warn",
+   "text": "“./scripts/sh/lint.ps1” runs the file ./scripts/sh/lint.ps1, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "./scripts/sh/lint.ps1",
+   "verdict": "warn",
+   "text": "“./scripts/sh/lint.ps1” runs the file ./scripts/sh/lint.ps1, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "D:/time/report.exe",
+   "verdict": "warn",
+   "text": "“D:/time/report.exe” runs the file D:/time/report.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "D:/time/report.exe",
+   "verdict": "warn",
+   "text": "“D:/time/report.exe” runs the file D:/time/report.exe, and other commands may be able to change that file."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "warn",
+   "verdict": "warn",
+   "text": "“warn” starts warn, and the client does not know whether warn can run other programs through its words or files."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "warn",
+   "verdict": "warn",
+   "text": "“warn” starts warn, and the client does not know whether warn can run other programs through its words or files."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:cmd /c dir",
+   "verdict": "refuse",
+   "text": "“C:cmd /c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "./tools/python.exe x.py",
+   "verdict": "refuse",
+   "text": "“./tools/python.exe x.py” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "./tools/python.exe x.py",
+   "verdict": "refuse",
+   "text": "“./tools/python.exe x.py” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "refuse",
+   "verdict": "warn",
+   "text": "“refuse” starts refuse, and the client does not know whether refuse can run other programs through its words or files."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "refuse",
+   "verdict": "warn",
+   "text": "“refuse” starts refuse, and the client does not know whether refuse can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "doas make",
+   "verdict": "refuse",
+   "text": "“doas make” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pkexec make",
+   "verdict": "refuse",
+   "text": "“pkexec make” runs a program as administrator. Sleutel asks before every command that does, whatever the terms say, so it cannot be listed."
+  },
+  {
+   "shell": "bash",
+   "prefix": "make test",
+   "verdict": "warn",
+   "text": "“make test” runs what the Makefile says, and that file can be changed by other commands. Its words can also name another Makefile or another shell (-f, SHELL=)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "pnpm test",
+   "verdict": "warn",
+   "text": "“pnpm test” runs what package.json says, and that file can be changed by other commands. It can also run any program (pnpm exec, pnpm dlx)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "yarn test",
+   "verdict": "warn",
+   "text": "“yarn test” runs what package.json says, and that file can be changed by other commands. It can also run any program (yarn exec, yarn dlx)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rg",
+   "verdict": "warn",
+   "text": "“rg” can run other programs through its options (--pre)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "gcc",
+   "verdict": "warn",
+   "text": "“gcc” can run any program through its options (-wrapper, -B, -fplugin)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uniq",
+   "verdict": "warn",
+   "text": "“uniq” starts uniq, and the client does not know whether uniq can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tree",
+   "verdict": "warn",
+   "text": "“tree” starts tree, and the client does not know whether tree can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "file x",
+   "verdict": "warn",
+   "text": "“file x” starts file, and the client does not know whether file can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "diff a b",
+   "verdict": "warn",
+   "text": "“diff a b” starts diff, and the client does not know whether diff can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "egrep x",
+   "verdict": "warn",
+   "text": "“egrep x” starts egrep, and the client does not know whether egrep can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "which ls",
+   "verdict": "warn",
+   "text": "“which ls” starts which, and the client does not know whether which can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sort",
+   "verdict": "warn",
+   "text": "“sort” can run other programs through its options (--compress-program)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "tee x",
+   "verdict": "warn",
+   "text": "“tee x” starts tee, and the client does not know whether tee can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "cp a b",
+   "verdict": "warn",
+   "text": "“cp a b” starts cp, and the client does not know whether cp can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "mkdir x",
+   "verdict": "warn",
+   "text": "“mkdir x” starts mkdir, and the client does not know whether mkdir can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "rm x",
+   "verdict": "warn",
+   "text": "“rm x” starts rm, and the client does not know whether rm can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "jq .",
+   "verdict": "warn",
+   "text": "“jq .” starts jq, and the client does not know whether jq can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "less x",
+   "verdict": "warn",
+   "text": "“less x” can run commands (!)."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/bin/cat x",
+   "verdict": "warn",
+   "text": "“/bin/cat x” names cat by its folder, and other commands may be able to change the file there. List it by its name, as “cat x”, to allow it for up to 30 days."
+  },
+  {
+   "shell": "bash",
+   "prefix": "./ls",
+   "verdict": "warn",
+   "text": "“./ls” names ls by its folder, and other commands may be able to change the file there. List it by its name, as “ls”, to allow it for up to 30 days."
+  },
+  {
+   "shell": "bash",
+   "prefix": "LS",
+   "verdict": "warn",
+   "text": "“LS” starts LS, and the client does not know whether LS can run other programs through its words or files."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ls.",
+   "verdict": "warn",
+   "text": "“ls.” starts ls., and the client does not know whether ls. can run other programs through its words or files."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "cat.ps1",
+   "verdict": "warn",
+   "text": "“cat.ps1” starts cat.ps1, and the client does not know whether cat.ps1 can run other programs through its words or files."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir.exe",
+   "verdict": "warn",
+   "text": "“dir.exe” starts dir.exe, and the client does not know whether dir.exe can run other programs through its words or files."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir.",
+   "verdict": "warn",
+   "text": "“dir.” starts dir., and the client does not know whether dir. can run other programs through its words or files."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "GET-CHILDITEM",
+   "verdict": "ok"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "DIR /s",
    "verdict": "ok"
   }
  ],
@@ -5396,6 +6523,231 @@
    "out": {
     "result": "allow",
     "via": "standing"
+   }
+  },
+  {
+   "name": "a grant of 30 days of debconf, which starts the program it is given, asks: the Terms page takes no prefix that starts with a program that starts others",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "debconf"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "debconf touch made",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of lldb-18, a debugger under its versioned name, asks: a program is known by its name with or without a version",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "lldb-18"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "lldb-18 -b -o run -- touch made",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of rg TODO asks: rg can run other programs (--pre), so a grant that names it lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "rg TODO"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "rg TODO --pre ./x.sh",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of black ., a program the client does not know, asks: a grant that names one lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "black ."
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "black . --check",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "the same grant of black . for 24 hours allows black . --check",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "black ."
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "black . --check",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a grant of 30 days of ./build.sh asks: a program named by its folder may be a file other commands change, so a grant that names it lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "./build.sh"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "./build.sh --fast",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of npx asks: npx runs any program path and any command it is given",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "npx"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "npx /bin/touch made",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
    }
   }
  ]

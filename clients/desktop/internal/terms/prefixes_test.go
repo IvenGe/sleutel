@@ -113,7 +113,7 @@ func TestAWordWithAnEqualsSignAfterAWrapperIsWhatItRunsUnlessItSetsVariables(t *
 	checkRead(t, []readCase{
 		{"bash", "nice ./a=b/xterm ls", ""}, {"bash", "nice ./a=b/tmux ls", ""}, {"bash", "nice ./a=b/sh", ""}, {"bash", "nice ./a=b/sh x", "x"},
 		{"bash", "nice FOO=1", ""}, {"bash", "timeout 5 FOO=1 ls", ""}, {"bash", "doas FOO=1 sh", ""},
-		{"bash", "env FOO=1", ""}, {"bash", "env ./a=b/sh", ""}, {"bash", "env FOO=1 make", "make"}, {"bash", "sudo FOO=1 make", "make"}, {"bash", "sudo FOO=1", ""},
+		{"bash", "env FOO=1", ""}, {"bash", "env ./a=b/sh", ""}, {"bash", "env FOO=1 make", "make"}, {"bash", "sudo FOO=1 make", ""}, {"bash", "sudo FOO=1", ""},
 		{"bash", "eval FOO=1", ""}, {"bash", "eval FOO=1 make", "make"}, {"bash", "eval ./a=b/sh", ""}, {"bash", "watch FOO=1 make", "make"},
 		{"bash", "time FOO=1", ""}, {"bash", "sg users FOO=1", ""}, {"bash", "sg users FOO=1 make", "make"}, {"bash", "firejail FOO=1", ""},
 	})
@@ -142,7 +142,7 @@ func TestProgramsFoundOnLinuxThatStartWhatTheyAreGivenAreRefused(t *testing.T) {
 		{"bash", "rlwrap", ""}, {"bash", "eatmydata", ""}, {"bash", "eatmydata make", "make"}, {"bash", "proxychains -q sh", ""}, {"bash", "torsocks", ""},
 		{"bash", "lckdo /tmp/lock", ""}, {"bash", "lckdo /tmp/lock make", "make"}, {"bash", "pee", ""}, {"bash", "run-parts", ""}, {"bash", "run-parts ./checks", ""},
 	})
-	checkVerdicts(t, []verdictCase{{"bash", "ldd ./a.out", "ok", true}, {"bash", "ld -o a a.o", "ok", true}})
+	checkVerdicts(t, []verdictCase{{"bash", "ldd ./a.out", "warn", false}, {"bash", "ld -o a a.o", "warn", false}})
 	if v := VerdictOf("/lib64/ld-linux-x86-64.so.2", "bash"); !strings.Contains(v.Text, "cannot tell") {
 		t.Errorf("the refusal of the dynamic loader: %q", v.Text)
 	}
@@ -174,17 +174,17 @@ func TestShortOptionsRunTogetherAreReadAsTheProgramReadsThem(t *testing.T) {
 		{"bash", "nice -10", ""}, {"bash", "nice -xn10 make", ""}, {"bash", "ionice -c3 make", "make"},
 		{"bash", "env -uHOME make", "make"}, {"bash", "env -iu HOME make", "make"}, {"bash", "env -iu HOME", ""},
 		{"bash", "env -Smake test", "make"}, {"bash", "env -S sh", ""}, {"bash", "sudo -iu root", ""},
-		{"bash", "sudo -uroot make", "make"}, {"bash", "xargs -n1 grep", "grep"}, {"bash", "xargs -n1", ""},
+		{"bash", "sudo -uroot make", ""}, {"bash", "xargs -n1 grep", "grep"}, {"bash", "xargs -n1", ""},
 		{"bash", "timeout -sKILL 5 make", "make"}, {"bash", "timeout -sKILL 5", ""}, {"bash", "setsid -fw make", "make"},
 		{"bash", "strace -fqq make", "make"}, {"bash", "unshare -rn make", "make"}, {"bash", "setarch x86_64 -vR make", "make"},
 		{"bash", "bash -lc make", "make"}, {"bash", "bash -ec make", "make"}, {"bash", "bash -lc", ""},
-		{"bash", "bash -oe pipefail", ""}, {"bash", "bash -oe pipefail build.sh", "build.sh"}, {"bash", "bash -eopipefail build.sh", ""},
+		{"bash", "bash -oe pipefail", ""}, {"bash", "bash -oe pipefail build.sh", "./build.sh"}, {"bash", "bash -eopipefail build.sh", ""},
 		{"bash", "sh -ec make", "make"}, {"bash", "python -Bc make", ""},
 	})
 	for prefix, text := range map[string]string{
 		"stdbuf -oL make": "“stdbuf -oL make” starts make through stdbuf -oL, which can start any program. List the program itself, as “make”, not what starts it.",
-		"stdbuf -oL sh":   "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it.",
-		"env -uHOME sh":   "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it.",
+		"stdbuf -oL sh":   "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it.",
+		"env -uHOME sh":   "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it.",
 	} {
 		if v := VerdictOf(prefix, "bash"); v.Text != text {
 			t.Errorf("%s: %q", prefix, v.Text)
@@ -263,11 +263,11 @@ func TestShellOptionsAreReadLetterByLetterWithEitherSign(t *testing.T) {
 		{"bash", "bash -Doo pipefail errexit", ""}, {"bash", "nice bash +oo pipefail errexit", ""},
 		{"bash", "env bash -koo pipefail errexit", ""}, {"bash", "bash +o pipefail", ""},
 		{"bash", "bash -oo pipefail errexit", ""}, {"bash", "bash +ko pipefail", ""},
-		{"bash", "bash +oo pipefail errexit build.sh", "build.sh"}, {"bash", "bash -koo pipefail errexit build.sh", "build.sh"},
-		{"bash", "bash -kc make", "make"}, {"bash", "bash +c make", "make"}, {"bash", "bash +ex build.sh", "build.sh"},
-		{"bash", "sh -Vc make", "make"}, {"bash", "dash -Ie build.sh", "build.sh"}, {"bash", "bash +oo pipefail errexit sh", ""},
+		{"bash", "bash +oo pipefail errexit build.sh", "./build.sh"}, {"bash", "bash -koo pipefail errexit build.sh", "./build.sh"},
+		{"bash", "bash -kc make", "make"}, {"bash", "bash +c make", "make"}, {"bash", "bash +ex build.sh", "./build.sh"},
+		{"bash", "sh -Vc make", "make"}, {"bash", "dash -Ie build.sh", "./build.sh"}, {"bash", "bash +oo pipefail errexit sh", ""},
 	})
-	if v := VerdictOf("bash +oo pipefail errexit", "bash"); v.Text != "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it." {
+	if v := VerdictOf("bash +oo pipefail errexit", "bash"); v.Text != "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it." {
 		t.Errorf("the refusal of bash +oo pipefail errexit: %q", v.Text)
 	}
 }

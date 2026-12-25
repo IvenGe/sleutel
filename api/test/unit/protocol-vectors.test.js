@@ -167,39 +167,72 @@ function programsOf(words, from, shell, e) {
 /* The closed rule (PROTOCOL.md, Prefixes): whether the Terms page takes a prefix is read from its first word alone. */
 // The names a word gives its program, as the closed rule reads them: without its folder, in lower case (Windows and a
 // Mac's disk ignore case), without dots at its end (Windows passes them over) and without an extension Windows runs
-// (.exe, .cmd, .bat, .com, .ps1); a name of dots only (., the shells' source) stays as it is. In PowerShell and cmd every
-// part of the word between / \ : and , counts but the folders . and .. before the last, as cmd ends a program's name at
-// / and , (cmd/c is cmd /c) and reads C:cmd as cmd in a folder of C:.
+// (.exe, .cmd, .bat, .com, .ps1). In PowerShell the name is the last part of the word after / \ and :. In cmd it is what
+// cmd reads as the program, the text before the first / or , (cmd/c is cmd /c), after a drive's : (C:cmd is cmd in a
+// folder of C:), and the last part of the word as well; a folder between them never names the program
+// (C:/Program-Files/Git/cmd/git.exe is git). A part of dots only names nothing, unless it is the whole word (., the
+// shells' source).
 const undotted = p => p.replace(/\.+$/, '') || p;
 const nameCandidates = (word, shell) => {
   const w = word.replace(/[\\/]+$/, '') || word;
-  const parts = windows(shell) ? w.split(/[\\/:,]/) : [w.split(/[\\/]/).pop()];
-  return parts.filter((p, i) => i === parts.length - 1 || !/^\.+$/.test(p)).map(p => undotted(undotted(p.toLowerCase()).replace(/\.(exe|cmd|bat|com|ps1)$/, ''))).filter(Boolean);
+  const last = (x, seps) => x.split(seps).pop();
+  let parts;
+  if (shell === 'cmd') {
+    let first = w.split(/[/,]/)[0];
+    if (first.length >= 2 && first[1] === ':') first = first.slice(2);
+    parts = [last(first, /\\/), last(w, /[\\/:]/)];
+  } else if (shell === 'powershell') parts = [last(w, /[\\/:]/)];
+  else parts = [last(w, /[\\/]/)];
+  const out = [];
+  for (const p of parts) {
+    if (/^\.*$/.test(p) && p !== word) continue;
+    const n = undotted(undotted(p.toLowerCase()).replace(/\.(exe|cmd|bat|com|ps1)$/, ''));
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
 };
-const unversioned = name => name.replace(/[0-9]+(?:\.[0-9]+)*$/, '');
+// The parts of a name that do not change which program it is: a version (python3.12, lldb-18, gcc-13), a build of it
+// (bash-static, valgrind.bin, perl.real, python3-dbg) and the architecture a toolchain names it with, before it
+// (x86_64-linux-gnu-gcc, arm-none-eabi-gdb) or after it (perl5.38-x86_64-linux-gnu).
+const ARCH = '(x86_64|amd64|i[3-7]86|aarch64|arm[a-z0-9]*|mips[a-z0-9]*|powerpc[a-z0-9]*|ppc[a-z0-9]*|riscv32|riscv64|s390x?|sparc[a-z0-9]*|loongarch32|loongarch64|alpha|hppa|ia64|m68k)';
+const OS = '(pc|unknown|linux|gnu[a-z0-9]*|musl[a-z0-9]*|none|eabi[a-z0-9]*|elf|w64|mingw32|apple|darwin[0-9.]*|android[a-z0-9]*|redhat|suse|alpine|freebsd[0-9.]*|netbsd[0-9.]*|openbsd[0-9.]*)';
+const NAME_PARTS = [new RegExp('^' + ARCH + '(-' + OS + ')+-'), new RegExp('-' + ARCH + '(-' + OS + ')*$'), /(-static|\.static|\.bin|\.real|-dbg)$/, /[-.]?[0-9]+(\.[0-9]+)*$/];
+// A name and the names it gives without those parts, one part after another (python3.12-dbg: python3.12, python).
+const bareNames = name => {
+  const out = [name];
+  for (let i = 0; i < out.length; i++) for (const re of NAME_PARTS) { const n = out[i].replace(re, ''); if (n && !out.includes(n)) out.push(n); }
+  return out;
+};
 // A program that starts what it is given: one of any refuse list of runs-anything.json (of every shell: PowerShell runs
 // on Linux, bash in WSL runs cmd.exe), one with an entry under wrappers, or one whose name matches refusePatterns (the
-// dynamic loader); by its name, or its name without a version at its end (python3.12).
+// dynamic loader); by its name or one of its bare names (python3.12, lldb-18, bash-static).
 const isStarter = (name, ra) => {
-  const all = new Set([...Object.values(ra.refuse).flat(), ...Object.keys(ra.wrappers)].map(p => p.toLowerCase()));
-  return all.has(name) || (unversioned(name) !== '' && all.has(unversioned(name))) || Object.values(ra.refusePatterns || {}).flat().some(re => new RegExp(re).test(name));
+  const all = new Set([...Object.values(ra.refuse).flat(), ...Object.keys(ra.wrappers)].map(p => p.toLowerCase())), names = bareNames(name);
+  return names.some(n => all.has(n)) || Object.values(ra.refusePatterns || {}).flat().some(re => names.some(n => new RegExp(re).test(n)));
 };
 const startsOthers = (word, shell, ra) => nameCandidates(word, shell).some(n => isStarter(n, ra));
 // 'assigns' when the first word holds = (NAME=value sets a variable for the program after it, and PATH, LD_PRELOAD or
 // BASH_ENV can make any program run anything), 'starts' when it names a program that starts what it is given, else null.
 const closedRule = (words, shell, ra) => (words[0].includes('=') ? 'assigns' : startsOthers(words[0], shell, ra) ? 'starts' : null);
 const grantable = (prefix, shell, ra) => { const w = plainPrefix(prefix, shell); return !!w && !closedRule(w, shell, ra); };
-// The program under warn that a word names, read as the closed rule reads names (git, GIT, /usr/bin/git, pip3), or null.
+// The program under warn that a word names, read as the closed rule reads names (git, GIT, /usr/bin/git, pip3,
+// x86_64-linux-gnu-gcc), also by another name of it (aliases: mawk is awk, vimdiff is vim), or null.
 const warnOf = (word, shell, ra) => {
-  for (const n of nameCandidates(word, shell)) for (const k of [n, unversioned(n)]) if (k && Object.hasOwn(ra.warn, k)) return k;
+  for (const n of nameCandidates(word, shell)) for (let k of bareNames(n)) { if (Object.hasOwn(ra.aliases || {}, k)) k = ra.aliases[k]; if (Object.hasOwn(ra.warn, k)) return k; }
   return null;
 };
+// A word names its program by a folder (./build.sh, /usr/bin/ls; in PowerShell and cmd also C:x).
+const hasFolder = (word, shell) => (windows(shell) ? /[\\/:]/.test(word) : word.includes('/'));
+// A program under alone (it starts no other program and writes nothing but its output), named without a folder by its
+// name exactly, in PowerShell and cmd in any case: LS, ls.exe, ls2, cat.ps1 (a script PowerShell finds in the PATH) and
+// dir. are other programs, or the same one by a name the client does not know for certain to be it.
+const alone = (word, shell, ra) => !hasFolder(word, shell) && (ra.alone[familyOf(shell)] || []).some(p => p === word || (windows(shell) && p.toLowerCase() === word.toLowerCase()));
 // The name a word gives a program of this shell's refuse list, for its entry and its example: null when it is on none
 // of this shell's lists, or written with a folder in PowerShell or cmd.
 const ownName = (word, shell, ra) => {
   if (windows(shell) && /[\\/:,]/.test(word)) return null;
   const list = refuseList(shell, ra).map(p => p.toLowerCase()), n = nameCandidates(word, shell)[0];
-  return !n ? null : list.includes(n) ? n : list.includes(unversioned(n)) ? unversioned(n) : null;
+  return !n ? null : bareNames(n).find(x => list.includes(x)) || null;
 };
 const keyed = (obj, name) => Object.keys(obj).find(k => k !== 'default' && k.toLowerCase() === name);
 const ownEntry = (word, shell, ra) => { const n = ownName(word, shell, ra), k = n && keyed(ra.wrappers, n); return k ? ra.wrappers[k] : null; };
@@ -228,38 +261,61 @@ function itself(words, shell, ra) {
   }
   return { stuck };
 }
-// What to list: the program with the words after it, or a value written with an option under runs alone (env -Smake: make).
-const insteadOf = (words, it) => it.rest || words.slice(it.at).join(' ');
+// What to list: the program with the words after it, or a value written with an option under runs alone (env -Smake:
+// make). A script without a folder (python manage.py check) is named as a file of the working folder (./manage.py check),
+// as a program it runs only when it is written so; in cmd, which runs a file of the working folder by its name, it stays.
+const SCRIPT = /\.(sh|bash|zsh|ksh|csh|tcsh|fish|py|pyw|pl|pm|rb|js|mjs|cjs|ts|mts|php|lua|tcl|exp|r|jl|ps1|applescript|scpt)$/i;
+const insteadOf = (words, it, shell) => {
+  if (it.rest) return { what: it.rest, asScript: false };
+  const what = words.slice(it.at).join(' ');
+  return shell !== 'cmd' && !hasFolder(words[it.at], shell) && SCRIPT.test(words[it.at]) ? { what: './' + what, asScript: true } : { what, asScript: false };
+};
 // What to list instead when the words do not say it: the program that the example of the program a prefix stuck at runs
 // (nice make test: make test), or that of the default example.
 function exampleInstead(word, shell, ra) {
   const n = word === undefined ? null : ownName(word, shell, ra), k = n && keyed(ra.examples, n);
   for (const ex of [k && ra.examples[k], ra.examples.default]) {
     const w = ex && plainPrefix(ex, shell), it = w && itself(w, shell, ra);
-    if (it && it.stuck === undefined) return insteadOf(w, it);
+    if (it && it.stuck === undefined) return insteadOf(w, it, shell).what;
   }
   return ra.examples.default;
 }
 const fill = (text, values) => Object.entries(values).reduce((t, [k, v]) => t.split('{' + k + '}').join(v), text);
+// ok when the first word, without a folder, is a program under alone (a grant may last 30 days); warn for any other program:
+// it can run other programs through its options or files, or the client does not know whether it can.
 function verdictOf(prefix, shell, ra) {
   const words = plainPrefix(prefix, shell);
   if (!words) return 'bad';
   if (closedRule(words, shell, ra)) return 'refuse';
-  return warnOf(words[0], shell, ra) ? 'warn' : 'ok';
+  return !warnOf(words[0], shell, ra) && alone(words[0], shell, ra) ? 'ok' : 'warn';
 }
-// The text the Terms page shows with the verdict: a refusal says what to list instead (texts.starts and texts.assigns
-// with the program the prefix runs, texts.startsAny and texts.assignsAny with an example when its words do not say it,
-// texts.unknown for a program with no entry); the warning is that of the program under warn.
-function verdictText(prefix, shell, ra) {
+// The text the Terms page shows with the verdict: a refusal says what to list instead (texts.starts, texts.startsScript
+// and texts.assigns with the program the prefix runs, texts.startsAny and texts.assignsAny with an example when its words
+// do not say it, texts.unknown for a program with no entry, texts.admin for one that runs as administrator, which the
+// risk list asks about whatever the terms say); a warning is that of the program under warn, texts.file or texts.folder
+// for a program named by its folder, texts.other for one the client does not know.
+function verdictText(prefix, shell, ra, risk = read('risk.json')) {
   const words = plainPrefix(prefix, shell);
   if (!words) return `“${prefix}” is not plain words: use letters, digits and _ . / : = @ % + , - only, without quotes.`;
   const rule = closedRule(words, shell, ra);
-  if (!rule) { const k = warnOf(words[0], shell, ra); return k ? fill(ra.warn[k], { prefix }) : undefined; }
+  if (!rule) {
+    const first = words[0], k = warnOf(first, shell, ra);
+    if (k) return fill(ra.warn[k], { prefix });
+    if (alone(first, shell, ra)) return undefined;
+    if (hasFolder(first, shell)) {
+      const names = nameCandidates(first, shell), name = names[names.length - 1];
+      if (name && alone(name, shell, ra)) return fill(ra.texts.folder, { prefix, program: name, instead: [name, ...words.slice(1)].join(' ') });
+      return fill(ra.texts.file, { prefix, word: first });
+    }
+    return fill(ra.texts.other, { prefix, program: first });
+  }
+  if (risksOf(prefix, shell, risk).includes('admin')) return fill(ra.texts.admin, { prefix });
   if (rule === 'starts' && !ownEntry(words[0], shell, ra)) return fill(ra.texts.unknown, { prefix });
   const it = itself(words, shell, ra);
   if (it.stuck === undefined) {
-    const instead = insteadOf(words, it);
-    return fill(ra.texts[rule], { prefix, instead, program: instead.split(' ')[0], before: words.slice(0, it.at).join(' ') });
+    const { what, asScript } = insteadOf(words, it, shell);
+    const text = asScript && rule === 'starts' ? ra.texts.startsScript : ra.texts[rule];
+    return fill(text, { prefix, instead: what, program: it.rest ? it.rest.split(' ')[0] : words[it.at], before: words.slice(0, it.at).join(' ') });
   }
   const first = words.findIndex(w => !w.includes('='));
   return fill(ra.texts[rule + 'Any'], { prefix, instead: exampleInstead(words[it.stuck], shell, ra), before: it.stuck < 0 ? '' : words.slice(first, it.stuck + 1).join(' ') });
@@ -383,8 +439,10 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   for (const prog of ['powershell', 'pwsh', 'cmd', 'Invoke-Expression', 'Start-Process']) assert.ok(decideJson.prefixes.some(c => c.shell === 'powershell' && c.prefix === prog && c.verdict === 'refuse'), 'refused alone: ' + prog);
   for (const prog of ['bash', 'sh', 'zsh', 'env', 'xargs', 'sudo', 'python', 'node']) assert.ok(ra.refuse.posix.includes(prog), prog);
   for (const prog of ['powershell', 'pwsh', 'cmd', 'Invoke-Expression', 'Start-Process']) assert.ok(ra.refuse.powershell.includes(prog), prog);
-  for (const prog of ['git', 'find', 'make', 'npm', 'npx', 'cargo', 'go', 'tar', 'rsync', 'ssh']) assert.ok(Object.hasOwn(ra.warn, prog), 'warned: ' + prog);
-  assert.ok(decideJson.prefixes.some(c => c.prefix === './manage.py check' && c.verdict === 'ok'));
+  for (const prog of ['git', 'find', 'make', 'npm', 'cargo', 'go', 'tar', 'rsync', 'ssh']) assert.ok(Object.hasOwn(ra.warn, prog), 'warned: ' + prog);
+  // npx runs any program path it is given and any command (-c): refused, as pnpx and bunx.
+  for (const prog of ['npx', 'pnpx', 'bunx']) assert.ok(ra.refuse.posix.includes(prog) && !Object.hasOwn(ra.warn, prog), 'refused: ' + prog);
+  assert.ok(decideJson.prefixes.some(c => c.prefix === './manage.py check' && c.verdict === 'warn'));
   assert.ok(decideJson.prefixes.some(c => /^git /.test(c.prefix) && c.verdict === 'warn'));
   // The closed rule: a prefix whose first word names a program that starts others (by its name, in any folder, in any
   // case, with .exe), or holds =, is refused whatever follows it. The refusal names the program it runs when its words
@@ -393,26 +451,27 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     const c = decideJson.prefixes.find(c => c.shell === shell && c.prefix === prefix);
     assert.ok(c && c.verdict === 'refuse', `${shell}: ${prefix}: refuse`);
     if (named === null) assert.match(c.text, /for example “|cannot tell/, `${shell}: ${prefix} names no program for certain: ${c.text}`);
+    else if (named === 'admin') assert.match(c.text, /runs a program as administrator\. .*so it cannot be listed\.$/, `${shell}: ${prefix} runs as administrator: ${c.text}`);
     else assert.ok(c.text.includes(`as “${named}”`), `${shell}: ${prefix} names ${named}: ${c.text}`);
   };
   const taken = (prefix, verdict, shell = 'bash') => assert.ok(decideJson.prefixes.some(c => c.shell === shell && c.prefix === prefix && c.verdict === verdict), `${shell}: ${prefix}: ${verdict}`);
   for (const [prefix, named] of [['env sh', null], ['nice bash', null], ['setpriv bash', null], ['xterm -e sh', null], ['timeout 5 sh', null], ['xargs sh', null],
-    ['env python3', null], ['sudo -u alice bash', null], ['nice make', 'make'], ['xterm -e make', 'make'], ['env make test', 'make test'], ['env sh build.sh', 'build.sh'],
-    ['python manage.py check', 'manage.py check'], ['sudo apt update', 'apt update'], ['bash build.sh', 'build.sh']]) refused(prefix, named);
+    ['env python3', null], ['sudo -u alice bash', 'admin'], ['nice make', 'make'], ['xterm -e make', 'make'], ['env make test', 'make test'], ['env sh build.sh', './build.sh'],
+    ['python manage.py check', './manage.py check'], ['sudo apt update', 'admin'], ['bash build.sh', './build.sh']]) refused(prefix, named);
   refused('cmd /c powershell', null, 'powershell');
   refused('Start-Process -FilePath notepad', 'notepad', 'powershell');
   refused('start /d build notepad', 'notepad', 'cmd');
   // Such a program followed only by its operand or an option's value names nothing that it runs; with what it runs named,
   // that program is named.
   for (const [prefix, named] of [['flock /tmp/lock', null], ['timeout inf', null], ['timeout 1e3', null], ['taskset 0x1', null], ['chroot /', null],
-    ['env -u HOME', null], ['xargs -a list', null], ['sg users', null], ['screen -S work', null], ['tmux new-session', null], ['sudo -u root', null],
+    ['env -u HOME', null], ['xargs -a list', null], ['sg users', null], ['screen -S work', null], ['tmux new-session', null], ['sudo -u root', 'admin'],
     ['flock /tmp/lock make', 'make'], ['timeout inf make', 'make'], ['env -u HOME make', 'make'], ['tmux new-session make', 'make'], ['xargs -a list grep TODO', 'grep TODO']]) refused(prefix, named);
   // A first word that holds = sets a variable for the program after it: refused. After nice and the like a word that
   // holds = is the program they run, which names nothing that could be listed; only env and sudo set such variables. The
   // shells' own words that run what follows have no entry: the client cannot tell what they run.
   for (const [shell, prefix, named] of [['bash', 'LC_ALL=C', null], ['bash', 'FOO=1 sh', null], ['bash', 'FOO=1 env', null], ['bash', 'LANG=C make', 'make'],
     ['bash', 'LC_ALL=C ls', 'ls'], ['zsh', 'FOO=1', null], ['bash', 'nice ./a=b/xterm ls', null], ['bash', 'nice ./a=b/sh x', 'x'], ['bash', 'env ./a=b/sh', null],
-    ['bash', 'eval FOO=1', null], ['bash', 'sudo FOO=1 make', 'make'], ['bash', 'PATH=/tmp make', 'make'], ['bash', 'LD_PRELOAD=/tmp/x.so ls', 'ls'], ['fish', 'FOO=1 make', 'make'],
+    ['bash', 'eval FOO=1', null], ['bash', 'sudo FOO=1 make', 'admin'], ['bash', 'PATH=/tmp make', 'make'], ['bash', 'LD_PRELOAD=/tmp/x.so ls', 'ls'], ['fish', 'FOO=1 make', 'make'],
     ['bash', 'coproc', null], ['bash', 'trap', null], ['zsh', 'noglob', null], ['zsh', 'nocorrect touch x', null], ['zsh', '- sh', null], ['fish', 'not make', null]]) refused(prefix, named, shell);
   for (const prog of ['coproc', 'trap', 'compgen', 'enable', 'jobs', 'noglob', 'nocorrect', '-', 'repeat', 'emulate', 'not', 'and', 'or']) {
     assert.ok(ra.refuse.posix.includes(prog) && !ra.wrappers[prog], 'refused whatever follows: ' + prog);
@@ -448,13 +507,13 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   // bash's -k and the -V, -I and -q of sh, dash and ash are flags.
   for (const [prefix, named] of [['bash +oo pipefail errexit', null], ['bash -koo pipefail errexit', null], ['sh -Voo errexit nounset', null],
     ['dash -Voo errexit nounset', null], ['zsh -Goo a b', null], ['nice bash +oo pipefail errexit', null], ['bash -kc make', 'make'], ['bash +c make', 'make'],
-    ['bash +oo pipefail errexit build.sh', 'build.sh']]) refused(prefix, named);
+    ['bash +oo pipefail errexit build.sh', './build.sh']]) refused(prefix, named);
   for (const k of ['-k', '+k']) assert.ok(ra.wrappers.bash.flags.includes(k), 'bash ' + k);
   for (const sh of ['sh', 'dash', 'ash', 'hush']) for (const k of ['-V', '+V', '-I', '+I', '-q', '+q']) assert.ok(ra.wrappers[sh].flags.includes(k), `${sh} ${k}`);
   // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
   // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
   for (const [prefix, named] of [['stdbuf -oL make', 'make'], ['bash -lc make', 'make'], ['env -uHOME make', 'make'], ['env -iu HOME make', 'make'], ['env -iu HOME', null],
-    ['sudo -iu root', null], ['nice -10 make', 'make'], ['timeout -sKILL 5 make', 'make'], ['xargs -n1 grep', 'grep'], ['env -Smake test', 'make'], ['bash -oe pipefail', null]]) refused(prefix, named);
+    ['sudo -iu root', 'admin'], ['nice -10 make', 'make'], ['timeout -sKILL 5 make', 'make'], ['xargs -n1 grep', 'grep'], ['env -Smake test', 'make'], ['bash -oe pipefail', null]]) refused(prefix, named);
   assert.deepEqual(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'fish', 'csh', 'tcsh'].filter(k => ra.wrappers[k].clusters !== 'shell'), []);
   for (const k of ['env', 'xargs', 'sudo', 'nice', 'stdbuf', 'timeout', 'setsid', 'ionice', 'strace', 'unshare', 'setarch']) assert.equal(ra.wrappers[k].clusters, 'getopt', k);
   for (const k of ['python', 'xterm', 'tmux', 'powershell', 'expect']) assert.equal(ra.wrappers[k].clusters, undefined, k);
@@ -464,7 +523,7 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     ['bash', 'env.exe make', 'make'], ['bash', 'nice2 make', 'make'], ['bash', 'cmd.exe /c dir', null], ['zsh', 'ENV make', 'make'], ['fish', '/usr/bin/env make', 'make'],
     ['powershell', 'ENV.EXE make', null], ['powershell', 'CMD.EXE /c dir', 'dir'], ['powershell', 'C:/Windows/System32/cmd.exe /c dir', null], ['cmd', 'CMD /c dir', 'dir'],
     ['cmd', 'cmd. /c dir', 'dir'], ['cmd', 'cmd/c dir', null], ['cmd', 'cmd,/c dir', null], ['cmd', 'C:cmd /c dir', null]]) refused(prefix, named, shell);
-  for (const [shell, prefix, verdict] of [['bash', './build.sh', 'ok'], ['bash', './manage.py check', 'ok'], ['bash', 'GIT status', 'warn'], ['bash', '/usr/bin/make test', 'warn'],
+  for (const [shell, prefix, verdict] of [['bash', './build.sh', 'warn'], ['bash', './manage.py check', 'warn'], ['bash', 'GIT status', 'warn'], ['bash', '/usr/bin/make test', 'warn'],
     ['powershell', 'Get-ChildItem -Force', 'ok'], ['cmd', 'dir /s', 'ok']]) taken(prefix, verdict, shell);
   for (const shell of SHELLS) {
     for (const prog of new Set([...Object.values(ra.refuse).flat(), ...Object.keys(ra.wrappers)])) {
@@ -540,7 +599,9 @@ test('runs-anything.json: every wrapper entry is well formed, what the example o
       if (!plainPrefix(prefix, shell)) continue;
       if (!entryOf(p, shell, ra)) {
         assert.equal(ra.examples[p], undefined, `${prog} has no entry, so no example`);
-        assert.equal(verdictText(prefix, shell, ra), unknown(prefix), `${shell}: ${prefix}`);
+        // A program that runs others as administrator says so instead: the risk list asks about it whatever the terms say.
+        const admin = risksOf(prefix, shell, read('risk.json')).includes('admin');
+        assert.equal(verdictText(prefix, shell, ra), admin ? fill(ra.texts.admin, { prefix }) : unknown(prefix), `${shell}: ${prefix}`);
         continue;
       }
       assert.ok(ra.examples[p], `${shell}: an example for ${prog}`);
@@ -548,7 +609,7 @@ test('runs-anything.json: every wrapper entry is well formed, what the example o
       assert.equal(programOf(ex[0], shell, ra), p, `${shell}: the example of ${prog} starts with it`);
       assert.equal(verdictOf(ra.examples[p], shell, ra), 'refuse', `${shell}: the example of ${prog}, ${ra.examples[p]}, is refused as every prefix that starts with it is`);
       if (!(shell === 'powershell' && p === '.')) assert.equal(it.stuck, undefined, `${shell}: the example of ${prog}, ${ra.examples[p]}, says what it runs`);
-      if (it.stuck === undefined) assert.notEqual(verdictOf(insteadOf(ex, it), shell, ra), 'refuse', `${shell}: what the example of ${prog} runs, ${insteadOf(ex, it)}, is a prefix the Terms page takes`);
+      if (it.stuck === undefined) assert.notEqual(verdictOf(insteadOf(ex, it, shell).what, shell, ra), 'refuse', `${shell}: what the example of ${prog} runs, ${insteadOf(ex, it, shell).what}, is a prefix the Terms page takes`);
     }
   }
   // A program put on the refuse list without an entry is refused whatever follows it, and says why; after a program that

@@ -143,8 +143,8 @@ func TestWhatEveryExampleOfARefusalRunsIsTaken(t *testing.T) {
 				}
 				continue
 			}
-			if v := VerdictOf(instead(words, at, rest), shell); v.Verdict == "refuse" || v.Verdict == "bad" {
-				t.Errorf("%s: what the example of %s runs, %q: %+v", shell, prog, instead(words, at, rest), v)
+			if what, _ := instead(words, at, rest, shell); VerdictOf(what, shell).Verdict == "refuse" || VerdictOf(what, shell).Verdict == "bad" {
+				t.Errorf("%s: what the example of %s runs, %q: %+v", shell, prog, what, VerdictOf(what, shell))
 			}
 		}
 	}
@@ -366,11 +366,12 @@ func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.
 	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+31*24*hour, "ls") }); err == nil {
 		t.Error("listed prefixes for more than 30 days")
 	}
-	// A prefix whose program can run other programs (git, make, find) can become any command: 24 hours, as any command.
+	// A prefix whose program can run other programs (git, make, find) can become any command: 24 hours, as any command,
+	// and the Terms page says why with the program's own text.
 	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+24*hour, "ls", "git status") }); err != nil {
 		t.Errorf("git status for 24 hours: %v", err)
 	}
-	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+25*hour, "ls", "git status") }); err == nil || !strings.Contains(err.Error(), "can become any command. At most 24 hours.") {
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+25*hour, "ls", "git status") }); err == nil || err.Error() != "“git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands. At most 24 hours." {
 		t.Errorf("git status for more than 24 hours: %v", err)
 	}
 	if err := ok(func(f *File) { f.Terms.Screen = standing(now, now+25*hour) }); err == nil {
@@ -427,22 +428,23 @@ func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {
 
 // A program that runs what it is given (env, nice, setpriv, xterm -e, timeout, sudo -u alice, flock FILE, chroot DIR …)
 // is refused whatever it names after it: the Terms page takes only the program itself. The refusal names what it runs
-// when its words say it ("nice make" names make, "sudo apt update" names apt update), else an example. Before run 1c it
-// took the verdict of what it runs, so "nice make" was taken for 24 hours and "env sh build.sh" or "python manage.py
-// check" too.
+// when its words say it ("nice make" names make, "python manage.py check" names ./manage.py check, the script as a file
+// of the working folder), else an example; "sudo apt update" names nothing, as every command that runs as administrator
+// is asked about. Before run 1c it took the verdict of what it runs, so "nice make" was taken for 24 hours and "env sh
+// build.sh" or "python manage.py check" too.
 func TestAProgramThatRunsWhatItIsGivenIsRefusedAndNamesWhatItRuns(t *testing.T) {
 	checkRead(t, []readCase{
 		{"bash", "env sh", ""}, {"bash", "nice bash", ""}, {"bash", "setpriv bash", ""}, {"bash", "xterm -e sh", ""}, {"bash", "timeout 5 sh", ""},
 		{"bash", "xargs sh", ""}, {"bash", "env python3", ""}, {"bash", "nohup sh", ""}, {"bash", "env FOO=1 bash", ""}, {"bash", "nice -n 10 env sh", ""},
 		{"bash", "sudo -u alice bash", ""}, {"bash", "flock /tmp/lock sh", ""}, {"bash", "chroot / sh", ""}, {"bash", "xvfb-run tmux", ""}, {"bash", "bash -c sh", ""},
 		{"bash", "nice make", "make"}, {"bash", "xterm -e make", "make"}, {"bash", "env make test", "make test"}, {"bash", "timeout 10 npm test", "npm test"},
-		{"bash", "python -m pip install", "pip install"}, {"bash", "env sh build.sh", "build.sh"}, {"bash", "sudo apt update", "apt update"},
-		{"bash", "python manage.py check", "manage.py check"}, {"bash", "xargs grep TODO", "grep TODO"}, {"bash", "bash build.sh", "build.sh"},
+		{"bash", "python -m pip install", "pip install"}, {"bash", "env sh build.sh", "./build.sh"}, {"bash", "sudo apt update", ""},
+		{"bash", "python manage.py check", "./manage.py check"}, {"bash", "xargs grep TODO", "grep TODO"}, {"bash", "bash build.sh", "./build.sh"},
 	})
-	if v := VerdictOf("env sh", "bash"); v.Text != "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it." {
+	if v := VerdictOf("env sh", "bash"); v.Text != "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “./build.sh”, not what starts it." {
 		t.Errorf("the refusal of env sh: %q", v.Text)
 	}
-	if v := VerdictOf("env python3", "bash"); v.Text != "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it." {
+	if v := VerdictOf("env python3", "bash"); v.Text != "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “./manage.py check”, not what starts it." {
 		t.Errorf("the refusal of env python3: %q", v.Text)
 	}
 }

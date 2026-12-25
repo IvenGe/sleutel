@@ -372,42 +372,78 @@ func undotted(p string) string {
 
 // nameCandidates are the names a word gives its program, as the closed rule reads them: without its folder, in lower case
 // (Windows and a Mac's disk ignore case), without dots at its end and without an extension Windows runs (.exe, .cmd,
-// .bat, .com, .ps1). In PowerShell and cmd every part of the word between / \ : and , counts but the folders . and ..
-// before the last, as cmd ends a program's name at / and , (cmd/c is cmd /c) and reads C:cmd as cmd in a folder of C:.
+// .bat, .com, .ps1). In PowerShell the name is the last part of the word after / \ and :. In cmd it is what cmd reads as
+// the program, the text before the first / or , (cmd/c is cmd /c), after a drive's : (C:cmd is cmd in a folder of C:),
+// and the last part of the word as well; a folder between them never names the program (C:/Program-Files/Git/cmd/git.exe
+// is git). A part of dots only names nothing, unless it is the whole word (., the shells' source).
 func nameCandidates(word, shell string) []string {
 	w := strings.TrimRight(word, `/\`)
 	if w == "" {
 		w = word
 	}
+	last := func(x, seps string) string { return x[strings.LastIndexAny(x, seps)+1:] }
 	var parts []string
-	if windows(shell) {
-		parts = strings.FieldsFunc(w, func(r rune) bool { return strings.ContainsRune(`/\:,`, r) })
-		for i := len(parts) - 2; i >= 0; i-- {
-			if strings.Trim(parts[i], ".") == "" {
-				parts = slices.Delete(parts, i, i+1)
-			}
+	switch shell {
+	case "cmd":
+		first := w
+		if i := strings.IndexAny(first, "/,"); i >= 0 {
+			first = first[:i]
 		}
-	} else {
-		parts = []string{w[strings.LastIndexAny(w, `/\`)+1:]}
+		if len(first) >= 2 && first[1] == ':' {
+			first = first[2:]
+		}
+		parts = []string{last(first, `\`), last(w, `/\:`)}
+	case "powershell":
+		parts = []string{last(w, `/\:`)}
+	default:
+		parts = []string{last(w, `/\`)}
 	}
 	var out []string
 	for _, p := range parts {
-		if p = undotted(windowsExt.ReplaceAllString(undotted(strings.ToLower(p)), "")); p != "" {
+		if strings.Trim(p, ".") == "" && p != word {
+			continue
+		}
+		if p = undotted(windowsExt.ReplaceAllString(undotted(strings.ToLower(p)), "")); p != "" && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// unversioned is a name without a version at its end (python3.12: python).
-func unversioned(name string) string { return version.ReplaceAllString(name, "") }
+// The parts of a name that do not change which program it is: a version (python3.12, lldb-18, gcc-13), a build of it
+// (bash-static, valgrind.bin, perl.real, python3-dbg) and the architecture a toolchain names it with, before it
+// (x86_64-linux-gnu-gcc, arm-none-eabi-gdb) or after it (perl5.38-x86_64-linux-gnu).
+var (
+	archPart  = `(x86_64|amd64|i[3-7]86|aarch64|arm[a-z0-9]*|mips[a-z0-9]*|powerpc[a-z0-9]*|ppc[a-z0-9]*|riscv32|riscv64|s390x?|sparc[a-z0-9]*|loongarch32|loongarch64|alpha|hppa|ia64|m68k)`
+	osPart    = `(pc|unknown|linux|gnu[a-z0-9]*|musl[a-z0-9]*|none|eabi[a-z0-9]*|elf|w64|mingw32|apple|darwin[0-9.]*|android[a-z0-9]*|redhat|suse|alpine|freebsd[0-9.]*|netbsd[0-9.]*|openbsd[0-9.]*)`
+	nameParts = []*regexp.Regexp{
+		regexp.MustCompile(`^` + archPart + `(-` + osPart + `)+-`),
+		regexp.MustCompile(`-` + archPart + `(-` + osPart + `)*$`),
+		regexp.MustCompile(`(-static|\.static|\.bin|\.real|-dbg)$`),
+		regexp.MustCompile(`[-.]?[0-9]+(\.[0-9]+)*$`),
+	}
+)
+
+// bareNames are a name and the names it gives without the parts of nameParts, one part after another (python3.12-dbg:
+// python3.12, python).
+func bareNames(name string) []string {
+	out := []string{name}
+	for i := 0; i < len(out); i++ {
+		for _, re := range nameParts {
+			if n := re.ReplaceAllString(out[i], ""); n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
 
 // isStarter says whether a program starts what it is given: it is on a refuse list of runs-anything.json (of any shell:
 // PowerShell runs on Linux, bash in WSL runs cmd.exe), it has an entry under wrappers, or its name matches a pattern of
-// refusePatterns (the dynamic loader); by its name, or its name without a version at its end.
+// refusePatterns (the dynamic loader); by its name or one of its bareNames (python3.12, lldb-18, bash-static).
 func isStarter(name string) bool {
-	bare := unversioned(name)
-	on := func(p string) bool { p = strings.ToLower(p); return p == name || (bare != "" && p == bare) }
+	names := bareNames(name)
+	on := func(p string) bool { return slices.Contains(names, strings.ToLower(p)) }
 	for _, list := range runsAnything.Refuse {
 		if slices.ContainsFunc(list, on) {
 			return true
@@ -419,7 +455,7 @@ func isStarter(name string) bool {
 		}
 	}
 	for _, list := range refusePatterns {
-		if slices.ContainsFunc(list, func(re *regexp.Regexp) bool { return re.MatchString(name) }) {
+		if slices.ContainsFunc(list, func(re *regexp.Regexp) bool { return slices.ContainsFunc(names, re.MatchString) }) {
 			return true
 		}
 	}
@@ -453,16 +489,37 @@ func Grantable(prefix, shell string) bool {
 }
 
 // warnOf is the program under warn of runs-anything.json that a word names, read as the closed rule reads names (git, GIT,
-// /usr/bin/git, pip3), or "".
+// /usr/bin/git, pip3, x86_64-linux-gnu-gcc), also by another name of it (aliases: mawk is awk, vimdiff is vim), or "".
 func warnOf(word, shell string) string {
 	for _, n := range nameCandidates(word, shell) {
-		for _, k := range []string{n, unversioned(n)} {
-			if _, ok := runsAnything.Warn[k]; ok && k != "" {
+		for _, k := range bareNames(n) {
+			if a, ok := runsAnything.Aliases[k]; ok {
+				k = a
+			}
+			if _, ok := runsAnything.Warn[k]; ok {
 				return k
 			}
 		}
 	}
 	return ""
+}
+
+// hasFolder says whether a word names its program by a folder (./build.sh, /usr/bin/ls; in PowerShell and cmd also C:x).
+func hasFolder(word, shell string) bool {
+	if windows(shell) {
+		return strings.ContainsAny(word, `/\:`)
+	}
+	return strings.Contains(word, "/")
+}
+
+// alone says whether a word, without a folder, is a program under alone of runs-anything.json for this shell's family: it
+// starts no other program and writes nothing but its output, whatever its words and files. The word must be the name
+// exactly, in PowerShell and cmd in any case: LS, ls.exe, ls2, cat.ps1 (a script PowerShell finds in the PATH) and dir.
+// are other programs, or the same one by a name that the client does not know for certain to be it.
+func alone(word, shell string) bool {
+	return !hasFolder(word, shell) && slices.ContainsFunc(runsAnything.Alone[family(shell)], func(p string) bool {
+		return p == word || (windows(shell) && strings.EqualFold(p, word))
+	})
 }
 
 // ownName is the name a word gives a program of this shell's refuse list, for its entry and its example: "" when it is on
@@ -475,8 +532,8 @@ func ownName(word, shell string) string {
 	if len(names) == 0 {
 		return ""
 	}
-	for _, n := range []string{names[0], unversioned(names[0])} {
-		if n != "" && slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool { return strings.ToLower(p) == n }) {
+	for _, n := range bareNames(names[0]) {
+		if slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool { return strings.ToLower(p) == n }) {
 			return n
 		}
 	}
@@ -541,13 +598,22 @@ func itself(words []string, shell string) (at int, rest string, stuck int, ok bo
 	return 0, "", stuck, false
 }
 
+// script is a file name that shells and interpreters run as a script (build.sh, manage.py, server.js).
+var script = regexp.MustCompile(`(?i)\.(sh|bash|zsh|ksh|csh|tcsh|fish|py|pyw|pl|pm|rb|js|mjs|cjs|ts|mts|php|lua|tcl|exp|r|jl|ps1|applescript|scpt)$`)
+
 // instead is what to list: the program with the words after it, or a value written with an option under Runs alone (env
-// -Smake: make).
-func instead(words []string, at int, rest string) string {
+// -Smake: make). A script without a folder (python manage.py check) is named as a file of the working folder
+// (./manage.py check), as a program it runs only when it is written so; in cmd, which runs a file of the working folder
+// by its name, it stays as it is. asScript says whether that was done.
+func instead(words []string, at int, rest, shell string) (what string, asScript bool) {
 	if rest != "" {
-		return rest
+		return rest, false
 	}
-	return strings.Join(words[at:], " ")
+	what = strings.Join(words[at:], " ")
+	if shell != "cmd" && !hasFolder(words[at], shell) && script.MatchString(words[at]) {
+		return "./" + what, true
+	}
+	return what, false
 }
 
 // exampleInstead is what to list when a prefix's words do not say it: the program that the example of the program it
@@ -556,18 +622,28 @@ func exampleInstead(word, shell string) string {
 	for _, ex := range []string{runsAnything.Examples[keyed(runsAnything.Examples, ownName(word, shell))], runsAnything.Examples["default"]} {
 		if w := PlainPrefix(ex, shell); w != nil {
 			if at, rest, _, ok := itself(w, shell); ok {
-				return instead(w, at, rest)
+				what, _ := instead(w, at, rest, shell)
+				return what
 			}
 		}
 	}
 	return runsAnything.Examples["default"]
 }
 
+// runsAsAdministrator says whether the risk list flags a prefix as running a program as administrator (sudo, doas,
+// pkexec …): whatever the terms say, such a command is asked about, so there is nothing to list instead.
+func runsAsAdministrator(prefix, shell string) bool {
+	return slices.ContainsFunc(RisksOf(prefix, shell), func(r Risk) bool { return r.ID == "admin" })
+}
+
 // VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json): bad when it is not
 // plain words; refuse when its first word does not name the program itself (closedRule), with a text that says what to
-// list instead (texts.starts and texts.assigns with the program the prefix runs, texts.startsAny and texts.assignsAny
-// with an example when its words do not say it, texts.unknown for a program with no entry); warn when its program is
-// under warn (it can run other programs through its options or files); ok otherwise.
+// list instead (texts.starts, texts.startsScript and texts.assigns with the program the prefix runs, texts.startsAny and
+// texts.assignsAny with an example when its words do not say it, texts.unknown for a program with no entry, texts.admin
+// for one that runs as administrator, which the risk list asks about whatever the terms say); ok when its program, named
+// without a folder, is under alone (a grant with it may last 30 days); warn otherwise, as its program can run other
+// programs or the client does not know whether it can (a grant with it lasts 24 hours at most): the text of its program
+// under warn, texts.file or texts.folder for a program named by its folder, texts.other for one the client does not know.
 func VerdictOf(prefix, shell string) Verdict {
 	words := PlainPrefix(prefix, shell)
 	if words == nil {
@@ -575,20 +651,44 @@ func VerdictOf(prefix, shell string) Verdict {
 	}
 	rule := closedRule(words, shell)
 	if rule == "" {
-		if k := warnOf(words[0], shell); k != "" {
-			return Verdict{Verdict: "warn", Text: strings.ReplaceAll(runsAnything.Warn[k], "{prefix}", prefix)}
+		first := words[0]
+		program := func(text string, r ...string) Verdict {
+			return Verdict{Verdict: "warn", Text: strings.NewReplacer(append([]string{"{prefix}", prefix}, r...)...).Replace(text)}
 		}
-		return Verdict{Verdict: "ok"}
+		switch k := warnOf(first, shell); {
+		case k != "":
+			return program(runsAnything.Warn[k])
+		case alone(first, shell):
+			return Verdict{Verdict: "ok"}
+		case hasFolder(first, shell):
+			if names := nameCandidates(first, shell); len(names) > 0 && alone(names[len(names)-1], shell) {
+				name := names[len(names)-1]
+				return program(runsAnything.Texts["folder"], "{program}", name, "{instead}", strings.Join(append([]string{name}, words[1:]...), " "))
+			}
+			return program(runsAnything.Texts["file"], "{word}", first)
+		default:
+			return program(runsAnything.Texts["other"], "{program}", first)
+		}
+	}
+	if runsAsAdministrator(prefix, shell) {
+		return Verdict{Verdict: "refuse", Text: strings.ReplaceAll(runsAnything.Texts["admin"], "{prefix}", prefix)}
 	}
 	if _, has := ownEntry(words[0], shell); rule == "starts" && !has {
 		return Verdict{Verdict: "refuse", Text: strings.ReplaceAll(runsAnything.Texts["unknown"], "{prefix}", prefix)}
 	}
 	at, rest, stuck, ok := itself(words, shell)
 	if ok {
-		what := instead(words, at, rest)
-		program, _, _ := strings.Cut(what, " ")
+		what, asScript := instead(words, at, rest, shell)
+		program := words[at]
+		if rest != "" {
+			program, _, _ = strings.Cut(rest, " ")
+		}
+		text := runsAnything.Texts[rule]
+		if asScript && rule == "starts" {
+			text = runsAnything.Texts["startsScript"]
+		}
 		r := strings.NewReplacer("{prefix}", prefix, "{instead}", what, "{program}", program, "{before}", strings.Join(words[:at], " "))
-		return Verdict{Verdict: "refuse", Text: r.Replace(runsAnything.Texts[rule])}
+		return Verdict{Verdict: "refuse", Text: r.Replace(text)}
 	}
 	before, word := "", ""
 	if stuck >= 0 {
