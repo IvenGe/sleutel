@@ -189,12 +189,15 @@ function heardOld(t) {
 const setSig = () => signature(lockTag(S), syncedSettings(S));
 // The settings and the projects as this page last synced them: the base of the merge of a copy that comes while something
 // changed here, so that what only one side changed is that side's, without an aside (merge3 on a base, not 'no-base').
-// Only while the notes still name that very copy (meta.set, meta.proj); in memory only, and forgotten when Sleutel locks
-// (it holds the secrets, forgetBases). After a reload the merge goes without a base, as before.
+// Only while the notes still name that very copy (meta.set, meta.proj) and the lock is the one it was synced under (a
+// change of the lock merges without a base, as a first sync does); in memory only, and forgotten when Sleutel locks (it
+// holds the secrets, forgetBases). After a reload the merge goes without a base, as before.
 let setBase = null, projBase = null;
 const copyOf = x => JSON.parse(JSON.stringify(x));
-const noteSetBase = view => { setBase = meta.set ? { sig: meta.set, view: copyOf(view) } : null; };
-const noteProjBase = list => { projBase = meta.proj ? { sig: meta.proj, list: copyOf(list) } : null; };
+const noteSetBase = (view, tag = lockTag(S)) => { setBase = meta.set ? { sig: meta.set, tag, view: copyOf(view) } : null; };
+const noteProjBase = list => { projBase = meta.proj ? { sig: meta.proj, tag: lockTag(S), list: copyOf(list) } : null; };
+const baseOfSettings = () => (!paused() && setBase && setBase.sig === meta.set && setBase.tag === lockTag(S) ? setBase.view : null);
+const baseOfProjects = () => (!paused() && projBase && projBase.sig === meta.proj && projBase.tag === lockTag(S) ? projBase.list : null);
 function forgetBases() { setBase = null; projBase = null; }
 const projSig = () => signature(lockTag(S), app.projects);
 const paused = () => !!S.lock && !app.vaultKey;                          // locked: nothing can be read or sent
@@ -439,7 +442,8 @@ async function settingsNews(rec, first) {
   // so the account's settings are taken, as before Release 1, and only the keys this device alone has stay ('mix').
   if (!take && first) target = { ...whole, keys: keysOfBoth(S.keys, whole.keys) };
   else if (!take) {
-    const mine = settingsView(S), b = !paused() && setBase && setBase.sig === meta.set ? setBase.view : null;
+    // The base is the copy last synced here, unless the lock moved meanwhile (then, as on a first sync, there is none).
+    const mine = settingsView(S), b = !moved ? baseOfSettings() : null;
     const r = merge3(b ? { ...b, asides: undefined, _gone: removedIds(meta.setIds, b, SETTINGS_SCHEMA) } : UNKNOWN, { ...mine, asides: undefined, _gone: removedIds(meta.setIds, mine, SETTINGS_SCHEMA) },
       { ...whole, asides: undefined, _gone: removedIds(meta.setIds, whole, SETTINGS_SCHEMA) }, SETTINGS_SCHEMA, '', { now: Date.now(), dev: DEV });
     target = r.value; made = r.asides;
@@ -502,7 +506,7 @@ async function projectsNews(rec) {
   let target = theirs, made = [];
   if (!take) {
     const here = { projects: app.projects }, there = { projects: theirs };
-    const b = !paused() && projBase && projBase.sig === meta.proj ? { projects: projBase.list } : null;
+    const b = baseOfProjects() ? { projects: baseOfProjects() } : null;
     const r = merge3(b ? { ...b, _gone: removedIds(meta.projIds, b, PROJECTS_SCHEMA) } : UNKNOWN, { ...here, _gone: removedIds(meta.projIds, here, PROJECTS_SCHEMA) }, { ...there, _gone: removedIds(meta.projIds, there, PROJECTS_SCHEMA) },
       PROJECTS_SCHEMA, '', { now: Date.now(), dev: DEV });
     if (Array.isArray(r.value.projects)) { target = r.value.projects; made = r.asides; }
@@ -1085,7 +1089,7 @@ async function sendDoc(kind) {
     const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}), carried: carriedOf(kind) }, answer, Date.now());
     meta = notesOf(a.meta);
     if (answer.status === 200) meta[settings ? 'setIds' : 'projIds'] = ids;
-    if (answer.status === 200 && (settings ? meta.set : meta.proj) === sig) { if (settings) setBase = { sig, view: sent }; else projBase = { sig, list: sent }; }
+    if (answer.status === 200 && (settings ? meta.set : meta.proj) === sig) { if (settings) setBase = { sig, tag, view: sent }; else projBase = { sig, tag, list: sent }; }
     forgetCarried();
     // 409 proposals: a change of the lock waits while an older page's work waits on the server (3.3). What this round
     // merged of it goes up with its push, and the settings go again in a later round. A proposal of the settings among
@@ -1400,7 +1404,7 @@ async function routeJob(word, next, commit, moved) {
     if (moved()) return { stop: 'moved' };
     if (answer.status === 200 && Number.isFinite(b.rev)) {
       Object.assign(meta, { setRev: b.rev, set: sig, lockSeen: tag, setIds: listIds(view, SETTINGS_SCHEMA) });
-      noteSetBase((({ passwords: _p, ...v }) => v)(view));
+      noteSetBase((({ passwords: _p, ...v }) => v)(view), tag);
       if (halted && halted.why === 'lock') halted = null;
       saveMeta();
       commit();

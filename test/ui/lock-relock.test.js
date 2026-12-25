@@ -174,12 +174,15 @@ test('when another device turns encryption on, this browser keeps the project fi
 });
 
 test('a file added while the server could not be reached is not lost when another device changes the passphrase: both read it once this device is unlocked with the new one', async () => {
+  // Changed with the repair of the no-function-lost lens: a file marked to go up now goes up again after each round that
+  // ends well, so the uploads stay failing until the other device has changed the passphrase.
   const back = await failUploads(b);
   await addFile(b, 'offline.txt', `${W.offline}: written on a train without a connection.`);
-  await back(); await push(b);
+  await push(b);
   assert.equal(await serverCopy(b, 'offline.txt'), 'none', 'it did not reach the server');
   await until('A to list the file', () => listed(a, 'offline.txt'));
   await security(a, 'Change passphrase'); await passphrase(a, P2, 'Encryption is on'); await push(a);
+  await back();
   await unlockAfterPull(b, P2);
   assert.deepEqual(await settles(() => reads(b, [W.offline]), [W.offline]), [W.offline], 'this device reads it');
   assert.equal(await settles(() => serverCopy(b, 'offline.txt'), 'sealed'), 'sealed', 'and sent it up sealed');

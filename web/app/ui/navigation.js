@@ -33,7 +33,8 @@ export function renderAll() { for (const paint of painters) paint(); }
 // above it, so that a selection and the focus in the conversation stay (drawing it anew takes both). Any other change, or
 // news without ids, paints everything.
 export function renderNews(ids) {
-  if (!Array.isArray(ids) || ids.includes(app.currentId)) { renderAll(); return; }
+  const shown = $('thread').dataset.chat || '';
+  if (!Array.isArray(ids) || ids.includes(app.currentId) || shown !== (app.currentId || '')) { renderAll(); return; }
   for (const paint of painters) if (paint !== renderThread) paint();
   paintTop();
 }

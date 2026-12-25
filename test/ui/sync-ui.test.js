@@ -167,15 +167,20 @@ test('a text setting changed on both: Kept aside on Data controls with Use and D
   assert.deepEqual((S.asides || []).filter(x => !('dismissed' in x)), [], 'nothing left kept aside');
 
   // The same merge again: the laptop, offline, has its key once more; the phone changes something else meanwhile. The
-  // key's aside has the id of the one dismissed, and stays dismissed.
+  // key's aside has the id of the one dismissed, and stays dismissed. Changed with the repair of the no-function-lost
+  // lens: a live tab now merges on the copy it last synced, so that a key changed only here would simply stand; the
+  // laptop is reloaded in between, and the merge after a reload has no base, as the first one: the same merge.
   await offline(A);
   try {
     await change(A, ([k]) => { window.__sl.S.keys.openai = k; }, [LAPTOP_KEY]);
     await change(B, () => { window.__sl.S.fileHint = !window.__sl.S.fileHint; });
     await until('the phone\'s change on the server', async () => { await round(B); const s = await probe.settingsOnServer(app); return s && s.fileHint === (await settingsOf(B)).fileHint; });
+    await A.page.reload(); await A.page.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.S);
   } finally { await online(A); }
   await until('the merge on the laptop', async () => { await round(A); return (await settingsOf(A)).keys.openai === PHONE_KEY; });
   assert.deepEqual(((await settingsOf(A)).asides || []).filter(x => !('dismissed' in x)), [], 'the dismissed key does not come back');
+  await A.sl(() => window.__sl.openSettingsTab('data'));
+  await sec.waitFor({ timeout: 10000 });
   assert.ok(!(await sec.innerText()).includes('…a1b2'), 'nor in the list');
   await A.page.keyboard.press('Escape');
   await A.page.waitForFunction(() => !document.getElementById('settings').open);

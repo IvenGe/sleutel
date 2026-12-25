@@ -469,10 +469,11 @@ export function showUnlock(ask) {
   const { mode, ask: a } = modeOf(ask);
   if (!mode) return;
   const way = ASK_MODES[mode];
-  // A question that can be put off (encryption turned on or the passphrase changed elsewhere, this device unlocked) has
-  // nothing to hide: it stands over what is open, and Not now gives back the editor with what was typed in it. One that
-  // cannot (Sleutel locked) closes and empties every other dialog first.
-  if (!way.later) { document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); }); emptyKeyFields(); emptyBoxes(); emptyAsked(); }
+  // Encryption turned on elsewhere, asked of a device without a lock, has nothing to hide (what this device holds is
+  // readable here anyway): the question stands over what is open, and Not now gives back the editor with what was typed in
+  // it. Any other question (Sleutel locked, or a passphrase changed elsewhere, which may be meant to shut this device out)
+  // closes and empties every other dialog first, so that no key stays in a field while it asks.
+  if (mode !== 'ask-on') { document.querySelectorAll('dialog[open]').forEach(x => { if (x.id !== 'unlock') x.close(); }); emptyKeyFields(); emptyBoxes(); emptyAsked(); }
   stopIdle();
   const d = $('unlock'), inp = $('ulPass'), err = $('ulErr'), btn = $('ulGo'), parts = askParts(); inp.value = ''; parts.second.value = ''; err.textContent = '';
   $('ulTitle').textContent = way.title;
