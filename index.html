@@ -948,6 +948,15 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .main:not(.is-home) .start-hint{display:none}
 
 
+/* ==== multi-computer ==== */
+/* A chat with several computers has a pill for each (sandbox/menu.js computerPill), and the pills wrap onto more lines.
+   A pill is never wider than its row: a long name is cut with an ellipsis inside it (ui/modes.js .pill-name), while its
+   icon and its cross keep their size, so that the cross stays easy to tap and nothing scrolls sideways on a phone. */
+.pill{max-width:100%;min-width:0}
+.pill .pill-text{min-width:0}
+.pill .pill-text svg,.pill .pill-x{flex:none}
+.pill .pill-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
 /* ==== tasks ==== */
 /* The sizes of the editor dialog (ui/editor.js, size 's', 'm' or 'l'). */
 .dlg-s{width:min(420px,calc(100vw - 32px))}
@@ -1640,6 +1649,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/features/costs.js">
 <link rel="modulepreload" href="/app/features/tasks.js">
 <link rel="modulepreload" href="/app/features/shares.js">
+<link rel="modulepreload" href="/app/sandbox/hint.js">
 <link rel="modulepreload" href="/app/sandbox/envs.js">
 <link rel="modulepreload" href="/app/sandbox/api.js">
 <link rel="modulepreload" href="/app/sandbox/risk.js">

@@ -6,14 +6,33 @@ const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
 // Commands the person chose not to run are counted apart, and so are those that did not run to their end: stopped
 // while they may have run, or never run because the reply was stopped or ended first (they have no exit code, ui/steps.js).
-// A reply never says it ran a command it did not.
+// A reply never says it ran a command it did not. The steps of a reply with several computers in play name the computer
+// of each (sandbox/tool.js): the first part then says on how many computers its commands were, when that is more than one.
 function commands(mine) {
-  const skipped = mine.filter(x => x.skipped).length, cut = mine.filter(x => !x.skipped && !x.error && x.exit == null);
-  const stopped = cut.filter(x => x.stopped).length, notRun = cut.length - stopped, ran = mine.length - skipped - cut.length;
-  const first = ran ? `Ran ${plural(ran, 'command')}` : stopped ? `Stopped ${plural(stopped, 'command')}`
-    : notRun ? `Did not run ${plural(notRun, 'command')}` : `Skipped ${plural(skipped, 'command')}`;
+  const isCut = x => !x.skipped && !x.error && x.exit == null, cut = mine.filter(isCut);
+  const groups = [mine.filter(x => !x.skipped && !isCut(x)), cut.filter(x => x.stopped), cut.filter(x => !x.stopped), mine.filter(x => x.skipped)];
+  const [ran, stopped, notRun, skipped] = groups.map(g => g.length), lead = groups.find(g => g.length);
+  const n = new Set(lead.filter(x => typeof x.computer === 'string').map(x => x.computer)).size, where = n > 1 ? ` on ${n} computers` : '';
+  const first = (ran ? `Ran ${plural(ran, 'command')}` : stopped ? `Stopped ${plural(stopped, 'command')}`
+    : notRun ? `Did not run ${plural(notRun, 'command')}` : `Skipped ${plural(skipped, 'command')}`) + where;
   const rest = [ran && stopped ? `stopped ${stopped}` : '', (ran || stopped) && notRun ? `did not run ${notRun}` : '', (ran || stopped || notRun) && skipped ? `skipped ${skipped}` : ''];
   return [first, ...rest].filter(Boolean).join(', ');
+}
+// While a reply is written: how many commands run at once, on whichever computers. A command has started once its step
+// is not done (done false, sandbox/tool.js); one that waits for an earlier one of its computer (queued) runs nothing yet.
+function commandsLive(st, mine) {
+  if (st.done) return '';
+  const n = mine.filter(x => x.done === false && !x.queued).length;
+  return n > 1 ? `Running ${n} commands…` : 'Running a command…';
+}
+// A command that waits for its environment holds the reply up: with several computers in play the line names it, as the
+// step does (ui/steps.js).
+function commandsHold(mine) {
+  if (mine.some(x => x.ask && !x.done)) return 'Waiting for your OK…';
+  const setting = mine.filter(x => x.wait && !x.done);
+  if (!setting.length) return '';
+  const names = [...new Set(setting.map(x => x.computerName))];
+  return names.includes(undefined) ? 'Setting up the environment…' : names.length > 1 ? `Setting up ${names.length} computers…` : `Setting up “${names[0]}”…`;
 }
 const nothing = () => '';
 const unlessDone = text => st => st.done ? '' : text;
@@ -86,7 +105,8 @@ const FINAL_ROW = { label: 'Final answer', writing: 'Writing…', waiting: 'Wait
 //   hold(mine)         the line for as long as one of its steps keeps the whole reply waiting
 // and it may have:
 //   lasting            a step of this kind goes on under the steps after it (the final answer, while it searches the
-//                      web): when the last step has nothing to say, the last one of these that is not done speaks
+//                      web; a command, while the privacy mask reads what another one printed): when the last step has
+//                      nothing to say, the last step of these kinds that is not done speaks
 //   row                the words of its rows in the box (see rowWords)
 // The parts of a finished reply come in the order of this table. A step of a kind that is not here adds nothing.
 const LINES = [
@@ -95,8 +115,7 @@ const LINES = [
   { t: 'route', sum: routeSum, live: nothing, hold: nothing, row: { stopped: 'Stopped' } },
   { t: 'search', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}`, live: unlessDone('Searching the web…'), hold: nothing },
   { t: 'tool', sum: mine => `Used ${plural(mine.length, 'tool')}`, live: unlessDone('Using a tool…'), hold: nothing },
-  { t: 'cmd', sum: commands, live: unlessDone('Running a command…'),
-    hold: mine => mine.some(x => x.ask && !x.done) ? 'Waiting for your OK…' : mine.some(x => x.wait && !x.done) ? 'Setting up the environment…' : '' },
+  { t: 'cmd', sum: commands, live: commandsLive, hold: commandsHold, lasting: true },        // commands on several computers run at once
   { t: 'think', sum: () => 'Thought it through', live: unlessDone('Thinking…'), hold: nothing },
 ];
 const ofKind = (steps, k) => steps.filter(x => x.t === k.t);
@@ -113,7 +132,8 @@ export function liveLabel(steps) {
   const last = steps[steps.length - 1] || {}, kind = LINES.find(k => k.t === last.t);
   const said = kind && kind.live(last, ofKind(steps, kind));
   if (said) return said;
-  for (const k of LINES.filter(x => x.lasting)) { const open = ofKind(steps, k).filter(x => !x.done).pop(); if (open) return k.live(open, ofKind(steps, k)) || 'Working…'; }
+  const open = steps.filter(x => !x.done && LINES.some(k => k.lasting && k.t === x.t)).pop();
+  if (open) { const k = LINES.find(x => x.t === open.t); return k.live(open, ofKind(steps, k)) || 'Working…'; }
   return 'Working…';
 }
 // The words of the rows of a kind of step, for ui/steps.js; {} for a kind that has none.

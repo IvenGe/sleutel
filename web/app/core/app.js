@@ -9,6 +9,7 @@ export const app = {
   privateNext: false,                      // the next new chat is a private one
   filterProject: null,                     // the project whose chats the sidebar shows
   draftProject: null,                      // the project picked for a chat that is not started yet
+  draftComputers: null,                    // the computers switched on for it: { computers, envId } (sandbox/envs.js switchComputer)
   currentId: null,                         // the chat that is open; null for a new one
   pendingFiles: [],                        // the files attached to the message that is being written
   streaming: null,                         // { controller, chatId } while a reply comes in

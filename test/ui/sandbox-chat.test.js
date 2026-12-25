@@ -82,6 +82,21 @@ const menu = async (...labels) => {
   await page.click('#attach');
   for (const l of labels) await page.locator('.menu button', { hasText: l }).first().click();
 };
+// Makes one environment the only computer of the chat that is open (or of the chat about to start), in + › Computer: its
+// switch on, then the others off, in the same open menu. Before a chat could have several computers this was one pick
+// of a list, which made it the one for new chats as well; that is “Start new chats on …” now.
+const pick = async name => {
+  await menu('Computer');
+  const sw = page.locator('.menu [role=menuitemcheckbox]');
+  // The first switch is the computer itself; the environments come after it.
+  const find = on => sw.evaluateAll((bs, [n, on]) => bs.findIndex((b, i) => i > 0 && (on ? b.getAttribute('aria-checked') === 'true' && b.querySelector('span').firstChild.textContent !== n
+    : b.querySelector('span').firstChild.textContent === n)), [name, on]);
+  const i = await find(false);
+  assert.ok(i > 0, `no environment “${name}” in the menu`);
+  if (await sw.nth(i).getAttribute('aria-checked') !== 'true') await sw.nth(i).click();
+  for (let j = await find(true); j > 0; j = await find(true)) await sw.nth(j).click();
+  await page.keyboard.press('Escape');
+};
 const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
 const pill = () => page.locator('#modes .pill', { hasText: 'Computer' });
 const pillText = () => pill().locator('.pill-text').innerText();
@@ -132,14 +147,17 @@ test('without the computer the model gets no command tool and hears nothing of a
 
 test('the + menu has the computer, and switching it on puts a pill under the message box', { skip }, async () => {
   await menu('Computer');
-  // The switch first, then the terminal and the way to Settings, then the environments to pick from.
+  // The switch first, then the terminal and the way to Settings, then a switch per environment for the next message.
   const rows = (await page.locator('.menu button').allInnerTexts()).map(lines);
   assert.deepEqual(rows.slice(0, 5), ['Back', 'Computer | Sleutel runs commands in an isolated Linux sandbox', 'Terminal | Run commands yourself in the sandbox of this chat',
     'Environments, sandboxes and log | Settings › Computer', 'Default | A fresh sandbox per chat, in memory · open internet'], JSON.stringify(rows));
   assert.deepEqual(rows.slice(-2), ['New environment', 'New environment from a Git repository'], JSON.stringify(rows));
-  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Environment · for this chat and new chats']);
-  assert.equal(await page.locator('.menu .menu-note').innerText(), 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.');
-  const on = page.locator('.menu [role=menuitemcheckbox]');
+  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Computers for your next message']);
+  assert.equal(await page.locator('.menu .menu-note').innerText(), 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.');
+  // While the computer is off, no computer is on for the next message.
+  const dflt = page.locator('.menu [role=menuitemcheckbox]', { hasText: 'Default' });
+  assert.equal(await dflt.getAttribute('aria-checked'), 'false');
+  const on = page.locator('.menu [role=menuitemcheckbox]').first();
   assert.equal(lines(await on.innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox');
   assert.equal(await on.getAttribute('aria-checked'), 'false');
   await on.click();
@@ -154,10 +172,10 @@ test('the + menu has the computer, and switching it on puts a pill under the mes
   assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | Default');
   await page.locator('.menu button', { hasText: 'Computer' }).click();
   assert.equal(await on.getAttribute('aria-checked'), 'true');
-  // The menu opens on the environment of the chat, the one choice of the list.
-  const picked = page.locator('.menu [role=menuitemradio][aria-checked=true]');
-  assert.equal(lines(await picked.innerText()), 'Default | A fresh sandbox per chat, in memory · open internet');
-  assert.equal(await picked.evaluate(b => b === document.activeElement), true);
+  // The menu opens on Back, as the other menus with switches do; the computer of the chat is switched on in its list.
+  assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox per chat, in memory · open internet');
+  assert.equal(await dflt.getAttribute('aria-checked'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Back');
   await page.keyboard.press('Escape');
 });
 
@@ -940,8 +958,7 @@ test('an environment picked in the menu shows in the pill and decides what the s
   await page.click('#newChat');
   await menu('Computer');
   assert.equal(lines(await page.locator('.menu button', { hasText: 'Quiet room' }).innerText()), 'Quiet room | Base image · no network · a sandbox per chat, in memory');
-  await page.locator('.menu button', { hasText: 'Quiet room' }).click();
-  await toast(/^Computer on, in the “Quiet room” environment$/);
+  await pick('Quiet room');
   assert.equal(await pillText(), 'Computer: Quiet room');
   assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox (Base image · no network · a sandbox per chat, in memory)');
   await say('run: echo "$GREETING"; ls /sys/class/net');
@@ -965,7 +982,7 @@ test('the question names the environment it was asked for, where Run sends the c
   await question().waitFor();
   assert.equal(await context(), 'Runs in “Quiet room”: no network · a sandbox for this chat.');
   // Another environment for the chat while the question waits, then another chat and back, which draws the question anew.
-  await menu('Computer', 'Shared desk');
+  await pick('Shared desk');
   assert.equal(await pillText(), 'Computer: Shared desk');
   await page.locator('#chatList .chat-item:not(.is-active) .chat-link[data-key^="chat:"]').first().click();
   await page.locator(`#chatList [data-key="chat:${id}"]`).click();
@@ -978,7 +995,7 @@ test('the question names the environment it was asked for, where Run sends the c
   assert.equal(runs().pop().body.env.id, 'etest1', 'where the question said');
   assert.deepEqual(results().map(main), [ok('asked-in-the-quiet-room\n')]);
   // The next command of the chat runs where the chat is now. The tests below want it back in “Quiet room”.
-  await menu('Computer', 'Quiet room');
+  await pick('Quiet room');
   assert.equal(await pillText(), 'Computer: Quiet room');
 });
 
@@ -996,11 +1013,12 @@ test('on a server that only knows the default environment, a chat in another one
   } finally { await page.unroute('**/api/sandbox/status'); await ui.sl(() => window.__sl.sbxLoad(true)); }
 });
 
-test('a chat stays in the environment it started in, and the last choice counts for new chats', { skip }, async () => {
+test('the switches of a chat stay with that chat; new chats start on the computer for new chats', { skip }, async () => {
   await page.click('#newChat');
-  assert.equal(await pillText(), 'Computer: Quiet room');
-  await menu('Computer', 'Shared desk');
+  assert.equal(await pillText(), 'Computer');
+  await pick('Shared desk');
   assert.equal(await pillText(), 'Computer: Shared desk');
+  assert.equal(await ui.sl(() => window.__sl.S.sandbox.env || ''), '', 'new chats still start on Default');
   await openChat('GREETING');
   assert.equal(await pillText(), 'Computer: Quiet room');
 });
@@ -1019,8 +1037,12 @@ test('when the environment of a chat is gone no command runs, until another one 
   await page.click('#attach');
   assert.match(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), / \| Pick an environment$/);
   await page.locator('.menu button', { hasText: 'Computer' }).click();
+  const gone = page.locator('.menu [role=menuitemcheckbox]', { hasText: 'An environment that was deleted' });
+  assert.equal(await gone.getAttribute('aria-checked'), 'true');
+  // Switching Default on switches the gone one off, as it was the only one: the chat moves to Default.
   await page.locator('.menu button', { hasText: 'Default' }).click();
-  await toast(/^Computer on, in the default environment$/);
+  assert.equal(await gone.count(), 0);
+  await page.keyboard.press('Escape');
   assert.equal(await pillText(), 'Computer');
   await ask('run: echo back-again');
   assert.deepEqual(results(), [ok('back-again\n')]);
@@ -1033,7 +1055,7 @@ test('when the environment of a chat is gone no command runs, until another one 
 test('an environment deleted while the question of its command waits does not get the command', { skip }, async () => {
   await addEnvs([{ id: 'etest4', name: 'Short-lived room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '' }]);
   await page.click('#newChat');
-  await menu('Computer', 'Short-lived room');
+  await pick('Short-lived room');
   await say('run: echo in-a-deleted-room');
   await question().waitFor();
   const line = () => question().locator('.sbx-context').innerText(), n = runs().length;
@@ -1059,7 +1081,7 @@ test('an environment deleted while the question of its command waits does not ge
 test('an environment edited while the question of its command waits gets the command as it is now, also after a sync', { skip }, async () => {
   await addEnvs([{ id: 'etest6', name: 'Orchard', image: 'base', scope: 'chat', storage: 'ram', net: 'open', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '' }]);
   await page.click('#newChat');
-  await menu('Computer', 'Orchard');
+  await pick('Orchard');
   await say('run: echo in-the-orchard');
   await question().waitFor();
   const line = () => question().locator('.sbx-context').innerText(), n = runs().length;
@@ -1086,7 +1108,7 @@ test('an environment edited while the question of its command waits gets the com
 
 test('chats in a shared environment work in one workspace, which the setup script prepared', { skip }, async () => {
   await page.click('#newChat');
-  await menu('Computer', 'Shared desk');
+  await pick('Shared desk');
   assert.equal(await pillText(), 'Computer: Shared desk');
   await ask('run: cat /workspace/prepared.txt; echo from-the-first-chat > /workspace/shared.txt', 120000);
   assert.deepEqual(results(), [ok('prepared\n')]);
@@ -1095,6 +1117,7 @@ test('chats in a shared environment work in one workspace, which the setup scrip
   assert.match(t, /\n- The workspace is kept on the server between chats: after \d+ minutes without use the programs in it stop, the files stay\. \/workspace and the home folder may hold 512 MB together; going over that stops everything that runs in the sandbox\.\n/);
   assert.ok(t.includes('\n- The user\'s own scripts prepare this environment: a setup script ran when the workspace was made.\n'), t);
   await page.click('#newChat');
+  await pick('Shared desk');
   assert.equal(await pillText(), 'Computer: Shared desk');
   await ask('run: cat /workspace/shared.txt');
   assert.deepEqual(results(), [ok('from-the-first-chat\n')]);
@@ -1115,7 +1138,7 @@ test('an environment that asks about risky commands asks before the whole worksp
 
 test('when the setup script of an environment fails the reply shows its log, and the next command runs', { skip }, async () => {
   await page.click('#newChat');
-  await menu('Computer', 'Broken setup');
+  await pick('Broken setup');
   await ask('run: echo first-try', 120000);
   assert.match(results()[0], /^The command was not run, because the setup script of this sandbox environment failed with exit code 1\.\n--- end of the setup log ---\n[\s\S]*about-to-fail[\s\S]*\nThe sandbox itself works and your next commands will run, so you can look at what went wrong\./);
   const [s] = await steps();
@@ -1130,7 +1153,7 @@ test('when the setup script of an environment fails the reply shows its log, and
 test('the hint follows the environment: a limited network, a start folder, a start script, files on disk', { skip }, async () => {
   await addEnvs([{ id: 'etest5', name: 'Walled garden', image: 'base', scope: 'chat', storage: 'disk', diskMb: 256, net: 'limited', hosts: ['example.org', '*.example.net'], registries: true, vars: {}, notes: '', approve: '', setup: '', start: 'echo started', workdir: '/workspace/project' }]);
   await page.click('#newChat');
-  await menu('Computer', 'Walled garden');
+  await pick('Walled garden');
   assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox (Base image · limited network · a sandbox per chat, on disk)');
   await ask('say: nothing to run this time');                // the hint goes along with every message, also when no command follows
   const t = told(sent().pop());
@@ -1168,7 +1191,7 @@ const TROUBLE = [
 test('what the server says of a sandbox in trouble reaches the model, and in short the step', { skip }, async () => {
   let answer;
   await page.click('#newChat');
-  await menu('Computer', 'Default');
+  await pick('Default');
   await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) }));
   try {
     for (const [what, says, exit, note, toModel] of TROUBLE) {
@@ -1190,7 +1213,7 @@ test('what the server says of a sandbox in trouble reaches the model, and in sho
 test('while the setup script of an environment runs, the reply shows how far it is', { skip: slow }, async () => {
   await addEnvs([{ id: 'etest4', name: 'Slow start', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: 'echo step-one\nsleep 24\necho step-two > /workspace/ready.txt', start: '' }]);
   await page.click('#newChat');
-  await menu('Computer', 'Slow start');
+  await pick('Slow start');
   const n = runs().length;
   await say('run: cat /workspace/ready.txt');
   await page.waitForFunction(() => /^Setting up the environment… /.test(([...document.querySelectorAll('.msg-assistant')].pop().querySelector('.steps-head .step-label') || {}).textContent || ''), null, { timeout: 60000, polling: 100 });

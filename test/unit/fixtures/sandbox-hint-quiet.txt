@@ -1,0 +1,12 @@
+# Your sandbox computer
+You can run commands with the run_command tool in an isolated Linux sandbox that belongs to this chat. Debian Linux with Python 3.12 (numpy, pandas, matplotlib, scipy, scikit-learn, requests, beautifulsoup4, openpyxl, python-docx, python-pptx, pypdf, pillow and more), Node.js with npm, git, curl, jq, sqlite3, a C/C++ toolchain, ImageMagick, pandoc and poppler-utils. This environment also has, already installed: system packages ffmpeg; Python packages polars. You are a normal user without sudo, so install extra Python packages with pip install --user and npm packages with npm install -g.
+- Your commands start in /workspace/project, or in /workspace as long as that folder does not exist. Files the user attached are in /workspace/data. Save files the user should get in /workspace/out: they appear as downloads under your reply.
+- It has NO internet access.
+- Each command may run at most 90 seconds. For anything that takes longer (builds, test runs, servers) use the job helper: “job start NAME COMMAND” runs it in the background, “job wait NAME [SECONDS]” waits and prints its new output (exit code 75 means it is still running), and there are “job log NAME”, “job list” and “job stop NAME”.
+- The sandbox is deleted after 20 minutes without use, with its files, which live in its memory (/workspace can hold about 384 MB, the home folder 192 MB).
+- It has 768 MB of memory; a program that needs more is killed (exit code 137).
+- It cannot see the user's own computer or the server.
+- About this environment, from the user:
+Built for the recording.
+The data is in /workspace/project/data.
+- Use it when running code, checking something, converting files or doing calculations gives a better answer than guessing. Look at the output and fix errors yourself before answering. In your answer, explain the result; don't paste long raw output.

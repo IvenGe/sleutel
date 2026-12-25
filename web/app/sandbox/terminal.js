@@ -1,11 +1,14 @@
 // The terminal: the person types commands in the sandbox of a chat themselves.
+import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
-import { allSecrets, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
+import { subMenu } from '../ui/plusmenu.js';
+import { allSecrets, chatComputers, computerEnv, computerGone, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { hideRun, sandboxFilesEl, sbxPause } from './tool.js';
 
@@ -16,25 +19,46 @@ const termHistory = [];
 // The sandboxes the terminal ran in without a chat, so that Settings › Computer can name them: the server only knows
 // them by a name made from the account, the environment and the session. Until the page is loaded again.
 export const termBoxes = new Set();
-// The / command: the terminal in the sandbox of the open chat.
-export const terminalCommand = { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: ({ chat }) => openTerminal(envOfChat(chat), chat) };
+// The computers of a chat a terminal can be opened on: those switched on for its next message, then those its commands
+// ran on before (core/computers.js usedIn), in that order. With more than one, the terminal of the chat is a choice.
+export const chatTerminals = chat => chat ? [...new Set([...chatComputers(chat), ...usedIn(chat)])] : [];
+const GONE = 'The environment of this chat no longer exists. Pick another one first.';
+// The terminal of the open chat, as + › Computer › Terminal and / open it: with one computer that of its main computer,
+// refused as before when its environment is gone (it would otherwise open the default one); with several, the choice of
+// a computer (opened from back, a menu of its own, or else from the + menu).
+export function chatTerminal(chat, back) {
+  if (SYNC.on() && chatTerminals(chat).length > 1) { terminalMenu(chat, back); return; }
+  if (SYNC.on() && chat && envGone(chat)) { toast(GONE); return; }
+  openTerminal(envOfChat(chat), chat);
+}
+// The choice: a line per computer of the chat whose environment exists, which says whether it is switched on.
+function terminalMenu(chat, back) {
+  const on = chatComputers(chat), lines = chatTerminals(chat).filter(k => !computerGone(k)).map(k => ({ label: envName(computerEnv(k)),
+    sub: on.includes(k) ? 'Switched on' : 'Used earlier in this chat', icon: I.terminal, dialog: true, run: () => openTerminal(computerEnv(k), chat) }));
+  if (!lines.length) { toast(GONE); return; }
+  subMenu(lines, {}, back);
+}
+// The / command: the terminal in the sandbox of the open chat, or the choice of its computers.
+export const terminalCommand = { name: 'terminal', note: 'run commands yourself in the sandbox of this chat', run: ({ chat }) => chatTerminal(chat) };
+// The terminal of environment e (null: the default one), in the sandbox of chat when there is one. It checks e, not the
+// main computer of the chat: a computer whose environment exists has a terminal also when the main one is gone.
 export function openTerminal(e, chat) {
   if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
-  if (chat && envGone(chat)) { toast('The environment of this chat no longer exists. Pick another one first.'); return; }
   // The settings come back from the server as objects of their own after every sync, and another device can change or
   // delete an environment while its terminal is open here. So the terminal knows its environment by its id: it opens
   // on the environment as the settings hold it now, and each command goes with it as they hold it then.
   const now = () => e ? envById(e.id) : null;
   if (e && !now()) { toast(`“${envName(e)}” was deleted meanwhile.`); return; }
   e = now();
-  const session = chat ? chat.id : 'terminal', shared = !!e && e.scope === 'shared';
+  const session = chat ? chat.id : 'terminal', shared = !!e && e.scope === 'shared', several = chatTerminals(chat).length > 1;
   let busy = null, at = termHistory.length, draft = '';
   openPanel(`Terminal · ${envName(e)}`, b => {
     const note = el('p', 'pn-note'), out = el('pre', 'pn-log term-out'), form = el('form', 'term-in'), sign = el('span'), inp = el('input', 'input'), go = pbtn('Run', ev => { if (busy) { ev.preventDefault(); busy.abort(); } }, 'btn btn-primary'), state = el('p', 'pn-note term-state'), files = el('div');
     // A sandbox of its own counts towards the sandboxes a person may have at a time; the server says how many that is.
     const says = () => {
       const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
-      const where = shared ? `You are in the workspace that all chats in “${envName(e)}” share.` : chat ? 'You are in the sandbox of the chat that is open.'
+      const where = shared ? `You are in the workspace that all chats in “${envName(e)}” share.`
+        : several ? `You are in “${envName(e)}”, one of the computers of the chat that is open.` : chat ? 'You are in the sandbox of the chat that is open.'
         : `You are in a sandbox of its own, for trying things out in the ${e ? `environment “${envName(e)}”` : 'default environment'}.`
           + (typeof most === 'number' ? ` It counts as one of your ${most} sandboxes.` : '');
       return `${where} What you run is in the activity log, like the commands of the model. `

@@ -41,11 +41,14 @@ function drawTool(st, { isLive }) {
 // A command that ended without an exit code did not run to its end: it never ran (the reply was stopped while Sleutel
 // asked, it ended with an error first, or the command was past the limit of rounds), or the reply was stopped while a
 // request that could start it was on its way to the sandbox (sandbox/tool.js marks it stopped): it may have run in part.
+// With several computers in play the step names its computer (computerName, sandbox/tool.js); a command that waits for
+// an earlier one of its computer in the same round (queued) says so while the reply is written.
 function drawCommand(st, { live, isLive, stopped, failed }) {
-  const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live;
-  const unfinished = !!st.done && !st.skipped && !st.error && st.exit == null;
-  const label = asking ? 'Wants to run a command' : waiting ? 'Setting up the environment' : st.skipped || (st.ask && !st.done) || (unfinished && !st.stopped) ? 'Command not run'
-    : unfinished ? 'Command stopped' : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') : 'Running a command';
+  const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live, queued = !!st.queued && !st.done && !!live;
+  const unfinished = !!st.done && !st.skipped && !st.error && st.exit == null, on = st.computerName ? ` on “${st.computerName}”` : '';
+  const label = asking ? 'Wants to run a command' + on : waiting ? (on ? `Setting up “${st.computerName}”` : 'Setting up the environment') : queued ? 'Waiting to run a command' + on
+    : st.skipped || (st.ask && !st.done) || (unfinished && !st.stopped) ? 'Command not run' + on
+      : unfinished ? 'Command stopped' + on : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') + on : 'Running a command' + on;
   const body = el('div', 'step-body cmd-body');
   body.appendChild(pre('$ ' + (st.command || ''), 'cmd-in'));
   if (asking && commandAsk) body.appendChild(commandAsk(st));
@@ -93,7 +96,7 @@ const KINDS = [
     ...(routePart && routePart(st)) }) },
   { t: 'search', draw: drawSearch },
   { t: 'tool', draw: drawTool },
-  { t: 'cmd', draw: drawCommand },
+  { t: 'cmd', parallel: true, draw: drawCommand },          // commands on several computers run at once
   { t: 'think', draw: drawThink },
 ];
 const TOOL = KINDS.find(k => k.t === 'tool');

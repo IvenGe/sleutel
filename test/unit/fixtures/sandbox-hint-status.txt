@@ -1,0 +1,56 @@
+{
+ "ok": true,
+ "images": [
+  {
+   "key": "base",
+   "print": "96bdc4fd68d67b1281a04ede9a515deb",
+   "title": "Base",
+   "about": "Debian with Python 3.12, Node.js, git and the usual command-line tools.",
+   "hint": "Debian Linux with Python 3.12 (numpy, pandas, matplotlib, scipy, scikit-learn, requests, beautifulsoup4, openpyxl, python-docx, python-pptx, pypdf, pillow and more), Node.js with npm, git, curl, jq, sqlite3, a C/C++ toolchain, ImageMagick, pandoc and poppler-utils."
+  },
+  {
+   "key": "dev",
+   "print": "ccdf586c5a6a940043f63594cd498179",
+   "title": "Development",
+   "about": "The base image plus Go 1.26, Node.js 22, PostgreSQL 16 and shellcheck, for building and testing software projects.",
+   "hint": "Debian Linux for software development: Go 1.26, Node.js 22 with npm, Python 3.12 with pip, a C/C++ toolchain, git, shellcheck, and PostgreSQL 16. PostgreSQL has no system service: its programs (initdb, pg_ctl, psql, createdb) are on the PATH and a database runs from the home folder, for example: initdb -D ~/pg && pg_ctl -D ~/pg -o '-k /tmp' -l ~/pg.log -w start; then connect with psql -h localhost postgres."
+  }
+ ],
+ "nets": [
+  "none",
+  "limited",
+  "open"
+ ],
+ "storage": [
+  "ram",
+  "disk"
+ ],
+ "features": [
+  "workdir",
+  "usage",
+  "stop",
+  "packages"
+ ],
+ "limits": {
+  "memMb": 4096,
+  "cpus": 2,
+  "pids": 1024,
+  "diskMb": 10240,
+  "userDiskMb": 30720,
+  "workspaces": 8,
+  "idleMin": 720,
+  "perUser": 3,
+  "commandSec": 600,
+  "jobMin": 120,
+  "setupMin": 30,
+  "packages": 40,
+  "buildMin": 20
+ },
+ "defaults": {
+  "memMb": 768,
+  "cpus": 1,
+  "pids": 256,
+  "diskMb": 2048,
+  "idleMin": 20
+ }
+}

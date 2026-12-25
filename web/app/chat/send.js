@@ -34,8 +34,8 @@ import { knowledgeNote } from '../features/kb.js';
 import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
-import { sandboxReady, sbxInfo, sbxLoad } from '../sandbox/api.js';
-import { fitRequest, mergeSaid, noteOf, RUN_TOOL, SANDBOX_MAX_ROUNDS, sandboxHint, sandboxTool } from '../sandbox/tool.js';
+import { sandboxReady } from '../sandbox/api.js';
+import { fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -79,7 +79,7 @@ export async function submit() {
     if (app.streaming || input.value.trim() !== text) return;
   }
   let chat = current();
-  if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; app.chats.push(chat); app.currentId = chat.id; }
+  if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; if (app.draftComputers) Object.assign(chat, app.draftComputers); app.draftComputers = null; app.chats.push(chat); app.currentId = chat.id; }
   const content = app.pendingFiles.map(f => f.block);
   if (text) content.push({ type: 'text', text });
   // A message that was dictated says where the sound went (features/voice.js: 'browser' or 'openai'), for the step of
@@ -260,16 +260,14 @@ export async function runAssistant(chat, opts = {}) {
     if (S.memory.on && !chat.private && !opts.planNote) sys = [sys, MEMORY_HINT].join('\n\n');
     if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
     if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
-    const sbx = computer;
-    if (sbx) {
-      // The hint names what the server offers; wait for that the first time, but never long.
-      if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
-      sys = [sys, maskOn(chat, prov) ? maskText(chat, sandboxHint(chat, prov)) : sandboxHint(chat, prov)].filter(Boolean).join('\n\n');
-    }
+    // The computers this reply may run commands on, with what the model is told of them and its tool, as they are
+    // switched on now (sandbox/tool.js sandboxOffer, masked there under the privacy mask); the reply keeps which.
+    const offer = computer ? await sandboxOffer(chat, prov) : null;
+    if (offer) { sys = [sys, offer.hint].filter(Boolean).join('\n\n'); if (offer.multi) msg.computers = offer.keys; }
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
-    const tools = sbx ? [RUN_TOOL] : [];
+    const tools = offer ? [offer.tool] : [];
     const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
     const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
@@ -330,8 +328,7 @@ export async function runAssistant(chat, opts = {}) {
       if (calls.length) {
         toolRounds++;
         const limit = toolRounds > SANDBOX_MAX_ROUNDS;
-        const results = [];
-        for (const c of calls) results.push(limit ? `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.` : await sandboxTool(chat, prov, c, controller.signal, queue, msg));
+        const results = await sandboxCalls(chat, prov, calls, offer, controller.signal, queue, msg, { limit });
         wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
         delete msg.stopReason;
         if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
