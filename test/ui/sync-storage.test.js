@@ -37,10 +37,13 @@
 //   fetched and merged before it goes up; no start rule asks for everything); the third failed with "waited for the photo
 //   of the opened chat" (nothing fetched it), the fourth with "no chat was signed again: {"chat-calm-1":8, ...}" (each
 //   round and each paint of the status line signed every chat anew).
+// Step G2 (the status line through every state, H8): 'the status line: offline, held too big, ...' at the end of the file,
+// on a Sleutel of its own, says how it failed.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
 const probe = require('./sync-probe');
+const path = require('path'), { pathToFileURL } = require('url'), { isDeepStrictEqual } = require('util');
 
 let app, ui, page;
 before(async () => { app = await stack({ repo: probe.repoUnderTest(), env: { MAX_CHAT_MB: '1' } }); ui = await open(app); page = ui.page; });
@@ -141,8 +144,8 @@ test('Everything is on the server shows only when every chat of this device equa
 // each a browser with a storage of its own (localStorage takes about five million characters). What the storage refuses
 // stays in the tab and goes to the server; the notes say the copy in this browser is older (stale), and the next start
 // checks it against the server: nothing is deleted for being absent, and nothing older goes up over the server's.
-async function withStack(fn) {
-  const app2 = await stack({ repo: probe.repoUnderTest() }), devices = [];
+async function withStack(fn, env = {}) {
+  const app2 = await stack({ repo: probe.repoUnderTest(), env }), devices = [];
   // A device; a question before the tab closes or reloads (the page warns while something would be lost) is answered
   // Leave, unless the test listens itself.
   const device = async ({ dialogs = true } = {}) => {
@@ -511,4 +514,158 @@ test('a round with nothing changed sends and receives no chat content, and signs
     assert.deepEqual(Object.entries(after).filter(([id, n]) => id !== 'chat-calm-3' && n > 0), [], 'and no other');
     bytes.stop();
   });
+});
+
+/* ---- the status line through every state (SYNC-DESIGN 9.6 and H8: the status line tells the truth; step G2) ---- */
+
+const PASS = 'correct horse battery staple';
+const AWAY = /\/api\/(sync|settings|projects|batch)\b/;
+const sealing = () => import(pathToFileURL(path.join(probe.repoUnderTest(), 'web', 'app', 'core', 'seal.js')).href);
+// The chats of device d that are not on the server as d has them: each chat as it travels (without what stays here) next
+// to the server's copy, fetched back by the test and opened with the passphrase when it is sealed. Their titles.
+async function notThere(a, d, pass) {
+  const here = await d.page.evaluate(() => window.__sl.app.chats.filter(c => !c.private).map(c => {
+    const { pending: _p, ...rest } = c, w = Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith('_')));
+    return JSON.parse(JSON.stringify({ ...w, messages: (c.messages || []).map(m => { const { pending: _q, ...r } = m; return r; }) }));
+  }));
+  const copy = await probe.serverCopy(a), lock = copy.settings && copy.settings.data && copy.settings.data.lock;
+  const seal = await sealing(), key = lock && lock.salt && pass ? await seal.deriveKey(pass, lock.salt) : null, out = [];
+  for (const c of here) {
+    const r = copy.chats.find(x => x.id === c.id);
+    let there = r ? r.data : null;
+    if (there && there.enc) { try { there = key ? await seal.unseal(there.enc, key) : null; } catch { there = null; } }
+    if (!there || !isDeepStrictEqual(JSON.parse(JSON.stringify(there)), c)) out.push(c.title);
+  }
+  return out;
+}
+const lineOn = d => d.page.evaluate(() => ({ text: document.getElementById('syncState').textContent, detail: (document.getElementById('syncDetail') || {}).textContent || '' }));
+// What the line says, a moment after the page had the time to paint it. That it tells the truth stops the test at once:
+// it claims everything is on the server only when every chat of d equals the server's copy (today's "Synced at" counts
+// as the claim), and when it counts what is not there, its detail names those chats (all of them, when there are three
+// or fewer). That it is the line given is noted in wrong, and the test says so at its end.
+async function says(a, d, want, pass, wrong) {
+  let seen;
+  const fits = x => (want.text instanceof RegExp ? want.text.test(x.text) : x.text === want.text) && (!('detail' in want) || x.detail === want.detail);
+  await until(`the line ${want.text}`, async () => fits(seen = await lineOn(d)), 20000).catch(() => {});
+  const missing = await notThere(a, d, pass);
+  if (/^(Everything is on the server|Synced\b)/.test(seen.text)) assert.deepEqual(missing, [], `the line says "${seen.text}" while these chats are not on the server as this device has them`);
+  else if (missing.length && missing.length <= 3 && /\d+ (changes?|chats?)\b/.test(seen.text)) for (const t of missing) assert.ok(seen.detail.includes(`“${t}”`), `the detail "${seen.detail}" names “${t}”, which is not on the server`);
+  if (!fits(seen)) wrong.push(`"${seen.text}" / "${seen.detail}" where "${want.text}" / "${want.detail}"`);
+  return { ...seen, missing };
+}
+
+// Seen failing against OLD (SYNC_REPO=$S/sync-page-old, today's page and server, step G2) with: the line says "Synced at
+// 06:37 AM" while these chats are not on the server as this device has them: ['Lichen'] (a full store, the chat's upload
+// on its way). Before that state today's line said "Synced at" where the chat too big for the server was to be named, and
+// "Offline. Changes sync when the server can be reached." where two changes were only here.
+// On the branch before the cure it failed on one state: after Lock now (offline, with a chat written there) the line still
+// said "Offline. 1 change is only on this device.", its detail naming "Bramble": nothing drew it again as Sleutel locked,
+// so a chat's title stayed in the page while locked. Cured in ui/syncstate.js (the line is drawn when the unlock dialog
+// empties the page); core/sync.js status() counts and names no chat while locked (test/unit/sync-status.test.js).
+test('the status line: offline, held too big, a full store, a session that ended, an older page seen, paused for a question and locked: the line names the chats behind its numbers, and says everything is on the server only when every chat here is the server\'s copy', async () => {
+  const wrong = [];
+  await withStack(async (a, device) => {
+    const A = await device(), B = await device();
+    const everything = (enc = '') => new RegExp(`^Everything is on the server${enc}\\. Checked at [^.]+\\.$`);
+    const settled = async (d, pass) => { await until('every chat of the device on the server', async () => { await roundOf(d); return !(await notThere(a, d, pass)).length && (await d.sl(() => window.__sl.sync.state())) === 'ok'; }, 60000); };
+    // Held too big: a chat over what this server takes (MAX_CHAT_MB 1) stays here; the others go.
+    await addOn(A, chat('st-holiday', 'Holiday photos', 'Day one. '.repeat(150000)), chat('st-garden', 'Garden', 'Roses and tulips.'), chat('st-pond', 'Pond', 'Frogs and reeds.'), chat('st-orchard', 'Orchard', 'Apples and pears.'));
+    await until('the small chats on the server', async () => { await roundOf(A); return onServerAll(a, ['st-garden', 'st-pond', 'st-orchard']); });
+    await roundOf(A);
+    await says(a, A, { text: '1 chat is too big for the server (over 1 MB) and is only on this device.', detail: 'Too big to sync: “Holiday photos”. Make it smaller.' }, undefined, wrong);
+    await A.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'st-holiday'); c.messages[0].content = [{ type: 'text', text: 'Day one, in short.' }]; sl.saveChats(); });
+    await settled(A);
+    await says(a, A, { text: everything(), detail: '' }, undefined, wrong);
+
+    // Offline: a new chat and a renamed one are only here.
+    await A.page.route(AWAY, r => r.abort());
+    try {
+      await addOn(A, chat('st-fern', 'Fern', 'About ferns.'));
+      await A.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'st-garden'); c.title = 'Garden notes'; c.updatedAt = Date.now(); sl.saveChats(); });
+      await A.sl(() => window.__sl.sync.pull());
+      await says(a, A, { text: 'Offline. 2 changes are only on this device.', detail: 'Not on the server yet: “Fern” and “Garden notes”.' }, undefined, wrong);
+    } finally { await A.page.unroute(AWAY); }
+    await settled(A);
+    await says(a, A, { text: everything(), detail: '' }, undefined, wrong);
+
+    // A full store: what this browser cannot keep is only in the tab until it is on the server.
+    await fillUp(A, 2000);
+    const held = [];
+    await A.page.route(/\/api\/batch$/, r => { held.push(r); });
+    try {
+      await addOn(A, chat('st-lichen', 'Lichen', 'Lichen on the north side. '.repeat(400)));
+      const going = roundOf(A).catch(e => e);       // held at the door until the line was read
+      await until('the upload on its way', async () => held.length > 0);
+      await says(a, A, { text: 'Browser storage is full: nothing more can be saved on this device. 1 change is only in this tab. Download a backup or free space.', detail: 'Not on the server yet: “Lichen”.' }, undefined, wrong);
+      for (const r of held.splice(0)) await r.continue();
+      await A.page.unroute(/\/api\/batch$/);
+      await going;
+      await until('the chat on the server', async () => { await roundOf(A); return onServerAll(a, ['st-lichen']); });
+      await says(a, A, { text: 'Browser storage is full: nothing more can be saved on this device. Download a backup or free space.', detail: '' }, undefined, wrong);
+    } finally {
+      await A.page.unroute(/\/api\/batch$/).catch(() => {}); for (const r of held.splice(0)) await r.continue().catch(() => {});
+      await A.page.evaluate(() => localStorage.removeItem('zz-test-filler'));
+    }
+    await A.sl(() => { const sl = window.__sl; sl.saveChats(); sl.saveSettings(); sl.saveProjects(); });
+    await settled(A);
+
+    // The session ended: the server answers 401.
+    await A.page.route(AWAY, r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access' }) }));
+    try {
+      await addOn(A, chat('st-ivy', 'Ivy', 'Ivy on the wall.'));
+      await A.sl(() => window.__sl.sync.pull().catch(() => {}));
+      await says(a, A, { text: 'Your session ended. 1 change is only on this device. Reload to sign in again.', detail: 'Not on the server yet: “Ivy”.' }, undefined, wrong);
+    } finally { await A.page.unroute(AWAY); }
+    await settled(A);
+
+    // An older page used the account: an unlabelled pull and an upload of a chat, as the page before Release 1 sends them.
+    const old = (route, init) => fetch(`http://127.0.0.1:${a.apiPort}/api/${route}`, init).then(r => r.status);
+    assert.equal(await old('sync?since=0'), 200);
+    assert.equal(await old('batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ put: [chat('st-old', 'Written on an older page', 'An older page wrote this.')], del: [] }) }), 200);
+    await until('the older page\'s chat here', async () => { await roundOf(A); return A.sl(() => window.__sl.app.chats.some(c => c.id === 'st-old')); });
+    await settled(A);
+    const seenAt = (await probe.serverCopy(a)).oldSeen;
+    assert.ok(Number.isFinite(seenAt) && seenAt > 0, 'the server noted the older page');
+    const oldLine = `An older version of the page was used with this account at ${await A.sl(ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), seenAt)}.`;
+    await says(a, A, { text: everything(), detail: oldLine }, undefined, wrong);
+
+    // Paused for a question: B turns encryption on (going on although an older page was about); A is asked for the
+    // passphrase, puts it off (Not now) and writes a chat meanwhile.
+    await until('B in step', async () => { await roundOf(B); return B.sl(() => window.__sl.app.chats.some(c => c.id === 'st-old')); });
+    await B.sl(() => window.__sl.openSettingsTab('security'));
+    await B.page.click('#lockRow button.btn-primary');
+    await B.page.fill('#ed-p1', PASS); await B.page.fill('#ed-p2', PASS); await B.page.click('#edSave');
+    await until('encryption on on B', async () => {
+      if (await B.sl(() => document.getElementById('confirm').open)) { await B.page.click('#cfYes'); await sleep(300); }
+      return (await B.page.textContent('#toast')) === 'Encryption is on';
+    });
+    await B.page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+    await until('the passphrase asked on A', async () => { await A.sl(() => window.__sl.sync.pull()); return A.sl(() => document.getElementById('unlock').open); });
+    await A.page.click('#ulLater');
+    await addOn(A, chat('st-reed', 'Reed', 'Reeds by the water.'));
+    await says(a, A, { text: 'Encryption was turned on on another device. Enter the passphrase to go on syncing; 1 change waits here.', detail: `Not on the server yet: “Reed”. ${oldLine}` }, undefined, wrong);
+    await A.sl(() => window.__sl.sync.askAgain());
+    await A.page.waitForFunction(() => document.getElementById('unlock').open);
+    await A.page.fill('#ulPass', PASS); await A.page.click('#ulGo');
+    await A.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    await settled(A, PASS);
+    await says(a, A, { text: everything(', encrypted'), detail: oldLine }, PASS, wrong);
+
+    // Locked, with a chat written offline before Lock now: the line says locked, and nothing more until it is unlocked.
+    await A.page.route(AWAY, r => r.abort());
+    try {
+      await addOn(A, chat('st-bramble', 'Bramble', 'Brambles by the gate.'));
+      await A.sl(() => window.__sl.openSettingsTab('security'));
+      await A.page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+      await A.page.waitForSelector('#unlock[open]', { timeout: 20000 });
+      await says(a, A, { text: 'Locked.', detail: oldLine }, PASS, wrong);
+      await A.page.fill('#ulPass', PASS); await A.page.click('#ulGo');
+      await A.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+      await A.sl(() => window.__sl.sync.pull().catch(() => {}));
+      await says(a, A, { text: 'Offline. 1 change is only on this device.', detail: `Not on the server yet: “Bramble”. ${oldLine}` }, PASS, wrong);
+    } finally { await A.page.unroute(AWAY); }
+    await settled(A, PASS);
+    await says(a, A, { text: everything(', encrypted'), detail: oldLine }, PASS, wrong);
+  }, { MAX_CHAT_MB: '1' }).catch(e => { if (wrong.length) e.message += `\nThe line's words before: ${wrong.join('; ')}`; throw e; });
+  assert.deepEqual(wrong, [], 'the line\'s words in each state');
 });

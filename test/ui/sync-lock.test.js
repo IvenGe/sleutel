@@ -80,6 +80,9 @@
 //   'a chat whose messages are not all objects, in the encrypted copy, does not stop the unlock' waited for the unlock
 //   dialog to close: the unlock threw on the message that is null (ui/lock.js deleted m.pending of every message).
 //
+// Step G2 (the canary, H6): 'canary: a word in a chat, an attachment, ...' is said where it is, near the end of the file; it
+// has a Sleutel of its own.
+//
 // The tests build on each other in this order, each bringing the lock it starts from, on device A (ui) and, in the
 // last one, device B. The old page comes first: once the lock of an account changed, its server shuts older pages out
 // for good. Every value is made up.
@@ -1100,6 +1103,234 @@ test('hand-off (c): a reload before unlocking, after A changed the passphrase, k
   assert.deepEqual(await reads(C, ['zq-only-on-c']), ['zq-only-on-c'], 'C keeps the file it alone had');
   await until('the file on the server, sealed', async () => { await round(C); return (await kbOnServer(C, 'gate.txt')) === 'sealed' && !where('zq-only-on-c').length; });
   await until('A reads the file', async () => { await round(ui); return (await reads(ui, ['zq-only-on-c'])).length === 1; });
+});
+
+/* ---- the canary (SYNC-DESIGN 9.6 and H6: with a lock, nothing readable is stored; step G2) ---- */
+
+// A word that is in nothing of Sleutel but what the canary puts in, and the forms it has when its bytes are written as
+// base64 (an attachment kept as data, a sealed part read wrongly): any of them found means a readable copy.
+const CANARY = 'zqcanarywordx';
+const canaryForms = [CANARY, ...[0, 1, 2].map(o => Buffer.from('..'.slice(0, o) + CANARY).toString('base64').slice(4 * Math.ceil(o / 3), 4 * Math.floor((o + CANARY.length) / 3)))];
+const hasCanary = buf => canaryForms.some(f => buf.includes(f));
+// What a device keeps in its browser that holds the word: every key and value of localStorage and sessionStorage, and
+// every record of every IndexedDB database, its bytes read as text whatever they are.
+const canaryInBrowser = (u, name) => u.page.evaluate(async ([forms, name]) => {
+  const hit = s => typeof s === 'string' && forms.some(f => s.includes(f)), out = [];
+  for (const st of ['localStorage', 'sessionStorage']) {
+    const s = window[st];
+    for (let i = 0; i < s.length; i++) { const k = s.key(i); if (hit(k) || hit(s.getItem(k))) out.push(`${name} ${st} ${k}`); }
+  }
+  const bytes = v => new TextDecoder('latin1').decode(v);
+  const text = async v => {
+    if (v == null) return '';
+    if (typeof v === 'string') return v;
+    if (v instanceof Blob) return bytes(await v.arrayBuffer());
+    if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return bytes(v);
+    if (typeof v === 'object') { const parts = []; for (const [k, x] of Object.entries(v)) parts.push(k, await text(x)); return parts.join('\n'); }
+    return String(v);
+  };
+  for (const { name: base } of await indexedDB.databases()) {
+    const db = await new Promise(res => { const r = indexedDB.open(base); r.onupgradeneeded = () => r.transaction.abort(); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+    if (!db) continue;
+    for (const store of db.objectStoreNames) {
+      const [keys, values] = await new Promise(res => {
+        const t = db.transaction(store), s = t.objectStore(store), k = s.getAllKeys(), v = s.getAll();
+        t.oncomplete = () => res([k.result, v.result]); t.onerror = () => res([[], []]);
+      });
+      for (let i = 0; i < values.length; i++) if (hit(String(keys[i])) || hit(await text(values[i]))) out.push(`${name} IndexedDB ${base}/${store} ${keys[i]}`);
+    }
+    db.close();
+  }
+  return out;
+}, [canaryForms, name]);
+// Every file of the account's data folder (its records, trash/ and legacy/ included) that holds the word.
+const canaryOnDisk = a => files(a.dataDir).filter(f => { try { return hasCanary(fs.readFileSync(f)); } catch { return false; } }).map(f => 'server ' + path.relative(a.dataDir, f));
+// The bodies of the requests a device sends to its Sleutel server from now on, whether or not they get there: those that
+// hold the word. What goes to an AI service (directly, or through the server's way to Claude) holds what is asked by
+// design, and nothing is asked here.
+function canaryInRequests(u, a, name) {
+  const origin = new URL(a.url).origin, seen = [];
+  const look = r => {
+    const url = new URL(r.url());
+    if (url.origin !== origin || !url.pathname.startsWith('/api/') || /^\/api\/(anthropic|fetch)\//.test(url.pathname)) return;
+    const b = r.postDataBuffer();
+    if (b && hasCanary(b)) seen.push(`${name} ${r.method()} ${url.pathname}`);
+  };
+  u.page.on('request', look);
+  return { seen, stop: () => u.page.off('request', look) };
+}
+// An older page of the same person writes chats: an unlabelled batch, as the page before Release 1 sends it. Its status.
+const oldBatch = async (a, put) => (await fetch(`http://127.0.0.1:${a.apiPort}/api/batch`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' },
+  body: JSON.stringify({ put, del: [] }) })).status;
+const lockOn = async a => { const s = await probe.settingsOnServer(a); return s && s.lock && s.lock.salt ? s.lock.salt : ''; };
+// u on the account's lock, the passphrase given whenever it is asked (encryption turned on or the passphrase changed on
+// another device), with nothing left to send.
+async function onLockOf(u, a, pass) {
+  await until('the device on the account\'s lock', async () => {
+    if (await u.sl(() => !!document.getElementById('unlock') && document.getElementById('unlock').open)) {
+      await u.page.fill('#ulPass', pass); await u.page.click('#ulGo');
+      await u.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
+    }
+    await round(u);
+    const salt = await lockOn(a);
+    return !!salt && (await lockHere(u)) === salt && (await u.sl(() => window.__sl.sync.state())) === 'ok';
+  }, 60000);
+}
+// Encrypt or Change passphrase pressed: the questions that may come first are answered to go on (the deleted chats the
+// server keeps readable; an older page used lately), until the page says the lock is in place.
+async function goOn(u, done) {
+  await until('the change of the lock', async () => {
+    if (await u.sl(() => document.getElementById('confirm').open)) {
+      const t = await u.page.textContent('#cfTitle');
+      if (t === 'Turn encryption on?' || t === 'An older version of Sleutel is open') { await u.page.click('#cfYes'); await sleep(300); }
+    }
+    return done();
+  }, 60000);
+  await closeSettings(u);
+}
+// A chat deleted as Delete chat deletes it; the page before Release 1 has no sync.deleted and works the delete out itself.
+const deleteChat = (u, id) => u.sl(id => {
+  const sl = window.__sl;
+  if (typeof sl.sync.deleted === 'function') sl.sync.deleted([id]); else sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1);
+  sl.saveChats(); sl.renderAll();
+}, id);
+// Deleted on the server: no longer among its chats (today's server lists a delete in its own way).
+const deletedOn = async (a, id) => !(await probe.serverCopy(a)).chats.some(c => c.id === id);
+const push = u => u.sl(() => window.__sl.sync.push());
+
+// Seen failing against OLD (SYNC_REPO=$S/sync-page-old, today's page and server, step G2) with "the word is nowhere
+// readable once encryption is on": ['server users/<owner>/chats/canary-old-2.json']. Today's server took the older page's
+// readable upload after encryption was on and kept it as it came (the server of Release 1 answers it 401). The parts OLD
+// lacks (asides, the server's trash and its question, an older page's proposals) are left out there, as the repository
+// under test (probe.repoUnderTest) has no ui/asides.js and no api/lib/trash.js. Before encryption is on, the search finds
+// the word where it is readable then (here and on the server), so it looks where it should. On the branch the canary
+// passed at once; in scratch copies with a leak put back it failed: ui/lock.js leaving the readable chats in this browser
+// when encryption goes on ('A localStorage ...chats.v1'), features/kb.js keeping a project file unsealed under the lock
+// ('A IndexedDB sleutel-kb-.../docs ...').
+test('canary: a word in a chat, an attachment, a key, the local key, a connector, a memory item, a project file and an aside is found nowhere once encryption is on, a second device followed, a chat was deleted, the passphrase changed and an old page uploaded', async t => {
+  const has = p => fs.existsSync(path.join(repo, p)), ASIDES = has('web/app/ui/asides.js'), TRASH = has('api/lib/trash.js');
+  const W = CANARY, a = await stack({ repo }), devices = [];
+  const device = async name => { const d = await open(a); d.name = name; devices.push(d); return d; };
+  try {
+    const A = await device('A'), B = await device('B');
+    await until('B in step', async () => { await round(B); return (await B.sl(() => window.__sl.sync.state())) === 'ok'; });
+    // The word in a chat, in two chats to be deleted (one before encryption is on, one after), in an attachment sent
+    // with a question, in a key, the local key, a connector and a memory item, and in a project file.
+    await addChats(A, [chatOf('canary-chat-1', 'A chat of the canary', `${W}: the plan for the weekend`), chatOf('canary-gone-early', 'Deleted before the lock', `${W}: deleted before encryption was on`),
+      chatOf('canary-gone-late', 'Deleted under the lock', `${W}: deleted while encryption was on`)]);
+    await A.sl(() => window.__sl.newChat());
+    await A.page.setInputFiles('#file', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from(`${W}: the notes in the attachment`) });
+    await A.page.waitForFunction(() => document.querySelectorAll('#chips .chip').length > 0, null, { timeout: 10000 });
+    await A.say('say: Noted the notes.'); await A.reply(/Noted the notes/);
+    const attached = await A.sl(() => window.__sl.app.currentId);
+    await A.sl(W => {
+      const sl = window.__sl, S = sl.S;
+      S.keys.openai = 'sk-test-' + W; S.localKey = 'local-' + W;
+      S.connectors.push({ id: 'conn-canary', on: false, name: 'Tickets ' + W, url: 'https://tickets.example.test/' + W, token: 'token-' + W });
+      S.memory.items.push({ id: 'mem-canary', text: 'Remember ' + W, at: Date.now() });
+      sl.saveSettings();
+    }, W);
+    await A.sl(async W => {
+      const sl = window.__sl;
+      sl.projects.push({ id: 'p-canary', name: 'Canary', instructions: '', kb: [] }); sl.saveProjects();
+      await sl.kbAdd(sl.projects.find(p => p.id === 'p-canary'), [new File([`${W}: the project file`], 'canary-file.txt', { type: 'text/plain' })]);
+    }, W);
+    await until('everything on the server and on B', async () => {
+      await round(A); await round(B);
+      const ids = (await probe.serverCopy(a)).chats.map(c => c.id);
+      return ['canary-chat-1', 'canary-gone-early', 'canary-gone-late', attached].every(id => ids.includes(id))
+        && (await B.sl(() => window.__sl.app.chats.length)) >= 4;
+    }, 60000);
+    // An aside of a chat and one of the settings, as the merge makes them: A, offline, renames the chat and changes its
+    // name to what holds the word; B changes both first; A comes back, and its values go aside.
+    if (ASIDES) {
+      await A.page.route(SYNC_ROUTES, r => r.abort());
+      try {
+        await A.sl(W => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'canary-chat-1'); c.title = 'The title on A ' + W; c.updatedAt = Date.now(); sl.S.name = 'Ada ' + W; sl.saveChats(); sl.saveSettings(); }, W);
+        await B.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'canary-chat-1'); c.title = 'The title on B'; c.updatedAt = Date.now(); sl.S.name = 'Ada'; sl.saveChats(); sl.saveSettings(); });
+        await until('B\'s title and name on the server', async () => { await round(B); const c = await probe.chatOnServer(a, 'canary-chat-1'); return !!c && c.title === 'The title on B' && (await probe.settingsOnServer(a)).name === 'Ada'; });
+      } finally { await A.page.unroute(SYNC_ROUTES); }
+      await until('A\'s values kept aside', async () => {
+        await round(A);
+        return A.sl(W => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'canary-chat-1'), w = x => JSON.stringify(x || []).includes(W);
+          return c.title === 'The title on B' && w(c.asides) && sl.S.name === 'Ada' && w(sl.S.asides); }, W);
+      });
+      await until('the asides on the server', async () => { await round(A); const c = await probe.chatOnServer(a, 'canary-chat-1'); return JSON.stringify(c && c.asides || []).includes(W); });
+    }
+    // A chat deleted before encryption is on: the server keeps it readable in its trash, for now.
+    await deleteChat(A, 'canary-gone-early');
+    await until('the delete on the server', async () => { await push(A); return deletedOn(a, 'canary-gone-early'); });
+    // An older page writes a chat: the server keeps it aside, as a proposal (today's server takes it as it is).
+    assert.equal(await oldBatch(a, [chatOf('canary-old-1', 'Written on an older page', `${W}: written on an older page`)]), 200, 'the older page\'s upload before encryption is on');
+    // The search finds the word where it is readable now: in this browser, in the server's records, its trash and the
+    // proposals (on the server that has them).
+    const before = [...await canaryInBrowser(A, 'A'), ...canaryOnDisk(a)];
+    for (const [what, re] of [['the chats here', /^A localStorage .*\.chats\.v1$/], ['a chat on the server', /^server .*canary-chat-1/],
+      ...(TRASH ? [['the settings here', /^A localStorage .*\.settings\.v1$/], ['the project file here', /^A IndexedDB /], ['the settings on the server', /^server .*settings\.json$/],
+        ['the project file on the server', /^server .*kb/], ['the trash', /^server .*trash\/canary-gone-early/], ['the proposal', /^server .*legacy\//]] : [])])
+      assert.ok(before.some(x => re.test(x)), `before encryption is on, the word is found in ${what}: ${before.join(', ')}`);
+    await until('the older page\'s chat merged here and on the server, its proposal done', async () => {
+      await round(A);
+      const copy = await probe.serverCopy(a);
+      return copy.chats.some(c => c.id === 'canary-old-1') && !copy.legacy && (await A.sl(() => window.__sl.app.chats.some(c => c.id === 'canary-old-1')));
+    });
+    await until('B has it', async () => { await round(B); return B.sl(() => window.__sl.app.chats.some(c => c.id === 'canary-old-1')); });
+
+    // B goes offline before encryption goes on, and the word is written there too: a chat and a memory item.
+    await B.page.route(SYNC_ROUTES, r => r.abort());
+    await addChats(B, [chatOf('canary-on-b', 'Written on B while offline', `${W}: written on B while offline`)]);
+    await B.sl(W => { const sl = window.__sl; sl.S.memory.items.push({ id: 'mem-canary-b', text: 'B remembers ' + W, at: Date.now() }); sl.saveSettings(); }, W);
+    // From now on, every request of both devices that reaches the server is looked at.
+    const watched = [canaryInRequests(A, a, 'A'), canaryInRequests(B, a, 'B')];
+    // Encryption on, on A (the trash and the older page asked about first, and answered to go on).
+    await encrypt(A);
+    await goOn(A, async () => (await A.page.textContent('#toast')) === 'Encryption is on');
+    const salt = await lockHere(A);
+    await until('the lock on the server', async () => { await round(A); return (await lockOn(a)) === salt; });
+    // B comes back and follows: it is asked for the passphrase and gives it.
+    await B.page.unroute(SYNC_ROUTES);
+    await onLockOf(B, a, PASS);
+    await onLockOf(A, a, PASS);
+    // A chat deleted under the lock: the server keeps it sealed in its trash.
+    await deleteChat(A, 'canary-gone-late');
+    await until('the delete under the lock on the server', async () => { await push(A); return deletedOn(a, 'canary-gone-late'); });
+    // The passphrase changed on A; B follows again.
+    await changeTo(A, PASS2);
+    await goOn(A, async () => (await lockHere(A)) !== salt && !!(await lockHere(A)));
+    await until('the new lock on the server', async () => { await round(A); return (await lockOn(a)) === (await lockHere(A)); });
+    await onLockOf(B, a, PASS2);
+    await onLockOf(A, a, PASS2);
+    for (let i = 0; i < 3; i++) { await round(A); await round(B); await sleep(500); }
+    await sleep(2000);                                         // the encrypted copies are written a moment after a change
+    // Last, an older page uploads again: the server of Release 1 shuts it out (today's takes it as it is).
+    const oldAfter = await oldBatch(a, [chatOf('canary-old-2', 'Written on an older page under the lock', `${W}: written on an older page under the lock`)]);
+    for (const w of watched) w.stop();
+
+    const found = [...await canaryInBrowser(A, 'A'), ...await canaryInBrowser(B, 'B'), ...watched.flatMap(w => w.seen), ...canaryOnDisk(a)];
+    t.diagnostic(`before encryption was on, the word was in: ${before.join(', ')}`);
+    t.diagnostic(`the older page's upload under the lock: ${oldAfter}; after: ${found.join(', ') || 'nowhere'}`);
+    assert.deepEqual(found, [], 'the word is nowhere readable once encryption is on');
+    // And it is all there, behind the passphrase: on A, in its encrypted copy, and on the server sealed.
+    const onA = await A.sl(W => { const sl = window.__sl, S = sl.S, w = x => JSON.stringify(x).includes(W);
+      return { chat: w(sl.app.chats.find(c => c.id === 'canary-chat-1')), attachment: w(sl.app.chats), key: w(S.keys), local: w(S.localKey), connector: w(S.connectors), memory: w(S.memory) }; }, W);
+    assert.deepEqual(onA, { chat: true, attachment: true, key: true, local: true, connector: true, memory: true }, 'A holds what it held');
+    assert.deepEqual(await A.sl(async W => {
+      const kb = await import('/app/features/kb.js');
+      const note = await kb.knowledgeNote({ id: 'c-canary', projectId: 'p-canary' }, [{ role: 'user', content: W }], () => ({}), () => {}, 'anthropic', new AbortController().signal);
+      return note.includes(W);
+    }, W), true, 'the project file reads with the passphrase');
+    const copy = await probe.serverCopy(a);
+    assert.ok(copy.chats.length >= 4 && copy.chats.every(c => c.data && c.data.enc), 'every chat on the server is sealed');
+    if (TRASH) {
+      assert.equal(oldAfter, 401, 'the older page is shut out once the lock changed');
+      assert.equal(copy.legacy, 0, 'no proposal waits');
+      const trash = files(a.dataDir).filter(f => path.basename(path.dirname(f)) === 'trash').map(f => path.basename(f));
+      assert.ok(trash.some(n => n.startsWith('canary-gone-late@')) && !trash.some(n => n.startsWith('canary-gone-early@')), `the trash holds the chat deleted under the lock, and not the one before: ${trash.join(', ')}`);
+      assert.ok(copy.chats.some(c => c.id === 'canary-on-b'), 'what B wrote while offline is on the server, sealed');
+    }
+    const real = l => l.filter(e => !/Failed to load resource/.test(e));
+    assert.deepEqual(devices.map(d => real(d.errors)), devices.map(() => []), 'the pages logged no errors');
+  } finally { for (const d of devices) await d.close().catch(() => {}); await a.stop(); }
 });
 
 test('the pages logged no errors', () => {

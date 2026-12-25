@@ -188,3 +188,37 @@ test('statusOf is pure: it imports nothing, changes nothing it is given and neve
   try { for (const extra of [{}, { net: 'offline', unsent: three }, { held: { tooBig: 1, otherKey: 0, conflict: 0 }, names: { tooBig: ['X'] } }]) statusOf(calm(extra)); }
   finally { Date.now = now; }
 });
+
+// What the engine gives the line while Sleutel is locked (core/sync.js status(), step G2's status-line proof): a locked
+// page holds no chat to name (ui/lock.js lockNow empties the list once the key is gone), and the line is made of what the
+// engine knows then. Between the moment the key goes and the moment the list is emptied, or should anything still be in
+// it, the line counts and names none of those chats: a locked page shows no title of a chat. Run in a Node process of its
+// own, with a pretend browser storage and no server. Seen failing before the cure (core/sync.js unsentNow read the list
+// while locked): "Locked. 2 changes wait for your passphrase." with "Not on the server yet: “Bramble” and “Heather”.".
+test('locked, the engine gives the line no chat to count or name, whatever the list of chats still holds', { timeout: 60000 }, () => {
+  const { execFileSync } = require('child_process');
+  const APP = path.join(__dirname, '..', '..', 'web', 'app'), url = f => JSON.stringify(pathToFileURL(path.join(APP, f)).href);
+  const script = `
+    const store = new Map([['sleutel.account', 'me@example.com']]);
+    globalThis.localStorage = { getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => { store.set(k, String(v)); }, removeItem: k => { store.delete(k); },
+      key: i => [...store.keys()][i] ?? null, get length() { return store.size; } };
+    globalThis.location = { protocol: 'https:', href: '', reload() {} };
+    globalThis.document = { visibilityState: 'visible', addEventListener() {} };
+    globalThis.window = { addEventListener() {} };
+    globalThis.fetch = async () => new Response('no server here', { status: 503 });
+    const { S } = await import(${url('core/settings.js')});
+    const { app } = await import(${url('core/app.js')});
+    const { SYNC } = await import(${url('core/sync.js')});
+    const { statusOf } = await import(${url('core/sync-status.js')});
+    const chat = (id, title) => ({ id, title, createdAt: 1, updatedAt: 1, messages: [{ role: 'user', content: [{ type: 'text', text: 'About ' + id }] }] });
+    app.chats = [chat('chat-bramble', 'Bramble'), chat('chat-heather', 'Heather')];
+    const view = () => { const s = SYNC.status(), l = statusOf(s); return { unsent: s.unsent, names: s.names.unsent, lock: s.lock || null, text: l.text, detail: l.detail }; };
+    const out = { open: view() };
+    S.lock = { salt: 'c2FsdC1vZi1hLXRlc3Q=', check: { iv: 'x', data: 'y' } }; app.vaultKey = null;     // locked: the key is gone
+    out.locked = view();
+    process.stdout.write(JSON.stringify(out) + '\\n', () => process.exit(0));`;
+  const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module'], { input: script, encoding: 'utf8', timeout: 50000 }));
+  same(out.open.names, ['Bramble', 'Heather'], 'unlocked, the chats not on the server are named');
+  same({ unsent: out.locked.unsent, names: out.locked.names, lock: out.locked.lock, text: out.locked.text, detail: out.locked.detail },
+    { unsent: { chats: 0, deletes: 0, docs: 0 }, names: [], lock: 'LOCKED', text: 'Locked.', detail: [] }, 'locked, none of them is counted or named');
+});

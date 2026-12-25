@@ -1244,9 +1244,11 @@ const LOCK_ASKS = { 'ask-on': 'ASK-ON', 'ask-changed': 'ASK-CHANGED', 'ask-both'
 const ON_UNLOCK = new Set(['ask-both', 'ask-off']);
 // What is not on the server yet, as the next push would see it with no chat left out for being busy: the chats (sent,
 // fetched first, or held), the deletes and the settings and projects changed here (not while locked: they hold no
-// secrets and no projects then). With p1Push's answer, for the status line.
+// secrets and no projects then). With p1Push's answer, for the status line. Locked, no chat is counted, nor named: a locked
+// page holds none (ui/lock.js lockNow empties the list once the key is gone), and whatever the list still holds in the
+// moment between is not for a locked page to show; the deletes the notes keep are still counted.
 function unsentNow() {
-  const p = p1Push(app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now(), memo });
+  const p = p1Push(paused() ? [] : app.chats, { ...meta, stale: undefined }, limits, () => false, { lockTag: lockTag(S), now: Date.now(), memo });
   const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : [])];
   return { p, chats: new Set([...Object.keys(p.sigs), ...p.needIds, ...Object.keys(p.held)]), deletes: p.del.length, docs: docs.length, docNames: docs };
 }

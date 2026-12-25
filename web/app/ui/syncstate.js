@@ -51,6 +51,10 @@ function askButton(d, lock) {
   b.textContent = label; b.hidden = false;
 }
 on('sync-counts-changed', () => { if (!soon) soon = setTimeout(paintSyncState, 250); });
+// Sleutel locks, or a question of the lock is asked: the unlock dialog opens and empties what Settings showed of the secrets
+// (ui/settings.js emptyKeyFields tells 'keys-emptied'). The line is drawn anew at once: locked, it says so, and the chats
+// it named while unlocked go from the page with the rest of what was open.
+on('keys-emptied', paintSyncState);
 // The detail goes under the line, as a second line of the row's description (ui/events.js accountRows makes the row).
 function detailOf(st) {
   const line = st.closest('.set-row-desc');
