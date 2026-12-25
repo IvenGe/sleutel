@@ -307,8 +307,8 @@ const unnamed = x => isObj(x) && isObj(x.council) && Array.isArray(x.council.age
 // What the settings and the server's copy are compared by: the settings as they sync, without the saved passwords (the
 // merge of those says itself whether the server lacks something: sendBack).
 const settingsView = x => { const v = syncedSettings(x); delete v.passwords; return v; };
-// The asides of the settings (and of the projects, which have no place of their own: features/storage-page.js shows
-// them together) gain those given; true when S.asides changed.
+// The asides of the settings (and of the projects, which have no place of their own: Settings › Data controls shows
+// them together, ui/asides.js) gain those given; true when S.asides changed.
 function keepAside(...lists) {
   const before = canon(S.asides), all = unionAsides(...lists, S.asides);
   if (!all.length && S.asides === undefined) return false;

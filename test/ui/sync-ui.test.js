@@ -1,0 +1,242 @@
+'use strict';
+// What a merge kept aside is visible and usable (SYNC-DESIGN 5.2, 5.3, 10.3 part 6): a chip next to the title of the open
+// chat ("Kept aside: n") that opens a small list with Use and Dismiss, and a "Kept aside" section in Settings › Data
+// controls for the settings and the projects. With a Sleutel of its own (see lib.js), of this checkout or of the one
+// SYNC_REPO names:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sync-ui.test.js
+//
+// Seen failing against OLD (SYNC_REPO=$S/sync-page-old, today's page and server, step U2a), each for the finding's reason:
+//   all three failed with "waited for the merge on the laptop": the laptop's round sent its own value over the phone's,
+//   and the phone's was kept nowhere. A probe of the same steps ($S/ux/build/sync-page/u2a-asides/probe/old-merge.js) saw
+//   the chat named "Roses from the laptop" on the server and on both devices, the phone's name gone, and no asides; the
+//   same for the name in the settings.
+// Seen failing on this branch before the cure (the tree of step A1, run with SYNC_REPO): the merges of Release 1 kept
+//   the laptop's value aside, but nothing showed it: 'two titles ...' and 'each control ...' with "waited for the chip",
+//   'a text setting ...' waiting for the region "Kept aside" in Settings › Data controls.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
+
+// A is the laptop, where the merge keeps its own value aside; B is the phone, whose change reaches the server first.
+let app, A, B;
+before(async () => { app = await stack({ repo: probe.repoUnderTest() }); A = await open(app); B = await open(app); });
+after(async () => { for (const u of [A, B]) if (u) await u.close(); if (app) await app.stop(); await done(); });
+
+async function until(what, fn, ms = 30000) {
+  for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(200); }
+}
+// A round of a device: what it changed goes up, what changed elsewhere comes in.
+const round = u => u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+const rounds = async (...us) => { for (let i = 0; i < 2; i++) for (const u of us) await round(u); };
+// A device that cannot reach the sync of the server, and again can.
+const SYNC_ROUTES = /\/api\/(sync|settings|projects|batch)\b/;
+const offline = u => u.page.route(SYNC_ROUTES, r => r.abort());
+const online = u => u.page.unroute(SYNC_ROUTES);
+const holds = (u, id) => u.sl(id => window.__sl.chats.some(c => c.id === id), id);
+const chatOf = (u, id) => u.sl(id => window.__sl.chats.find(c => c.id === id) || null, id);
+// What is kept aside in a chat and has not been dismissed.
+const liveIn = c => ((c && c.asides) || []).filter(x => x && !('dismissed' in x));
+// A chat made on device u with one question and its answer, until the server has it; gives its id.
+async function chatOn(u, say, answer) {
+  await u.page.click('#newChat');
+  await u.say(say); await u.reply(answer);
+  const id = await u.sl(() => window.__sl.app.currentId);
+  await until('the chat on the server', async () => { await round(u); return !!await probe.chatOnServer(app, id); });
+  return id;
+}
+// A new name for a chat on device u, as Rename gives it (ui/sidebar.js): the title, marked as given by the person.
+const rename = (u, id, title) => u.sl(([id, t]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.title = t; c.titled = true; sl.saveChats(); sl.renderAll(); }, [id, title]);
+const titleOf = async (u, id) => (await chatOf(u, id) || {}).title;
+// The chat is named on both devices before they sync: the phone's name reaches the server first, the laptop's comes
+// after, and the laptop's round merges the two. The phone's stands, the laptop's is kept aside.
+async function namedOnBoth(id, mine, theirs) {
+  await A.sl(id => window.__sl.openChat(id), id);
+  await offline(A);
+  try {
+    await rename(A, id, mine);
+    await rename(B, id, theirs);
+    await until('the phone\'s name on the server', async () => { await round(B); return (await probe.chatOnServer(app, id) || {}).title === theirs; });
+  } finally { await online(A); }
+  await until('the merge on the laptop', async () => { await round(A); return await titleOf(A, id) === theirs; });
+}
+const chip = u => u.page.getByRole('button', { name: /^Kept aside/ });
+const shown = async loc => (await loc.count()) > 0 && loc.first().isVisible();
+
+test('two titles changed on two devices: the chip says Kept aside: 1; Use puts mine back on both devices; Dismiss stays after the same merge again', async () => {
+  const id = await chatOn(A, 'say: Roses are red.', /Roses are red/);
+  await until('the chat on the phone', async () => { await round(B); return holds(B, id); });
+
+  // Use: the laptop's name back, on both devices.
+  await namedOnBoth(id, 'Roses from the laptop', 'Roses from the phone');
+  await until('the chip next to the title', () => shown(A.page.getByRole('button', { name: 'Kept aside: 1', exact: true })), 15000);
+  await chip(A).click();
+  const pop = A.page.getByRole('dialog', { name: 'Kept aside' });
+  await pop.waitFor({ timeout: 5000 });
+  const words = await pop.innerText();
+  assert.ok(words.includes('Title') && words.includes('“Roses from the laptop”'), 'the list names the field and the value kept aside: ' + words);
+  await pop.getByRole('button', { name: 'Use Title: “Roses from the laptop”', exact: true }).click();
+  assert.equal(await titleOf(A, id), 'Roses from the laptop', 'Use puts the laptop\'s name back here at once');
+  await until('the chip gone once nothing is kept aside', async () => !(await shown(chip(A))), 5000);
+  await until('the laptop\'s name on the server and on the phone', async () => {
+    await round(A); await round(B);
+    return (await probe.chatOnServer(app, id) || {}).title === 'Roses from the laptop' && await titleOf(B, id) === 'Roses from the laptop';
+  });
+  assert.deepEqual(liveIn(await chatOf(B, id)), [], 'nothing is kept aside on the phone either');
+
+  // Dismiss: the phone's name stays, and the same merge made again brings nothing back.
+  await namedOnBoth(id, 'Tulips from the laptop', 'Tulips from the phone');
+  await until('the chip again', () => shown(A.page.getByRole('button', { name: 'Kept aside: 1', exact: true })), 15000);
+  const [kept] = liveIn(await chatOf(A, id));
+  assert.equal(kept.value, 'Tulips from the laptop');
+  await chip(A).click();
+  await A.page.getByRole('dialog', { name: 'Kept aside' }).getByRole('button', { name: 'Dismiss Title: “Tulips from the laptop”', exact: true }).click();
+  await until('the chip gone after Dismiss', async () => !(await shown(chip(A))), 5000);
+  assert.equal(await titleOf(A, id), 'Tulips from the phone', 'Dismiss leaves the name that stands');
+  // The dismissal takes the place of the aside in the chat (Use left one as well, for the name it put back).
+  const dismissed = [kept.id];
+  assert.deepEqual((await chatOf(A, id)).asides.filter(x => x.id === kept.id), [{ id: kept.id, dismissed: (await chatOf(A, id)).asides.find(x => x.id === kept.id).dismissed }], 'the dismissal is kept in the chat');
+  await until('the dismissal on the server', async () => { await round(A); return ((await probe.chatOnServer(app, id) || {}).asides || []).some(x => dismissed.includes(x.id) && 'dismissed' in x); });
+  // The laptop, offline, names the chat as it did before; the phone adds a question meanwhile. The merge is the same as
+  // the one dismissed, so its aside has the same id, and the dismissal wins.
+  await offline(A);
+  try {
+    await rename(A, id, 'Tulips from the laptop');
+    await B.sl(id => window.__sl.openChat(id), id);
+    await B.say('say: Tulips are tall.'); await B.reply(/Tulips are tall/);
+    await until('the phone\'s question on the server', async () => { await round(B); return JSON.stringify(await probe.chatOnServer(app, id)).includes('Tulips are tall'); });
+  } finally { await online(A); }
+  await until('the merge on the laptop', async () => { await round(A); return JSON.stringify(await chatOf(A, id)).includes('Tulips are tall'); });
+  assert.equal(await titleOf(A, id), 'Tulips from the phone');
+  assert.deepEqual(liveIn(await chatOf(A, id)), [], 'the dismissed aside does not come back');
+  await sleep(500);
+  assert.equal(await shown(chip(A)), false, 'no chip');
+});
+
+// A change of the settings on device u, saved as a person's change is: fn(S) runs in the page, then the save.
+const change = (u, fn, arg) => u.sl(fn, arg).then(() => u.sl(() => window.__sl.saveSettings()));
+const settingsOf = u => u.sl(() => JSON.parse(JSON.stringify(window.__sl.S)));
+const LAPTOP_KEY = 'sk-test-laptop-key-0000-a1b2', PHONE_KEY = 'sk-test-phone-key-0000-c3d4';
+// The section of Settings › Data controls, by the name a screen reader reads for it.
+const section = u => u.page.getByRole('region', { name: /^Kept aside/ });
+
+test('a text setting changed on both: Kept aside on Data controls with Use and Dismiss; a key shows only its last 4 characters', async () => {
+  await rounds(A, B);
+  await offline(A);
+  try {
+    await change(A, ([k]) => { const S = window.__sl.S; S.name = 'Ada on the laptop'; S.keys.openai = k; }, [LAPTOP_KEY]);
+    await change(B, ([k]) => { const S = window.__sl.S; S.name = 'Ada on the phone'; S.keys.openai = k; }, [PHONE_KEY]);
+    await until('the phone\'s settings on the server', async () => { await round(B); const s = await probe.settingsOnServer(app); return s && s.name === 'Ada on the phone'; });
+  } finally { await online(A); }
+  await until('the merge on the laptop', async () => { await round(A); return (await settingsOf(A)).name === 'Ada on the phone'; });
+  assert.equal((await settingsOf(A)).keys.openai, PHONE_KEY, 'the phone\'s key stands');
+
+  await A.sl(() => window.__sl.openSettingsTab('data'));
+  const sec = section(A);
+  await sec.waitFor({ timeout: 10000 });
+  const text = await sec.innerText();
+  assert.ok(text.includes('Your name') && text.includes('“Ada on the laptop”'), 'the name kept aside: ' + text);
+  assert.ok(text.includes('OpenAI key') && text.includes('…a1b2'), 'the key kept aside, by its last 4 characters: ' + text);
+  // Nothing of the key but its last 4 characters is on the page: not in the text, not in what a screen reader reads.
+  const said = await sec.evaluate(n => n.innerText + ' ' + [...n.querySelectorAll('*')].map(e => [e.getAttribute('aria-label'), e.title].join(' ')).join(' '));
+  assert.ok(!said.includes(LAPTOP_KEY.slice(0, -4)) && !said.includes('0000'), 'no more of the key than its last 4 characters: ' + said);
+
+  await sec.getByRole('button', { name: 'Use Your name: “Ada on the laptop”', exact: true }).click();
+  assert.equal((await settingsOf(A)).name, 'Ada on the laptop', 'Use puts the name back here');
+  await until('the laptop\'s name on the server and on the phone', async () => {
+    await round(A); await round(B);
+    const s = await probe.settingsOnServer(app);
+    return s && s.name === 'Ada on the laptop' && (await settingsOf(B)).name === 'Ada on the laptop';
+  });
+
+  await sec.getByRole('button', { name: 'Dismiss OpenAI key: …a1b2', exact: true }).click();
+  await until('the list empty', async () => (await sec.innerText()).includes('Nothing is kept aside'), 5000);
+  const S = await settingsOf(A);
+  assert.equal(S.keys.openai, PHONE_KEY, 'Dismiss leaves the key that stands');
+  assert.deepEqual((S.asides || []).filter(x => !('dismissed' in x)), [], 'nothing left kept aside');
+
+  // The same merge again: the laptop, offline, has its key once more; the phone changes something else meanwhile. The
+  // key's aside has the id of the one dismissed, and stays dismissed.
+  await offline(A);
+  try {
+    await change(A, ([k]) => { window.__sl.S.keys.openai = k; }, [LAPTOP_KEY]);
+    await change(B, () => { window.__sl.S.fileHint = !window.__sl.S.fileHint; });
+    await until('the phone\'s change on the server', async () => { await round(B); const s = await probe.settingsOnServer(app); return s && s.fileHint === (await settingsOf(B)).fileHint; });
+  } finally { await online(A); }
+  await until('the merge on the laptop', async () => { await round(A); return (await settingsOf(A)).keys.openai === PHONE_KEY; });
+  assert.deepEqual(((await settingsOf(A)).asides || []).filter(x => !('dismissed' in x)), [], 'the dismissed key does not come back');
+  assert.ok(!(await sec.innerText()).includes('…a1b2'), 'nor in the list');
+  await A.page.keyboard.press('Escape');
+  await A.page.waitForFunction(() => !document.getElementById('settings').open);
+});
+
+// What has the focus, as a screen reader names it: its role and its name (aria-label, else its text).
+const focused = u => u.page.evaluate(() => {
+  const a = document.activeElement;
+  return { tag: a.tagName, name: (a.getAttribute('aria-label') || a.textContent || '').trim(), expanded: a.getAttribute('aria-expanded'), popup: a.getAttribute('aria-haspopup') };
+});
+
+test('each control is reachable by keyboard, with the name a screen reader reads', async () => {
+  for (const u of [A, B]) if (await u.sl(() => document.getElementById('settings').open)) { await u.page.keyboard.press('Escape'); await u.page.waitForFunction(() => !document.getElementById('settings').open); }
+  const id = await chatOn(A, 'say: Lilies are white.', /Lilies are white/);
+  await until('the chat on the phone', async () => { await round(B); return holds(B, id); });
+  await namedOnBoth(id, 'Lilies from the laptop', 'Lilies from the phone');
+  await until('the chip', () => shown(A.page.getByRole('button', { name: 'Kept aside: 1', exact: true })), 15000);
+
+  // From the title of the chat, Tab reaches the chip: a button that says it opens a dialog.
+  await A.page.focus('#topTitleBtn');
+  await A.page.keyboard.press('Tab');
+  assert.deepEqual(await focused(A), { tag: 'BUTTON', name: 'Kept aside: 1', expanded: 'false', popup: 'dialog' });
+  // Enter opens the list; the focus is on its first Use.
+  await A.page.keyboard.press('Enter');
+  const pop = A.page.getByRole('dialog', { name: 'Kept aside' });
+  await pop.waitFor({ timeout: 5000 });
+  assert.equal((await focused(A)).name, 'Use Title: “Lilies from the laptop”');
+  assert.equal(await chip(A).getAttribute('aria-expanded'), 'true');
+  await A.page.keyboard.press('Tab');
+  assert.equal((await focused(A)).name, 'Dismiss Title: “Lilies from the laptop”');
+  await A.page.keyboard.press('Shift+Tab');
+  assert.equal((await focused(A)).name, 'Use Title: “Lilies from the laptop”');
+  // Esc closes it, and the focus is back on the chip.
+  await A.page.keyboard.press('Escape');
+  await pop.waitFor({ state: 'hidden', timeout: 5000 });
+  assert.deepEqual(await focused(A), { tag: 'BUTTON', name: 'Kept aside: 1', expanded: 'false', popup: 'dialog' });
+  // Space opens it again; Tab and Enter dismiss. With nothing left the chip goes, and the focus is on the title.
+  await A.page.keyboard.press(' ');
+  await pop.waitFor({ timeout: 5000 });
+  await A.page.keyboard.press('Tab'); await A.page.keyboard.press('Enter');
+  await until('the chip gone', async () => !(await shown(chip(A))), 5000);
+  assert.equal(await A.page.evaluate(() => document.activeElement.id), 'topTitleBtn', 'the focus on the title of the chat');
+  assert.equal(await titleOf(A, id), 'Lilies from the phone');
+
+  // Settings › Data controls: the section is named by its heading, its list by the section, and its buttons by what
+  // they do to which value. Tab goes from Use to Dismiss; Enter on Dismiss takes the row away, and the focus stays in
+  // the section, on the line that says nothing is left.
+  await rounds(A, B);
+  await offline(A);
+  try {
+    await change(A, () => { window.__sl.S.system = 'Answer in short sentences.'; });
+    await change(B, () => { window.__sl.S.system = 'Answer in long sentences.'; });
+    await until('the phone\'s instructions on the server', async () => { await round(B); const s = await probe.settingsOnServer(app); return s && s.system === 'Answer in long sentences.'; });
+  } finally { await online(A); }
+  await until('the merge on the laptop', async () => { await round(A); return (await settingsOf(A)).system === 'Answer in long sentences.'; });
+  await A.sl(() => window.__sl.openSettingsTab('data'));
+  const sec = section(A);
+  await sec.waitFor({ timeout: 10000 });
+  assert.equal(await sec.getByRole('table', { name: /^Kept aside/ }).count(), 1, 'the list is named by its section');
+  const use = sec.getByRole('button', { name: 'Use Instructions for every chat: “Answer in short sentences.”', exact: true });
+  await use.focus();
+  await A.page.keyboard.press('Tab');
+  assert.equal((await focused(A)).name, 'Dismiss Instructions for every chat: “Answer in short sentences.”');
+  await A.page.keyboard.press('Enter');
+  await until('the row gone', async () => (await sec.innerText()).includes('Nothing is kept aside'), 5000);
+  assert.equal(await sec.evaluate(n => n.contains(document.activeElement)), true, 'the focus stays in the section');
+  assert.match((await focused(A)).name, /^Nothing is kept aside/);
+  await A.page.keyboard.press('Escape');
+  await A.page.waitForFunction(() => !document.getElementById('settings').open);
+});
+
+test('the pages logged no errors', () => {
+  const real = l => l.filter(e => !/Failed to load resource/.test(e));
+  assert.deepEqual([real(A.errors), real(B.errors)], [[], []]);
+});

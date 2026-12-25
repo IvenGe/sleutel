@@ -13,6 +13,7 @@ import { messageEl } from './message.js';
 import { openChat } from './navigation.js';
 import { autosize } from './composer.js';
 import { openChatMenu } from './sidebar.js';
+import { paintAsides } from './asides.js';
 
 // The title above the conversation opens the menu of the open chat, the same menu as its ⋯ in the list. It is wired
 // once, when this module loads (the page is there by then); paintTop only says what it shows and whether it opens.
@@ -28,6 +29,7 @@ export function paintTop() {
   $('topTitle').textContent = c ? (pr ? pr.name + ' / ' : '') + c.title : '';
   document.title = !c ? 'Sleutel' : c.private ? 'Private chat – Sleutel' : `${c.title} – Sleutel`;
   titleBtn.disabled = !c || !!c.private;
+  paintAsides(c);                                  // the chip of what a merge kept aside, next to the title (ui/asides.js)
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }
 export function renderThread() {
