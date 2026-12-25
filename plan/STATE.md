@@ -1324,3 +1324,8 @@ Thu Dec  3 16:34:14 UTC 2026
 - VM restarted 16:43 UTC: dockerd and runner restarted at 18:16 (recovery steps), /health ok.
 - Mask flake was a PAGE BUG: keys reached the closed #editor before its close event (Esc opened "Discard your changes?", Enter saved twice). Cure web/app/ui/editor.js openOne(); plus dialog.js giveFocusBack keeps focus already outside the dialog (no pass via #input). main = e42eb38 (24bde55 + e42eb38 on d047082). Checks: lint 0 errors, arch 10, unit 888, 21 browser files 0 fail.
 - Running: MC run 2 (wf_c6936afa-345, task w197lyq5x) on pkg-mc-page from d047082 (main moved to e42eb38: merge its repairs with a normal merge). Device 1b (wf_be1f3f55-2e2) in recheck.
+
+## 2026-12-25 19:09 UTC: device 1b done, 1c running
+- Device 1b (wf_be1f3f55-2e2): pushed claude/wip-device 3f1935c; report pkg-1b/REPORT.md; open after recheck: env -S=ls (must, from its own repair), long-option abbreviations (should) -> pkg-1b/open-after-1b.json.
+- Device 1c (wf_4a53e1ff-fde, task wmy9lfaqw), generator $S/pkg-args/make-dc-1c.js: DECISION: grants use a closed rule (first word = the program itself; no assignment; not a wrapper/shell/interpreter/loader/setarch/capsh/run-parts/busybox); the strict reader stays for what is shown; lens 'real-runs' executes accepted prefixes as uid 65534.
+- MC run 2 (wf_c6936afa-345): 3 lens results in, 4th lens and repair to come.
