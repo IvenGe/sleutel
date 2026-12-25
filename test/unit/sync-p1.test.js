@@ -1514,3 +1514,30 @@ test('the engine: a chat restored from the trash goes on the revision of its tom
   same(out.five, { asNew: true, base: 0 });
   same(out.four, { big: { why: 'too-big' }, away: { why: 'offline' }, here: false, rev: false });
 });
+
+/* ---- A shortened copy the server never had (step G1, test/ui/sync-upgrade.test.js U1): core/sync.js fetchSome ---- */
+
+// Found by the upgrade test 'U1, shortened copies' (step G1): today's page marks every chat it keeps shortened (_slim:
+// true), also one written offline that never reached the server. Release 1 asks for a shortened copy changed here before it
+// goes up (p1Push row 2, needIds), so that the merge gives it back what was left out; with no revision known (today's
+// notes) it is asked for too. The server holds no such chat: the answer brought nothing, the next pass asked again, and
+// after four passes the push ended without sending anything, the chat that was only here nor any other change. Seen
+// failing before the cure: nothing went up ([] for ['offline-1', 'whole-1']), every round.
+test('the engine: a shortened copy the server holds no record of goes up as it is once the fetch brought nothing, and the other changes go up with it', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push();
+    // As today's page left them: every chat it kept marked shortened, one written offline (never sent), one changed here.
+    const offline = { ...chatNamed('offline-1', 'Written offline'), _slim: true }, whole = chatNamed('whole-1', 'Changed here');
+    app.chats.unshift(offline, whole); saveChats();
+    for (let i = 0; i < 2; i++) await SYNC.push();
+    const notes = JSON.parse(store.get('sleutel.u.me@example.com.sync.v1'));
+    out.sent = Object.keys(server.chats).sort();
+    out.travels = server.chats['offline-1'] ? Object.keys(server.chats['offline-1'].data).filter(k => k.startsWith('_')) : null;
+    out.rev = ['offline-1', 'whole-1'].map(id => Number.isFinite(notes.rev[id]) && notes.rev[id] > 0);
+    out.asked = SYNC.status().unsent;
+  `);
+  same(out.sent, ['offline-1', 'whole-1']);
+  same(out.travels, [], 'without the mark, as a chat travels');
+  same(out.rev, [true, true]);
+  same(out.asked, { chats: 0, deletes: 0, docs: 0 });
+});

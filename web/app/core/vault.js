@@ -25,8 +25,11 @@ const stored = () => { try { return localStorage.getItem(LS_VAULT); } catch { re
 // 'local-store' with 'vault' and 'pending' (a write is asked for and not done yet), 'all' (every write asked for is
 // done), or 'none' (it could not be written), then why: '' when the storage is full, else what went wrong in words. The
 // vault holds the chats, the projects and the secrets, so while a write waits or after one failed this browser keeps
-// older ones than the tab: core/sync.js marks its notes stale for as long, and core/save.js says what failed.
-const told = (how, why) => emit('local-store', 'vault', how, why);
+// older ones than the tab: core/sync.js marks its notes stale for as long, and core/save.js says what failed. A write that
+// landed tells the ids of the chats it holds too (core/sync.js: the notes written while the copy here is behind name only
+// those).
+const told = (how, why, ids) => emit('local-store', 'vault', how, why, ids);
+const idsOf = what => what.chats.map(c => c.id);
 // A storage that is full, as browsers say it (ui/lock.js asks the same).
 export const isFull = e => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22);
 // Why the vault could not be written, in words: '' for a full storage, which is said as such; anything else (the sealing,
@@ -46,9 +49,9 @@ function writeVault() {
     if (!key) return;
     let sealing = true;
     try {
-      const sealed = JSON.stringify(await seal(contents(), key));
+      const what = contents(), sealed = JSON.stringify(await seal(what, key));
       sealing = false;
-      if (app.vaultKey === key) { localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); written = Math.max(written, upTo); told(written >= asked ? 'all' : 'pending'); }
+      if (app.vaultKey === key) { localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); written = Math.max(written, upTo); told(written >= asked ? 'all' : 'pending', '', idsOf(what)); }
     } catch (e) { told('none', whyNot(e, sealing)); }
   });
 }
@@ -77,7 +80,7 @@ export async function lockVault() {
   forgetKey();
   if (!what) return { ok: true };
   let sealing = true;
-  try { const sealed = JSON.stringify(await seal(what, key)); sealing = false; localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); told('all'); return { ok: true }; }
+  try { const sealed = JSON.stringify(await seal(what, key)); sealing = false; localStorage.setItem(LS_VAULT, sealed); mine = ivIn(sealed); told('all', '', idsOf(what)); return { ok: true }; }
   catch (e) {
     const why = whyNot(e, sealing);
     if (!app.vaultKey && S.lock && S.lock.salt === salt) { app.vaultKey = key; asked++; }

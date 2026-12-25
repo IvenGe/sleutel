@@ -11,7 +11,8 @@ import { lockTag, slimChat } from './sync-rules.js';
 // Every write of the copy in this browser is told as 'local-store' with the part ('settings', 'projects', 'chats'; the
 // vault in core/vault.js) and what the storage kept of it: 'all', 'slim' (the chats, shortened) or 'none' (it refused the
 // write: its storage is full, and what it keeps of that part is older than what the tab holds). core/sync.js marks its
-// notes stale while a part is behind (SYNC-DESIGN 5.12), and core/save.js says so.
+// notes stale while a part is behind (SYNC-DESIGN 5.12), and core/save.js says so. A write of the chats that landed tells
+// the ids it holds too, so that the notes written while the copy here is behind name only those (core/sync.js).
 const told = (part, kept) => { emit('local-store', part, kept); return kept; };
 
 // Says whether the browser kept them: false when it refused the write (its storage is full). Without encryption the
@@ -42,20 +43,20 @@ const asWritten = c => (Array.isArray(c.messages) && c.messages.some(m => m && t
 export const p1WriteLocal = chats => writeChats(chats).kept;
 // The same, with the ids of the chats whose copy here is the shortened one (they lost something in it).
 function writeChats(chats) {
-  const keep = (Array.isArray(chats) ? chats : []).filter(c => c && !c.private);
-  try { localStorage.setItem(LS_CHATS, JSON.stringify(keep)); return { kept: 'all', shortened: [] }; } catch {}
+  const keep = (Array.isArray(chats) ? chats : []).filter(c => c && !c.private), ids = keep.map(c => c.id);
+  try { localStorage.setItem(LS_CHATS, JSON.stringify(keep)); return { kept: 'all', shortened: [], ids }; } catch {}
   const tag = lockTag(S), slim = keep.map(c => slimChat(asWritten(c), { lockTag: tag }));
   const shortened = slim.filter((c, i) => c && c._slim && c !== keep[i]).map(c => c.id);
   if (!shortened.length) return { kept: 'none', shortened: [] };                   // nothing could be shortened
-  try { localStorage.setItem(LS_CHATS, JSON.stringify(slim)); return { kept: 'slim', shortened }; } catch { return { kept: 'none', shortened: [] }; }
+  try { localStorage.setItem(LS_CHATS, JSON.stringify(slim)); return { kept: 'slim', shortened, ids }; } catch { return { kept: 'none', shortened: [] }; }
 }
 // Says how much of the chats could be kept: 'all', 'slim' or 'none' (p1WriteLocal). It is told with the chats that are
 // shortened in the copy here, whose dropped parts are only in the tab until they reach the server. With encryption on
 // they go into the vault, which is written a moment later and tells itself how that went (core/vault.js).
 export function writeChatsLocal() {
   if (S.lock) { saveVault(); return 'all'; }
-  const { kept, shortened } = writeChats(app.chats);
-  emit('local-store', 'chats', kept, shortened);
+  const { kept, shortened, ids } = writeChats(app.chats);
+  emit('local-store', 'chats', kept, shortened, ids);
   return kept;
 }
 

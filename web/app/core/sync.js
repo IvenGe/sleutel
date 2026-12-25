@@ -63,8 +63,21 @@ function staleMark() {
   if (vaultPending) parts.add('vault');
   return parts.size ? { at: behind.size ? behindSince : pendingSince, parts: [...parts].sort() } : undefined;
 }
+// The chats the copy in this browser holds (the ids the last write of the chats, or of the vault, told; at the start the
+// chats it was read from), null while not known. While that copy is behind, the notes name the signature only of those:
+// today's page takes a chat its notes name and its list lacks for deleted here, so opened on these notes (the way back of
+// an update, SYNC-DESIGN 10.1 step 2) it would delete on the server a chat this tab sent but the storage could not keep.
+// The start check on them reads no signature of a chat that is not here (p1Start: it comes back by the list).
+let storedIds = null;
+const keptHere = () => { if (storedIds === null) storedIds = new Set(app.chats.filter(c => !c.private).map(c => c.id)); };
+const storedSig = () => {
+  if (storedIds === null) return meta.sig;
+  const o = {};
+  for (const id of Object.keys(meta.sig)) if (storedIds.has(id)) put(o, id, meta.sig[id]);
+  return o;
+};
 function saveMeta() {
-  const mark = staleMark(), notes = mark ? { ...meta, stale: mark } : meta;
+  const mark = staleMark(), notes = mark ? { ...meta, stale: mark, sig: storedSig() } : meta;
   try { localStorage.setItem(LS_SYNC, JSON.stringify(notes)); staleWritten = !!mark; return; } catch {}
   // The notes do not fit either: the mark goes at least into the notes this browser has, which are no newer than what it
   // keeps (a few bytes more).
@@ -76,8 +89,9 @@ function saveMeta() {
 // the vault failed when that was not a full storage (core/vault.js tells it after 'none'), '' else: the status line
 // says what it is rather than that the storage is full.
 let shortened = new Set(), vaultWhy = '';
-listen('local-store', (part, kept, what) => {
+listen('local-store', (part, kept, what, ids) => {
   const was = behind.size, wasWhy = vaultWhy;
+  if ((part === 'chats' || part === 'vault') && Array.isArray(ids)) storedIds = new Set(ids);
   if (part === 'chats') shortened = new Set(kept === 'slim' && Array.isArray(what) ? what : []);
   if (part === 'vault' && kept === 'pending') { if (!vaultPending) pendingSince = Date.now(); vaultPending = true; return; }
   if (part === 'vault') { vaultPending = false; vaultWhy = kept === 'none' && typeof what === 'string' ? what : ''; }
@@ -227,6 +241,7 @@ async function init() {
   // This page holds the data of the address that signed in: a reload it made by itself brought it here (the next one may
   // happen at once), and what this account had to send is no longer kept aside, as its page sends it now.
   settled(); ownMarkGone(); tellKept();
+  if (!paused()) keptHere();             // what the page was read from is what this browser holds (with a lock: at the unlock)
   limits = { maxChat: me.maxChat, maxBody: me.maxBody };
   on = true; setState(paused() ? 'locked' : 'syncing');
   await pull();
@@ -812,8 +827,14 @@ async function fetchSome() {
         const r = takeTomb(pair);
         if (r === 'gone') { gone.push(pair[0]); news.add(pair[0]); } else if (r === 'kept') news.add(pair[0]);
       }
-      // Asked for and neither sent nor left for the next page: the server holds no such chat.
-      for (const id of want) if (!seen.has(id) && !left.has(id)) { wanted.delete(id); forced.delete(id); }
+      // Asked for and neither sent nor left for the next page: the server holds no such chat. A copy here that this
+      // device knows no revision of is one the server never had (written offline on today's page, which marks every chat
+      // it keeps shortened): on revision 0 it goes up as it is, as p1Push sends a shortened copy the server holds no
+      // record of. Without it the push asked for that copy again at each pass, and sent nothing else either.
+      for (const id of want) if (!seen.has(id) && !left.has(id)) {
+        wanted.delete(id); forced.delete(id);
+        if (at(meta.rev, id) === undefined && app.chats.some(c => c.id === id)) { put(meta.rev, id, 0); saveMeta(); }
+      }
       want = want.filter(id => left.has(id));
     }
   }
@@ -1156,7 +1177,7 @@ function tellTooBig(id) {
 function schedule(ms = 1500) { emit('sync-counts-changed'); if (!on || paused()) return; clearTimeout(timer); timer = setTimeout(push, ms); }
 // Sleutel was unlocked (ui/lock.js): sync goes on. What else this browser keeps sealed hears it once the pull that this
 // starts has ended (features/kb.js): it then follows the lock as the server has it, not one changed elsewhere meanwhile.
-async function resume() { if (on) await pull(); emit('unlocked'); }
+async function resume() { keptHere(); if (on) await pull(); emit('unlocked'); }
 // Sign out (5.9, 5.12): a round first, which sends what it can, waited for 20 seconds at most; then signOutPlan with what
 // is still not on the server, counted as the status line counts it (unsentNow). Nothing: this device forgets the account
 // and the session ends. Something: nothing is removed, and it gives {count, reason} for the person to be asked

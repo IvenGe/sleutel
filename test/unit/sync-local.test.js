@@ -338,3 +338,54 @@ test('the tab warns before it is closed only while its store is behind and somet
   `);
   assert.equal(off.off, true, 'without sync whatever the store refused is only in this tab');
 });
+
+// Found by the way back of step G1 (test/ui/sync-upgrade.test.js 'the way back after this page\'s storage filled up'):
+// today's page takes every chat its notes name (sig) and its list lacks for deleted here (sync-merge.js deletedHere), and
+// deletes it on the server. While the copy in this browser was behind, this page's notes named the signature of a chat it
+// had sent but could not keep: today's page, opened on them after a way back, deleted that chat on the server. Seen
+// failing before the cure: ['chat-new'] for [] (the readable copy and the encrypted one alike).
+// Today's rule, as its sync-merge.js has it: the ids its notes name and its list lacks are deleted on the server.
+const todayDeletes = (notes, list) => Object.keys((notes && notes.sig) || {}).filter(id => !list.includes(id)).sort();
+test('notes marked stale name the signature only of the chats this browser keeps: today\'s page opened on them deletes nothing, and the next start still brings the others back', LIMIT, () => {
+  const out = page(`
+    await SYNC.init(); await SYNC.push();
+    app.chats = [${JSON.stringify(chat('chat-old', 'An old chat.'))}]; saveChats(); await SYNC.push();
+    quota = JSON.stringify(store.get(${JSON.stringify(K('sync.v1'))})).length + JSON.stringify(chatsHere()).length + 4000 + [...store].filter(([k]) => !/(chats|sync)\\.v1$/.test(k)).reduce((n, [k, v]) => n + k.length + v.length, 0);
+    app.chats.push(${JSON.stringify(chat('chat-new', 'x'.repeat(20000)))}); saveChats(); await SYNC.push(); await SYNC.push();
+    out.notes = notes(); out.list = chatsHere().map(c => c.id); out.onServer = Object.keys(server.chats).sort(); out.unsent = SYNC.status().unsent;
+    out.closed = Object.fromEntries(store); out.server = JSON.parse(JSON.stringify(server));
+    quota = 1e7; saveChats();
+    out.after = Object.keys(notes().sig).sort();
+  `, { preload: ACCOUNT });
+  assert.deepEqual(out.list, ['chat-old'], 'the browser kept only the copy before');
+  assert.deepEqual(out.notes.stale && out.notes.stale.parts, ['chats']);
+  assert.deepEqual(todayDeletes(out.notes, out.list), [], 'today\'s page, opened on these notes, would delete nothing');
+  assert.deepEqual(Object.keys(out.notes.rev).sort(), ['chat-new', 'chat-old'], 'the revisions stay');
+  assert.deepEqual(out.onServer, ['chat-new', 'chat-old']);
+  assert.deepEqual(out.unsent, { chats: 0, deletes: 0, docs: 0 }, 'the tab itself knows what it sent');
+  assert.deepEqual(out.after, ['chat-new', 'chat-old'], 'once the chats are written again the notes name both');
+  // The next start on what the browser held then: the chat it could not keep comes back, and nothing goes up.
+  const next = page(`
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull();
+    out.here = app.chats.map(c => c.id).sort();
+    out.ups = server.bodies.filter(b => b.where === '/batch').map(b => [...(b.body.put || []).map(c => c.id), ...(b.body.del || [])]).flat();
+  `, { preload: out.closed, server: { ...out.server, bodies: [] } });
+  assert.deepEqual(next.here, ['chat-new', 'chat-old']);
+  assert.deepEqual(next.ups, [], 'nothing is sent or deleted');
+  // With encryption on: the chats are in the encrypted copy, which cannot be written.
+  const sealed = page(`
+    await SYNC.init(); await SYNC.push();
+    const key = await lockOn(); app.chats = [${JSON.stringify(chat('chat-sealed', 'Sealed.'))}]; saveChats(); await settled(); await SYNC.push();
+    refuse = k => k === LS_VAULT;
+    app.chats.push(${JSON.stringify(chat('chat-sealed-new', 'Sealed later.'))}); saveChats(); await settled(); await SYNC.push(); await settled();
+    out.notes = notes(); out.list = (await seal.unseal(JSON.parse(store.get(LS_VAULT)), key)).chats.map(c => c.id); out.onServer = Object.keys(server.chats).sort();
+    refuse = () => false; saveChats(); await settled();
+    out.after = Object.keys(notes().sig).sort();
+  `, { preload: ACCOUNT });
+  assert.deepEqual(sealed.list, ['chat-sealed'], 'the encrypted copy is the one from before');
+  assert.deepEqual(sealed.notes.stale && sealed.notes.stale.parts, ['vault']);
+  assert.deepEqual(todayDeletes(sealed.notes, sealed.list), [], 'today\'s page, unlocked on these notes, would delete nothing');
+  assert.deepEqual(sealed.onServer, ['chat-sealed', 'chat-sealed-new']);
+  assert.deepEqual(sealed.after, ['chat-sealed', 'chat-sealed-new']);
+});
