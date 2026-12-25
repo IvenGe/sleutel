@@ -716,3 +716,73 @@ test('a delete whose answer was lost, its tombstone pulled, then the server put 
   assert.deepEqual(out.onServer, ['chat-x', 'chat-y', 'chat-z'], 'the chat the restore brought back stays on the server');
   assert.deepEqual(out.here, ['chat-x', 'chat-y', 'chat-z'], 'and comes back here');
 });
+
+// Run F's closing check, next to the test above (a chat this browser lost, kept in the notes to come back). Seen failing on
+// 615d08a: nothing went up ({server: 'About chat-old'}), and the line went from ok to offline at every round. The server
+// cannot read that chat's record (a read the disk refuses fails the request: 500 for every ids= that names it). The fetch
+// of it threw, the pull part of the round failed with it, and no round of this device reached its push, also after a
+// reload, as the notes keep the chat to come back. A fetch the server refuses no longer stops the round: those chats wait
+// for the next round, and the chats this browser lost are asked for in requests of their own, so that what changed here is
+// fetched, merged and sent all the same.
+test('a chat this browser lost whose record the server cannot read keeps no round from sending what changed here, and comes back once it can be read', LIMIT, async () => {
+  const old = chat('chat-old', 'First.'), lost = chat('chat-lost', 'Lost here.');
+  const { signature } = await import(pathToFileURL(path.join(APP, 'core/sync-rules.js')).href);
+  const notes0 = { pv: 1, boot: 'b1', since: 3, set: '', proj: '', del: {}, rev: { 'chat-old': 1, 'chat-lost': 2 },
+    sig: { 'chat-old': signature('', old), 'chat-lost': signature('', lost) }, stale: { at: 1, parts: ['chats'] } };
+  const unreadable = `let unreadable = true; const f0 = globalThis.fetch;
+    globalThis.fetch = async (to, o) => unreadable && /[?&]ids=[^&]*chat-lost/.test(String(to))
+      ? new Response('{"error":"Server error"}', { status: 500, headers: { 'content-type': 'application/json' } }) : f0(to, o);
+    const states = [], text = t => [{ type: 'text', text: t }]; on('sync-state-changed', s => states.push(s));`;
+  const first = page(`
+    ${unreadable}
+    app.chats = chatsHere().map(c => ({ ...c, messages: [...c.messages, { role: 'user', content: text('Written offline.') }], updatedAt: 2 }));
+    await SYNC.init(); await SYNC.push(); await settled();             // the start check fetches chat-old (changed here) and chat-lost
+    out.offline = JSON.stringify(server.chats['chat-old'].data).includes('Written offline.'); out.last = states[states.length - 1]; out.back = notes().back || {};
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: { ...ACCOUNT, [K('chats.v1')]: JSON.stringify([old]), [K('sync.v1')]: JSON.stringify(notes0) },
+    server: { rev: 3, chats: { 'chat-old': { rev: 1, data: old }, 'chat-lost': { rev: 2, data: lost } } } });
+  assert.deepEqual([first.offline, first.last], [true, 'ok'], 'the change made here offline was merged and went up, and the round ended well');
+  assert.deepEqual(Object.keys(first.back), ['chat-lost'], 'the chat that could not be fetched is still kept to come back');
+  const next = page(`
+    ${unreadable}
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.pull(); await settled();
+    const i = app.chats.findIndex(c => c.id === 'chat-old');
+    app.chats[i] = { ...app.chats[i], title: 'Renamed here', updatedAt: 9 }; saveChats();
+    for (let k = 0; k < 3; k++) { await SYNC.push(); await settled(); }
+    out.title = server.chats['chat-old'].data.title; out.offline = states.includes('offline'); out.unsent = SYNC.status().unsent.chats;
+    unreadable = false;                                                                        // the server can read it again
+    await SYNC.pull(); await SYNC.push(); await settled();
+    out.here = app.chats.map(c => c.id).sort(); out.back = notes().back || {};
+  `, { preload: first.store, server: first.server });
+  assert.deepEqual([next.title, next.offline, next.unsent], ['Renamed here', false, 0], 'after a reload too, what changed here goes up');
+  assert.deepEqual([next.here, next.back], [['chat-lost', 'chat-old'], {}], 'and the lost chat comes back once the server can read it');
+});
+
+// With the cure above, the guard of what it lets through: a chat the start check fetches to merge first (the server went
+// back from a backup while the copy in this browser is older than the one the notes say went up, p1Start row 1) whose
+// record the server cannot read is not sent in place of the merge. The proposed cure of the closing check (the round goes
+// on past a refused fetch, nothing more) was seen failing it: the older copy went up on the server's revision and
+// replaced the server's copy ({kept: false}). It now waits, and is merged and sent once the server can read it.
+test('a chat whose fetch to merge first the server refuses waits for that merge: its older copy here does not replace the server\'s', LIMIT, async () => {
+  const older = chat('chat-a', 'Asked here.'), newer = { ...older, messages: [...older.messages, { role: 'user', content: text('Written later.') }] };
+  const onServer = { ...older, messages: [...older.messages, { role: 'assistant', content: text('Kept by the backup.') }] };
+  const { signature } = await import(pathToFileURL(path.join(APP, 'core/sync-rules.js')).href);
+  const notes0 = { pv: 1, boot: 'b1', since: 5, set: '', proj: '', del: {}, rev: { 'chat-a': 5 }, sig: { 'chat-a': signature('', newer) }, stale: { at: 1, parts: ['chats'] } };
+  const out = page(`
+    let unreadable = true; const f0 = globalThis.fetch;
+    globalThis.fetch = async (to, o) => unreadable && /[?&]ids=[^&]*chat-a/.test(String(to))
+      ? new Response('{"error":"Server error"}', { status: 500, headers: { 'content-type': 'application/json' } }) : f0(to, o);
+    const textOf = () => JSON.stringify(server.chats['chat-a'].data);
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.push(); await settled();
+    out.kept = textOf().includes('Kept by the backup.'); out.unsent = SYNC.status().unsent.chats;
+    unreadable = false;                                                                        // the server can read it again
+    await SYNC.pull(); await SYNC.push(); await settled();
+    out.after = textOf().includes('Kept by the backup.') && textOf().includes('Asked here.');
+    out.here = JSON.stringify(app.chats[0]).includes('Kept by the backup.');
+  `, { preload: { ...ACCOUNT, [K('chats.v1')]: JSON.stringify([older]), [K('sync.v1')]: JSON.stringify(notes0) },
+    server: { rev: 3, strict: true, chats: { 'chat-a': { rev: 3, data: onServer } } } });
+  assert.deepEqual([out.kept, out.unsent], [true, 1], 'the server keeps its copy, and the chat waits here as not on the server yet');
+  assert.deepEqual([out.after, out.here], [true, true], 'once it can be read, the two are merged, here and on the server');
+});

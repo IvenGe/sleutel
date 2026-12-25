@@ -209,11 +209,17 @@ const streamingHere = id => !!app.streaming && app.streaming.chatId === id;   //
 // way into it, a question of it or its plan is being edited, or its title is being made (core/app.js chatBusy). It is
 // still sent, as it is, except while its reply streams (5.7: planPush holds a streaming chat) or while a copy from the
 // server waits for it: that copy is newer than what the notes say the server has, so it would only come back as a
-// conflict, and it goes up once the copy is merged in.
+// conflict, and it goes up once the copy is merged in. So is a chat whose fetch the server refused in this round (refusedNow,
+// below): what is here waits for the merge it was fetched for (an older copy kept by a full storage never goes up over the
+// newer one on the server, p1Start), and goes up in a later round.
 const busy = id => chatBusy(id);
-const holdsBack = id => streamingHere(id) || waiting.has(id);
-// The chats on the fetch list that can be taken now: a busy one stays on it until it is free.
-const fetchable = () => [...wanted].filter(id => !busy(id));
+// refusedNow: the chats whose fetch by ids= the server refused in this round (an error of its own: a record it cannot read
+// fails the request). They stay on the fetch list, and are asked for again in the next round.
+const refusedNow = new Set();
+const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id);
+// The chats on the fetch list that can be taken now: a busy one stays on it until it is free, and one whose fetch the
+// server refused until the next round.
+const fetchable = () => [...wanted].filter(id => !busy(id) && !refusedNow.has(id));
 // What each chat here signs as, kept from round to round (full-download-every-start: every round, and every paint of the
 // status line, signed every chat anew). Per chat object: its signature as the notes keep it, the signature of its
 // shortened copy as it travels and its size as it goes up (p1Push's ctx.memo), each made once. A chat that another copy
@@ -730,7 +736,7 @@ function lockAgain() {
 function forgetSynced() {
   Object.assign(meta, { since: 0, sig: {}, rev: {}, del: {}, held: {}, conflicts: {}, back: {}, pv: 1, set: '', proj: '', setIds: {}, projIds: {} });
   delete meta.setRev; delete meta.projRev; delete meta.stale;
-  wanted.clear(); forced.clear(); waiting.clear(); removed.clear(); sealedElsewhere.clear();
+  wanted.clear(); forced.clear(); waiting.clear(); removed.clear(); sealedElsewhere.clear(); refusedNow.clear();
   chatsChanged(); saveMeta();
 }
 
@@ -880,9 +886,17 @@ async function fetchAll() {
 async function fetchSome() {
   const news = new Set(), gone = [];
   for (let n = 0; n < 3 && fetchable().length; n++) {
-    let want = fetchable().slice(0, 100);
+    // The chats this browser lost (meta.back: nothing here waits for them) are asked for after the others, in requests of
+    // their own, so that a record the server cannot read among them keeps no chat here from being fetched and merged.
+    const ids = fetchable(), here = ids.filter(id => !own(meta.back, id));
+    let want = (here.length ? here : ids).slice(0, 100);
     for (let i = 0; want.length && i < 1000; i++) {
-      const b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(',')));
+      let b;
+      // A request the server refuses (a status of its own) stops neither the fetch nor the round: its chats wait for the
+      // next round (refusedNow), and the rest of the round goes on, the push included; before, one record the server could
+      // not read kept every change of this device from going up. No answer at all, or the session gone, still stops it.
+      try { b = await api('GET', pullPath(meta.since || 0, '&ids=' + want.map(encodeURIComponent).join(','))); }
+      catch (e) { if (!e || e.auth || !Number.isFinite(e.status)) throw e; want.forEach(id => refusedNow.add(id)); break; }
       if (paused()) { setState('locked'); return false; }
       if (!(await lockGate(b))) return false;
       const left = new Set(Array.isArray(b.left) ? b.left : []), seen = new Set();
@@ -1198,6 +1212,7 @@ async function pushChats() {
 // round can go on. Nothing is taken and nothing is sent while the app is locked without its key.
 async function pullPart() {
   if (!on) return false;
+  refusedNow.clear();                                          // a new round asks again for what the server refused before
   if (paused()) { setState('locked'); return false; }
   if (halted && halted.why === 'sync2') { setState('sync2'); return false; }
   if (asked && !(await lockLook())) return false;              // the question of the lock waits: nothing is pulled
