@@ -1,0 +1,411 @@
+'use strict';
+// Encryption turned on and off, and the passphrase changed, with a Sleutel server (SYNC-DESIGN 6.4, 6.6): the change
+// reaches the server through the lock's own route before anything here changes, an older page that is about and the
+// deleted chats the server keeps readable are asked about first, nothing is ever half on, and a refused change leaves
+// everything as it was. The unlock dialog cannot be closed while locked, a passphrase is kept as it was typed, the chosen
+// model stays through the lock, and saved passwords deleted by turning encryption off do not come back from a device
+// that was offline. With a Sleutel of its own (see lib.js), of this checkout or of the one SYNC_REPO names:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/sync-lock.test.js
+//
+// Seen failing against OLD (SYNC_REPO=$S/sync-page-old, today's page and server, step L1), and on the branch before
+// the cure (at ee447ff) for the same reason:
+//   'turning on or off with the API unreachable ...' failed with "the lock here after Turn encryption off" ('' for the
+//   lock): today's page turned encryption off here although the server could not be reached.
+//   'changing the passphrase while the route is refused ...' failed with "the lock here" (another salt): today's page
+//   changed the passphrase here although the server refused the settings with it.
+// Guards (closed at BASE: they pass against OLD and on the branch before the cure, and each failed on the branch with
+// the line of its cure taken out, in a scratch copy):
+//   'enable-lock-half-on ...' (ui/lock.js enableLock takes the key and the lock only once the vault is written and read
+//   back; with them taken before the vault write it failed waiting for the message that it could not be turned on).
+//   'unlock-dialog-escapable ...' (ui/lock.js showUnlock: closedby="none" and a close that opens the dialog again;
+//   without both it failed with "the dialog is still open after Esc twice").
+//   'passphrase-trimmed-on-set ...' (ui/lock.js keyFor tries the passphrase as typed and trimmed; with the trimmed try
+//   taken out it failed with "a lock kept trimmed opens with the spaces").
+//   'lock-resets-model ...' (chat/models.js ensureModel leaves the choice alone while locked; without that line it
+//   failed on the choice while locked).
+//   'passwords removed by turning encryption off ...', its first half (B follows encryption turned off: core/sync.js
+//   settingsNews, since E2).
+// Cannot run against OLD (today's server keeps no trash, no oldSeen and no 409 old-pages; its page has no
+// sync.deleted), seen failing on the branch before the cure:
+//   'an old page open ...' waited in vain for the question: the page turned encryption on here, its save of the settings
+//   got 409 old-pages, and encryption stayed on here and off on the server.
+//   'plain trash entries on the server ...' waited in vain for the question: nothing was asked.
+//   'passwords removed by turning encryption off ...', its second half (encryption turned on again before B is back)
+//   failed with ['Bank'] for [] on A and on B: B, unlocked with the new passphrase, merged the password it had kept aside
+//   back into the account's (core/sync.js takeKept).
+//
+// The tests build on each other in this order, each bringing the lock it starts from, on device A (ui) and, in the
+// last one, device B. The old page comes first: once the lock of an account changed, its server shuts older pages out
+// for good. Every value is made up.
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
+const { stack, open, done, sleep } = require('./lib');
+const probe = require('./sync-probe');
+
+let app, ui, B, repo;
+const PASS = 'correct horse battery staple';
+const MARK = 'zq-fake';                        // in every made-up password, to find a copy of one wherever it lands
+before(async () => { repo = probe.repoUnderTest(); app = await stack({ repo }); ui = await open(app); });
+after(async () => { for (const u of [B, ui]) if (u) await u.close(); if (app) await app.stop(); await done(); });
+
+/* ================= what the tests share ================= */
+
+async function until(what, see, ms = 30000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
+}
+const round = u => u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+// The server's settings, read as a device of Release 1 reads them, and the salt of the lock in them ('' without one).
+const serverSettings = () => probe.settingsOnServer(app);
+const serverLock = async () => { const s = await serverSettings(); return s && s.lock && s.lock.salt ? s.lock.salt : ''; };
+// The chats on the server: id, revision and whether the server can read them.
+const serverChats = async () => (await probe.serverCopy(app)).chats.map(c => [c.id, c.rev, !!(c.data && c.data.enc)]).sort();
+// What /api/me says, read by the test (it is no request of an old page).
+const me = async () => (await fetch(`http://127.0.0.1:${app.apiPort}/api/me`)).json();
+const plainTrash = async () => { const m = await me(); return m && m.trash ? m.trash.plain : null; };
+// An older page of the same person: an unlabelled request, as the page before Release 1 sends it. Gives the status.
+const oldPage = async () => (await fetch(`http://127.0.0.1:${app.apiPort}/api/sync?since=0`)).status;
+// The page of u: the lock it has (its salt, '' without one), the row of Security › Encryption, and what this browser keeps.
+const lockHere = u => u.sl(() => (window.__sl.S.lock ? window.__sl.S.lock.salt : ''));
+const kept = u => u.sl(() => {
+  const at = re => { const k = Object.keys(localStorage).find(n => re.test(n)); return k ? localStorage.getItem(k) : null; };
+  return { vault: at(/\.vault\.v1$/), next: Object.keys(localStorage).some(k => /vault\.next/.test(k)), chats: at(/\.chats\.v1$/), settings: at(/\.settings\.v1$/) };
+});
+const titles = u => u.sl(() => window.__sl.app.chats.filter(c => !c.private).map(c => c.title).sort());
+const toastIs = (u, re, ms = 20000) => u.page.waitForFunction(src => new RegExp(src).test(document.getElementById('toast').textContent), re.source, { timeout: ms });
+const clearToast = u => u.page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+const security = u => u.sl(() => window.__sl.openSettingsTab('security'));
+const closeSettings = u => u.page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+const press = (u, button) => u.page.locator('#lockRow button', { hasText: button }).click();
+const row = u => u.page.getAttribute('#lockRow', 'data-lock');
+// The question that is open: its title, its text and its action.
+async function question(u) {
+  await u.page.waitForSelector('#confirm[open]', { timeout: 20000 });
+  return u.sl(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent }));
+}
+const answer = async (u, yes) => { await u.page.click(yes ? '#cfYes' : '#cfNo'); await u.page.waitForFunction(() => !document.getElementById('confirm').open); };
+// Encrypt with a passphrase, as a person does it: the passphrase typed twice, then Encrypt. What follows is the test's.
+async function encrypt(u, pass = PASS) {
+  await security(u);
+  await u.page.click('#lockRow button.btn-primary');
+  await u.page.fill('#ed-p1', pass); await u.page.fill('#ed-p2', pass);
+  await clearToast(u);
+  await u.page.click('#edSave');
+}
+const encryptOn = async (u, pass = PASS) => { await encrypt(u, pass); await toastIs(u, /^Encryption is on$/); await closeSettings(u); };
+// Turn encryption off, as a person does it (the question answered with its red button).
+async function turnOff(u) {
+  await security(u); await clearToast(u);
+  await press(u, 'Turn encryption off'); await question(u); await u.page.click('#cfYes');
+}
+const turnedOff = async u => { await turnOff(u); await toastIs(u, /^Encryption is off$/); await closeSettings(u); };
+// Encryption off, or on, here and on the server, whatever the test before left.
+async function toOff(u) {
+  if (await lockHere(u)) await turnedOff(u);
+  await until('no lock on the server', async () => { await round(u); return (await serverLock()) === ''; });
+}
+async function toOn(u) {
+  if (!(await lockHere(u))) await encryptOn(u);
+  await until('the lock on the server', async () => { await round(u); return (await serverLock()) === (await lockHere(u)); });
+}
+// Change passphrase, as a person does it.
+async function changeTo(u, pass) {
+  await security(u); await clearToast(u);
+  await press(u, 'Change passphrase');
+  await u.page.fill('#ed-p1', pass); await u.page.fill('#ed-p2', pass); await u.page.click('#edSave');
+}
+const changedTo = async (u, pass) => { const was = await lockHere(u); await changeTo(u, pass); await until('the new lock', async () => (await lockHere(u)) !== was); await closeSettings(u); };
+// The passphrase is asked (Sleutel is locked), and given.
+async function unlock(u, pass = PASS) {
+  await u.page.waitForFunction(() => !!document.getElementById('unlock') && document.getElementById('unlock').open, null, { timeout: 30000 });
+  await u.page.fill('#ulPass', pass); await u.page.click('#ulGo');
+  await u.page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+}
+const reloadLocked = async u => { await u.page.reload(); await u.page.waitForSelector('#unlock[open]', { timeout: 30000 }); };
+const lockNow = async u => { await security(u); await press(u, 'Lock now'); await u.page.waitForSelector('#unlock[open]', { timeout: 20000 }); };
+// The storage of this browser as full as it gets, but for leave characters (a key of the test's own), and empty again.
+const fillUp = (u, leave) => u.page.evaluate(leave => {
+  localStorage.removeItem('zz-test-filler');
+  let lo = 0, hi = 12e6;
+  while (hi - lo > 1000) { const mid = Math.floor((lo + hi) / 2); try { localStorage.setItem('zz-test-filler', 'x'.repeat(mid)); lo = mid; } catch { hi = mid; } }
+  localStorage.setItem('zz-test-filler', 'x'.repeat(Math.max(0, lo - leave)));
+}, leave);
+const unfill = u => u.page.evaluate(() => localStorage.removeItem('zz-test-filler'));
+// The chats of the server opened with the passphrase (with the app's own sealing): their titles.
+const sealing = () => import(pathToFileURL(path.join(repo, 'web', 'app', 'core', 'seal.js')).href);
+async function serverTitles(pass = PASS) {
+  const copy = await probe.serverCopy(app), lock = copy.settings && copy.settings.data && copy.settings.data.lock, seal = await sealing();
+  const key = lock ? await seal.deriveKey(pass, lock.salt) : null, out = [];
+  for (const c of copy.chats) out.push(c.data.enc ? (await seal.unseal(c.data.enc, key)).title : c.data.title);
+  return out.sort();
+}
+// What the encrypted copy in the browser of u holds, opened with the passphrase and the lock the page has: the titles of
+// its chats and its OpenAI key; null when it cannot be opened with them.
+async function vaultHolds(u, pass = PASS) {
+  const [raw, salt] = await u.sl(() => [localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k)) || ''), window.__sl.S.lock ? window.__sl.S.lock.salt : '']);
+  if (!raw || !salt) return null;
+  try { const seal = await sealing(), v = await seal.unseal(JSON.parse(raw), await seal.deriveKey(pass, salt)); return { titles: (v.chats || []).map(c => c.title).sort(), key: (v.keys || {}).openai || null }; }
+  catch { return null; }
+}
+// Every file in the data folder of the server that holds this text.
+const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+const where = text => files(app.dataDir).filter(f => fs.readFileSync(f, 'utf8').includes(text)).map(f => path.relative(app.dataDir, f));
+const chatOf = (id, title, text, at = Date.now()) => ({ id, title, pinned: false, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text }] }] });
+const addChats = (u, list) => u.sl(list => { const sl = window.__sl; sl.app.chats.unshift(...list); sl.saveChats(); sl.renderAll(); }, list);
+const API = /\/api\//;
+
+// A test that failed while the page was locked leaves it so: the next one starts unlocked, with nothing open.
+beforeEach(async () => {
+  if (!ui) return;
+  await ui.page.evaluate(() => document.querySelectorAll('dialog[open]').forEach(d => { if (d.id !== 'unlock') d.close(); })).catch(() => {});
+  if (await ui.sl(() => !!document.getElementById('unlock') && document.getElementById('unlock').open).catch(() => false)) await unlock(ui).catch(() => {});
+});
+
+/* ================= the tests ================= */
+
+test('an old page open (an unlabelled request sent by the test): Turn on asks; Continue anyway turns it on and the old page then gets 401', async () => {
+  // First of all: once the lock of the account changed, the server shuts older pages out for good.
+  await toOff(ui);
+  assert.equal(await oldPage(), 200, 'the old page syncs');
+  const asked = /^An older version of the page was used with this account at \d{1,2}:\d{2}( [AP]M)?, on another device or tab\. Once encryption is on, that page can no longer sync: reload it there to go on\. Nothing it holds is lost\.$/;
+  // Cancel: nothing changes.
+  await encrypt(ui);
+  let q = await question(ui);
+  assert.deepEqual({ title: q.title, yes: q.yes }, { title: 'An older version of Sleutel is open', yes: 'Continue anyway' });
+  assert.match(q.text, asked);
+  await answer(ui, false); await sleep(500);
+  assert.deepEqual({ lock: await lockHere(ui), keep: (await kept(ui)).vault, row: await row(ui), server: await serverLock() }, { lock: '', keep: null, row: 'off', server: '' });
+  await closeSettings(ui);
+  // Continue anyway: on, here and on the server, and the old page can sync no more.
+  await encrypt(ui);
+  q = await question(ui);
+  assert.match(q.text, asked);
+  await answer(ui, true);
+  await toastIs(ui, /^Encryption is on$/); await closeSettings(ui);
+  assert.equal(await serverLock(), await lockHere(ui), 'the server has the lock');
+  assert.equal(await oldPage(), 401, 'the old page gets 401');
+});
+
+test('enable-lock-half-on: turning on with the storage almost full says it could not and nothing changed, or is fully on', async () => {
+  await toOff(ui);
+  const text = 'The quick brown fox jumps over the lazy dog. '.repeat(5000);          // about 225 KB a chat
+  await ui.sl(() => { window.__sl.S.keys.openai = 'sk-test-half-on'; window.__sl.saveSettings(); });
+  await addChats(ui, [0, 1, 2].map(i => chatOf('chat-half-on-' + i, 'Long chat ' + i, text + i, Date.now() + i)));
+  await until('the chats on the server', async () => { await round(ui); return (await serverChats()).filter(([id]) => id.startsWith('chat-half-on-')).length === 3; });
+  const titlesBefore = await titles(ui), chatsBefore = await serverChats();
+  // The browser has no room for an encrypted copy of them.
+  await fillUp(ui, 20000);
+  let failed;
+  try {
+    await encrypt(ui);
+    await toastIs(ui, /not (be )?turned on/);
+    failed = { told: await ui.page.textContent('#toast'), lock: await lockHere(ui), row: await row(ui), keep: await kept(ui) };
+    await closeSettings(ui);
+  } finally { await unfill(ui); }
+  await round(ui);
+  assert.equal(failed.lock, '', 'the lock here');
+  assert.equal(failed.row, 'off', 'the row says off');
+  assert.equal(failed.keep.vault, null, 'no encrypted copy is left in this browser');
+  assert.ok(failed.keep.chats && failed.keep.chats.includes('Long chat 2'), 'the readable chats stay');
+  assert.match(failed.told, /^(Encryption could not be turned on: this browser's storage is full\. Nothing was changed\.|Browser storage is full, so encryption was not turned on\.)/);
+  assert.deepEqual({ lock: await serverLock(), chats: await serverChats() }, { lock: '', chats: chatsBefore }, 'nothing changed on the server');
+  // After a reload everything is there as before, readable.
+  await ui.reload();
+  assert.deepEqual({ lock: await lockHere(ui), titles: await titles(ui), key: await ui.sl(() => window.__sl.S.keys.openai) }, { lock: '', titles: titlesBefore, key: 'sk-test-half-on' });
+  // With room, it is fully on: here, after a reload and on the server.
+  await encryptOn(ui);
+  await until('every chat on the server sealed', async () => { await round(ui); return (await serverChats()).every(([, , enc]) => enc); });
+  assert.equal(await serverLock(), await lockHere(ui), 'the server has the lock');
+  await reloadLocked(ui); await unlock(ui); await ui.ready();
+  assert.deepEqual({ titles: await titles(ui), key: await ui.sl(() => window.__sl.S.keys.openai), server: await serverTitles() },
+    { titles: titlesBefore, key: 'sk-test-half-on', server: titlesBefore });
+});
+
+test('unlock-dialog-escapable: a locked start, Esc twice, typing: the dialog stays, nothing is written', async () => {
+  await toOn(ui);
+  const titlesBefore = await titles(ui);
+  await reloadLocked(ui);
+  await sleep(1500);                                         // what the page writes as it opens is written
+  const was = { keep: await kept(ui), server: await serverChats() };
+  await ui.page.keyboard.press('Escape'); await sleep(300);
+  await ui.page.keyboard.press('Escape'); await sleep(300);
+  const afterEsc = await ui.sl(() => document.getElementById('unlock').open);
+  await ui.page.keyboard.type('typed while locked'); await ui.page.keyboard.press('Enter');
+  await sleep(2500);                                           // a round of sync has had the time
+  const seen = { open: await ui.sl(() => document.getElementById('unlock').open), chats: await ui.sl(() => window.__sl.app.chats.length), keep: await kept(ui) };
+  assert.equal(afterEsc, true, 'the dialog is still open after Esc twice');
+  assert.deepEqual({ open: seen.open, chats: seen.chats, vault: seen.keep.vault === was.keep.vault, readable: seen.keep.chats },
+    { open: true, chats: 0, vault: true, readable: null }, 'the dialog stays, and nothing is written here');
+  assert.deepEqual(await serverChats(), was.server, 'nothing is written on the server');
+  await unlock(ui); await ui.ready();
+  assert.deepEqual(await titles(ui), titlesBefore);
+});
+
+test('passphrase-trimmed-on-set: a passphrase with spaces around it opens as typed, and one saved trimmed by today\'s code opens too', async () => {
+  const spaced = '  correct horse battery  ';
+  await toOn(ui);
+  await changedTo(ui, spaced);
+  await until('the new lock on the server', async () => { await round(ui); return (await serverLock()) === (await lockHere(ui)); });
+  await reloadLocked(ui); await unlock(ui, spaced); await ui.ready();
+  // A lock set by an earlier version holds the passphrase trimmed: typed with the spaces, it opens.
+  await changedTo(ui, spaced.trim());
+  await reloadLocked(ui);
+  await ui.page.fill('#ulPass', spaced); await ui.page.click('#ulGo');
+  await ui.page.waitForFunction(() => !document.getElementById('unlock').open || document.getElementById('ulErr').textContent !== '', null, { timeout: 20000 });
+  assert.equal(await ui.sl(() => document.getElementById('unlock').open), false, 'a lock kept trimmed opens with the spaces');
+  await ui.ready();
+  await changedTo(ui, PASS);
+});
+
+test('lock-resets-model: the chosen service and model stay through encryption on, reload, unlock, Lock now and unlock', async () => {
+  await toOff(ui);
+  const want = 'openai gpt-6-luna', choice = () => ui.sl(() => `${window.__sl.S.provider} ${window.__sl.S.model}`);
+  const onServer = async () => { const s = await serverSettings(); return `${s.provider} ${s.model}`; };
+  await ui.use('openai', 'gpt-6-luna');
+  await until('the choice on the server', async () => { await round(ui); return (await onServer()) === want; });
+  await encryptOn(ui);
+  await round(ui);
+  const seen = { on: await choice() };
+  await reloadLocked(ui);
+  await sleep(1500);                                         // what the page checks as it opens has had the time
+  seen.locked = await choice();
+  await unlock(ui); await ui.ready(); await sleep(1500);     // once unlocked, the models are asked for again
+  await round(ui);
+  seen.unlocked = await choice(); seen.server = await onServer();
+  await lockNow(ui); await sleep(1000);
+  seen.lockNow = await choice();
+  await unlock(ui); await sleep(1500); await round(ui);
+  seen.again = await choice(); seen.serverAgain = await onServer();
+  assert.deepEqual(seen, { on: want, locked: want, unlocked: want, server: want, lockNow: want, again: want, serverAgain: want });
+  await ui.use('anthropic', 'claude-haiku-5-5');
+});
+
+test('turning on or off with the API unreachable: nothing changes, the vault is as before and the message says why', async () => {
+  await toOn(ui);
+  const was = { lock: await lockHere(ui), server: await serverLock(), vault: await vaultHolds(ui) };
+  assert.ok(was.lock && was.server === was.lock && was.vault, 'encryption is on here and on the server');
+  await ui.page.route(API, r => r.abort());
+  try {
+    await turnOff(ui);
+    await toastIs(ui, /could not|Encryption is off/);
+    const seen = { told: await ui.page.textContent('#toast'), lock: await lockHere(ui), row: await row(ui), keep: await kept(ui), vault: await vaultHolds(ui) };
+    assert.equal(seen.lock, was.lock, 'the lock here after Turn encryption off');
+    assert.deepEqual({ told: seen.told, row: seen.row, vault: seen.vault, readable: seen.keep.chats },
+      { told: 'Encryption could not be turned off: the Sleutel server could not be reached. Nothing was changed.', row: 'on', vault: was.vault, readable: null });
+    await closeSettings(ui);
+  } finally { await ui.page.unroute(API); }
+  assert.equal(await serverLock(), was.server, 'the server keeps the lock');
+  // Online again: off. Then on, with the API unreachable.
+  await toOff(ui);
+  const off = await kept(ui);
+  await ui.page.route(API, r => r.abort());
+  try {
+    await encrypt(ui);
+    await toastIs(ui, /could not|Encryption is on/);
+    const seen = { told: await ui.page.textContent('#toast'), lock: await lockHere(ui), row: await row(ui), keep: await kept(ui) };
+    assert.equal(seen.lock, '', 'the lock here after Encrypt');
+    assert.deepEqual({ told: seen.told, row: seen.row, vault: seen.keep.vault, readable: seen.keep.chats === off.chats },
+      { told: 'Encryption could not be turned on: the Sleutel server could not be reached. Nothing was changed.', row: 'off', vault: null, readable: true });
+    await closeSettings(ui);
+  } finally { await ui.page.unroute(API); }
+  await round(ui);
+  assert.equal(await serverLock(), '', 'the server has no lock');
+  await encryptOn(ui);
+});
+
+test('changing the passphrase while the route is refused: the old passphrase still opens everything', async () => {
+  await toOn(ui);
+  const was = { lock: await lockHere(ui), server: await serverLock(), vault: await vaultHolds(ui), titles: await titles(ui) };
+  assert.ok(was.lock && was.server === was.lock && was.vault, 'encryption is on here and on the server');
+  const refuse = r => (r.request().method() === 'PUT' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) }) : r.fallback());
+  await ui.page.route(/\/api\/settings$/, refuse);
+  try {
+    await changeTo(ui, 'zq-another passphrase');
+    await toastIs(ui, /could not|Encryption is on/);
+    const seen = { told: await ui.page.textContent('#toast'), lock: await lockHere(ui), keep: await kept(ui), vault: await vaultHolds(ui) };
+    assert.equal(seen.lock, was.lock, 'the lock here');
+    assert.deepEqual({ told: seen.told, vault: seen.vault, next: seen.keep.next },
+      { told: 'The passphrase could not be changed: the Sleutel server did not take it. Nothing was changed.', vault: was.vault, next: false });
+    await closeSettings(ui);
+    await round(ui);
+  } finally { await ui.page.unroute(/\/api\/settings$/, refuse); }
+  assert.equal(await serverLock(), was.server, 'the server keeps the lock');
+  // The passphrase from before opens everything: after Lock now, and after a reload.
+  await lockNow(ui); await unlock(ui, PASS);
+  assert.deepEqual(await titles(ui), was.titles);
+  await reloadLocked(ui); await unlock(ui, PASS); await ui.ready();
+  assert.deepEqual(await titles(ui), was.titles);
+});
+
+test('plain trash entries on the server: the warning names their count', async () => {
+  await toOff(ui);
+  const n0 = await plainTrash();
+  await addChats(ui, [chatOf('chat-trash-1', 'Trash one', 'one'), chatOf('chat-trash-2', 'Trash two', 'two')]);
+  await until('the chats on the server', async () => { await round(ui); const ids = (await serverChats()).map(([id]) => id); return ids.includes('chat-trash-1') && ids.includes('chat-trash-2'); });
+  await ui.sl(() => { window.__sl.sync.deleted(['chat-trash-1', 'chat-trash-2']); window.__sl.saveChats(); window.__sl.renderAll(); });
+  await until('two more deleted chats kept readable on the server', async () => { await round(ui); return (await plainTrash()) === n0 + 2; });
+  const n = n0 + 2, text = `The server keeps ${n} deleted chats that are not encrypted. Turning encryption on removes them.`;
+  // Cancel: nothing changes.
+  await encrypt(ui);
+  assert.deepEqual(await question(ui), { title: 'Turn encryption on?', text, yes: 'Turn on' });
+  await answer(ui, false); await sleep(500);
+  assert.deepEqual({ lock: await lockHere(ui), vault: (await kept(ui)).vault, server: await serverLock(), plain: await plainTrash() }, { lock: '', vault: null, server: '', plain: n });
+  await closeSettings(ui);
+  // Turn on: on, and the server keeps none of them readable.
+  await encrypt(ui);
+  assert.deepEqual(await question(ui), { title: 'Turn encryption on?', text, yes: 'Turn on' });
+  await answer(ui, true);
+  await toastIs(ui, /^Encryption is on$/); await closeSettings(ui);
+  assert.deepEqual({ server: await serverLock() === await lockHere(ui), plain: await plainTrash() }, { server: true, plain: 0 });
+});
+
+test('passwords removed by turning encryption off on A do not come back from B, which was offline', async () => {
+  const SYNC_ROUTES = /\/api\/(sync|settings|projects|batch)\b/;
+  const put = (u, item) => u.sl(async item => { const P = await import('/app/core/passwords.js'); if (!P.putItem(item)) throw new Error('the item was not kept'); }, item);
+  const items = u => u.sl(async () => (await import('/app/core/passwords.js')).listItems().map(x => x.name).sort());
+  // B joins while encryption is off, and asks for the passphrase once A turned it on.
+  await toOff(ui);
+  B = await open(app);
+  await toOn(ui);
+  await until('the passphrase asked on B', async () => { await B.sl(() => window.__sl.sync.pull()); return B.sl(() => document.getElementById('unlock').open); });
+  await unlock(B);
+  await put(ui, { kind: 'login', name: 'Shop', url: 'https://shop.example.com', user: 'me@example.com', pass: MARK + '-pass-shop' });
+  await put(ui, { kind: 'login', name: 'Mail', url: 'https://mail.example.com', user: 'me@example.com', pass: MARK + '-pass-mail' });
+  await round(ui);
+  await until('both passwords on B', async () => { await round(B); return (await items(B)).length === 2; });
+  // B goes offline, and changes a setting there.
+  await B.page.route(SYNC_ROUTES, r => r.abort());
+  try {
+    await B.sl(() => { const S = window.__sl.S; S.theme = S.theme === 'light' ? 'dark' : 'light'; window.__sl.saveSettings(); });
+    // A turns encryption off: its passwords go.
+    await turnedOff(ui);
+    await round(ui);
+  } finally { await B.page.unroute(SYNC_ROUTES); }
+  // B is back: it follows, and nothing of the passwords comes back.
+  for (let i = 0; i < 3; i++) { await round(B); await round(ui); }
+  assert.deepEqual({ a: await items(ui), b: await items(B), lockB: await lockHere(B), server: await serverLock(), files: where(MARK) },
+    { a: [], b: [], lockB: '', server: '', files: [] });
+  assert.equal(await B.sl(() => 'passwords' in window.__sl.S), false, 'B keeps no passwords');
+  // The same when encryption is turned on again before B is back: B, offline with its passwords, follows the new lock
+  // once it is back and unlocked, and they do not come back.
+  await encryptOn(ui);
+  await until('the passphrase asked on B', async () => { await B.sl(() => window.__sl.sync.pull()); return B.sl(() => document.getElementById('unlock').open); });
+  await unlock(B);
+  await put(ui, { kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'me@example.com', pass: MARK + '-pass-bank' });
+  await round(ui);
+  await until('the password on B', async () => { await round(B); return (await items(B)).length === 1; });
+  await B.page.route(SYNC_ROUTES, r => r.abort());
+  try {
+    await turnedOff(ui); await round(ui);
+    await encryptOn(ui); await round(ui);
+  } finally { await B.page.unroute(SYNC_ROUTES); }
+  await until('the passphrase asked on B', async () => { await B.sl(() => window.__sl.sync.pull()); return B.sl(() => document.getElementById('unlock').open); });
+  await unlock(B);
+  for (let i = 0; i < 3; i++) { await round(B); await round(ui); }
+  assert.deepEqual({ a: await items(ui), b: await items(B), server: await serverLock() === await lockHere(ui) }, { a: [], b: [], server: true });
+});
+
+test('the pages logged no errors', () => {
+  const real = l => l.filter(e => !/Failed to load resource/.test(e));
+  assert.deepEqual([real(ui.errors), real(B ? B.errors : [])], [[], []]);
+});

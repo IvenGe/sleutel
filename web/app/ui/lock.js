@@ -5,10 +5,10 @@ import { ACCT, LS_CHATS, LS_PROJ, LS_SYNC, LSK, read } from '../core/storage.js'
 import { forgetFiles } from '../core/account.js';
 import { app } from '../core/app.js';
 import { placeServices, S } from '../core/settings.js';
-import { b64, deriveKey, forgetKey, lockVault, LS_VAULT, seal, unseal, vaultOpened } from '../core/vault.js';
+import { b64, deriveKey, forgetKey, lockVault, LS_VAULT, removeVault, seal, unseal, vaultOpened } from '../core/vault.js';
 import { emptySecrets, secretsFrom, secretsIn } from '../core/secrets.js';
 import { dropAllPasswords, itemCount } from '../core/passwords.js';
-import { leaveVault } from '../core/local.js';
+import { writeChatsLocal, writeProjectsLocal } from '../core/local.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
@@ -100,58 +100,135 @@ function setPassphrase(change) {
     } });
 }
 const isFull = e => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22);
-// Encryption turned on, or a new passphrase. Everything is made with locals first: the key, the check and the vault,
-// which is written and read back. Only then does the app take the key and the lock, save the settings (without the
-// secrets) and remove the readable copies. A step that fails changes nothing, and the toast says why: the vault from
-// before stays (a new passphrase that could not be kept leaves the old one in place), and a lock is never left on
-// without the vault it opens, which would leave the next page that opens locked and empty.
+// A change of the lock that could not be made says why, and that nothing changed. The reasons the server gives are
+// those of core/sync.js lockRoute.
+const FULL = 'this browser\'s storage is full';
+const WHY = { offline: 'the Sleutel server could not be reached', expired: 'your session ended; reload the page to sign in again',
+  lock: 'encryption was changed on another device meanwhile', sync2: 'this account now uses the newer sync; reload the page to go on',
+  proposals: 'changes that an older version of the page left on the server could not be merged yet',
+  conflict: 'the settings kept changing on another device; try again', refused: 'the Sleutel server did not take it' };
+const notDone = (what, why) => toast(`${what}: ${why}. Nothing was changed.${why === FULL ? ' Export and delete old chats, then try again.' : ''}`);
+// The words of the changes, for what is said of them.
+const CHANGE = { on: ['Encryption could not be turned on', 'Once encryption is on'], change: ['The passphrase could not be changed', 'Once the passphrase is changed'],
+  off: ['Encryption could not be turned off', 'Once encryption is off'] };
+const hhmm = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// An older version of the page was about lately (the server says when): it can sync no more once the lock changed, so
+// the person is asked first (SYNC-DESIGN 6.3 row 27). Nothing of it is lost: its next load is the newer page.
+const oldPagesAsked = (word, at) => confirmDialog('An older version of Sleutel is open',
+  `An older version of the page was used with this account${Number.isFinite(at) ? ' at ' + hhmm(at) : ' a moment ago'}, on another device or tab. `
+  + `${CHANGE[word][1]}, that page can no longer sync: reload it there to go on. Nothing it holds is lost.`, 'Continue anyway');
+// The request of a change of the lock that is under way (core/sync.js lockRoute): Lock now and the lock when idle wait
+// for its answer, so that the app is never locked in the middle of it.
+let routing = null;
+// A change of the lock is made on the server first (core/sync.js lockRoute), and here only once the server took it:
+// commit() makes it here, in the same moment. An older page that was about lately is asked about first (Continue anyway
+// sends it again with force). Without an account there is no server: it is made here at once. Gives what lockRoute
+// gives, or {stop: 'cancelled'} when the person did not go on, and {stop: 'moved'} when the lock here changed meanwhile.
+async function throughServer(word, next, commit, still) {
+  if (!synced()) { commit(); return { ok: true }; }
+  const send = force => { const p = SYNC.lockRoute(word, { ...next, force }, commit); routing = p; return p.finally(() => { if (routing === p) routing = null; }); };
+  let r = await send(false);
+  if (r.ask !== 'old-pages') return r;
+  if (!(await oldPagesAsked(word, r.oldSeen))) return { stop: 'cancelled' };
+  if (!still()) return { stop: 'moved' };
+  r = await send(true);
+  return r.ask ? { stop: 'refused' } : r;
+}
+// With an account, turning encryption on removes the deleted chats the server keeps readable in its trash (they cannot
+// be kept readable once the account is encrypted): the person is told how many first.
+const plainTrashAsked = n => confirmDialog('Turn encryption on?', `The server keeps ${n === 1 ? '1 deleted chat that is' : n + ' deleted chats that are'} not encrypted. `
+  + 'Turning encryption on removes them.', 'Turn on');
+// What a vault holds, counted: what is read back has to hold as much.
+const countsOf = v => JSON.stringify([Array.isArray(v.chats) ? v.chats.length : -1, Array.isArray(v.projects) ? v.projects.length : -1,
+  Object.keys(v.keys || {}).length, Array.isArray(v.connectors) ? v.connectors.length : -1, v.memory && Array.isArray(v.memory.items) ? v.memory.items.length : -1]);
+// A new passphrase is kept here until the server took it, beside the vault of now: a page closed or reloaded meanwhile
+// opens with the passphrase from before.
+const LS_NEXT = LSK('vault.next.v1');
+const remove = k => { try { localStorage.removeItem(k); } catch {} };
+// Encryption turned on, or a new passphrase (SYNC-DESIGN 6.6), in this order, a step that fails changing nothing:
+//  1. the key and the lock are made from the passphrase as typed;
+//  2. everything is sealed with them: the chats, the projects and the secrets (keys, local key, connectors, memory,
+//     saved passwords; core/secrets.js);
+//  3. the vault is written, read back and opened, and has to hold as much as was sealed (else it is removed again);
+//  4. with an account, the server takes the new lock with the settings (the trash question first when turning it on,
+//     the old pages' question when the server asks for it);
+//  5. only then does the app take the key and the lock, save the settings (without the secrets) and remove the readable
+//     copies; every chat then goes up again sealed (core/sync.js).
+// A lock that changed meanwhile (another device, Lock now) is not changed here: the passphrase was for a lock that is gone.
+// By its salt: a pull brings the same lock as a new object.
 async function enableLock(pass) {
   const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-  const was = lockState(), tag = lockTag(), change = was === 'on';
+  const was = lockState(), tag = lockTag(), change = was === 'on', word = change ? 'change' : 'on', what = CHANGE[word][0];
   if (was === 'locked') return;
-  const failed = e => {
-    if (!isFull(e)) console.error(e);
-    const what = change ? 'the passphrase was not changed' : 'encryption was not turned on';
-    toast(isFull(e) ? `Browser storage is full, so ${what}. Export and delete old chats, then try again.`
-      : change ? 'The passphrase could not be changed in this browser.' : 'Encryption could not be turned on in this browser.');
-  };
-  let files, before, key, lock, vault;
+  const still = () => lockTag() === tag && lockState() === was;
+  const failed = (why, e) => { if (e && !isFull(e)) console.error(e); notDone(what, why); };
+  if (!change && synced()) {
+    let n;
+    try { n = await SYNC.plainTrash(); } catch (e) { failed(WHY[e && e.auth ? 'expired' : 'offline']); return; }
+    if (n && !(await plainTrashAsked(n))) { paintLock(); return; }
+    if (!still()) { paintLock(); return; }
+  }
+  let files, key, lock, vault, counts;
   try {
     // The project files are read first, with the key from before, while nothing has changed: a reload meanwhile changes
     // nothing, and a lock changed meanwhile (another device, Lock now) is not changed here. A pull may bring the same one.
     files = await lockFiles.read();
-    if (lockTag() !== tag || lockState() !== was) { paintLock(); return; }
-    before = S.lock;
+    if (!still()) { paintLock(); return; }
     key = await deriveKey(pass, salt);
     lock = { salt, check: await seal({ ok: true }, key) };
-    vault = JSON.stringify(await seal({ chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) }, key));
-  } catch (e) { failed(e); return; }
-  // The lock changed while this was sealed (another device, Lock now): this passphrase was for a lock that is gone. By
-  // its salt: a pull meanwhile brings the same lock as a new object.
-  if (lockTag() !== tag || lockState() !== was) { paintLock(); return; }
-  const old = localStorage.getItem(LS_VAULT);
-  const putBack = () => { try { if (old === null) localStorage.removeItem(LS_VAULT); else localStorage.setItem(LS_VAULT, old); } catch {} };
+    const contents = { chats: app.chats.filter(c => !c.private), projects: app.projects, ...secretsIn(S) };
+    counts = countsOf(contents);
+    vault = JSON.stringify(await seal(contents, key));
+  } catch (e) { failed(isFull(e) ? FULL : 'this browser could not encrypt what it keeps', e); return; }
+  if (!still()) { paintLock(); return; }
+  // Turning it on, the vault takes its place at once: it is read only once the settings hold the lock. A new passphrase
+  // waits beside the vault of now (LS_NEXT), or, when the storage has no room for both, takes its place, and the vault
+  // from before is put back if the change is not made (unless a write of it with the key in hand came meanwhile).
+  const old = (() => { try { return localStorage.getItem(LS_VAULT); } catch { return null; } })();
+  let slot = change ? LS_NEXT : LS_VAULT;
+  const undo = () => {
+    remove(LS_NEXT);
+    try { if (slot === LS_VAULT && localStorage.getItem(LS_VAULT) === vault) { if (old === null) localStorage.removeItem(LS_VAULT); else localStorage.setItem(LS_VAULT, old); } } catch {}
+  };
   try {
-    localStorage.setItem(LS_VAULT, vault);
-    if (localStorage.getItem(LS_VAULT) !== vault) throw new Error('The vault was not kept.');
-  } catch (e) { putBack(); failed(e); return; }
-  // The old key goes, with a write of the vault that was waiting (core/vault.js): nothing is sealed with it any more.
-  const oldKey = app.vaultKey;
-  forgetKey(); app.vaultKey = key; S.lock = lock;
-  if (!saveSettings()) {                                 // the settings could not be kept: the lock is not in place
-    putBack(); forgetKey(); app.vaultKey = oldKey;
-    if (before) S.lock = before; else delete S.lock;
-    saveSettings(); failed({ name: 'QuotaExceededError' }); return;
-  }
-  vaultOpened(vault);
-  localStorage.removeItem(LS_CHATS); localStorage.removeItem(LS_PROJ);
+    try { localStorage.setItem(slot, vault); }
+    catch (e) { if (slot !== LS_NEXT || !isFull(e)) throw e; remove(LS_NEXT); slot = LS_VAULT; localStorage.setItem(slot, vault); }
+    const back = localStorage.getItem(slot);
+    if (back !== vault || countsOf(await unseal(JSON.parse(back), key)) !== counts) throw new Error('The vault read back is not the one written.');
+  } catch (e) { undo(); failed(isFull(e) ? FULL : 'the encrypted copy could not be read back', e); return; }
+  if (!still()) { undo(); paintLock(); return; }
+  // Once the server took it (or at once without an account): the new vault in its place; the old key goes, with a write
+  // of the vault that was waiting (core/vault.js): nothing is sealed with it any more. The settings go without the
+  // secrets, and the readable copies leave this browser. Without an account, settings that cannot be kept leave the lock
+  // as it was (nothing went anywhere); with one, the server has the lock, so the readable copies, which the vault holds,
+  // go first to make room.
+  const oldKey = app.vaultKey, before = S.lock, server = synced();
+  let kept = true;
+  const commit = () => {
+    try { if (localStorage.getItem(LS_VAULT) !== vault) { remove(LS_VAULT); localStorage.setItem(LS_VAULT, vault); } } catch {}
+    slot = LS_VAULT; remove(LS_NEXT);
+    forgetKey(); app.vaultKey = key; S.lock = lock;
+    if (!saveSettings()) {
+      if (!server) { undo(); forgetKey(); app.vaultKey = oldKey; if (before) S.lock = before; else delete S.lock; saveSettings(); kept = false; return; }
+      remove(LS_CHATS); remove(LS_PROJ); saveSettings();
+    }
+    vaultOpened(vault);
+    remove(LS_CHATS); remove(LS_PROJ);
+  };
+  const r = await throughServer(word, { lock, key }, commit, still);
+  if (!r.ok) { undo(); if (r.stop !== 'cancelled' && r.stop !== 'moved') failed(WHY[r.stop] || WHY.refused); paintLock(); return; }
+  if (!kept) { failed(FULL); paintLock(); return; }
   paintLock(); toast('Encryption is on');
   armIdle(true);
   lockFiles.keep(files);
 }
 // Saved passwords are only kept encrypted (core/passwords.js): turning encryption off deletes them, here at once and,
-// through the settings without a lock, on the other devices. The question says how many go, and offers to export them
-// first. They are deleted before the lock goes and the settings are saved, so that none is ever written readable.
+// through the settings without a lock, on the other devices (a device that still holds them drops them when it takes
+// those settings: core/sync.js). The question says how many go, and offers to export them first. With an account the
+// server takes the settings without the lock first, their secrets readable and without the passwords (core/sync.js
+// lockRoute); only then, in this order: the passwords go, the chats, the projects and the settings are written readable,
+// the vault is removed once those writes were kept, and the key goes. So none is ever written readable, and a step that
+// fails before the server took it changes nothing.
 async function turnLockOff() {
   if (lockState() !== 'on') { paintLock(); return; }
   const lock = S.lock, n = itemCount(), server = synced(), all = server ? ' on all your devices' : '';
@@ -164,23 +241,42 @@ async function turnLockOff() {
   if (answer === 'alt') { openSettingsAt('vaultExport'); return; }
   // The lock may have changed while the question was open (another device, the lock when idle). By its salt: a pull
   // meanwhile brings the same lock as a new object.
-  if (answer !== true || lockTag() !== lock.salt || lockState() !== 'on') { paintLock(); return; }
+  const still = () => lockTag() === lock.salt && lockState() === 'on';
+  if (answer !== true || !still()) { paintLock(); return; }
   // The project files are read with the key before it goes (a pull meanwhile may bring the same lock anew).
   const files = await lockFiles.read();
-  if (lockTag() !== lock.salt || lockState() !== 'on') { paintLock(); return; }
-  dropAllPasswords();
-  // As when another device turned it off (core/sync.js): the key goes, with a write of the vault that was waiting, and
-  // the chats are written readable without the private ones.
-  delete S.lock; leaveVault();
-  saveSettings(); paintLock(); toast('Encryption is off');
+  if (!still()) { paintLock(); return; }
+  // The settings keep when that was (passwordsGone): a device that still holds older ones (offline or locked all along)
+  // brings none of them back once encryption is on again (core/sync.js takeKept).
+  const at = Date.now();
+  const r = await throughServer('off', { set: { passwordsGone: at } }, () => offHere(at), still);
+  if (!r.ok) { if (r.stop !== 'cancelled' && r.stop !== 'moved') notDone(CHANGE.off[0], WHY[r.stop] || WHY.refused); paintLock(); return; }
+  paintLock(); toast('Encryption is off');
   lockFiles.keep(files);
+}
+// Encryption goes here (the server took it, or there is none): what was sealed is written readable before the vault
+// goes. A write the storage refuses leaves the vault where it is, so that what it holds is not lost from this browser
+// (the tab holds it all, and sends it up readable); it is sealed and no longer read.
+function offHere(at) {
+  dropAllPasswords();
+  S.passwordsGone = at;
+  delete S.lock;
+  const chats = writeChatsLocal();
+  writeProjectsLocal();
+  const settings = saveSettings();
+  if (chats !== 'none' && settings && !SYNC.storeBehind()) removeVault();
+  forgetKey();
 }
 // The key goes at once: nothing that ends after the click (a check of a key, a pull) is saved or opened with it, and a
 // write of the vault that was waiting is not done. What the app holds is sealed with the key in hand, unless another tab
 // of this browser saved since (core/vault.js lockVault), then put away (showUnlock empties the fields of Settings), and
 // reading aloud stops. The lists of models stay: they are no secret (the settings that can be read hold them), and the
 // models taken from the list of OpenRouter are not asked for again once the app is unlocked.
+// A change of the lock that is on its way to the server ends first (routing): locked in its middle, the app would not
+// know which lock it holds. Once it ended without a lock there is nothing to lock.
 async function lockNow() {
+  while (routing) { try { await routing; } catch {} }
+  if (lockState() !== 'on') { paintLock(); return; }
   stopIdle(); putAway();
   if (reading()) speechSynthesis.cancel();
   await lockVault();
@@ -312,11 +408,12 @@ export const idleSettings = { box: 'setIdle', holds: ['idleLock'], fill: fillIdl
 // The time of the last use (a pointer, a key, the page shown or hidden), and the timer that looks at it once the time
 // chosen could be up. Work that a lock would cut off counts as use for as long as it lasts: a reply being written, an
 // answer asked for outside a reply (app.asking: Compare, a canvas edit), a command that waits for its OK, and reading
-// aloud. The timer then looks again every little while, and the time starts once the work has ended.
+// aloud, and a change of the lock on its way to the server. The timer then looks again every little while, and the time
+// starts once the work has ended.
 let idleTimer = 0, lastUse = Date.now();
 const BUSY_LOOK = 15000;
 const reading = () => 'speechSynthesis' in window && speechSynthesis.speaking;
-const busy = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0 || reading();
+const busy = () => !!app.streaming || app.asking > 0 || app.waiting.size > 0 || reading() || !!routing;
 const idleUp = () => { const m = idleMinutes(); return !!m && lockState() === 'on' && !busy() && Date.now() - lastUse >= m * 60000; };
 function stopIdle() { clearTimeout(idleTimer); idleTimer = 0; }
 // fresh: this is use too (the app was just unlocked, encryption turned on, the time chosen).

@@ -56,6 +56,8 @@ const sameLockAnew = () => phone().editSettings(d => {
   for (const [k] of reversed) delete d[k];
   for (const [k, v] of reversed) d[k] = v;
 });
+// The revision of the settings that the page of u has taken in (or sent), from the notes of its sync.
+const setRevHere = u => u.sl(() => { const k = Object.keys(localStorage).find(n => /\.sync\.v1$/.test(n)), m = k ? JSON.parse(localStorage.getItem(k)) : {}; return Number.isFinite(m.setRev) ? m.setRev : 0; });
 async function chatsOnServer() {
   const j = await serverSync(), seal = await sealing();
   const key = await seal.deriveKey(PASS, j.settings.data.lock.salt), titles = [];
@@ -212,14 +214,14 @@ test('Turn encryption off turns it off also when a pull brought the lock anew wh
   await until('the lock on the server', async () => { await push(ui); const s = await serverSettings(); return !!s && !!s.lock && s.lock.salt === salt; });
   await press(ui, 'Turn encryption off');
   await question(ui);
-  // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in: the lock is the one
-  // the question was asked for, as a new copy.
-  await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
+  // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in (since Release 1 they
+  // are applied path by path, so the lock here stays the very object the question was asked for: the pull is seen by
+  // the revision of the settings this device has taken in).
   await until('the settings of the other device taken in', async () => {
     await push(ui);
-    await sameLockAnew();
+    const sent = await sameLockAnew();
     await ui.sl(() => window.__sl.sync.pull());
-    return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
+    return !!sent && (await setRevHere(ui)) >= sent.rev;
   });
   assert.equal(await ui.sl(s => !!window.__sl.S.lock && window.__sl.S.lock.salt === s, salt), true, 'the same lock');
   // Turn off: encryption is off, and the page says so.
@@ -241,12 +243,12 @@ test('Change passphrase changes it also when a pull brought the lock anew while 
     await security(ui); await press(ui, 'Change passphrase');
     await ui.page.fill('#ed-p1', 'zq-a new passphrase'); await ui.page.fill('#ed-p2', 'zq-a new passphrase'); await ui.page.click('#edSave');
     await until('the key being made', () => ui.sl(() => window.__made > 0), 10000);
-    // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in.
-    await ui.sl(() => { window.__lockAsked = window.__sl.S.lock; });
+    // Meanwhile another device sends its settings, with the same lock, and a pull here takes them in (seen by the
+    // revision of the settings taken in, as in the test before).
     await until('the settings of the other device taken in', async () => {
-      await sameLockAnew();
+      const sent = await sameLockAnew();
       await ui.sl(() => window.__sl.sync.pull());
-      return ui.sl(() => window.__sl.S.lock !== window.__lockAsked);
+      return !!sent && (await setRevHere(ui)) >= sent.rev;
     });
     assert.equal(await ui.sl(s => !!window.__sl.S.lock && window.__sl.S.lock.salt === s, salt), true, 'the same lock');
     await ui.sl(() => window.__open());

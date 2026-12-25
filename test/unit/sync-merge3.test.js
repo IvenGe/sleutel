@@ -342,6 +342,35 @@ test('merge3: four arguments, as the probes call it; null is no base, like UNKNO
   same(r.merge3(null, frozen({ openai: 'a' }), frozen({ openai: 'b' }), r.SETTINGS_SCHEMA, 'keys').asides.map(a => a.path), ['keys.openai']);
 });
 
+/* ================= the saved passwords that turning encryption off deleted ================= */
+
+// Turning encryption off deletes every saved password, here and, through the settings without a lock, on the other
+// devices (ui/lock.js). The settings keep when that was (passwordsGone), so that a device that still holds older ones (it
+// was offline or locked all along, and comes back once encryption is on again) brings none of them back (SYNC entry, the
+// vault page's line of 2b).
+test('passwordsGone: the later of the two times is kept, without an aside, with a base and without one', async () => {
+  const r = await rules();
+  is(r.SETTINGS_SCHEMA('passwordsGone'), 'max');
+  for (const [m, t] of [[5, 9], [9, 5]]) {
+    const x = m3(r, r.UNKNOWN, { theme: 'dark', passwordsGone: m }, { theme: 'dark', passwordsGone: t });
+    same([x.value.passwordsGone, x.asides, x.notes], [9, [], []], `${m} and ${t}, without a base`);
+    const y = m3(r, { passwordsGone: 7 }, { passwordsGone: m }, { passwordsGone: t });
+    is(y.value.passwordsGone, 9, `${m} and ${t}, with a base`);
+  }
+  is(m3(r, r.UNKNOWN, { theme: 'dark' }, { theme: 'dark', passwordsGone: 4 }).value.passwordsGone, 4, 'only on one side');
+  is(m3(r, r.UNKNOWN, { theme: 'dark', passwordsGone: 4 }, { theme: 'dark' }).value.passwordsGone, 4, 'only on the other side');
+});
+
+test('passwordsAfter: the saved passwords from before encryption was turned off are left out, later ones stay', async () => {
+  const r = await rules();
+  const p = frozen({ items: [{ id: 'a', name: 'Shop', updatedAt: 100 }, { id: 'b', name: 'Bank', updatedAt: 200 }, { id: 'c', name: 'Mail', updatedAt: 300 }],
+    gone: [{ id: 'd', at: 150 }, { id: 'e', at: 250 }] });
+  same(r.passwordsAfter(p, 200), { items: [{ id: 'c', name: 'Mail', updatedAt: 300 }], gone: [{ id: 'e', at: 250 }] }, 'what is not later than the time goes');
+  is(r.passwordsAfter(p, undefined), p, 'without a time: as they are');
+  is(r.passwordsAfter(undefined, 200), undefined, 'none: none');
+  same(r.passwordsAfter({ items: [{ id: 'x' }] }, 1), { items: [], gone: [] }, 'an item without a time is from before');
+});
+
 /* ================= the schemas ================= */
 
 // Every key of S the page's code uses: git grep -h -o -P '(?<![A-Za-z0-9_$.])S\.[A-Za-z_$]+' -- web/app | sort -u, at
@@ -353,7 +382,8 @@ const SETTINGS_KEYS = {
   fileHint: 'ui/settings.js', imageModel: 'features/visuals.js', imageModels: 'features/visuals.js: the image models the service listed',
   keys: 'core/settings.js', localKey: 'core/settings.js', localUrl: 'core/settings.js', lock: 'ui/lock.js', look: 'ui/appearance.js', mask: 'features/mask.js',
   maskSeen: 'features/mask.js', maxTokens: 'chat/send.js', memory: 'features/memory.js', model: 'chat/models.js', modelPicked: 'ui/modelmenu.js',
-  models: 'chat/models.js: the model lists fetched here', name: 'ui/settings.js', passwords: 'core/passwords.js', planMode: 'features/plan.js',
+  models: 'chat/models.js: the model lists fetched here', name: 'ui/settings.js', passwords: 'core/passwords.js',
+  passwordsGone: 'ui/lock.js: when encryption was last turned off, which deleted every saved password', planMode: 'features/plan.js',
   planReview: 'features/plan.js', prices: 'features/costs.js: the prices the person wrote', prompts: 'features/prompts.js', provider: 'chat/models.js',
   readLinks: 'features/links.js', research: 'features/web.js', sandbox: 'sandbox/envs.js', saveExtreme: 'features/save-tokens.js',
   saveLocal: 'features/save-tokens.js', saveTokens: 'features/save-tokens.js', saveWeb: 'features/web.js', saved: 'features/save-tokens.js',
@@ -368,7 +398,7 @@ const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto'];
 
 test('SETTINGS_SCHEMA: every S.<key> used in the code has a kind', async () => {
   const r = await rules();
-  const KINDS = ['device', 'lock', 'passwords', 'asides', 'gone', 'text', 'value', 'object', 'list', 'set', 'counter'];
+  const KINDS = ['device', 'lock', 'passwords', 'asides', 'gone', 'text', 'value', 'object', 'list', 'set', 'counter', 'max'];
   for (const key of Object.keys(SETTINGS_KEYS)) assert.ok(KINDS.includes(r.SETTINGS_SCHEMA(key)), `${key} (${SETTINGS_KEYS[key]}) has no kind: it is ${r.SETTINGS_SCHEMA(key)}`);
   for (const [key, kind] of Object.entries(SYNC_KEYS)) is(r.SETTINGS_SCHEMA(key), kind, key);
   // The device keys by name: what a device fetches or decides for itself. Nothing else is device.

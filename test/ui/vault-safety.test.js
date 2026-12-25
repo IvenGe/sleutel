@@ -1051,7 +1051,7 @@ test('a vault that cannot be written leaves encryption off: the toast says why, 
   await a.page.waitForFunction(() => window.__sl && window.__sl.sync && (window.__sl.sync.fresh() || document.getElementById('unlock').open), null, { timeout: 30000 });
   const reloaded = { lock: await a.sl(() => !!window.__sl.S.lock), titles: await kept(), key: await a.sl(() => window.__sl.S.keys.gemini || null) };
   assert.deepEqual({ atOnce, reloaded }, {
-    atOnce: { lock: false, row: 'off', told: 'Browser storage is full, so encryption was not turned on. Export and delete old chats, then try again.', server: false },
+    atOnce: { lock: false, row: 'off', told: 'Encryption could not be turned on: this browser\'s storage is full. Nothing was changed. Export and delete old chats, then try again.', server: false },
     reloaded: { lock: false, titles: before, key },
   });
   await a.sl(() => { delete window.__sl.S.keys.gemini; window.__sl.saveSettings(); });

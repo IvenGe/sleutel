@@ -519,6 +519,7 @@ function schemaOf(rows, strip = p => p) {
 //   asides     what a merge kept aside (S.asides), a union by id; gone the removals of list items (_gone), by list.
 //   text       what a person wrote: theirs stands, mine is kept aside. A key and an address count as written.
 //   value      a switch or a pick: theirs stands. object: key by key. list: items by id. set: mergeSet. counter: added.
+//   max        a time that only ever moves on: the later of the two.
 // A path no row names is merged by what it holds: a string as a text, two objects key by key, two lists of items with an
 // id by id, anything else as a value.
 const SETTINGS_ROWS = [
@@ -527,6 +528,7 @@ const SETTINGS_ROWS = [
   // the models the person took from its catalog, which refreshModels never asks for: a pick, which syncs.
   ['models', 'object'], ['models.openrouter', 'value'], ['models.*', 'device'],
   ['lock', 'lock'], ['vault', 'lock'], ['passwords', 'passwords'], ['asides', 'asides'], ['_gone', 'gone'],
+  ['passwordsGone', 'max'],                                   // when encryption was last turned off (passwordsAfter)
   ['name', 'text'], ['system', 'text'], ['localUrl', 'text'], ['localKey', 'text'], ['prices', 'text'],
   ['apiKey', 'text'],                                         // the key of the first version (core/settings.js moves it)
   ['keys', 'object'], ['keys.*', 'text'],
@@ -636,6 +638,7 @@ function node(st, parts, b, m, t, hasBase) {
   if (hasBase && st.same(m, b)) return whole(st, parts, t, m, t);                         // rule 3
   if (hasBase && st.same(t, b)) return whole(st, parts, m, m, t);                         // rule 4
   if (kind === 'counter') return hasBase ? Math.max(0, num(t) + (num(m) - num(b))) : Math.max(num(m), num(t));   // rule 5
+  if (kind === 'max') return m === undefined ? t : t === undefined ? m : Math.max(num(m), num(t));                // a time that moves on
   if (st.same(m, t) && !(hasBase && counterIn(st, parts, m))) return whole(st, parts, t, m, t);                 // rule 6
   if (m === undefined || t === undefined) return whole(st, parts, m === undefined ? t : m, m, t);               // rule 7
   if (kind === 'object') return object(st, parts, b, m, t, hasBase);                       // rule 8
@@ -1398,6 +1401,16 @@ const contents = (p, forgotten) => JSON.stringify([p.items.map(x => JSON.stringi
 // device forgets it in its own time, and counting it would let two devices whose clocks differ send it to and fro.
 // Neither the order of the lists nor two different versions with the same time count either: on a tie each device
 // keeps its own, and counting it would make both send their own for ever.
+// The saved passwords p without those from before at (S.passwordsGone): turning encryption off deleted every one of them,
+// here and on every device that took the settings without a lock (ui/lock.js). A device that still holds them, because
+// it was offline or locked all along and comes back once encryption is on again, has them kept aside until it is unlocked
+// (core/sync.js takeKept): this keeps them from coming back. An item or a deletion at or before at goes (one without a
+// time counts as older); without a time p is given back as it is.
+export function passwordsAfter(p, at) {
+  if (!Number.isFinite(at) || p === undefined || p === null) return p;
+  const after = x => timeOf(x.updatedAt) > at, later = g => timeOf(g.at) > at, t = tidied(p);
+  return { items: t.items.filter(after), gone: t.gone.filter(later) };
+}
 export function mergePasswords(mine, theirs, now) {
   const here = tidied(mine), there = tidied(theirs), items = new Map(), gone = new Map(), forgotten = new Set();
   for (const x of [...here.items, ...there.items]) { const y = items.get(x.id); if (!y || timeOf(x.updatedAt) > timeOf(y.updatedAt)) items.set(x.id, x); }

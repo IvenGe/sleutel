@@ -10,11 +10,11 @@ import { S, withAgentIds } from './settings.js';
 import { api } from './server.js';
 import { addressIn, forgetDevice, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
-import { forgetKey } from './vault.js';
+import { forgetKey, seal } from './vault.js';
 import { dropLocalCopy, leaveVault, writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
-import { addressesIn, emptySecrets, hasAddresses } from './secrets.js';
+import { addressesIn, emptySecrets, hasAddresses, secretsIn, withoutSecrets } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, baseOf, canon, carriedBack, descends, hasPasswords, keysOfBoth, listIds, lockTag, merge3, mergeChat, mergePasswords, mergesOnKeep,
-  p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
+  passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, secretsOf, secretsToUse, settingsVerdict, signature, syncable,
   syncedSettings, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
@@ -503,12 +503,14 @@ async function relock(theirs, first) {
 // Unlocked after a relock: the secrets this device kept aside come back, under what was put here since. The settings
 // of the server are then taken as on a first sync ('mix'): the keys only this device has stay, and the saved passwords
 // of both are merged. They are written to this browser at once (sealed with the new key), also when that pull fails.
+// The saved passwords kept aside from before encryption was last turned off (S.passwordsGone: they were deleted then, on
+// every device) do not come back.
 function takeKept() {
   if (!kept) return;
   const { keys, passwords, ...rest } = kept;
   kept = null;
   Object.assign(S, rest, { keys: keysOfBoth(keys, S.keys) });
-  if (passwords) S.passwords = mergePasswords(passwords, S.passwords, Date.now()).passwords;
+  if (passwords) S.passwords = mergePasswords(passwordsAfter(passwords, S.passwordsGone), S.passwords, Date.now()).passwords;
   writeSettingsLocal();
 }
 
@@ -837,7 +839,9 @@ async function oldPages() {
 }
 
 // The word a save of the settings carries when the lock here is not the one the server had when this device last saw it
-// (3.3: the server takes a change of the lock only with the word that names it). L1 gives the lock its own route.
+// (3.3: the server takes a change of the lock only with the word that names it). A change of the lock made here with an
+// account goes through its own route first (lockRoute), which notes the lock it set, so that the word is left only for
+// a lock here that the notes do not know as the server's.
 const lockWord = (seen, tag) => (seen === tag ? '' : !seen ? 'on' : !tag ? 'off' : 'change');
 // The proposals whose result goes up with a request of this kind ('chat', 'settings', 'projects'), for p1AfterPush; once
 // one is in meta.legacyDone (the server stored its result), it is no longer carried.
@@ -979,6 +983,15 @@ function run(whole) {
   if (!queued) queued = running.then(() => { const w = queuedWhole; queued = null; queuedWhole = false; return run(w); });
   return queued;
 }
+// A job in the place of a round (the lock's own route): it starts once the round under way and the one asked for after
+// it have ended, and rounds asked for meanwhile run after it. So no pull or push comes between what it sends and what it
+// changes here.
+async function exclusive(job) {
+  for (let r = running || queued; r; r = running || queued) { try { await r; } catch {} }
+  let end;
+  running = new Promise(r => { end = r; });
+  try { return await job(); } finally { running = null; end(); }
+}
 function pull() { if (!on) return Promise.resolve(); if (paused()) { setState('locked'); return Promise.resolve(); } return run(false); }
 function push() { if (!on || paused()) return Promise.resolve(); return run(true); }
 // A chat over the largest the server takes stays in this browser. That is said once per chat, by its name, while the page
@@ -1061,6 +1074,72 @@ function status() {
     lastOk, encrypted: !!S.lock, maxChatMB: maxChatMB(), oldSeen: seen, names };
 }
 
+/* ---- The lock's own route (6.6) ---- */
+
+// A change of the lock made here (ui/lock.js: encryption turned on or off, a new passphrase) reaches the server before
+// anything here changes: the settings as they will be (with next.set, which commit() puts in S too), their secrets
+// sealed under the new key (next: {lock, key}) or readable (turning it off: no lock), labelled with the word that names the change ('on', 'off' or 'change', 3.3) and,
+// once the person chose to go on although an older page was about, force. It takes the place of a round, so that no pull
+// or push comes between the server's answer and what changes here: commit() makes the change here, at once, once the
+// server took it, and every chat then goes up again sealed (or readable) on its base, its signature being another. A
+// conflict (another device saved the settings meanwhile) is merged as a round merges it, and the change goes again on
+// the revision that came; 409 proposals (an older page's work waits on the server) runs a whole round, which merges it,
+// and the change goes again. What it gives:
+//   {ok: true}                     the server took it, and commit() ran
+//   {ask: 'old-pages', oldSeen}    an older page was about lately (409 old-pages): the person is asked, and it is sent
+//                                  again with force, or not at all
+//   {stop: why, ...}               nothing was taken and nothing here changed. why: 'offline' (no answer), 'expired' (the
+//                                  session ended), 'lock' (the account's lock is another one now: fp), 'sync2',
+//                                  'proposals' (older pages' work waits that this device cannot merge: n), 'conflict'
+//                                  (the settings kept changing elsewhere), 'moved' (the lock here changed meanwhile, or
+//                                  the app was locked), 'refused' (any other answer: status)
+const ROUTE_WORDS = ['on', 'off', 'change'];
+function lockRoute(word, next = {}, commit = () => {}) {
+  if (!ROUTE_WORDS.includes(word)) return Promise.reject(new TypeError('not a word of the lock: ' + word));
+  return exclusive(async () => {
+    const from = lockTag(S), key = app.vaultKey, moved = () => paused() || lockTag(S) !== from || app.vaultKey !== key;
+    let n;
+    for (let pass = 0; pass < 4; pass++) {
+      // The settings as they will be once the change is made here: those of now, with the new lock or without one.
+      const s = { ...S, ...(isObj(next.set) ? next.set : {}) };
+      if (next.lock) s.lock = next.lock; else delete s.lock;
+      const tag = lockTag(s), view = syncedSettings(s), sig = signature(tag, view);
+      const data = next.lock ? { ...withoutSecrets(view), vault: await seal(secretsIn(s), next.key) } : view;
+      if (moved()) return { stop: 'moved' };
+      const base = Number.isFinite(meta.setRev) ? meta.setRev : 0;
+      let answer;
+      try { answer = await answerOf('PUT', '/settings', { pv: 1, tab: TAB, base, data, lock: word, ...(next.force ? { force: true } : {}) }); }
+      catch { return { stop: 'offline' }; }
+      const b = isObj(answer.body) ? answer.body : {};
+      if (answer.status === 200 && Number.isFinite(b.rev)) {
+        Object.assign(meta, { setRev: b.rev, set: sig, lockSeen: tag, setIds: listIds(view, SETTINGS_SCHEMA) });
+        if (halted && halted.why === 'lock') halted = null;
+        saveMeta();
+        commit();
+        schedule(0);
+        return { ok: true };
+      }
+      if (answer.status === 401) return { stop: 'expired' };
+      if (answer.status !== 409) return { stop: 'refused', status: answer.status };
+      if (b.error === 'old-pages') return { ask: 'old-pages', oldSeen: Number.isFinite(b.oldSeen) ? b.oldSeen : null };
+      if (b.error === 'lock') return { stop: 'lock', fp: typeof b.lock === 'string' ? b.lock : '' };
+      if (b.error === 'sync2') return { stop: 'sync2' };
+      if (b.error === 'conflict') { if (!(await fetchDocs()) || moved()) return { stop: 'moved' }; continue; }
+      if (b.error !== 'proposals') return { stop: 'refused', status: 409 };
+      n = b.n;
+      try { await wholeRound(); } catch (e) { return { stop: e.auth ? 'expired' : 'offline' }; }
+      if (moved()) return { stop: 'moved' };
+    }
+    return n === undefined ? { stop: 'conflict' } : { stop: 'proposals', n };
+  });
+}
+// How many deleted chats the server keeps readable in the trash of this account (/api/me trash.plain), which turning
+// encryption on removes. Throws when the server cannot be reached.
+async function plainTrash() {
+  const me = await api('GET', '/me'), n = isObj(me) && isObj(me.trash) ? me.trash.plain : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 // SYNC.api: a call to the server for the parts of the app. Reads of /sync and writes to /batch made through it carry
 // the label of Release 1 with an id of their own (API_TAB), so that what they read is never the engine's own "same" and
 // the server never keeps them aside as an old page's proposals; every other route goes as it is.
@@ -1078,7 +1157,8 @@ function labelled(method, path, body, signal) {
 // many of them wait for a lock this device does not have (held). status: what the status line is made of (statusOf).
 // storeBehind: the storage of this browser refused the last write of a part of its copy (core/save.js says so).
 // changed: chats were changed here in place (core/save.js saveChats: the ids, or none for any chat), so that only those
-// are signed anew.
+// are signed anew. lockRoute: a change of the lock made here goes to the server first (ui/lock.js); plainTrash: how many
+// deleted chats the server keeps readable, which turning encryption on removes.
 export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, changed: chatsChanged, on: () => on, state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
-  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status };
+  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash };
