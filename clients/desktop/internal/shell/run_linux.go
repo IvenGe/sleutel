@@ -421,10 +421,11 @@ func (r *Runner) end(js []*job) map[int]bool {
 	}
 	skip := r.skipLocked()
 	r.mu.Unlock()
+	killed := map[*job]bool{}
 	defer func() {
 		r.mu.Lock()
 		for _, j := range js {
-			if j.sentinel > 0 {
+			if j.sentinel > 0 && !killed[j] {
 				j.ending = false // it runs on (what is left under it would not die): its end is no longer the client's doing
 			}
 		}
@@ -479,9 +480,10 @@ func (r *Runner) end(js []*job) map[int]bool {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if len(r.all(vs, skip)) == 0 {
-		for _, v := range vs {
+		for i, v := range vs {
 			if v.sentinel > 0 {
 				if job, o := sentinelOf(v.sentinel); v.mine || (job == v.id && o == r.owner()) {
+					killed[js[i]] = true
 					syscall.Kill(v.sentinel, syscall.SIGKILL)
 				}
 			}
