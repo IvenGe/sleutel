@@ -97,3 +97,18 @@ test('P1 on the page\'s rules: the named history 107580 keeps every promise', ()
   }
   assert.deepEqual(broken, []);
 });
+
+// Found by the same repair's run over fresh histories (sim.mjs 24000 128001), kept checked by seed. Seen failing on
+// a730b65 and on this branch before the history counted it: 'seed 136915: lost: <136915.31>'. Not a fault of the page's
+// rules: the known limit of a server put back from a backup (a tombstone carries no base), reached through a delete that
+// device A made in its tab before its own write's answer came. The backup held that write; after the restore, A's pull
+// brought it as A's own, which gave the delete the backup's revision, and the server took it over B's rename that B had
+// acknowledged before the restore and not sent again yet. The history now counts that form of the limit too (sim.mjs, the
+// restore), as it counts the others (restoreDeletes).
+test('P1 on the page\'s rules: the named history 136915 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [136915]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});
