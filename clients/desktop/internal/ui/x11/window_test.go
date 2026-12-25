@@ -126,7 +126,21 @@ func open(t *testing.T) (*Display, chan Shown) {
 	}
 	t.Cleanup(d.Close)
 	shown := make(chan Shown, 4)
-	d.OnShown = func(s Shown) { shown <- s }
+	// The window tells of every new word it draws, and a test may not read them all: the hook never makes the window
+	// wait (that would stop it, and a test of it would pass for nothing), and keeps the newest when the channel is full.
+	d.OnShown = func(s Shown) {
+		for {
+			select {
+			case shown <- s:
+				return
+			default:
+				select {
+				case <-shown:
+				default:
+				}
+			}
+		}
+	}
 	return d, shown
 }
 

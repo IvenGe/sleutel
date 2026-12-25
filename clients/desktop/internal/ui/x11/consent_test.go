@@ -338,6 +338,7 @@ func TestThePersonsOwnKeysAllowWithTheWordTheWindowShows(t *testing.T) {
 
 // Another program that reads the word off the screen and changes the keyboard map before each of the person's keys,
 // so that whatever key they press reads as the next letter, gets nothing: a change of the map starts the word again.
+// The window then still answers: Escape says No (a window that had stopped would pass the first check for nothing).
 func TestTheWordMadeOfKeysAnotherProgramRemappedAllowsNothing(t *testing.T) {
 	d, shown := open(t)
 	asPerson(d)
@@ -367,8 +368,12 @@ func TestTheWordMadeOfKeysAnotherProgramRemappedAllowsNothing(t *testing.T) {
 		time.Sleep(60 * time.Millisecond)
 	}
 	s.tap(symSpace)
-	if got := answerOf(answer, 3*time.Second); got == "once" {
-		t.Errorf("a key that another program made read as each letter of the word in turn allowed once")
+	if got := answerOf(answer, 1500*time.Millisecond); got != "(no answer)" {
+		t.Fatalf("a key that another program made read as each letter of the word in turn answered %s", got)
+	}
+	s.tap(symEscape)
+	if got := answerOf(answer, 3*time.Second); got != "no" {
+		t.Errorf("Escape after the remapped keys answered %s, not no: the window no longer answers", got)
 	}
 }
 
