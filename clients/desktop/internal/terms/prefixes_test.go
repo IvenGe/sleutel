@@ -223,3 +223,30 @@ func TestTheValueOfAnOptionThatRunsItIsWhatItRunsAlsoAfterAnEqualsSign(t *testin
 		t.Errorf("the refusal of env --split-string=flock /tmp/l: %q", v.Text)
 	}
 }
+
+// bash, sh, dash and zsh read every letter of a word of options, whether it starts with - or with +, and take one word
+// for each o or O among its letters: "bash +oo pipefail errexit" unsets two options and then runs whatever follows them.
+// Before, a word that starts with + was taken for one option the client did not know, and a letter on no list (bash's
+// -k, dash's -V and -I, zsh's -G) ended the reading of its word, so these prefixes were taken for 24 hours. Now a word
+// that starts with + is read as one that starts with - (a shell reads a letter alike with either sign: "bash +c make"
+// runs make), a letter on no list may take the next word or not and the letters after it are read on in both readings,
+// and bash's -k and the -V, -I and -q of sh, dash and ash are flags.
+func TestShellOptionsAreReadLetterByLetterWithEitherSign(t *testing.T) {
+	checkVerdicts(t, []verdictCase{
+		{"bash", "bash +oo pipefail errexit", "refuse", false}, {"bash", "bash +ooo pipefail errexit nounset", "refuse", false},
+		{"bash", "bash +Oo extglob pipefail", "refuse", false}, {"bash", "sh +oo errexit nounset", "refuse", false},
+		{"bash", "bash -koo pipefail errexit", "refuse", false}, {"bash", "sh -Voo errexit nounset", "refuse", false},
+		{"bash", "sh -Ioo errexit nounset", "refuse", false}, {"bash", "dash -Voo errexit nounset", "refuse", false},
+		{"bash", "ash -qoo errexit nounset", "refuse", false}, {"bash", "zsh -Goo a b", "refuse", false},
+		{"bash", "bash -Doo pipefail errexit", "refuse", false}, {"bash", "nice bash +oo pipefail errexit", "refuse", false},
+		{"bash", "env bash -koo pipefail errexit", "refuse", false}, {"bash", "bash +o pipefail", "refuse", false},
+		{"bash", "bash -oo pipefail errexit", "refuse", false}, {"bash", "bash +ko pipefail", "refuse", false},
+		// With what they run named they are taken, and read as the shell reads them.
+		{"bash", "bash +oo pipefail errexit build.sh", "ok", false}, {"bash", "bash -koo pipefail errexit build.sh", "ok", false},
+		{"bash", "bash -kc make", "warn", false}, {"bash", "bash +c make", "warn", false}, {"bash", "bash +ex build.sh", "ok", false},
+		{"bash", "sh -Vc make", "warn", false}, {"bash", "dash -Ie build.sh", "ok", false}, {"bash", "bash +oo pipefail errexit sh", "refuse", false},
+	})
+	if v := VerdictOf("bash +oo pipefail errexit", "bash"); v.Text != "“bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”." {
+		t.Errorf("the refusal of bash +oo pipefail errexit: %q", v.Text)
+	}
+}

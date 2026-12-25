@@ -205,42 +205,51 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 		}
 	}
 	var walk func(pos, need int, ended bool)
-	// shortOptions reads words[pos], short options run together (-oL, -iu, -lc), letter by letter. A letter under Flags
-	// is followed by the next letter; one under Runs by what it runs: the rest of the word (getopt) or the next word. One
-	// under Values takes a value: getopt's way the rest of the word or, when it is the last letter, the next word; the
-	// shells' way the next word, one for each such letter, and the letters after it are read on (bash -oe pipefail X
-	// runs X). A letter the entry does not know may take the next word or not, as such an option may.
+	// shortOptions reads words[pos], short options run together (-oL, -iu, -lc, and in the shells +oo), letter by letter,
+	// each letter as its option with a - in front: a shell reads a letter alike with either sign (bash +c make runs
+	// make). A letter under Flags is followed by the next letter; one under Runs by what it runs: the rest of the word
+	// (getopt) or the next word. One under Values takes a value: getopt's way the rest of the word or, when it is the last
+	// letter, the next word; the shells' way the next word, one for each such letter, and the letters after it are read
+	// on (bash -oe pipefail X runs X). A letter the entry does not know may be a flag, and the letters after it are read
+	// on, or take a value as one under Values does; every reading counts (bash -Doo pipefail errexit, -D being on no
+	// list, runs what follows errexit or the word after it). The words after this one start at lo, or in the shells at
+	// any place from lo to hi, one further for each letter the entry does not know.
 	shortOptions := func(pos, need int) {
-		w, next := words[pos], pos+1
+		w, lo, hi := words[pos], pos+1, pos+1
 		for k := 1; k < len(w); k++ {
 			o, rest := "-"+w[k:k+1], w[k+1:]
 			switch {
+			case has(e.Runs, o) && rest != "" && e.Clusters == "getopt":
+				runsValue(pos, rest)
+				return
 			case has(e.Runs, o):
-				if rest != "" && e.Clusters == "getopt" {
-					runsValue(pos, rest)
-				} else if next < len(words) && names(words[next]) {
-					found[reading{at: next}] = true
-				} else {
-					missing = true
+				for next := lo; next <= hi; next++ {
+					if next < len(words) && names(words[next]) {
+						found[reading{at: next}] = true
+					} else {
+						missing = true
+					}
 				}
+				return
+			case has(e.Values, o) && e.Clusters == "getopt":
+				if rest == "" {
+					lo++
+				}
+				walk(lo, need, false)
 				return
 			case has(e.Values, o):
-				if e.Clusters == "getopt" {
-					if rest == "" {
-						next++
-					}
-					walk(next, need, false)
-					return
-				}
-				next++
+				lo, hi = lo+1, hi+1
 			case has(e.Flags, o):
-			default:
-				walk(next, need, false)
-				walk(next+1, need, false)
-				return
+			case e.Clusters == "getopt": // its value is the rest of the word or the next word; as a flag, the next letter is read
+				walk(lo, need, false)
+				walk(lo+1, need, false)
+			default: // the shells': it takes the next word or none, and the next letter is read either way
+				hi++
 			}
 		}
-		walk(next, need, false)
+		for next := lo; next <= hi; next++ {
+			walk(next, need, false)
+		}
 	}
 	walk = func(pos, need int, ended bool) {
 		s := state{pos, need, ended}
@@ -270,8 +279,8 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 				runsValue(pos, w[strings.Index(w, "=")+1:]) // env --split-string=make runs make
 			case strings.Contains(w, "=") || has(e.Flags, w) || (e.Numbers && niceness.MatchString(w)):
 				walk(pos+1, need, false)
-			case e.Clusters != "" && family(shell) == "posix" && len(w) > 2 && w[0] == '-' && w[1] != '-':
-				shortOptions(pos, need)
+			case e.Clusters != "" && family(shell) == "posix" && len(w) > 1 && w[1] != '-' && (w[0] == '-' || e.Clusters == "shell"):
+				shortOptions(pos, need) // -oL, -lc; in the shells also +oo
 			default: // an option the entry does not know may take the next word or not
 				walk(pos+1, need, false)
 				walk(pos+2, need, false)

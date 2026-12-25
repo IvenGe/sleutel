@@ -226,17 +226,21 @@ program's entry under `wrappers`:
   one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
   also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none; any other option may take the
   next word or not, and both readings count. Under `clusters`, in bash, sh, zsh and fish, a word that starts with one
-  `-` and holds more than one letter is short options run together, read letter by letter: a letter whose option (`-x`)
-  is under `flags` is followed by the next letter; one under `runs` by what it runs, the rest of the word (`getopt`,
-  `env -Smake`) or else the next word; one under `values` by its value. `getopt` (the GNU, util-linux and other getopt
-  readers) takes as the value the rest of the word or, when the letter is the last, the next word (`stdbuf -oL make`,
-  `env -iu HOME make`); `shell` (the shells) takes the next word, one for each such letter, and reads the letters after
-  it on (`bash -oe pipefail build.sh` runs build.sh). A letter under no list makes the word an option the entry does
-  not know. Under `numbers` (`nice`) a word `-10`, `--10` or `-+10` is an option without a value. `--` ends the
-  options. Then come as many words as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration;
-  one for `chroot`, `taskset`, `chrt`, `sg`, `faketime`, `lckdo`, `runcon` and `setarch`, whose architecture comes
-  first; its links named for an architecture, as `linux64` or `x86_64`, take none), and the first word after them that
-  names something (it is no option and no number or duration) is what it runs, read as a program of its own from there.
+  `-` and a letter (under `shell` also one that starts with `+`: `bash +oo pipefail errexit` unsets two options) is short
+  options run together, read letter by letter, each letter as its option with `-` (a shell reads a letter alike with
+  either sign: `bash +c make` runs make): a letter whose option (`-x`) is under `flags` is followed by the next letter;
+  one under `runs` by what it runs, the rest of the word (`getopt`, `env -Smake`) or else the next word; one under
+  `values` by its value. `getopt` (the GNU, util-linux and other getopt readers) takes as the value the rest of the word
+  or, when the letter is the last, the next word (`stdbuf -oL make`, `env -iu HOME make`); `shell` (the shells) takes the
+  next word, one for each such letter, and reads the letters after it on (`bash -oe pipefail build.sh` runs build.sh). A
+  letter under no list may be a flag, followed by the next letter, or take a value: under `getopt` the rest of the word
+  or the next word, under `shell` the next word with the letters after it read on; every reading counts (`bash -Doo
+  pipefail errexit`, with `-D` on no list, runs what follows `errexit` or the word after it: `refuse`). Under `numbers`
+  (`nice`) a word `-10`, `--10` or `-+10` is an option without a value. `--` ends the options. Then come as many words
+  as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration; one for `chroot`, `taskset`,
+  `chrt`, `sg`, `faketime`, `lckdo`, `runcon` and `setarch`, whose architecture comes first; its links named for an
+  architecture, as `linux64` or `x86_64`, take none), and the first word after them that names something (it is no
+  option and no number or duration) is what it runs, read as a program of its own from there.
 - A word that holds `=` in that place is the program it runs as well (`nice ./a=b/xterm ls` runs that xterm), with two
   exceptions: a program under `assigns` (`env`, `sudo`) sets a variable with every such word and passes it over
   (`env FOO=1 make` runs make), and one under `evaluates` (`eval`, `watch`, `time`, `sg`, `firejail`: what follows is

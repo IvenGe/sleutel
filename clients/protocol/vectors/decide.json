@@ -2555,6 +2555,134 @@
    "shell": "bash",
    "prefix": "env --split-string=ls",
    "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +oo pipefail errexit",
+   "verdict": "refuse",
+   "text": "“bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +ooo pipefail errexit nounset",
+   "verdict": "refuse",
+   "text": "“bash +ooo pipefail errexit nounset” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +Oo extglob pipefail",
+   "verdict": "refuse",
+   "text": "“bash +Oo extglob pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh +oo errexit nounset",
+   "verdict": "refuse",
+   "text": "“sh +oo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -koo pipefail errexit",
+   "verdict": "refuse",
+   "text": "“bash -koo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +ko pipefail",
+   "verdict": "refuse",
+   "text": "“bash +ko pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh -Voo errexit nounset",
+   "verdict": "refuse",
+   "text": "“sh -Voo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh -Ioo errexit nounset",
+   "verdict": "refuse",
+   "text": "“sh -Ioo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "dash -Voo errexit nounset",
+   "verdict": "refuse",
+   "text": "“dash -Voo errexit nounset” runs whatever it is given. Name what it runs too, as “dash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ash -qoo errexit nounset",
+   "verdict": "refuse",
+   "text": "“ash -qoo errexit nounset” runs whatever it is given. Name what it runs too, as “ash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "zsh -Goo a b",
+   "verdict": "refuse",
+   "text": "“zsh -Goo a b” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -Doo pipefail errexit",
+   "verdict": "refuse",
+   "text": "“bash -Doo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice bash +oo pipefail errexit",
+   "verdict": "refuse",
+   "text": "“nice bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “nice bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env bash -koo pipefail errexit",
+   "verdict": "refuse",
+   "text": "“env bash -koo pipefail errexit” runs whatever it is given. Name what it runs too, as “env bash build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +oo pipefail errexit sh",
+   "verdict": "refuse",
+   "text": "“bash +oo pipefail errexit sh” runs whatever it is given. Name what it runs too, as “bash +oo pipefail errexit sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -kc make",
+   "verdict": "warn",
+   "text": "“bash -kc make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +c make",
+   "verdict": "warn",
+   "text": "“bash +c make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sh -Vc make",
+   "verdict": "warn",
+   "text": "“sh -Vc make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +oo pipefail errexit build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash -koo pipefail errexit build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "bash +ex build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "dash -Ie build.sh",
+   "verdict": "ok"
   }
  ],
  "decide": [

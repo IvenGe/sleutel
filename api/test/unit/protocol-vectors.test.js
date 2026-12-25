@@ -68,10 +68,10 @@ const programAt = (words, shell) => { let k = 0; while (k < words.length && assi
 // or null for a reading in which nothing stands there. An option under runs is followed by what it runs, or runs its
 // value when it is written with one (env --split-string=make; a value that names nothing, as in env -S-i, does not say
 // what it runs); one under values takes the next word (also when it is under flags too), one under flags or holding =
-// does not; any other may take the next word or not, and both readings count. Under clusters a word of short options run together is read letter
-// by letter (getopt's way or the shells'), and under numbers -10 is an option without a value. -- ends the options
-// (unless the program permutes), then come the operands, and the first word after them that names something is the
-// program. A word that holds = is the program too, unless the program sets a variable with it (assigns: env, sudo) or
+// does not; any other may take the next word or not, and both readings count. Under clusters a word of short options
+// run together is read letter by letter (getopt's way or the shells', which read +oo as -oo), and under numbers -10 is
+// an option without a value. -- ends the options (unless the program permutes), then come the operands, and the first
+// word after them that names something is the program. A word that holds = is the program too, unless the program sets a variable with it (assigns: env, sudo) or
 // gives what follows to a shell, which does so with NAME=value (evaluates: eval, watch); in PowerShell and cmd it is
 // passed over. A program that permutes takes its options anywhere on the line: only a word after an option under runs
 // is what it runs.
@@ -85,31 +85,36 @@ function programsOf(words, from, shell, e) {
   // when it names something; one that names nothing is read again by the program as its own words (env -S-i is env -i)
   // or holds no program at all.
   const runsValue = (pos, value) => found(value && names(value) ? { at: pos, rest: value } : null);
-  // A word of short options run together, letter by letter: a letter under flags is followed by the next letter, one
-  // under runs by what it runs (the rest of the word, getopt's way, or the next word), one under values by its value:
-  // getopt's way the rest of the word or, when it is the last letter, the next word; the shells' way the next word, one
-  // for each such letter, the letters after it being read on. A letter the entry does not know may take the next word or not.
+  // A word of short options run together (in the shells also one that starts with +: they read a letter alike with
+  // either sign), letter by letter, each as its option with a - in front: a letter under flags is followed by the next
+  // letter, one under runs by what it runs (the rest of the word, getopt's way, or the next word), one under values by
+  // its value: getopt's way the rest of the word or, when it is the last letter, the next word; the shells' way the next
+  // word, one for each such letter, the letters after it being read on. A letter the entry does not know may be a flag,
+  // the letters after it being read on, or take a value as one under values does, and every reading counts: the words
+  // after this one then start anywhere from lo to hi.
   const shortOptions = (pos, need) => {
     const w = words[pos];
-    let next = pos + 1;
+    let lo = pos + 1, hi = pos + 1;
     for (let k = 1; k < w.length; k++) {
       const o = '-' + w[k], rest = w.slice(k + 1);
       if (has(e.runs, o)) {
         if (rest && e.clusters === 'getopt') runsValue(pos, rest);
-        else found(next < words.length && names(words[next]) ? { at: next } : null);
+        else for (let next = lo; next <= hi; next++) found(next < words.length && names(words[next]) ? { at: next } : null);
         return;
       }
       if (has(e.values, o)) {
-        if (e.clusters === 'getopt') return walk(rest ? next : next + 1, need, false);
-        next++;
+        if (e.clusters === 'getopt') return walk(rest ? lo : lo + 1, need, false);
+        lo++;
+        hi++;
         continue;
       }
       if (has(e.flags, o)) continue;
-      walk(next, need, false);
-      walk(next + 1, need, false);
-      return;
+      if (e.clusters === 'getopt') {
+        walk(lo, need, false); // its value is the rest of the word or the next word, or as a flag it takes none
+        walk(lo + 1, need, false);
+      } else hi++; // the shells': it may take the next word, or none
     }
-    walk(next, need, false);
+    for (let next = lo; next <= hi; next++) walk(next, need, false);
   };
   const walk = (pos, need, ended) => {
     const key = `${pos} ${need} ${ended}`;
@@ -123,7 +128,7 @@ function programsOf(words, from, shell, e) {
       if (has(e.values, w)) return walk(pos + 2, need, false);
       if (w.includes('=') && has(e.runs, w.slice(0, w.indexOf('=')))) return runsValue(pos, w.slice(w.indexOf('=') + 1));
       if (w.includes('=') || has(e.flags, w) || (e.numbers && /^-[-+]?[0-9]+$/.test(w))) return walk(pos + 1, need, false);
-      if (e.clusters && familyOf(shell) === 'posix' && /^-[^-]./.test(w)) return shortOptions(pos, need);
+      if (e.clusters && familyOf(shell) === 'posix' && (/^-[^-]/.test(w) || (e.clusters === 'shell' && /^\+[^-]/.test(w)))) return shortOptions(pos, need);
       walk(pos + 1, need, false);
       walk(pos + 2, need, false);
       return;
@@ -354,6 +359,16 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     ['env -S-Ssh', 'refuse'], ['env -S-i', 'refuse'], ['env --split-string=ls', 'ok']]) {
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
+  // The shells read a word of options that starts with + as one that starts with - (bash +oo pipefail errexit takes two
+  // words), a letter on no list may take the next word or not and the letters after it are read on in both readings, and
+  // bash's -k and the -V, -I and -q of sh, dash and ash are flags.
+  for (const [prefix, verdict] of [['bash +oo pipefail errexit', 'refuse'], ['bash -koo pipefail errexit', 'refuse'], ['sh -Voo errexit nounset', 'refuse'],
+    ['dash -Voo errexit nounset', 'refuse'], ['zsh -Goo a b', 'refuse'], ['nice bash +oo pipefail errexit', 'refuse'], ['bash -kc make', 'warn'], ['bash +c make', 'warn'],
+    ['bash +oo pipefail errexit build.sh', 'ok']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
+  for (const k of ['-k', '+k']) assert.ok(ra.wrappers.bash.flags.includes(k), 'bash ' + k);
+  for (const sh of ['sh', 'dash', 'ash', 'hush']) for (const k of ['-V', '+V', '-I', '+I', '-q', '+q']) assert.ok(ra.wrappers[sh].flags.includes(k), `${sh} ${k}`);
   // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
   // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
   for (const [prefix, verdict] of [['stdbuf -oL make', 'warn'], ['bash -lc make', 'warn'], ['env -uHOME make', 'warn'], ['env -iu HOME make', 'warn'], ['env -iu HOME', 'refuse'],
