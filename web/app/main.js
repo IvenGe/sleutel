@@ -77,6 +77,7 @@ import { glanceSettings } from './features/glance.js';
 import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
 import { archivedSettings } from './features/archived.js';
 import { asidesSettings } from './ui/asides.js';
+import { trashSettings } from './features/trash.js';
 import { paintMoving, storageSettings } from './features/storage-page.js';
 import { passwordsSettings, vaultSettings } from './features/vault.js';
 import { vaultMoveSettings } from './features/vault-import.js';
@@ -189,10 +190,10 @@ setSettingsPages([
     sections: [{ heading: null, parts: [vaultSettings] }, { heading: 'Sandbox secrets', parts: [secretsSettings] }, { heading: null, parts: [passwordsSettings] },
       { heading: 'Move to and from other password managers', parts: [vaultMoveSettings] }] },
   { id: 'data', group: DATA, label: 'Data controls', icon: I.archive, desc: 'Shared links, archive, export, delete',
-    intro: 'Shared links, archived chats, what a sync kept aside, backups and deleting your chats.',
+    intro: 'Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.',
     sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] },
       { heading: 'Kept aside', desc: 'Settings and projects that another device’s copy replaced when the two were merged. Use puts a value back on every device; Dismiss drops it. A chat shows its own next to its title.', parts: [asidesSettings] },
-      { heading: 'Your chats', parts: ['exportBtn'] }] },
+      { heading: 'Your chats', parts: ['exportBtn', trashSettings] }] },
   { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
     intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
     sections: [{ heading: null, parts: [storageSettings] }] },

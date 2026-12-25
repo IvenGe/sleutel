@@ -203,10 +203,11 @@ test('Settings: the pages in their groups and what stands on each', async () => 
     ['Data & privacy › {lock} Passwords & keys', 'Passwords & keys: Every key and password Sleutel keeps, in one place. Never sent to an AI service.', '#setVault',
       '## Sandbox secrets: #setSecrets', '#setPasswords',
       '## Move to and from other password managers: #setVaultMove', foot],
-    // What a sync kept aside of the settings and the projects (ui/asides.js, SYNC-DESIGN 5.3), between the archive and the backups.
-    ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, what a sync kept aside, backups and deleting your chats.', '## Shared links: #setShares', '## Archived chats: #setArchived',
+    // What a sync kept aside of the settings and the projects (ui/asides.js, SYNC-DESIGN 5.3), between the archive and the backups;
+    // the chats deleted on any device, which the server keeps in its trash, under the backups (features/trash.js, 3.4 Trash).
+    ['Data & privacy › {archive} Data controls', 'Data controls: Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.', '## Shared links: #setShares', '## Archived chats: #setArchived',
       '## Kept aside (Settings and projects that another device’s copy replaced when the two were merged. Use puts a value back on every device; Dismiss drops it. A chat shows its own next to its title.): #setAsides',
-      '## Your chats: .set-rows #exportBtn-n #exportBtn-d', foot],
+      '## Your chats: .set-rows #exportBtn-n #exportBtn-d, #setTrash', foot],
     ['Data & privacy › {storage} Storage', 'Storage: How much this browser and the Sleutel server keep for Sleutel, and what takes the space.', '#setStorage', foot],
     ['Data & privacy › {globe} Account', 'Account: Your account and sync between devices.', '## Account: #acctField', foot],
   ]);

@@ -1325,6 +1325,16 @@ p.vm-key{line-height:1.45}
 .aside-detail .aside-why{margin-top:2px;font-size:var(--fs-xs)}
 .aside-pop .list-empty:focus,#setAsides .list-empty:focus{outline:none}
 .aside-pop .list-empty:focus-visible,#setAsides .list-empty:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
+/* Deleted chats (features/trash.js), in the panel opened from Settings › Data controls. Once the last row has gone, the
+   line that says the list is empty takes the focus. On a phone a row takes two lines, as a shared link does: the chat and
+   when it was deleted over the whole width, Restore and Delete for good under it. */
+#trashBox .list-empty:focus{outline:none}
+#trashBox .list-empty:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
+#trashAgain{margin-top:2px}
+@media (max-width:560px){
+  .trash-list .set-list .pn-row{grid-template-columns:minmax(0,1fr);grid-template-areas:'main' 'acts';row-gap:6px}
+  .trash-list .set-list .pn-acts{justify-content:flex-start}
+}
 
 </style>
 </head>
@@ -1631,6 +1641,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/features/notify.js">
 <link rel="modulepreload" href="/app/features/storage-page.js">
 <link rel="modulepreload" href="/app/features/archived.js">
+<link rel="modulepreload" href="/app/features/trash.js">
 <link rel="modulepreload" href="/app/features/vault.js">
 <link rel="modulepreload" href="/app/features/vault-import.js">
 <link rel="modulepreload" href="/app/features/vault-formats.js">

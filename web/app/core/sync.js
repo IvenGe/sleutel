@@ -8,6 +8,7 @@ import { ACCT, LS_SYNC, read } from './storage.js';
 import { app, chatBusy } from './app.js';
 import { S, withAgentIds } from './settings.js';
 import { api } from './server.js';
+import { uid } from './dom.js';
 import { addressIn, forgetDevice, keptAccounts, ownMarkGone, settled, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { seal } from './vault.js';
@@ -1058,6 +1059,7 @@ async function pushChats() {
         data.push(await wireChat(wire(c))); sent.push(id);
       }
       if (paused() || lockTag(S) !== tag) return false;     // locked, or the lock changed, while sealing: nothing goes
+      if (step.del.length) noteTab();
       const answer = await answerOf('POST', '/batch', { pv: 1, tab: TAB, put: data, base: step.base, del: step.del, done: step.done });
       // The proposals of older pages whose merge this batch carries go into meta.legacyDone once their chat has its
       // revision (p1AfterPush): the next batch names them done, never this one.
@@ -1324,6 +1326,69 @@ async function plainTrash() {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/* ---- A chat back from the server's trash (SYNC-DESIGN 3.4 Trash; features/trash.js) ---- */
+
+// The server's trash names a delete by the tab that sent it ('p1:' + its id). The notes keep the last 50 tabs of this
+// browser that sent deletes (tabs), so that Settings › Data controls › Deleted chats can say which were made on this
+// device, also after a reload; the tabs of this page load are among them.
+function noteTab() { const t = Array.isArray(meta.tabs) ? meta.tabs.filter(x => typeof x === 'string' && x !== TAB) : []; meta.tabs = [...t, TAB].slice(-50); }
+const tabsHere = () => new Set([...(Array.isArray(meta.tabs) ? meta.tabs : []), TAB, API_TAB]);
+// A chat as it was deleted (opened from the trash), back here and on every device: a put on its id with base the
+// revision of its tombstone, which the server takes as the chat's next version (a restore is a fetch followed by a normal
+// push; the server never merges). When that id is in use again (the chat came back meanwhile or was made anew, a chat of
+// that id is here, or a delete of it waits here) it comes back as a new chat, with an id of its own. It goes up as a job
+// in the place of a round (exclusive), so that no pull takes its tombstone against it in between, and it is put here only
+// once the server has it: a restore that did not reach the server changes nothing. prepare(chat): what the caller makes
+// of the chat once its new id is known (its files on the server copied to that id: core/stored.js copyRefs); it gives
+// the chat to send. Gives {id, asNew, chat} once the server has it, or {why}: 'off' (no sync), 'locked' (locked, the lock
+// asked about or refused, or the account's lock is not this device's), 'offline', 'expired', 'too-big', 'lock' (refused
+// for its lock), 'sync2' or 'refused'.
+function restore(chat, { prepare = c => c } = {}) { return exclusive(() => restoreJob(chat, prepare)); }
+async function restoreJob(chat, prepare) {
+  if (!on) return { why: 'off' };
+  if (paused() || asked || (halted && (halted.why === 'lock' || halted.why === 'sync2'))) return { why: 'locked' };
+  const failed = e => ({ why: e && e.auth ? 'expired' : 'offline' });
+  let id = chat.id, base = 0, asNew = false, made = null;
+  try {
+    const b = await api('GET', pullPath(meta.since || 0, '&ids=' + encodeURIComponent(id)));
+    if (paused() || (typeof b.lock === 'string' && b.lock !== lockTag(S))) return { why: 'locked' };
+    const live = (Array.isArray(b.chats) ? b.chats : []).some(r => isObj(r) && r.id === id);
+    const tomb = (Array.isArray(b.deleted) ? b.deleted : []).find(p => Array.isArray(p) && p[0] === id);
+    asNew = live || app.chats.some(c => c.id === id) || own(meta.del, id);
+    base = !asNew && tomb && Number.isFinite(tomb[1]) ? tomb[1] : 0;
+  } catch (e) { return failed(e); }
+  for (let tries = 0; tries < 4; tries++) {
+    if (asNew && id === chat.id) id = uid();
+    if (!made || made.id !== id) made = await prepare({ ...wire(chat), id });
+    const tag = lockTag(S), data = await wireChat(made);
+    if (paused() || lockTag(S) !== tag) return { why: 'locked' };
+    let answer;
+    try { answer = await answerOf('POST', '/batch', { pv: 1, tab: TAB, put: [data], base: { [id]: base }, del: [], done: [] }); } catch (e) { return failed(e); }
+    const body = isObj(answer.body) ? answer.body : {};
+    if (answer.status === 401) return { why: 'expired' };
+    if (answer.status === 413) return { why: 'too-big' };
+    if (answer.status === 409) return { why: body.error === 'lock' ? 'lock' : body.error === 'sync2' ? 'sync2' : 'refused' };
+    if (answer.status !== 200) return { why: 'offline' };
+    const refused = (Array.isArray(body.refused) ? body.refused : []).find(x => isObj(x) && x.id === id);
+    if (refused) return { why: refused.why === 'too-big' || refused.why === 'lock' ? refused.why : 'refused' };
+    // Another revision than the one asked about: deleted again (its tombstone moved on), or live again (it came back
+    // meanwhile): then on the new tombstone, or as a new chat.
+    const conflict = (Array.isArray(body.conflicts) ? body.conflicts : []).find(x => isObj(x) && x.id === id);
+    if (conflict) { if (conflict.gone && Number.isFinite(conflict.rev)) base = conflict.rev; else { asNew = true; base = 0; } continue; }
+    const rev = isObj(body.revs) ? body.revs[id] : undefined;
+    if (!Number.isFinite(rev)) return { why: 'refused' };
+    // Locked while the answer came: the server has it, and the pull after the unlock brings it here (this tab's own write).
+    if (paused()) return { id, asNew, chat: made };
+    put(meta.rev, id, rev); put(meta.sig, id, signature(tag, made));
+    delete meta.held[id]; delete meta.del[id]; if (isObj(meta.conflicts)) delete meta.conflicts[id]; removed.delete(id);
+    app.chats.push(made);
+    writeChatsLocal(); saveMeta();
+    emit('data-changed', [id]); emit('sync-counts-changed');
+    return { id, asNew, chat: made };
+  }
+  return { why: 'refused' };
+}
+
 // SYNC.api: a call to the server for the parts of the app. Reads of /sync and writes to /batch made through it carry
 // the label of Release 1 with an id of their own (API_TAB), so that what they read is never the engine's own "same" and
 // the server never keeps them aside as an old page's proposals; every other route goes as it is.
@@ -1346,6 +1411,8 @@ function labelled(method, path, body, signal) {
 // changed: chats were changed here in place (core/save.js saveChats: the ids, or none for any chat), so that only those
 // are signed anew. lockRoute: a change of the lock made here goes to the server first (ui/lock.js); plainTrash: how many
 // deleted chats the server keeps readable, which turning encryption on removes.
+// restore: a chat from the server's trash goes back on its id, or as a new chat (features/trash.js); tabs: the tabs of
+// this browser that sent deletes (the trash names a delete by its tab).
 // lockAsk: the question of the lock that waits ({action, fp, lock, later}), or null; lockAnswered, notNow, askAgain and
 // lockAgain: what ui/lock.js tells of it; forgetSynced: the notes are forgotten (an encrypted copy that is gone);
 // confirmAddresses: the person confirmed the addresses this device took without the passphrase vouching for them.
@@ -1354,5 +1421,5 @@ function labelled(method, path, body, signal) {
 export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
-  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash,
+  proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash, restore, tabs: tabsHere,
   lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses };

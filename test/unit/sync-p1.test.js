@@ -1461,3 +1461,56 @@ test('the engine: while a question waits, the text of a project file does not go
   same(out.kb, { refused: 'the lock of the account is asked', sent: false });
   same(out.notes, { since: 0, sig: {}, rev: {}, del: {}, pv: 1, set: '', proj: '', setRev: null });
 });
+
+/* ---- A chat back from the server's trash (step B1, SYNC-DESIGN 3.4 Trash): core/sync.js restore ---- */
+
+// Seen failing on this branch before the cure (the tree of step U2b): 'SYNC.restore is not a function'. The browser tests
+// (test/ui/sync-trash.test.js) restore onto the tombstone and as a new chat with a real server; these are the answers
+// of the server that a person meets only in a race: a tombstone that moved on, a chat that came back meanwhile, a chat
+// too big, and no answer at all.
+test('the engine: a chat restored from the trash goes on the revision of its tombstone, follows a tombstone that moved on, comes back as a new chat when its id is in use, and changes nothing here when the server does not take it', LIMIT, () => {
+  const out = engine(`
+    await account({ theme: 'dark' }); await SYNC.init(); await SYNC.push();
+    // The server's tombstones, and the answers its batches give in turn (a function of the body), else the pretend server's.
+    const tombs = { 'gone-1': 7, 'gone-2': 5, 'gone-4': 3, 'gone-5': 4 }, plan = [], json = (x, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'content-type': 'application/json' } });
+    const real = globalThis.fetch;
+    globalThis.fetch = async (to, o = {}) => {
+      const m = /^\\/api(\\/[^?]*)(?:\\?(.*))?$/.exec(String(to)), method = o.method || 'GET';
+      const ids = m && m[1] === '/sync' ? new URLSearchParams(m[2]).get('ids') : null;
+      if (ids) { const deleted = ids.split(',').filter(id => id in tombs).map(id => [id, tombs[id]]); if (deleted.length) return json({ now: server.rev, chats: [], deleted, lock: '' }); }
+      if (m && m[1] === '/batch' && method === 'POST' && plan.length) { const b = JSON.parse(o.body); server.bodies.push({ where: '/batch', method, body: b }); return plan.shift()(b); }
+      return real(to, o);
+    };
+    const batches = () => server.bodies.filter(b => b.where === '/batch').map(b => [b.body.put.map(c => c.id), b.body.base]);
+    const notes = () => JSON.parse(store.get('sleutel.u.me@example.com.sync.v1'));
+    let n0 = batches().length;
+    // On the tombstone; the server answers that it moved on (deleted again meanwhile): again on that one.
+    plan.push(b => json({ revs: {}, conflicts: [{ id: 'gone-1', rev: 9, gone: true }], refused: [] }));
+    const r1 = await SYNC.restore(chatNamed('gone-1', 'Restored one'));
+    out.one = { r: { id: r1.id, asNew: r1.asNew }, batches: batches().slice(n0), here: app.chats.some(c => c.id === 'gone-1'), rev: notes().rev['gone-1'] === server.chats['gone-1'].rev,
+      sig: notes().sig['gone-1'] === R.signature(R.lockTag(S), app.chats.find(c => c.id === 'gone-1')) };
+    // Live again on the server (restored elsewhere, made anew): as a new chat, made ready by prepare for each id it goes on.
+    n0 = batches().length;
+    plan.push(b => json({ revs: {}, conflicts: [{ id: 'gone-2', rev: 11, gone: false }], refused: [] }));
+    const prepared = [];
+    const r2 = await SYNC.restore(chatNamed('gone-2', 'Restored two'), { prepare: c => { prepared.push(c.id); return { ...c, title: c.title + ' (copy)' }; } });
+    const b2 = batches().slice(n0);
+    out.two = { asNew: r2.asNew, newId: r2.id !== 'gone-2' && b2[1][0][0] === r2.id, first: b2[0], second: b2[1][1][r2.id], prepared: prepared.length === 2 && prepared[0] === 'gone-2' && prepared[1] === r2.id,
+      here: app.chats.filter(c => /^Restored two/.test(c.title)).map(c => [c.id === r2.id, c.title]), old: app.chats.some(c => c.id === 'gone-2') };
+    // A chat of that id is here: as a new chat at once, on 0.
+    app.chats.push(chatNamed('gone-5', 'Here already')); saveChats(); await SYNC.push();
+    n0 = batches().length;
+    const r5 = await SYNC.restore(chatNamed('gone-5', 'Restored five'));
+    out.five = { asNew: r5.asNew, base: batches().slice(n0)[0][1][r5.id] };
+    // Refused, or no answer: nothing here, and nothing in the notes.
+    plan.push(() => json({ revs: {}, conflicts: [], refused: [{ id: 'gone-4', why: 'too-big' }] }));
+    const big = await SYNC.restore(chatNamed('gone-4', 'Too big'));
+    plan.push(() => { throw new TypeError('Failed to fetch'); });
+    const away = await SYNC.restore(chatNamed('gone-4', 'No answer'));
+    out.four = { big, away, here: app.chats.some(c => c.id === 'gone-4'), rev: 'gone-4' in notes().rev };
+  `);
+  same(out.one, { r: { id: 'gone-1', asNew: false }, batches: [[['gone-1'], { 'gone-1': 7 }], [['gone-1'], { 'gone-1': 9 }]], here: true, rev: true, sig: true });
+  same(out.two, { asNew: true, newId: true, first: [['gone-2'], { 'gone-2': 5 }], second: 0, prepared: true, here: [[true, 'Restored two (copy)']], old: false });
+  same(out.five, { asNew: true, base: 0 });
+  same(out.four, { big: { why: 'too-big' }, away: { why: 'offline' }, here: false, rev: false });
+});
