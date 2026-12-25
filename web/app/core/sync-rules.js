@@ -1091,6 +1091,25 @@ export function p1Legacy(items, local, meta, ctx) {
   return { changed, fetchIds, notices, done, carried, waiting };
 }
 
+// An older page is about (SYNC-DESIGN 7.3): every answer of a pull says when the server last had a request of one (oldSeen,
+// an unlabelled request: the page before Release 1, still open on another device or tab), and the person is told, once:
+// "An older version of the page was used with this account at time on another device or tab. Reload it there." The same
+// older page that goes on asking (its requests less than 10 minutes apart, as the server counts an older page as about,
+// lockGuardP1) is told of no more, one seen again after a longer gap is, and nothing older than 24 hours is. At the first
+// start after the update (notes of the page before: ctx.fromBefore), what the server saw before this page was loaded
+// (ctx.loadedAt) may be this browser's own page before the reload: it is not told of, but noted as such (oldOwn), so that
+// another older page seen after it is told of at once. notes: the notes (oldHeard, the latest oldSeen heard; oldOwn).
+// Gives {tell} and, where something is to be noted, oldHeard (and oldOwn).
+export const OLD_PAGE_GAP = 10 * 60e3;
+const OLD_PAGE_TOLD_WITHIN = 24 * 3600e3;
+export function oldPageSeen(t, notes, ctx = {}) {
+  const n = isObj(notes) ? notes : {}, heard = Number.isFinite(n.oldHeard) ? n.oldHeard : 0;
+  if (typeof t !== 'number' || !Number.isFinite(t) || t <= 0 || t <= heard) return { tell: false };
+  if (ctx.fromBefore && Number.isFinite(ctx.loadedAt) && t <= ctx.loadedAt) return { tell: false, oldHeard: t, oldOwn: t };
+  const recent = Number.isFinite(ctx.now) && ctx.now - t < OLD_PAGE_TOLD_WITHIN;
+  return { tell: recent && (t - heard > OLD_PAGE_GAP || heard === n.oldOwn), oldHeard: t };
+}
+
 /* ---- Release 1: the push, sign-out, another account and the lock (SYNC-DESIGN 5.9, 5.12, 6.6) ---- */
 
 // The size of a text in bytes as UTF-8, as the server counts a body and a chat (maxChat, maxBody).
@@ -1488,8 +1507,11 @@ export function mergePasswords(mine, theirs, now) {
 
 /* ---- The chats ---- */
 
-// What the server sent is a chat only with an id and a list of messages (what could not be opened is null).
-export const isChat = x => !!(x && x.id && Array.isArray(x.messages));
+// What the server sent is a chat only with an id and a list of messages (what could not be opened is null), each an
+// object with a list of content: a message of another shape (null, a line of text, content that is a text) would break
+// the chat, its search and every later start of the page here, so such a copy is not taken (import-accepts-any-messages).
+const isMessage = m => !!m && typeof m === 'object' && !Array.isArray(m) && Array.isArray(m.content);
+export const isChat = x => !!(x && x.id && Array.isArray(x.messages) && x.messages.every(isMessage));
 // A private chat never leaves this browser. A chat that had to be shortened here (storage was full) is not sent
 // either: the full one is on the server.
 export const syncable = chat => !chat.private && !chat._slim;

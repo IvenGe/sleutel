@@ -72,6 +72,14 @@
 //   the lock. It passed on the branch before the cure, where since step L3a every removal is asked: it guards that the
 //   proof check lets none of these through.
 //
+// Step U2b. Seen failing against OLD and on the branch before the cure (at 0f73fea) for the same reason:
+//   'a project file over 125 KB with a lock goes up sealed; when the upload fails ...' waited for a toast that names
+//   ledger.txt: adding the file whose upload failed said "1 file added to Archive" (features/kb.js kbUpload swallowed
+//   the error), and the list of the project's files marked nothing. Its first half (the 300 KB file sealed on the
+//   server) passed on both: a guard.
+//   'a chat whose messages are not all objects, in the encrypted copy, does not stop the unlock' waited for the unlock
+//   dialog to close: the unlock threw on the message that is null (ui/lock.js deleted m.pending of every message).
+//
 // The tests build on each other in this order, each bringing the lock it starts from, on device A (ui) and, in the
 // last one, device B. The old page comes first: once the lock of an account changed, its server shuts older pages out
 // for good. Every value is made up.
@@ -527,6 +535,79 @@ test('seal-fails-above-125kb: a 130 KB chat pushed with a lock is synced, sealed
   assert.ok((await serverTitles()).includes('Sealed 130 KB'), 'it opens with the passphrase');
   assert.deepEqual(where(mark), [], 'readable nowhere on the server');
   assert.equal(await ui.sl(() => window.__sl.sync.state()), 'ok', 'sync goes on');
+});
+
+// seal-fails-above-125kb, the half of the project files (step U2b): a file over 125 KB goes up sealed; one whose upload
+// fails is said, when it is added, to be on this device only, and the project's list of files marks it until it is on
+// the server.
+const KB = /\/api\/kb\//;
+const addTo = (u, pid, name, text) => u.sl(async ([pid, name, text]) => {
+  const sl = window.__sl;
+  if (!sl.projects.some(p => p.id === pid)) { sl.projects.push({ id: pid, name: 'Archive', instructions: '', kb: [] }); sl.saveProjects(); }
+  await sl.kbAdd(sl.projects.find(p => p.id === pid), [new File([text], name, { type: 'text/plain' })]);
+  return sl.projects.find(p => p.id === pid).kb.find(d => d.name === name).id;
+}, [pid, name, text]);
+// The list of the files of a project as its menu shows it (features/kb.js openKnowledge): each line's name and second line.
+async function filesListed(u, pid) {
+  await u.sl(async pid => { const kb = await import('/app/features/kb.js'); await kb.openKnowledge(window.__sl.projects.find(p => p.id === pid)); }, pid);
+  await u.page.locator('.menu', { hasText: 'Add files' }).waitFor({ timeout: 5000 });
+  const lines = await u.page.locator('.menu button').evaluateAll(bs => bs.map(b => { const s = b.querySelector(':scope > span'), sub = s.querySelector('.menu-sub'); return [s.firstChild.textContent.trim(), sub ? sub.textContent : '']; }));
+  await u.page.keyboard.press('Escape');
+  return lines.filter(([name]) => name !== 'Add files' && name !== 'Back');
+}
+// The copy of a project file on the server: 'sealed', 'readable' or 'none'.
+const kbFileOnServer = id => {
+  const f = files(app.dataDir).find(x => path.basename(x) === id + '.json' && path.basename(path.dirname(x)) === 'kb');
+  if (!f) return 'none';
+  try { return JSON.parse(fs.readFileSync(f, 'utf8')).data.enc ? 'sealed' : 'readable'; } catch { return 'none'; }
+};
+test('a project file over 125 KB with a lock goes up sealed; when the upload fails, adding it says it is on this device only and the list marks it', async () => {
+  await toOn(ui); await round(ui); await sleep(500); await clearToast(ui);
+  const pid = 'p-archive', mark = 'zq-kb-sealed-' + Date.now(), text = n => (mark + ' minutes of the meeting ').repeat(Math.ceil(n / 40)).slice(0, n);
+  const up = await addTo(ui, pid, 'minutes.txt', text(300000));
+  await toastIs(ui, /^1 file added to Archive$/);
+  await until('the file on the server, sealed', async () => kbFileOnServer(up) === 'sealed', 15000);
+  assert.deepEqual(where(mark), [], 'its text is readable nowhere on the server');
+  // The upload of the next one fails (the server cannot be reached for it).
+  let told, listed, again;
+  await ui.page.route(KB, r => r.abort());
+  try {
+    await clearToast(ui);
+    again = await addTo(ui, pid, 'ledger.txt', text(130000));
+    await toastIs(ui, /ledger\.txt/);
+    told = await ui.page.textContent('#toast');
+    listed = await filesListed(ui, pid);
+  } finally { await ui.page.unroute(KB); }
+  assert.equal(told, '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server (the server cannot be reached). Sleutel tries again later.');
+  assert.deepEqual(listed, [['minutes.txt', '300k characters · tap to remove'], ['ledger.txt', '130k characters · only on this device · tap to remove']]);
+  assert.equal(kbFileOnServer(again), 'none', 'not on the server');
+  // Once it can go (here at the unlock after Lock now, which sends what waits), it goes up sealed and the mark goes.
+  await lockNow(ui); await unlock(ui); await closeSettings(ui);
+  await until('the second file on the server, sealed', async () => kbFileOnServer(again) === 'sealed', 20000);
+  await until('the mark gone from the list', async () => (await filesListed(ui, pid)).every(([, sub]) => !/only on this device/.test(sub)), 10000);
+  assert.deepEqual(where(mark), [], 'readable nowhere on the server');
+});
+
+// import-accepts-any-messages, the delete-pending loop of the unlock (step U2b): a chat in the encrypted copy whose
+// messages are not all objects (one an earlier version took in) does not stop the unlock, and a reply that was on its way
+// when the page was left is no longer marked so.
+test('a chat whose messages are not all objects, in the encrypted copy, does not stop the unlock', async () => {
+  await toOn(ui); await round(ui);
+  const salt = await lockHere(ui), t = Date.now();
+  const odd = { id: 'chat-odd-unlock', title: 'Odd shape', pinned: false, createdAt: t, updatedAt: t, messages: [{ role: 'user', content: [{ type: 'text', text: 'kept' }], pending: true }, null] };
+  await lockNow(ui);
+  // The encrypted copy of this browser, opened with the passphrase, gets the odd chat, and is sealed again.
+  const raw = await ui.sl(() => localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k))));
+  const seal = await sealing(), key = await seal.deriveKey(PASS, salt), v = await seal.unseal(JSON.parse(raw), key);
+  v.chats = [odd, ...(v.chats || [])];
+  const sealed = JSON.stringify(await seal.seal(v, key));
+  await ui.sl(s => localStorage.setItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k)), s), sealed);
+  await unlock(ui); await closeSettings(ui);
+  const here = await ui.sl(() => { const c = window.__sl.chats.find(x => x.id === 'chat-odd-unlock'); return c && { first: c.messages[0], n: c.messages.length }; });
+  assert.deepEqual(here, { first: { role: 'user', content: [{ type: 'text', text: 'kept' }] }, n: 2 }, 'unlocked, with the chat and no reply on its way');
+  // It goes again, as a person deletes it, so that the tests after this one do not meet it.
+  await ui.sl(() => { const sl = window.__sl; sl.sync.deleted(['chat-odd-unlock']); sl.saveChats(); sl.renderAll(); });
+  await round(ui);
 });
 
 test('a vault write that fails for another reason than a full store says that reason', async () => {

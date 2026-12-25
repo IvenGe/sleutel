@@ -101,12 +101,29 @@ const loose = async id => { const k = !KBDB.mem(id) && await KBDB.kept(id); retu
 const listedIds = () => new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
 // The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
 export const kbHeld = () => KBDB.ids();
+// A file sent up, as the lock is now (sealed while encryption is on). Gives '' once the server has it, else why it could
+// not be sent, in words that follow "it could not be sent to the server (...)" (seal-fails-above-125kb: a seal or an
+// upload that failed was taken for one that went).
 async function kbUpload(doc) {
-  if (!SYNC.on() || SYNC.paused()) return false;
-  try { await SYNC.api('PUT', '/kb/' + doc.id, { data: await SYNC.wrap({ ...doc, unsynced: undefined }) }); return true; } catch { return false; }
+  if (!SYNC.on()) return 'sync is off';
+  if (SYNC.paused()) return 'Sleutel is locked';
+  let data;
+  try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return 'this browser could not encrypt it'; }
+  try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return ''; } catch (e) { return notSent(e); }
+}
+function notSent(e) {
+  if (e && e.paused) return 'a question about encryption waits for an answer';
+  if (e && e.auth) return 'your session has ended';
+  if (e && e.status === 413) return 'it is too large for the server';
+  if (e && e.status === 507) return 'the server has no room left';
+  if (e && Number.isFinite(e.status)) return `the server refused it, error ${e.status}`;
+  return 'the server cannot be reached';
 }
 // A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now.
-async function goUp(d) { if (await kbUpload(d)) { delete d.unsynced; await KBDB.unmark(d.id); } }
+async function goUp(d) { if (!(await kbUpload(d))) { delete d.unsynced; await KBDB.unmark(d.id); } }
+// Whether this browser keeps a file that is not on the server yet as it keeps it (the mark unsynced, which stands next to
+// a sealed copy too, so that it can be read without the key).
+const notUp = async id => { const m = KBDB.mem(id); if (m) return !!m.unsynced; const k = await KBDB.kept(id); return !!(k && k.unsynced); };
 // A file kept here anew and sent up, as the lock is now. It is marked unsynced first: what cannot go up now goes later.
 async function keepUp(d) { if (SYNC.on()) d.unsynced = true; await KBDB.put(d.id, d); if (d.unsynced) await goUp(d); }
 // Whether a copy on the server is as the lock is now: sealed with the key in hand, or readable while encryption is off.
@@ -225,6 +242,7 @@ async function fileText(f) {
 export async function kbAdd(pr, files) {
   if (!pr.kb) pr.kb = [];
   let added = 0;
+  const here = [];                  // the files added that could not be sent to the server: {name, why}
   for (const f of files) {
     toast(`Reading ${f.name}…`);
     let text = '';
@@ -232,23 +250,35 @@ export async function kbAdd(pr, files) {
     try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, 3e6) };
-    if (!(await kbUpload(doc)) && SYNC.on()) doc.unsynced = true;
+    const why = await kbUpload(doc);
+    if (why && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why }); }
     await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); added++;
   }
   saveProjects(); renderAll();
-  if (added) toast(`${added} file${added > 1 ? 's' : ''} added to ${pr.name}`);
+  if (added) toast(addedWords(pr.name, added, here));
+}
+// What adding files says: how many were added, and which of them are on this device only, and why. Such a file keeps its
+// mark and goes up later (when it is next used, or once Sleutel is opened or unlocked again).
+function addedWords(project, added, here) {
+  const files = n => `${n} file${n > 1 ? 's' : ''}`;
+  if (!here.length) return `${files(added)} added to ${project}`;
+  const one = here.length === 1, why = `${one ? 'it' : 'they'} could not be sent to the server (${here[0].why}). Sleutel tries again later.`;
+  if (here.length === added) return `${one ? `“${here[0].name}” was` : `${files(added)} were`} added to ${project}, but only on this device: ${why}`;
+  return `${files(added)} added to ${project}. ${one ? `“${here[0].name}” is` : `${here.length} of them are`} only on this device: ${why}`;
 }
 function kbPick(pr) {
   const inp = el('input'); inp.type = 'file'; inp.multiple = true; inp.hidden = true; document.body.appendChild(inp);
   inp.addEventListener('change', () => { const l = [...inp.files]; inp.remove(); if (l.length) kbAdd(pr, l); });
   inp.click();
 }
-export function openKnowledge(pr, anchor) {
-  const list = pr.kb || [];
+// The files of a project: each line says how long its text is, and marks a file that is on this device only (not on the
+// server yet, as features/kb.js keeps it to send); a tap removes it.
+export async function openKnowledge(pr, anchor) {
+  const list = pr.kb || [], marks = SYNC.on() && list.length ? await Promise.all(list.map(d => notUp(d.id))) : [];
   openMenu(anchor || $('attach'), [
     ...(anchor ? [] : [{ label: 'Back', icon: I.back, run: openPlusMenu }]),
     { heading: list.length ? `Files in ${pr.name}` : `No files in ${pr.name} yet` },
-    ...list.map(d => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters · tap to remove`, icon: I.doc,
+    ...list.map((d, i) => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters · ${marks[i] ? 'only on this device · ' : ''}tap to remove`, icon: I.doc,
       run: async () => { if (await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove')) { pr.kb = pr.kb.filter(x => x.id !== d.id); kbForget(d.id); saveProjects(); renderAll(); toast('File removed'); } } })),
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
   ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.' });

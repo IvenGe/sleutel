@@ -14,8 +14,8 @@ import { seal } from './vault.js';
 import { writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, hasAddresses, withoutSecrets } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, addressTrust, baseOf, canon, descends, hasPasswords, keysOfBoth, listIds, lockEndProven, lockTag, merge3, mergeChat,
-  mergePasswords, passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, sealedSecrets, secretsOf,
-  secretsToUse, signOutPlan, signature, switchPlan, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
+  mergePasswords, oldPageSeen, passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, sealedSecrets,
+  secretsOf, secretsToUse, signOutPlan, signature, switchPlan, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -143,6 +143,18 @@ const waiting = new Map();
 // the person is being asked about.
 const legacy = { n: 0, oldSeen: null, cursor: 0, known: new Set(), again: false, held: 0 };
 const carried = new Map(), asking = new Set();
+// An older page that is about is told of once (SYNC-DESIGN 7.3, oldPageSeen): the notes keep the latest oldSeen heard
+// (oldHeard), so that a reload does not tell it again. At the first start after the update (the notes are the page
+// before's, which synced: no pv), what the server saw before this page was loaded may be this browser's own page before
+// the reload, which is no older page about.
+const LOADED_AT = Date.now(), FROM_BEFORE = meta.pv !== 1 && (meta.since > 0 || Object.keys(meta.sig).length > 0);
+function heardOld(t) {
+  const r = oldPageSeen(t, meta, { now: Date.now(), loadedAt: LOADED_AT, fromBefore: FROM_BEFORE });
+  if (r.oldHeard === undefined) return;
+  meta.oldHeard = r.oldHeard;
+  if (r.oldOwn !== undefined) meta.oldOwn = r.oldOwn;
+  if (r.tell) tell({ code: 'old-page-seen', at: r.oldHeard });          // ui/syncstate.js says it
+}
 
 const setSig = () => signature(lockTag(S), syncedSettings(S));
 const projSig = () => signature(lockTag(S), app.projects);
@@ -764,7 +776,7 @@ async function pullAll() {
     cursor = b.now;
   }
   // What the last page says of older pages: how many of their proposals wait, and when one was last seen.
-  if (last) { legacy.n = Number.isFinite(last.legacy) ? last.legacy : 0; if (Number.isFinite(last.oldSeen)) legacy.oldSeen = last.oldSeen; legacy.cursor = cursor; }
+  if (last) { legacy.n = Number.isFinite(last.legacy) ? last.legacy : 0; if (Number.isFinite(last.oldSeen)) legacy.oldSeen = last.oldSeen; legacy.cursor = cursor; heardOld(last.oldSeen); }
   // The cursor stays below a chat that was skipped (busy), so that it comes again with the next pull (p1Cursor).
   meta.since = p1Cursor({ now: cursor }, skipped);
   taken(news, other, gone);

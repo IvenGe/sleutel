@@ -13,10 +13,21 @@
 // Seen failing on this branch before the cure (the tree of step A1, run with SYNC_REPO): the merges of Release 1 kept
 //   the laptop's value aside, but nothing showed it: 'two titles ...' and 'each control ...' with "waited for the chip",
 //   'a text setting ...' waiting for the region "Kept aside" in Settings › Data controls.
+//
+// Step U2b (notices, the shape of a chat, the chat menu). Seen failing against OLD:
+//   'a chat on the server whose messages are not objects ...' failed with "waited for the good chat here": today's page
+//   took the chat whose message is null, its pull threw on it (core/sync.js deleted m.pending of every message) and no
+//   chat came after it. On the branch with isChat as before (it looked only for a list of messages) it failed with
+//   "Odd: a message that is null: not taken" (true !== false).
+//   'the icon of Download as Markdown is level ...' failed (run alone) with that line's icon 15 px wide at 312 and its
+//   words at 337, where every other line has a 16 px icon and its words at 338.
+// Cannot run against OLD (today's server keeps no oldSeen: "the server saw it" failed), seen failing on the branch before
+// the cure: 'an unlabelled request in the last 24 hours ...' with "waited for the notice": nothing was told.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
 const probe = require('./sync-probe');
+const http = require('http');
 
 // A is the laptop, where the merge keeps its own value aside; B is the phone, whose change reaches the server first.
 let app, A, B;
@@ -234,6 +245,85 @@ test('each control is reachable by keyboard, with the name a screen reader reads
   assert.match((await focused(A)).name, /^Nothing is kept aside/);
   await A.page.keyboard.press('Escape');
   await A.page.waitForFunction(() => !document.getElementById('settings').open);
+});
+
+/* ================= step U2b: notices, the shape of a chat, the chat menu ================= */
+
+// An older page of the same person: an unlabelled request, as the page before Release 1 sends it, with plain node http.
+const oldPageAsks = () => new Promise((resolve, reject) => {
+  http.get(`http://127.0.0.1:${app.apiPort}/api/sync?since=0`, r => { r.resume(); r.on('end', () => resolve(r.statusCode)); }).on('error', reject);
+});
+// Every text the toast of u shows from now on (until the page loads again), in order.
+const watchToasts = u => u.page.evaluate(() => {
+  const t = document.getElementById('toast'); window.__toasts = [];
+  new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true });
+});
+const toastsOf = u => u.page.evaluate(() => window.__toasts || []);
+const OLD_NOTICE = /^An older version of the page was used with this account at (.+) on another device or tab\. Reload it there\.$/;
+
+test('an unlabelled request in the last 24 hours (sent with plain node http, as an old page): the notice, once', async () => {
+  await rounds(A, B);
+  await watchToasts(A); await watchToasts(B);
+  assert.equal(await oldPageAsks(), 200, 'the old page syncs');
+  const seen = (await probe.serverCopy(app)).oldSeen;
+  assert.ok(seen > Date.now() - 60e3, 'the server saw it');
+  const at = await A.sl(t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), seen);
+  for (const u of [A, B]) {
+    await until('the notice', async () => { await round(u); return (await toastsOf(u)).some(t => OLD_NOTICE.test(t)); }, 20000);
+    assert.equal((await toastsOf(u)).find(t => OLD_NOTICE.test(t)).match(OLD_NOTICE)[1], at, 'the time it was seen');
+  }
+  // The same old page asks again a moment later, and the pulls go on: no second notice.
+  await sleep(1500);
+  assert.equal(await oldPageAsks(), 200);
+  for (let i = 0; i < 3; i++) await rounds(A, B);
+  for (const u of [A, B]) assert.equal((await toastsOf(u)).filter(t => OLD_NOTICE.test(t)).length, 1, 'once');
+  // A reload of the page does not tell it again.
+  await A.page.reload(); await A.ready();
+  await watchToasts(A);
+  for (let i = 0; i < 3; i++) await round(A);
+  assert.deepEqual((await toastsOf(A)).filter(t => OLD_NOTICE.test(t)), [], 'not again after a reload');
+});
+
+test('a chat on the server whose messages are not objects with a content list is not taken, and the page keeps working', async () => {
+  const phone = probe.asDevice(app, 'phone-of-odd-shapes'), t = Date.now();
+  const of = (id, title, messages) => ({ id, title, pinned: false, createdAt: t, updatedAt: t, messages });
+  const odd = [of('chat-shape-null', 'Odd: a message that is null', [null]),
+    of('chat-shape-text', 'Odd: content that is a text', [{ role: 'user', content: 'Hyacinths as a line of text' }]),
+    of('chat-shape-word', 'Odd: a message that is a text', ['Hyacinths in a word'])];
+  const good = of('chat-shape-good', 'Hyacinths', [{ role: 'user', content: [{ type: 'text', text: 'Hyacinths smell sweet.' }] }]);
+  for (const c of [...odd, good]) await phone.put(c);
+  await until('the good chat here', async () => { await round(A); return holds(A, good.id); });
+  for (const c of odd) assert.equal(await holds(A, c.id), false, `${c.title}: not taken`);
+  assert.equal(await A.sl(() => window.__sl.sync.state()), 'ok', 'sync goes on');
+  // The search finds the good chat, and the list holds it.
+  await A.page.fill('#search', 'Hyacinths');
+  await until('the chat found', async () => (await A.page.locator('#chatList .chat-link', { hasText: 'Hyacinths' }).count()) === 1, 5000);
+  await A.page.fill('#search', '');
+  // The page starts again with what it holds, and the next pulls take none of them either.
+  await A.page.reload(); await A.ready();
+  for (let i = 0; i < 2; i++) await round(A);
+  assert.deepEqual(await A.sl(ids => ids.filter(id => window.__sl.chats.some(c => c.id === id)), [...odd, good].map(c => c.id)), [good.id]);
+  // Another chat from the phone still comes: the odd ones hold nothing up.
+  const after = of('chat-shape-after', 'After the odd ones', [{ role: 'user', content: [{ type: 'text', text: 'Tulips come next.' }] }]);
+  await phone.put(after);
+  await until('the next chat here', async () => { await round(A); return holds(A, after.id); });
+});
+
+test('the icon of Download as Markdown is level with the other lines', async () => {
+  const id = await chatOn(A, 'say: Daffodils are yellow.', /Daffodils are yellow/);
+  await A.sl(id => window.__sl.openChat(id), id);
+  await A.page.click('#topTitleBtn');
+  await A.page.locator('.menu', { hasText: 'Download as Markdown' }).waitFor({ timeout: 5000 });
+  const lines = await A.page.locator('.menu button').evaluateAll(bs => bs.map(b => {
+    const icon = b.querySelector(':scope > svg'), label = b.querySelector(':scope > span');
+    const r = x => x && x.getBoundingClientRect();
+    return { name: label.firstChild.textContent.trim(), icon: icon ? [r(icon).left, r(icon).width] : null, text: r(label).left };
+  }));
+  await A.page.keyboard.press('Escape');
+  const md = lines.find(l => l.name === 'Download as Markdown'), word = lines.find(l => l.name === 'Download as Word');
+  assert.ok(md && word, JSON.stringify(lines));
+  const off = lines.filter(l => l.icon && (Math.abs(l.text - word.text) > 0.25 || Math.abs(l.icon[0] - word.icon[0]) > 0.25 || Math.abs(l.icon[1] - word.icon[1]) > 0.25));
+  assert.deepEqual(off, [], 'every line with an icon has it, and its words, where the others have them');
 });
 
 test('the pages logged no errors', () => {

@@ -632,6 +632,25 @@ test('what the server sent is a chat only with an id and a list of messages', as
   for (const x of others) is(r.isChat(frozen(x)), false, JSON.stringify(x));
 });
 
+// import-accepts-any-messages, sync's part (step U2b): a chat whose messages are not all objects with a list of content
+// is no chat, so a pull does not take it (p1Incoming says unreadable) and an old page's proposal of it waits (p1Legacy):
+// today's page took one in and its search, the chat and every later start of the page broke on it.
+test('a chat whose messages are not all objects with a content list is no chat', async () => {
+  const r = await rules();
+  const text = t => ({ role: 'user', content: [{ type: 'text', text: t }] });
+  for (const messages of [[], [text('a')], [text('a'), { role: 'assistant', content: [] }], [{ ...text('a'), pending: true }]]) is(r.isChat(frozen({ id: 'aaaa1', messages })), true, JSON.stringify(messages));
+  const bad = [[null], [undefined], ['a line'], [3], [[]], [true], [text('a'), null], [{ role: 'user' }], [{ role: 'user', content: 'a line' }],
+    [{ role: 'user', content: { type: 'text', text: 'a' } }], [{ role: 'user', content: null }], [text('a'), { role: 'assistant', content: 'b' }]];
+  for (const messages of bad) is(r.isChat(frozen({ id: 'aaaa1', messages })), false, JSON.stringify(messages));
+  // Through the pull's rows: such a record is not taken, also over a copy here, which stays as it is.
+  const here = chat('aaaa1', 1);
+  for (const messages of [[null], [{ role: 'user', content: 'a line' }]]) {
+    const rec = frozen({ id: 'aaaa1', rev: 5, k: '', hist: [], data: { id: 'aaaa1', title: 'Broken', messages } });
+    is(r.p1Incoming(undefined, rec, { busy: false, forced: false, lockTag: '', rev: 0 }).action, 'unreadable', 'nothing here');
+    is(r.p1Incoming(frozen(copy(here)), rec, { busy: false, forced: false, lockTag: '', rev: 4 }).action, 'unreadable', 'a copy here');
+  }
+});
+
 test('going up: a private chat and a shortened copy stay here', async () => {
   const r = await rules();
   is(r.syncable(frozen(chat('aaaa1', 1))), true);
@@ -952,4 +971,33 @@ test('changedChats: with ids only those chats are hashed', async () => {
   read.length = 0;
   same(r.changedChats(chats, {}, new Set()).map(x => x.chat.id), [], 'no ids: nothing to look at');
   same(read, []);
+});
+
+/* ================= Release 1: an older page is about (SYNC-DESIGN 7.3, step U2b) ================= */
+
+// An answer of a pull says when the server last saw an older page (oldSeen: an unlabelled request). The person is told
+// once: the same older page that goes on asking (less than 10 minutes apart, as the server counts one about) is told of
+// no more; one seen again after a longer gap is. Nothing older than 24 hours is told. At the first start after the
+// update (notes of the page before), what was seen before this page was loaded may be this browser's own page before the
+// reload: it is not told of, and what the server sees after it is.
+test('oldPageSeen: told once per older page that is about, within 24 hours, and not this browser\'s own page before the update', async () => {
+  const r = await rules(), H = 3600e3, MIN = 60e3, NOW = 1_800_000_000_000;
+  const seen = (t, notes = {}, ctx = {}) => r.oldPageSeen(t, frozen(notes), { now: NOW, ...ctx });
+  same(seen(NOW - 5 * MIN), { tell: true, oldHeard: NOW - 5 * MIN }, 'the first one seen: told, and noted');
+  same(seen(NOW - 5 * MIN, { oldHeard: NOW - 5 * MIN }), { tell: false }, 'the same one again (a reload): nothing');
+  same(seen(NOW - 6 * MIN, { oldHeard: NOW - 5 * MIN }), { tell: false }, 'an older one: nothing');
+  same(seen(NOW, { oldHeard: NOW - 30e3 }), { tell: false, oldHeard: NOW }, 'the same page still about: noted, not told again');
+  same(seen(NOW, { oldHeard: NOW - 11 * MIN }), { tell: true, oldHeard: NOW }, 'seen again after a longer gap: told');
+  same(seen(NOW - 25 * H), { tell: false, oldHeard: NOW - 25 * H }, 'older than 24 hours: noted, not told');
+  same(seen(NOW - 23 * H), { tell: true, oldHeard: NOW - 23 * H }, 'within 24 hours: told');
+  for (const t of [undefined, null, 0, -1, NaN, '5', Infinity]) same(seen(t), { tell: false }, 'no time: nothing');
+  // The first start after the update: this browser's own page before the reload is not told of, and stays so after a
+  // reload; another older page seen after this page was loaded is, also right after it.
+  const loadedAt = NOW - 2 * MIN, before = { fromBefore: true, loadedAt };
+  same(seen(loadedAt - 5e3, {}, before), { tell: false, oldHeard: loadedAt - 5e3, oldOwn: loadedAt - 5e3 }, 'perhaps this browser\'s own: noted as such');
+  const own = { oldHeard: loadedAt - 5e3, oldOwn: loadedAt - 5e3 };
+  same(seen(loadedAt - 5e3, own), { tell: false }, 'after a reload, the same one: nothing');
+  same(seen(loadedAt + 20e3, own, before), { tell: true, oldHeard: loadedAt + 20e3 }, 'another older page, after this one was loaded: told');
+  same(seen(loadedAt + 20e3, own), { tell: true, oldHeard: loadedAt + 20e3 }, 'and so after a reload');
+  same(seen(loadedAt - 5e3, {}, { loadedAt }), { tell: true, oldHeard: loadedAt - 5e3 }, 'notes of this page (no page before here): told');
 });

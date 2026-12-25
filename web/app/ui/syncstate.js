@@ -1,6 +1,7 @@
 // How sync is doing, in words, next to the e-mail address on the Account page of Settings, with the chats behind its
 // numbers under it; and what sync asks the person or tells them: the deletes of an older page, a chat that stayed or
-// came back, what another account left unsent in this browser, and a sign-in that could not finish.
+// came back, an older page used lately, what another account left unsent in this browser, and a sign-in that could not
+// finish.
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { emit, on } from '../core/events.js';
@@ -100,11 +101,15 @@ async function askNext() {
 }
 
 // What sync tells about a chat: one deleted elsewhere that stays because it was changed here, one deleted here that
-// comes back because it was changed elsewhere (by another device or an older page).
+// comes back because it was changed elsewhere (by another device or an older page). And that an older version of the
+// page was used with this account lately (SYNC-DESIGN 7.3: told once, core/sync-rules.js oldPageSeen): it syncs no
+// more as it should, and a reload there brings this version.
+const hhmm = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 on('sync-notice', n => {
   const t = n.title ? `“${n.title}”` : 'A chat';
   if (n.code === 'kept-deleted-elsewhere') toast(`${t} was deleted on another device, but it had changes that were not on the server yet, so it was kept.`);
   else if (n.code === 'changed-after-delete') toast(`${t} was changed elsewhere after you deleted it here, so it was kept.`);
+  else if (n.code === 'old-page-seen') toast(`An older version of the page was used with this account at ${hhmm(n.at)} on another device or tab. Reload it there.`);
 });
 
 // What this browser keeps of another address that is not on the server (core/sync.js tellKept, core/account.js

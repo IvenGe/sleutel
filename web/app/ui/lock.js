@@ -401,7 +401,9 @@ async function openHere(key) {
   app.chats = Array.isArray(data.chats) ? data.chats : []; app.projects = Array.isArray(data.projects) ? data.projects : [];
   Object.assign(S, secretsFrom(data));
   placeServices();                                   // the added AIs at the addresses the vault has (core/secrets.js)
-  app.chats.forEach(c => c.messages.forEach(m => { delete m.pending; }));
+  // A reply that was being written when the page was left is no longer on its way. A message that is no object (a chat of
+  // another shape an earlier version took in, import-accepts-any-messages) is passed over, so that the unlock goes on.
+  for (const c of app.chats) for (const m of c && Array.isArray(c.messages) ? c.messages : []) if (m && typeof m === 'object') delete m.pending;
 }
 // What this device holds, sealed under the account's lock (the questions of p1Lock, SYNC-DESIGN 6.6): steps 2 and 3 of
 // enableLock (everything sealed with key, the vault written, read back and opened, and as much in it as was sealed), then

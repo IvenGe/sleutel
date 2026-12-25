@@ -23,10 +23,13 @@ function toggleArchive(c) {
   if (c.archived) { c.pinned = false; c.archivedAt = Date.now(); if (app.currentId === c.id) app.currentId = null; } else delete c.archivedAt;
   saveChats(); renderAll(); toast(c.archived ? 'Chat archived. Find it under Archived chats or by searching.' : 'Chat back in the list');
 }
+// The download icon is drawn 15 px wide elsewhere; in this menu it takes the 16 px of the other lines, so that its icon
+// and its words stand where theirs do.
+const DOWN = I.down.replace('width="15" height="15"', 'width="16" height="16"');
 export const downloadEntries = c => [
   { label: 'Download as Word', icon: I.doc, run: () => saveAs('docx', slug(c.title), chatToMarkdown(c), c.title) },
   { label: 'Download as PDF', icon: I.doc, run: () => saveAs('pdf', slug(c.title), chatToMarkdown(c), c.title) },
-  { label: 'Download as Markdown', icon: I.down, run: () => { saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); } },
+  { label: 'Download as Markdown', icon: DOWN, run: () => { saveFile(`${slug(c.title)}.md`, chatToMarkdown(c), 'text/markdown;charset=utf-8'); toast('Chat downloaded'); } },
 ];
 // note: one sentence more for the question, from a part that knows more of the chat (its shared links, say).
 export const deleteEntry = (c, note = '') => ({ label: 'Delete', icon: I.trash, danger: true, run: () => deleteChat(c, note) });
