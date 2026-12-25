@@ -1295,3 +1295,11 @@ Thu Dec  3 16:34:14 UTC 2026
 - Run 1 launched: wf_52d0bded-2dc (task w99ktqowd). Agents may run test/install/update.test.js only (stand-ins); client run as uid 65534 via setpriv.
 - Run E: lenses done (all 4 found musts), repair 1 running.
 - Order to main: SYNC page (after E) -> MC page (+run 2 lenses) -> device run 1 (merge onto them) -> device run 2 = P2+P3a-c page parts on that base.
+
+## 2026-12-25 SYNC run E done, run F launched, SYNC merge prepared
+- Run E (wf_c75e51a0-e1d): 22 confirmed findings from 4 lenses, 2 repair rounds; pkg-sync-page at a730b65, pushed claude/wip-sync-page. Report: $S/ux/build/sync-page/REPORT-E.md. 2 shoulds open (kb wait cleared at 'ok' after a refused push; seed 75406 `removed` never cleared) + notDone note (p1Start fetches only in the tab).
+- Run F (wf_2aa59c1e-b03, task wp9ncvkvt, script $S/wf-pkg-sync-page-F.js from $S/sync-page-plan/make-F.js): one step f1-close-open + lens 'closing', report $S/ux/build/sync-page/run-F.
+- Merge worktree $S/merge/sync, branch merge-sync from solid f5c4c32: merge commit 138b754 of pkg-sync-page a730b65. index.html: both style blocks kept. Applied: g3 outside-tests.diff, r6 sync-v1-hunks.diff, install.sh 512m + NODE_OPTIONS 384, README line, mask-after-3 lines A1-A5, B (maskKeep set), D1-D3, E (mask-panel probe), H2 modelmenu delete S._auto, H3 chats.js, D4 stored-rules null guard, H5 comments. H1/H4 already in branch. B1 (importChats isChat) covered by readChatsFile/readMessage already. KNOWN list of p1-model-page.test.mjs left as is (test passes).
+- Quick checks on 138b754: lint 0 err, arch 10, unit 700, api 914 (3 skip), runner 445; sync-v1/v2 120/120; sim 160 + 2 todo; mutants exit 0. Full check (ui + install) running: $S/check-logs/merge-sync-full.log.
+- Open for later (server side, from E linesForMerge): account keeps lock fingerprints and refuses a settings write ending an older lock (replayed proof); tombstone carrying the delete's base; delete without trash for a readable record too large to seal.
+- After F: merge pkg-sync-page again into merge-sync, quick checks + the sync browser files, then ff solid/main.
