@@ -5,8 +5,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
+	"time"
 
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui"
@@ -76,14 +78,30 @@ func realDesk(interactive bool) *desk {
 	return d
 }
 
-// browser opens an address in the person's browser, or writes it to the terminal where none can be opened.
+// browser opens an address in the person's browser, or writes it to the terminal where none can be opened. The
+// Terms page's address holds its one-use token, and a program's arguments can be read by every user of the computer
+// (/proc/<pid>/cmdline): the browser is given a page of this person's alone (0600, in a folder of their own) that
+// leads it there, and that page is removed a minute later.
 func browser(address string) error {
 	if _, err := exec.LookPath("xdg-open"); err != nil {
 		return printAddress(address)
 	}
-	cmd := exec.Command("xdg-open", address)
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	f, err := os.CreateTemp(dir, "sleutel-client-terms-*.html") // 0600
+	if err != nil {
+		return printAddress(address)
+	}
+	a := html.EscapeString(address)
+	fmt.Fprintf(f, "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=%s\"><title>Sleutel client: terms</title><p><a href=\"%s\">Open the Terms page</a></p>\n", a, a)
+	f.Close()
+	time.AfterFunc(time.Minute, func() { os.Remove(f.Name()) })
+	cmd := exec.Command("xdg-open", "file://"+f.Name())
 	cmd.Stdout, cmd.Stderr = nil, nil
 	if err := cmd.Start(); err != nil {
+		os.Remove(f.Name())
 		return printAddress(address)
 	}
 	go cmd.Wait()

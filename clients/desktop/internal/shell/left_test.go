@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -247,5 +248,24 @@ func TestKeysAreHiddenBeforeTheOutputIsCut(t *testing.T) {
 	plain := r.Run(context.Background(), Spec{Job: "j-leftffffff03", Command: `cat key.pem`, Timeout: 20 * time.Second})
 	if plain.Hidden != 0 || leaked(plain.Text) == 0 {
 		t.Errorf("without Hide nothing is hidden: %d", plain.Hidden)
+	}
+}
+
+// An idle client costs nothing here: Init starts no reaper that looks through every process every 2 seconds, and
+// with nothing followed Left looks at no process.
+func TestAnIdleClientLooksAtNoProcess(t *testing.T) {
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	buf := make([]byte, 1<<20)
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(g, "sleutel/client/internal/shell.Init") {
+			t.Errorf("Init left a goroutine running:\n%s", g)
+		}
+	}
+	r, _ := runner(t)
+	if left := r.Left(); left != nil {
+		t.Errorf("%v", left)
 	}
 }

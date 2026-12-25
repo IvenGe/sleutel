@@ -37,7 +37,9 @@ and says this client cannot do them yet.
   where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.
 - **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
 - **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
-  menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once. There you
+  menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once, and the browser gets it from a
+  page of your own (in your runtime folder, removed a minute later), so it never stands in a program's arguments,
+  which other users of the computer can read. There you
   narrow the terms at once, and ask for wider ones, which the client's own window then asks you to confirm. It also
   shows what Sleutel did here, pairs, unpairs, and makes a new key.
 - **The tray icon** (KDE, or GNOME with the AppIndicator extension) says what the client does, and its menu has

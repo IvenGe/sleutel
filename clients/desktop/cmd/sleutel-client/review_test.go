@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,5 +73,34 @@ func TestThePairingWindowDoesNotOpenWhileSleutelRunsACommandHere(t *testing.T) {
 	defer who.mu.Unlock()
 	if len(who.busy) > 0 {
 		t.Errorf("the pairing window opened while Sleutel ran a command here: %v", who.busy)
+	}
+}
+
+// The Terms page's one-use address never stands in a program's arguments, which every user of the computer can read
+// in /proc: the browser is given a file of this person's own that leads to it.
+func TestTheTermsPageAddressIsNotInTheBrowsersArguments(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args")
+	os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+log+"\ncat \"${1#file://}\" > "+log+".file\nstat -c %a \"${1#file://}\" > "+log+".mode\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	address := "http://127.0.0.1:41234/?t=0123456789abcdef0123456789abcdef"
+	if err := browser(address); err != nil {
+		t.Fatal(err)
+	}
+	var args []byte
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(log + ".mode"); err == nil && len(b) > 0 {
+			args, _ = os.ReadFile(log)
+			break
+		}
+	}
+	if strings.Contains(string(args), "0123456789abcdef") || len(args) == 0 {
+		t.Errorf("the browser was given %q", args)
+	}
+	page, _ := os.ReadFile(log + ".file")
+	mode, _ := os.ReadFile(log + ".mode")
+	if !strings.Contains(string(page), address) || strings.TrimSpace(string(mode)) != "600" {
+		t.Errorf("the file it opens: mode %s, %q", mode, page)
 	}
 }
