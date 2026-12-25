@@ -400,6 +400,67 @@ test('Also hide… adds a word that is hidden from the next message on', async (
   assert.equal((await turn('say: Falcon again.')).said, 'say: ⟦NAME-1⟧ again.');
 });
 
+// Hide closes the editor at once, but the browser sends the editor's close event, and the focus goes back to Also
+// hide…, only with the next frame: until then the focus is still on Hide or the field, in the closed editor, as the
+// Also hide… that opened it was drawn anew with the panel. An Esc in that moment (someone quick, a slow device) is for
+// the panel, as it is a moment later: the panel closes, and nothing asks about the editor that closed. Here the click
+// on Hide, or Ctrl+Enter, and the Esc go to the browser at once; the moment is short, so a try whose Esc came after the
+// close event is made again, with another word.
+test('Esc right after Hide closes the panel and asks nothing', async () => {
+  await fresh();
+  await turn('say: Project Falcon starts Monday.');
+  // Esc in the editor still closes the editor alone, and the focus goes back to Also hide…
+  await openHidden();
+  await ui.page.click('#maskAlso');
+  await ui.page.waitForSelector('#editor[open]');
+  await ui.page.fill('#ed-words', 'Falcon');
+  await ui.page.keyboard.press('Escape'); await ui.page.waitForSelector('#confirm[open]'); await ui.page.click('#cfYes');
+  await ui.page.waitForFunction(() => !document.getElementById('editor').open);
+  await focusOn('maskAlso');
+  assert.ok(await ui.sl(() => document.getElementById('panel').open), 'the panel stays open');
+  assert.equal((await chat()).maskWords, undefined, 'nothing is hidden');
+  await close();
+  const cdp = await ui.page.context().newCDPSession(ui.page);
+  const key = (type, k, code, vk, modifiers = 0) => cdp.send('Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: vk, modifiers });
+  const words = [];
+  try {
+    for (const [how, name] of [['a click on Hide', 'Falcon'], ['Ctrl+Enter', 'Monday']]) {
+      let early = false;
+      for (let i = 0; i < 5 && !early; i++) {
+        const word = name + (i ? i + 1 : '');
+        await openHidden();
+        await ui.page.click('#maskAlso');
+        await ui.page.waitForSelector('#editor[open]');
+        await ui.page.fill('#ed-words', word);
+        // whether the Esc came before the close event of the editor, the moment this is about
+        await ui.sl(() => {
+          const log = window.__esc = { closed: false, early: null };
+          document.getElementById('editor').addEventListener('close', () => { log.closed = true; }, { once: true });
+          addEventListener('keydown', function first(e) { if (e.key !== 'Escape') return; log.early = !log.closed; removeEventListener('keydown', first, true); }, true);
+        });
+        let hide;
+        if (how === 'Ctrl+Enter') hide = [key('rawKeyDown', 'Control', 'ControlLeft', 17, 2), key('rawKeyDown', 'Enter', 'Enter', 13, 2), key('keyUp', 'Enter', 'Enter', 13, 2), key('keyUp', 'Control', 'ControlLeft', 17)];
+        else {
+          const b = await ui.page.locator('#edSave').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+          hide = ['mousePressed', 'mouseReleased'].map(type => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }));
+        }
+        await Promise.all([...hide, key('rawKeyDown', 'Escape', 'Escape', 27), key('keyUp', 'Escape', 'Escape', 27)]);
+        await ui.page.waitForFunction(() => !document.getElementById('panel').open || document.getElementById('confirm').open, null, { timeout: 10000 });
+        early = await ui.sl(() => window.__esc.early);
+        assert.equal(await ui.sl(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent), false, `${how}, then Esc (before the close event: ${early}): no question`);
+        await gone();
+        words.push(word);
+        assert.deepEqual((await chat()).maskWords, words, `${how}: the word is hidden`);
+        await focusOn('attach');
+      }
+      assert.ok(early, `${how}: an Esc came before the close event of the editor`);
+    }
+  } finally {
+    await cdp.detach().catch(() => {});
+    await ui.sl(() => { if (document.getElementById('confirm').open) document.getElementById('cfNo').click(); });     // a question left open
+  }
+});
+
 test('a word added with Also hide… by mistake can be taken back before anything is hidden with it', async () => {
   await fresh({ set: { mask: { words: ['Numonix'] } } });
   await turn('say: Write to jan.peeters@voorbeeld.be today.');

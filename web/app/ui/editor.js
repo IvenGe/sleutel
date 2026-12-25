@@ -30,6 +30,11 @@ const TYPED = 'textarea, select, input:not([type=checkbox]):not([type=radio]):no
 let cur = null;          // the editor that is open: its fields, its callbacks and its state
 let follow = null;       // for a moment after an editor closed: { address, stop }, see followUp
 let wired = false;
+// The editor that is open, for its keys and buttons: cur ends with the close event, which the browser sends with the
+// next frame, but until then the focus can still be on Save, Delete or a field of the closed dialog (when what opened
+// the editor was drawn anew by the save, as Also hide… is with its panel). A key in that moment is not for the editor
+// that closed: Esc is for the dialog under it, and Enter on Save or Delete does not save or delete a second time.
+const openOne = () => (cur && $('editor').open ? cur : null);
 
 export function openEditor({ title, fields, values = {}, saveLabel = 'Save', deleteLabel = 'Delete', onSave, onDelete, actions, actionsAt, size, width, opener = openerNow() }) {
   const d = $('editor'), body = $('edBody'), save = $('edSave');
@@ -79,7 +84,7 @@ function wire(d) {
   wired = true;
   $('edCancel').onclick = $('edClose').onclick = () => cancel();
   $('edDelete').onclick = () => remove();
-  d.addEventListener('keydown', e => { if (e.key === 'Escape' && cur && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); cancel(); } });
+  d.addEventListener('keydown', e => { if (e.key === 'Escape' && openOne() && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); cancel(); } });
   // Other ways the browser closes a dialog (the back gesture of a phone) ask first as well, where they can be stopped.
   d.addEventListener('cancel', e => { if (cur && e.cancelable && (cur.busy || cur.changed())) { e.preventDefault(); cancel(); } });
   // The close of an earlier editor can come after the next one opened (the browser sends it a moment later): that
@@ -95,7 +100,7 @@ function wire(d) {
 // A save that the server has to take keeps the editor open, and busy, until it is kept: what was typed is not lost
 // when it is not.
 async function submit(ed) {
-  if (cur !== ed || ed.busy) return;
+  if (openOne() !== ed || ed.busy) return;
   clear(ed);
   let problem = ed.onSave(ed.values());
   if (problem && typeof problem.then === 'function') {
@@ -121,7 +126,7 @@ function working(ed) {
   };
 }
 async function cancel() {
-  const ed = cur;
+  const ed = openOne();
   if (!ed || ed.busy) return;
   if (ed.changed()) {
     ed.busy = true;
@@ -145,7 +150,7 @@ async function askDiscard() {
 // Delete may ask first; the editor closes once that is done, unless the answer was no (false), and then what was typed
 // is still there. A delete that did not work says so (a text) and leaves the editor open as well.
 async function remove() {
-  const ed = cur;
+  const ed = openOne();
   if (!ed || ed.busy || !ed.onDelete) return;
   ed.busy = true;
   let result;
