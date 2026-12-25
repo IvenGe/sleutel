@@ -561,3 +561,36 @@ test('a delete the server took is not sent again when the server is put back to 
   assert.deepEqual(out.onServer, ['chat-x', 'chat-y', 'chat-z'], 'the chat the restore brought back stays on the server');
   assert.deepEqual([out.here, out.title], [['chat-x', 'chat-y', 'chat-z'], 'Renamed here'], 'and comes back here, as the server has it');
 });
+
+// Run F (the note of run E's last repair, next to seed 29908). Seen failing on a730b65 ({here: [['chat-old', 2]]}, the
+// notes kept nothing to come back): the start check on notes marked stale found a chat on the server's list that the copy
+// in this browser had lost, at most the cursor, and fetched it; that fetch did not get through, and the tab was closed.
+// The start check had taken the stale mark away, so the next load ran none, and the pull, past the chat already, never
+// brought it again. The notes now keep it to come back (meta.back) until the server's answer for it is taken. The copy in
+// this browser is written here as a store that lost a chat leaves it (two tabs of one browser can; the histories of
+// test/unit/sync-sim/p1 never reached it, as the engine's own notes name only the chats the stored list holds).
+test('a chat the start check fetches because this browser lost it comes back after a reload, also when the tab was closed before the fetch', LIMIT, async () => {
+  const old = chat('chat-old', 'First.'), lost = chat('chat-lost', 'Lost here.');
+  const { signature } = await import(pathToFileURL(path.join(APP, 'core/sync-rules.js')).href);
+  const notes0 = { pv: 1, boot: 'b1', since: 3, set: '', proj: '', del: {}, rev: { 'chat-old': 1, 'chat-lost': 2 },
+    sig: { 'chat-old': signature('', old), 'chat-lost': signature('', lost) }, stale: { at: 1, parts: ['chats'] } };
+  const first = page(`
+    app.chats = chatsHere();
+    failIds = true;                                             // the fetch the start check asks for does not get through
+    await SYNC.init(); await SYNC.push(); await settled();
+    out.here = app.chats.map(c => c.id).sort(); out.stale = notes().stale; out.back = notes().back;
+    out.store = Object.fromEntries(store); const { bodies: _b, ...rest } = server; out.server = rest;
+  `, { preload: { ...ACCOUNT, [K('chats.v1')]: JSON.stringify([old]), [K('sync.v1')]: JSON.stringify(notes0) },
+    server: { rev: 3, chats: { 'chat-old': { rev: 1, data: old }, 'chat-lost': { rev: 2, data: lost } } } });
+  assert.deepEqual(first.here, ['chat-old'], 'the fetch did not get through before the tab was closed');
+  assert.equal(first.stale, undefined, 'the start check ran: the notes are no longer marked stale');
+  const next = page(`
+    app.chats = chatsHere();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    out.here = app.chats.map(c => [c.id, c.messages.length]).sort(); out.back = notes().back || {};
+    out.dels = server.bodies.filter(b => b.where === '/batch').map(b => b.body.del || []).flat();
+  `, { preload: first.store, server: first.server });
+  assert.deepEqual(next.here, [['chat-lost', 2], ['chat-old', 2]], 'it comes back after the reload, as the server has it');
+  assert.deepEqual(next.back, {}, 'and the notes no longer keep it to come back');
+  assert.deepEqual(next.dels, [], 'nothing was deleted on the server');
+});

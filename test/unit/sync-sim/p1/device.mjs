@@ -99,7 +99,9 @@ export class P1Device {
   round() { try { this.pull(); this.fetchAll(); this.push(); return true; } catch (e) { if (!expected(e)) throw e; return false; } finally { this.save(); } }
   only(what) { try { if (what === 'push') { this.fetchAll(); this.push(); } else { this.pull(); this.fetchAll(); } return true; } catch (e) { if (!expected(e)) throw e; return false; } finally { this.save(); } }
 
-  // The start check: the content-free list, then p1Start; what it asks for is fetched, forced, in this round.
+  // The start check: the content-free list, then p1Start; what it asks for is fetched, forced, in this round. A chat of the
+  // list that this device lost is kept in the notes to come back as well (p1Start puts it in meta.back): a tab closed
+  // before the fetch leaves it to the next tab (newTab), as the engine does.
   start() {
     const b = this.call(() => this.ok(this.server.pull(this.tab, { list: true })));
     const r = R.p1Start(this.mem.meta, this.mem.chats, { ...b.list, boot: b.boot }, { lockTag: '' });

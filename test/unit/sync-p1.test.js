@@ -135,6 +135,22 @@ test('p1Start row 4: a live chat that is not here, not deleted here and at most 
   same(out.meta.del, { gone: 30 }, 'nothing is turned into a delete, and no delete is dropped');
 });
 
+// Run F (the note of run E's last repair): the fetch of such a chat lived only in the tab. A tab closed before it, with the
+// notes no longer marked stale (the start check took the mark away) and the cursor past the chat, left the chat away for
+// good, the way seed 29908 did with a delete that met a newer copy. Seen failing on a730b65: out.meta.back held only what
+// the notes given held ({earlier: 7}). The notes now keep it to come back (meta.back, which the engine and the stand-in of the histories clear once the
+// server's answer for it is taken), on top of what they kept before.
+test('p1Start row 4: the chats on the list that are not here, at most since, are kept in the notes to come back (back) as well as fetched', async () => {
+  const r = await rules();
+  const here = chat('h', ['q']), lost = chat('lost', ['q', 'a']), changed = chat('c', ['q', 'changed here']);
+  const meta = notes(r, 100, [[here, 10], [lost, 20], [chat('c', ['q']), 25]], { del: { gone: 30 }, back: { earlier: 7 } });
+  const out = start(r, meta, [here, changed], list([['h', 10], ['lost', 20], ['c', 25], ['gone', 30], ['other', 40], ['newer', 150]]));
+  same(out.fetchIds.sort(), ['c', 'lost', 'other']);
+  same(out.meta.back, { earlier: 7, lost: 20, other: 40 }, 'only those not here: a chat here that is fetched is still here after a reload');
+  same(meta.back, { earlier: 7 }, 'the notes given are not changed');
+  is(start(r, notes(r, 100, [[here, 10]]), [here], list([['h', 10]])).meta.back, undefined, 'nothing to keep: no back is made');
+});
+
 test('p1Start row 5: settings or projects below setRev or projRev count as changed here, on the list\'s revision', async () => {
   const r = await rules();
   const meta = notes(r, 500, [], { set: 'S', proj: 'P', setRev: 400, projRev: 300 });
