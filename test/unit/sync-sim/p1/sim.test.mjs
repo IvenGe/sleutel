@@ -55,3 +55,17 @@ test('P1 on the page\'s rules: the named histories 21885, 23943, 24624 and 29908
   }
   assert.deepEqual(broken, []);
 });
+
+// Run F (the second item run E left open): a history that broke a promise in the recheck's run sim.mjs 12000 68001, kept
+// checked by seed. Seen failing on a730b65 (and the same at cdfa75c): 75406 lost a text. Device C deleted a chat, the
+// server took the delete, and was then put back from a backup that holds the chat as C's still open tab wrote it. C's next
+// pull brought it as that tab's own write ('same'), and as the chat was deleted in that tab, the delete went again and was
+// taken; device A, whose rename of the chat had won over the first delete, then took the new tombstone for a later delete
+// and removed its copy (a fault of the page: a delete the server took is done, and such an echo is now fetched instead).
+test('P1 on the page\'s rules: the named history 75406 keeps every promise', () => {
+  const broken = [];
+  for (const seed of [75406]) {
+    try { history(seed); } catch (e) { broken.push(e && /^seed /.test(e.message) ? e.message : `seed ${seed}: ${e && e.stack}`); }
+  }
+  assert.deepEqual(broken, []);
+});

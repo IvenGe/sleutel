@@ -1162,6 +1162,9 @@ async function pushChats() {
       // A delete the server took while the copy in this browser still holds the chat: it stays a leftover there (meta.left).
       const took = answer.status === 200 && isObj(answer.body) && isObj(answer.body.revs) ? answer.body.revs : {};
       for (const id of step.del) if (own(took, id) && !own(meta.del, id) && (storedIds !== null ? storedIds.has(id) : !!staleMark())) put(meta.left, id, 1);
+      // A delete the server took is done: an echo of this tab's own write of that chat can then only come from a server put
+      // back from a backup, and it is fetched (takeRecord), not deleted again over what another device wrote into it since.
+      for (const id of step.del) if (own(took, id)) removed.delete(id);
       for (const id of a.fetchIds) if (id !== 'settings' && id !== 'projects') wanted.add(id);
       saveMeta();
       if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw Object.assign(stopped('offline'), { refused: true }); }

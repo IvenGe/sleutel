@@ -47,8 +47,9 @@ export class P1Device {
     this.newTab();
   }
   // A new tab knows nothing of the last one's fetches, except the chats the notes keep to come back (meta.back: a delete
-  // here met a newer copy, as core/sync.js starts its fetch list from them).
-  newTab() { this.tab = `${this.name}-${++tabs}`; this.fetch = new Set(Object.keys((this.mem && this.mem.meta && this.mem.meta.back) || {})); this.forced = new Set(); this.docs = false; }
+  // here met a newer copy, as core/sync.js starts its fetch list from them), nor of its deletes: removedHere, the chats the
+  // person deleted in this tab whose delete the server has not taken yet (core/sync.js removed).
+  newTab() { this.tab = `${this.name}-${++tabs}`; this.fetch = new Set(Object.keys((this.mem && this.mem.meta && this.mem.meta.back) || {})); this.forced = new Set(); this.docs = false; this.removedHere = new Set(); }
   backHere(id) { const b = this.mem.meta.back; if (own(b, id)) delete b[id]; }
   get chats() { return this.mem.chats; }
   get S() { return this.mem.S; }
@@ -131,7 +132,9 @@ export class P1Device {
       const res = R.p1Incoming(local, rec, { busy: this.busy.has(id), forced: this.forced.has(id), lockTag: '', sig: meta.sig[id], rev: meta.rev[id], del: own(meta.del, id) ? meta.del[id] : undefined, now, dev: this.name });
       if (res.action === 'skip') { if (paged) skipped.push(rec.rev); else this.fetch.add(id); continue; }
       this.forced.delete(id); this.fetch.delete(id); this.backHere(id);
-      if (res.action === 'own') { meta.rev[id] = rec.rev; if (res.sig === null) delete meta.sig[id]; if (res.del !== undefined) meta.del[id] = res.del; }
+      // this tab's own write of a chat that is no longer here: deleted by the person in this tab, the delete is of that
+      // revision; else (the list here lost it, or the server was put back after it took the delete) it is fetched again
+      if (res.action === 'own') { meta.rev[id] = rec.rev; if (res.sig === null) delete meta.sig[id]; if (res.del !== undefined) { if (own(meta.del, id) || this.removedHere.has(id)) meta.del[id] = res.del; else if (!local) this.fetch.add(id); } }
       else if (res.action === 'take' || res.action === 'same') { if (res.action === 'take') this.replace(res.chat); meta.sig[id] = res.sig; meta.rev[id] = rec.rev; }
       else if (res.action === 'merge') {
         this.replace(res.chat); meta.rev[id] = rec.rev;
@@ -197,6 +200,7 @@ export class P1Device {
         this.mem.meta = a.meta;
         // a delete the server took while the stored list, which cannot be written, still holds the chat (meta.left)
         const took = answer && answer.status === 200 && answer.body && answer.body.revs ? answer.body.revs : {};
+        if (step.kind === 'batch') for (const id of step.del || []) if (own(took, id)) this.removedHere.delete(id);   // a delete taken is done
         if (step.kind === 'batch' && this.full) for (const id of step.del || []) if (own(took, id) && !own(a.meta.del, id) && this.disk.chats.some(c => c.id === id)) { a.meta.left = { ...(a.meta.left || {}), [id]: 1 }; }
         for (const n of a.notices) this.notices.push(n.code + ': ' + n.id);
         for (const id of a.fetchIds) { if (id === 'settings') this.docs = true; else if (id !== 'projects') this.fetch.add(id); }
@@ -207,7 +211,7 @@ export class P1Device {
   }
 
   /* ---- what the person does ---- */
-  remove(id) { this.mem.meta = R.p1Delete(this.mem.meta, id, { chats: this.mem.chats, lockTag: '' }); this.removeHere(id); }
+  remove(id) { this.removedHere.add(id); this.mem.meta = R.p1Delete(this.mem.meta, id, { chats: this.mem.chats, lockTag: '' }); this.removeHere(id); }
   // What is not on the server yet, as sign-out and the warning before closing count it (5.9, 5.12): chats whose
   // signature is not the noted one (a busy one too), deletes, the settings. The stale mark is left out here: the
   // histories close a tab whose storage is full only when the work in it reached the server.

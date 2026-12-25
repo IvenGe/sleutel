@@ -28,7 +28,9 @@ const K = n => `sleutel.u.me@example.com.${n}`;
 // deletes those named; PUT /settings and /projects keep the data on a new revision. Every body it was sent is in bodies.
 // With server.strict a batch checks each base as Release 1 does (a put or a delete on another revision than the server's
 // is a conflict). A test may set failIds (a fetch by ids= does not reach the server) and loseNext (the server does the next
-// batch, and its answer never comes).
+// batch, and its answer never comes). As Release 1's server (api/lib/storage.js), an answer to ids= always carries the
+// data, also of this tab's own writes, and every answer names the server's boot (server.boot, 'b1' unless a test sets
+// another: the API started again, as after a restore from a backup).
 function page(script, { preload = {}, quota = 1e7, server = {} } = {}) {
   const url = f => JSON.stringify(pathToFileURL(path.join(APP, f)).href);
   const start = `
@@ -58,14 +60,15 @@ function page(script, { preload = {}, quota = 1e7, server = {} } = {}) {
       if (where === '/me') return reply(200, { email: 'me@example.com' });
       if (where === '/sync') {
         const q = new URLSearchParams(query), since = Number(q.get('since')) || 0, tab = q.get('tab');
-        if (q.get('list')) return reply(200, { now: server.rev, boot: 'b1', list: { chats: Object.entries(server.chats).map(([id, r]) => [id, r.rev]),
+        const boot = server.boot || 'b1';
+        if (q.get('list')) return reply(200, { now: server.rev, boot, list: { chats: Object.entries(server.chats).map(([id, r]) => [id, r.rev]),
           deleted: Object.entries(server.deleted).map(([id, r]) => [id, r]), settings: server.settings ? server.settings.rev : 0, projects: server.projects ? server.projects.rev : 0 } });
-        const r = { now: server.rev, boot: 'b1', chats: [], deleted: [] };
+        const r = { now: server.rev, boot, chats: [], deleted: [] };
         if (q.get('ids')) {
           if (failIds) throw new TypeError('Failed to fetch');
           for (const id of q.get('ids').split(',')) {
-            if (id === 'settings' || id === 'projects') { if (server[id]) r[id] = rec(undefined, server[id], tab); continue; }
-            if (server.chats[id]) r.chats.push(rec(id, server.chats[id], tab)); else if (server.deleted[id]) r.deleted.push([id, server.deleted[id]]);
+            if (id === 'settings' || id === 'projects') { if (server[id]) r[id] = rec(undefined, server[id]); continue; }
+            if (server.chats[id]) r.chats.push(rec(id, server.chats[id])); else if (server.deleted[id]) r.deleted.push([id, server.deleted[id]]);
           }
           return reply(200, r);
         }
@@ -523,4 +526,38 @@ test('a write whose answer was lost, and the change undone here before the next 
   `, { preload: ACCOUNT });
   assert.equal(out.pinnedOnServer, true, 'the write reached the server');
   assert.deepEqual([out.server, out.here], [false, false], 'the server has the chat as it is here');
+});
+
+// Run F (the random histories of test/unit/sync-sim/p1, seed 75406). Seen failing on a730b65: the delete went up a second
+// time (dels ['chat-x', 'chat-x']) and the chat stayed deleted on the server ({onServer: ['chat-y', 'chat-z']}). The person
+// deleted a chat here and the server took the delete; the server was then put back from a backup that holds the chat as
+// this tab wrote it, and this tab's cursor was still below that write (an edit box open in another chat kept it there).
+// The next pull brought the chat as this tab's own write ('same'); as it was deleted in this tab, the delete went again,
+// over whatever another device had written into it since the first delete. A delete the server took is done: the echo of
+// such a write can only come from a server put back, and the chat is fetched and shown again, as the server has it.
+test('a delete the server took is not sent again when the server is put back to a copy this tab wrote: the chat comes back', LIMIT, () => {
+  const out = page(`
+    app.chats = [${JSON.stringify(chat('chat-x', 'Delete me.'))}, ${JSON.stringify(chat('chat-y', 'Keep me.'))}, ${JSON.stringify(chat('chat-z', 'Edit me.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const z = server.chats['chat-z'].data;                      // another device writes into chat-z while its edit box is open here
+    server.chats['chat-z'] = { rev: ++server.rev, data: { ...z, title: 'Renamed elsewhere', updatedAt: 5 }, by: 'p1-other' };
+    app.busy.add({ id: 'chat-z', why: 'edit' });
+    await SYNC.pull(); await settled();                         // chat-z waits: the cursor stays below it
+    app.chats[0] = { ...app.chats[0], title: 'Renamed here', updatedAt: 6 }; saveChats();
+    await SYNC.push(); await settled();                         // this tab writes chat-x above the cursor
+    const backup = JSON.parse(JSON.stringify({ chats: server.chats, deleted: server.deleted, rev: server.rev }));
+    app.chats = app.chats.filter(c => c.id !== 'chat-x'); SYNC.deleted(['chat-x']); saveChats(); await settled();
+    await SYNC.push(); await settled();
+    out.takenFirst = !!server.deleted['chat-x'];
+    Object.assign(server, backup, { boot: 'b2' });              // the server is put back from the backup, and starts again
+    await SYNC.pull(); await SYNC.push(); await settled();
+    out.dels = server.bodies.filter(b => b.where === '/batch').flatMap(b => b.body.del || []);
+    out.onServer = Object.keys(server.chats).sort();
+    out.here = app.chats.map(c => c.id).sort();
+    const x = app.chats.find(c => c.id === 'chat-x'); out.title = x && x.title;
+  `, { preload: ACCOUNT });
+  assert.equal(out.takenFirst, true, 'the server took the delete');
+  assert.deepEqual(out.dels, ['chat-x'], 'the delete went once');
+  assert.deepEqual(out.onServer, ['chat-x', 'chat-y', 'chat-z'], 'the chat the restore brought back stays on the server');
+  assert.deepEqual([out.here, out.title], [['chat-x', 'chat-y', 'chat-z'], 'Renamed here'], 'and comes back here, as the server has it');
 });
