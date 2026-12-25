@@ -8,6 +8,7 @@ import { toast } from '../ui/toast.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { renderModes } from '../ui/modes.js';
+import { PKG_KINDS } from './hint.js';
 
 // Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
 // from, what it may reach on the network, how much memory, CPU and disk it gets, and the scripts that prepare it.
@@ -24,8 +25,9 @@ export const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat
 export const envName = e => e ? e.name || 'Environment' : 'Default';
 export const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
 export const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
-// Extra packages of an environment, per kind of package. The server checks the names again, by the same rules (runner/runner.js).
-export const PKG_KINDS = [['apt', 'system'], ['pip', 'Python'], ['npm', 'npm']];
+// Extra packages of an environment, per kind of package (in sandbox/hint.js, which tells the model of them). The server
+// checks the names again, by the same rules (runner/runner.js).
+export { PKG_KINDS };
 export const PKG_RULE = {
   apt: /^[a-z0-9][a-z0-9+.-]{1,62}$/,
   pip: /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?(?:(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30}(?:,(?:==|>=|<=|~=|!=|<|>)[A-Za-z0-9][A-Za-z0-9.*+!_-]{0,30})*)?$/,
