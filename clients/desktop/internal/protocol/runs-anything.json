@@ -180,7 +180,8 @@
    "setlock",
    "pgrphack",
    "fghack",
-   "cttyhack"
+   "cttyhack",
+   "capsh"
   ],
   "powershell": [
    "powershell",

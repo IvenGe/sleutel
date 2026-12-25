@@ -185,3 +185,17 @@ func TestMoreProgramsThatStartWhatTheyAreGivenAreRead(t *testing.T) {
 		{"bash", "envdir ./env make", "refuse", false}, {"bash", "scriptlive", "refuse", false}, {"bash", "socat", "warn", false},
 	})
 }
+
+// libcap's capsh, in the PATH of Ubuntu, Fedora and Arch, runs bash with the words after "--", runs itself again with
+// those after "==" and takes another shell with --shell=. Its words do not say what it runs: refused whatever follows,
+// with the text that says so. Before, it was on no list, so "capsh --" was taken for 30 days.
+func TestCapshIsRefusedWhateverFollowsIt(t *testing.T) {
+	var cases []verdictCase
+	for _, p := range []string{"capsh", "capsh --", "capsh -- -c make", "capsh --shell=/bin/sh --", "capsh ==", "env capsh --", "/usr/sbin/capsh --"} {
+		cases = append(cases, verdictCase{"bash", p, "refuse", false})
+		if v := VerdictOf(p, "bash"); !strings.Contains(v.Text, "cannot tell") {
+			t.Errorf("the refusal of %s: %q", p, v.Text)
+		}
+	}
+	checkVerdicts(t, cases)
+}

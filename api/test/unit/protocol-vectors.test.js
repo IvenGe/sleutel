@@ -336,6 +336,12 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
   for (const [prefix, verdict] of [['choom -n 0', 'refuse'], ['choom -n 0 make', 'warn'], ['uclampset', 'refuse'], ['busybox hush', 'refuse'], ['scriptlive', 'refuse'], ['socat', 'warn']]) {
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
+  // libcap's capsh runs bash with the words after -- (and itself again after ==): refused whatever follows, as its words
+  // do not say what it runs.
+  assert.ok(ra.refuse.posix.includes('capsh') && !ra.wrappers.capsh && !ra.examples.capsh, 'capsh is refused whatever follows');
+  for (const prefix of ['capsh', 'capsh --', 'capsh -- -c make']) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === 'refuse'), `${prefix}: refuse`);
+  }
   // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
   // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
   for (const [prefix, verdict] of [['stdbuf -oL make', 'warn'], ['bash -lc make', 'warn'], ['env -uHOME make', 'warn'], ['env -iu HOME make', 'warn'], ['env -iu HOME', 'refuse'],

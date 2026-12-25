@@ -249,7 +249,8 @@ program's entry under `wrappers`:
   the program runs. `flock /tmp/lock make` and `timeout inf make` are warned of as `make` is.
 - A program of the `refuse` list with no entry is refused whatever follows it, with `texts.unknown`: its words do not say
   what it runs (`proot`, `bwrap`, `su`, `script`, `emacs`, the dynamic loader, `run-parts`, which runs every program in
-  a folder that other commands can change …). So are the shells' own words that run the words after them as a
+  a folder that other commands can change, `capsh`, which runs bash with the words after `--` and itself again with those
+  after `==` …). So are the shells' own words that run the words after them as a
   command: `coproc`, `trap`, `compgen`, `enable` and `jobs` of bash, `noglob`, `nocorrect`, `-`, `repeat` and `emulate`
   of zsh, `not`, `and` and `or` of fish.
 - As before, every later word that names something (no option, no word that holds `=`, no number) is also read as a

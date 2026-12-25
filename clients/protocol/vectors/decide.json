@@ -2442,6 +2442,36 @@
    "prefix": "socat",
    "verdict": "warn",
    "text": "“socat” can run any program through its addresses (EXEC:, SYSTEM:) and connect it to the network."
+  },
+  {
+   "shell": "bash",
+   "prefix": "capsh",
+   "verdict": "refuse",
+   "text": "“capsh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "capsh --",
+   "verdict": "refuse",
+   "text": "“capsh --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "capsh -- -c make",
+   "verdict": "refuse",
+   "text": "“capsh -- -c make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "capsh ==",
+   "verdict": "refuse",
+   "text": "“capsh ==” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env capsh --",
+   "verdict": "refuse",
+   "text": "“env capsh --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   }
  ],
  "decide": [
@@ -4470,6 +4500,38 @@
    "job": {
     "kind": "commands",
     "command": "setarch x86_64 touch made-by-setarch",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days of capsh --, which runs bash with whatever follows it, asks: it is no prefix that may last that long",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "capsh --"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "capsh -- -c date",
     "shell": "bash",
     "chat": "c1"
    },
