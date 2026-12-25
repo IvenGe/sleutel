@@ -393,6 +393,114 @@ it('a private chat keeps no formula, and a delete and a lock leave none', { time
   assert.equal(await draws('MARKLOCK'), 2, 'drawn after the lock, the formula is made anew');
 });
 
+// A reply is drawn anew with each piece of it that comes (chat/send.js), and a formula whose end has not come yet
+// would be read by Markdown in the meantime: \( is an escape, and $$\int_0^ shows as text that becomes a formula a
+// moment later.
+it('while a reply is written, a half formula shows its source and is drawn once it is closed', async () => {
+  await put('KaTeX first: $x$.');
+  await proseHas('.math .katex'); await katexIn();
+  const shown = await page.evaluate(async () => {
+    const { renderProse } = await import('/app/ui/markdown.js');
+    const show = (text, final) => {
+      const d = document.createElement('div'); renderProse(d, text, final);
+      const rest = d.cloneNode(true); rest.querySelectorAll('.math, code.math-src').forEach(x => x.remove());
+      return { src: [...d.querySelectorAll('code.math-src')].map(c => [c.className, c.textContent]), math: [...d.querySelectorAll('.math')].map(m => [m.className, m.dataset.math]),
+        codes: d.querySelectorAll('code').length, rest: rest.textContent.trim(), text: d.textContent.trim() };
+    };
+    return { half: show('so $$\\int_0^', false), closed: show('so $$\\int_0^1 x\\,dx$$ done', false), paren: show('see \\(a', false), bracket: show('so \\[ a +', false),
+      money: show('price $5 and', false), single: show('so $x^', false), blank: show('so $$a\n\nb', false), final: show('so $$\\int_0^', true),
+      code: show('run `echo $$', false), doc: show('```docx\nThe area $$\\int_0^', false) };
+  });
+  assert.deepEqual([shown.half.src, shown.half.math, shown.half.rest], [[['math-src is-display', '$$\\int_0^']], [], 'so'], 'the half formula as written, and nothing else of it');
+  assert.deepEqual([shown.closed.src, shown.closed.math, shown.closed.rest], [[], [['math is-display', '$$\\int_0^1 x\\,dx$$']], 'so  done'], 'closed, it is drawn');
+  assert.deepEqual([shown.paren.src, shown.paren.rest], [[['math-src', '\\(a']], 'see'], 'an inline formula opened with \\( as written');
+  assert.deepEqual([shown.bracket.src, shown.bracket.rest], [[['math-src is-display', '\\[ a +']], 'so'], '\\[ as written');
+  assert.deepEqual([shown.money.codes, shown.money.math, shown.money.text], [0, [], 'price $5 and'], 'a single $ is more often money: text');
+  assert.deepEqual([shown.single.codes, shown.single.math, shown.single.text], [0, [], 'so $x^'], 'a single $ waits as text');
+  assert.deepEqual([shown.blank.codes, shown.blank.math], [0, []], 'after a blank line no end can make it a formula');
+  assert.match(shown.blank.text, /^so \$\$a\s+b$/);
+  assert.deepEqual([shown.final.codes, shown.final.math, shown.final.text], [0, [], 'so $$\\int_0^'], 'a finished reply shows it as text');
+  assert.deepEqual([shown.code.codes, shown.code.text], [0, 'run `echo $$'], 'a code span that is being written is no formula');
+  assert.deepEqual(shown.doc.src, [['math-src is-display', '$$\\int_0^']], 'in a document that is being written too');
+
+  // Through the pretend model, a few words at a time: the reply is looked at on every frame while it is written.
+  const before = await page.locator('#thread .msg-assistant').count();
+  await page.evaluate(before => {
+    const seen = window.__seen = [];
+    const look = () => {
+      const all = document.querySelectorAll('#thread .msg-assistant'), p = all.length > before && all[all.length - 1].querySelector('.prose');
+      if (p) {
+        const rest = p.cloneNode(true); rest.querySelectorAll('.math, code.math-src').forEach(x => x.remove());
+        const s = JSON.stringify([rest.textContent, p.querySelectorAll('.math').length, [...p.querySelectorAll('code.math-src')].map(c => c.textContent)]);
+        if (seen[seen.length - 1] !== s) seen.push(s);
+      }
+      if (!window.__seenEnd) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }, before);
+  await ui.say('slow: The integral $$\\int_0^1 x\\,dx$$ is one half.');
+  await ui.reply(/one half/);
+  await sleep(300);
+  const seen = (await page.evaluate(() => { window.__seenEnd = true; return window.__seen; })).map(s => JSON.parse(s));
+  assert.ok(seen.length >= 3, 'the reply was seen while it was written: ' + JSON.stringify(seen));
+  assert.deepEqual(seen.filter(([rest]) => /[\\$^_]|dx/.test(rest)), [], 'no TeX outside a formula or its source at any time');
+  assert.ok(seen.some(([, , src]) => src.length === 1 && /^\$\$\\int_0\^1\s*$/.test(src[0])), 'the half formula was shown as written: ' + JSON.stringify(seen));
+  assert.deepEqual(seen[seen.length - 1].slice(1), [1, []], 'the finished reply has the formula drawn');
+  assert.deepEqual(await prose(p => [p.querySelectorAll('.math.is-display').length, p.querySelectorAll('code.math-src').length, p.querySelector('.math').dataset.math]), [1, 0, '$$\\int_0^1 x\\,dx$$']);
+});
+
+// A formula drawn by KaTeX holds its TeX twice more (as KaTeX's HTML and as MathML), which the browser would copy as
+// a jumble. What the test hears is what the page put in the copy: its listener comes after the page's.
+it('copying a selection gives each formula as it was written', async () => {
+  await katexIn();
+  await page.evaluate(() => {
+    window.__copies = [];
+    document.addEventListener('copy', e => { window.__copies.push({ plain: e.clipboardData.getData('text/plain'), html: e.clipboardData.getData('text/html'), prevented: e.defaultPrevented }); });
+  });
+  // Selects a part of the last reply (one of the ways below) and copies it with Control+C, as a person does.
+  const copy = async how => {
+    await page.evaluate(how => {
+      window.__copies.length = 0;
+      const p = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(), q = p.querySelector('p'), r = document.createRange();
+      const leaves = [...p.querySelectorAll('.math .katex-html *')].filter(x => !x.children.length && x.textContent);
+      if (how === 'paragraph') { r.setStart(q, 0); r.setEnd(q, q.childNodes.length); }
+      else if (how === 'into the formula') { r.setStart(q.firstChild, 4); r.setEnd(leaves.find(x => x.textContent === 'r').firstChild, 1); }
+      else if (how === 'inside the formula') { r.setStart(leaves[0].firstChild, 0); r.setEnd(leaves[leaves.length - 1].firstChild, 1); }
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }, how);
+    await page.keyboard.press('Control+C');
+    await until(() => page.evaluate(() => window.__copies.length), 'the copy event');
+    return page.evaluate(() => window.__copies[0]);
+  };
+  await put('The area is $\\pi r^2$ here.');
+  await proseHas('.math .katex');
+  await page.evaluate(() => { document.activeElement.blur(); });
+  const whole = await copy('paragraph');
+  assert.deepEqual([whole.plain, whole.prevented], ['The area is $\\pi r^2$ here.', true], 'the paragraph, with the formula as written');
+  assert.match(whole.html, /^[^<]*The area is \$\\pi r\^2\$ here\.[^<]*$/, 'the HTML holds the formula as written: ' + whole.html);
+  // A selection that ends inside the formula takes all of it.
+  const half = await copy('into the formula');
+  assert.deepEqual([half.plain, half.prevented], ['area is $\\pi r^2$', true]);
+  const inside = await copy('inside the formula');
+  assert.deepEqual([inside.plain, inside.prevented], ['$\\pi r^2$', true], 'a part of the formula copies the whole formula');
+  assert.doesNotMatch(inside.html, /katex|<math|annotation/, 'nothing of what KaTeX made');
+
+  // A copy that touches no formula is the browser's own.
+  await put('No formula, only words.');
+  await until(() => prose(p => /only words/.test(p.textContent)), 'the reply');
+  const plain = await copy('paragraph');
+  assert.deepEqual([plain.plain, plain.prevented], ['', false], 'left to the browser');
+  // A copy in the message box, while a formula is on the page, too.
+  await put('Again $\\pi r^2$ here.');
+  await proseHas('.math .katex');
+  await page.fill('#input', 'words in the box');
+  await page.focus('#input'); await page.evaluate(() => { window.__copies.length = 0; document.getElementById('input').select(); });
+  await page.keyboard.press('Control+C');
+  await until(() => page.evaluate(() => window.__copies.length), 'the copy event');
+  assert.deepEqual(await page.evaluate(() => [window.__copies[0].plain, window.__copies[0].prevented]), ['', false], 'the message box copies its own text');
+  await page.fill('#input', '');
+});
+
 // A guard, as test/ui/page-policy.test.js holds the page to its policy.
 it('a reply with formulas makes no page policy violation, and the page logged no errors', async () => {
   assert.deepEqual(await page.evaluate(() => window.__policyViolations || []), []);

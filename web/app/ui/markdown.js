@@ -199,15 +199,18 @@ const nonceOf = () => String.fromCharCode(...crypto.getRandomValues(new Uint8Arr
 // on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
 // next time it is drawn. keepMath: what KaTeX makes of its formulas is kept (not for a private chat), also while it is
 // written. formulas: drawn by KaTeX; without, each shows as written in a code span (a file that needs nothing from
-// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there.
-export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true } = {}) {
+// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: the
+// text is still being written, and a formula that has begun but not ended yet shows as written so far (ui/math.js),
+// rather than as what Markdown would make of the half of it that came: such a text is never kept.
+export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true, open = false } = {}) {
+  if (open) keep = false;
   if (window.marked && purifies()) {
     const math = MAY_HAVE_MATH.test(text) ? (formulas ? 'k' : 'n') : '-';
     const key = (pictures ? 'p' : '-') + math + text, had = keep ? madeHtml.get(key) : undefined;
     if (had !== undefined) return had;
     keepPictures = pictures;
     try {
-      const nonce = math === '-' ? '' : nonceOf(), out = nonce ? mathOut(text, i => `M${nonce}${i}Z`) : { text, items: [] };
+      const nonce = math === '-' ? '' : nonceOf(), out = nonce ? mathOut(text, i => `M${nonce}${i}Z`, { open }) : { text, items: [] };
       let html = DOMPurify.sanitize(marked.parse(out.text, { gfm: true, breaks: false, mangle: false, headerIds: false }), SANITIZE), waited = false;
       if (out.items.length) [html, waited] = putMath(html, nonce, out.items, formulas, keepMath);
       if (waited) mathWaited = true;
@@ -248,7 +251,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx) });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -289,7 +292,7 @@ function highlighted(lang, raw, keep) {
 export function renderProse(target, text, final, ctx = null) {
   const keep = keeps(ctx);
   mathWaited = false;
-  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep });
+  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final });
   wrapTables(target);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
@@ -346,6 +349,45 @@ function drawOnLeave(target) {
   });
   target.addEventListener('focusout', left);
 }
+
+// A formula drawn by KaTeX holds its TeX three times over (KaTeX's HTML, its MathML and the TeX in that), which the
+// browser would copy as a jumble of letters. A copy of a selection that takes in a formula, or a part of one, gives
+// each formula whole and as it was written, in the text and in the HTML of the copy; what is selected on the page
+// stays as it is. A selection that touches no formula, and a copy in a field (the message box, an edit box), are the
+// browser's own.
+const inField = n => !!n && n.nodeType === Node.ELEMENT_NODE && (n.matches('input, textarea, select') || n.isContentEditable);
+const formulaOf = n => { const e = n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement; return e && e.closest('span.math[data-math]'); };
+// What a copy holds that is no text, and that would load or run once the copy is put in the page to be read.
+const NOT_TEXT = 'iframe, frame, object, embed, script, style, link, video, audio, canvas, template';
+function copyFormulas(e) {
+  const sel = document.getSelection();
+  if (!e.clipboardData || !sel || sel.isCollapsed || inField(document.activeElement) || inField(e.target)) return;
+  const box = document.createElement('div');
+  let touched = false;
+  for (let i = 0; i < sel.rangeCount; i++) {
+    const r = sel.getRangeAt(i).cloneRange(), a = formulaOf(r.startContainer), b = formulaOf(r.endContainer);
+    if (a) r.setStartBefore(a);
+    if (b) r.setEndAfter(b);
+    const root = r.commonAncestorContainer, scope = root.querySelectorAll ? root : root.parentNode;
+    if (a || b || [...scope.querySelectorAll('span.math[data-math]')].some(m => r.intersectsNode(m))) touched = true;
+    box.appendChild(r.cloneContents());
+  }
+  if (!touched) return;
+  box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
+  box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
+  const html = box.innerHTML;
+  // innerText reads the copy as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is
+  // on the page for that moment, where nobody sees or reaches it.
+  box.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none';
+  box.inert = true; box.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(box);
+  const text = box.innerText;
+  box.remove();
+  e.clipboardData.setData('text/plain', text);
+  e.clipboardData.setData('text/html', html);
+  e.preventDefault();
+}
+document.addEventListener('copy', copyFormulas);
 
 // A picture from elsewhere is fetched only when the person asks: its address tells that site when the chat is read,
 // and can carry what the chat holds (under the privacy mask the real names are put back into a stored reply, its

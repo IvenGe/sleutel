@@ -15,7 +15,9 @@ const ADDRESS = /(?:https?:\/\/|www\.)/y, AUTOLINK = /<https?:\/\//y;
 // own, and the formula as written, delimiters and all; with partial: true for one that is not finished yet, and
 // long: true for one that is too long to draw. open: the text is still being written, and a formula opened with $$,
 // \[ or \( whose end has not come yet (and that no blank line has ended) runs to the end of the text, so that Markdown
-// does not take it apart in the meantime. A single $ never does: it is more often money.
+// does not take it apart in the meantime. A single $ never does: it is more often money. And a code span whose end has
+// not come yet is code being written: nothing after its backticks is a formula until it ends (`echo $$` would show
+// a formula of nothing for a moment, and `\(\d+\)` a formula).
 // What Markdown shows as written is left as it is: fenced blocks, code spans, and the addresses of links, autolinks
 // and bare addresses. Money is no formula: a $ opens only before something that is no space and after something that
 // is no letter or digit, and the first $ after it closes only after something that is no space and before something
@@ -105,6 +107,7 @@ export function mathOut(text, token, { open = false } = {}) {
     if (c === '`') {
       let k = 1; while (text[i + k] === '`') k++;
       const e = runOf(k, i + k);
+      if (open && e === -2) break;
       i = e >= 0 ? e + k : i + k;
       continue;
     }

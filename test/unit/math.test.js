@@ -98,6 +98,18 @@ test('while a reply is written, a formula without its end yet is one partial for
   for (const text of ['the area is $$\\int_0^', 'so \\[a +', 'so \\(a']) assert.deepEqual(mathOut(text, T), { text, items: [] }, text);
 });
 
+// A code span whose end has not come yet is code that is being written: what comes after its backticks is no formula
+// until it is closed (`echo $$` would show a formula of nothing for a moment, `\(\d+\)` a formula).
+test('while a reply is written, nothing after a code span that is not closed yet is a formula', async () => {
+  const { mathOut } = await load();
+  const open = text => mathOut(text, T, { open: true });
+  for (const text of ['run `echo $$', 'the regex `\\(', 'the regex `\\(\\d+\\)', 'so ``a $x$ ` b $$c$$'])
+    assert.deepEqual(open(text), { text, items: [] }, text);
+  assert.deepEqual(open('`a` and $$b'), { text: '`a` and @0@', items: [{ tex: 'b', display: true, source: '$$b', partial: true }] }, 'a closed code span is code');
+  assert.deepEqual(open('a `b\n\n$$c'), { text: 'a `b\n\n@0@', items: [{ tex: 'c', display: true, source: '$$c', partial: true }] }, 'after a blank line no end can make it code');
+  assert.deepEqual(mathOut('a lone ` then $$x$$', T), { text: 'a lone ` then @0@', items: [item('x', true, '$$x$$')] }, 'in a finished reply a lone backtick is text');
+});
+
 test('a formula of more than 10,000 characters is marked long', async () => {
   const { mathOut } = await load();
   const x = n => 'x'.repeat(n);
