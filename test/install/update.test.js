@@ -46,6 +46,20 @@ case "$b" in
 esac
 `;
 
+// A stand-in for docker: the real one is never reached. docker exec sleutel_api sh -c <script> runs that script here, with
+// DATA_DIR the pretend data folder of sleutel_api (<dir>/data), while the file <dir>/docker-up is there; else it answers
+// as Docker does when there is no such container (a server whose API is down, or that runs no Docker at all). Any other
+// call ends with 99, so that a change in update.sh cannot pass unnoticed. Every call is written to <dir>/docker.log.
+const DOCKER = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DOCKER/docker.log"
+if [ "$1" = exec ] && [ "$2" = sleutel_api ] && [ "$3" = sh ] && [ "$4" = -c ] && [ $# = 5 ]; then
+  [ -e "$FAKE_DOCKER/docker-up" ] || { echo "Error response from daemon: No such container: sleutel_api" >&2; exit 1; }
+  DATA_DIR="$FAKE_DOCKER/data" exec sh -c "$5"
+fi
+echo "fake docker: a call this stand-in does not know: docker $*" >&2
+exit 99
+`;
+
 const worlds = [];
 afterEach(() => { while (worlds.length) worlds.pop().remove(); });
 
@@ -61,7 +75,8 @@ function server({ installed = true, settings = {} } = {}) {
   fs.writeFileSync(installs, '');
   fs.writeFileSync(gitconfig, '[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[advice]\n\tdetachedHead = false\n');
   if (process.getuid() !== 0) fs.writeFileSync(path.join(bin, 'id'), '#!/bin/sh\necho 0\n', { mode: 0o755 });      // the updater is for root; someone else may still run its tests
-  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: root, FAKE_INSTALLS: installs,
+  fs.writeFileSync(path.join(bin, 'docker'), DOCKER, { mode: 0o755 });
+  const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, SLEUTEL_TEST_ROOT: root, FAKE_INSTALLS: installs, FAKE_DOCKER: dir,
     GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GNUPGHOME: gnupg, TZ: 'UTC' };
   for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'SLEUTEL_UPDATE_HELD']) delete env[k];
   const git = (args, cwd = work) => {
@@ -74,16 +89,37 @@ function server({ installed = true, settings = {} } = {}) {
 
   const w = {
     dir, root, github, work, html, upd: path.join(root, UPD), env, git,
-    // A new version on GitHub: the files given (path -> content; null removes it), committed and pushed.
-    push(files = {}, message = 'a change') {
+    // A new version on GitHub: the files given (path -> content; null removes it), committed and pushed. signer: the
+    // commit is signed with that key of the pretend server's GnuPG (signingKey()).
+    push(files = {}, message = 'a change', { signer } = {}) {
       for (const [f, content] of Object.entries(files)) {
         const p = path.join(work, f);
         if (content === null) fs.rmSync(p, { force: true });
         else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content, { mode: f.endsWith('.sh') ? 0o755 : 0o644 }); }
       }
-      git(['add', '-A']); git(['commit', '--quiet', '--allow-empty', '-m', message]); git(['push', '--quiet', '--force', 'origin', 'HEAD:main']);
+      git(['add', '-A']); git([...(signer ? ['-c', 'user.signingkey=' + signer, 'commit', '-S'] : ['commit']), '--quiet', '--allow-empty', '-m', message]); git(['push', '--quiet', '--force', 'origin', 'HEAD:main']);
       return git(['rev-parse', 'HEAD']);
     },
+    // A key that signs commits, in the GnuPG of root on the pretend server (whose keys git verify-commit uses).
+    signingKey() {
+      const r = spawnSync('gpg', ['--batch', '--passphrase', '', '--quick-gen-key', 'Release Signer <signer@example.com>', 'ed25519', 'sign', 'never'], { env, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return 'signer@example.com';
+    },
+    // The running API as the updater can ask it (DOCKER): { paired: n } (it counts n paired devices), 'old' (an API from
+    // before paired devices: no paired folder), 'unreadable' (a paired folder without its count) or 'down'.
+    api(state) {
+      const data = path.join(dir, 'data');
+      fs.rmSync(data, { recursive: true, force: true }); fs.rmSync(path.join(dir, 'docker-up'), { force: true });
+      if (state === 'down') return;
+      fs.writeFileSync(path.join(dir, 'docker-up'), '');
+      fs.mkdirSync(path.join(data, 'users'), { recursive: true });
+      if (state === 'old') return;
+      fs.mkdirSync(path.join(data, 'paired'));
+      if (state !== 'unreadable') fs.writeFileSync(path.join(data, 'paired', 'count'), state.paired + '\n');
+    },
+    dockerCalls: () => { try { return fs.readFileSync(path.join(dir, 'docker.log'), 'utf8').split('\n').filter(Boolean); } catch { return []; } },
+    paired: () => { try { return fs.readFileSync(path.join(w.upd, 'paired'), 'utf8'); } catch { return null; } },
     settings(lines) {
       const all = { REMOTE: github, BRANCH: 'main', INSTALL_ARGS: '--no-dev', HTML: html, ...lines };
       fs.writeFileSync(path.join(root, 'etc', 'sleutel', 'update.env'), Object.entries(all).filter(([, v]) => v !== null).map(([k, v]) => `${k}=${v}\n`).join(''), { mode: 0o644 });
@@ -121,7 +157,7 @@ function server({ installed = true, settings = {} } = {}) {
     },
     logs: () => { try { return fs.readdirSync(path.join(w.upd, 'runs')).sort(); } catch { return []; } },
     exists: p => fs.existsSync(path.join(root, p)),
-    remove() { fs.rmSync(dir, { recursive: true, force: true }); },
+    remove() { spawnSync('gpgconf', ['--kill', 'gpg-agent'], { env }); fs.rmSync(dir, { recursive: true, force: true }); },
   };
   w.first = w.push({ 'install.sh': STAND_IN, behaviour: 'ok\n', 'index.html': '<script type="module" src="/app/main.js"></script>\n',
     'web/app/main.js': 'export const v = 1;\n', 'api/server.js': '// api 1\n', 'README.md': '# Sleutel\n' }, 'the first version');
@@ -895,4 +931,92 @@ test('the clone is root\'s alone: an address with a name and password in it (REM
   fs.chmodSync(path.join(w.upd, 'src'), 0o755);
   assert.equal(w.run().code, 0);
   assert.equal(mode(), 0o700);
+});
+
+/* ---------------- paired devices: only signed versions while one is paired (README: Paired devices, updates) ---------------- */
+
+test('with a paired device, an unsigned newest version is refused with its text, also with VERIFY=0', async () => {
+  for (const settings of [{}, { VERIFY: 0 }]) {
+    const w = server({ settings });
+    w.api({ paired: 1 });
+    const next = w.push({ 'api/server.js': '// api 2\n' });
+    const r = w.run();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(w.installs(), [], 'nothing was installed');
+    const s = w.status();
+    assert.equal(s.result, 'refused'); assert.equal(s.latest, next); assert.equal(s.installed, w.first);
+    assert.match(s.message, /Devices are paired with this server, so only signed versions are installed \(README: Paired devices, updates\)\. Nothing was installed\./);
+    assert.match(s.message, /has no signature that git verify-commit accepts/, 'the words the page reads already (Settings › General › This app)');
+    assert.match(s.message, /sign the commits of main/, 'and what lets it update by itself again');
+    assert.match(r.out, /Devices are paired with this server/);
+    assert.deepEqual(w.dockerCalls().map(c => c.split(' ').slice(0, 4).join(' ')), ['exec sleutel_api sh -c'], 'the running API was asked, once, by a script that only reads');
+    assert.match(w.paired(), /^1 \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/, 'its answer is kept');
+    const check = w.run(['--check']);
+    assert.match(check.out, /Devices are paired with this server/, '--check says the same');
+    assert.deepEqual(w.installs(), []);
+  }
+});
+
+test('a version whose signature git verify-commit accepts is installed while a device is paired', async () => {
+  const w = server();
+  w.api({ paired: 1 });
+  const signer = w.signingKey();
+  const unsigned = w.push({ 'api/server.js': '// api 2\n' });
+  assert.equal(w.run().code, 0);
+  assert.equal(w.status().result, 'refused');
+  const signed = w.push({ 'api/server.js': '// api 3\n' }, 'a signed version', { signer });
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(w.installs().map(i => i.commit), [signed]);
+  assert.equal(w.status().result, 'updated');
+  assert.notEqual(unsigned, signed);
+});
+
+test('when the API cannot be asked, the last answer counts', async () => {
+  const w = server();
+  w.api({ paired: 2 });
+  const next = w.push({ 'api/server.js': '// api 2\n' });
+  assert.equal(w.run().code, 0);
+  assert.equal(w.status().result, 'refused');
+  for (const state of ['down', 'unreadable']) {
+    w.api(state);
+    const r = w.run();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(w.installs(), [], state + ': the API said last that devices are paired');
+    assert.equal(w.status().result, 'refused');
+    assert.match(w.status().message, /The API could not be asked now: what it said last \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\) counts\./);
+    assert.match(w.paired(), /^2 /, 'and that answer stays as it was');
+  }
+  w.api({ paired: 0 });
+  assert.equal(w.run().code, 0);
+  assert.deepEqual(w.installs().map(i => i.commit), [next], 'the API says none is paired any more');
+  assert.match(w.paired(), /^0 /);
+  w.api('down');
+  const later = w.push({ 'api/server.js': '// api 3\n' });
+  assert.equal(w.run().code, 0);
+  assert.deepEqual(w.installs().map(i => i.commit), [next, later], 'that answer counts in turn while the API is away');
+  assert.doesNotMatch(w.status().message, /Devices are paired/);
+});
+
+test('with no paired device, VERIFY=0 installs as before', async () => {
+  // none paired; an API from before paired devices (no paired folder); an API that cannot be asked and never could be
+  for (const state of [{ paired: 0 }, 'old', 'down']) {
+    const w = server();
+    w.api(state);
+    const next = w.push({ 'api/server.js': '// api 2\n', 'web/app/main.js': 'export const v = 2;\n' });
+    const r = w.run();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(w.installs().map(i => [i.commit, i.args]), [[next, '--no-dev']], JSON.stringify(state));
+    assert.equal(w.status().result, 'updated');
+    assert.doesNotMatch(r.out, /Devices are paired/);
+    assert.equal(w.paired() === null, state === 'down', 'an answer is kept only when there was one');
+  }
+  // VERIFY=1 without a paired device refuses as it did, in its own words.
+  const v = server({ settings: { VERIFY: 1 } });
+  v.api({ paired: 0 });
+  v.push({ 'api/server.js': '// api 2\n' });
+  v.run();
+  assert.equal(v.status().result, 'refused');
+  assert.match(v.status().message, /\(VERIFY=1 in /);
+  assert.doesNotMatch(v.status().message, /Devices are paired/);
 });

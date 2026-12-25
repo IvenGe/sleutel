@@ -100,7 +100,8 @@ new entry with the same members, not a new `if` in the code that makes a sandbox
 
 ## API (`api/server.js`)
 
-Every route except `/health` and `GET /share/*` requires a valid Cloudflare Access token. Write requests must also send
+Every route except `/health`, `GET /share/*` and `/api/client/*` (the Sleutel client, see [Paired devices](#paired-devices))
+requires a valid Cloudflare Access token. Write requests must also send
 `x-sleutel: 1` and a JSON content type, as a CSRF guard.
 
 | Route | Purpose |
@@ -758,6 +759,107 @@ an update runs, `install.sh` by hand says so and does nothing; run it again when
 What it means: whoever can push to `main` of that repository can run code as root on this server, within the hour.
 So keep that GitHub account safe (two-factor sign-in, and no token with write access left lying around); with
 `VERIFY=1` only signed commits get in (import the key of whoever signs into the GnuPG keyring of root first).
+
+## Paired devices
+
+Your own computers and phones can be paired with your Sleutel through the **Sleutel client**, a program that runs on
+the device (Linux first; Windows, Mac and Android later). A chat can then ask to use such a device: run a command
+there, and later see its screen and use its mouse and keyboard. **The device decides**: nothing runs, is seen or is
+typed there unless the client on it allows it, on terms that are set on the device itself. The server and the page
+cannot change those terms or answer the device's questions; they only pass jobs on and bring the results back.
+
+This version has the server's part: pairing and the relay (`api/lib/paired.js`), and the protocol the clients speak
+(`clients/protocol/PROTOCOL.md`). The page shows nothing of paired devices until the first client release is
+published: `clients/VERSION` says `none` until then, and `GET /api/client/version` says so too.
+
+### Cloudflare: what you add by hand, once
+
+The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for
+bots can stop it. Without the two changes below no client can reach your Sleutel: pairing ends with `Sleutel refused
+the pairing` (it met the sign-in page of Access) or `Cloudflare asked this computer to prove it is a person`. In the
+Cloudflare dashboard:
+
+1. **An Access application with a Bypass policy for `/api/client/`.** Add a self-hosted application for your
+   Sleutel host with the path `api/client/`, and give it one policy whose action is **Bypass** (include: Everyone),
+   as for the public pages of shared chats. Only `/api/client/` gets it: `/api/paired/`, which the page uses to pair
+   and to send jobs, stays behind your sign-in like every other route. Every request to `/api/client/` carries a
+   signature by the key of a paired device, and the API answers anything else with 401 and nothing more.
+2. **A WAF custom rule that skips the managed rules for `/api/client/`.** Add a custom rule with the expression
+   `starts_with(http.request.uri.path, "/api/client/")` and the action **Skip**, skipping all managed rules and, under
+   the other components to skip, the Browser Integrity Check (and Super Bot Fight Mode where your plan offers it). Put
+   it first.
+3. **Bot Fight Mode off, when a client reports a challenge.** On the free plan Bot Fight Mode cannot be skipped for
+   one path. When a client says `Cloudflare asked this computer to prove it is a person`, turn Bot Fight Mode off
+   (Security, Bots).
+
+The long polls of the clients wait 50 seconds at most, below the 100 seconds after which Cloudflare cuts a request
+off, and nginx needs no change: `/api/client/` is under the `/api/` it already passes on.
+
+### What the server keeps
+
+- Per account, `paired.json` in the account's folder: each device's id, name, kind, operating system and client
+  version, its **public** key (the private one never leaves the device), the address it paired with, what it last
+  said about itself (its terms, the end of standing grants, its shell and working folder, with the home folder as
+  `~` or `%USERPROFILE%`), when it was last seen, and Ask in Sleutel too. It is not one of the synced records: the
+  page's sync never sends it, and a backup the page makes holds nothing of it.
+- For the whole server, `paired/index.json` in the data folder: which account folder (its 32-letter name, never an
+  e-mail address) a device belongs to, and the devices unpaired in the last 30 days, so that such a device still
+  hears that it was unpaired. Next to it `paired/count`: how many devices are paired, for the updater (below).
+- In memory only, gone when the API restarts: pairing codes (one use, 10 minutes), pairings that wait for the page
+  (10 minutes), jobs and their results, waiting requests, nonces and run ids.
+- The activity log (`sandbox-log.jsonl`, Settings › Computer) gets a line for each job a device did, and for pairing,
+  confirming, cancelling, renaming, unpairing, a new key, two programs answering with one key, a restart during a
+  job and Pause all. Typed text is never written, only its length; with encryption on, the command is left out; for a
+  private chat neither the chat nor the command is written. With encryption on, the names of devices and what they
+  report stay readable on the server, as the names of environments do.
+- Unpairing (in the page, from the device, or after 180 days without contact) deletes the device's key at once and
+  ends its jobs. A pairing code is good for one pairing within 10 minutes; at most 100 pairing tries a minute reach
+  the whole server.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/paired`, `POST /api/paired/{code,pending,confirm,cancel,rename,asks,unpair,pause}` | The page: the devices of the account, pairing with a code and its check code, the row menu, Pause all paired devices (signed in, as every route) |
+| `POST /api/paired/{act,wait,stop}` | The page: a job for one of the account's own devices (60 a minute per device, 120 per account, 20 waiting per device), its state and result, and Stop |
+| `POST /api/client/{pair,poll,state,result,rotate,bye}`, `GET /api/client/version` | The Sleutel client: no sign-in, each request signed by the device's key (`clients/protocol/PROTOCOL.md`) |
+
+### Updates of a server with paired devices
+
+The updater (`sleutel-update`, see [Updates from GitHub](#updates-from-github)) installs every newer commit of `main`
+by default, within the hour. Whoever takes over that branch could then serve a new page to your Sleutel, and a page
+can use everything your paired devices allow without asking. So **while a device is paired, the updater installs
+only signed versions**, as with `VERIFY=1`, whatever `update.env` says: a commit without a signature that
+`git verify-commit` accepts with the keys of root is not installed, and the status says
+`Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates).
+Nothing was installed.` Settings › General › This app then reads `Not updated: … has no signature that the server
+accepts.` A server with no paired device updates as before.
+
+How the updater knows: the API keeps the number of paired devices in `paired/count` of its data folder, raised
+before a new device can be used and lowered once one is gone. Each run reads that file in the running `sleutel_api`
+with `docker exec` (no network; the script only reads), and keeps the answer in `/var/lib/sleutel/update/paired`
+with its time. When the API cannot be asked (it is down, or Docker is), the last answer counts, and the status says
+so. An API from before paired devices has no such folder: none is paired.
+
+To let such a server update by itself again, sign the commits of `main` on your own computer and give root on the
+server your public key:
+
+```bash
+# on your own computer, once
+gpg --quick-gen-key "Sleutel releases <releases@example.org>" ed25519 sign 2y
+git config --global user.signingkey releases@example.org
+git config --global commit.gpgsign true          # every commit is signed from now on
+gpg --armor --export releases@example.org > sleutel-signing.asc
+```
+
+```bash
+# on the server, as root, with that file copied there
+gpg --import sleutel-signing.asc
+sleutel-update --check                            # says whether the newest commit would be installed
+```
+
+Merges made on github.com are signed with GitHub's own key, not yours, so they are not installed. Do not import
+GitHub's key for them: whoever takes over your GitHub account could then sign as GitHub does. Merge on your own
+computer and push. Or update by hand, as root, in a checkout you trust: `git pull origin main`, then
+`bash install.sh`.
 
 ## Local testing
 

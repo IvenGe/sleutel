@@ -26,6 +26,11 @@
 #   VERIFY        1: only a version whose signature git verify-commit accepts, with the keys of root, is installed (0)
 #   HTML          the folder nginx serves; the state of the updates goes to sleutel/update.json in it, for the page
 #
+# While a device is paired with this server (README: Paired devices), a run behaves as with VERIFY=1, whatever
+# update.env says: a version without such a signature is not installed, as a new page could use what those devices
+# allow. Whether one is paired, the running API says (docker exec sleutel_api reads paired/count in its data folder);
+# when it cannot be asked, the answer of the last run that could ask it counts (/var/lib/sleutel/update/paired).
+#
 # What the last run found and did is in /var/lib/sleutel/update/status.json; what the last 10 runs said, and what
 # install.sh said in them, is in /var/lib/sleutel/update/runs. While install.sh or another update runs, a run does
 # nothing. The exit status is 1 when an install failed or GitHub could not be asked, and 0 otherwise.
@@ -189,6 +194,30 @@ words() {
 
 if [ $MODE = status ]; then show_status; exit 0; fi
 
+# ------------------------------------------------------------------------------------------------ paired devices
+
+# Whether devices are paired with this server (README: Paired devices, updates). The API keeps their number in
+# paired/count of its data folder (api/lib/paired.js), raised before a device can be used and lowered once it is gone.
+# It is read in the running sleutel_api with docker exec, as install.sh asks that container for DEV_EMAIL: no network,
+# and a script that only reads. An API from before paired devices has no paired folder: none is paired. A paired folder
+# without a count is no answer. Each answer is kept in $UPD/paired with its time, and when the API cannot be asked (it
+# is down, Docker is, or it gives no answer), the last one counts. PAIRED: the number, or nothing when none is known;
+# PAIRED_AT: the time of that last answer, when it is the one that counts.
+PAIRED=""; PAIRED_AT=""
+ask_paired() {
+  local out rc=0 n="" at=""
+  out=$(timeout -k 5 30 docker exec sleutel_api sh -c 'd="${DATA_DIR:-/data}/paired"; if [ -f "$d/count" ]; then head -n 1 "$d/count"; elif [ -e "$d" ]; then exit 3; else echo 0; fi' 2>/dev/null) || rc=$?
+  out=${out//[[:space:]]/}
+  if [ $rc = 0 ] && [[ $out =~ ^[0-9]{1,9}$ ]]; then
+    PAIRED=$((10#$out)); PAIRED_AT=""
+    put "$UPD/paired" "$PAIRED $(date -u +%Y-%m-%dT%H:%M:%SZ)" || say "!! $UPD/paired could not be written: a later run that cannot ask the API does not know this answer."
+    return 0
+  fi
+  [ ! -f "$UPD/paired" ] || read -r n at < "$UPD/paired" || true
+  if [[ $n =~ ^[0-9]{1,9}$ ]]; then PAIRED=$((10#$n)); PAIRED_AT=$at; fi
+  return 0
+}
+
 # --------------------------------------------------------------------------------------------------- the settings
 
 REMOTE=https://github.com/IvenGe/sleutel.git; BRANCH=main; WHEN=hourly; INSTALL_ARGS=""; VERIFY=0; HTML=""
@@ -271,6 +300,7 @@ unreachable() {
 # commit, or nothing when it is not known.
 decide() {
   local rc
+  ask_paired
   INSTALLED=$(first_line "$UPD/installed")
   BASE=${INSTALLED%%+*}
   [[ $BASE =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || BASE=""
@@ -304,6 +334,13 @@ decide() {
   fi
   if [ "$VERIFY" = 1 ] && ! git -C "$SRC" verify-commit "$LATEST" >>"$LOG" 2>&1; then
     WHAT=refused; WHY="$(short "$LATEST"), the newest version on $BRANCH, has no signature that git verify-commit accepts with the keys of root (VERIFY=1 in $ENVF). Nothing was installed."
+    return 0
+  fi
+  # Devices are paired: as with VERIFY=1 (see ask_paired). The words of the first sentence are those the page reads.
+  if [ "${PAIRED:-0}" -gt 0 ] && ! git -C "$SRC" verify-commit "$LATEST" >>"$LOG" 2>&1; then
+    WHAT=refused
+    WHY="$(short "$LATEST"), the newest version on $BRANCH, has no signature that git verify-commit accepts with the keys of root. Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates). Nothing was installed. To let it update by itself again, sign the commits of $BRANCH and import that public key into the GnuPG keyring of root on this server; to install this version anyway, run bash install.sh by hand in a checkout of it."
+    [ -z "$PAIRED_AT" ] || WHY="$WHY The API could not be asked now: what it said last ($(at "$PAIRED_AT")) counts."
     return 0
   fi
   WHAT=install
