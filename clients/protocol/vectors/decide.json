@@ -1,5 +1,5 @@
 {
- "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant whose prefixes name a program under warn of runs-anything.json lasts at most 24 hours, as one for any command), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
+ "about": "decide() and plain() of DESIGN device-control §2.3 (PROTOCOL.md, Deciding). plain: whether a command matches a prefix under the strict reader of its shell. prefixes: what the Terms page says to a prefix of Run commands (ok, warn with its text, refuse with its text, bad: not plain words). decide: terms (per kind: scope off/ask/allow; for allow set and until in ms, prefixes for commands (a grant whose prefixes name a program under warn of runs-anything.json lasts at most 24 hours, as one for any command, and a prefix that the Terms page refuses, as one that starts with a program that starts others or with a word that holds =, allows nothing without asking), apps for screen and input; paused, cloned), grants (chat grants: chat, kind, until), job (kind, command, shell, chat, tainted), step (what the platform found for one step: app, terminal, typed, locked, secureDesktop, elevated, blanked, own, asked: the app the question named), now, and out: refuse with its reason, allow via standing or chat, or ask. The risk list of decide is risk.json.",
  "plain": [
   {
    "shell": "bash",
@@ -538,183 +538,187 @@
    "shell": "bash",
    "prefix": "bash",
    "verdict": "refuse",
-   "text": "“bash” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh",
    "verdict": "refuse",
-   "text": "“sh” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+   "text": "“sh” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "zsh",
    "verdict": "refuse",
-   "text": "“zsh” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env",
    "verdict": "refuse",
-   "text": "“env” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs",
    "verdict": "refuse",
-   "text": "“xargs” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+   "text": "“xargs” starts with xargs, which can start any program, and its words do not say which. List the program itself, for example “grep TODO”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo",
    "verdict": "refuse",
-   "text": "“sudo” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+   "text": "“sudo” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python",
    "verdict": "refuse",
-   "text": "“python” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "node",
    "verdict": "refuse",
-   "text": "“node” runs whatever it is given. Name what it runs too, as “node server.js”."
+   "text": "“node” starts with node, which can start any program, and its words do not say which. List the program itself, for example “server.js”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "perl",
    "verdict": "refuse",
-   "text": "“perl” runs whatever it is given. Name what it runs too, as “perl script.pl”."
+   "text": "“perl” starts with perl, which can start any program, and its words do not say which. List the program itself, for example “script.pl”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eval",
    "verdict": "refuse",
-   "text": "“eval” runs whatever it is given. Name what it runs too, as “eval make”."
+   "text": "“eval” starts with eval, which can start any program, and its words do not say which. List the program itself, for example “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "source",
    "verdict": "refuse",
-   "text": "“source” runs whatever it is given. Name what it runs too, as “source ./env.sh”."
+   "text": "“source” starts with source, which can start any program, and its words do not say which. List the program itself, for example “./env.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": ".",
    "verdict": "refuse",
-   "text": "“.” runs whatever it is given. Name what it runs too, as “. ./env.sh”."
+   "text": "“.” starts with ., which can start any program, and its words do not say which. List the program itself, for example “./env.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nohup",
    "verdict": "refuse",
-   "text": "“nohup” runs whatever it is given. Name what it runs too, as “nohup ./server”."
+   "text": "“nohup” starts with nohup, which can start any program, and its words do not say which. List the program itself, for example “./server”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout",
    "verdict": "refuse",
-   "text": "“timeout” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "osascript",
    "verdict": "refuse",
-   "text": "“osascript” runs whatever it is given. Name what it runs too, as “osascript script.scpt”."
+   "text": "“osascript” starts with osascript, which can start any program, and its words do not say which. List the program itself, for example “script.scpt”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python3",
    "verdict": "refuse",
-   "text": "“python3” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python3” starts with python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "/usr/bin/python3.12",
    "verdict": "refuse",
-   "text": "“/usr/bin/python3.12” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“/usr/bin/python3.12” starts with /usr/bin/python3.12, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -c",
    "verdict": "refuse",
-   "text": "“python -c” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python -c” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -m",
    "verdict": "refuse",
-   "text": "“python -m” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python -m” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -c",
    "verdict": "refuse",
-   "text": "“bash -c” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -c” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env FOO=1",
    "verdict": "refuse",
-   "text": "“env FOO=1” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env FOO=1” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 10",
    "verdict": "refuse",
-   "text": "“timeout 10” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout 10” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 1.5s",
    "verdict": "refuse",
-   "text": "“timeout 1.5s” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout 1.5s” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -n 10",
    "verdict": "refuse",
-   "text": "“nice -n 10” runs whatever it is given. Name what it runs too, as “nice make test”."
+   "text": "“nice -n 10” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -0",
    "verdict": "refuse",
-   "text": "“xargs -0” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+   "text": "“xargs -0” starts with xargs, which can start any program, and its words do not say which. List the program itself, for example “grep TODO”, not what starts it."
   },
   {
    "shell": "zsh",
    "prefix": "zsh",
    "verdict": "refuse",
-   "text": "“zsh” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+   "text": "“zsh” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "fish",
    "prefix": "fish",
    "verdict": "refuse",
-   "text": "“fish” runs whatever it is given. Name what it runs too, as “fish build.fish”."
+   "text": "“fish” starts with fish, which can start any program, and its words do not say which. List the program itself, for example “build.fish”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python manage.py check",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“python manage.py check” starts manage.py through python, which can start any program. List the program itself, as “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash build.sh” starts build.sh through bash, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo apt update",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“sudo apt update” starts apt through sudo, which can start any program. List the program itself, as “apt update”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "node server.js",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“node server.js” starts server.js through node, which can start any program. List the program itself, as “server.js”, not what starts it."
   },
   {
    "shell": "bash",
@@ -734,8 +738,8 @@
   {
    "shell": "bash",
    "prefix": "env make test",
-   "verdict": "warn",
-   "text": "“env make test” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env make test” starts make through env, which can start any program. List the program itself, as “make test”, not what starts it."
   },
   {
    "shell": "bash",
@@ -838,71 +842,73 @@
    "shell": "powershell",
    "prefix": "powershell",
    "verdict": "refuse",
-   "text": "“powershell” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+   "text": "“powershell” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "pwsh",
    "verdict": "refuse",
-   "text": "“pwsh” runs whatever it is given. Name what it runs too, as “pwsh -File build.ps1”."
+   "text": "“pwsh” starts with pwsh, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "cmd",
    "verdict": "refuse",
-   "text": "“cmd” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+   "text": "“cmd” starts with cmd, which can start any program, and its words do not say which. List the program itself, for example “build.cmd”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Invoke-Expression",
    "verdict": "refuse",
-   "text": "“Invoke-Expression” runs whatever it is given. Name what it runs too, as “Invoke-Expression Get-Date”."
+   "text": "“Invoke-Expression” starts with Invoke-Expression, which can start any program, and its words do not say which. List the program itself, for example “Get-Date”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process",
    "verdict": "refuse",
-   "text": "“Start-Process” runs whatever it is given. Name what it runs too, as “Start-Process notepad”."
+   "text": "“Start-Process” starts with Start-Process, which can start any program, and its words do not say which. List the program itself, for example “notepad”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "iex",
    "verdict": "refuse",
-   "text": "“iex” runs whatever it is given. Name what it runs too, as “iex Get-Date”."
+   "text": "“iex” starts with iex, which can start any program, and its words do not say which. List the program itself, for example “Get-Date”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "wsl",
    "verdict": "refuse",
-   "text": "“wsl” runs whatever it is given. Name what it runs too, as “wsl ls”."
+   "text": "“wsl” starts with wsl, which can start any program, and its words do not say which. List the program itself, for example “ls”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -File",
    "verdict": "refuse",
-   "text": "“powershell -File” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+   "text": "“powershell -File” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "cmd /c",
    "verdict": "refuse",
-   "text": "“cmd /c” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+   "text": "“cmd /c” starts with cmd, which can start any program, and its words do not say which. List the program itself, for example “build.cmd”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "pwsh.exe",
    "verdict": "refuse",
-   "text": "“pwsh.exe” runs whatever it is given. Name what it runs too, as “pwsh -File build.ps1”."
+   "text": "“pwsh.exe” starts with pwsh.exe, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process notepad",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“Start-Process notepad” starts notepad through Start-Process, which can start any program. List the program itself, as “notepad”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -File build.ps1",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“powershell -File build.ps1” starts build.ps1 through powershell -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -912,7 +918,8 @@
   {
    "shell": "powershell",
    "prefix": "cmd /c build.cmd",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“cmd /c build.cmd” starts build.cmd through cmd /c, which can start any program. List the program itself, as “build.cmd”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -945,19 +952,19 @@
    "shell": "cmd",
    "prefix": "cmd",
    "verdict": "refuse",
-   "text": "“cmd” runs whatever it is given. Name what it runs too, as “cmd /c build.cmd”."
+   "text": "“cmd” starts with cmd, which can start any program, and its words do not say which. List the program itself, for example “build.cmd”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "start",
    "verdict": "refuse",
-   "text": "“start” runs whatever it is given. Name what it runs too, as “start notepad”."
+   "text": "“start” starts with start, which can start any program, and its words do not say which. List the program itself, for example “notepad”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "call",
    "verdict": "refuse",
-   "text": "“call” runs whatever it is given. Name what it runs too, as “call build.cmd”."
+   "text": "“call” starts with call, which can start any program, and its words do not say which. List the program itself, for example “build.cmd”, not what starts it."
   },
   {
    "shell": "cmd",
@@ -979,37 +986,37 @@
    "shell": "bash",
    "prefix": "xterm",
    "verdict": "refuse",
-   "text": "“xterm” runs whatever it is given. Name what it runs too, as “xterm -e make test”."
+   "text": "“xterm” starts with xterm, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setpriv",
    "verdict": "refuse",
-   "text": "“setpriv” runs whatever it is given. Name what it runs too, as “setpriv make test”."
+   "text": "“setpriv” starts with setpriv, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dbus-run-session",
    "verdict": "refuse",
-   "text": "“dbus-run-session” runs whatever it is given. Name what it runs too, as “dbus-run-session make test”."
+   "text": "“dbus-run-session” starts with dbus-run-session, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "tmux",
    "verdict": "refuse",
-   "text": "“tmux” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
+   "text": "“tmux” starts with tmux, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "screen",
    "verdict": "refuse",
-   "text": "“screen” runs whatever it is given. Name what it runs too, as “screen -S work make test”."
+   "text": "“screen” starts with screen, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "unshare",
    "verdict": "refuse",
-   "text": "“unshare” runs whatever it is given. Name what it runs too, as “unshare make test”."
+   "text": "“unshare” starts with unshare, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1021,299 +1028,301 @@
    "shell": "bash",
    "prefix": "env sh",
    "verdict": "refuse",
-   "text": "“env sh” runs whatever it is given. Name what it runs too, as “env sh build.sh”."
+   "text": "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice bash",
    "verdict": "refuse",
-   "text": "“nice bash” runs whatever it is given. Name what it runs too, as “nice bash build.sh”."
+   "text": "“nice bash” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setpriv bash",
    "verdict": "refuse",
-   "text": "“setpriv bash” runs whatever it is given. Name what it runs too, as “setpriv bash build.sh”."
+   "text": "“setpriv bash” starts with setpriv bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xterm -e sh",
    "verdict": "refuse",
-   "text": "“xterm -e sh” runs whatever it is given. Name what it runs too, as “xterm -e sh build.sh”."
+   "text": "“xterm -e sh” starts with xterm -e sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 5 sh",
    "verdict": "refuse",
-   "text": "“timeout 5 sh” runs whatever it is given. Name what it runs too, as “timeout 5 sh build.sh”."
+   "text": "“timeout 5 sh” starts with timeout 5 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs sh",
    "verdict": "refuse",
-   "text": "“xargs sh” runs whatever it is given. Name what it runs too, as “xargs sh build.sh”."
+   "text": "“xargs sh” starts with xargs sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env python3",
    "verdict": "refuse",
-   "text": "“env python3” runs whatever it is given. Name what it runs too, as “env python manage.py check”."
+   "text": "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env FOO=1 bash",
    "verdict": "refuse",
-   "text": "“env FOO=1 bash” runs whatever it is given. Name what it runs too, as “env FOO=1 bash build.sh”."
+   "text": "“env FOO=1 bash” starts with env FOO=1 bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -n 10 env sh",
    "verdict": "refuse",
-   "text": "“nice -n 10 env sh” runs whatever it is given. Name what it runs too, as “nice -n 10 env sh build.sh”."
+   "text": "“nice -n 10 env sh” starts with nice -n 10 env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo -u alice bash",
    "verdict": "refuse",
-   "text": "“sudo -u alice bash” runs whatever it is given. Name what it runs too, as “sudo -u alice bash build.sh”."
+   "text": "“sudo -u alice bash” starts with sudo -u alice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock sh",
    "verdict": "refuse",
-   "text": "“flock /tmp/lock sh” runs whatever it is given. Name what it runs too, as “flock /tmp/lock sh build.sh”."
+   "text": "“flock /tmp/lock sh” starts with flock /tmp/lock sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -c sh",
    "verdict": "refuse",
-   "text": "“bash -c sh” runs whatever it is given. Name what it runs too, as “bash -c sh build.sh”."
+   "text": "“bash -c sh” starts with bash -c sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xterm -e tmux",
    "verdict": "refuse",
-   "text": "“xterm -e tmux” runs whatever it is given. Name what it runs too, as “xterm -e tmux new-session make test”."
+   "text": "“xterm -e tmux” starts with xterm -e tmux, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice make",
-   "verdict": "warn",
-   "text": "“nice make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“nice make” starts make through nice, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xterm -e make",
-   "verdict": "warn",
-   "text": "“xterm -e make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“xterm -e make” starts make through xterm -e, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 10 npm test",
-   "verdict": "warn",
-   "text": "“timeout 10 npm test” runs what package.json says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“timeout 10 npm test” starts npm through timeout 10, which can start any program. List the program itself, as “npm test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -m pip install",
-   "verdict": "warn",
-   "text": "“python -m pip install” runs the setup code of what it installs."
+   "verdict": "refuse",
+   "text": "“python -m pip install” starts pip through python -m, which can start any program. List the program itself, as “pip install”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env sh build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“env sh build.sh” starts build.sh through env sh, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs grep TODO",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“xargs grep TODO” starts grep through xargs, which can start any program. List the program itself, as “grep TODO”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "cmd /c powershell",
    "verdict": "refuse",
-   "text": "“cmd /c powershell” runs whatever it is given. Name what it runs too, as “cmd /c powershell -File build.ps1”."
+   "text": "“cmd /c powershell” starts with cmd /c powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process pwsh",
    "verdict": "refuse",
-   "text": "“Start-Process pwsh” runs whatever it is given. Name what it runs too, as “Start-Process pwsh -File build.ps1”."
+   "text": "“Start-Process pwsh” starts with Start-Process pwsh, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "cmd /c npm.cmd test",
-   "verdict": "warn",
-   "text": "“cmd /c npm.cmd test” runs what package.json says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“cmd /c npm.cmd test” starts npm.cmd through cmd /c, which can start any program. List the program itself, as “npm.cmd test”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "start cmd",
    "verdict": "refuse",
-   "text": "“start cmd” runs whatever it is given. Name what it runs too, as “start cmd /c build.cmd”."
+   "text": "“start cmd” starts with start cmd, which can start any program, and its words do not say which. List the program itself, for example “build.cmd”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "call git status",
-   "verdict": "warn",
-   "text": "“call git status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“call git status” starts git through call, which can start any program. List the program itself, as “git status”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock",
    "verdict": "refuse",
-   "text": "“flock /tmp/lock” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+   "text": "“flock /tmp/lock” starts with flock, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout inf",
    "verdict": "refuse",
-   "text": "“timeout inf” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout inf” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 1e3",
    "verdict": "refuse",
-   "text": "“timeout 1e3” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout 1e3” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "taskset 0x1",
    "verdict": "refuse",
-   "text": "“taskset 0x1” runs whatever it is given. Name what it runs too, as “taskset 0x1 make test”."
+   "text": "“taskset 0x1” starts with taskset, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "chroot /",
    "verdict": "refuse",
-   "text": "“chroot /” runs whatever it is given. Name what it runs too, as “chroot /srv/root make test”."
+   "text": "“chroot /” starts with chroot, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -u HOME",
    "verdict": "refuse",
-   "text": "“env -u HOME” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -u HOME” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -a list",
    "verdict": "refuse",
-   "text": "“xargs -a list” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+   "text": "“xargs -a list” starts with xargs, which can start any program, and its words do not say which. List the program itself, for example “grep TODO”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sg users",
    "verdict": "refuse",
-   "text": "“sg users” runs whatever it is given. Name what it runs too, as “sg users make”."
+   "text": "“sg users” starts with sg, which can start any program, and its words do not say which. List the program itself, for example “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "screen -S work",
    "verdict": "refuse",
-   "text": "“screen -S work” runs whatever it is given. Name what it runs too, as “screen -S work make test”."
+   "text": "“screen -S work” starts with screen, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "tmux new-session",
    "verdict": "refuse",
-   "text": "“tmux new-session” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
+   "text": "“tmux new-session” starts with tmux, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 0x5",
    "verdict": "refuse",
-   "text": "“timeout 0x5” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout 0x5” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock -w 5 /tmp/lock",
    "verdict": "refuse",
-   "text": "“flock -w 5 /tmp/lock” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+   "text": "“flock -w 5 /tmp/lock” starts with flock, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock -c",
    "verdict": "refuse",
-   "text": "“flock /tmp/lock -c” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+   "text": "“flock /tmp/lock -c” starts with flock, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "chrt -f 10",
    "verdict": "refuse",
-   "text": "“chrt -f 10” runs whatever it is given. Name what it runs too, as “chrt -i 0 make test”."
+   "text": "“chrt -f 10” starts with chrt, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ionice -c 3",
    "verdict": "refuse",
-   "text": "“ionice -c 3” runs whatever it is given. Name what it runs too, as “ionice -c 3 make test”."
+   "text": "“ionice -c 3” starts with ionice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo -u root",
    "verdict": "refuse",
-   "text": "“sudo -u root” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+   "text": "“sudo -u root” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S make",
-   "verdict": "warn",
-   "text": "“env -S make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -S make” starts make through env -S, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -x make",
    "verdict": "refuse",
-   "text": "“nice -x make” runs whatever it is given. Name what it runs too, as “nice make test”."
+   "text": "“nice -x make” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "tmux new-session htop",
    "verdict": "refuse",
-   "text": "“tmux new-session htop” runs whatever it is given. Name what it runs too, as “tmux new-session make test”."
+   "text": "“tmux new-session htop” starts with tmux, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dtach -c make",
    "verdict": "refuse",
-   "text": "“dtach -c make” runs whatever it is given. Name what it runs too, as “dtach -c /tmp/work.sock make test”."
+   "text": "“dtach -c make” starts with dtach, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "gnome-terminal make",
    "verdict": "refuse",
-   "text": "“gnome-terminal make” runs whatever it is given. Name what it runs too, as “gnome-terminal -- make test”."
+   "text": "“gnome-terminal make” starts with gnome-terminal, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +o posix",
    "verdict": "refuse",
-   "text": "“bash +o posix” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash +o posix” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -W ignore",
    "verdict": "refuse",
-   "text": "“python -W ignore” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python -W ignore” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ash",
    "verdict": "refuse",
-   "text": "“ash” runs whatever it is given. Name what it runs too, as “ash build.sh”."
+   "text": "“ash” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "busybox ash",
    "verdict": "refuse",
-   "text": "“busybox ash” runs whatever it is given. Name what it runs too, as “busybox ash build.sh”."
+   "text": "“busybox ash” starts with busybox ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env ash",
    "verdict": "refuse",
-   "text": "“env ash” runs whatever it is given. Name what it runs too, as “env ash build.sh”."
+   "text": "“env ash” starts with env ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1348,141 +1357,146 @@
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock make",
-   "verdict": "warn",
-   "text": "“flock /tmp/lock make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“flock /tmp/lock make” starts make through flock /tmp/lock, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/lock -c make",
-   "verdict": "warn",
-   "text": "“flock /tmp/lock -c make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“flock /tmp/lock -c make” starts make through flock /tmp/lock -c, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout inf make",
-   "verdict": "warn",
-   "text": "“timeout inf make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“timeout inf make” starts make through timeout inf, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout -s KILL 10 make",
-   "verdict": "warn",
-   "text": "“timeout -s KILL 10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“timeout -s KILL 10 make” starts make through timeout -s KILL 10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "taskset 0x1 make",
-   "verdict": "warn",
-   "text": "“taskset 0x1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“taskset 0x1 make” starts make through taskset 0x1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "taskset -c 0,1 make",
-   "verdict": "warn",
-   "text": "“taskset -c 0,1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“taskset -c 0,1 make” starts make through taskset -c 0,1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "chroot / make",
-   "verdict": "warn",
-   "text": "“chroot / make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“chroot / make” starts make through chroot /, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -u HOME make",
-   "verdict": "warn",
-   "text": "“env -u HOME make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -u HOME make” starts make through env -u HOME, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -C /tmp make",
-   "verdict": "warn",
-   "text": "“env -C /tmp make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -C /tmp make” starts make through env -C /tmp, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -a list grep TODO",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“xargs -a list grep TODO” starts grep through xargs -a list, which can start any program. List the program itself, as “grep TODO”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -I x grep x",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“xargs -I x grep x” starts grep through xargs -I x, which can start any program. List the program itself, as “grep x”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sg users make",
-   "verdict": "warn",
-   "text": "“sg users make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sg users make” starts make through sg users, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "screen -S work make",
-   "verdict": "warn",
-   "text": "“screen -S work make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“screen -S work make” starts make through screen -S work, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "tmux new-session make",
-   "verdict": "warn",
-   "text": "“tmux new-session make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“tmux new-session make” starts make through tmux new-session, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dtach -c /tmp/work.sock make",
-   "verdict": "warn",
-   "text": "“dtach -c /tmp/work.sock make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“dtach -c /tmp/work.sock make” starts make through dtach -c /tmp/work.sock, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "gnome-terminal -- make",
-   "verdict": "warn",
-   "text": "“gnome-terminal -- make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“gnome-terminal -- make” starts make through gnome-terminal --, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "konsole -e make",
-   "verdict": "warn",
-   "text": "“konsole -e make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“konsole -e make” starts make through konsole -e, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "chrt -f 10 make",
-   "verdict": "warn",
-   "text": "“chrt -f 10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“chrt -f 10 make” starts make through chrt -f 10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -W ignore manage.py",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“python -W ignore manage.py” starts manage.py through python -W ignore, which can start any program. List the program itself, as “manage.py”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process -Verb RunAs",
    "verdict": "refuse",
-   "text": "“Start-Process -Verb RunAs” runs whatever it is given. Name what it runs too, as “Start-Process notepad”."
+   "text": "“Start-Process -Verb RunAs” starts with Start-Process, which can start any program, and its words do not say which. List the program itself, for example “notepad”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "Start-Process -FilePath notepad",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“Start-Process -FilePath notepad” starts notepad through Start-Process -FilePath, which can start any program. List the program itself, as “notepad”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -NoProfile",
    "verdict": "refuse",
-   "text": "“powershell -NoProfile” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+   "text": "“powershell -NoProfile” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -NoProfile -File build.ps1",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“powershell -NoProfile -File build.ps1” starts build.ps1 through powershell -NoProfile -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
    "prefix": "powershell -EncodedCommand SQBFAFgA",
    "verdict": "refuse",
-   "text": "“powershell -EncodedCommand SQBFAFgA” runs whatever it is given. Name what it runs too, as “powershell -File build.ps1”."
+   "text": "“powershell -EncodedCommand SQBFAFgA” starts with powershell, which can start any program, and its words do not say which. List the program itself, for example “build.ps1”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -1494,17 +1508,19 @@
    "shell": "cmd",
    "prefix": "start /d build",
    "verdict": "refuse",
-   "text": "“start /d build” runs whatever it is given. Name what it runs too, as “start notepad”."
+   "text": "“start /d build” starts with start, which can start any program, and its words do not say which. List the program itself, for example “notepad”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "start /d build notepad",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“start /d build notepad” starts notepad through start /d build, which can start any program. List the program itself, as “notepad”, not what starts it."
   },
   {
    "shell": "cmd",
    "prefix": "cmd /c dir",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“cmd /c dir” starts dir through cmd /c, which can start any program. List the program itself, as “dir”, not what starts it."
   },
   {
    "shell": "powershell",
@@ -1522,70 +1538,73 @@
    "shell": "bash",
    "prefix": "LC_ALL=C",
    "verdict": "refuse",
-   "text": "“LC_ALL=C” runs whatever it is given. Name what it runs too, as “LC_ALL=C python manage.py check”."
+   "text": "“LC_ALL=C” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO=1 BAR=2",
    "verdict": "refuse",
-   "text": "“FOO=1 BAR=2” runs whatever it is given. Name what it runs too, as “FOO=1 BAR=2 python manage.py check”."
+   "text": "“FOO=1 BAR=2” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO=1 env",
    "verdict": "refuse",
-   "text": "“FOO=1 env” runs whatever it is given. Name what it runs too, as “FOO=1 env make test”."
+   "text": "“FOO=1 env” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO=1 sh",
    "verdict": "refuse",
-   "text": "“FOO=1 sh” runs whatever it is given. Name what it runs too, as “FOO=1 sh build.sh”."
+   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO+=1 sh",
    "verdict": "refuse",
-   "text": "“FOO+=1 sh” runs whatever it is given. Name what it runs too, as “FOO+=1 sh build.sh”."
+   "text": "“FOO+=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO=1 nice",
    "verdict": "refuse",
-   "text": "“FOO=1 nice” runs whatever it is given. Name what it runs too, as “FOO=1 nice make test”."
+   "text": "“FOO=1 nice” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "LANG=C make",
-   "verdict": "warn",
-   "text": "“LANG=C make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“LANG=C make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "LC_ALL=C ls",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“LC_ALL=C ls” sets a variable for ls, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “ls”, without what comes before it."
   },
   {
    "shell": "bash",
    "prefix": "FOO=1 nice ls",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“FOO=1 nice ls” sets a variable for ls, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “ls”, without what comes before it."
   },
   {
    "shell": "zsh",
    "prefix": "FOO=1",
    "verdict": "refuse",
-   "text": "“FOO=1” runs whatever it is given. Name what it runs too, as “FOO=1 python manage.py check”."
+   "text": "“FOO=1” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "fish",
    "prefix": "FOO=1 sh",
    "verdict": "refuse",
-   "text": "“FOO=1 sh” runs whatever it is given. Name what it runs too, as “FOO=1 sh build.sh”."
+   "text": "“FOO=1 sh” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “build.sh”, without what comes before it."
   },
   {
    "shell": "powershell",
    "prefix": "FOO=1",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“FOO=1” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
   },
   {
    "shell": "bash",
@@ -1603,7 +1622,7 @@
    "shell": "bash",
    "prefix": "env coproc make",
    "verdict": "refuse",
-   "text": "“env coproc make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+   "text": "“env coproc make” starts with env coproc, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1680,167 +1699,170 @@
   {
    "shell": "bash",
    "prefix": "nice ./a=b/sh x",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“nice ./a=b/sh x” starts x through nice ./a=b/sh, which can start any program. List the program itself, as “x”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice ./a=b/sh",
    "verdict": "refuse",
-   "text": "“nice ./a=b/sh” runs whatever it is given. Name what it runs too, as “nice sh build.sh”."
+   "text": "“nice ./a=b/sh” starts with nice ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice ./a=b/xterm ls",
    "verdict": "refuse",
-   "text": "“nice ./a=b/xterm ls” runs whatever it is given. Name what it runs too, as “nice xterm -e make test”."
+   "text": "“nice ./a=b/xterm ls” starts with nice ./a=b/xterm, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice ./a=b/tmux ls",
    "verdict": "refuse",
-   "text": "“nice ./a=b/tmux ls” runs whatever it is given. Name what it runs too, as “nice tmux new-session make test”."
+   "text": "“nice ./a=b/tmux ls” starts with nice ./a=b/tmux, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice FOO=1",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“nice FOO=1” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout 5 FOO=1 ls",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“timeout 5 FOO=1 ls” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env ./a=b/sh",
    "verdict": "refuse",
-   "text": "“env ./a=b/sh” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env ./a=b/sh” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo FOO=1 make",
-   "verdict": "warn",
-   "text": "“sudo FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sudo FOO=1 make” starts make through sudo FOO=1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "doas FOO=1 sh",
    "verdict": "refuse",
-   "text": "“doas FOO=1 sh” runs whatever it is given. Name what it runs too, as “doas FOO=1 sh build.sh”."
+   "text": "“doas FOO=1 sh” starts with doas, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eval FOO=1",
    "verdict": "refuse",
-   "text": "“eval FOO=1” runs whatever it is given. Name what it runs too, as “eval make”."
+   "text": "“eval FOO=1” starts with eval, which can start any program, and its words do not say which. List the program itself, for example “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eval FOO=1 make",
-   "verdict": "warn",
-   "text": "“eval FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“eval FOO=1 make” starts make through eval FOO=1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eval ./a=b/sh",
    "verdict": "refuse",
-   "text": "“eval ./a=b/sh” runs whatever it is given. Name what it runs too, as “eval sh build.sh”."
+   "text": "“eval ./a=b/sh” starts with eval ./a=b/sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "watch FOO=1 make",
-   "verdict": "warn",
-   "text": "“watch FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“watch FOO=1 make” starts make through watch FOO=1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "time FOO=1",
    "verdict": "refuse",
-   "text": "“time FOO=1” runs whatever it is given. Name what it runs too, as “time make test”."
+   "text": "“time FOO=1” starts with time, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sg users FOO=1",
    "verdict": "refuse",
-   "text": "“sg users FOO=1” runs whatever it is given. Name what it runs too, as “sg users make”."
+   "text": "“sg users FOO=1” starts with sg, which can start any program, and its words do not say which. List the program itself, for example “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sg users FOO=1 make",
-   "verdict": "warn",
-   "text": "“sg users FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sg users FOO=1 make” starts make through sg users FOO=1, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "firejail FOO=1",
    "verdict": "refuse",
-   "text": "“firejail FOO=1” runs whatever it is given. Name what it runs too, as “firejail make test”."
+   "text": "“firejail FOO=1” starts with firejail, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch x86_64",
    "verdict": "refuse",
-   "text": "“setarch x86_64” runs whatever it is given. Name what it runs too, as “setarch x86_64 make test”."
+   "text": "“setarch x86_64” starts with setarch, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch x86_64 sh",
    "verdict": "refuse",
-   "text": "“setarch x86_64 sh” runs whatever it is given. Name what it runs too, as “setarch x86_64 sh build.sh”."
+   "text": "“setarch x86_64 sh” starts with setarch x86_64 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch x86_64 make",
-   "verdict": "warn",
-   "text": "“setarch x86_64 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“setarch x86_64 make” starts make through setarch x86_64, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch x86_64 -R make",
-   "verdict": "warn",
-   "text": "“setarch x86_64 -R make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“setarch x86_64 -R make” starts make through setarch x86_64 -R, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch -R make",
    "verdict": "refuse",
-   "text": "“setarch -R make” runs whatever it is given. Name what it runs too, as “setarch x86_64 make test”."
+   "text": "“setarch -R make” starts with setarch, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "linux64",
    "verdict": "refuse",
-   "text": "“linux64” runs whatever it is given. Name what it runs too, as “linux64 make test”."
+   "text": "“linux64” starts with linux64, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "linux64 sh",
    "verdict": "refuse",
-   "text": "“linux64 sh” runs whatever it is given. Name what it runs too, as “linux64 sh build.sh”."
+   "text": "“linux64 sh” starts with linux64 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "linux32 -R make",
-   "verdict": "warn",
-   "text": "“linux32 -R make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“linux32 -R make” starts make through linux32 -R, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "x86_64",
    "verdict": "refuse",
-   "text": "“x86_64” runs whatever it is given. Name what it runs too, as “x86_64 make test”."
+   "text": "“x86_64” starts with x86_64, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "i386",
    "verdict": "refuse",
-   "text": "“i386” runs whatever it is given. Name what it runs too, as “i386 make test”."
+   "text": "“i386” starts with i386, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "uname26 sh",
    "verdict": "refuse",
-   "text": "“uname26 sh” runs whatever it is given. Name what it runs too, as “uname26 sh build.sh”."
+   "text": "“uname26 sh” starts with uname26 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
@@ -1876,120 +1898,121 @@
    "shell": "bash",
    "prefix": "env /lib64/ld-linux-x86-64.so.2 ls",
    "verdict": "refuse",
-   "text": "“env /lib64/ld-linux-x86-64.so.2 ls” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+   "text": "“env /lib64/ld-linux-x86-64.so.2 ls” starts with env /lib64/ld-linux-x86-64.so.2, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "toybox",
    "verdict": "refuse",
-   "text": "“toybox” runs whatever it is given. Name what it runs too, as “toybox ls”."
+   "text": "“toybox” starts with toybox, which can start any program, and its words do not say which. List the program itself, for example “ls”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "toybox sh",
    "verdict": "refuse",
-   "text": "“toybox sh” runs whatever it is given. Name what it runs too, as “toybox sh build.sh”."
+   "text": "“toybox sh” starts with toybox sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "toybox ls",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“toybox ls” starts ls through toybox, which can start any program. List the program itself, as “ls”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "rlwrap",
    "verdict": "refuse",
-   "text": "“rlwrap” runs whatever it is given. Name what it runs too, as “rlwrap make test”."
+   "text": "“rlwrap” starts with rlwrap, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "rlwrap sh",
    "verdict": "refuse",
-   "text": "“rlwrap sh” runs whatever it is given. Name what it runs too, as “rlwrap sh build.sh”."
+   "text": "“rlwrap sh” starts with rlwrap sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eatmydata",
    "verdict": "refuse",
-   "text": "“eatmydata” runs whatever it is given. Name what it runs too, as “eatmydata make test”."
+   "text": "“eatmydata” starts with eatmydata, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "eatmydata make",
-   "verdict": "warn",
-   "text": "“eatmydata make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“eatmydata make” starts make through eatmydata, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nocache",
    "verdict": "refuse",
-   "text": "“nocache” runs whatever it is given. Name what it runs too, as “nocache make test”."
+   "text": "“nocache” starts with nocache, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "proxychains4",
    "verdict": "refuse",
-   "text": "“proxychains4” runs whatever it is given. Name what it runs too, as “proxychains4 make test”."
+   "text": "“proxychains4” starts with proxychains4, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "proxychains -q sh",
    "verdict": "refuse",
-   "text": "“proxychains -q sh” runs whatever it is given. Name what it runs too, as “proxychains -q sh build.sh”."
+   "text": "“proxychains -q sh” starts with proxychains -q sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "torsocks",
    "verdict": "refuse",
-   "text": "“torsocks” runs whatever it is given. Name what it runs too, as “torsocks make test”."
+   "text": "“torsocks” starts with torsocks, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "fakechroot",
    "verdict": "refuse",
-   "text": "“fakechroot” runs whatever it is given. Name what it runs too, as “fakechroot make test”."
+   "text": "“fakechroot” starts with fakechroot, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "catchsegv",
    "verdict": "refuse",
-   "text": "“catchsegv” runs whatever it is given. Name what it runs too, as “catchsegv make test”."
+   "text": "“catchsegv” starts with catchsegv, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "chronic",
    "verdict": "refuse",
-   "text": "“chronic” runs whatever it is given. Name what it runs too, as “chronic make test”."
+   "text": "“chronic” starts with chronic, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ifne",
    "verdict": "refuse",
-   "text": "“ifne” runs whatever it is given. Name what it runs too, as “ifne make test”."
+   "text": "“ifne” starts with ifne, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "lckdo /tmp/lock",
    "verdict": "refuse",
-   "text": "“lckdo /tmp/lock” runs whatever it is given. Name what it runs too, as “lckdo /tmp/build.lock make test”."
+   "text": "“lckdo /tmp/lock” starts with lckdo, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "lckdo /tmp/lock make",
-   "verdict": "warn",
-   "text": "“lckdo /tmp/lock make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“lckdo /tmp/lock make” starts make through lckdo /tmp/lock, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "cpulimit -l 50",
    "verdict": "refuse",
-   "text": "“cpulimit -l 50” runs whatever it is given. Name what it runs too, as “cpulimit make test”."
+   "text": "“cpulimit -l 50” starts with cpulimit, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "trickle",
    "verdict": "refuse",
-   "text": "“trickle” runs whatever it is given. Name what it runs too, as “trickle make test”."
+   "text": "“trickle” starts with trickle, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2084,346 +2107,350 @@
   {
    "shell": "bash",
    "prefix": "stdbuf -oL make",
-   "verdict": "warn",
-   "text": "“stdbuf -oL make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“stdbuf -oL make” starts make through stdbuf -oL, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "stdbuf -oL -eL make",
-   "verdict": "warn",
-   "text": "“stdbuf -oL -eL make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“stdbuf -oL -eL make” starts make through stdbuf -oL -eL, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "stdbuf -oL",
    "verdict": "refuse",
-   "text": "“stdbuf -oL” runs whatever it is given. Name what it runs too, as “stdbuf -oL make test”."
+   "text": "“stdbuf -oL” starts with stdbuf, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "stdbuf -oL sh",
    "verdict": "refuse",
-   "text": "“stdbuf -oL sh” runs whatever it is given. Name what it runs too, as “stdbuf -oL sh build.sh”."
+   "text": "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -n10 make",
-   "verdict": "warn",
-   "text": "“nice -n10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“nice -n10 make” starts make through nice -n10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -n10",
    "verdict": "refuse",
-   "text": "“nice -n10” runs whatever it is given. Name what it runs too, as “nice make test”."
+   "text": "“nice -n10” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -10 make",
-   "verdict": "warn",
-   "text": "“nice -10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“nice -10 make” starts make through nice -10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice --10 make",
-   "verdict": "warn",
-   "text": "“nice --10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“nice --10 make” starts make through nice --10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -+5 make",
-   "verdict": "warn",
-   "text": "“nice -+5 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“nice -+5 make” starts make through nice -+5, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -10",
    "verdict": "refuse",
-   "text": "“nice -10” runs whatever it is given. Name what it runs too, as “nice make test”."
+   "text": "“nice -10” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice -xn10 make",
    "verdict": "refuse",
-   "text": "“nice -xn10 make” runs whatever it is given. Name what it runs too, as “nice make test”."
+   "text": "“nice -xn10 make” starts with nice, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ionice -c3 make",
-   "verdict": "warn",
-   "text": "“ionice -c3 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“ionice -c3 make” starts make through ionice -c3, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ionice -c3 -n7 make",
-   "verdict": "warn",
-   "text": "“ionice -c3 -n7 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“ionice -c3 -n7 make” starts make through ionice -c3 -n7, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -uHOME make",
-   "verdict": "warn",
-   "text": "“env -uHOME make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -uHOME make” starts make through env -uHOME, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -uHOME sh",
    "verdict": "refuse",
-   "text": "“env -uHOME sh” runs whatever it is given. Name what it runs too, as “env -uHOME sh build.sh”."
+   "text": "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -iu HOME make",
-   "verdict": "warn",
-   "text": "“env -iu HOME make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -iu HOME make” starts make through env -iu HOME, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -iu HOME",
    "verdict": "refuse",
-   "text": "“env -iu HOME” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -iu HOME” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -iuHOME make",
-   "verdict": "warn",
-   "text": "“env -iuHOME make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -iuHOME make” starts make through env -iuHOME, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -iu",
    "verdict": "refuse",
-   "text": "“env -iu” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -iu” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -Smake test",
-   "verdict": "warn",
-   "text": "“env -Smake test” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -Smake test” starts make through env, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S sh",
    "verdict": "refuse",
-   "text": "“env -S sh” runs whatever it is given. Name what it runs too, as “env -S sh build.sh”."
+   "text": "“env -S sh” starts with env -S sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -0v make",
-   "verdict": "warn",
-   "text": "“env -0v make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env -0v make” starts make through env -0v, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo -iu root",
    "verdict": "refuse",
-   "text": "“sudo -iu root” runs whatever it is given. Name what it runs too, as “sudo apt update”."
+   "text": "“sudo -iu root” starts with sudo, which can start any program, and its words do not say which. List the program itself, for example “apt update”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sudo -uroot make",
-   "verdict": "warn",
-   "text": "“sudo -uroot make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sudo -uroot make” starts make through sudo -uroot, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -n1 grep",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“xargs -n1 grep” starts grep through xargs -n1, which can start any program. List the program itself, as “grep”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -0n1 grep",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“xargs -0n1 grep” starts grep through xargs -0n1, which can start any program. List the program itself, as “grep”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "xargs -n1",
    "verdict": "refuse",
-   "text": "“xargs -n1” runs whatever it is given. Name what it runs too, as “xargs grep TODO”."
+   "text": "“xargs -n1” starts with xargs, which can start any program, and its words do not say which. List the program itself, for example “grep TODO”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout -sKILL 5 make",
-   "verdict": "warn",
-   "text": "“timeout -sKILL 5 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“timeout -sKILL 5 make” starts make through timeout -sKILL 5, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout -vk5 10 make",
-   "verdict": "warn",
-   "text": "“timeout -vk5 10 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“timeout -vk5 10 make” starts make through timeout -vk5 10, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "timeout -sKILL 5",
    "verdict": "refuse",
-   "text": "“timeout -sKILL 5” runs whatever it is given. Name what it runs too, as “timeout 10 make test”."
+   "text": "“timeout -sKILL 5” starts with timeout, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setsid -fw make",
-   "verdict": "warn",
-   "text": "“setsid -fw make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“setsid -fw make” starts make through setsid -fw, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setsid -fw",
    "verdict": "refuse",
-   "text": "“setsid -fw” runs whatever it is given. Name what it runs too, as “setsid make test”."
+   "text": "“setsid -fw” starts with setsid, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "strace -fqq make",
-   "verdict": "warn",
-   "text": "“strace -fqq make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“strace -fqq make” starts make through strace -fqq, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "strace -o/tmp/log make",
-   "verdict": "warn",
-   "text": "“strace -o/tmp/log make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“strace -o/tmp/log make” starts make through strace -o/tmp/log, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "unshare -rn make",
-   "verdict": "warn",
-   "text": "“unshare -rn make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“unshare -rn make” starts make through unshare -rn, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "setarch x86_64 -vR make",
-   "verdict": "warn",
-   "text": "“setarch x86_64 -vR make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“setarch x86_64 -vR make” starts make through setarch x86_64 -vR, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lc make",
-   "verdict": "warn",
-   "text": "“bash -lc make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“bash -lc make” starts make through bash -lc, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -ec make",
-   "verdict": "warn",
-   "text": "“bash -ec make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“bash -ec make” starts make through bash -ec, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lc",
    "verdict": "refuse",
-   "text": "“bash -lc” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -lc” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lc sh",
    "verdict": "refuse",
-   "text": "“bash -lc sh” runs whatever it is given. Name what it runs too, as “bash -lc sh build.sh”."
+   "text": "“bash -lc sh” starts with bash -lc sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -oe pipefail",
    "verdict": "refuse",
-   "text": "“bash -oe pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -oe pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -eo pipefail",
    "verdict": "refuse",
-   "text": "“bash -eo pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -eo pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -oe pipefail build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash -oe pipefail build.sh” starts build.sh through bash -oe pipefail, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -lO extglob build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash -lO extglob build.sh” starts build.sh through bash -lO extglob, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -eopipefail build.sh",
    "verdict": "refuse",
-   "text": "“bash -eopipefail build.sh” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -eopipefail build.sh” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -ec make",
-   "verdict": "warn",
-   "text": "“sh -ec make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sh -ec make” starts make through sh -ec, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "zsh -fc make",
-   "verdict": "warn",
-   "text": "“zsh -fc make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“zsh -fc make” starts make through zsh -fc, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "python -Bc make",
    "verdict": "refuse",
-   "text": "“python -Bc make” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+   "text": "“python -Bc make” starts with python, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "choom -n 0",
    "verdict": "refuse",
-   "text": "“choom -n 0” runs whatever it is given. Name what it runs too, as “choom -n 100 make test”."
+   "text": "“choom -n 0” starts with choom, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "choom -n0 sh",
    "verdict": "refuse",
-   "text": "“choom -n0 sh” runs whatever it is given. Name what it runs too, as “choom -n0 sh build.sh”."
+   "text": "“choom -n0 sh” starts with choom -n0 sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "choom -n 0 make",
-   "verdict": "warn",
-   "text": "“choom -n 0 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“choom -n 0 make” starts make through choom -n 0, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "uclampset",
    "verdict": "refuse",
-   "text": "“uclampset” runs whatever it is given. Name what it runs too, as “uclampset -m 0 make test”."
+   "text": "“uclampset” starts with uclampset, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "uclampset -m 0 make",
-   "verdict": "warn",
-   "text": "“uclampset -m 0 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“uclampset -m 0 make” starts make through uclampset -m 0, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "runcon system_u:system_r:unconfined_t:s0",
    "verdict": "refuse",
-   "text": "“runcon system_u:system_r:unconfined_t:s0” runs whatever it is given. Name what it runs too, as “runcon system_u:system_r:unconfined_t:s0 make test”."
+   "text": "“runcon system_u:system_r:unconfined_t:s0” starts with runcon, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "runcon system_u:system_r:unconfined_t:s0 make",
-   "verdict": "warn",
-   "text": "“runcon system_u:system_r:unconfined_t:s0 make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“runcon system_u:system_r:unconfined_t:s0 make” starts make through runcon system_u:system_r:unconfined_t:s0, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "hush",
    "verdict": "refuse",
-   "text": "“hush” runs whatever it is given. Name what it runs too, as “hush build.sh”."
+   "text": "“hush” starts with hush, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "busybox hush",
    "verdict": "refuse",
-   "text": "“busybox hush” runs whatever it is given. Name what it runs too, as “busybox hush build.sh”."
+   "text": "“busybox hush” starts with busybox hush, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "busybox setuidgid nobody",
    "verdict": "refuse",
-   "text": "“busybox setuidgid nobody” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+   "text": "“busybox setuidgid nobody” starts with busybox setuidgid, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
@@ -2471,217 +2498,578 @@
    "shell": "bash",
    "prefix": "env capsh --",
    "verdict": "refuse",
-   "text": "“env capsh --” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+   "text": "“env capsh --” starts with env capsh, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=flock /tmp/l",
    "verdict": "refuse",
-   "text": "“env --split-string=flock /tmp/l” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=flock /tmp/l” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=chroot /",
    "verdict": "refuse",
-   "text": "“env --split-string=chroot /” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=chroot /” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=sg users",
    "verdict": "refuse",
-   "text": "“env --split-string=sg users” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=sg users” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=sh",
    "verdict": "refuse",
-   "text": "“env --split-string=sh” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=sh” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S=sh",
    "verdict": "refuse",
-   "text": "“env -S=sh” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -S=sh” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S-Ssh",
    "verdict": "refuse",
-   "text": "“env -S-Ssh” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -S-Ssh” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S-i",
    "verdict": "refuse",
-   "text": "“env -S-i” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -S-i” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=-i",
    "verdict": "refuse",
-   "text": "“env --split-string=-i” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=-i” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env -S-uHOME",
    "verdict": "refuse",
-   "text": "“env -S-uHOME” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env -S-uHOME” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=",
    "verdict": "refuse",
-   "text": "“env --split-string=” runs whatever it is given. Name what it runs too, as “env make test”."
+   "text": "“env --split-string=” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock --command=sh /tmp/l",
    "verdict": "refuse",
-   "text": "“flock --command=sh /tmp/l” runs whatever it is given. Name what it runs too, as “flock /tmp/build.lock make test”."
+   "text": "“flock --command=sh /tmp/l” starts with flock, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=make test",
-   "verdict": "warn",
-   "text": "“env --split-string=make test” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“env --split-string=make test” starts make through env, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "flock /tmp/l --command=make",
-   "verdict": "warn",
-   "text": "“flock /tmp/l --command=make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“flock /tmp/l --command=make” starts with flock, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env --split-string=ls",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“env --split-string=ls” starts ls through env, which can start any program. List the program itself, as “ls”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ooo pipefail errexit nounset",
    "verdict": "refuse",
-   "text": "“bash +ooo pipefail errexit nounset” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash +ooo pipefail errexit nounset” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +Oo extglob pipefail",
    "verdict": "refuse",
-   "text": "“bash +Oo extglob pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash +Oo extglob pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh +oo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh +oo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+   "text": "“sh +oo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -koo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash -koo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -koo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ko pipefail",
    "verdict": "refuse",
-   "text": "“bash +ko pipefail” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash +ko pipefail” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -Voo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh -Voo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+   "text": "“sh -Voo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -Ioo errexit nounset",
    "verdict": "refuse",
-   "text": "“sh -Ioo errexit nounset” runs whatever it is given. Name what it runs too, as “sh build.sh”."
+   "text": "“sh -Ioo errexit nounset” starts with sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dash -Voo errexit nounset",
    "verdict": "refuse",
-   "text": "“dash -Voo errexit nounset” runs whatever it is given. Name what it runs too, as “dash build.sh”."
+   "text": "“dash -Voo errexit nounset” starts with dash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "ash -qoo errexit nounset",
    "verdict": "refuse",
-   "text": "“ash -qoo errexit nounset” runs whatever it is given. Name what it runs too, as “ash build.sh”."
+   "text": "“ash -qoo errexit nounset” starts with ash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "zsh -Goo a b",
    "verdict": "refuse",
-   "text": "“zsh -Goo a b” runs whatever it is given. Name what it runs too, as “zsh build.sh”."
+   "text": "“zsh -Goo a b” starts with zsh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -Doo pipefail errexit",
    "verdict": "refuse",
-   "text": "“bash -Doo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”."
+   "text": "“bash -Doo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "nice bash +oo pipefail errexit",
    "verdict": "refuse",
-   "text": "“nice bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “nice bash build.sh”."
+   "text": "“nice bash +oo pipefail errexit” starts with nice bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "env bash -koo pipefail errexit",
    "verdict": "refuse",
-   "text": "“env bash -koo pipefail errexit” runs whatever it is given. Name what it runs too, as “env bash build.sh”."
+   "text": "“env bash -koo pipefail errexit” starts with env bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit sh",
    "verdict": "refuse",
-   "text": "“bash +oo pipefail errexit sh” runs whatever it is given. Name what it runs too, as “bash +oo pipefail errexit sh build.sh”."
+   "text": "“bash +oo pipefail errexit sh” starts with bash +oo pipefail errexit sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -kc make",
-   "verdict": "warn",
-   "text": "“bash -kc make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“bash -kc make” starts make through bash -kc, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +c make",
-   "verdict": "warn",
-   "text": "“bash +c make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“bash +c make” starts make through bash +c, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "sh -Vc make",
-   "verdict": "warn",
-   "text": "“sh -Vc make” runs what the Makefile says, and that file can be changed by other commands."
+   "verdict": "refuse",
+   "text": "“sh -Vc make” starts make through sh -Vc, which can start any program. List the program itself, as “make”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +oo pipefail errexit build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash +oo pipefail errexit build.sh” starts build.sh through bash +oo pipefail errexit, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash -koo pipefail errexit build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash -koo pipefail errexit build.sh” starts build.sh through bash -koo pipefail errexit, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "bash +ex build.sh",
-   "verdict": "ok"
+   "verdict": "refuse",
+   "text": "“bash +ex build.sh” starts build.sh through bash +ex, which can start any program. List the program itself, as “build.sh”, not what starts it."
   },
   {
    "shell": "bash",
    "prefix": "dash -Ie build.sh",
+   "verdict": "refuse",
+   "text": "“dash -Ie build.sh” starts build.sh through dash -Ie, which can start any program. List the program itself, as “build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S=ls",
+   "verdict": "refuse",
+   "text": "“env -S=ls” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S=FOO",
+   "verdict": "refuse",
+   "text": "“env -S=FOO” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice env -S=ls",
+   "verdict": "refuse",
+   "text": "“nice env -S=ls” starts with nice env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S=make",
+   "verdict": "refuse",
+   "text": "“env -S=make” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -S=ls sh -c id",
+   "verdict": "refuse",
+   "text": "“env -S=ls sh -c id” starts id through env -S=ls sh -c, which can start any program. List the program itself, as “id”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env -iS=ls",
+   "verdict": "refuse",
+   "text": "“env -iS=ls” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=flock /tmp/l",
+   "verdict": "refuse",
+   "text": "“env --s=flock /tmp/l” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split=flock /tmp/l",
+   "verdict": "refuse",
+   "text": "“env --split=flock /tmp/l” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --spl=flock /tmp/l",
+   "verdict": "refuse",
+   "text": "“env --spl=flock /tmp/l” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=chroot /",
+   "verdict": "refuse",
+   "text": "“env --s=chroot /” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split=chroot /",
+   "verdict": "refuse",
+   "text": "“env --split=chroot /” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=sg users",
+   "verdict": "refuse",
+   "text": "“env --s=sg users” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=make test",
+   "verdict": "refuse",
+   "text": "“env --s=make test” starts make through env, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --split-str=make test",
+   "verdict": "refuse",
+   "text": "“env --split-str=make test” starts make through env, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s make test",
+   "verdict": "refuse",
+   "text": "“env --s make test” starts make through env --s, which can start any program. List the program itself, as “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=ls",
+   "verdict": "refuse",
+   "text": "“env --s=ls” starts ls through env, which can start any program. List the program itself, as “ls”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --s=-i",
+   "verdict": "refuse",
+   "text": "“env --s=-i” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --un HOME make",
+   "verdict": "refuse",
+   "text": "“env --un HOME make” starts make through env --un HOME, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env --d=make test",
+   "verdict": "refuse",
+   "text": "“env --d=make test” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/bin/env make",
+   "verdict": "refuse",
+   "text": "“/usr/bin/env make” starts make through /usr/bin/env, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "./env make",
+   "verdict": "refuse",
+   "text": "“./env make” starts make through ./env, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "../bin/nice make",
+   "verdict": "refuse",
+   "text": "“../bin/nice make” starts make through ../bin/nice, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ENV make",
+   "verdict": "refuse",
+   "text": "“ENV make” starts make through ENV, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "Nice make",
+   "verdict": "refuse",
+   "text": "“Nice make” starts make through Nice, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env.exe make",
+   "verdict": "refuse",
+   "text": "“env.exe make” starts make through env.exe, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice2 make",
+   "verdict": "refuse",
+   "text": "“nice2 make” starts make through nice2, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/bin/python3.12 -m pip install",
+   "verdict": "refuse",
+   "text": "“/usr/bin/python3.12 -m pip install” starts pip through /usr/bin/python3.12 -m, which can start any program. List the program itself, as “pip install”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "cmd.exe /c dir",
+   "verdict": "refuse",
+   "text": "“cmd.exe /c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "powershell.exe -File build.ps1",
+   "verdict": "refuse",
+   "text": "“powershell.exe -File build.ps1” starts build.ps1 through powershell.exe -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "LD_PRELOAD=/tmp/x.so ls",
+   "verdict": "refuse",
+   "text": "“LD_PRELOAD=/tmp/x.so ls” sets a variable for ls, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “ls”, without what comes before it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "PATH=/tmp make",
+   "verdict": "refuse",
+   "text": "“PATH=/tmp make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "BASH_ENV=/tmp/x bash -c ls",
+   "verdict": "refuse",
+   "text": "“BASH_ENV=/tmp/x bash -c ls” sets a variable for ls, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “ls”, without what comes before it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 nice make",
+   "verdict": "refuse",
+   "text": "“FOO=1 nice make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "./a=b/make",
+   "verdict": "refuse",
+   "text": "“./a=b/make” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "athlon",
+   "verdict": "refuse",
+   "text": "“athlon” starts with athlon, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "arm64 make",
+   "verdict": "refuse",
+   "text": "“arm64 make” starts make through arm64, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "ppc64le sh",
+   "verdict": "refuse",
+   "text": "“ppc64le sh” starts with ppc64le sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it."
+  },
+  {
+   "shell": "bash",
+   "prefix": "./build.sh",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "./manage.py check",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "GIT status",
+   "verdict": "warn",
+   "text": "“GIT status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "git.exe status",
+   "verdict": "warn",
+   "text": "“git.exe status” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "/usr/bin/make test",
+   "verdict": "warn",
+   "text": "“/usr/bin/make test” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "ENV make",
+   "verdict": "refuse",
+   "text": "“ENV make” starts make through ENV, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "PATH=/tmp ls",
+   "verdict": "refuse",
+   "text": "“PATH=/tmp ls” sets a variable for ls, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “ls”, without what comes before it."
+  },
+  {
+   "shell": "fish",
+   "prefix": "FOO=1 make",
+   "verdict": "refuse",
+   "text": "“FOO=1 make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it."
+  },
+  {
+   "shell": "fish",
+   "prefix": "/usr/bin/env make",
+   "verdict": "refuse",
+   "text": "“/usr/bin/env make” starts make through /usr/bin/env, which can start any program. List the program itself, as “make”, not what starts it."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "ENV.EXE make",
+   "verdict": "refuse",
+   "text": "“ENV.EXE make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "CMD.EXE /c dir",
+   "verdict": "refuse",
+   "text": "“CMD.EXE /c dir” starts dir through CMD.EXE /c, which can start any program. List the program itself, as “dir”, not what starts it."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "pwsh.exe -File build.ps1",
+   "verdict": "refuse",
+   "text": "“pwsh.exe -File build.ps1” starts build.ps1 through pwsh.exe -File, which can start any program. List the program itself, as “build.ps1”, not what starts it."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "C:/Windows/System32/cmd.exe /c dir",
+   "verdict": "refuse",
+   "text": "“C:/Windows/System32/cmd.exe /c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Get-ChildItem -Force",
+   "verdict": "ok"
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd.exe /c dir",
+   "verdict": "refuse",
+   "text": "“cmd.exe /c dir” starts dir through cmd.exe /c, which can start any program. List the program itself, as “dir”, not what starts it."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "CMD /c dir",
+   "verdict": "refuse",
+   "text": "“CMD /c dir” starts dir through CMD /c, which can start any program. List the program itself, as “dir”, not what starts it."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd. /c dir",
+   "verdict": "refuse",
+   "text": "“cmd. /c dir” starts dir through cmd. /c, which can start any program. List the program itself, as “dir”, not what starts it."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd/c dir",
+   "verdict": "refuse",
+   "text": "“cmd/c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd,/c dir",
+   "verdict": "refuse",
+   "text": "“cmd,/c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:cmd /c dir",
+   "verdict": "refuse",
+   "text": "“C:cmd /c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "C:/Windows/System32/cmd.exe /c dir",
+   "verdict": "refuse",
+   "text": "“C:/Windows/System32/cmd.exe /c dir” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "cmd=/c dir",
+   "verdict": "refuse",
+   "text": "“cmd=/c dir” sets a variable for dir, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “dir”, without what comes before it."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "dir /s",
    "verdict": "ok"
   }
  ],
@@ -4525,7 +4913,7 @@
    }
   },
   {
-   "name": "a prefix that names what a program of the refuse list runs (xterm -e make) also lasts at most 24 hours: what it runs may run anything",
+   "name": "a grant of 2 days of xterm -e make asks: the Terms page takes no prefix that starts with a program that starts others, whatever it names after it",
    "terms": {
     "input": {
      "scope": "off"
@@ -4591,7 +4979,7 @@
    }
   },
   {
-   "name": "a grant of 30 days with a prefix that sets a variable before a program that can run others (LANG=C make) asks: such a grant lasts at most 24 hours",
+   "name": "a grant of 30 days of LANG=C make asks: the Terms page takes no prefix whose first word holds =",
    "terms": {
     "commands": {
      "scope": "allow",
@@ -4623,7 +5011,7 @@
    }
   },
   {
-   "name": "a grant of 30 days with a prefix that sets a variable before a plain program (LC_ALL=C ls) allows",
+   "name": "a grant of 30 days of LC_ALL=C ls, which sets a variable before a plain program, asks: the Terms page takes no prefix whose first word holds =",
    "terms": {
     "commands": {
      "scope": "allow",
@@ -4651,12 +5039,11 @@
    },
    "now": 1766650000000,
    "out": {
-    "result": "allow",
-    "via": "standing"
+    "result": "ask"
    }
   },
   {
-   "name": "a grant of 30 days with a prefix that sets a variable before a program that runs what it is given (FOO=1 nice ls) asks: it lasts at most 24 hours",
+   "name": "a grant of 30 days of FOO=1 nice ls asks: the Terms page takes no prefix whose first word holds =",
    "terms": {
     "commands": {
      "scope": "allow",
@@ -4688,7 +5075,7 @@
    }
   },
   {
-   "name": "a grant of 30 days of setarch x86_64, which runs whatever follows it, asks: it is no prefix that may last that long",
+   "name": "a grant of 30 days of setarch x86_64, which runs whatever follows it, asks: the Terms page takes no prefix that starts with a program that starts others",
    "terms": {
     "commands": {
      "scope": "allow",
@@ -4720,7 +5107,7 @@
    }
   },
   {
-   "name": "a grant of 30 days of capsh --, which runs bash with whatever follows it, asks: it is no prefix that may last that long",
+   "name": "a grant of 30 days of capsh --, which runs bash with whatever follows it, asks: the Terms page takes no prefix that starts with a program that starts others",
    "terms": {
     "commands": {
      "scope": "allow",
@@ -4749,6 +5136,266 @@
    "now": 1766650000000,
    "out": {
     "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 20 hours of nice make asks for nice make test: the Terms page takes no prefix that starts with a program that starts others",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766718400000,
+     "prefixes": [
+      "nice make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "nice make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of env -S=ls asks for env -S=ls sh -c id, which runs sh and then id, not ls",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "env -S=ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "env -S=ls sh -c id",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of env --s=flock /tmp/l asks for env --s=flock /tmp/l touch made, which runs flock",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "env --s=flock /tmp/l"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "env --s=flock /tmp/l touch made",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of /usr/bin/env make asks: a program is known by its name in any folder",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "/usr/bin/env make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "/usr/bin/env make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of LC_ALL=C ls asks for LC_ALL=C ls -l: the Terms page takes no prefix whose first word holds =",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "LC_ALL=C ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "LC_ALL=C ls -l",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 20 hours of ls and nice make allows ls -l: the prefix that names the program itself holds",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766718400000,
+     "prefixes": [
+      "ls",
+      "nice make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "ls -l",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a standing grant of 20 hours of ls and nice make asks for nice make test: the other prefix allows nothing",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766718400000,
+     "prefixes": [
+      "ls",
+      "nice make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "nice make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a standing grant of 24 hours of make, the program itself, allows make test",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766732800000,
+     "prefixes": [
+      "make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
    }
   }
  ]

@@ -49,8 +49,8 @@ const (
 
 // How long a standing grant may last, from when it was set: 24 hours for the screen, the mouse and keyboard and any
 // command; 30 days for commands with prefixes and for files. A prefix whose program can run other programs (warn in
-// runs-anything.json: git, make, find …) can become any command, so a grant that names one lasts 24 hours too, as does
-// one whose program runs what it is given (refuse in runs-anything.json, with what it runs named: xterm -e make).
+// runs-anything.json: git, make, find …) can become any command, so a grant that names one lasts 24 hours too. A prefix
+// that does not name the program itself (Grantable) is no grant at all: a command that matches it is asked about.
 const (
 	day             = int64(86400e3)
 	MaxStanding     = day
@@ -110,7 +110,7 @@ func Decide(t Terms, grants []ChatGrant, job Job, step Step, now int64) Decision
 	isFlagged := (job.Kind == Commands || step.Terminal) && len(RisksOf(text, job.Shell)) > 0
 	standing := standingHolds(g, job.Kind, job.Shell, now) && len(job.Tainted) == 0 && !isFlagged
 	if standing && job.Kind == Commands && len(g.Prefixes) > 0 {
-		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Matches(p, job.Command, job.Shell) })
+		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) })
 	}
 	if standing && step.Terminal {
 		standing = standingHolds(cmd, Commands, job.Shell, now) && len(cmd.Prefixes) == 0

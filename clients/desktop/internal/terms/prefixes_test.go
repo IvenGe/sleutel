@@ -39,23 +39,44 @@ func checkVerdicts(t *testing.T, cases []verdictCase) {
 	}
 }
 
-// A shell reads the words of a command that set a variable first (LC_ALL=C make) and runs the word after them: that
-// program counts, so "LANG=C make" is warned of as "make" is and lasts 24 hours at most. Before, the word that sets the
-// variable was taken for the program, and "LC_ALL=C" or "FOO=1 sh" were taken for 30 days although the shell runs
-// whatever follows them. Words that only set variables run whatever follows them: refused, with an example.
-func TestWordsThatSetAVariableFirstCountAsTheProgramAfterThem(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "LC_ALL=C", "refuse", false}, {"bash", "FOO=1", "refuse", false}, {"bash", "FOO=1 BAR=2", "refuse", false},
-		{"bash", "FOO=1 env", "refuse", false}, {"bash", "FOO=1 sh", "refuse", false}, {"bash", "FOO+=1 sh", "refuse", false},
-		{"bash", "FOO=1 nice", "refuse", false}, {"zsh", "FOO=1", "refuse", false}, {"fish", "FOO=1 sh", "refuse", false},
-		{"bash", "LANG=C make", "warn", false}, {"bash", "FOO=1 nice ls", "ok", false}, {"bash", "LC_ALL=C ls", "ok", true},
-		{"bash", "LC_ALL=C LANG=C du -sh", "ok", true},
+// A readCase is a prefix that does not name the program itself, which the Terms page refuses whatever follows its first
+// word, and what its refusal names to list instead: the program the client reads it to run past what starts it (the
+// strict reader, which only writes this text), or "" when its words do not say that for certain and the refusal gives an
+// example.
+type readCase struct{ shell, prefix, named string }
+
+func checkRead(t *testing.T, cases []readCase) {
+	t.Helper()
+	var refused []verdictCase
+	for _, c := range cases {
+		refused = append(refused, verdictCase{c.shell, c.prefix, "refuse", false})
+		v := VerdictOf(c.prefix, c.shell)
+		m := listInstead.FindStringSubmatch(v.Text)
+		switch {
+		case c.named == "" && (m == nil || m[1] == "for example"):
+		case c.named != "" && m != nil && m[1] == "as" && m[2] == c.named:
+		default:
+			t.Errorf("%s: %q: %q, want it to name %q", c.shell, c.prefix, v.Text, c.named)
+		}
+	}
+	checkVerdicts(t, refused)
+}
+
+// A shell reads the words of a command that set a variable first (LC_ALL=C make) and runs the word after them, but such
+// a variable can make that program run anything (PATH, LD_PRELOAD, BASH_ENV), so the Terms page refuses a prefix whose
+// first word holds = and names the program after it to list instead. Before, "LANG=C make" was taken for 24 hours and
+// "LC_ALL=C ls" for 30 days; words that only set variables were refused already.
+func TestWordsThatSetAVariableFirstAreRefusedAndThePageNamesTheProgramAfterThem(t *testing.T) {
+	checkRead(t, []readCase{
+		{"bash", "LC_ALL=C", ""}, {"bash", "FOO=1", ""}, {"bash", "FOO=1 BAR=2", ""}, {"bash", "FOO=1 env", ""}, {"bash", "FOO=1 sh", ""},
+		{"bash", "FOO+=1 sh", ""}, {"bash", "FOO=1 nice", ""}, {"zsh", "FOO=1", ""}, {"fish", "FOO=1 sh", ""},
+		{"bash", "LANG=C make", "make"}, {"bash", "FOO=1 nice ls", "ls"}, {"bash", "LC_ALL=C ls", "ls"}, {"bash", "LC_ALL=C LANG=C du -sh", "du -sh"},
 	})
-	if v := VerdictOf("LC_ALL=C", "bash"); v.Text != "“LC_ALL=C” runs whatever it is given. Name what it runs too, as “LC_ALL=C python manage.py check”." {
+	if v := VerdictOf("LC_ALL=C", "bash"); v.Text != "“LC_ALL=C” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, for example “make test”, without what comes before it." {
 		t.Errorf("the refusal of LC_ALL=C: %q", v.Text)
 	}
-	if v := VerdictOf("LANG=C make", "bash"); v.Text != "“LANG=C make” runs what the Makefile says, and that file can be changed by other commands." {
-		t.Errorf("the warning of LANG=C make: %q", v.Text)
+	if v := VerdictOf("LANG=C make", "bash"); v.Text != "“LANG=C make” sets a variable for make, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, as “make”, without what comes before it." {
+		t.Errorf("the refusal of LANG=C make: %q", v.Text)
 	}
 }
 
@@ -70,7 +91,11 @@ func TestShellWordsThatRunWhatFollowsAreRefused(t *testing.T) {
 		{"fish", "not make"}, {"fish", "and"}, {"fish", "or ls"},
 	} {
 		cases = append(cases, verdictCase{c[0], c[1], "refuse", false})
-		if v := VerdictOf(c[1], c[0]); !strings.Contains(v.Text, "cannot tell") {
+		want := "cannot tell"
+		if strings.HasPrefix(c[1], "env ") {
+			want = "starts with env coproc, which can start any program, and its words do not say which."
+		}
+		if v := VerdictOf(c[1], c[0]); !strings.Contains(v.Text, want) {
 			t.Errorf("%s: %q: %q", c[0], c[1], v.Text)
 		}
 	}
@@ -78,24 +103,23 @@ func TestShellWordsThatRunWhatFollowsAreRefused(t *testing.T) {
 }
 
 // After nice, timeout, doas and the other programs that start what they are given, a word that holds = is the program
-// they start: "nice ./a=b/sh x" runs the shell ./a=b/sh, which runs the script x (taken, as "nice sh x" is), and
-// "nice ./a=b/xterm ls" runs a terminal. Before, such a word was passed over as if it set a variable, so these prefixes
-// were read as x and ls. Only env and sudo set the variables such words name, and eval, watch, time, sg and firejail,
-// which give what follows to a shell, read the words that set a variable first as it does.
+// they start: "nice ./a=b/sh x" runs the shell ./a=b/sh, which runs the script x, and "nice ./a=b/xterm ls" runs a
+// terminal. Only env and sudo set the variables such words name, and eval, watch, time, sg and firejail, which give what
+// follows to a shell, read the words that set a variable first as it does. All of these are refused, as every prefix
+// that starts with a program that starts others is; the refusal names what they run when the words say it ("nice
+// FOO=1" runs a program named FOO=1, which could not be listed). Before, "nice ./a=b/sh x", "nice FOO=1", "env FOO=1
+// make" and the like were taken for 24 hours.
 func TestAWordWithAnEqualsSignAfterAWrapperIsWhatItRunsUnlessItSetsVariables(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "nice ./a=b/xterm ls", "refuse", false}, {"bash", "nice ./a=b/tmux ls", "refuse", false}, {"bash", "nice ./a=b/sh", "refuse", false},
-		{"bash", "nice ./a=b/sh x", "ok", false}, {"bash", "nice FOO=1", "ok", false},
-		{"bash", "timeout 5 FOO=1 ls", "ok", false}, {"bash", "doas FOO=1 sh", "refuse", false},
-		{"bash", "env FOO=1", "refuse", false}, {"bash", "env ./a=b/sh", "refuse", false}, {"bash", "env FOO=1 make", "warn", false},
-		{"bash", "sudo FOO=1 make", "warn", false}, {"bash", "sudo FOO=1", "refuse", false},
-		{"bash", "eval FOO=1", "refuse", false}, {"bash", "eval FOO=1 make", "warn", false}, {"bash", "eval ./a=b/sh", "refuse", false},
-		{"bash", "watch FOO=1 make", "warn", false}, {"bash", "time FOO=1", "refuse", false}, {"bash", "sg users FOO=1", "refuse", false},
-		{"bash", "sg users FOO=1 make", "warn", false}, {"bash", "firejail FOO=1", "refuse", false},
+	checkRead(t, []readCase{
+		{"bash", "nice ./a=b/xterm ls", ""}, {"bash", "nice ./a=b/tmux ls", ""}, {"bash", "nice ./a=b/sh", ""}, {"bash", "nice ./a=b/sh x", "x"},
+		{"bash", "nice FOO=1", ""}, {"bash", "timeout 5 FOO=1 ls", ""}, {"bash", "doas FOO=1 sh", ""},
+		{"bash", "env FOO=1", ""}, {"bash", "env ./a=b/sh", ""}, {"bash", "env FOO=1 make", "make"}, {"bash", "sudo FOO=1 make", "make"}, {"bash", "sudo FOO=1", ""},
+		{"bash", "eval FOO=1", ""}, {"bash", "eval FOO=1 make", "make"}, {"bash", "eval ./a=b/sh", ""}, {"bash", "watch FOO=1 make", "make"},
+		{"bash", "time FOO=1", ""}, {"bash", "sg users FOO=1", ""}, {"bash", "sg users FOO=1 make", "make"}, {"bash", "firejail FOO=1", ""},
 	})
 	for prefix, text := range map[string]string{
-		"nice ./a=b/xterm ls": "“nice ./a=b/xterm ls” runs whatever it is given. Name what it runs too, as “nice xterm -e make test”.",
-		"nice ./a=b/sh":       "“nice ./a=b/sh” runs whatever it is given. Name what it runs too, as “nice sh build.sh”.",
+		"nice ./a=b/xterm ls": "“nice ./a=b/xterm ls” starts with nice ./a=b/xterm, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it.",
+		"nice ./a=b/sh x":     "“nice ./a=b/sh x” starts x through nice ./a=b/sh, which can start any program. List the program itself, as “x”, not what starts it.",
 	} {
 		if v := VerdictOf(prefix, "bash"); v.Text != text {
 			t.Errorf("the refusal of %s: %q", prefix, v.Text)
@@ -103,25 +127,22 @@ func TestAWordWithAnEqualsSignAfterAWrapperIsWhatItRunsUnlessItSetsVariables(t *
 	}
 }
 
-// util-linux's setarch and its links named for an architecture (linux64, x86_64, i386 …), the dynamic loader, toybox
-// and other programs found on many Linux systems start the program they are given. Before, none of them was on a list,
-// so "linux64" or "setarch x86_64" was taken for 30 days and every command after it ran without a question. Now they
-// take the verdict of what they run, and run-parts, which runs every program in a folder other commands can change,
-// is refused whatever follows it.
-func TestProgramsFoundOnLinuxThatStartWhatTheyAreGivenAreRead(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "setarch x86_64", "refuse", false}, {"bash", "setarch x86_64 sh", "refuse", false}, {"bash", "setarch x86_64 make", "warn", false},
-		{"bash", "setarch x86_64 -R make", "warn", false}, {"bash", "linux64", "refuse", false}, {"bash", "linux64 sh", "refuse", false},
-		{"bash", "linux32 -R make", "warn", false}, {"bash", "x86_64", "refuse", false}, {"bash", "i386", "refuse", false}, {"bash", "uname26 sh", "refuse", false},
-		{"bash", "sparc32bash", "refuse", false}, {"bash", "/lib64/ld-linux-x86-64.so.2", "refuse", false}, {"bash", "ld.so", "refuse", false},
-		{"bash", "/lib/ld-linux-aarch64.so.1 ./a.out", "refuse", false}, {"bash", "ld-musl-x86_64.so.1 ls", "refuse", false},
-		{"bash", "env /lib64/ld-linux-x86-64.so.2 ls", "refuse", false}, {"bash", "toybox", "refuse", false}, {"bash", "toybox sh", "refuse", false},
-		{"bash", "toybox ls", "ok", false}, {"bash", "rlwrap", "refuse", false}, {"bash", "eatmydata", "refuse", false}, {"bash", "eatmydata make", "warn", false},
-		{"bash", "proxychains -q sh", "refuse", false}, {"bash", "torsocks", "refuse", false}, {"bash", "lckdo /tmp/lock", "refuse", false},
-		{"bash", "lckdo /tmp/lock make", "warn", false}, {"bash", "pee", "refuse", false},
-		{"bash", "run-parts", "refuse", false}, {"bash", "run-parts ./checks", "refuse", false},
-		{"bash", "ldd ./a.out", "ok", true}, {"bash", "ld -o a a.o", "ok", true},
+// util-linux's setarch and its links named for an architecture (linux64, x86_64, i386, athlon, arm64 …), the dynamic
+// loader, toybox and other programs found on many Linux systems start the program they are given: refused whatever
+// follows them, the refusal naming what they run. run-parts, which runs every program in a folder other commands can
+// change, has no entry. Before this run, "setarch x86_64 make" and the like were taken for 24 hours, and before run 1b
+// "linux64" was taken for 30 days.
+func TestProgramsFoundOnLinuxThatStartWhatTheyAreGivenAreRefused(t *testing.T) {
+	checkRead(t, []readCase{
+		{"bash", "setarch x86_64", ""}, {"bash", "setarch x86_64 sh", ""}, {"bash", "setarch x86_64 make", "make"}, {"bash", "setarch x86_64 -R make", "make"},
+		{"bash", "linux64", ""}, {"bash", "linux64 sh", ""}, {"bash", "linux32 -R make", "make"}, {"bash", "x86_64", ""}, {"bash", "i386", ""},
+		{"bash", "athlon", ""}, {"bash", "arm64 make", "make"}, {"bash", "ppc64le sh", ""}, {"bash", "uname26 sh", ""}, {"bash", "sparc32bash", ""},
+		{"bash", "/lib64/ld-linux-x86-64.so.2", ""}, {"bash", "ld.so", ""}, {"bash", "/lib/ld-linux-aarch64.so.1 ./a.out", ""}, {"bash", "ld-musl-x86_64.so.1 ls", ""},
+		{"bash", "env /lib64/ld-linux-x86-64.so.2 ls", ""}, {"bash", "toybox", ""}, {"bash", "toybox sh", ""}, {"bash", "toybox ls", "ls"},
+		{"bash", "rlwrap", ""}, {"bash", "eatmydata", ""}, {"bash", "eatmydata make", "make"}, {"bash", "proxychains -q sh", ""}, {"bash", "torsocks", ""},
+		{"bash", "lckdo /tmp/lock", ""}, {"bash", "lckdo /tmp/lock make", "make"}, {"bash", "pee", ""}, {"bash", "run-parts", ""}, {"bash", "run-parts ./checks", ""},
 	})
+	checkVerdicts(t, []verdictCase{{"bash", "ldd ./a.out", "ok", true}, {"bash", "ld -o a a.o", "ok", true}})
 	if v := VerdictOf("/lib64/ld-linux-x86-64.so.2", "bash"); !strings.Contains(v.Text, "cannot tell") {
 		t.Errorf("the refusal of the dynamic loader: %q", v.Text)
 	}
@@ -144,27 +165,26 @@ func TestProjectToolsThatRunAnyProgramAreWarnedOf(t *testing.T) {
 // A word of short options run together (stdbuf -oL, nice -n10, env -iu HOME, bash -lc) is read letter by letter, as
 // the program reads it: a letter that takes a value takes the rest of the word, or the next word when it is the last
 // one (getopt), or in the shells always the next word, the letters after it being read on (bash -oe pipefail X runs X).
-// Before, such a word was taken as one option the client did not know, so "stdbuf -oL make" was refused with a text that
-// asked to name what it runs, which it does. nice reads -10 as its niceness. A letter the entry does not know still
-// counts both ways, and a program whose options are no such letters (python) is read as before.
+// nice reads -10 as its niceness. A letter the entry does not know still counts both ways, and then the words do not say
+// for certain what runs. Every such prefix is refused; the refusal names the program they run.
 func TestShortOptionsRunTogetherAreReadAsTheProgramReadsThem(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "stdbuf -oL make", "warn", false}, {"bash", "stdbuf -oL -eL make", "warn", false}, {"bash", "stdbuf -oL", "refuse", false},
-		{"bash", "nice -n10 make", "warn", false}, {"bash", "nice -10 make", "warn", false}, {"bash", "nice --10 make", "warn", false},
-		{"bash", "nice -10", "refuse", false}, {"bash", "nice -xn10 make", "refuse", false}, {"bash", "ionice -c3 make", "warn", false},
-		{"bash", "env -uHOME make", "warn", false}, {"bash", "env -iu HOME make", "warn", false}, {"bash", "env -iu HOME", "refuse", false},
-		{"bash", "env -Smake test", "warn", false}, {"bash", "env -S sh", "refuse", false}, {"bash", "sudo -iu root", "refuse", false},
-		{"bash", "sudo -uroot make", "warn", false}, {"bash", "xargs -n1 grep", "ok", false}, {"bash", "xargs -n1", "refuse", false},
-		{"bash", "timeout -sKILL 5 make", "warn", false}, {"bash", "timeout -sKILL 5", "refuse", false}, {"bash", "setsid -fw make", "warn", false},
-		{"bash", "strace -fqq make", "warn", false}, {"bash", "unshare -rn make", "warn", false}, {"bash", "setarch x86_64 -vR make", "warn", false},
-		{"bash", "bash -lc make", "warn", false}, {"bash", "bash -ec make", "warn", false}, {"bash", "bash -lc", "refuse", false},
-		{"bash", "bash -oe pipefail", "refuse", false}, {"bash", "bash -oe pipefail build.sh", "ok", false}, {"bash", "bash -eopipefail build.sh", "refuse", false},
-		{"bash", "sh -ec make", "warn", false}, {"bash", "python -Bc make", "refuse", false},
+	checkRead(t, []readCase{
+		{"bash", "stdbuf -oL make", "make"}, {"bash", "stdbuf -oL -eL make", "make"}, {"bash", "stdbuf -oL", ""},
+		{"bash", "nice -n10 make", "make"}, {"bash", "nice -10 make", "make"}, {"bash", "nice --10 make", "make"},
+		{"bash", "nice -10", ""}, {"bash", "nice -xn10 make", ""}, {"bash", "ionice -c3 make", "make"},
+		{"bash", "env -uHOME make", "make"}, {"bash", "env -iu HOME make", "make"}, {"bash", "env -iu HOME", ""},
+		{"bash", "env -Smake test", "make"}, {"bash", "env -S sh", ""}, {"bash", "sudo -iu root", ""},
+		{"bash", "sudo -uroot make", "make"}, {"bash", "xargs -n1 grep", "grep"}, {"bash", "xargs -n1", ""},
+		{"bash", "timeout -sKILL 5 make", "make"}, {"bash", "timeout -sKILL 5", ""}, {"bash", "setsid -fw make", "make"},
+		{"bash", "strace -fqq make", "make"}, {"bash", "unshare -rn make", "make"}, {"bash", "setarch x86_64 -vR make", "make"},
+		{"bash", "bash -lc make", "make"}, {"bash", "bash -ec make", "make"}, {"bash", "bash -lc", ""},
+		{"bash", "bash -oe pipefail", ""}, {"bash", "bash -oe pipefail build.sh", "build.sh"}, {"bash", "bash -eopipefail build.sh", ""},
+		{"bash", "sh -ec make", "make"}, {"bash", "python -Bc make", ""},
 	})
 	for prefix, text := range map[string]string{
-		"stdbuf -oL make": "“stdbuf -oL make” runs what the Makefile says, and that file can be changed by other commands.",
-		"stdbuf -oL sh":   "“stdbuf -oL sh” runs whatever it is given. Name what it runs too, as “stdbuf -oL sh build.sh”.",
-		"env -uHOME sh":   "“env -uHOME sh” runs whatever it is given. Name what it runs too, as “env -uHOME sh build.sh”.",
+		"stdbuf -oL make": "“stdbuf -oL make” starts make through stdbuf -oL, which can start any program. List the program itself, as “make”, not what starts it.",
+		"stdbuf -oL sh":   "“stdbuf -oL sh” starts with stdbuf -oL sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it.",
+		"env -uHOME sh":   "“env -uHOME sh” starts with env -uHOME sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it.",
 	} {
 		if v := VerdictOf(prefix, "bash"); v.Text != text {
 			t.Errorf("%s: %q", prefix, v.Text)
@@ -174,26 +194,30 @@ func TestShortOptionsRunTogetherAreReadAsTheProgramReadsThem(t *testing.T) {
 
 // More programs found on most Linux systems that start the command after their options: util-linux's choom and
 // uclampset, coreutils' runcon, busybox's hush (a shell) and its applets from daemontools, which the client does not
-// read and so refuses. Before, "choom -n 0" was taken for 30 days although it runs whatever follows it. socat runs any
-// program through its addresses: warned of.
-func TestMoreProgramsThatStartWhatTheyAreGivenAreRead(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "choom -n 0", "refuse", false}, {"bash", "choom -n0 sh", "refuse", false}, {"bash", "choom -n 0 make", "warn", false},
-		{"bash", "uclampset", "refuse", false}, {"bash", "uclampset -m 0 make", "warn", false},
-		{"bash", "runcon system_u:system_r:unconfined_t:s0", "refuse", false}, {"bash", "runcon system_u:system_r:unconfined_t:s0 make", "warn", false},
-		{"bash", "hush", "refuse", false}, {"bash", "busybox hush", "refuse", false}, {"bash", "busybox setuidgid nobody", "refuse", false},
-		{"bash", "envdir ./env make", "refuse", false}, {"bash", "scriptlive", "refuse", false}, {"bash", "socat", "warn", false},
+// read. All are refused. socat runs any program through its addresses: warned of.
+func TestMoreProgramsThatStartWhatTheyAreGivenAreRefused(t *testing.T) {
+	checkRead(t, []readCase{
+		{"bash", "choom -n 0", ""}, {"bash", "choom -n0 sh", ""}, {"bash", "choom -n 0 make", "make"},
+		{"bash", "uclampset", ""}, {"bash", "uclampset -m 0 make", "make"},
+		{"bash", "runcon system_u:system_r:unconfined_t:s0", ""}, {"bash", "runcon system_u:system_r:unconfined_t:s0 make", "make"},
+		{"bash", "hush", ""}, {"bash", "busybox hush", ""}, {"bash", "busybox setuidgid nobody", ""},
+		{"bash", "envdir ./env make", ""}, {"bash", "scriptlive", ""},
 	})
+	checkVerdicts(t, []verdictCase{{"bash", "socat", "warn", false}})
 }
 
 // libcap's capsh, in the PATH of Ubuntu, Fedora and Arch, runs bash with the words after "--", runs itself again with
 // those after "==" and takes another shell with --shell=. Its words do not say what it runs: refused whatever follows,
-// with the text that says so. Before, it was on no list, so "capsh --" was taken for 30 days.
+// with the text that says so; after env, the refusal names both. Before run 1b, "capsh --" was taken for 30 days.
 func TestCapshIsRefusedWhateverFollowsIt(t *testing.T) {
 	var cases []verdictCase
 	for _, p := range []string{"capsh", "capsh --", "capsh -- -c make", "capsh --shell=/bin/sh --", "capsh ==", "env capsh --", "/usr/sbin/capsh --"} {
 		cases = append(cases, verdictCase{"bash", p, "refuse", false})
-		if v := VerdictOf(p, "bash"); !strings.Contains(v.Text, "cannot tell") {
+		want := "cannot tell"
+		if strings.HasPrefix(p, "env ") {
+			want = "starts with env capsh, which can start any program"
+		}
+		if v := VerdictOf(p, "bash"); !strings.Contains(v.Text, want) {
 			t.Errorf("the refusal of %s: %q", p, v.Text)
 		}
 	}
@@ -201,52 +225,49 @@ func TestCapshIsRefusedWhateverFollowsIt(t *testing.T) {
 }
 
 // env reads the value of -S and --split-string as words of its own, and runs the program they name: "env
-// --split-string=flock /tmp/l" runs flock, which runs whatever follows it. Before, a word with = was passed over as an
-// option that takes nothing, so that prefix was taken for 24 hours while "env -Sflock /tmp/l" was refused. Such a value
-// that names nothing, as an option of env ("env -S-i", "env -S-Ssh", which env reads as -S sh) or a word with =, does not
-// say what env runs: refused.
+// --split-string=flock /tmp/l" runs flock, which runs whatever follows it. A value that names nothing, as an option of
+// env ("env -S-i", "env -S-Ssh", which env reads as -S sh) or a word with =, does not say what env runs. These are
+// refused as every prefix that starts with env is, and the refusal names what env runs when the value says it.
 func TestTheValueOfAnOptionThatRunsItIsWhatItRunsAlsoAfterAnEqualsSign(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "env --split-string=flock /tmp/l", "refuse", false}, {"bash", "env --split-string=chroot /", "refuse", false},
-		{"bash", "env --split-string=sg users", "refuse", false}, {"bash", "env --split-string=sh", "refuse", false},
-		{"bash", "env -S=sh", "refuse", false}, {"bash", "env -S-Ssh", "refuse", false}, {"bash", "env -S-i", "refuse", false},
-		{"bash", "env --split-string=-i", "refuse", false}, {"bash", "env -S-uHOME", "refuse", false}, {"bash", "env -iS-i", "refuse", false},
-		{"bash", "env --split-string=", "refuse", false}, {"bash", "env --split-string=FOO=1", "refuse", false},
-		{"bash", "flock --command=sh /tmp/l", "refuse", false},
-		{"bash", "env --split-string=make test", "warn", false}, {"bash", "flock /tmp/l --command=make", "warn", false},
-		{"bash", "env --split-string=ls", "ok", false}, {"bash", "env -Sls", "ok", false},
+	checkRead(t, []readCase{
+		{"bash", "env --split-string=flock /tmp/l", ""}, {"bash", "env --split-string=chroot /", ""},
+		{"bash", "env --split-string=sg users", ""}, {"bash", "env --split-string=sh", ""},
+		{"bash", "env -S=sh", ""}, {"bash", "env -S-Ssh", ""}, {"bash", "env -S-i", ""},
+		{"bash", "env --split-string=-i", ""}, {"bash", "env -S-uHOME", ""}, {"bash", "env -iS-i", ""},
+		{"bash", "env --split-string=", ""}, {"bash", "env --split-string=FOO=1", ""},
+		{"bash", "flock --command=sh /tmp/l", ""},
+		{"bash", "env --split-string=make test", "make"}, {"bash", "flock /tmp/l --command=make", ""},
+		{"bash", "env --split-string=ls", "ls"}, {"bash", "env -Sls", "ls"},
 	})
-	if v := VerdictOf("env --split-string=make test", "bash"); v.Text != "“env --split-string=make test” runs what the Makefile says, and that file can be changed by other commands." {
-		t.Errorf("the warning of env --split-string=make test: %q", v.Text)
+	if v := VerdictOf("env --split-string=make test", "bash"); v.Text != "“env --split-string=make test” starts make through env, which can start any program. List the program itself, as “make”, not what starts it." {
+		t.Errorf("the refusal of env --split-string=make test: %q", v.Text)
 	}
-	if v := VerdictOf("env --split-string=flock /tmp/l", "bash"); v.Text != "“env --split-string=flock /tmp/l” runs whatever it is given. Name what it runs too, as “env make test”." {
+	if v := VerdictOf("env --split-string=flock /tmp/l", "bash"); v.Text != "“env --split-string=flock /tmp/l” starts with env, which can start any program, and its words do not say which. List the program itself, for example “make test”, not what starts it." {
 		t.Errorf("the refusal of env --split-string=flock /tmp/l: %q", v.Text)
 	}
 }
 
 // bash, sh, dash and zsh read every letter of a word of options, whether it starts with - or with +, and take one word
 // for each o or O among its letters: "bash +oo pipefail errexit" unsets two options and then runs whatever follows them.
-// Before, a word that starts with + was taken for one option the client did not know, and a letter on no list (bash's
-// -k, dash's -V and -I, zsh's -G) ended the reading of its word, so these prefixes were taken for 24 hours. Now a word
-// that starts with + is read as one that starts with - (a shell reads a letter alike with either sign: "bash +c make"
-// runs make), a letter on no list may take the next word or not and the letters after it are read on in both readings,
-// and bash's -k and the -V, -I and -q of sh, dash and ash are flags.
+// A word that starts with + is read as one that starts with - (a shell reads a letter alike with either sign: "bash +c
+// make" runs make), a letter on no list may take the next word or not and the letters after it are read on in both
+// readings, and bash's -k and the -V, -I and -q of sh, dash and ash are flags. Every such prefix is refused; the refusal
+// names the script or command they run when the words say it.
 func TestShellOptionsAreReadLetterByLetterWithEitherSign(t *testing.T) {
-	checkVerdicts(t, []verdictCase{
-		{"bash", "bash +oo pipefail errexit", "refuse", false}, {"bash", "bash +ooo pipefail errexit nounset", "refuse", false},
-		{"bash", "bash +Oo extglob pipefail", "refuse", false}, {"bash", "sh +oo errexit nounset", "refuse", false},
-		{"bash", "bash -koo pipefail errexit", "refuse", false}, {"bash", "sh -Voo errexit nounset", "refuse", false},
-		{"bash", "sh -Ioo errexit nounset", "refuse", false}, {"bash", "dash -Voo errexit nounset", "refuse", false},
-		{"bash", "ash -qoo errexit nounset", "refuse", false}, {"bash", "zsh -Goo a b", "refuse", false},
-		{"bash", "bash -Doo pipefail errexit", "refuse", false}, {"bash", "nice bash +oo pipefail errexit", "refuse", false},
-		{"bash", "env bash -koo pipefail errexit", "refuse", false}, {"bash", "bash +o pipefail", "refuse", false},
-		{"bash", "bash -oo pipefail errexit", "refuse", false}, {"bash", "bash +ko pipefail", "refuse", false},
-		// With what they run named they are taken, and read as the shell reads them.
-		{"bash", "bash +oo pipefail errexit build.sh", "ok", false}, {"bash", "bash -koo pipefail errexit build.sh", "ok", false},
-		{"bash", "bash -kc make", "warn", false}, {"bash", "bash +c make", "warn", false}, {"bash", "bash +ex build.sh", "ok", false},
-		{"bash", "sh -Vc make", "warn", false}, {"bash", "dash -Ie build.sh", "ok", false}, {"bash", "bash +oo pipefail errexit sh", "refuse", false},
+	checkRead(t, []readCase{
+		{"bash", "bash +oo pipefail errexit", ""}, {"bash", "bash +ooo pipefail errexit nounset", ""},
+		{"bash", "bash +Oo extglob pipefail", ""}, {"bash", "sh +oo errexit nounset", ""},
+		{"bash", "bash -koo pipefail errexit", ""}, {"bash", "sh -Voo errexit nounset", ""},
+		{"bash", "sh -Ioo errexit nounset", ""}, {"bash", "dash -Voo errexit nounset", ""},
+		{"bash", "ash -qoo errexit nounset", ""}, {"bash", "zsh -Goo a b", ""},
+		{"bash", "bash -Doo pipefail errexit", ""}, {"bash", "nice bash +oo pipefail errexit", ""},
+		{"bash", "env bash -koo pipefail errexit", ""}, {"bash", "bash +o pipefail", ""},
+		{"bash", "bash -oo pipefail errexit", ""}, {"bash", "bash +ko pipefail", ""},
+		{"bash", "bash +oo pipefail errexit build.sh", "build.sh"}, {"bash", "bash -koo pipefail errexit build.sh", "build.sh"},
+		{"bash", "bash -kc make", "make"}, {"bash", "bash +c make", "make"}, {"bash", "bash +ex build.sh", "build.sh"},
+		{"bash", "sh -Vc make", "make"}, {"bash", "dash -Ie build.sh", "build.sh"}, {"bash", "bash +oo pipefail errexit sh", ""},
 	})
-	if v := VerdictOf("bash +oo pipefail errexit", "bash"); v.Text != "“bash +oo pipefail errexit” runs whatever it is given. Name what it runs too, as “bash build.sh”." {
+	if v := VerdictOf("bash +oo pipefail errexit", "bash"); v.Text != "“bash +oo pipefail errexit” starts with bash, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it." {
 		t.Errorf("the refusal of bash +oo pipefail errexit: %q", v.Text)
 	}
 }

@@ -13,7 +13,7 @@ and the page alike:
 | `vectors/show.json` | `show()`: how a question shows a command or typed text (§ Showing) |
 | `vectors/risk.json`, `risk.json` | the device risk list and its cases (§ The risk list) |
 | `vectors/redact.json`, `redact.json` | what a device hides in its output (§ Hiding keys and tokens) |
-| `runs-anything.json` | programs a command prefix may not be alone, and how the words after each are read to find what it runs (§ Prefixes) |
+| `runs-anything.json` | programs that start what they are given, which a command prefix may not start with, and how the words after each are read to name what it runs (§ Prefixes) |
 | `terminals.json` | terminals and Run dialogs per OS |
 
 Every regular expression in these files is in the dialect that RE2 (Go), Java (Kotlin) and JavaScript read alike:
@@ -184,8 +184,9 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
 4. A **standing grant** of the kind holds when its end is in the future, it lasts no longer than its kind may (24
    hours for the screen, the mouse and keyboard and any command; 30 days for commands with prefixes and for files,
    counted from when it was set), the job is not tainted, the command (or the text typed into a terminal) is not
-   flagged by the risk list, a command matches one of the prefixes when there are some, and for a terminal Run
-   commands holds a standing grant without prefixes too → allow, `standing`.
+   flagged by the risk list, a command matches one of the prefixes when there are some (only a prefix that the Terms
+   page takes counts: a grant saved with one it refuses allows nothing), and for a terminal Run commands holds a standing
+   grant without prefixes too → allow, `standing`.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
 6. Otherwise → `ask`.
@@ -201,79 +202,99 @@ word starts with `=`; fish and cmd take no quoted words. Anything else, and ever
 means the command matches no prefix (it is asked about, not refused). A prefix matches when the command's first words
 are exactly the prefix's words.
 
-What the Terms page says to a prefix (`vectors/decide.json`, `prefixes`): `bad` when it is not plain words (no
-quotes); `warn` when its program is under `warn` of `runs-anything.json` (the text with `{prefix}` filled in); `ok` for
-any other program that is not on its `refuse` list. A program is on the `refuse` list also when its name matches a
-pattern of `refusePatterns` for the shell's family (the dynamic loader: `ld.so`, `ld-linux-x86-64.so.2`, `ld64.so.2`,
-`ld-musl-x86_64.so.1`, which runs the program it is given). A program is a word without its folder; in PowerShell and
-cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not count, unless the
-name with its digits is itself on the list (`rundll32`).
+What the Terms page says to a prefix (`vectors/decide.json`, `prefixes`) is decided by a closed rule that reads its first
+word alone, never what a program does with the words after it:
 
-The program of a prefix is its first word, but in bash, sh, zsh and fish the words at its start that set a variable
-(`NAME=value` or `NAME+=value`: `^[A-Za-z_][A-Za-z0-9_]*\+?=`) are passed over, as the shell passes them over before it
-runs the word after them: `LANG=C make` is warned of as `make` is, `FOO=1 sh` is refused as `sh` is, and `LC_ALL=C ls`
-is `ok`. A prefix made only of such words runs whatever follows it: `refuse`, with `texts.refuse` and as `{example}`
-those words followed by the `default` example (`LC_ALL=C python manage.py check`).
+- `bad` when it is not plain words (no quotes). A prefix of plain words carries none of the shell's own quoting
+  (`'env'`, `"env"`, `\env`, `$'env'` are no plain words), and a command matches it only when its first words are
+  exactly the prefix's words, so the first word is the program the shell runs.
+- `refuse` when its first word does not name the program itself:
+  - it holds `=`. In bash, sh, zsh and fish `NAME=value` before the program sets a variable for it, and a variable can
+    make any program run anything (`PATH`, `LD_PRELOAD`, `BASH_ENV` …): `LANG=C make` and `LC_ALL=C` are refused, with
+    `texts.assigns` (or `texts.assignsAny`, below);
+  - it names a program that starts what it is given: a program of any `refuse` list of `runs-anything.json`, of every
+    shell family (PowerShell runs on Linux, bash in WSL runs `cmd.exe`), one with an entry under `wrappers`, or one whose
+    name matches a pattern of `refusePatterns` (the dynamic loader: `ld.so`, `ld-linux-x86-64.so.2`, `ld64.so.2`,
+    `ld-musl-x86_64.so.1`, which runs the program it is given). The lists hold the wrappers (`env`, `nice`, `flock`,
+    `timeout`, `sudo`, `xargs` …), the shells, the interpreters (`python`, `node`, `perl` …), the terminals, setarch
+    and the names of its links (`linux32`, `linux64`, `i386`, `x86_64`, `uname26`, `athlon`, `arm64` and the other
+    architectures), `capsh`, `run-parts`, `busybox` and `toybox`, and the shells' own words that run what follows them
+    (`coproc`, `noglob`, `not` …). The name is read without its folder, in lower case (Windows and a Mac's disk ignore
+    case), without dots at its end and without `.exe`, `.cmd`, `.bat`, `.com` or `.ps1`, and with or without a version
+    at its end (`python3.12`): `/usr/bin/env`, `./env`, `../bin/nice`, `ENV.EXE` and `nice2` are `env` and `nice`. In
+    PowerShell and cmd every part of the word between `/`, `\`, `:` and `,` counts but the folders `.` and `..`, as cmd
+    ends a program's name at `/` and `,` (`cmd/c` is `cmd /c`) and reads `C:cmd` as `cmd` in a folder of `C:`. With
+    `texts.starts` (or `texts.startsAny`) when the program has an entry under `wrappers` and is on the refuse list of
+    this shell's family, else `texts.unknown`: the client cannot tell from its words what it runs.
+- `warn` when its program, its name read the same way, is under `warn` of `runs-anything.json` (the text with
+  `{prefix}` filled in): it can run other programs through its options or files.
+- `ok` otherwise.
 
-A program of the `refuse` list runs whatever it is given, so the prefix takes the verdict of what it runs, read by the
-program's entry under `wrappers`:
+So `nice make`, `flock /tmp/lock make`, `timeout inf make`, `env -u HOME make`, `xargs -a list grep TODO`,
+`tmux new-session make`, `chroot /srv/root make test`, `python manage.py check`, `sudo apt update`, `Start-Process
+-FilePath notepad` and `start /d build notepad` are refused, for any length of time; `make`, `grep TODO`, `./manage.py
+check` and `notepad` are what to list instead.
+
+The refusal says what to list instead. `texts.starts` and `texts.assigns` name, as `{instead}`, the program the prefix
+runs with the words after it (`nice make` → `make`, `flock /tmp/lock make test` → `make test`, `LANG=C make` → `make`;
+a value written with an option under `runs` alone: `env -Smake test` → `make`), `{program}` its first word and
+`{before}` the words before it, when the strict reader below says it for certain: the words at the start that hold `=`
+are passed over, each program that starts others is read by its entry, and a reading is certain when it is the only one,
+something stands where the program would be, the program is not one with no entry in this shell, and its name holds no
+`=` (`nice FOO=1` runs a program of that name, which could not be listed); for a program with `subcommands` only a
+program of `runs-anything.json`'s lists counts there. When the words do not say it for certain (`nice`, `flock
+/tmp/lock`, `env sh`, `env -S=ls`), `texts.startsAny` and `texts.assignsAny` name as `{before}` the words up to the last
+program that starts others that was read for certain (`env sh`), and as `{instead}` the program that its example under
+`examples` runs (`sh build.sh` → `build.sh`), or that of the `default` example. What a refusal names to list is a prefix
+the Terms page takes.
+
+#### The strict reader (for the text of a refusal only)
+
+A program that starts others runs the program its entry under `wrappers` puts after its words; the reading finds
+where that program stands:
 
 - The words after it are read in turn. An option is a word that starts with `-` or `+`, or `/` in PowerShell and cmd
   (there compared in lower case). An option under `runs` is followed by what it runs (`xterm -e make`, `python -m pip`,
-  `cmd /c dir`); written with its value after `=` (`env --split-string=make`), or under `clusters` as the rest of its
-  word (`env -Smake`), it runs that value when the value names something, and a value that names nothing (`env -S-i`,
-  which env reads again as its own `-i`, `env --split-string=FOO=1`, an empty one) does not say what it runs: `refuse`;
-  one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
-  also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none; any other option may take the
-  next word or not, and both readings count. Under `clusters`, in bash, sh, zsh and fish, a word that starts with one
-  `-` and a letter (under `shell` also one that starts with `+`: `bash +oo pipefail errexit` unsets two options) is short
-  options run together, read letter by letter, each letter as its option with `-` (a shell reads a letter alike with
-  either sign: `bash +c make` runs make): a letter whose option (`-x`) is under `flags` is followed by the next letter;
-  one under `runs` by what it runs, the rest of the word (`getopt`, `env -Smake`) or else the next word; one under
-  `values` by its value. `getopt` (the GNU, util-linux and other getopt readers) takes as the value the rest of the word
-  or, when the letter is the last, the next word (`stdbuf -oL make`, `env -iu HOME make`); `shell` (the shells) takes the
-  next word, one for each such letter, and reads the letters after it on (`bash -oe pipefail build.sh` runs build.sh). A
-  letter under no list may be a flag, followed by the next letter, or take a value: under `getopt` the rest of the word
-  or the next word, under `shell` the next word with the letters after it read on; every reading counts (`bash -Doo
-  pipefail errexit`, with `-D` on no list, runs what follows `errexit` or the word after it: `refuse`). Under `numbers`
-  (`nice`) a word `-10`, `--10` or `-+10` is an option without a value. `--` ends the options. Then come as many words
-  as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration; one for `chroot`, `taskset`,
-  `chrt`, `sg`, `faketime`, `lckdo`, `runcon` and `setarch`, whose architecture comes first; its links named for an
-  architecture, as `linux64` or `x86_64`, take none), and the first word after them that names something (it is no
-  option and no number or duration) is what it runs, read as a program of its own from there.
-- A word that holds `=` in that place is the program it runs as well (`nice ./a=b/xterm ls` runs that xterm), with two
-  exceptions: a program under `assigns` (`env`, `sudo`) sets a variable with every such word and passes it over
-  (`env FOO=1 make` runs make), and one under `evaluates` (`eval`, `watch`, `time`, `sg`, `firejail`: what follows is
-  given to a shell) passes over the words that set a variable, as the shell does (`eval FOO=1 make`). In PowerShell and
-  cmd a word that holds `=` is passed over there.
+  `cmd /c dir`); under `clusters` written as the rest of its word (`env -Smake`), and before the operands as a long
+  option written with its value after `=` (`env --split-string=make`), it runs that value when the value names
+  something, and a value that names nothing (`env -S-i`, which env reads again as its own `-i`, `env
+  --split-string=FOO=1`, an empty one) does not say what it runs. A short option written with `=` takes `=` and what
+  follows as its value, as getopt gives it (`env -S=ls` gives `-S` the value `=ls`, which env sets as a variable
+  before it runs what follows): such a word is an option that takes no word. Under `clusters` `getopt` a long option
+  may be shortened as getopt_long takes it, to a start no other long option of the entry has (`env --s=make` and `env
+  --split make` are `--split-string`); a start that more than one long option has is refused by the program, which
+  then runs nothing (`env --d=make`). One under `values` takes the next word as its value (`sudo -u root`, `env -u
+  HOME`, `timeout -s KILL`), also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none;
+  any other option may take the next word or not, and both readings count. Under `clusters`, in bash, sh, zsh and fish,
+  a word that starts with one `-` and a letter (under `shell` also one that starts with `+`: `bash +oo pipefail
+  errexit` unsets two options) is short options run together, read letter by letter, each letter as its option with
+  `-` (a shell reads a letter alike with either sign: `bash +c make` runs make): a letter whose option (`-x`) is under
+  `flags` is followed by the next letter; one under `runs` by what it runs, the rest of the word (`getopt`, `env
+  -Smake`) or else the next word; one under `values` by its value. `getopt` (the GNU, util-linux and other getopt
+  readers) takes as the value the rest of the word or, when the letter is the last, the next word (`stdbuf -oL make`,
+  `env -iu HOME make`); `shell` (the shells) takes the next word, one for each such letter, and reads the letters after
+  it on (`bash -oe pipefail build.sh` runs build.sh). A letter under no list may be a flag, followed by the next letter,
+  or take a value: under `getopt` the rest of the word or the next word, under `shell` the next word with the letters
+  after it read on; every reading counts. Under `numbers` (`nice`) a word `-10`, `--10` or `-+10` is an option without
+  a value. `--` ends the options. Then come as many words as `operands` says (one for `flock`: the lock file; one for
+  `timeout`: the duration; one for `chroot`, `taskset`, `chrt`, `sg`, `faketime`, `lckdo`, `runcon` and `setarch`,
+  whose architecture comes first; its links named for an architecture, as `linux64` or `x86_64`, take none), and the
+  first word after them that names something (it is no option and no number or duration) is what it runs, read as a
+  program of its own from there. After the operands only an option exactly under `runs` counts (`flock /tmp/l
+  --command=make` runs a program of that name).
+- A word that holds `=` in that place is the program it runs as well (`nice ./a=b/sh x` runs that shell, which runs
+  x), with two exceptions: a program under `assigns` (`env`, `sudo`) sets a variable with every such word and passes it
+  over (`env FOO=1 make` runs make), and one under `evaluates` (`eval`, `watch`, `time`, `sg`, `firejail`: what follows
+  is given to a shell) passes over the words that set a variable, as the shell does (`eval FOO=1 make`). In PowerShell
+  and cmd a word that holds `=` is passed over there.
 - A program that `permutes` (the terminals) takes its options anywhere on the line: only a word after an option under
   `runs` is what it runs.
-- A program with `subcommands` (`tmux`, `screen`, `dtach`, `abduco`): only a program of `runs-anything.json`'s lists
-  counts in that place, since a word there may be a session's name or a subcommand's own word.
-- A reading in which nothing stands where the program would be means that the prefix runs whatever it is given:
-  `refuse`. So `flock /tmp/lock`, `timeout inf`, `taskset 0x1`, `chroot /`, `env -u HOME`, `xargs -a list`, `sg users`,
-  `screen -S work`, `tmux new-session` and `sudo -u root` are refused: an option with its value alone names nothing that
-  the program runs. `flock /tmp/lock make` and `timeout inf make` are warned of as `make` is.
-- A program of the `refuse` list with no entry is refused whatever follows it, with `texts.unknown`: its words do not say
-  what it runs (`proot`, `bwrap`, `su`, `script`, `emacs`, the dynamic loader, `run-parts`, which runs every program in
-  a folder that other commands can change, `capsh`, which runs bash with the words after `--` and itself again with those
-  after `==` …). So are the shells' own words that run the words after them as a
-  command: `coproc`, `trap`, `compgen`, `enable` and `jobs` of bash, `noglob`, `nocorrect`, `-`, `repeat` and `emulate`
-  of zsh, `not`, `and` and `or` of fish.
-- As before, every later word that names something (no option, no word that holds `=`, no number) is also read as a
-  prefix of its own from there.
+- A reading in which nothing stands where the program would be (`flock /tmp/lock`, `timeout inf`, `env -u HOME`,
+  `sudo -u root`) does not say what runs.
 
-The verdict is the worst of all these: `refuse` when one of them is, else `warn` when one of them is, else `ok`. So
-`env sh`, `nice bash`, `xterm -e sh` and `sudo -u alice bash` are refused as `sh` and `bash` are, and `nice make` and
-`xterm -e make` are warned of as `make` is. The text is that of the program the verdict is about (the first that refuses,
-taking the readings by where the program stands and then the later words, else the first that warns), with `{prefix}`
-the whole prefix and, for a refusal, `{example}` the words before that program followed by its example
-(`env sh build.sh`); a program with no entry gives `texts.unknown`.
-
-A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok` and the program of
-none (after the words that set a variable) is on the `refuse` list (`xterm -e make` runs make); with one that is `warn`
-(it can run other programs through its options or files, so it can become any command) or one whose program is such a
-program it lasts at most 24 hours, as one for any command.
+A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok`; with one that is
+`warn` (it can run other programs through its options or files, so it can become any command) it lasts at most 24
+hours, as one for any command.
 
 ### Batches
 

@@ -57,7 +57,8 @@ func TestEveryPrefixVerdictOfTheVectors(t *testing.T) {
 
 // A program that runs what it is given, followed only by its operand or an option's value, names nothing that it runs:
 // a standing grant with such a prefix ran any command placed after it without a question. With what it runs named, the
-// grant is taken as before.
+// grant is refused too since run 1c (before, "nice make" and the like were taken for 24 hours): the Terms page takes only
+// the program itself, and its refusal names that program.
 func TestAGrantOfAWrapperFollowedOnlyByItsOperandOrAnOptionsValueIsRefused(t *testing.T) {
 	now := int64(1_800_000_000_000)
 	grant := func(prefix string) error {
@@ -80,9 +81,13 @@ func TestAGrantOfAWrapperFollowedOnlyByItsOperandOrAnOptionsValueIsRefused(t *te
 			t.Errorf("a 20-hour grant of %q was taken: it runs %q without a question", c[0], c[1])
 		}
 	}
-	for _, prefix := range []string{"flock /tmp/lock make", "timeout inf make", "env -u HOME make", "xargs -a list grep TODO", "tmux new-session make", "nice make"} {
-		if err := grant(prefix); err != nil {
+	for prefix, named := range map[string]string{"flock /tmp/lock make": "make", "timeout inf make": "make", "env -u HOME make": "make",
+		"xargs -a list grep TODO": "grep TODO", "tmux new-session make": "make", "nice make": "make"} {
+		if err := grant(prefix); err == nil || !strings.Contains(err.Error(), "List the program itself, as “"+named+"”, not what starts it.") {
 			t.Errorf("a 20-hour grant of %q: %v", prefix, err)
+		}
+		if err := grant(named); err != nil {
+			t.Errorf("a 20-hour grant of %q, which the refusal of %q names: %v", named, prefix, err)
 		}
 	}
 }
@@ -100,15 +105,21 @@ func TestAProgramOfTheRefuseListWithNoEntryIsRefusedWhateverFollows(t *testing.T
 	more.Refuse["posix"] = append(more.Refuse["posix"], "runwith")
 	runsAnything = more
 	for _, prefix := range []string{"runwith make test", "runwith -x make", "runwith /tmp/lock make", "env runwith make"} {
-		if v := VerdictOf(prefix, "bash"); v.Verdict != "refuse" || !strings.Contains(v.Text, "cannot tell") {
+		want := "cannot tell"
+		if strings.HasPrefix(prefix, "env ") {
+			want = "starts with env runwith, which can start any program, and its words do not say which."
+		}
+		if v := VerdictOf(prefix, "bash"); v.Verdict != "refuse" || !strings.Contains(v.Text, want) {
 			t.Errorf("%q: %+v", prefix, v)
 		}
 	}
 }
 
-// The example a refusal gives is a prefix the Terms page takes, for every program that runs what it is given and has
-// an entry.
-func TestEveryExampleOfARefusalIsTaken(t *testing.T) {
+// Every program that runs what it is given and has an entry has an example, which starts with it, and what the example
+// runs, read past it for certain, is a prefix the Terms page takes: a refusal whose words do not say what runs gives it
+// as what to list instead. Before run 1c the example itself was taken (“nice make test”); now no prefix that starts
+// with such a program is.
+func TestWhatEveryExampleOfARefusalRunsIsTaken(t *testing.T) {
 	for _, shell := range []string{"bash", "powershell", "cmd"} {
 		for _, prog := range runsAnything.Refuse[family(shell)] {
 			p := programOf(prog, shell)
@@ -120,8 +131,20 @@ func TestEveryExampleOfARefusalIsTaken(t *testing.T) {
 				t.Errorf("%s: no example for %s", shell, prog)
 				continue
 			}
-			if v := VerdictOf(ex, shell); v.Verdict == "refuse" || v.Verdict == "bad" {
+			words := PlainPrefix(ex, shell)
+			if v := VerdictOf(ex, shell); v.Verdict != "refuse" || words == nil || programOf(words[0], shell) != p {
 				t.Errorf("%s: the example of %s, %q: %+v", shell, prog, ex, v)
+				continue
+			}
+			at, rest, _, ok := itself(words, shell)
+			if !ok {
+				if shell != "powershell" || p != "." { // . ./env.sh: PowerShell reads env.sh as env
+					t.Errorf("%s: the example of %s, %q, does not say what it runs", shell, prog, ex)
+				}
+				continue
+			}
+			if v := VerdictOf(instead(words, at, rest), shell); v.Verdict == "refuse" || v.Verdict == "bad" {
+				t.Errorf("%s: what the example of %s runs, %q: %+v", shell, prog, instead(words, at, rest), v)
 			}
 		}
 	}
@@ -353,8 +376,12 @@ func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.
 	if err := ok(func(f *File) { f.Terms.Screen = standing(now, now+25*hour) }); err == nil {
 		t.Error("the screen for more than 24 hours")
 	}
-	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+hour, "python") }); err == nil || !strings.Contains(err.Error(), "runs whatever it is given") {
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+hour, "python") }); err == nil || !strings.Contains(err.Error(), "which can start any program") {
 		t.Errorf("a prefix that runs anything: %v", err)
+	}
+	// A prefix that does not name the program itself is refused with its own text at any length, also past 24 hours.
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+30*24*hour, "ls", "nice make") }); err == nil || !strings.Contains(err.Error(), "as “make”, not what starts it") {
+		t.Errorf("nice make for 30 days: %v", err)
 	}
 	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+hour, "git status; rm") }); err == nil {
 		t.Error("a prefix that is not plain words")
@@ -399,39 +426,23 @@ func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {
 }
 
 // A program that runs what it is given (env, nice, setpriv, xterm -e, timeout, sudo -u alice, flock FILE, chroot DIR …)
-// takes the verdict of what it runs: "env sh" is as wide as "sh", and "nice make" warns as "make" does. Every named word
-// after it counts as what it may run, since an option can take a word of its own (sudo -u alice bash).
-func TestAProgramThatRunsWhatItIsGivenTakesTheVerdictOfWhatItRuns(t *testing.T) {
-	for _, c := range []struct{ prefix, verdict, text string }{
-		{"env sh", "refuse", "“env sh” runs whatever it is given. Name what it runs too, as “env sh build.sh”."},
-		{"nice bash", "refuse", ""}, {"setpriv bash", "refuse", ""}, {"xterm -e sh", "refuse", ""}, {"timeout 5 sh", "refuse", ""},
-		{"xargs sh", "refuse", ""}, {"env python3", "refuse", "“env python3” runs whatever it is given. Name what it runs too, as “env python manage.py check”."},
-		{"nohup sh", "refuse", ""}, {"env FOO=1 bash", "refuse", ""}, {"nice -n 10 env sh", "refuse", ""}, {"sudo -u alice bash", "refuse", ""},
-		{"flock /tmp/lock sh", "refuse", ""}, {"chroot / sh", "refuse", ""}, {"xvfb-run tmux", "refuse", ""}, {"bash -c sh", "refuse", ""},
-		{"nice make", "warn", "“nice make” runs what the Makefile says, and that file can be changed by other commands."},
-		{"xterm -e make", "warn", ""}, {"env make test", "warn", ""}, {"timeout 10 npm test", "warn", ""}, {"python -m pip install", "warn", ""},
-		{"env sh build.sh", "ok", ""}, {"sudo apt update", "ok", ""}, {"python manage.py check", "ok", ""}, {"xargs grep TODO", "ok", ""}, {"bash build.sh", "ok", ""},
-	} {
-		got := VerdictOf(c.prefix, "bash")
-		if got.Verdict != c.verdict || (c.text != "" && got.Text != c.text) {
-			t.Errorf("%q: got %+v, want %s %q", c.prefix, got, c.verdict, c.text)
-		}
+// is refused whatever it names after it: the Terms page takes only the program itself. The refusal names what it runs
+// when its words say it ("nice make" names make, "sudo apt update" names apt update), else an example. Before run 1c it
+// took the verdict of what it runs, so "nice make" was taken for 24 hours and "env sh build.sh" or "python manage.py
+// check" too.
+func TestAProgramThatRunsWhatItIsGivenIsRefusedAndNamesWhatItRuns(t *testing.T) {
+	checkRead(t, []readCase{
+		{"bash", "env sh", ""}, {"bash", "nice bash", ""}, {"bash", "setpriv bash", ""}, {"bash", "xterm -e sh", ""}, {"bash", "timeout 5 sh", ""},
+		{"bash", "xargs sh", ""}, {"bash", "env python3", ""}, {"bash", "nohup sh", ""}, {"bash", "env FOO=1 bash", ""}, {"bash", "nice -n 10 env sh", ""},
+		{"bash", "sudo -u alice bash", ""}, {"bash", "flock /tmp/lock sh", ""}, {"bash", "chroot / sh", ""}, {"bash", "xvfb-run tmux", ""}, {"bash", "bash -c sh", ""},
+		{"bash", "nice make", "make"}, {"bash", "xterm -e make", "make"}, {"bash", "env make test", "make test"}, {"bash", "timeout 10 npm test", "npm test"},
+		{"bash", "python -m pip install", "pip install"}, {"bash", "env sh build.sh", "build.sh"}, {"bash", "sudo apt update", "apt update"},
+		{"bash", "python manage.py check", "manage.py check"}, {"bash", "xargs grep TODO", "grep TODO"}, {"bash", "bash build.sh", "build.sh"},
+	})
+	if v := VerdictOf("env sh", "bash"); v.Text != "“env sh” starts with env sh, which can start any program, and its words do not say which. List the program itself, for example “build.sh”, not what starts it." {
+		t.Errorf("the refusal of env sh: %q", v.Text)
 	}
-	// The Terms page refuses such a prefix, and none of them lasts 30 days.
-	now := int64(1766650000000)
-	for _, p := range []string{"env sh", "nice bash", "setpriv bash", "xterm -e sh", "env python3"} {
-		f := Defaults()
-		f.Terms.Commands = standing(now, now+20*hour, p)
-		if err := Validate(f, now); err == nil || !strings.Contains(err.Error(), "runs whatever it is given") {
-			t.Errorf("a standing grant for %q: %v", p, err)
-		}
-		if LongPrefix(p, "bash") {
-			t.Errorf("%q may last 30 days", p)
-		}
-	}
-	for _, p := range []string{"nice make", "env make test", "xterm -e make"} {
-		if LongPrefix(p, "bash") {
-			t.Errorf("%q may last 30 days", p)
-		}
+	if v := VerdictOf("env python3", "bash"); v.Text != "“env python3” starts with env python3, which can start any program, and its words do not say which. List the program itself, for example “manage.py check”, not what starts it." {
+		t.Errorf("the refusal of env python3: %q", v.Text)
 	}
 }

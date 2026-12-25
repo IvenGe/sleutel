@@ -67,14 +67,15 @@ easy ways fail and the others visible (see below), but the real line is what you
 - **Ask every time** shows exactly what will run, and nothing runs until you say so on this computer.
 - **Allow without asking** for any command is as wide as letting someone sit at this computer, so it lasts at most
   24 hours. Commands that start with listed words ("only commands that start with `ls`") may last 30 days, but only
-  24 hours when one of those words is a program that can run others through its options or files (`git`, `make`,
-  `find`, `npm` …), and never one that runs whatever it is given (`bash`, `xterm -e`, `setpriv`, `tmux` …). A
-  word that runs what follows it counts as what it runs: `env sh`, `nice bash` and `xterm -e sh` are refused as `sh`
-  and `bash` are, and `nice make` lasts 24 hours as `make` does. What it runs is read past its own options, their
-  values and its other words (the lock file of `flock`, the time of `timeout`), so `flock /tmp/lock`, `timeout inf`,
-  `env -u HOME`, `chroot /` and `sudo -u root` are refused, since they name nothing that they run, and so is a
-  program whose words do not say what it runs (`bwrap`, `proot`, `su` …), whatever follows it. A quoted word of a
-  command never carries `; | & < > ( ) { } $ \` or a backtick into a listed command.
+  24 hours when the first word is a program that can run others through its options or files (`git`, `make`, `find`,
+  `npm` …). The first word must be the program itself. The Terms page refuses, for any length of time, a listed command
+  that starts with a program that starts what it is given (`env`, `nice`, `flock`, `timeout`, `sudo`, `xargs`, `bash`,
+  `python`, `xterm`, `tmux`, `setarch` and its links such as `linux64`, the dynamic loader, `capsh`, `busybox` …, by its
+  name in any folder, in any case, with `.exe`), whatever it names after it, and one that starts with a word that sets a
+  variable (`LANG=C make`: a variable such as `PATH` or `LD_PRELOAD` can make a program run anything). It says what to
+  list instead: `List the program itself, as “make”, not what starts it.` for `nice make`. A grant saved with such a
+  prefix allows nothing without asking. A quoted word of a command never carries `; | & < > ( ) { } $ \` or a
+  backtick into a listed command.
 - No grant covers a command that the device's risk list flags (`sudo`, `crontab`, `rm -r ~`, a pipe into `sh`, …):
   those are always asked. No standing grant covers a job whose chat read text from outside this computer.
 - Hide what looks like private keys and tokens catches common key formats in what a command prints, not everything.

@@ -6,7 +6,8 @@ import (
 )
 
 // Validate says what the Terms page refuses (§1.9): a standing grant past its longest end, a prefix that is not plain
-// words or that runs whatever it is given, the mouse and keyboard without the screen, and settings out of their range.
+// words or does not start with the program itself (whatever the end), the mouse and keyboard without the screen, and
+// settings out of their range.
 func Validate(f File, now int64) error {
 	shell := f.Settings.Shell
 	if shell == "" {
@@ -20,6 +21,14 @@ func Validate(f File, now int64) error {
 		if g.Until <= now {
 			return errors.New("The end of “Allow without asking” for " + KindName(k) + " has passed. Choose a later one.")
 		}
+		// A prefix the closed rule refuses is refused whatever the end, so its text says what to list instead.
+		if k == Commands {
+			for _, p := range g.Prefixes {
+				if v := VerdictOf(p, shell); v.Verdict == "bad" || v.Verdict == "refuse" {
+					return errors.New(v.Text)
+				}
+			}
+		}
 		if g.Until-now > MaxOf(k, g, shell) {
 			if MaxOf(k, g, shell) == MaxStanding {
 				if k == Commands && len(g.Prefixes) > 0 {
@@ -31,13 +40,6 @@ func Validate(f File, now int64) error {
 				return errors.New("“Allow without asking” for " + KindName(k) + " lasts at most 24 hours.")
 			}
 			return errors.New("“Allow without asking” for " + KindName(k) + " lasts at most 30 days.")
-		}
-		if k == Commands {
-			for _, p := range g.Prefixes {
-				if v := VerdictOf(p, shell); v.Verdict == "bad" || v.Verdict == "refuse" {
-					return errors.New(v.Text)
-				}
-			}
 		}
 	}
 	if f.Terms.Of(Input).Scope == Allow && f.Terms.Of(Screen).Scope == Off {
