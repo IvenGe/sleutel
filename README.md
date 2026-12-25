@@ -773,7 +773,9 @@ cannot change those terms or answer the device's questions; they only pass jobs 
 
 This version has the server's part: pairing and the relay (`api/lib/paired.js`), and the protocol the clients speak
 (`clients/protocol/PROTOCOL.md`). The page shows nothing of paired devices until the first client release is
-published: `clients/VERSION` says `none` until then, and `GET /api/client/version` says so too.
+published: `clients/VERSION` says `none` until then, and `GET /api/client/version` says so too. The API learns the
+version when its image is built (install.sh gives `clients/VERSION` of the checkout as the build argument
+`CLIENT_VERSION`, which `api/Dockerfile` writes into the image), never from a setting of its container.
 
 ### Cloudflare: what you add by hand, once
 

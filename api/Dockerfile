@@ -3,6 +3,11 @@ WORKDIR /app
 COPY server.js .
 COPY lib ./lib
 RUN mkdir -p /data && chown node:node /data
+# The version of the Sleutel client this checkout goes with (its clients/VERSION, which install.sh gives as this
+# argument), where server.js reads it. It is part of the image, not a setting of the container, so that install.sh,
+# which keeps the settings of the running API for the next one, never carries an older version on.
+ARG CLIENT_VERSION=none
+RUN mkdir -p /clients && printf '%s\n' "$CLIENT_VERSION" > /clients/VERSION
 USER node
 ENV PORT=8787 DATA_DIR=/data
 EXPOSE 8787

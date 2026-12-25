@@ -81,8 +81,9 @@ const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: acc
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 // Paired devices (DESIGN device-control): computers and phones whose Sleutel client asks this server for jobs at
 // /api/client/ (no sign-in there: each request is signed by the device's key) and that the page uses through
-// /api/paired/. The version of the client that this checkout names is clients/VERSION next to the API, and none where
-// there is no such file (in the container of install.sh, until the first client release hands it in). The limits: pairing codes per
+// /api/paired/. The version of the client that this checkout names is clients/VERSION next to the API (in the image of
+// install.sh, /clients/VERSION, which api/Dockerfile writes from the build argument CLIENT_VERSION), and none where
+// there is no such file or it names no version. The limits: pairing codes per
 // account an hour, acts per device and per account a minute, pairing tries and failed signatures a minute for the whole
 // server (the guard) and per caller address (a help: an address can be made up by whoever reaches the server directly).
 const clientVersion = (() => {

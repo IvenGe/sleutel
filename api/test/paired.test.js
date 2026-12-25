@@ -100,3 +100,35 @@ test('the client version is the one the checkout names in clients/VERSION: none,
   const app = await api(t);
   assert.equal((await (await fetch(app.url + '/api/client/version')).json()).version, own);
 });
+
+// The image of install.sh holds api/ alone, so the client version reaches the API as the build argument CLIENT_VERSION
+// (install.sh gives it clients/VERSION of the checkout), which api/Dockerfile writes where server.js reads it. It is no
+// setting of the container: install.sh keeps every setting the running sleutel_api was given for the next one, so a
+// version given with -e would come back after a way back or a branch set back. Here the image is laid out in a
+// folder of the test (server.js and lib/ under its WORKDIR) and the Dockerfile's own lines for the version run there.
+test('the API image says the client version it was built with (the build argument CLIENT_VERSION), and none without one', async t => {
+  const docker = fs.readFileSync(path.join(__dirname, '..', 'Dockerfile'), 'utf8').split('\n');
+  const workdir = (docker.find(l => /^WORKDIR /.test(l)) || '').slice(8).trim();
+  const file = path.posix.join(workdir, '..', 'clients', 'VERSION');
+  const arg = docker.findIndex(l => /^ARG CLIENT_VERSION=/.test(l)), run = docker.findIndex(l => /^RUN /.test(l) && l.includes(file)), user = docker.findIndex(l => /^USER /.test(l));
+  assert.ok(arg > -1 && run > arg && run < user, `api/Dockerfile: ARG CLIENT_VERSION=…, then a RUN that writes ${file} (where server.js in ${workdir} reads it), before USER`);
+  assert.equal(docker[arg].slice('ARG CLIENT_VERSION='.length).trim(), 'none', 'an image built without the argument says none');
+  assert.ok(!docker.some(l => /^ENV\b.*CLIENT_VERSION/.test(l)), 'not a setting of the container');
+  for (const [given, says] of [['0.1.0', '0.1.0'], ['none', 'none'], ['0.1.0; touch x', 'none']]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-api-image-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const app = path.join(root, workdir);
+    fs.mkdirSync(app, { recursive: true });
+    fs.cpSync(path.join(__dirname, '..', 'server.js'), path.join(app, 'server.js'));
+    fs.cpSync(path.join(__dirname, '..', 'lib'), path.join(app, 'lib'), { recursive: true });
+    // The RUN line as the build runs it, with the image's root at this folder.
+    const line = docker[run].slice(4).replaceAll(' /clients', ' ' + path.join(root, 'clients'));
+    const done = require('child_process').spawnSync('sh', ['-c', line], { cwd: root, env: { PATH: process.env.PATH, CLIENT_VERSION: given }, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    assert.deepEqual(fs.readdirSync(root).sort(), [workdir.split('/')[1], 'clients'].sort(), 'the line writes nothing else: ' + given);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-api-'));
+    const started = await startApi({ server: path.join(app, 'server.js'), dir });
+    t.after(async () => { await started.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+    assert.equal((await (await fetch(started.url + '/api/client/version')).json()).version, says, given);
+  }
+});
