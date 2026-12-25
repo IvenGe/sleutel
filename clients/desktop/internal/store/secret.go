@@ -31,12 +31,30 @@ type ssSecret struct {
 	ContentType string
 }
 
+// SessionBus connects to the session bus of this desktop session, and never starts one where there is none (godbus
+// would run dbus-launch for that, which leaves a bus daemon running for nothing).
+func SessionBus() (*dbus.Conn, error) {
+	conn, err := dbus.SessionBusPrivateNoAutoStartup()
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.Auth(nil); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if err := conn.Hello(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
 // SecretService gives the Secret Service of this session, or nil when there is none.
 func SecretService() Keyring {
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" && os.Getenv("XDG_RUNTIME_DIR") == "" {
 		return nil
 	}
-	conn, err := dbus.ConnectSessionBus()
+	conn, err := SessionBus()
 	if err != nil {
 		return nil
 	}

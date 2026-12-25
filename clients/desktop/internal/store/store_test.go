@@ -272,3 +272,34 @@ func TestTheDesktopFilesAndUninstall(t *testing.T) {
 		t.Errorf("nothing left: %v", left)
 	}
 }
+
+// Uninstall removes the client's folders while it still runs: its own watch must not read that as another program's
+// change and write its terms again, and nothing it saves afterwards may bring the folders back.
+func TestRemoveLeavesNothingBehindWhileTheClientRuns(t *testing.T) {
+	p := paths(t)
+	st := Open(p, FileKeyring(p.Config))
+	if err := st.Save(withCommands(terms.Ask)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	seen := make(chan string, 10)
+	if err := st.Watch(ctx, func(why string) { seen <- why; st.Save(State{Terms: terms.Defaults().Off()}) }); err != nil {
+		t.Fatal(err)
+	}
+	if left := st.Remove(); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+	select {
+	case why := <-seen:
+		t.Errorf("the watch took the removal for another program's change: %s", why)
+	case <-time.After(300 * time.Millisecond):
+	}
+	st.Save(withCommands(terms.Off))
+	st.Mark("j-aaaaaaaaaaaa")
+	for _, d := range []string{p.Config, p.State} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s is back after the removal", d)
+		}
+	}
+}

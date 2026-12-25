@@ -38,8 +38,15 @@ type Store struct {
 	P       Paths
 	Keyring Keyring
 
-	mu   sync.Mutex
-	last [32]byte // the sha256 of the last file this client wrote
+	mu      sync.Mutex
+	last    [32]byte // the sha256 of the last file this client wrote
+	removed bool     // uninstalled: the client keeps nothing more
+}
+
+func (s *Store) gone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removed
 }
 
 func Open(p Paths, k Keyring) *Store { return &Store{P: p, Keyring: k} }
@@ -111,6 +118,9 @@ func (s *Store) Load() (State, string, error) {
 
 // Save writes the state with its MAC, whole, and remembers it as the client's own write.
 func (s *Store) Save(st State) error {
+	if s.gone() {
+		return nil
+	}
 	st.Terms.Terms.Cloned = false // told by the server, never kept
 	key, err := s.macKey(true)
 	if err != nil {
@@ -145,6 +155,9 @@ func (s *Store) mark() string { return filepath.Join(s.P.State, "running") }
 
 // Mark notes that a job runs, so that a client that ends meanwhile starts paused, even before it reaches the server.
 func (s *Store) Mark(job string) error {
+	if s.gone() {
+		return nil
+	}
 	if err := os.MkdirAll(s.P.State, 0o700); err != nil {
 		return err
 	}
@@ -163,6 +176,9 @@ func (s *Store) Marked() (string, bool) {
 // Remove deletes everything the client keeps: the keys (in the keyring too), the terms, the log, the marks and the
 // .desktop files. It gives what it could not remove.
 func (s *Store) Remove() []string {
+	s.mu.Lock()
+	s.removed = true
+	s.mu.Unlock()
 	var left []string
 	for _, n := range Secrets {
 		if err := s.Keyring.Delete(n); err != nil {

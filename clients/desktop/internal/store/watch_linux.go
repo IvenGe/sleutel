@@ -43,7 +43,7 @@ func (s *Store) Watch(ctx context.Context, onChange func(why string)) error {
 				}
 				off += unix.SizeofInotifyEvent + int(ev.Len)
 			}
-			if touched && ctx.Err() == nil && !s.ours() {
+			if touched && ctx.Err() == nil && !s.gone() && !s.ours() {
 				onChange(ChangedText)
 			}
 		}

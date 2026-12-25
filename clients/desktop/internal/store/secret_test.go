@@ -166,3 +166,23 @@ func TestTheSecretServiceKeepsTheKeyWhenThereIsOne(t *testing.T) {
 		t.Error("deleted from the keyring")
 	}
 }
+
+// A client started outside a desktop session (no session bus at all) must not start one of its own: godbus would run
+// dbus-launch, which leaves a bus daemon running for nothing.
+func TestNoSessionBusIsStartedWhereThereIsNone(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	os.WriteFile(filepath.Join(dir, "dbus-launch"), []byte("#!/bin/sh\ntouch "+ran+"\nexit 1\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // a runtime folder without a bus in it
+	if kr := SecretService(); kr != nil {
+		t.Fatal("a session without a bus has no Secret Service")
+	}
+	if c, err := SessionBus(); err == nil || c != nil {
+		t.Error("SessionBus found a bus where there is none")
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("dbus-launch was run")
+	}
+}
