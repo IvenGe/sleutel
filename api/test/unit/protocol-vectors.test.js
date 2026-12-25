@@ -70,7 +70,9 @@ function decide(c, risk, ra) {
   if (step.asked !== undefined && step.app !== step.asked) return { result: 'refuse', reason: 'changed' };
   const flagged = (kind === 'commands' || step.terminal) && risksOf(job.command || step.typed || '', job.shell, risk).length > 0;
   // A grant whose prefixes name a program that can run others (warn) can become any command: 24 hours, as for any command.
-  const okPrefixes = x => x.prefixes && x.prefixes.length && x.prefixes.every(p => verdictOf(p, job.shell, ra) === 'ok');
+  // So does one whose program runs what it is given (refuse list, with what it runs named: xterm -e make).
+  const wraps = p => ra.refuse[familyOf(job.shell)].map(q => (windows(job.shell) ? q.toLowerCase() : q)).includes(programOf(plainPrefix(p, job.shell)[0], job.shell));
+  const okPrefixes = x => x.prefixes && x.prefixes.length && x.prefixes.every(p => verdictOf(p, job.shell, ra) === 'ok' && !wraps(p));
   const standingHolds = (x, k) => x.scope === 'allow' && x.until > now && x.until - x.set <= (k === 'commands' && okPrefixes(x) ? MAX.commandsWithPrefixes : MAX[k]);
   const tainted = Array.isArray(job.tainted) && job.tainted.length > 0;
   let standing = standingHolds(t, kind) && !tainted && !flagged;

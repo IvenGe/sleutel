@@ -2855,6 +2855,72 @@
    "out": {
     "result": "ask"
    }
+  },
+  {
+   "name": "a prefix that names what a program of the refuse list runs (xterm -e make) also lasts at most 24 hours: what it runs may run anything",
+   "terms": {
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    },
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766819200000,
+     "prefixes": [
+      "xterm -e make"
+     ]
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "xterm -e make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of plain prefixes for 30 days allows",
+   "terms": {
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    },
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "ls",
+      "du -sh"
+     ]
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "du -sh .",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
   }
  ]
 }

@@ -49,7 +49,8 @@ const (
 
 // How long a standing grant may last, from when it was set: 24 hours for the screen, the mouse and keyboard and any
 // command; 30 days for commands with prefixes and for files. A prefix whose program can run other programs (warn in
-// runs-anything.json: git, make, find …) can become any command, so a grant that names one lasts 24 hours too.
+// runs-anything.json: git, make, find …) can become any command, so a grant that names one lasts 24 hours too, as does
+// one whose program runs what it is given (refuse in runs-anything.json, with what it runs named: xterm -e make).
 const (
 	day             = int64(86400e3)
 	MaxStanding     = day
@@ -61,7 +62,7 @@ func MaxOf(kind string, g Grant, shell string) int64 {
 	if kind == Files {
 		return MaxStandingLong
 	}
-	if kind == Commands && len(g.Prefixes) > 0 && !slices.ContainsFunc(g.Prefixes, func(p string) bool { return VerdictOf(p, shell).Verdict != "ok" }) {
+	if kind == Commands && len(g.Prefixes) > 0 && !slices.ContainsFunc(g.Prefixes, func(p string) bool { return !LongPrefix(p, shell) }) {
 		return MaxStandingLong
 	}
 	return MaxStanding

@@ -99,6 +99,26 @@ type Verdict struct {
 var runsAnything = protocol.RunsAnything()
 
 // VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json).
+// runsAny says whether a program is on the refuse list of runs-anything.json: it runs whatever it is given.
+func runsAny(prog, shell string) bool {
+	return slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool {
+		if windows(shell) {
+			p = strings.ToLower(p)
+		}
+		return p == prog
+	})
+}
+
+// LongPrefix says whether a standing grant with this prefix may last 30 days: its verdict is ok, and its program is
+// not one that runs what it is given (xterm -e make runs make, which can run anything).
+func LongPrefix(prefix, shell string) bool {
+	if VerdictOf(prefix, shell).Verdict != "ok" {
+		return false
+	}
+	words := PlainPrefix(prefix, shell)
+	return !runsAny(programOf(words[0], shell), shell)
+}
+
 func VerdictOf(prefix, shell string) Verdict {
 	words := PlainPrefix(prefix, shell)
 	if words == nil {
@@ -108,13 +128,7 @@ func VerdictOf(prefix, shell string) Verdict {
 	names := func(w string) bool {
 		return !(strings.HasPrefix(w, "-") || (windows(shell) && strings.HasPrefix(w, "/")) || strings.Contains(w, "=") || number.MatchString(w))
 	}
-	refuse := slices.ContainsFunc(runsAnything.Refuse[family(shell)], func(p string) bool {
-		if windows(shell) {
-			p = strings.ToLower(p)
-		}
-		return p == prog
-	})
-	if refuse && !slices.ContainsFunc(words[1:], names) {
+	if runsAny(prog, shell) && !slices.ContainsFunc(words[1:], names) {
 		example := runsAnything.Examples[prog]
 		if example == "" {
 			example = runsAnything.Examples["default"]

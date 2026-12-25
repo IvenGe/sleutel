@@ -208,7 +208,8 @@ count) and no other word names what it runs (a word that does not start with `-`
 no `=` and is no number or duration); `warn` when its program is under `warn` (the text with `{prefix}` filled in);
 else `ok`. An option with an argument (`sudo -u root`) counts as naming something: such programs are on the risk list,
 which asks anyway. A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is
-`ok`; with one that is `warn` (it can run other programs through its options or files, so it can become any command)
+`ok` and none starts with a program of the `refuse` list (`xterm -e make` runs make); with one that is `warn` (it can
+run other programs through its options or files, so it can become any command) or one that starts with such a program
 it lasts at most 24 hours, as one for any command.
 
 ### Batches
