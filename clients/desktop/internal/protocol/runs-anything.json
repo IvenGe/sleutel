@@ -164,7 +164,23 @@
    "proxychains4",
    "fakechroot",
    "lckdo",
-   "pee"
+   "pee",
+   "choom",
+   "uclampset",
+   "runcon",
+   "hush",
+   "scriptlive",
+   "enosys",
+   "pipesz",
+   "coresched",
+   "setuidgid",
+   "envuidgid",
+   "envdir",
+   "softlimit",
+   "setlock",
+   "pgrphack",
+   "fghack",
+   "cttyhack"
   ],
   "powershell": [
    "powershell",
@@ -3593,6 +3609,110 @@
    "values": [
     "-W"
    ]
+  },
+  "choom": {
+   "clusters": "getopt",
+   "values": [
+    "-n",
+    "--adjust",
+    "-p",
+    "--pid"
+   ],
+   "flags": [
+    "-h",
+    "--help",
+    "-V",
+    "--version"
+   ]
+  },
+  "uclampset": {
+   "clusters": "getopt",
+   "values": [
+    "-m",
+    "-M",
+    "-p",
+    "--pid"
+   ],
+   "flags": [
+    "-a",
+    "--all-tasks",
+    "-s",
+    "--system",
+    "-R",
+    "--reset-on-fork",
+    "-v",
+    "--verbose",
+    "-h",
+    "--help",
+    "-V",
+    "--version"
+   ]
+  },
+  "runcon": {
+   "clusters": "getopt",
+   "operands": 1,
+   "values": [
+    "-u",
+    "--user",
+    "-r",
+    "--role",
+    "-t",
+    "--type",
+    "-l",
+    "--range"
+   ],
+   "flags": [
+    "-c",
+    "--compute"
+   ]
+  },
+  "hush": {
+   "clusters": "shell",
+   "values": [
+    "-o",
+    "+o"
+   ],
+   "flags": [
+    "-a",
+    "-b",
+    "-C",
+    "-c",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-s",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+    "+a",
+    "+b",
+    "+C",
+    "+e",
+    "+f",
+    "+h",
+    "+m",
+    "+n",
+    "+u",
+    "+v",
+    "+x",
+    "+B",
+    "+E",
+    "+H",
+    "+P",
+    "+T"
+   ]
   }
  },
  "texts": {
@@ -3733,7 +3853,11 @@
   "proxychains": "proxychains make test",
   "proxychains4": "proxychains4 make test",
   "fakechroot": "fakechroot make test",
-  "lckdo": "lckdo /tmp/build.lock make test"
+  "lckdo": "lckdo /tmp/build.lock make test",
+  "choom": "choom -n 100 make test",
+  "uclampset": "uclampset -m 0 make test",
+  "runcon": "runcon system_u:system_r:unconfined_t:s0 make test",
+  "hush": "hush build.sh"
  },
  "warn": {
   "git": "“{prefix}” can run programs that Git's settings name (aliases, hooks, a pager), and those settings can be changed by other commands.",
@@ -3781,6 +3905,7 @@
   "bundler": "“{prefix}” can run any program (bundle exec) and runs what the Gemfile says, and that file can be changed by other commands.",
   "conda": "“{prefix}” can run any program (conda run) and the scripts of the packages it installs.",
   "mamba": "“{prefix}” can run any program (mamba run) and the scripts of the packages it installs.",
-  "micromamba": "“{prefix}” can run any program (micromamba run) and the scripts of the packages it installs."
+  "micromamba": "“{prefix}” can run any program (micromamba run) and the scripts of the packages it installs.",
+  "socat": "“{prefix}” can run any program through its addresses (EXEC:, SYSTEM:) and connect it to the network."
  }
 }

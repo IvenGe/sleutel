@@ -333,6 +333,9 @@ test('decide.json holds the prefix cases that must not match ($(…), backticks,
     assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
   }
   assert.ok(ra.refuse.posix.includes('run-parts') && !ra.wrappers['run-parts'] && !ra.examples['run-parts'], 'run-parts is refused whatever follows');
+  for (const [prefix, verdict] of [['choom -n 0', 'refuse'], ['choom -n 0 make', 'warn'], ['uclampset', 'refuse'], ['busybox hush', 'refuse'], ['scriptlive', 'refuse'], ['socat', 'warn']]) {
+    assert.ok(decideJson.prefixes.some(c => c.shell === 'bash' && c.prefix === prefix && c.verdict === verdict), `${prefix}: ${verdict}`);
+  }
   // Short options run together are read letter by letter: getopt's way for GNU and util-linux programs (stdbuf -oL make),
   // the shells' way for the shells (bash -oe pipefail X runs X); nice reads -10 as its niceness.
   for (const [prefix, verdict] of [['stdbuf -oL make', 'warn'], ['bash -lc make', 'warn'], ['env -uHOME make', 'warn'], ['env -iu HOME make', 'warn'], ['env -iu HOME', 'refuse'],

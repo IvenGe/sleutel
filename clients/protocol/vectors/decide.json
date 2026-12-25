@@ -2364,6 +2364,84 @@
    "prefix": "python -Bc make",
    "verdict": "refuse",
    "text": "“python -Bc make” runs whatever it is given. Name what it runs too, as “python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "choom -n 0",
+   "verdict": "refuse",
+   "text": "“choom -n 0” runs whatever it is given. Name what it runs too, as “choom -n 100 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "choom -n0 sh",
+   "verdict": "refuse",
+   "text": "“choom -n0 sh” runs whatever it is given. Name what it runs too, as “choom -n0 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "choom -n 0 make",
+   "verdict": "warn",
+   "text": "“choom -n 0 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uclampset",
+   "verdict": "refuse",
+   "text": "“uclampset” runs whatever it is given. Name what it runs too, as “uclampset -m 0 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "uclampset -m 0 make",
+   "verdict": "warn",
+   "text": "“uclampset -m 0 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "runcon system_u:system_r:unconfined_t:s0",
+   "verdict": "refuse",
+   "text": "“runcon system_u:system_r:unconfined_t:s0” runs whatever it is given. Name what it runs too, as “runcon system_u:system_r:unconfined_t:s0 make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "runcon system_u:system_r:unconfined_t:s0 make",
+   "verdict": "warn",
+   "text": "“runcon system_u:system_r:unconfined_t:s0 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "hush",
+   "verdict": "refuse",
+   "text": "“hush” runs whatever it is given. Name what it runs too, as “hush build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "busybox hush",
+   "verdict": "refuse",
+   "text": "“busybox hush” runs whatever it is given. Name what it runs too, as “busybox hush build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "busybox setuidgid nobody",
+   "verdict": "refuse",
+   "text": "“busybox setuidgid nobody” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "envdir ./env make",
+   "verdict": "refuse",
+   "text": "“envdir ./env make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "scriptlive",
+   "verdict": "refuse",
+   "text": "“scriptlive” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "socat",
+   "verdict": "warn",
+   "text": "“socat” can run any program through its addresses (EXEC:, SYSTEM:) and connect it to the network."
   }
  ],
  "decide": [

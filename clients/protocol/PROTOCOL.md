@@ -231,9 +231,9 @@ program's entry under `wrappers`:
   it on (`bash -oe pipefail build.sh` runs build.sh). A letter under no list makes the word an option the entry does
   not know. Under `numbers` (`nice`) a word `-10`, `--10` or `-+10` is an option without a value. `--` ends the
   options. Then come as many words as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration;
-  one for `chroot`, `taskset`, `chrt`, `sg`, `faketime`, `lckdo` and `setarch`, whose architecture comes first; its
-  links named for an architecture, as `linux64` or `x86_64`, take none), and the first word after them that names
-  something (it is no option and no number or duration) is what it runs, read as a program of its own from there.
+  one for `chroot`, `taskset`, `chrt`, `sg`, `faketime`, `lckdo`, `runcon` and `setarch`, whose architecture comes
+  first; its links named for an architecture, as `linux64` or `x86_64`, take none), and the first word after them that
+  names something (it is no option and no number or duration) is what it runs, read as a program of its own from there.
 - A word that holds `=` in that place is the program it runs as well (`nice ./a=b/xterm ls` runs that xterm), with two
   exceptions: a program under `assigns` (`env`, `sudo`) sets a variable with every such word and passes it over
   (`env FOO=1 make` runs make), and one under `evaluates` (`eval`, `watch`, `time`, `sg`, `firejail`: what follows is

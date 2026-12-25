@@ -171,3 +171,17 @@ func TestShortOptionsRunTogetherAreReadAsTheProgramReadsThem(t *testing.T) {
 		}
 	}
 }
+
+// More programs found on most Linux systems that start the command after their options: util-linux's choom and
+// uclampset, coreutils' runcon, busybox's hush (a shell) and its applets from daemontools, which the client does not
+// read and so refuses. Before, "choom -n 0" was taken for 30 days although it runs whatever follows it. socat runs any
+// program through its addresses: warned of.
+func TestMoreProgramsThatStartWhatTheyAreGivenAreRead(t *testing.T) {
+	checkVerdicts(t, []verdictCase{
+		{"bash", "choom -n 0", "refuse", false}, {"bash", "choom -n0 sh", "refuse", false}, {"bash", "choom -n 0 make", "warn", false},
+		{"bash", "uclampset", "refuse", false}, {"bash", "uclampset -m 0 make", "warn", false},
+		{"bash", "runcon system_u:system_r:unconfined_t:s0", "refuse", false}, {"bash", "runcon system_u:system_r:unconfined_t:s0 make", "warn", false},
+		{"bash", "hush", "refuse", false}, {"bash", "busybox hush", "refuse", false}, {"bash", "busybox setuidgid nobody", "refuse", false},
+		{"bash", "envdir ./env make", "refuse", false}, {"bash", "scriptlive", "refuse", false}, {"bash", "socat", "warn", false},
+	})
+}
