@@ -95,9 +95,29 @@ function wireAccount() {
   $('syncNow').addEventListener('click', async () => { await SYNC.pull(); await SYNC.push(); });
   $('signOut').addEventListener('click', async () => {
     if (!(await confirmDialog('Sign out?', 'Your chats stay on your Sleutel server. This browser forgets its copy and your API keys, and you sign in again with your e-mail next time.', 'Sign out'))) return;
-    SYNC.signOut();
+    await signOut();
   });
   accountRows();
+}
+// Sign out (SYNC-DESIGN 5.9): sync first sends what it can. When something is still not on the server, nothing is
+// removed before the person chose: Stay signed in; Download them first (the file of Export chats, then the question
+// comes again); or Sign out and remove them (local-copy-dropped-unsynced).
+async function signOut() {
+  const slow = setTimeout(() => toast('Sending your last changes to the server…'), 1000);
+  let ask;
+  try { ask = await SYNC.signOut(); } finally { clearTimeout(slow); }
+  while (ask) {
+    const n = ask.count, what = n === null ? 'Some changes may not be' : n === 1 ? '1 change is not' : `${n} changes are not`;
+    const answer = await confirmDialog('Not everything is on the server',
+      `${what} on the server yet${ask.reason ? ` (${ask.reason})` : ''}. Signing out removes ${n === 1 ? 'it' : 'them'} from this browser.`,
+      'Sign out and remove them', { danger: true, alt: 'Download them first', cancel: 'Stay signed in' });
+    if (answer === true) { await SYNC.signOut({ remove: true }); return; }
+    if (answer !== 'alt') return;
+    await exportChats();
+    // Sent meanwhile: nothing is lost by signing out.
+    ask = SYNC.unsent();
+    if (!ask) { await SYNC.signOut({ remove: true }); return; }
+  }
 }
 // Settings › Account. index.html holds the controls, so that the page data finds the block by #acctField; here they
 // become rows: the e-mail with the state of sync (ui/syncstate.js) and Sync now, and Sign out. ui/settings.js writes

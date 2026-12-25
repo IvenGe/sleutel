@@ -1,6 +1,6 @@
 // How sync is doing, in words, next to the e-mail address on the Account page of Settings, with the chats behind its
-// numbers under it; and what sync asks the person or tells them: the deletes of an older page, and a chat that stayed or
-// came back.
+// numbers under it; and what sync asks the person or tells them: the deletes of an older page, a chat that stayed or
+// came back, what another account left unsent in this browser, and a sign-in that could not finish.
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { emit, on } from '../core/events.js';
@@ -10,6 +10,11 @@ import { SYNC } from '../core/sync.js';
 import { statusOf } from '../core/sync-status.js';
 import { confirmDialog, toast } from './toast.js';
 import { renderAll } from './navigation.js';
+import { forgetKept, keptCopy } from '../core/account.js';
+import { chatForFile } from '../core/chat-file.js';
+import { withoutUploads } from '../core/stored-rules.js';
+import { saveFile } from '../files/save.js';
+import { exportChats } from './backup.js';
 
 // The line says what core/sync-status.js makes of what the engine knows (SYNC.status()): "Everything is on the server"
 // only when it is so (H8), and otherwise what is not, with how many. It is drawn when sync's state changes (main.js
@@ -100,4 +105,71 @@ on('sync-notice', n => {
   const t = n.title ? `“${n.title}”` : 'A chat';
   if (n.code === 'kept-deleted-elsewhere') toast(`${t} was deleted on another device, but it had changes that were not on the server yet, so it was kept.`);
   else if (n.code === 'changed-after-delete') toast(`${t} was changed elsewhere after you deleted it here, so it was kept.`);
+});
+
+// What this browser keeps of another address that is not on the server (core/sync.js tellKept, core/account.js
+// keptAccounts), asked at the start, one address at a time: Download them (a file as Export chats makes it, of that
+// address's chats and projects; the question comes again), Remove them, or Not now (asked again at the next start).
+// acct '' is what this browser kept without an account and could not move at the first sign-in, as this account had a
+// copy of it here already. An encrypted copy cannot be read without its passphrase: it is not offered to download.
+const kept = [];
+let keptAsking = false;
+on('accounts-kept', list => { kept.push(...list); if (!keptAsking) askKept(); });
+const many = (n, one, more) => (n === 1 ? `1 ${one}` : `${n} ${more}`);
+function keptWords(k) {
+  const it = k.n === 1 ? 'it' : 'them', offer = k.readable ? `download or remove ${it}` : `remove ${it}`;
+  if (!k.acct) {
+    const what = k.n === null ? 'an encrypted copy'
+      : [k.chats ? many(k.chats, 'chat', 'chats') : '', k.projects ? many(k.projects, 'project', 'projects') : ''].filter(Boolean).join(' and ');
+    return ['Kept without an account', `This browser also holds ${what} from before you signed in, apart from this account's. You can ${offer}.`];
+  }
+  const what = k.n === null ? `changes of ${k.acct} that may not be on the server`
+    : `${many(k.n, 'change', 'changes')} of ${k.acct} that ${k.n === 1 ? 'is' : 'are'} not on the server`;
+  return ['Changes of another account', `This browser holds ${what}. Sign in as that address to send ${it}, or ${offer}.`];
+}
+function downloadKept(acct) {
+  const copy = keptCopy(acct);
+  if (!copy) return;
+  const out = copy.chats.filter(c => !c.private).map(c => chatForFile(withoutUploads(c)));
+  const day = new Date().toISOString().slice(0, 10), who = acct ? acct.replace(/[^A-Za-z0-9._-]+/g, '-') : 'this-browser';
+  const file = { app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: copy.projects, chats: out };
+  saveFile(`sleutel-chats-${who}-${day}.json`, JSON.stringify(file, null, 2), 'application/json');
+}
+async function askKept() {
+  keptAsking = true;
+  try {
+    while (kept.length) {
+      const k = kept.shift(), [title, text] = keptWords(k);
+      for (;;) {
+        const one = k.n === 1, alt = k.readable ? (one ? 'Download it' : 'Download them') : '';
+        const a = await confirmDialog(title, text, one ? 'Remove it' : 'Remove them', { danger: true, alt, cancel: 'Not now' });
+        if (a === 'alt') { downloadKept(k.acct); continue; }
+        if (a === true) {
+          await forgetKept(k.acct);
+          toast(k.acct ? `What this browser kept of ${k.acct} was removed` : 'What this browser kept without an account was removed');
+        }
+        break;
+      }
+    }
+  } finally { keptAsking = false; }
+}
+
+// A sign-in that could not finish (core/sync.js switchTo): the page stays as it was, syncing nothing, and says why. The
+// storage refused (nothing was changed, first-signin-reload-loop): Download a backup (Export chats of what this page
+// holds), Try again (the start once more), or Not now. The page reloaded by itself for this a moment ago already and did
+// not get further: it does not do so again by itself (core/account.js reloadOnce), the person can.
+on('sign-in-stopped', async ({ why, email, from }) => {
+  if (why === 'reload') {
+    const text = `Sleutel reloaded a moment ago to open the account of ${email} and did not get there. Reload the page to try again.`;
+    if (await confirmDialog('Signing in could not finish', text, 'Reload', { cancel: 'Not now' })) location.reload();
+    return;
+  }
+  for (;;) {
+    const text = `Signing in${from ? ` as ${email}` : ''} could not finish: browser storage is full. What this browser holds stays as it was. `
+      + 'Download a backup, or make room in Settings › Storage and try again.';
+    const a = await confirmDialog('Signing in could not finish', text, 'Try again', { alt: 'Download a backup', cancel: 'Not now' });
+    if (a === 'alt') { await exportChats(); continue; }
+    if (a === true) SYNC.signIn();
+    return;
+  }
 });

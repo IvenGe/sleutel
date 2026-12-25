@@ -8,14 +8,14 @@ import { ACCT, LS_SYNC, read } from './storage.js';
 import { app, chatBusy } from './app.js';
 import { S, withAgentIds } from './settings.js';
 import { api } from './server.js';
-import { addressIn, forgetDevice, switchAccount } from './account.js';
+import { addressIn, forgetDevice, keptAccounts, ownMarkGone, settled, switchAccount } from './account.js';
 import { open, wireChat, wireProjects, wireSettings, wrap } from './wire.js';
 import { seal } from './vault.js';
 import { writeChatsLocal, writeProjectsLocal, writeSettingsLocal } from './local.js';
 import { addressesIn, hasAddresses, withoutSecrets } from './secrets.js';
 import { PROJECTS_SCHEMA, SETTINGS_SCHEMA, UNKNOWN, addressTrust, baseOf, canon, descends, hasPasswords, keysOfBoth, listIds, lockEndProven, lockTag, merge3, mergeChat,
   mergePasswords, passwordsAfter, p1AfterPush, p1Cursor, p1Delete, p1Incoming, p1Legacy, p1Lock, p1Push, p1Start, p1Tombstone, removedIds, sealedSecrets, secretsOf,
-  secretsToUse, signature, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
+  secretsToUse, signOutPlan, signature, switchPlan, syncedSettings, unconfirmedOf, unionAsides, wire } from './sync-rules.js';
 
 // The page sits behind Cloudflare Access. /api/me tells which e-mail address signed in; chats, projects and
 // settings are then kept on the server per address, with this browser's storage as a cache for a fast start.
@@ -209,13 +209,31 @@ async function init() {
   try { me = await api('GET', '/me'); }
   catch (e) { setState(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
   const email = addressIn(me);
-  if (!email) { setState('local'); return; }
-  if (email !== ACCT) { switchAccount(email); return; }
+  if (!email) { settled(); setState('local'); tellKept(); return; }
+  if (email !== ACCT) { await switchTo(email); return; }
+  // This page holds the data of the address that signed in: a reload it made by itself brought it here (the next one may
+  // happen at once), and what this account had to send is no longer kept aside, as its page sends it now.
+  settled(); ownMarkGone(); tellKept();
   limits = { maxChat: me.maxChat, maxBody: me.maxBody };
   on = true; setState(paused() ? 'locked' : 'syncing');
   await pull();
   keepInStep();
 }
+// Another address signed in than the one this browser holds the data of (5.9): the page starts again as that account.
+// The first sign-in in this browser moves what is here to the account (core/account.js firstSignIn). After another
+// account, switchPlan decides by what that account still had to send, counted as for sign-out: nothing, and its copy goes
+// as it always did; something, or a count that cannot be made (encryption on and locked: its chats cannot be read), and
+// its keys stay untouched, for the new account's page to offer (tellKept). When the page cannot go on (the storage
+// refused, or it reloaded by itself for this a moment ago) it stays as it is, syncing nothing, and says why
+// ('sign-in-stopped', ui/syncstate.js).
+async function switchTo(email) {
+  const prev = ACCT ? (paused() ? null : unsentCount()) : 0;
+  const r = await switchAccount(email, { keep: !!ACCT && switchPlan({ prevUnsent: prev }) === 'keep-prev', n: prev });
+  if (r.stopped) { setState('local'); emit('sign-in-stopped', { why: r.stopped, email, from: ACCT }); }
+}
+// What this browser keeps of other addresses that is not on the server (or kept without an account and not moved at
+// the first sign-in): the page offers to download or remove it (ui/syncstate.js).
+function tellKept() { const list = keptAccounts(); if (list.length) emit('accounts-kept', list); }
 // From here on: pull every half minute while the page is looked at, and when it is looked at again or the network is
 // back. Push when the page is put away.
 function keepInStep() {
@@ -1125,9 +1143,37 @@ function schedule(ms = 1500) { emit('sync-counts-changed'); if (!on || paused())
 // Sleutel was unlocked (ui/lock.js): sync goes on. What else this browser keeps sealed hears it once the pull that this
 // starts has ended (features/kb.js): it then follows the lock as the server has it, not one changed elsewhere meanwhile.
 async function resume() { if (on) await pull(); emit('unlocked'); }
-async function signOut() {
-  if (on) { try { await push(); } catch {} }
-  forgetDevice();
+// Sign out (5.9, 5.12): a round first, which sends what it can, waited for 20 seconds at most; then signOutPlan with what
+// is still not on the server, counted as the status line counts it (unsentNow). Nothing: this device forgets the account
+// and the session ends. Something: nothing is removed, and it gives {count, reason} for the person to be asked
+// (ui/events.js): count is null when it cannot be made (locked: the chats cannot be read). remove: the person chose to
+// sign out all the same, which forgets what was not sent with the rest (local-copy-dropped-unsynced).
+async function signOut({ remove = false } = {}) {
+  if (!remove && ACCT) {
+    if (on && !paused()) await Promise.race([push().catch(() => {}), new Promise(r => setTimeout(r, 20000))]);
+    const ask = unsentHere();
+    if (ask) return ask;
+  }
+  await forgetDevice();
+  return null;
+}
+// What is not on the server yet, as sign-out asks about it: null when nothing, else {count, reason}.
+function unsentHere() {
+  const plan = signOutPlan({ unsent: paused() ? undefined : unsentCount(), reason: whyUnsent() });
+  return plan === 'go' ? null : plan.ask;
+}
+// Why what is not on the server is not there, in words for the question (from what the status line is made of).
+function whyUnsent() {
+  const s = status(), big = s.held.tooBig;
+  if (s.net === 'offline') return 'the server cannot be reached';
+  if (s.net === 'auth') return 'your session has ended';
+  if (s.net === 'sync2') return 'this account now syncs with a newer version of Sleutel';
+  if (s.lock === 'LOCKED') return 'Sleutel is locked';
+  if (s.lock) return 'a question about encryption waits for an answer';
+  if (state === 'old-pages') return 'an older version of Sleutel is open with this account';
+  if (big) return big === 1 ? 'one chat is too large for the server' : `${big} chats are too large for the server`;
+  if (s.held.conflict) return 'they keep changing on another device';
+  return 'they have not been sent yet';
 }
 
 // The person deleted these chats here (Delete chat, Delete all chats in Settings): they leave the list, and in the same
@@ -1169,6 +1215,8 @@ function unsentNow() {
   const docs = paused() ? [] : [...(setSig() !== meta.set ? ['settings'] : []), ...(projSig() !== meta.proj ? ['projects'] : [])];
   return { p, chats: new Set([...Object.keys(p.sigs), ...p.needIds, ...Object.keys(p.held)]), deletes: p.del.length, docs: docs.length, docNames: docs };
 }
+// How many changes are not on the server yet, as sign-out and another account count them (5.9).
+const unsentCount = () => { const u = unsentNow(); return u.chats.size + u.deletes + u.docs; };
 function status() {
   const tag = lockTag(S), names = { unsent: [], docs: [], tooBig: [], conflict: [], otherKey: [] };
   const title = id => { const c = app.chats.find(x => x.id === id); return c && typeof c.title === 'string' ? c.title : ''; };
@@ -1289,7 +1337,10 @@ function labelled(method, path, body, signal) {
 // lockAsk: the question of the lock that waits ({action, fp, lock, later}), or null; lockAnswered, notNow, askAgain and
 // lockAgain: what ui/lock.js tells of it; forgetSynced: the notes are forgotten (an encrypted copy that is gone);
 // confirmAddresses: the person confirmed the addresses this device took without the passphrase vouching for them.
-export const SYNC = { init, pull, push, schedule, resume, signOut, forgetDevice, changed: chatsChanged, on: () => on, state: () => state, account: () => ACCT,
+// signOut: a round, then this device forgets the account, or says what is not on the server yet ({count, reason});
+// unsent: that, without the round (null when nothing); signIn: the start once more, after a sign-in that could not finish.
+export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on,
+  state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   proposals: () => ({ waiting: legacy.n, held: legacy.held, oldSeen: legacy.oldSeen }), status, lockRoute, plainTrash,
   lockAsk: () => (asked ? { ...asked } : null), lockAnswered, notNow, askAgain, lockAgain, forgetSynced, confirmAddresses };

@@ -9,17 +9,24 @@
 //   'B writes offline while A turns on encryption ...' failed with "B keeps its chat while it asks" (B held only the
 //   shared chat): today's relock emptied B's chats and vault before the unlock dialog, so the chat written offline never
 //   reached the server (agents/1/t7-lockother.js).
-// Devices A (a) and B (b) of one person. Every value is made up.
+// Seen failing against OLD (step A1), Sign out while a chat is not on the server (agents/1/t8-signout.js):
+//   'local-copy-dropped-unsynced: ...' and 'Download them first ...' both failed with "waited 30 s for the question
+//   of what is not on the server": today's Sign out pushed, ignored that the push failed, and forgot this browser's copy
+//   at once, so the chat written while the server could not be reached was gone, here and everywhere.
+// Devices A (a) and B (b) of one person, and C (c) for Sign out. Every value is made up.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path'), { pathToFileURL } = require('url');
 const { stack, open, done, sleep } = require('./lib');
 const probe = require('./sync-probe');
 
-let app, a, b, repo;
+let app, a, b, repo, other;
 const PASS = 'correct horse battery staple';
 before(async () => { repo = probe.repoUnderTest(); app = await stack({ repo }); a = await open(app); b = await open(app); });
-after(async () => { for (const u of [b, a]) if (u) await u.close(); if (app) await app.stop(); await done(); });
+after(async () => { for (const u of [b, a]) if (u) await u.close(); for (const x of [app, other]) if (x) await x.stop(); await done(); });
+// The tests of Sign out have a Sleutel of their own, so that their chats are not among those the test of encryption
+// counts, and the deleted chats nobody encrypted are not in its trash.
+const signOutStack = async () => other || (other = await stack({ repo }));
 
 async function until(what, see, ms = 30000) {
   for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(150); }
@@ -38,6 +45,78 @@ async function serverChats() {
   for (const c of copy.chats) out.push([c.id, !!c.data.enc, c.data.enc ? (await seal.unseal(c.data.enc, key)).title : c.data.title]);
   return out.sort();
 }
+
+// Sign out: Settings › Account › Sign out, and Yes to its first question.
+async function signOutAsked(u) {
+  await u.sl(() => window.__sl.openSettingsTab('account'));
+  await u.page.click('#signOut');
+  await u.page.waitForSelector('#confirm[open]');
+  assert.deepEqual(await u.page.evaluate(() => [document.getElementById('cfTitle').textContent, document.getElementById('cfYes').textContent]), ['Sign out?', 'Sign out']);
+  await u.page.click('#cfYes');
+}
+// The question of what is not on the server, once it is asked: its title, text and buttons.
+async function unsentAsked(u) {
+  await until('the question of what is not on the server', () => u.page.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Not everything is on the server').catch(() => false));
+  return u.page.evaluate(() => ({ text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent, red: document.getElementById('cfYes').classList.contains('btn-danger-solid'),
+    alt: document.getElementById('cfAlt').hidden ? null : document.getElementById('cfAlt').textContent, no: document.getElementById('cfNo').textContent }));
+}
+const ASKED = n => ({ text: `${n === 1 ? '1 change is' : `${n} changes are`} not on the server yet (the server cannot be reached). Signing out removes ${n === 1 ? 'it' : 'them'} from this browser.`,
+  yes: 'Sign out and remove them', red: true, alt: 'Download them first', no: 'Stay signed in' });
+const API = /\/api\//;
+const keysOf = u => u.page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('sleutel.u.') || k === 'sleutel.account'));
+
+test('local-copy-dropped-unsynced: the API unreachable, write a chat, sign out: a question with the count; Stay signed in keeps it and it is sent when the API is back; Sign out and remove them removes it', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await addChats(c, [chatOf('signout-synced-1', 'Synced chat', 'hello')]);
+    await until('the synced chat on the server', async () => { await round(c); return !!(await probe.chatOnServer(app, 'signout-synced-1')); });
+    // The server can no longer be reached; a chat is written meanwhile.
+    await c.page.route(API, r => r.abort());
+    await addChats(c, [chatOf('signout-unsent-1', 'Not on the server yet', 'zq-important text')]);
+    await signOutAsked(c);
+    assert.deepEqual(await unsentAsked(c), ASKED(1));
+    // Stay signed in: nothing goes.
+    await c.page.click('#cfNo');
+    assert.equal(await c.page.evaluate(() => localStorage.getItem('sleutel.account')), app.email, 'still signed in');
+    assert.deepEqual(await titles(c), ['Not on the server yet', 'Synced chat']);
+    // The server is back: the chat goes up.
+    await c.page.unroute(API);
+    await until('the chat written while the server could not be reached, on the server', async () => { await round(c); return !!(await probe.chatOnServer(app, 'signout-unsent-1')); });
+    // Again out of reach, another chat, and this time Sign out and remove them.
+    await c.page.route(API, r => r.abort());
+    await addChats(c, [chatOf('signout-unsent-2', 'Also not on the server', 'zq-removed with the sign-out')]);
+    await signOutAsked(c);
+    assert.deepEqual(await unsentAsked(c), ASKED(1));
+    const gone = c.page.waitForURL(/\/cdn-cgi\/access\/logout$/);
+    await c.page.click('#cfYes'); await gone;
+    assert.deepEqual(await keysOf(c), [], 'this browser forgot the account and its copy');
+    await c.page.unroute(API);
+    assert.equal(await probe.chatOnServer(app, 'signout-unsent-2'), null, 'what was removed never reached the server');
+    assert.ok(await probe.chatOnServer(app, 'signout-unsent-1'), 'what was sent stays there');
+  } finally { await c.close(); }
+});
+
+test('Download them first gives the backup file and asks again', async () => {
+  const app = await signOutStack(), c = await open(app);
+  try {
+    await c.page.route(API, r => r.abort());
+    await addChats(c, [chatOf('signout-unsent-3', 'Only in this browser', 'zq-kept in the backup file')]);
+    await signOutAsked(c);
+    assert.deepEqual(await unsentAsked(c), ASKED(1));
+    const got = c.page.waitForEvent('download');
+    await c.page.click('#cfAlt');
+    const file = await got, name = file.suggestedFilename();
+    assert.match(name, /^sleutel-chats-\d{4}-\d{2}-\d{2}\.json$/, 'the file of Export chats');
+    const data = JSON.parse(require('fs').readFileSync(await file.path(), 'utf8'));
+    assert.ok(data.chats.some(x => x.id === 'signout-unsent-3' && JSON.stringify(x.messages).includes('zq-kept in the backup file')), 'the chat that is not on the server is in it');
+    // Then the question again; Stay signed in keeps everything, and once the server is back the chat goes up.
+    assert.deepEqual(await unsentAsked(c), ASKED(1));
+    await c.page.click('#cfNo');
+    assert.equal(await c.page.evaluate(() => localStorage.getItem('sleutel.account')), app.email);
+    await c.page.unroute(API);
+    await until('the chat on the server', async () => { await round(c); return !!(await probe.chatOnServer(app, 'signout-unsent-3')); });
+  } finally { await c.close(); }
+});
 
 test('B writes offline while A turns on encryption: after the passphrase the chat is on the server, sealed', async () => {
   await addChats(a, [chatOf('shared-chat-1', 'Shared chat', 'hello from A')]);
