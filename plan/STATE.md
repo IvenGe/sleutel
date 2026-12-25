@@ -1329,3 +1329,8 @@ Thu Dec  3 16:34:14 UTC 2026
 - Device 1b (wf_be1f3f55-2e2): pushed claude/wip-device 3f1935c; report pkg-1b/REPORT.md; open after recheck: env -S=ls (must, from its own repair), long-option abbreviations (should) -> pkg-1b/open-after-1b.json.
 - Device 1c (wf_4a53e1ff-fde, task wmy9lfaqw), generator $S/pkg-args/make-dc-1c.js: DECISION: grants use a closed rule (first word = the program itself; no assignment; not a wrapper/shell/interpreter/loader/setarch/capsh/run-parts/busybox); the strict reader stays for what is shown; lens 'real-runs' executes accepted prefixes as uid 65534.
 - MC run 2 (wf_c6936afa-345): 3 lens results in, 4th lens and repair to come.
+
+## 2026-12-25 MC run 2 done, merged into merge-mc2, full check running
+- MC run 2 (wf_c6936afa-345): 19 confirmed (2 must), 2 repair rounds (3303ee5, 5d20579, 4dc82c2), recheck: closed; open: isolation 5 (nit, deleted env offered as Default, as at 0cace56, left on purpose). New nit: aside for a moved envId with a base (optional fix in recheck-2/try-base-aside.diff, later SYNC round). Report $S/ux/build/mc-page/run-2/REPORT.md. Pushed claude/wip-mc-page 4dc82c2.
+- $S/merge/mc2 (branch merge-mc2 from main e42eb38): 2cbf798 = merge of pkg-mc-page + README limits line (older tab merges by older rules, computersAt aside). Full check: $S/check-logs/merge-mc2.log (task b4bm2yn28). When green: ff solid + main + eloquent to 2cbf798, push.
+- Later for SANDBOX-AFTER: run run-2/check-isolation/stop-probe.test.js against a runner from this branch before stops by chat are sent (shared runner on 18790 is the old single-file runner).
