@@ -18,6 +18,8 @@ const POLL_MS = 50e3, ACT_MS = 2e3, WAIT_MS = 25e3;                          // 
 const SKEW_MS = 120e3, NONCE_MS = 5 * MIN, NONCES_MAX = 10000, RUNS_MS = 10 * MIN;
 const REVOKED_MS = 30 * DAY, UNSEEN_MS = 180 * DAY, DONE_MS = 5 * MIN, SEEN_WRITE_MS = 3600e3;
 const QUEUE_MAX = 20, DEVICES_MAX = 50, RESENDS = 3;
+const PAIR_BODY_MAX = 16384, ADDRESSES_MAX = 10000;      // a pairing is about 600 bytes; the per-address helps keep no more callers than this
+const JOB = /^j-[0-9abcdefghjkmnpqrstvwxyz]{12}$/;
 const ABC = '0123456789abcdefghjkmnpqrstvwxyz';                              // Crockford's base32, lower case
 const DEVICE = /^pd-[0-9abcdefghjkmnpqrstvwxyz]{16}$/, HEX32 = /^[0-9a-f]{32}$/, FOLDER = /^[0-9a-f]{32}$/, VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OSES = ['linux', 'windows', 'macos', 'android'], KINDS = ['commands', 'input', 'files', 'screen'], SCOPES = ['off', 'ask', 'allow'];
@@ -84,7 +86,7 @@ function clean(v, max, { spaces = true } = {}) {
 function homeless(p) {
   return clean(p, 300, { spaces: false })
     .replace(/^\/(?:home|Users|var\/home)\/[^/]+(?=\/|$)/, '~').replace(/^\/root(?=\/|$)/, '~').replace(/^\/data\/data\/com\.termux\/files\/home(?=\/|$)/, '~')
-    .replace(/^[A-Za-z]:\\(?:Users|Documents and Settings)\\[^\\]+(?=\\|$)/i, '%USERPROFILE%');
+    .replace(/^[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/]+(?=[\\/]|$)/i, '%USERPROFILE%');
 }
 // What a device says about itself (shown, never trusted): its terms, standing grants, pause, lock, screen, shell, folder.
 function reportOf(r) {
@@ -222,6 +224,8 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   const hubs = new Map();           // device id → its jobs, polls, nonces and runs
   const jobs = new Map();           // job id → job
   let blockedAll = 0; const blockedFrom = new Map();      // too many bad signatures: until when (the whole server, an address)
+  // A request signed before this part started may have been taken by the process before it: the nonces it saw are gone.
+  const started = now();
 
   function hubOf(id) {
     let h = hubs.get(id);
@@ -348,13 +352,15 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
 
   // ---- unpairing ----
 
-  // Unpaired from the page, by the device itself (bye) or by the sweep: the index says revoked for 30 days, the record and
-  // its key go, every job ends and every open poll hears it.
+  // Unpaired from the page, by the device itself (bye) or by the sweep: the record and its key go, the index says revoked
+  // for 30 days, every job ends and every open poll hears it. The key goes first: a write that fails there changes
+  // nothing (the page hears it and can try again), and one cut off before the index is written leaves an index entry
+  // without a device, which no request gets past and which the sweep finishes.
   function revoke(dir, id, by) {
     const before = readIndex(), rec = readRec(dir), dev = rec.devices.find(d => d.id === id);
     if (!dev && !(before[id] && !before[id].revoked)) return false;
-    saveIndex({ ...before, [id]: { dir: path.basename(dir), revoked: now() } }, before);
     if (dev) { rec.devices = rec.devices.filter(d => d.id !== id); writeRec(dir, rec); }
+    saveIndex({ ...before, [id]: { dir: path.basename(dir), revoked: now() } }, before);
     const h = hubs.get(id);
     if (h) {
       for (const j of jobsOf(h)) finish(j, { status: 'refused', reason: 'unpaired' });
@@ -381,7 +387,10 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   async function pairRoute(ctx) {
     if (ctx.addr && !limits.pairTriesFrom(ctx.addr)) return ctx.reply(429, { error: 'busy' });
     if (!limits.pairTries('all')) return ctx.reply(429, { error: 'busy' });
-    const b = await ctx.body(), key = keyOf(b.key), code = normalCode(b.code), os = OSES.includes(b.os) ? b.os : null;
+    // Whoever sends this proved nothing yet: no body is read while no code waits to be used (a server where nobody pairs
+    // reads none), and then a small one only (a large JSON body costs the API many times its size).
+    if (!codes.size) return ctx.reply(401, { error: 'code' });
+    const b = await ctx.body({ max: PAIR_BODY_MAX }), key = keyOf(b.key), code = normalCode(b.code), os = OSES.includes(b.os) ? b.os : null;
     if (!key || !code || !os || typeof b.proof !== 'string') return ctx.reply(400, { error: 'bad' });
     const c = codes.get(code), t = now();
     if (!c || c.used || t >= c.expires) return ctx.reply(401, { error: 'code' });
@@ -397,8 +406,10 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     event(c.dir, p.id, p.name, 'pairing', { osText: p.osText });
     return ctx.reply(200, { id: p.id, check: p.check, now: t });
   }
-  // The poll of a device that waits for the page: answered once the page confirms or cancels, or after 50 seconds.
+  // The poll of a device that waits for the page: answered once the page confirms or cancels, or after 50 seconds. One
+  // is held open at a time, as for a paired device: a new one ends the one before.
   function pollPending(ctx, p) {
+    for (const old of [...p.polls]) { cancelLater(old.timer); p.polls.delete(old); old.reply(200, { pending: true, now: now() }); }
     const w = { reply: ctx.reply };
     w.timer = later(() => { p.polls.delete(w); ctx.reply(200, { pending: true, now: now() }); }, POLL_MS);
     p.polls.add(w);
@@ -408,15 +419,18 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   // ---- how a device proves itself (clients/protocol/PROTOCOL.md, Signed requests) ----
 
   // Too many failed signatures: 429 for a minute, for the whole server (the guard) or for one address (a help: it can be
-  // made up by whoever reaches the server directly).
-  function failed(addr) {
-    if (!limits.bad('all')) blockedAll = now() + MIN;
+  // made up by whoever reaches the server directly). Only a signature the server checked counts for the whole server: a
+  // refusal that cost nothing (a made-up id, header, origin, time or nonce) needs no key, so counting those would let
+  // anyone keep every device out. They count for their address only.
+  function failed(addr, checked = true) {
+    if (checked && !limits.bad('all')) blockedAll = now() + MIN;
     if (addr && !limits.badFrom(addr)) {
-      if (blockedFrom.size > 10000) for (const [a, until] of blockedFrom) if (until <= now()) blockedFrom.delete(a);
-      blockedFrom.set(addr, now() + MIN);
+      if (blockedFrom.size >= ADDRESSES_MAX) for (const [a, until] of blockedFrom) if (until <= now()) blockedFrom.delete(a);
+      if (blockedFrom.size < ADDRESSES_MAX) blockedFrom.set(addr, now() + MIN);
     }
     return { no: [401, {}] };
   }
+  const refused = addr => failed(addr, false);
   // Who sent this request, or why it is refused ({ no: [status, body] }). In order: the headers, whose device it is (paired,
   // waiting for the page, or unpaired lately: the last without a signature, as no key is left), the address it was sent
   // to, the time, the nonce, then the body and the signature over it, and whether the account may still come in. Nothing
@@ -426,27 +440,34 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     if (t0 < blockedAll || t0 < (blockedFrom.get(ctx.addr) || 0)) return { no: [429, { error: 'busy' }] };
     const id = hd['x-sleutel-device'], time = hd['x-sleutel-time'], nonce = hd['x-sleutel-nonce'], run = hd['x-sleutel-run'], sig = hd['x-sleutel-sig'];
     if (typeof id !== 'string' || !DEVICE.test(id) || typeof time !== 'string' || !/^\d{1,16}$/.test(time) || typeof nonce !== 'string' || !HEX32.test(nonce)
-      || typeof run !== 'string' || !HEX32.test(run) || typeof sig !== 'string') return failed(ctx.addr);
+      || typeof run !== 'string' || !HEX32.test(run) || typeof sig !== 'string') return refused(ctx.addr);
     const index = readIndex(), entry = Object.hasOwn(index, id) ? index[id] : null;
     let who;
     if (entry && entry.revoked) return { no: [401, { error: 'revoked' }] };
     if (entry && FOLDER.test(entry.dir || '')) {
       const dir = path.join(usersDir, entry.dir), dev = readRec(dir).devices.find(d => d.id === id);
-      if (!dev) return failed(ctx.addr);
+      if (!dev) return refused(ctx.addr);
       who = { id, dir, dev, key: dev.key, origin: dev.origin, nonces: hubOf(id).nonces };
     } else if (pending.has(id)) {
       const p = pending.get(id);
       who = { id, dir: p.dir, pend: p, key: p.key, origin: p.origin, nonces: p.nonces };
     } else if (dropped.has(id) && dropped.get(id).until > t0) return { no: [401, { error: dropped.get(id).why }] };
-    else return failed(ctx.addr);
-    if (!originsOf(ctx.req).includes(who.origin)) return failed(ctx.addr);
-    if (Math.abs(t0 - Number(time)) >= SKEW_MS) return failed(ctx.addr);
+    else return refused(ctx.addr);
+    if (!originsOf(ctx.req).includes(who.origin)) return refused(ctx.addr);
+    if (Math.abs(t0 - Number(time)) >= SKEW_MS || Number(time) < started) return refused(ctx.addr);
     for (const [n, at] of who.nonces) if (t0 - at >= NONCE_MS) who.nonces.delete(n);
-    if (who.nonces.has(nonce) || who.nonces.size >= NONCES_MAX) return failed(ctx.addr);
+    if (who.nonces.has(nonce) || who.nonces.size >= NONCES_MAX) return refused(ctx.addr);
     let got;
     try { got = await ctx.body({ raw: true }); } catch (e) { if (e && (e.code === 413 || e.code === 400)) return { no: [e.code, { error: e.code === 413 ? 'too large' : 'bad body' }] }; throw e; }
     const text = canonical.request({ origin: who.origin, device: id, method: ctx.method, path: ctx.pathname, time, nonce, run, bodySha256: sha256hex(got.bytes) });
-    if (!verify(keyOf(who.key), text, sig)) return failed(ctx.addr);
+    if (!verify(keyOf(who.key), text, sig)) {
+      // Signed with the key before the last rotation, from another run than the one that rotated: two programs held the
+      // key, and one of them made a key of its own (design 3.4, 7.2). The one that rotated may still try the old key
+      // once (its answer to rotate was lost); it then hears 401, as any other.
+      const d = who.dev;
+      if (d && d.oldKey && d.rotatedBy !== run && verify(keyOf(d.oldKey), text, sig) && mayEnter(emailOf(who.dir))) return { cloned: who };
+      return failed(ctx.addr);
+    }
     if (!mayEnter(emailOf(who.dir))) return { no: [401, {}] };
     // Checked again now that the body is in: a request with the same nonce that came in meanwhile is refused.
     if (who.nonces.has(nonce)) return failed(ctx.addr);
@@ -496,7 +517,10 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       j.state = b.state; j.step = Number.isSafeInteger(b.step) && b.step >= 0 ? b.step : null;
       changed(j);
     }
-    return ctx.reply(200, { cancel: cancelsOf(h), now: now() });
+    // A job of this device that is over here (it was not heard for 70 seconds, or it was lost), or one this server does
+    // not know (it restarted since): the page was told it ended, so the device stops it too.
+    const over = typeof b.job === 'string' && JOB.test(b.job) && (j ? j.dev === who.id && !!j.done : true) ? [b.job] : [];
+    return ctx.reply(200, { cancel: [...cancelsOf(h), ...over], now: now() });
   }
   function result(ctx, who, b) {
     const h = hubOf(who.id), j = typeof b.job === 'string' ? jobs.get(b.job) : null;
@@ -504,13 +528,13 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     finish(j, resultFrom(b));
     return ctx.reply(200, { ok: true, cancel: cancelsOf(h), now: now() });
   }
-  function rotate(ctx, who, b) {
+  function rotate(ctx, who, b, run) {
     const fresh = keyOf(b.key);
     if (!fresh || b.key === who.dev.key) return ctx.reply(400, { error: 'bad' });
     if (!verify(fresh, canonical.rotate({ origin: who.dev.origin, device: who.id, key: b.key }), b.proof)) return ctx.reply(401, { error: 'proof' });
     const rec = readRec(who.dir), d = rec.devices.find(x => x.id === who.id);
     if (!d) return ctx.reply(401, { error: 'revoked' });
-    d.key = b.key; d.keyAt = now();
+    d.oldKey = d.key; d.rotatedBy = run; d.key = b.key; d.keyAt = now();      // the old one only to see a copy of it (authorize)
     writeRec(who.dir, rec);
     event(who.dir, who.id, d.name, 'rotate');
     return ctx.reply(200, { ok: true, keyAt: d.keyAt });
@@ -522,6 +546,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     if (ctx.method !== 'POST' || !CLIENT_ROUTES.includes(route)) return ctx.reply(404, { error: 'Not found' });
     if (route === 'pair') return pairRoute(ctx);
     const ok = await authorize(ctx);
+    if (ok.cloned) { markCloned(ok.cloned.dir, ok.cloned.id); return ctx.reply(401, { error: 'cloned' }); }
     if (ok.no) return ctx.reply(...ok.no);
     const { who, run, body } = ok;
     if (who.pend) return route === 'poll' ? pollPending(ctx, who.pend) : ctx.reply(401, {});
@@ -534,7 +559,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     if (route === 'poll') return poll(ctx, who, run, body);
     if (route === 'state') return state(ctx, who, run, body);
     if (route === 'result') return result(ctx, who, body);
-    return rotate(ctx, who, body);
+    return rotate(ctx, who, body, run);
   }
 
   // ---- the routes of the page: /api/paired/* (signed in, as every route) ----
@@ -697,5 +722,13 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   return { routes, clientGate: { under: '/client/', handle }, sweep, start };
 }
 
+// The limits of this part (design 3.5), each a createLimiter of lib/limiter.js on the clock now; server.js and the tests
+// both take them from here.
+function limitsOf(createLimiter, now) {
+  return { codes: createLimiter({ max: 10, per: 3600e3, now }), acts: createLimiter({ max: 60, now }), actsOfAccount: createLimiter({ max: 120, now }),
+    pairTries: createLimiter({ max: 100, now }), pairTriesFrom: createLimiter({ max: 20, now, most: ADDRESSES_MAX }), bad: createLimiter({ max: 300, now }),
+    badFrom: createLimiter({ max: 30, now, most: ADDRESSES_MAX }) };
+}
+
 module.exports = createPaired;
-Object.assign(module.exports, { canonical, checkCode, normalCode, shownCode, verifyText, reportOf, homeless });
+Object.assign(module.exports, { canonical, checkCode, normalCode, shownCode, verifyText, reportOf, homeless, limitsOf });

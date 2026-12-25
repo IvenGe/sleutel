@@ -35,7 +35,8 @@ module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, p
     if (p === '/health') return send(res, 200, { ok: true });
     if (req.method === 'GET') for (const page of publicPages) if (url.pathname.startsWith(page.under)) return page.serve(res, url.pathname);   // public: no sign-in
     // Paired devices: no sign-in, but the same guard against other websites for everything but a GET (the version).
-    if (clientGate && p.startsWith(clientGate.under)) {
+    // Only at /api/client/: the API is reached under /api (nginx), and nothing else is answered without a sign-in.
+    if (clientGate && url.pathname.startsWith('/api' + clientGate.under)) {
       if (req.method !== 'GET' && (req.headers['x-sleutel'] !== '1' || !/^application\/json/.test(req.headers['content-type'] || ''))) return send(res, 403, { error: 'Missing X-Sleutel header' });
       return clientGate.handle({ req, res, method: req.method, path: p, pathname: url.pathname, body: opts => readBody(req, res, opts), reply: (code, obj) => send(res, code, obj), ...callerOf(req) });
     }

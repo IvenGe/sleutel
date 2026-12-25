@@ -44,13 +44,17 @@ function server(t, { limits = {}, enter = ['ann@example.com', 'bob@example.com']
     fs.writeFileSync(path.join(dirOf(email), 'meta.json'), JSON.stringify({ email, createdAt: '2026-01-01T00:00:00.000Z', seenAt: '2026-01-15' }));
   }
   const audit = createAudit({ settingsOf: dir => settings.get(dir) || {}, now: clock.now, log: (...a) => logged.push(a.join(' ')) });
-  const L = { codes: createLimiter({ max: 10, per: 3600e3, now: clock.now }), acts: createLimiter({ max: 60, now: clock.now }), actsOfAccount: createLimiter({ max: 120, now: clock.now }),
-    pairTries: createLimiter({ max: 100, now: clock.now }), pairTriesFrom: createLimiter({ max: 20, now: clock.now }), bad: createLimiter({ max: 300, now: clock.now }), badFrom: createLimiter({ max: 30, now: clock.now }), ...limits };
-  const paired = createPaired({ dataDir: data, files, mayEnter: e => allowed.has(e), record: audit.record, now: clock.now, random, later: timers.later, cancelLater: timers.cancel,
-    log: (...a) => logged.push(a.join(' ')), limits: L, clientVersion: 'none' });
-  const s = { data, clock, timers, files, writes, allowed, settings, paired, audit, logged, dirOf, bodyReads: 0 };
+  // The limits as server.js gives them (paired.js limitsOf), with those a test names instead.
+  const limitsNow = () => ({ ...createPaired.limitsOf(createLimiter, clock.now), ...limits });
+  const make = (f = files) => createPaired({ dataDir: data, files: f, mayEnter: e => allowed.has(e), record: audit.record, now: clock.now, random, later: timers.later, cancelLater: timers.cancel,
+    log: (...a) => logged.push(a.join(' ')), limits: (s.limits = limitsNow()), clientVersion: 'none' });
+  const s = { data, clock, timers, files, writes, allowed, settings, audit, logged, dirOf, bodyReads: 0 };
+  s.paired = make();
+  // The API after a restart (an update, a crash): a new part on the same data folder, clock and timers, with nothing in
+  // memory. files: what it writes through (a disk that refuses a write).
+  s.restart = (f = files) => (s.paired = make(f));
   s.page = async (method, route, body, { email = 'ann@example.com', res, host = HOST, proto = 'https' } = {}) => {
-    const r = await call(paired, method, route, { email, account: { dir: dirOf(email) }, body, res, req: { headers: { host, ...(proto ? { 'x-forwarded-proto': proto } : {}) } } });
+    const r = await call(s.paired, method, route, { email, account: { dir: dirOf(email) }, body, res, req: { headers: { host, ...(proto ? { 'x-forwarded-proto': proto } : {}) } } });
     assert.ok(r.found, 'a route ' + method + ' ' + route);
     return { status: r.status, body: r.body };
   };
@@ -59,8 +63,13 @@ function server(t, { limits = {}, enter = ['ann@example.com', 'bob@example.com']
     let answer; const done = new Promise(r => { answer = r; });
     const reply = (status, body) => { res.status = status; res.writableEnded = true; answer({ status, body }); };
     const req = { headers: { host, 'content-type': 'application/json', 'x-sleutel': '1', ...headers } };
-    const body = async ({ raw } = {}) => { s.bodyReads++; const bytes = Buffer.from(text); const b = text ? JSON.parse(text) : {}; return raw ? { body: b, bytes } : b; };
-    Promise.resolve(paired.clientGate.handle({ req, res, method, path: pathname.replace(/^\/api/, ''), pathname, body, reply, ua: 'sleutel-client/0.1.0 (linux)', addr }))
+    // As http.js reads a body: max (a route that takes less than every body may) refuses a longer one with 413.
+    const body = async ({ raw, max } = {}) => {
+      s.bodyReads++; const bytes = Buffer.from(text);
+      if (max !== undefined && bytes.length > max) throw Object.assign(new Error('Request body too large'), { code: 413 });
+      const b = text ? JSON.parse(text) : {}; return raw ? { body: b, bytes } : b;
+    };
+    Promise.resolve(s.paired.clientGate.handle({ req, res, method, path: pathname.replace(/^\/api/, ''), pathname, body, reply, ua: 'sleutel-client/0.1.0 (linux)', addr }))
       .catch(e => answer({ status: 500, error: e }));
     return { done, res };
   };
@@ -271,7 +280,8 @@ test('the record keeps the public key and what the device reports, with the home
 /* ---------------- how a device proves itself ---------------- */
 
 test('a client request with no signature, a bad one, another origin, a time 2 minutes off or a nonce seen before is refused and queues nothing', async t => {
-  const s = server(t), d = await pairOne(s);
+  const s = server(t); s.clock.tick(2 * MIN);       // a time 2 minutes behind, and not before the API started (a request signed then is refused too)
+  const d = await pairOne(s);
   const open = d.poll(); await flush();
   const asked = act(s, d);
   const { jobs, next } = await take(d, open);
@@ -735,4 +745,153 @@ test('the canonical texts match the protocol vectors', () => {
   for (const c of v.rotate) { assert.equal(createPaired.canonical.rotate(c), c.text, c.name); assert.equal(createPaired.verifyText(c.key, c.text, c.sig), true, c.name); }
   for (const c of v.check) assert.equal(createPaired.checkCode(c.key), c.check);
   for (const c of v.code) { assert.equal(createPaired.normalCode(c.typed), c.code, c.typed); if (c.code) assert.equal(createPaired.shownCode(c.code), c.shown); }
+});
+
+/* ---------------- what the review of the relay found (check-relay-auth, check-nothing-changes) ---------------- */
+
+test('a copy of the key that rotates it is caught: the real client, still on the old key, hears cloned, and the copy is refused', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll({}); await flush();                  // the real client (its run A) waits for jobs
+  const copy = hex(16), fresh = newKey();                  // a copy of its key runs elsewhere (run B) and makes a key of its own
+  const proof = sign(fresh, createPaired.canonical.rotate({ origin: ORIGIN, device: d.id, key: fresh.pub }));
+  assert.equal((await d.ask('rotate', { key: fresh.pub, proof }, { run: copy })).status, 200, 'the copy may rotate: it holds the key');
+  s.timers.advance(50e3); await open.done;
+  assert.deepEqual(await d.ask('poll', {}, {}), { status: 401, body: { error: 'cloned' } }, 'the real client signs with the old key from another run: two programs held the key');
+  assert.equal(s.record().devices[0].state, 'cloned', 'the page sees it');
+  assert.equal(JSON.stringify((await s.page('GET', '/paired', undefined)).body).includes(fresh.pub), false, 'the page never gets a key, old or new');
+  assert.deepEqual(await d.ask('poll', {}, { run: copy, key: fresh }), { status: 401, body: { error: 'cloned' } }, 'the copy, with its new key, gets nothing');
+  assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'refused', reason: 'cloned' } } });
+});
+
+test('the client that rotated may still sign with the old key once (an answer to rotate that was lost): that is no copy', async t => {
+  const s = server(t), d = await pairOne(s), fresh = newKey();
+  const proof = sign(fresh, createPaired.canonical.rotate({ origin: ORIGIN, device: d.id, key: fresh.pub }));
+  assert.equal((await d.ask('rotate', { key: fresh.pub, proof })).status, 200);
+  assert.deepEqual(await d.ask('state', { job: 'j-x', state: 'running' }), { status: 401, body: {} }, 'the old key from the run that rotated: refused, nothing more');
+  assert.equal(s.record().devices[0].state, 'paired');
+  assert.equal((await d.ask('state', { job: 'j-x', state: 'running' }, { key: fresh })).status, 200, 'it tries the new key and goes on');
+  // After a second rotation the key two back says nothing either.
+  const third = newKey(), proof3 = sign(third, createPaired.canonical.rotate({ origin: ORIGIN, device: d.id, key: third.pub }));
+  assert.equal((await d.ask('rotate', { key: third.pub, proof: proof3 }, { key: fresh })).status, 200);
+  assert.deepEqual(await d.ask('state', { job: 'j-x', state: 'running' }, { run: hex(16) }), { status: 401, body: {} }, 'the first key from another run: unknown by now');
+  assert.equal(s.record().devices[0].state, 'paired');
+});
+
+test('refusals that cost the server nothing never keep the paired devices out; failed signatures still do', async t => {
+  const s = server(t), d = await pairOne(s), e = await pairOne(s, { name: 'Phone' });
+  const stranger = i => ({ 'x-sleutel-device': 'pd-' + 'a'.repeat(16), 'x-sleutel-time': String(s.clock.now()), 'x-sleutel-nonce': hex(16), 'x-sleutel-run': hex(16), 'x-sleutel-sig': 'AAAAAAAAAAAA', ...(i % 2 ? { 'x-sleutel-nonce': 'no nonce' } : {}) });
+  for (let i = 0; i < 400; i++) assert.equal((await s.client('POST', '/api/client/poll', { headers: stranger(i), text: '{}', addr: '198.51.100.' + (i % 250) }).done).status, 401);
+  for (let i = 0; i < 100; i++) assert.equal((await d.ask('result', {}, { host: 'other.example.org', addr: '198.51.100.' + (i % 250) })).status, 401, 'sent to another server');
+  for (let i = 0; i < 100; i++) assert.equal((await d.ask('result', {}, { time: s.clock.now() - 200e3, addr: '198.51.100.' + (i % 250) })).status, 401, 'a time far off');
+  assert.equal((await d.ask('result', {})).status, 200, 'the paired device goes on: nothing costly ran for those 600');
+  // More than 300 signatures in a minute that the server checked and that failed: the whole server says busy for a minute (design 3.5).
+  for (let i = 0; i < 301; i++) assert.equal((await d.ask('result', {}, { key: newKey(), addr: '198.51.100.' + (i % 250) })).status, 401, 'a bad signature');
+  assert.deepEqual(await e.ask('result', {}), { status: 429, body: { error: 'busy' } }, 'after the 301st failed signature of the minute the door is closed for everyone');
+  s.clock.tick(MIN);
+  assert.equal((await e.ask('result', {})).status, 200, 'a minute later');
+  // Cheap refusals still count per address, as a help.
+  for (let i = 0; i < 31; i++) await s.client('POST', '/api/client/poll', { headers: stranger(0), text: '{}', addr: '192.0.2.50' }).done;
+  assert.deepEqual(await e.ask('result', {}, { addr: '192.0.2.50' }), { status: 429, body: { error: 'busy' } }, 'that one address waits a minute');
+  assert.equal((await e.ask('result', {}, { addr: '192.0.2.51' })).status, 200, 'another does not');
+});
+
+test('the per-address helps remember at most 10,000 addresses, also for tries that the whole server\'s cap refused', async t => {
+  const s = server(t);
+  const headers = () => ({ 'x-sleutel-device': 'pd-' + 'a'.repeat(16), 'x-sleutel-time': String(s.clock.now()), 'x-sleutel-nonce': hex(16), 'x-sleutel-run': hex(16), 'x-sleutel-sig': 'AAAAAAAAAAAA' });
+  const addr = k => `10.${(k >> 16) & 255}.${(k >> 8) & 255}.${k & 255}`;
+  for (let k = 0; k < 20000; k++) assert.equal((await device(s).pair('0000-0000', { addr: addr(k) })).status, k < 100 ? 401 : 429);
+  assert.ok(s.limits.pairTriesFrom.remembered() <= 10000, 'pairing tries: ' + s.limits.pairTriesFrom.remembered() + ' addresses remembered');
+  for (let k = 0; k < 20000; k++) await s.client('POST', '/api/client/poll', { headers: headers(), text: '{}', addr: addr(k) }).done;
+  assert.ok(s.limits.badFrom.remembered() <= 10000, 'refused requests: ' + s.limits.badFrom.remembered() + ' addresses remembered');
+  s.clock.tick(MIN);
+  const code = (await s.page('POST', '/paired/code', {})).body.code;
+  assert.equal((await device(s).pair(code, { addr: addr(30000) })).status, 200, 'a new address a minute later pairs');
+});
+
+test('an unsigned pairing is read only while a code waits, and then only up to 16 KB', async t => {
+  const s = server(t);
+  const reads = s.bodyReads;
+  assert.deepEqual(await device(s).pair('K7Q4-M2XD'), { status: 401, body: { error: 'code' } }, 'no code waits on this server');
+  assert.equal(s.bodyReads, reads, 'so the body of someone who proved nothing was not read');
+  const code = (await s.page('POST', '/paired/code', {})).body.code;
+  await assert.rejects(device(s).pair(code, { body: { pad: 'x'.repeat(20000) } }).then(r => { if (r.status === 500 && r.error) throw r.error; return r; }), e => e.code === 413, 'a pairing body is a few hundred bytes');
+  assert.equal((await device(s).pair(code)).status, 200, 'a real one is read');
+});
+
+test('a signed request seen before is refused after the API restarted too: a time before the start is refused', async t => {
+  const s = server(t), d = await pairOne(s);
+  const body = { report: { terms: { commands: 'ask' } } }, text = JSON.stringify(body), pathname = '/api/client/poll';
+  const headers = d.headers('POST', pathname, text);
+  const first = s.client('POST', pathname, { headers, text });
+  await flush(); s.timers.advance(50e3);
+  assert.equal((await first.done).status, 200);
+  assert.equal((await s.client('POST', pathname, { headers, text }).done).status, 401, 'a nonce seen before');
+  s.clock.tick(20e3); s.restart();                           // an update or a crash: the nonces were in memory
+  assert.deepEqual(await s.client('POST', pathname, { headers, text }).done, { status: 401, body: {} }, 'signed before this API started: it may have been taken already');
+  assert.equal((await d.ask('result', {})).status, 200, 'a request signed now is fine');
+});
+
+test('a pending pairing holds one poll open, as a paired device holds one per run', async t => {
+  const s = server(t), code = (await s.page('POST', '/paired/code', {})).body.code, d = device(s);
+  assert.equal((await d.pair(code)).status, 200);
+  const polls = Array.from({ length: 30 }, () => d.poll({}));
+  await flush();
+  let open = 0;
+  for (const p of polls) if (p.res.status === null) open++;
+  assert.equal(open, 1, 'the earlier ones were answered pending');
+  assert.deepEqual(await polls[0].done, { status: 200, body: { pending: true, now: s.clock.now() } });
+  await s.page('POST', '/paired/confirm', { id: d.id });
+  assert.equal((await polls[29].done).body.paired, true, 'the last one hears the confirm');
+});
+
+test('a device that reports a job this server does not know, or one that ended here, is told to stop it', async t => {
+  const s = server(t), d = await pairOne(s);
+  const first = d.poll({}); await flush();
+  const asked = act(s, d, { do: 'batch', space: [100, 100], steps: [{ do: 'type', text: 'x' }] });
+  const { jobs } = await take(d, first);
+  assert.deepEqual((await d.ask('state', { job: jobs[0].id, state: 'running', step: 0 })).body.cancel, [], 'a job that runs here');
+  void asked;
+  s.restart();                                              // the API restarts while the device runs it
+  const dir = s.dirOf('ann@example.com');
+  assert.deepEqual((await s.page('POST', '/paired/wait', { job: jobs[0].id, state: 'running' })).body, { done: { status: 'failed', reason: 'lost' } });
+  assert.equal(fs.existsSync(dir), true);
+  assert.deepEqual((await d.ask('state', { job: jobs[0].id, state: 'running', step: 1 })).body.cancel, [jobs[0].id], 'the device hears it within 10 s');
+  assert.deepEqual((await d.ask('state', { job: 'no job', state: 'running' })).body.cancel, [], 'what is no job id is no news');
+  // A job that ended here while the device still runs it (it was not heard for 70 seconds).
+  const again = d.poll({}); await flush();
+  const late = act(s, d, { do: 'run', command: 'sleep 80', timeout: 90 });
+  const got = await take(d, again);
+  got.next.res.emit('close'); await flush();
+  s.timers.advance(70e3); await flush();
+  assert.equal((await late).body.done ? (await late).body.done.status : (await s.page('POST', '/paired/wait', { job: got.jobs[0].id, state: 'queued' })).body.done.status, 'offline');
+  assert.deepEqual((await d.ask('state', { job: got.jobs[0].id, state: 'running' })).body.cancel, [got.jobs[0].id]);
+});
+
+test('an unpair that cannot be written changes nothing and can be tried again; one cut off between its writes is put right by the sweep', async t => {
+  const s = server(t), d = await pairOne(s), e = await pairOne(s, { name: 'Phone' });
+  const refusing = name => ({ ...s.files, writeJsonDurable: (f, v) => { if (f.endsWith(name)) throw Object.assign(new Error('the disk refused'), { code: 'EIO' }); return s.files.writeJsonDurable(f, v); } });
+  s.restart(refusing('paired.json'));
+  await assert.rejects(s.page('POST', '/paired/unpair', { id: d.id }), /the disk refused/, 'the page hears that it failed');
+  assert.equal(s.index()[d.id].revoked, undefined, 'the index still says paired');
+  assert.ok(s.record().devices.some(x => x.id === d.id), 'and the record still has it: one story');
+  s.restart();
+  assert.equal((await s.page('POST', '/paired/unpair', { id: d.id })).status, 200, 'tried again');
+  assert.equal(s.index()[d.id].revoked, s.clock.now());
+  assert.ok(!s.record().devices.some(x => x.id === d.id) && !JSON.stringify(s.record()).includes(d.key.pub), 'its key is gone');
+  // Cut off after the record and before the index: the device can no longer get in, and the sweep finishes the unpair.
+  s.restart(refusing('index.json'));
+  await assert.rejects(s.page('POST', '/paired/unpair', { id: e.id }), /the disk refused/);
+  assert.ok(!JSON.stringify(s.record()).includes(e.key.pub), 'the key went first');
+  s.restart();
+  assert.deepEqual(await e.ask('poll'), { status: 401, body: {} });
+  assert.equal(s.count(), '1\n', 'the updater still counts it until the sweep');
+  s.clock.tick(3600e3); s.paired.sweep();
+  assert.equal(typeof s.index()[e.id].revoked, 'number', 'the sweep finished it');
+  assert.equal(s.count(), '0\n');
+  assert.deepEqual((await s.page('GET', '/paired', undefined)).body.devices, []);
+});
+
+test('a Windows folder written with forward slashes loses the account name too', () => {
+  for (const [p, shown] of [['C:/Users/Ann/Sleutel', '%USERPROFILE%/Sleutel'], ['c:/users/ann', '%USERPROFILE%'], ['C:\\Users\\Ann/Sleutel', '%USERPROFILE%/Sleutel'],
+    ['C:\\Users\\Ann\\Sleutel', '%USERPROFILE%\\Sleutel'], ['D:/Work', 'D:/Work'], ['C:/Usersx/Ann', 'C:/Usersx/Ann']]) assert.equal(createPaired.homeless(p), shown, p);
 });

@@ -76,3 +76,14 @@ test('a limiter can count over another stretch of time than a minute: 10 pairing
   clock.tick(2 * 3600e3); allowed('bob');
   assert.equal(allowed.remembered(), 1, 'who was not let through within the stretch is forgotten');
 });
+
+test('most: a limiter that only helps counts at most so many people at once; a new one past that goes through uncounted', () => {
+  const clock = fakeClock(), allowed = createLimiter({ max: 1, now: clock.now, most: 3 });
+  assert.deepEqual(['a', 'b', 'c'].map(allowed), [true, true, true]);
+  assert.equal(allowed('a'), false, 'one already counted is still held to its count');
+  assert.deepEqual(['d', 'e', 'd'].map(allowed), [true, true, true], 'new ones go on to the guard behind it, and are not remembered');
+  assert.equal(allowed.remembered(), 3);
+  clock.tick(60000);
+  assert.equal(allowed('d'), true); assert.equal(allowed('d'), false, 'a minute later the old ones are forgotten and d is counted');
+  assert.equal(createLimiter({ max: 1, now: clock.now }).remembered(), 0, 'without most nothing changes');
+});

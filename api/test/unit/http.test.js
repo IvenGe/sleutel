@@ -57,6 +57,19 @@ test('a body over the limit fails with 413 once it has come in whole, and is not
   assert.deepEqual(await ok, { a: '12' });
 });
 
+test('a route may take less than the limit of every body: max refuses a longer one with 413, and never raises the limit', async () => {
+  const small = fakeReq(); small.headers = { 'content-length': '40' };
+  const got = createBodyReader(1000)(small, null, { max: 20 });
+  small.emit('data', Buffer.from('{"a":"' + 'x'.repeat(30) + '"}')); small.emit('end');
+  await assert.rejects(got, e => { assert.equal(e.code, 413); return true; });
+  const fits = fakeReq(), ok = createBodyReader(1000)(fits, null, { max: 20 });
+  fits.emit('data', Buffer.from('{"a":"12"}')); fits.emit('end');
+  assert.deepEqual(await ok, { a: '12' });
+  const over = fakeReq(), more = createBodyReader(10)(over, null, { max: 1000 });
+  over.emit('data', Buffer.from('{"a":"123456789"}')); over.emit('end');
+  await assert.rejects(more, e => e.code === 413, 'the limit of every body still holds');
+});
+
 test('a body that is JSON but no object fails with 400: no route has to deal with null, a list, a text or a number', async () => {
   for (const text of ['null', '[]', '[{"a":1}]', '"text"', '12', 'true', 'false', '0']) {
     const req = fakeReq(), got = createBodyReader(1000)(req);

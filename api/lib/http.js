@@ -35,7 +35,9 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, c
       return;
     }
   };
-  const reader = function readBody(req, res, { raw = false } = {}) {
+  // max: a route may take less than the limit of every body (one anyone may send, not signed in: a pairing of a device).
+  const reader = function readBody(req, res, { raw = false, max = maxBytes } = {}) {
+    const limit = Math.min(max, maxBytes);
     const e = { req, mine: 0, paused: false, done: false };
     reading.add(e);
     const free = () => {
@@ -58,13 +60,13 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, c
       // length as it comes: its pieces go as they are copied, so a body of 40 MB is not held as pieces and as their
       // concatenation at once. A piece past that length (a caller that named too little) goes on in pieces.
       const named = Number(req.headers && req.headers['content-length']);
-      let whole = Number.isSafeInteger(named) && named > 0 && named <= maxBytes ? Buffer.allocUnsafe(named) : null, filled = 0;
+      let whole = Number.isSafeInteger(named) && named > 0 && named <= limit ? Buffer.allocUnsafe(named) : null, filled = 0;
       // A body over the limit is read to its end without being kept. Cutting the connection there would be quicker,
       // but a caller that is still sending then sees a lost connection and never the answer that says why.
       req.on('data', c => {
-        if (size < maxBytes) hold(Math.min(c.length, maxBytes - size));      // what is kept, or what came before the limit
+        if (size < limit) hold(Math.min(c.length, limit - size));      // what is kept, or what came before the limit
         size += c.length;
-        if (size > maxBytes) { chunks = null; whole = null; return; }
+        if (size > limit) { chunks = null; whole = null; return; }
         if (whole && filled + c.length <= whole.length) { c.copy(whole, filled); filled += c.length; return; }
         if (whole) { chunks.push(whole.subarray(0, filled)); whole = null; }
         chunks.push(c);

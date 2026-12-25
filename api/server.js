@@ -90,8 +90,7 @@ const clientVersion = (() => {
 })();
 const paired = createPaired({ dataDir: config.dataDir, files, mayEnter: auth.mayEnter, record: audit.record, now, random: n => crypto.randomBytes(n), log,
   later: (fn, ms) => setTimeout(fn, ms), cancelLater: t => clearTimeout(t), clientVersion,
-  limits: { codes: createLimiter({ max: 10, per: 3600e3, now }), acts: createLimiter({ max: 60, now }), actsOfAccount: createLimiter({ max: 120, now }),
-    pairTries: createLimiter({ max: 100, now }), pairTriesFrom: createLimiter({ max: 20, now }), bad: createLimiter({ max: 300, now }), badFrom: createLimiter({ max: 30, now }) } });
+  limits: createPaired.limitsOf(createLimiter, now) });
 
 // The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
 // collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the

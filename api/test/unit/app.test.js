@@ -199,6 +199,14 @@ test('/api/client/* is handled before sign-in, and every other route still needs
   assert.deepEqual(whom, ['who']);
 });
 
+test('only /api/client/* is answered without a sign-in: /client/* without /api needs one, as before paired devices', async () => {
+  const { ask, seen } = setup({ signedIn: false, gate: {} });
+  for (const [method, url] of [['GET', '/client/version'], ['POST', '/client/poll'], ['POST', '/client/pair'], ['GET', '/apiclient/version']]) {
+    assert.equal((await ask(method, url, { headers: JSON_HEADERS, body: {} })).res.status, 401, method + ' ' + url);
+  }
+  assert.deepEqual(seen.filter(x => x.startsWith('client ')), [], 'the gate saw none of them');
+});
+
 test('a GET to /api/client/version needs no x-sleutel header; a POST does', async () => {
   const gate = {}, { ask, seen } = setup({ signedIn: false, gate });
   assert.equal((await ask('GET', '/api/client/version')).res.status, 200);

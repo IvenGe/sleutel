@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { startApi, call } = require('../../test/helpers/api-proc');
+const { startApi, call, peakDuring } = require('../../test/helpers/api-proc');
 const { fakeDevice } = require('../../test/helpers/fake-device');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -67,8 +67,31 @@ test('/api/client/ answers without a sign-in and nothing else does; a request th
   assert.equal(unsigned.status, 401);
   assert.deepEqual(await unsigned.json(), {}, 'no detail');
   const pair = await post('/api/client/pair', { 'x-sleutel': '1', 'content-type': 'application/json' }, JSON.stringify({ code: 'K7Q4-M2XD', key: 'x', os: 'linux', proof: 'x' }));
-  assert.equal(pair.status, 400, 'a pairing without a key is no pairing');
+  assert.equal(pair.status, 401, 'no code waits on this server, so a pairing is not even read');
+  assert.deepEqual(await pair.json(), { error: 'code' });
   assert.equal((await call(app, 'POST', '/api/paired/code', {})).status, 401, 'making a code needs a sign-in');
+});
+
+// A body made to cost the API much: a JSON list of mb megabytes of empty objects.
+const heavy = mb => '{"code":"K7Q4-M2XD","os":"linux","proof":"x","key":"x","pad":[' + '{},'.repeat(Math.floor(mb * 1048576 / 3)) + '{}]}';
+const pairPost = (app, body) => fetch(app.url + '/api/client/pair', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body })
+  .then(async r => ({ status: r.status, json: await r.json().catch(() => null) }));
+
+test('a server where nobody pairs reads no body that someone not signed in sends to /api/client/pair', async t => {
+  const app = await api(t, { DEV_EMAIL: '', CF_TEAM_DOMAIN: 'https://team.example.com', CF_ACCESS_AUD: 'aud-1' });
+  const m = await peakDuring(app, () => pairPost(app, heavy(8)));
+  assert.deepEqual(m.result, { status: 401, json: { error: 'code' } });
+  assert.ok(m.grew < 40 * 1048576, 'the API grew by ' + Math.round(m.grew / 1048576) + ' MB for an 8 MB body nobody signed');
+});
+
+test('while a code waits, a pairing body over 16 KB is refused unread and a real one is read', async t => {
+  const app = await api(t);
+  const code = (await call(app, 'POST', '/api/paired/code', {})).json.code;
+  assert.equal((await pairPost(app, JSON.stringify({ code, os: 'linux', proof: 'x', key: 'x', pad: 'x'.repeat(100000) }))).status, 413);
+  assert.deepEqual(await pairPost(app, JSON.stringify({ code, os: 'linux', proof: 'x', key: 'x' })), { status: 400, json: { error: 'bad' } }, 'read, and refused for what it holds');
+  const dev = fakeDevice({ url: app.url, name: 'Laptop', os: 'linux', osText: 'Ubuntu 24.04' });
+  t.after(() => dev.stop());
+  assert.equal((await dev.pair(code)).status, 200, 'a real pairing fits');
 });
 
 test('the client version is the one the checkout names in clients/VERSION: none, until the first client release', async t => {
