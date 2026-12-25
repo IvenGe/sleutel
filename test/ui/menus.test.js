@@ -380,6 +380,137 @@ test('the / list stays open when the focus leaves the message box and comes back
   } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
 });
 
+// What the / list and the page show, for the tests below: whether the list is open and its lines, what the message box
+// holds, the panel that is open, the open chat and the texts of its messages.
+const slashState = () => page.evaluate(() => {
+  const box = document.getElementById('input'), list = document.getElementById('slash'), c = window.__sl.current();
+  return { list: !list.hidden, expanded: box.getAttribute('aria-expanded'), lines: [...list.querySelectorAll('[role=option] b')].map(b => b.textContent).slice(0, 3),
+    box: box.value, panel: document.getElementById('panel').open ? document.getElementById('pnTitle').textContent : null,
+    chat: c ? c.id : null, messages: c ? c.messages.map(m => m.content.map(b => b.text || '').join('')) : [] };
+});
+const streamed = () => app.model.requests.filter(r => r.stream).length;
+// A moment for a reply that may have started to end, as long as it takes at most; a test that expects none goes on then.
+const settled = async () => {
+  await page.waitForTimeout(300);
+  await page.waitForFunction(() => document.querySelector('#send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot'), null, { timeout: 30000 });
+};
+
+// The / list follows what the message box holds. Branch from here on a question opens the branch with that question in
+// the box, put there without typing, and gives the box the focus: the list of a command typed before goes at once, and
+// Enter sends the question in the branch instead of running that command (/new, which would open an empty chat). A
+// click that leaves the focus in the box (a browser that does not focus a button that is clicked) gives the box no
+// focus: Enter draws the list again from what the box holds before it acts, and sends the question as well.
+test('Branch from here on a question takes away the / list of what was typed before, and Enter sends the question', async () => {
+  const seen = {};
+  try {
+    for (const how of ['click', 'click that leaves the focus in the box']) {
+      await closeAll(); await page.click('#newChat');
+      await ui.say('say: one'); await ui.reply(/one/); await ui.say('say: two'); await ui.reply(/two/);
+      const first = (await slashState()).chat;
+      await page.fill('#input', '/n'); await page.waitForSelector('#slash:not([hidden])');
+      // A person takes a moment to reach the question: the list's wait after the box lost the focus to Send is over.
+      await page.waitForTimeout(300);
+      const question = page.locator('#thread .msg-user').nth(1), button = question.locator('button[aria-label="Branch from here"]');
+      if (how === 'click') { await question.hover(); await button.click(); } else await button.evaluate(b => b.click());
+      await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id, first);
+      const { list, expanded, box, messages, chat } = await slashState(), before = streamed();
+      await page.press('#input', 'Enter'); await settled();
+      const now = await slashState();
+      seen[how] = { branched: how === 'click' ? { list, expanded, box, messages } : { box, messages },
+        after: { sameChat: now.chat === chat, box: now.box, messages: now.messages }, sent: streamed() - before };
+    }
+    const after = { sameChat: true, box: '', messages: ['say: one', 'one', 'say: two', 'two'] }, branched = { box: 'say: two', messages: ['say: one', 'one'] };
+    assert.deepEqual(seen, { click: { branched: { list: false, expanded: null, ...branched }, after, sent: 1 },
+      'click that leaves the focus in the box': { branched, after, sent: 1 } });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
+// The focus that comes back to the message box brings the / list back for the command the box holds: after a click on
+// the conversation, or on + with its menu closed with Esc, a click in the box and Enter run the command, however long the
+// focus was away; it does not go to the model as a message. Esc on the list closes it on purpose: Enter then sends the
+// text as it was typed.
+test('the / list opens again when the focus comes back to the message box, and Enter runs the command', async () => {
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: three'); await ui.reply(/three/);
+    const before = streamed(), seen = {};
+    for (const away of ['conversation', '+ menu']) {
+      await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      if (away === 'conversation') await page.click('#thread .msg-assistant');
+      else { await page.click('#attach'); await page.waitForSelector('.menu'); await page.keyboard.press('Escape'); }
+      await page.waitForTimeout(300);          // longer than the list waits once the box lost the focus
+      const whileAway = (await slashState()).list;
+      await page.click('#input');
+      const { list, lines } = await slashState();
+      await page.press('#input', 'Enter'); await page.waitForSelector('#panel[open]', { timeout: 3000 }).catch(() => {});
+      const { box, panel } = await slashState();
+      seen[away] = { whileAway, back: { list, lines }, after: { box, panel } };
+      await closeAll(); await settled();
+    }
+    await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+    await page.press('#input', 'Escape'); await page.press('#input', 'Enter'); await settled();
+    seen.esc = (await slashState()).messages.slice(-2, -1);
+    const back = { whileAway: false, back: { list: true, lines: ['/shortcuts'] }, after: { box: '', panel: 'Keyboard shortcuts' } };
+    assert.deepEqual({ ...seen, sent: streamed() - before }, { conversation: back, '+ menu': back, esc: ['/shortcuts'], sent: 1 });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
+// The lines of the / list are options of the message box, which names the chosen one, and not stops of Tab: Shift+Tab
+// leaves the box for the control before it, and the list closes, as it does wherever else the focus goes.
+test('Shift+Tab from the message box goes past the lines of the / list, and the list closes', async () => {
+  try {
+    await closeAll(); await page.focus('#input'); await page.fill('#input', '/sh'); await page.waitForSelector('#slash:not([hidden])');
+    const stops = await page.evaluate(() => [...document.querySelectorAll('#slash button')].filter(b => b.tabIndex >= 0).map(b => b.id));
+    await page.keyboard.press('Shift+Tab'); await page.waitForTimeout(300);
+    const where = await page.evaluate(() => { const a = document.activeElement; return { inList: document.getElementById('slash').contains(a), inBox: a === document.getElementById('input') }; });
+    const { list, expanded } = await slashState();
+    assert.deepEqual({ stops, where, list, expanded }, { stops: [], where: { inList: false, inBox: false }, list: false, expanded: null });
+  } finally { await page.fill('#input', ''); await closeAll(); }
+});
+
+// Send, clicked or tapped while the / list is open, runs the chosen line when the message box holds just its /word, as
+// Enter does: also after a slow click, which outlasts the moment the list waits once the box lost the focus to Send.
+// Any other text is sent as a message, as before. Spaces after the word keep the list, and Enter runs the command.
+test('Send with the / list open runs the command the box holds, and spaces after the word keep the list', async () => {
+  const after = async (p = page) => {
+    await p.waitForSelector('#panel[open]', { timeout: 3000 }).catch(() => {});
+    return p.evaluate(() => ({ box: document.getElementById('input').value, panel: document.getElementById('panel').open ? document.getElementById('pnTitle').textContent : null }));
+  };
+  const ran = { box: '', panel: 'Keyboard shortcuts' }, seen = {};
+  // A tap on a phone, in a browser of its own whose calls to the server all fail, so that it changes nothing for the
+  // other tests.
+  const ctx = await page.context().browser().newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const phone = await ctx.newPage(); await phone.goto(app.url);
+    await phone.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    await phone.waitForFunction(() => document.getElementById('side').getBoundingClientRect().right <= 0, null, { timeout: 10000 });
+    await phone.tap('#input'); await phone.fill('#input', '/shortcuts'); await phone.waitForSelector('#slash:not([hidden])');
+    await phone.tap('#send');
+    seen.tap = { ...await after(phone), messages: await phone.evaluate(() => window.__sl.current() ? window.__sl.current().messages.length : 0) };
+  } finally { await ctx.close(); }
+  await closeAll(); await page.click('#newChat');
+  try {
+    const before = streamed();
+    for (const how of ['click', 'slow click']) {
+      await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      if (how === 'click') await page.click('#send');
+      else { const b = await page.locator('#send').boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down(); await page.waitForTimeout(300); await page.mouse.up(); }
+      seen[how] = await after(); await closeAll(); await settled();
+    }
+    await page.focus('#input'); await page.fill('#input', ''); await page.keyboard.type('/shortcuts  ');
+    const { list, lines } = await slashState();
+    await page.keyboard.press('Enter');
+    seen.spaces = { list, lines, ...await after() }; await closeAll(); await settled();
+    seen.sent = streamed() - before;
+    await page.focus('#input'); await page.fill('#input', '/sh'); await page.waitForSelector('#slash:not([hidden])');
+    await page.click('#send'); await settled();
+    seen.other = (await slashState()).messages.slice(-2, -1);
+    assert.deepEqual(seen, { tap: { ...ran, messages: 0 }, click: ran, 'slow click': ran, spaces: { list: true, lines: ['/shortcuts'], ...ran }, sent: 0, other: ['/sh'] });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
 // A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
 let roses = null;
 async function openRoses() {
