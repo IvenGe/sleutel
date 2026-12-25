@@ -1263,3 +1263,10 @@ Thu Dec  3 16:34:14 UTC 2026
 - Full check: lint 0e/4w, arch 10, unit 449+1todo, api 711, runner 445, install 123, ui 1290 pass 0 fail 1 skip 3 todo (the 3 todos wait for SYNC lines A/D). Scan clean. Pushed main, eloquent, claude/wip-mask-after-3 at f5c4c32.
 - SYNC page base is 9eab3ab; at SYNC final merge into solid take main's mask lines (P) and MASK-AFTER-3 lines A, B, D, E (see summary/linesForMerge).
 - Next: SYNC page C running (wf_30f72a16-15b / wenkzlviq), then D, E; then multi-computer page part.
+
+## 2026-12-25 SYNC page C done, D launched
+- Run C (wf_30f72a16-15b) built 9 commits on pkg-sync-page: 8df6b16 a04d017 (e5 local store full: slim copy, stale mark, close warning, vault pending mark), ee447ff (e6 slim fetch by ids, sign memo), 23846fa b42af27 (l1 lock route via server first, deleted-chats count, old-page ask), ccca5dc 01dbc7c (l2 real seal errors, Lock now refuses when unsaved, forget held bytes at lock), b75516b (l3a ask-on/ask-changed/ask-off, no self-empty), f7c3b4b (l3b proof for off, unconfirmed addresses, kb hand-off). HEAD f7c3b4b, pushed claude/wip-sync-page (scan clean).
+- notDone of C worth the merge: security.test.js 11 fails waited for L1-L3b (recheck at merge); vault.test.js 'turning encryption off with saved passwords' needs its linesForMerge hunk or L3b proof (recheck); saveChats callers do not pass ids yet (send.js, versions.js, plan.js); proof stays valid for its lock for good (server-side design); two tabs with a full store untested.
+- Decisions added to make-page.js (8): L2 flush-then-refuse taken; L3b (c) unlocked device keeps project files readable while ask-on waits.
+- earlier-C.json built (20 steps). Run D launched: wf_bc764d1e-0e8 (task wwnciah8o): a1-signout-accounts u2a-asides u2b-notices-words b1-trash-page g1-upgrade g2-canary-status g3-gate (steps 21-27).
+- Next: D, then E (lenses with repair, recheck), then the final merge into solid (P + MASK-AFTER-3 A/B/D/E + install.sh memory line + every linesForMerge), full check, push main.
