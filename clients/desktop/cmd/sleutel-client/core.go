@@ -1,0 +1,272 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"sleutel/client/internal/agent"
+	"sleutel/client/internal/app"
+	"sleutel/client/internal/logbook"
+	"sleutel/client/internal/proto"
+	"sleutel/client/internal/shell"
+	"sleutel/client/internal/store"
+	"sleutel/client/internal/terms"
+	"sleutel/client/internal/ui"
+	"sleutel/client/internal/update"
+)
+
+// core is the client's parts put together, for a run of the client and for the command line when none runs.
+type core struct {
+	p      store.Paths
+	st     *store.Store
+	a      *agent.Agent
+	runner *shell.Runner
+	asker  ui.Asker
+	notify ui.Notifier
+	window ui.Window
+
+	mu       sync.Mutex
+	client   *proto.Client
+	stopLoop context.CancelFunc
+	paired   chan struct{}
+}
+
+func newCore() *core {
+	p := store.Default()
+	asker, notify, window := newUI()
+	c := &core{p: p, asker: asker, notify: notify, window: window, paired: make(chan struct{}, 1)}
+	c.st = store.Open(p, store.OpenKeyring(p.Config))
+	c.runner = &shell.Runner{Home: p.Home}
+	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: asker, Notify: notify, Server: noServer{}}
+	c.a.Apply = func(s terms.Settings) { c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell }
+	return c
+}
+
+// noServer is the server of a client that is not paired.
+type noServer struct{}
+
+var errNoServer = errors.New("this computer is not paired")
+
+func (noServer) Post(context.Context, proto.Result) ([]string, error)    { return nil, errNoServer }
+func (noServer) State(context.Context, string, string) ([]string, error) { return nil, errNoServer }
+func (noServer) Bye(context.Context) error                               { return errNoServer }
+
+// connect makes the protocol's client from the pairing and the keys in the keyring.
+func (c *core) connect() (*proto.Client, error) {
+	pr := c.a.State().Pairing
+	if pr == nil {
+		return nil, errors.New(agent.NotPairedText)
+	}
+	b, err := c.st.Keyring.Get(store.DeviceKey)
+	if err != nil {
+		return nil, fmt.Errorf("the key of this computer cannot be read (%v); unpair it and pair it again", err)
+	}
+	cur, err := proto.ParseKey(b)
+	if err != nil {
+		return nil, err
+	}
+	var next *proto.Key
+	if nb, err := c.st.Keyring.Get(store.DeviceKeyNew); err == nil {
+		next, _ = proto.ParseKey(nb)
+	}
+	cl := proto.NewClient(pr.Origin, pr.Device, cur, next)
+	cl.OnKeys = func(cur, next *proto.Key) error {
+		if err := c.st.Keyring.Set(store.DeviceKey, cur.Marshal()); err != nil {
+			return err
+		}
+		if next == nil {
+			c.a.SetKeyAt(time.Now().UnixMilli())
+			return c.st.Keyring.Delete(store.DeviceKeyNew)
+		}
+		return c.st.Keyring.Set(store.DeviceKeyNew, next.Marshal())
+	}
+	return cl, nil
+}
+
+// loop polls the server while the client is paired, rotates the key every 90 days, and says when a newer client exists.
+func (c *core) loop(ctx context.Context) {
+	for ctx.Err() == nil {
+		if !c.a.Paired() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.paired:
+			}
+			continue
+		}
+		cl, err := c.connect()
+		if err != nil {
+			c.notify.Notify(err.Error())
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.paired:
+			}
+			continue
+		}
+		lctx, stop := context.WithCancel(ctx)
+		c.mu.Lock()
+		c.client, c.stopLoop = cl, stop
+		c.mu.Unlock()
+		c.a.Server = cl
+		go c.housekeeping(lctx, cl)
+		(&proto.Loop{C: cl, H: c.a}).Run(lctx)
+		stop()
+	}
+}
+
+func (c *core) housekeeping(ctx context.Context, cl *proto.Client) {
+	checker := &update.Checker{Current: app.Version, ServerBase: cl.Base}
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	first := time.After(10 * time.Minute)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-first:
+		case <-tick.C:
+		}
+		if pr := c.a.State().Pairing; pr != nil && time.Since(time.UnixMilli(pr.KeyAt)) > 90*24*time.Hour {
+			cl.Rotate(ctx)
+		}
+		if os.Getenv("SLEUTEL_CLIENT_NO_UPDATE_CHECK") == "" && checker.Due(time.Now()) {
+			checker.Checked(time.Now())
+			if n := checker.Check(ctx); n != nil {
+				c.notify.Notify(n.Text + " " + update.OpenText + ": " + n.Link)
+			}
+		}
+	}
+}
+
+func osText() string {
+	b, _ := os.ReadFile("/etc/os-release")
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return "Linux"
+}
+
+// pair pairs with a Sleutel: the client's own question first, then the new key with its proof, the check code, and
+// the page's confirm. A pairing replaces the one before, and starts with everything off.
+func (c *core) pair(ctx context.Context, args []string, line func(string)) (string, error) {
+	var where, code, name string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--name" && i+1 < len(args):
+			name = args[i+1]
+			i++
+		case where == "":
+			where = args[i]
+		case code == "":
+			code = args[i]
+		}
+	}
+	origin, err := proto.OriginOf(where)
+	if strings.Contains(where, "#pair=") {
+		origin, code, err = proto.ParseLink(where)
+	}
+	if err != nil {
+		return "", err
+	}
+	if code = proto.NormalCode(code); code == "" {
+		return "", errors.New(proto.Text(proto.ErrCode, ""))
+	}
+	if name == "" {
+		name, _ = os.Hostname()
+	}
+	host := proto.HostOf(origin)
+	title, text := agent.PairQuestion(host)
+	if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: []string{text}, Yes: "Pair", No: "Cancel"}) {
+		return "", errors.New("Pairing was not confirmed on this computer, so nothing was paired.")
+	}
+	key, err := proto.NewKey()
+	if err != nil {
+		return "", err
+	}
+	got, err := proto.Pair(ctx, nil, origin, proto.Pairing{Code: code, Name: name, OS: "linux", OSText: osText(), Client: app.Version, Can: []string{terms.Commands}}, key)
+	if err != nil {
+		return "", errors.New(proto.Text(err, host))
+	}
+	line(proto.WaitingText(got.Check))
+	cl := proto.NewClient(got.Origin, got.Device, key, nil)
+	if err := cl.WaitConfirm(ctx); err != nil {
+		return "", errors.New(proto.Text(err, host))
+	}
+	if c.a.Paired() {
+		c.unpair(ctx)
+	}
+	if err := c.st.Keyring.Set(store.DeviceKey, key.Marshal()); err != nil {
+		return "", err
+	}
+	now := time.Now().UnixMilli()
+	c.a.SetPairing(store.Pairing{Origin: got.Origin, Device: got.Device, Name: name, Paired: now, KeyAt: now})
+	if exe, err := os.Executable(); err == nil {
+		store.WriteDesktopFiles(c.p, exe, c.a.State().Terms.Settings.StartAtSignIn)
+	}
+	select {
+	case c.paired <- struct{}{}:
+	default:
+	}
+	return proto.PairedText(host), nil
+}
+
+func (c *core) unpair(ctx context.Context) string {
+	c.mu.Lock()
+	cl, stop := c.client, c.stopLoop
+	c.mu.Unlock()
+	if cl == nil {
+		cl, _ = c.connect()
+	}
+	if cl != nil {
+		c.a.Server = cl
+	}
+	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	text := c.a.Unpair(bctx)
+	if stop != nil {
+		stop()
+	}
+	c.a.Server = noServer{}
+	if text == "" {
+		text = "This computer is unpaired. Its key and its terms are deleted."
+	}
+	return text
+}
+
+// uninstall unpairs, then removes everything the client keeps, and says what it could not remove.
+func (c *core) uninstall(ctx context.Context) string {
+	var lines []string
+	if c.a.Paired() {
+		if t := c.unpair(ctx); strings.HasPrefix(t, "Sleutel could not be reached") {
+			lines = append(lines, t)
+		}
+	}
+	left := c.st.Remove()
+	if exe, err := os.Executable(); err == nil {
+		if home := c.p.Home; home != "" && strings.HasPrefix(exe, home+"/") {
+			if err := os.Remove(exe); err != nil {
+				left = append(left, exe+": "+err.Error())
+			}
+		} else {
+			left = append(left, "the program itself, "+exe+": remove it with your package manager (sudo apt remove sleutel-client), or delete it")
+		}
+	}
+	lines = append(lines, "Sleutel client is removed: its key, its terms, its log and its start at sign-in.")
+	if len(left) > 0 {
+		lines = append(lines, "What it could not remove:")
+		for _, l := range left {
+			lines = append(lines, "  · "+l)
+		}
+	}
+	return strings.Join(lines, "\n")
+}

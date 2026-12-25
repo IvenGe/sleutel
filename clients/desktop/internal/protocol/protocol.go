@@ -1,0 +1,90 @@
+// Package protocol holds the lists every Sleutel client shares (clients/protocol): the device risk list, the programs a
+// command prefix may not be on its own, what the client hides in output, and the terminals. They are copies, built in;
+// a test checks that they are the shared files, and go generate copies them again.
+package protocol
+
+//go:generate sh -c "cp ../../../protocol/risk.json ../../../protocol/runs-anything.json ../../../protocol/redact.json ../../../protocol/terminals.json ."
+
+import (
+	"embed"
+	"encoding/json"
+)
+
+//go:embed risk.json runs-anything.json redact.json terminals.json
+var Files embed.FS
+
+// Names are the shared files that are built in.
+var Names = []string{"risk.json", "runs-anything.json", "redact.json", "terminals.json"}
+
+// A Pattern is a regular expression in the dialect RE2, Java and JavaScript read alike, with its flags apart (i, m).
+type Pattern struct {
+	Re     string   `json:"re"`
+	Flags  string   `json:"flags"`
+	Shells []string `json:"shells"`
+}
+
+// A RiskReason is one reason of the device risk list: the words of the question and the patterns that meet it.
+type RiskReason struct {
+	ID       string    `json:"id"`
+	Text     string    `json:"text"`
+	Patterns []Pattern `json:"patterns"`
+}
+
+type RiskList struct {
+	Reasons []RiskReason `json:"reasons"`
+}
+
+// RunsAnythingList: programs that run whatever they are given (refuse, per shell family), programs that run others
+// through their options or files (warn, with the Terms page's text), the texts and the examples of the refusal.
+type RunsAnythingList struct {
+	Refuse   map[string][]string `json:"refuse"`
+	Warn     map[string]string   `json:"warn"`
+	Texts    map[string]string   `json:"texts"`
+	Examples map[string]string   `json:"examples"`
+}
+
+type RedactPattern struct {
+	What  string `json:"what"`
+	Re    string `json:"re"`
+	Flags string `json:"flags"`
+	Keep  int    `json:"keep"`
+}
+
+type RedactList struct {
+	Marker   string          `json:"marker"`
+	Patterns []RedactPattern `json:"patterns"`
+}
+
+// A Terminal is a program that runs what is typed into it, by what the platform calls its window (WM_CLASS on X11).
+type Terminal struct {
+	Match string `json:"match"`
+	Name  string `json:"name"`
+}
+
+func read(name string, into any) {
+	b, err := Files.ReadFile(name)
+	if err == nil {
+		err = json.Unmarshal(b, into)
+	}
+	if err != nil {
+		panic("the built-in " + name + " cannot be read: " + err.Error())
+	}
+}
+
+func Risk() (l RiskList)                 { read("risk.json", &l); return }
+func RunsAnything() (l RunsAnythingList) { read("runs-anything.json", &l); return }
+func Redact() (l RedactList)             { read("redact.json", &l); return }
+
+// Terminals per OS: linux, windows, macos, android.
+func Terminals() map[string][]Terminal {
+	raw := map[string]json.RawMessage{}
+	read("terminals.json", &raw)
+	out := map[string][]Terminal{}
+	for os, v := range raw {
+		var list []Terminal
+		if json.Unmarshal(v, &list) == nil {
+			out[os] = list
+		}
+	}
+	return out
+}

@@ -1,0 +1,320 @@
+package terms
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func vectors(t *testing.T, name string, into any) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "vectors", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEveryPlainCaseOfTheVectors(t *testing.T) {
+	var v struct {
+		Plain []struct {
+			Shell, Prefix, Command, Why string
+			Match                       bool
+		}
+	}
+	vectors(t, "decide.json", &v)
+	if len(v.Plain) < 40 {
+		t.Fatal("too few cases")
+	}
+	for _, c := range v.Plain {
+		if PlainPrefix(c.Prefix, c.Shell) == nil {
+			t.Errorf("%s: the prefix %q is not plain words", c.Shell, c.Prefix)
+		}
+		if got := Matches(c.Prefix, c.Command, c.Shell); got != c.Match {
+			t.Errorf("%s: %q / %q: got %v, want %v (%s)", c.Shell, c.Prefix, c.Command, got, c.Match, c.Why)
+		}
+	}
+}
+
+func TestEveryPrefixVerdictOfTheVectors(t *testing.T) {
+	var v struct {
+		Prefixes []struct{ Shell, Prefix, Verdict, Text string }
+	}
+	vectors(t, "decide.json", &v)
+	for _, c := range v.Prefixes {
+		got := VerdictOf(c.Prefix, c.Shell)
+		if got.Verdict != c.Verdict || (c.Text != "" && got.Text != c.Text) {
+			t.Errorf("%s: %q: got %+v, want %s %q", c.Shell, c.Prefix, got, c.Verdict, c.Text)
+		}
+	}
+}
+
+type decideCase struct {
+	Name   string
+	Terms  Terms
+	Grants []ChatGrant
+	Job    Job
+	Step   Step
+	Now    int64
+	Out    Decision
+}
+
+func TestEveryDecideRowOfTheVectors(t *testing.T) {
+	var v struct{ Decide []decideCase }
+	vectors(t, "decide.json", &v)
+	if len(v.Decide) < 40 {
+		t.Fatal("too few rows")
+	}
+	seen := map[string]bool{}
+	for _, c := range v.Decide {
+		got := Decide(c.Terms, c.Grants, c.Job, c.Step, c.Now)
+		if got != c.Out {
+			t.Errorf("%s: got %+v, want %+v", c.Name, got, c.Out)
+		}
+		seen[got.Result+":"+got.Reason+got.Via] = true
+	}
+	for _, want := range []string{"refuse:paused", "refuse:cloned", "refuse:off", "refuse:terminal", "refuse:locked", "refuse:secure-desktop", "refuse:elevated", "refuse:blanked",
+		"refuse:own", "refuse:not-in-apps", "refuse:changed", "allow:standing", "allow:chat", "ask:"} {
+		if !seen[want] {
+			t.Errorf("no row gives %s", want)
+		}
+	}
+}
+
+func TestEveryBatchCaseOfTheVectors(t *testing.T) {
+	var v struct {
+		Cases []struct {
+			Name      string
+			Decisions []Decision
+			Answer    string
+			Out       BatchPlan
+		}
+	}
+	vectors(t, "batch.json", &v)
+	if len(v.Cases) < 6 {
+		t.Fatal("too few cases")
+	}
+	for _, c := range v.Cases {
+		got := Batch(c.Decisions, Answer(c.Answer))
+		if got.Question == nil {
+			got.Question = []int{}
+		}
+		if !reflect.DeepEqual(got, c.Out) {
+			t.Errorf("%s: got %+v, want %+v", c.Name, got, c.Out)
+		}
+	}
+}
+
+func TestEveryRiskCaseOfTheVectors(t *testing.T) {
+	var v struct {
+		Cases []struct {
+			Shell, Command string
+			Reasons        []string
+		}
+	}
+	vectors(t, "risk.json", &v)
+	for _, c := range v.Cases {
+		got := RisksOf(c.Command, c.Shell)
+		ids := []string{}
+		for _, r := range got {
+			ids = append(ids, r.ID)
+		}
+		if !reflect.DeepEqual(ids, c.Reasons) {
+			t.Errorf("%s: %q: got %v, want %v", c.Shell, c.Command, ids, c.Reasons)
+		}
+	}
+	if q := RiskLine(RisksOf("crontab -e", "bash")); q != "Sleutel asks although you allowed commands, because this command changes what starts on its own." {
+		t.Errorf("the question's line: %q", q)
+	}
+}
+
+// A chat grant is kept in memory for one chat and one kind, until its end; Stop and Pause end every one.
+func TestChatGrantsPerChatAndKindAndTheirEnd(t *testing.T) {
+	g := &Grants{}
+	g.Add("c1", Commands, 1000, 15*time.Minute)
+	if got := g.List(2000); len(got) != 1 || got[0] != (ChatGrant{Chat: "c1", Kind: "commands", Until: 1000 + 15*60e3}) {
+		t.Errorf("as decide reads them: %+v", got)
+	}
+	if g.Holds("c2", Commands, 2000) || g.Holds("c1", Screen, 2000) {
+		t.Error("only for its chat and its kind")
+	}
+	if !g.Holds("c1", Commands, 1000+14*60e3) || g.Holds("c1", Commands, 1000+15*60e3) {
+		t.Error("a 15 minute grant holds for 15 minutes")
+	}
+	if len(g.List(1000)) != 0 {
+		t.Error("a grant that ended is gone")
+	}
+	g.Add("c1", Commands, 1000, 15*time.Minute)
+	g.EndAll()
+	if g.Holds("c1", Commands, 2000) {
+		t.Error("Stop ends every chat grant")
+	}
+	g.Add("", Commands, 1000, time.Minute)
+	if g.Holds("", Commands, 2000) {
+		t.Error("a job with no chat id gets no chat grant")
+	}
+}
+
+func TestNewTermsStartWithEverythingOff(t *testing.T) {
+	f := Defaults()
+	for _, k := range Kinds {
+		if f.Terms.Of(k).Scope != Off {
+			t.Errorf("%s is %s", k, f.Terms.Of(k).Scope)
+		}
+	}
+	if f.Settings.QuestionSeconds != 60 || f.Settings.ChatMinutes != 15 || !f.Settings.HideSecrets || !f.Settings.StartAtSignIn || f.Settings.LogDays != 30 {
+		t.Errorf("the defaults of §1.9: %+v", f.Settings)
+	}
+}
+
+const hour = int64(3600e3)
+
+func standing(set, until int64, prefixes ...string) Grant {
+	return Grant{Scope: Allow, Set: set, Until: until, Prefixes: prefixes}
+}
+
+// What only the client's own window may do, and what the command line, the Terms page and a file can do at once.
+func TestWhatWidensAndWhatNarrows(t *testing.T) {
+	now := int64(1766650000000)
+	base := Defaults()
+	base.Terms.Commands = standing(now, now+20*hour, "git status", "git log")
+	cases := []struct {
+		name   string
+		change func(f *File)
+		widens bool
+	}{
+		{"Off to Ask", func(f *File) { f.Terms.Screen.Scope = Ask }, true},
+		{"Allow to Ask", func(f *File) { f.Terms.Commands = Grant{Scope: Ask} }, false},
+		{"Allow to Off", func(f *File) { f.Terms.Commands = Grant{Scope: Off} }, false},
+		{"an earlier end", func(f *File) { f.Terms.Commands.Until = now + hour }, false},
+		{"a later end", func(f *File) { f.Terms.Commands.Until = now + 23*hour }, true},
+		{"a prefix removed", func(f *File) { f.Terms.Commands.Prefixes = []string{"git status"} }, false},
+		{"a new prefix", func(f *File) { f.Terms.Commands.Prefixes = []string{"git status", "git push"} }, true},
+		{"every prefix removed, which means any command", func(f *File) { f.Terms.Commands.Prefixes = nil }, true},
+		{"Pause", func(f *File) { f.Terms.Paused = true }, false},
+		{"a shorter question time", func(f *File) { f.Settings.QuestionSeconds = 30 }, false},
+		{"a longer question time", func(f *File) { f.Settings.QuestionSeconds = 120 }, true},
+		{"a longer chat grant", func(f *File) { f.Settings.ChatMinutes = 60 }, true},
+		{"a shorter chat grant", func(f *File) { f.Settings.ChatMinutes = 5 }, false},
+		{"a blanked app added", func(f *File) { f.Settings.Blanked = []string{"1Password"} }, false},
+		{"hiding keys turned off", func(f *File) { f.Settings.HideSecrets = false }, true},
+		{"typed text left out of the log", func(f *File) { f.Settings.LeaveTypedOut = true }, true},
+		{"another working folder", func(f *File) { f.Settings.Workdir = "~/elsewhere" }, true},
+		{"not staying connected", func(f *File) { f.Settings.StayConnected = false }, false},
+	}
+	for _, c := range cases {
+		next := base.Clone()
+		c.change(&next)
+		if got := Widens(base, next, now); got != c.widens {
+			t.Errorf("%s: widens %v, want %v (%v)", c.name, got, c.widens, Changes(base, next, now))
+		}
+	}
+	paused := base.Clone()
+	paused.Terms.Paused = true
+	if !Widens(paused, base, now) {
+		t.Error("Resume widens")
+	}
+	if Widens(base, base.Clone(), now) || len(Changes(base, base.Clone(), now)) != 0 {
+		t.Error("nothing changed")
+	}
+	removed := base.Clone()
+	removed.Settings.Blanked = []string{"1Password"}
+	if !Widens(removed, base, now) {
+		t.Error("removing a blanked app widens")
+	}
+}
+
+func TestWideningIsRefusedFromTheCommandLineWhileAJobRunsWithin30SecondsAfterAndWhileProgramsAreLeftRunning(t *testing.T) {
+	now := int64(1766650000000)
+	if err := MayWiden(CommandLine, Activity{}, now); err == nil || err.Error() != "Widen the terms in the client's window." {
+		t.Errorf("from the command line: %v", err)
+	}
+	if err := MayWiden(TermsFile, Activity{}, now); err == nil {
+		t.Error("a file never widens")
+	}
+	busy := "Wait until Sleutel is done here (or stop it with Ctrl+Alt+Shift+Esc), then change this."
+	for name, a := range map[string]Activity{
+		"while a job runs":                {Running: true},
+		"within 30 seconds after one":     {LastEnd: now - 29e3},
+		"while programs are left running": {Left: 1},
+	} {
+		if err := MayWiden(Window, a, now); err == nil || err.Error() != busy {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := MayWiden(Window, Activity{LastEnd: now - 30e3}, now); err != nil {
+		t.Errorf("30 seconds after the last job, the window may widen: %v", err)
+	}
+	if err := MayWiden(TermsPage, Activity{}, now); err != nil {
+		t.Errorf("the Terms page may ask the window to widen: %v", err)
+	}
+}
+
+func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.T) {
+	now := int64(1766650000000)
+	ok := func(f func(*File)) error { x := Defaults(); f(&x); return Validate(x, now) }
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+24*hour) }); err != nil {
+		t.Errorf("any command for 24 hours: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+25*hour) }); err == nil {
+		t.Error("any command for more than 24 hours")
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+30*24*hour, "git status") }); err != nil {
+		t.Errorf("listed prefixes for 30 days: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+31*24*hour, "git status") }); err == nil {
+		t.Error("listed prefixes for more than 30 days")
+	}
+	if err := ok(func(f *File) { f.Terms.Screen = standing(now, now+25*hour) }); err == nil {
+		t.Error("the screen for more than 24 hours")
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+hour, "python") }); err == nil || !strings.Contains(err.Error(), "runs whatever it is given") {
+		t.Errorf("a prefix that runs anything: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now, now+hour, "git status; rm") }); err == nil {
+		t.Error("a prefix that is not plain words")
+	}
+	if err := ok(func(f *File) { f.Terms.Input = standing(now, now+hour) }); err == nil || err.Error() != "Allow See the screen as well, or the AI cannot see where to click." {
+		t.Errorf("input without the screen: %v", err)
+	}
+	if err := ok(func(f *File) { f.Settings.QuestionSeconds = 10 }); err == nil {
+		t.Error("a question time under 30 seconds")
+	}
+	if err := ok(func(f *File) { f.Settings.ChatMinutes = 20 }); err == nil {
+		t.Error("a chat grant of other than 5, 15 or 60 minutes")
+	}
+}
+
+func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {
+	Zone = time.UTC
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC).UnixMilli()
+	until := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC).UnixMilli()
+	a := Defaults()
+	a.Terms.Commands = Grant{Scope: Ask}
+	b := a.Clone()
+	b.Terms.Commands = standing(now, until)
+	ch := Changes(a, b, now)
+	if len(ch) != 1 || ch[0].Line(Window) != "Run commands: Ask every time → Allow without asking until Fri 18:00 (in this window)" {
+		t.Errorf("%v", ch)
+	}
+	c := b.Clone()
+	c.Terms.Commands.Prefixes = []string{"git status"}
+	if got := Confirmation(b, c, now); got != "" {
+		t.Errorf("fewer commands is no widening, and the window asks nothing: %q", got)
+	}
+	if got := Confirmation(a, c, now); !strings.Contains(got, "Allow Sleutel to run commands that start with “git status” without asking, until Fri 18:00?") ||
+		!strings.Contains(got, "Anyone who can use your Sleutel account can then run them here while you are away.") {
+		t.Errorf("the confirmation of §1.9: %q", got)
+	}
+	d := a.Clone()
+	d.Terms.Commands = Grant{Scope: Off}
+	if ch := Changes(a, d, now); len(ch) != 1 || ch[0].Line(CommandLine) != "Run commands: Ask every time → Off (from the command line)" {
+		t.Errorf("%v", ch)
+	}
+}

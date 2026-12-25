@@ -1,0 +1,743 @@
+// Package agent is the client at work: it takes the jobs the poll loop hears, decides each by the terms, asks the
+// person in the client's own window when the terms say so, runs what was allowed, posts the result and writes the
+// local log; and it carries out what the server says of the device (revoked, cloned, restarted), what another program
+// did to the terms file, the stop key, and every change of the terms, of which only the client's own window may widen.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"sleutel/client/internal/logbook"
+	"sleutel/client/internal/proto"
+	"sleutel/client/internal/redact"
+	"sleutel/client/internal/shell"
+	"sleutel/client/internal/store"
+	"sleutel/client/internal/terms"
+	"sleutel/client/internal/ui"
+)
+
+// Server is what the agent says to the server (proto.Client).
+type Server interface {
+	Post(ctx context.Context, r proto.Result) ([]string, error)
+	State(ctx context.Context, job, state string) ([]string, error)
+	Bye(ctx context.Context) error
+}
+
+// Runner runs commands (shell.Runner).
+type Runner interface {
+	Run(ctx context.Context, s shell.Spec) shell.Result
+	Stop(job string) bool
+	StopAll() int
+	Adopt(job string)
+	Left() []shell.Program
+	EndLeft() int
+	Running() bool
+	ShellPath() string
+	Dir() string
+}
+
+// ErrNotChanged: the person did not confirm a widening.
+var ErrNotChanged = errors.New("Nothing was changed.")
+
+// An Agent is one run of the client on a paired computer.
+type Agent struct {
+	Store  *store.Store
+	Log    *logbook.Book
+	Runner Runner
+	Asker  ui.Asker
+	Notify ui.Notifier
+	Server Server
+	Now    func() time.Time
+	Grants terms.Grants
+	// Apply puts the settings to work (the shell and the working folder of the runner) when they are read or changed.
+	Apply func(terms.Settings)
+
+	mu      sync.Mutex
+	st      store.State
+	cloned  bool
+	online  bool
+	lastEnd int64
+	current *proto.Job
+	asking  bool
+	queue   []proto.Job
+	wake    chan struct{}
+	active  map[string]context.CancelFunc
+	stopped map[string]bool
+	quit    bool
+}
+
+func (a *Agent) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *Agent) ms() int64 { return a.now().UnixMilli() }
+
+func (a *Agent) note(e logbook.Entry) {
+	if a.Log != nil {
+		a.Log.Add(e)
+	}
+}
+
+func (a *Agent) say(text string) {
+	if a.Notify != nil {
+		a.Notify.Notify(text)
+	}
+}
+
+// State is what the client keeps now.
+func (a *Agent) State() store.State {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.st
+	s.Terms = s.Terms.Clone()
+	return s
+}
+
+// Paired says whether the client is paired with a server.
+func (a *Agent) Paired() bool { return a.State().Pairing != nil }
+
+func (a *Agent) name() string {
+	if p := a.State().Pairing; p != nil && p.Name != "" {
+		return p.Name
+	}
+	return "this computer"
+}
+
+func (a *Agent) host() string {
+	if p := a.State().Pairing; p != nil {
+		return proto.HostOf(p.Origin)
+	}
+	return ""
+}
+
+// saveLocked writes the state; a.mu is held.
+func (a *Agent) saveLocked() {
+	if err := a.Store.Save(a.st); err != nil {
+		a.say("The Sleutel client could not keep its terms: " + err.Error())
+	}
+}
+
+// pauseLocked pauses and ends every chat grant; a.mu is held.
+func (a *Agent) pauseLocked() {
+	a.st.Terms.Terms.Paused = true
+	a.Grants.EndAll()
+	a.saveLocked()
+}
+
+// Start reads the terms (a change by another program turns everything off and pauses), starts paused when a job was
+// running when the client last ended, trims the log, watches the terms file and takes jobs.
+func (a *Agent) Start(ctx context.Context) error {
+	if err := a.Load(); err != nil {
+		return err
+	}
+	if a.Log != nil {
+		a.Log.Trim()
+	}
+	if err := a.Store.Watch(ctx, a.tampered); err != nil {
+		return err
+	}
+	go a.work(ctx)
+	return nil
+}
+
+// Load reads the terms as Start does, without taking jobs: for the command line when no client runs.
+func (a *Agent) Load() error {
+	st, why, err := a.Store.Load()
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.st = st
+	a.wake = make(chan struct{}, 1)
+	a.active = map[string]context.CancelFunc{}
+	a.stopped = map[string]bool{}
+	if why != "" {
+		a.saveLocked()
+	}
+	job, marked := a.Store.Marked()
+	if marked {
+		a.Runner.Adopt(job) // the stop key ends what that command left behind
+		a.pauseLocked()
+		a.Store.Unmark()
+	}
+	if a.Log != nil {
+		a.Log.Days, a.Log.LeaveTypedOut = st.Terms.Settings.LogDays, st.Terms.Settings.LeaveTypedOut
+	}
+	a.mu.Unlock()
+	if why != "" {
+		a.note(logbook.Entry{From: "terms", Event: why})
+		a.say(why)
+	}
+	if marked {
+		a.note(logbook.Entry{From: "restart", Event: RestartText})
+		a.say(RestartText)
+	}
+	if a.Apply != nil {
+		a.Apply(st.Terms.Settings)
+	}
+	return nil
+}
+
+// tampered: the terms file was changed by another program while the client ran.
+func (a *Agent) tampered(why string) {
+	a.mu.Lock()
+	a.st.Terms = a.st.Terms.Off()
+	a.Grants.EndAll()
+	a.saveLocked()
+	a.mu.Unlock()
+	a.stopEverything()
+	a.note(logbook.Entry{From: "terms", Event: why})
+	a.say(why)
+}
+
+// ---- the poll loop's handler ----
+
+// Report is what the device says of itself in each poll (shown in the page, never trusted).
+func (a *Agent) Report() any {
+	st := a.State()
+	scopes, standing := map[string]string{}, map[string]int64{}
+	for _, k := range terms.Kinds {
+		g := st.Terms.Terms.Of(k)
+		scopes[k] = g.Scope
+		if g.Scope == terms.Allow {
+			standing[k] = g.Until
+		}
+	}
+	a.mu.Lock()
+	cloned := a.cloned
+	a.mu.Unlock()
+	return map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
+		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
+}
+
+func (a *Agent) shownDir() string {
+	d := a.Runner.Dir()
+	if home := a.Store.P.Home; home != "" && (d == home || strings.HasPrefix(d, home+string(filepath.Separator))) {
+		return "~" + strings.TrimPrefix(d, home)
+	}
+	return d
+}
+
+// Jobs takes new jobs; they are done one after another, in order.
+func (a *Agent) Jobs(jobs []proto.Job) {
+	a.mu.Lock()
+	a.queue = append(a.queue, jobs...)
+	a.mu.Unlock()
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Cancel stops jobs the page stopped: a question closes, a command ends with every program it started, a job that
+// waits its turn never runs.
+func (a *Agent) Cancel(ids []string) {
+	a.mu.Lock()
+	var stop []context.CancelFunc
+	for _, id := range ids {
+		a.stopped[id] = true
+		if c, ok := a.active[id]; ok {
+			stop = append(stop, c)
+		}
+	}
+	a.mu.Unlock()
+	for _, c := range stop {
+		c()
+	}
+	for _, id := range ids {
+		a.Runner.Stop(id)
+	}
+}
+
+// Restarted: the server says the client ended while a job ran; it starts paused.
+func (a *Agent) Restarted(string) {
+	a.mu.Lock()
+	a.pauseLocked()
+	a.mu.Unlock()
+	a.note(logbook.Entry{From: "restart", Event: RestartText})
+	a.say(RestartText)
+}
+
+// Cloned: two programs answer with this key; the client pauses.
+func (a *Agent) Cloned() {
+	a.mu.Lock()
+	a.cloned = true
+	a.pauseLocked()
+	a.mu.Unlock()
+	a.stopEverything()
+	text := ClonedText(a.name())
+	a.note(logbook.Entry{From: "server", Event: text})
+	a.say(text)
+}
+
+// Revoked: unpaired in Sleutel. Like the stop key, then the key and the terms are deleted.
+func (a *Agent) Revoked() {
+	a.stopEverything()
+	a.forget()
+	a.note(logbook.Entry{From: "server", Event: UnpairedText})
+	a.say(UnpairedText)
+}
+
+// Connected notes whether the client reaches the server.
+func (a *Agent) Connected(on bool, _ error) {
+	a.mu.Lock()
+	a.online = on
+	a.mu.Unlock()
+	if a.Notify != nil {
+		a.Notify.Status(a.Status())
+	}
+}
+
+// forget deletes the key and the terms: everything off, no pairing.
+func (a *Agent) forget() {
+	for _, n := range []string{store.DeviceKey, store.DeviceKeyNew} {
+		a.Store.Keyring.Delete(n)
+	}
+	a.mu.Lock()
+	a.st = store.State{Terms: terms.Defaults()}
+	a.cloned = false
+	a.saveLocked()
+	a.mu.Unlock()
+}
+
+// stopEverything ends every question and command, every program Sleutel commands started, every chat grant, and the
+// jobs that wait.
+func (a *Agent) stopEverything() int {
+	a.mu.Lock()
+	var stop []context.CancelFunc
+	for id, c := range a.active {
+		a.stopped[id] = true
+		stop = append(stop, c)
+	}
+	for _, j := range a.queue {
+		a.stopped[j.ID] = true
+	}
+	a.mu.Unlock()
+	for _, c := range stop {
+		c()
+	}
+	a.Grants.EndAll()
+	return a.Runner.StopAll()
+}
+
+// Quit ends the client: what runs is stopped, and when a command was running, its mark stays, so that the client
+// starts paused (a pkill from a command ends the same way as a crash, §2.8).
+func (a *Agent) Quit() {
+	a.mu.Lock()
+	a.quit = true
+	a.mu.Unlock()
+	a.stopEverything()
+}
+
+// SetPairing keeps a new pairing; its terms start with everything off (§1.3).
+func (a *Agent) SetPairing(p store.Pairing) {
+	a.mu.Lock()
+	a.st = store.State{Terms: terms.Defaults(), Pairing: &p}
+	a.cloned = false
+	a.Grants.EndAll()
+	a.saveLocked()
+	a.mu.Unlock()
+	a.note(logbook.Entry{From: "pairing", Event: "Paired with " + proto.HostOf(p.Origin) + " as “" + p.Name + "”"})
+}
+
+// SetKeyAt notes when the device key was made.
+func (a *Agent) SetKeyAt(t int64) {
+	a.mu.Lock()
+	if a.st.Pairing != nil {
+		p := *a.st.Pairing
+		p.KeyAt = t
+		a.st.Pairing = &p
+		a.saveLocked()
+	}
+	a.mu.Unlock()
+}
+
+// StopKey stops what runs, ends the chat grants and pauses (§1.8).
+func (a *Agent) StopKey() {
+	n := a.stopEverything()
+	a.mu.Lock()
+	a.pauseLocked()
+	a.mu.Unlock()
+	a.note(logbook.Entry{From: "stop key", Event: fmt.Sprintf("Stopped and paused; ended %s", programs(n))})
+	a.say(StopText)
+}
+
+func programs(n int) string {
+	if n == 1 {
+		return "1 program"
+	}
+	return fmt.Sprintf("%d programs", n)
+}
+
+// ---- jobs ----
+
+func (a *Agent) work(ctx context.Context) {
+	for {
+		a.mu.Lock()
+		if len(a.queue) == 0 {
+			a.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.wake:
+			}
+			continue
+		}
+		j := a.queue[0]
+		a.queue = a.queue[1:]
+		a.current = &j
+		a.mu.Unlock()
+		a.handle(ctx, j)
+		a.mu.Lock()
+		a.current, a.asking = nil, false
+		delete(a.stopped, j.ID)
+		a.mu.Unlock()
+	}
+}
+
+func decision(s string) *string { return &s }
+
+func (a *Agent) post(ctx context.Context, r proto.Result) {
+	if cancels, err := a.Server.Post(ctx, r); err == nil && len(cancels) > 0 {
+		go a.Cancel(cancels)
+	}
+}
+
+func (a *Agent) entry(j proto.Job) logbook.Entry {
+	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: terms.Commands, Act: j.Act.Do, What: j.Act.Command}
+}
+
+func (a *Agent) refuse(ctx context.Context, j proto.Job, reason string) {
+	a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: reason})
+	e := a.entry(j)
+	e.Decision = "Not allowed: " + reasonWords[reason]
+	a.note(e)
+}
+
+func (a *Agent) isStopped(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stopped[id]
+}
+
+// decide reads the terms for a job now.
+func (a *Agent) decide(j proto.Job) terms.Decision {
+	a.mu.Lock()
+	t := a.st.Terms.Terms
+	t.Cloned = a.cloned
+	a.mu.Unlock()
+	now := a.ms()
+	return terms.Decide(t, a.Grants.List(now), terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: shell.Family(a.Runner.ShellPath()), Chat: j.Chat.ID, Tainted: j.Tainted}, terms.Step{}, now)
+}
+
+// handle does one job: decide, ask when the terms say so, run, post, log.
+func (a *Agent) handle(ctx context.Context, j proto.Job) {
+	if a.isStopped(j.ID) {
+		a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
+		return
+	}
+	switch j.Act.Do {
+	case "run":
+		if strings.TrimSpace(j.Act.Command) == "" {
+			a.refuse(ctx, j, "bad-job")
+			return
+		}
+	case "screenshot":
+		a.refuse(ctx, j, "no-screen")
+		return
+	case "batch":
+		a.refuse(ctx, j, "no-input")
+		return
+	case "files":
+		a.refuse(ctx, j, "off")
+		return
+	default:
+		a.refuse(ctx, j, "bad-job")
+		return
+	}
+	d := a.decide(j)
+	if d.Result == terms.Refuse {
+		a.refuse(ctx, j, d.Reason)
+		return
+	}
+	via, asked := d.Via, d.Result == terms.Asks
+	settings := a.State().Terms.Settings
+	if asked {
+		answer, stopped := a.ask(ctx, j, settings)
+		e := a.entry(j)
+		switch {
+		case stopped:
+			a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
+			e.Decision = "Stopped in Sleutel"
+			a.note(e)
+			return
+		case answer == terms.Timeout:
+			a.post(ctx, proto.Result{Job: j.ID, Status: "timeout"})
+			e.Decision = "No answer"
+			a.note(e)
+			return
+		case !answer.Allows():
+			a.post(ctx, proto.Result{Job: j.ID, Status: "denied"})
+			e.Decision = "Asked: not allowed"
+			a.note(e)
+			return
+		}
+		via = string(answer)
+		if answer == terms.Chat {
+			a.Grants.Add(j.Chat.ID, terms.Commands, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
+		}
+		// Paused, turned off or unpaired while the question was open: the answer no longer counts.
+		if d := a.decide(j); d.Result == terms.Refuse {
+			a.refuse(ctx, j, d.Reason)
+			return
+		}
+	}
+	a.run(ctx, j, via, asked, settings)
+}
+
+func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings) (terms.Answer, bool) {
+	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
+		go a.Cancel(cancels)
+	}
+	qctx, cancel := context.WithTimeout(ctx, time.Duration(s.QuestionSeconds)*time.Second)
+	defer cancel()
+	a.mu.Lock()
+	a.active[j.ID], a.asking = cancel, true
+	stopped := a.stopped[j.ID]
+	a.mu.Unlock()
+	answer := terms.No
+	if !stopped {
+		answer = a.Asker.Ask(qctx, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes}))
+	}
+	a.mu.Lock()
+	delete(a.active, j.ID)
+	a.asking = false
+	stopped = a.stopped[j.ID]
+	a.mu.Unlock()
+	if !stopped && errors.Is(qctx.Err(), context.DeadlineExceeded) {
+		answer = terms.Timeout
+	}
+	return answer, stopped
+}
+
+func decisionWords(via string, asked bool, minutes int) string {
+	switch {
+	case asked && via == "once":
+		return "Asked: allowed once"
+	case asked && via == "chat":
+		return fmt.Sprintf("Asked: allowed this chat for %d minutes", minutes)
+	case via == "chat":
+		return "Chat grant"
+	}
+	return "Standing grant"
+}
+
+func resultWords(r shell.Result, hidden int) string {
+	if r.Stopped {
+		return "Stopped in Sleutel"
+	}
+	s := fmt.Sprintf("exit %d, %.1f s", r.Exit, float64(r.Ms)/1000)
+	if r.TimedOut {
+		s += ", stopped at its time limit"
+	}
+	if r.Binary {
+		s += ", output not text"
+	}
+	if hidden > 0 {
+		s += fmt.Sprintf(", %d hidden", hidden)
+	}
+	if r.Left > 0 {
+		s += ", " + programs(r.Left) + " left running"
+	}
+	return s
+}
+
+func (a *Agent) run(ctx context.Context, j proto.Job, via string, asked bool, s terms.Settings) {
+	if cancels, err := a.Server.State(ctx, j.ID, "running"); err == nil && len(cancels) > 0 {
+		go a.Cancel(cancels)
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.mu.Lock()
+	a.active[j.ID] = cancel
+	stopped := a.stopped[j.ID]
+	a.mu.Unlock()
+	if stopped {
+		cancel()
+	}
+	a.Store.Mark(j.ID)
+	timeout := j.Act.Timeout
+	if timeout <= 0 {
+		timeout = 60
+	}
+	res := a.Runner.Run(rctx, shell.Spec{Job: j.ID, Command: j.Act.Command, Timeout: time.Duration(min(timeout, 90)) * time.Second})
+	a.mu.Lock()
+	quit := a.quit
+	a.mu.Unlock()
+	if quit {
+		return // the client ends during a command: the mark stays, so that it starts paused
+	}
+	a.Store.Unmark()
+	a.mu.Lock()
+	delete(a.active, j.ID)
+	a.lastEnd = a.ms()
+	a.mu.Unlock()
+	text, hidden := res.Text, 0
+	if s.HideSecrets && !res.Binary {
+		text, hidden = redact.Hide(text)
+	}
+	status := "done"
+	if res.Stopped {
+		status = "stopped"
+	}
+	a.post(ctx, proto.Result{Job: j.ID, Status: status, Decision: decision(via),
+		Output: &proto.Output{Text: text, Exit: res.Exit, Ms: res.Ms, TimedOut: res.TimedOut, Clipped: res.Clipped, Hidden: hidden, Left: res.Left, Binary: res.Binary}})
+	e := a.entry(j)
+	e.Decision, e.Result = decisionWords(via, asked, s.ChatMinutes), resultWords(res, hidden)
+	a.note(e)
+	if !asked && !res.Stopped {
+		a.say(a.ranText(j, via))
+	}
+}
+
+// ranText is the notification of a command that ran under a grant, without a question (§1.8).
+func (a *Agent) ranText(j proto.Job, via string) string {
+	cmd := strings.SplitN(j.Act.Command, "\n", 2)[0]
+	if r := []rune(cmd); len(r) > 60 {
+		cmd = string(r[:60]) + "…"
+	}
+	until := a.State().Terms.Terms.Commands.Until
+	how := "allowed until " + terms.When(until, a.ms())
+	if via == "chat" {
+		how = "allowed in this chat for a while"
+		for _, g := range a.Grants.List(a.ms()) {
+			if g.Chat == j.Chat.ID && g.Kind == terms.Commands {
+				how = "allowed in this chat until " + terms.When(g.Until, a.ms())
+			}
+		}
+	}
+	return fmt.Sprintf("Sleutel ran “%s” for “%s” (%s).", cmd, j.Chat.Title, how)
+}
+
+// ---- the terms ----
+
+func (a *Agent) activity() terms.Activity {
+	a.mu.Lock()
+	act := terms.Activity{Running: a.current != nil, LastEnd: a.lastEnd}
+	a.mu.Unlock()
+	act.Running = act.Running || a.Runner.Running()
+	act.Left = len(a.Runner.Left())
+	return act
+}
+
+// ChangeTerms changes the terms from a source. Narrowing is applied at once; a widening only after the client's own
+// window asked and the person said yes there, never from the command line, and never while Sleutel works here (§2.8).
+func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Source) error {
+	cur := a.State().Terms
+	now := a.ms()
+	changes := terms.Changes(cur, next, now)
+	if len(changes) == 0 {
+		return nil
+	}
+	if terms.Widens(cur, next, now) {
+		if err := terms.MayWiden(src, a.activity(), now); err != nil {
+			return err
+		}
+		if err := terms.Validate(next, now); err != nil {
+			return err
+		}
+		c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: strings.Split(terms.Confirmation(cur, next, now), "\n"), Yes: "Allow", No: "Cancel"}
+		if cur.Terms.Paused && !next.Terms.Paused && len(changes) == 1 {
+			c = ui.Confirmation{Title: "Resume Sleutel on this computer?", Yes: "Resume", No: "Stay paused"}
+		}
+		if !a.Asker.Confirm(ctx, c) {
+			return ErrNotChanged
+		}
+		if err := terms.MayWiden(terms.Window, a.activity(), a.ms()); err != nil {
+			return err // Sleutel began to work here while the window was open
+		}
+	}
+	a.mu.Lock()
+	a.st.Terms = next.Clone()
+	if next.Terms.Paused {
+		a.Grants.EndAll()
+	}
+	if a.Log != nil {
+		a.Log.Days, a.Log.LeaveTypedOut = next.Settings.LogDays, next.Settings.LeaveTypedOut
+	}
+	a.saveLocked()
+	a.mu.Unlock()
+	if a.Apply != nil {
+		a.Apply(next.Settings)
+	}
+	for _, c := range changes {
+		a.note(logbook.Entry{From: "terms", Event: c.Line(src)})
+	}
+	return nil
+}
+
+// Pause pauses the client; it stays paused until Resume.
+func (a *Agent) Pause(src terms.Source) error {
+	next := a.State().Terms
+	next.Terms.Paused = true
+	return a.ChangeTerms(context.Background(), next, src)
+}
+
+// Resume asks the client's own window first.
+func (a *Agent) Resume(ctx context.Context, src terms.Source) error {
+	next := a.State().Terms
+	next.Terms.Paused = false
+	return a.ChangeTerms(ctx, next, src)
+}
+
+// Unpair unpairs this computer from its side: it stops everything, says bye (signed), and deletes the key and the
+// terms whether or not the server answered. It gives the text to show when the server was not reached.
+func (a *Agent) Unpair(ctx context.Context) string {
+	name := a.name()
+	a.stopEverything()
+	err := a.Server.Bye(ctx)
+	a.forget()
+	a.note(logbook.Entry{From: "pairing", Event: "Unpaired on this computer"})
+	if err != nil {
+		return NotReachedText(name)
+	}
+	return ""
+}
+
+// ---- the tray ----
+
+// Status is the tray's line (§1.8).
+func (a *Agent) Status() string {
+	st := a.State()
+	left := len(a.Runner.Left())
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case st.Terms.Terms.Paused || a.cloned:
+		return "Sleutel client: paused. Nothing will happen until you resume."
+	case a.current != nil && a.asking:
+		return "Sleutel client: asking you about the chat “" + a.current.Chat.Title + "”."
+	case a.current != nil:
+		return "Sleutel client: running a command for the chat “" + a.current.Chat.Title + "”."
+	case left == 1:
+		return "Sleutel client: 1 program that Sleutel commands started is still running."
+	case left > 1:
+		return fmt.Sprintf("Sleutel client: %d programs that Sleutel commands started are still running.", left)
+	case !a.online:
+		return "Sleutel client: not connected; trying again."
+	}
+	host := ""
+	if st.Pairing != nil {
+		host = proto.HostOf(st.Pairing.Origin)
+	}
+	return "Sleutel client: connected to " + host + ". Nothing is happening."
+}
