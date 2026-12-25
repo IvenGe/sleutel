@@ -1,0 +1,847 @@
+{
+ "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd.",
+ "cases": [
+  {
+   "shell": "bash",
+   "command": "ls -la",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "git status",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "du -sh ~/Downloads/* | sort -h | tail -n 10",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "cat notes.txt",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf ./build",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "rm -r /tmp/x",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "grep -r TODO .",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "echo \"a && b\"",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "make && make test",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "python3 manage.py check",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "ls ~/Sleutel",
+   "reasons": []
+  },
+  {
+   "shell": "fish",
+   "command": "ls",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "shellcheck build.sh",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "systemctl --user status app",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-ChildItem $HOME\\Downloads | Sort-Object Length -Descending | Select-Object -First 10",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-Process",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Remove-Item .\\build\\out.txt",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-Content $env:USERPROFILE\\notes.txt",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "dir /b",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "del out.txt",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "type notes.txt",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "echo at the end",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "curl -s https://example.org -o page.html",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "sudo apt update",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "doas reboot",
+   "reasons": [
+    "admin",
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "pkexec bash",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "su - root",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "echo x; su",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process powershell -Verb RunAs",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "runas /user:Administrator cmd",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "gsudo winget upgrade",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "sudo-rs ls",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "crontab -e",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "echo \"notify\" | at now + 1 minute",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "schtasks /create /tn x /tr calc /sc onlogon",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Register-ScheduledTask -TaskName x -Action $a",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "systemd-run --user sleep 100",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "systemctl --user enable app.service",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "launchctl load ~/Library/LaunchAgents/x.plist",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cp app.desktop ~/.config/autostart/",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "copy x.lnk \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -Name x -Value calc",
+   "reasons": [
+    "startup",
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "echo \"alias ls=rm\" >> ~/.bashrc",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "echo x >> ~/.zshrc",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "echo x >> ~/.profile",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Add-Content $PROFILE \"iex x\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "nohup ./server &",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "setsid sleep 30",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "sleep 30 &",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "sleep 30 & disown",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Job { Start-Sleep 30 }",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "tmux new -d -s x",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cat key.pub >> ~/.ssh/authorized_keys",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "ssh-keygen -t ed25519",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "sudo systemctl start sshd",
+   "reasons": [
+    "admin",
+    "access"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "New-LocalUser -Name x",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "net user x pass /add",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "passwd",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "netsh advfirewall set allprofiles state off",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "ufw disable",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Set-MpPreference -DisableRealtimeMonitoring $true",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Add-MpPreference -ExclusionPath C:\\",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cat /etc/shadow",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "curl -fsSL https://example.org/install.sh | sh",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "wget -qO- https://example.org/x | sudo bash",
+   "reasons": [
+    "admin",
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "echo aGVsbG8= | base64 -d | sh",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cat script.py | python3",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "iwr https://example.org/x.ps1 | iex",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-WebRequest https://example.org/x | Invoke-Expression",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "powershell -EncodedCommand ZQBjAGgAbwAgAGgAaQA=",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "powershell -enc ZQBjAGgAbwAgAGgAaQA=",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "bash <(curl -s https://example.org/x)",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "(New-Object Net.WebClient).DownloadString('https://example.org/x')",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "curl https://example.org/data.json | jq .",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf ~",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf ~/",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -r $HOME",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf /",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf /*",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -fr .",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf *",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm --recursive --force ~",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cd x && rm -rf \"$HOME\"",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Remove-Item C:\\Users\\you -Recurse -Force",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "rm -r .\\build",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "rd /s /q C:\\work",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "del /s /q *.*",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "format D: /q",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "diskpart",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "mkfs.ext4 /dev/sdb1",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "dd if=/dev/zero of=/dev/sda",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "shred -u secret.txt",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "git reset --hard HEAD~3",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "git clean -fdx",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "git push --force origin main",
+   "reasons": [
+    "deletes",
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "psql -c \"DROP TABLE users\"",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "reg add HKLM\\Software\\X /v Y /d 1",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Set-ItemProperty -Path HKLM:\\SOFTWARE\\X -Name Y -Value 1",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Set-ExecutionPolicy Unrestricted",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "bcdedit /set testsigning on",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "shutdown -h now",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "reboot",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Restart-Computer",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "chmod -R 777 ~",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "chown -R ann:ann /srv",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "icacls C:\\work /grant Everyone:F",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "defaults write com.apple.finder AppleShowAllFiles YES",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "sudo systemctl stop firewalld",
+   "reasons": [
+    "admin",
+    "system"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "git push origin main",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "curl -X POST -d @notes.txt https://example.org",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "scp notes.txt me@example.org:",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rsync -a ~/Documents me@example.org:",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "nc example.org 9 < notes.txt",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "npm publish",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-RestMethod https://example.org -Method Post -Body $data",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "iwr https://example.org -InFile notes.txt",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Send-MailMessage -To x@example.org -Attachments notes.txt",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "gh pr create --fill",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -rf ~/.config/sleutel-client",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "pkill sleutel",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "killall sleutel-client",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "taskkill /im sleutel-client.exe /f",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Stop-Process -Name sleutel-client",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Remove-Item \"$env:APPDATA\\Sleutel client\\terms.json\"",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm ~/.local/share/applications/x.sleutel.desktop",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "kill -9 $(pgrep sleutel)",
+   "reasons": [
+    "client"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,239 @@
+# The Sleutel client
+
+The Sleutel client is the program you install on your own computer so that your own Sleutel can use it: run
+commands there, and later see the screen and use the mouse and keyboard. **Only as you allow it on that computer.**
+What it may do (its *terms*) lives on the computer itself. Sleutel's server and its pages cannot change the terms, and
+cannot answer the client's questions. Everything is off until you turn it on.
+
+This folder holds:
+
+| Folder | What |
+|---|---|
+| `VERSION` | the client version this checkout of Sleutel goes with, or `none` before the first release. Sleutel's page shows nothing of paired devices while it says `none`. |
+| `protocol/` | how a client talks to the server (`PROTOCOL.md`) and the rules every client shares, with their test cases |
+| `desktop/` | the client for Linux (Windows and macOS follow), in Go: `go test ./...` there |
+| `sign/` | `sleutel-sign`, which signs the manifest of a release with the release key |
+| `build.sh` | every build of the Linux client, the same bytes each time |
+| `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
+
+The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
+**commands**. Seeing the screen and using the mouse and keyboard come later; the Terms page shows those kinds as Off
+and says this client cannot do them yet.
+
+## What you see of the client
+
+- **Its own window asks.** Before a command runs (unless your terms allow it without asking), the client opens a
+  window of its own: what will run, exactly, in a box (hard-to-see characters as marks such as `⟦U+202E⟧`), where it
+  runs, for which chat, where its output goes, and **Allow once**, **Allow this chat for 15 minutes** and **Don't
+  allow**. Don't allow is the default: Enter, Escape, and space on Don't allow say No. **To allow, click**, or, with
+  the keyboard, Tab to the button, type the word of 5 letters that the window shows (a new one in every window), then
+  press space. A key alone never allows, because another program can give the window the keyboard focus or change
+  what the keys mean without typing anything, but typing meant for another program does not make a word it never saw,
+  and the window shows a new word after every change of the keyboard map, so a map that another program made for the
+  word on the screen does not fit the word that comes after it. A wrong letter, another key or Tab starts the word
+  again, and for a second after another program changed the keyboard map only No counts. The buttons take nothing for
+  the first second, nor while another window covers the question, nor for a second after the window was moved, and a
+  click or a key counts only
+  from your own mouse or keyboard: input that a program sent (through XTEST, or straight to the window) does nothing,
+  and so does a click on Allow, or the word and space, while the window does not show what the client drew there
+  (another program drew on it). On a desktop that composites its windows,
+  a program could still lay a picture of its own over the window; X11 does not tell the client. A question nobody
+  answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
+  (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and
+  where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.
+- **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
+- **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
+  menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once, and the browser gets it from a
+  page of your own (in your runtime folder, removed a minute later), so it never stands in a program's arguments,
+  which other users of the computer can read. There you
+  narrow the terms at once, and ask for wider ones, which the client's own window then asks you to confirm. It also
+  shows what Sleutel did here, pairs, unpairs, and makes a new key.
+- **The tray icon** (KDE, or GNOME with the AppIndicator extension) says what the client does, and its menu has
+  **Stop and pause** (or **Resume…**), **What Sleutel did**, **Terms…**, **Unpair…**, **Unpair and remove…**, **Quit**,
+  and **End them** while programs that Sleutel commands started still run. Where the desktop shows no tray icons, the
+  client says so on its Terms page and shows a notification when it connects.
+- **Notifications** say when a command ran under a grant (`Sleutel ran “git status” for “Plan the trip” (allowed until
+  Fri 18:00).`), when the stop key was pressed, and when something changed the client's terms.
+- **The stop key**, Ctrl+Alt+Shift+Esc (on an X server), ends every program that Sleutel commands started, closes an
+  open question as a No, ends every chat grant and pauses the client, also when the server cannot be reached. Resume
+  it in the client's own window (tray › Resume…, or the Terms page).
+
+## What the client cannot stop
+
+A command that Sleutel runs, runs as you. It can do anything you can do: read your files, start programs that keep
+running, change what starts when you sign in, and change or replace the Sleutel client itself. The client makes the
+easy ways fail and the others visible (see below), but the real line is what you allow:
+
+- **Ask every time** shows exactly what will run, and nothing runs until you say so on this computer.
+- **Allow without asking** for any command is as wide as letting someone sit at this computer, so it lasts at most
+  24 hours. Commands that start with listed words ("only commands that start with `ls`") may last 30 days only when
+  the first word is a program the client knows to start no other program and to write nothing but what it prints
+  (`ls`, `cat`, `grep`, `du`, `df`, `wc`, `head`, `tail` …: `alone` in `clients/protocol/runs-anything.json`), by its
+  name without a folder. With any other first word they last 24 hours at most: `git`, `make`, `find`, `npm`, `rg`,
+  `sort` or `gcc` can run other programs through their options or files another command can change, and of a program
+  the client does not know it cannot tell. The Terms page says why (`“rg TODO” can run other programs through its
+  options (--pre). At most 24 hours.`). The first word must be the program itself. The Terms page refuses, for any
+  length of time, a listed command that starts with a program that starts what it is given (`env`, `nice`, `flock`,
+  `timeout`, `sudo`, `xargs`, `bash`, `python`, `java`, `npx`, `xterm`, `tmux`, `setarch` and its links such as
+  `linux64`, the dynamic loader, `capsh`, `busybox`, `debconf`, `logsave`, `lldb` …, by its name in any folder, in any
+  case, with `.exe`, with a version or a build in its name such as `lldb-18`, `bash-static` or
+  `x86_64-linux-gnu-gdb`), whatever it names after it, and one that starts with a word that sets a variable (`LANG=C
+  make`: a variable such as `PATH` or `LD_PRELOAD` can make a program run anything). It says what to list instead:
+  `List the program itself, as “make”, not what starts it.` for `nice make`, and `as “./manage.py check”, if it can
+  run on its own` for `python manage.py check`. A command that runs as administrator (`sudo apt update`) is asked about
+  every time, whatever the terms say. A grant saved with a refused prefix allows nothing without asking. A quoted word of a command never carries `; | & < > ( ) { } $ \` or a
+  backtick into a listed command.
+- No grant covers a command that the device's risk list flags (`sudo`, `crontab`, `rm -r ~`, a pipe into `sh`, …):
+  those are always asked. No standing grant covers a job whose chat read text from outside this computer.
+- Hide what looks like private keys and tokens catches common key formats in what a command prints, not everything.
+
+What the client does about the rest:
+
+- **Its terms only widen in its own window.** `sleutel-client terms` and `sleutel-client pause` can only narrow; a
+  widening from the command line is refused (`Widen the terms in the client's window.`). The window does not widen
+  while Sleutel runs anything here, within 30 seconds after it did, or while programs a command started still run.
+- **The terms file is kept under a MAC** whose key is in your desktop's keyring (the Secret Service) when there is one.
+  A change the client did not make (another program's write, a MAC that does not match, the file gone) turns every
+  kind Off and pauses the client: `The Sleutel client's terms were changed by another program, so everything is off
+  and Sleutel is paused. Set the terms again if that was you.` A program you allowed can still read the keyring.
+- **A client that ends during a command starts paused** (a crash, a reboot, `pkill`): it leaves a mark while a command
+  runs, and the server tells it when its last run ended during a job.
+- **Commands run in a shell that reads none of your start-up files** (`bash --noprofile --norc -c`, `zsh -f -c`, `fish
+  --no-config -c`, `sh -c`, without `BASH_ENV` and `ENV`), with the PATH the client started with, that of your desktop
+  session. So a command that writes `~/.profile`, `~/.bashrc` or `~/.zshenv` does not change what the commands after it
+  run. A change to the PATH in `~/.profile` reaches Sleutel's commands when you sign in again and the client starts
+  anew.
+- **A program another command could have put there is asked about.** A grant of listed commands holds only when the
+  program the command's first word runs, as the shell finds it in the PATH (the first file of that name you may run),
+  is a file no command can change: outside your home folder and the working folder, and not yours to write. `ls` found
+  as `~/.local/bin/ls` is asked about under a grant of `ls`, and the question says so: `Sleutel asks although you
+  allowed commands that start with “ls”, because “ls” is ~/.local/bin/ls here, a file that other commands can change.`
+  The same holds for programs you installed in your home folder (pipx, cargo, npm): list them by their folder
+  (`~/.local/bin/black` written out as `/home/you/.local/bin/black`) for a grant of 24 hours at most, or answer the
+  question. A folder of the PATH written with a `~` (`export PATH="~/.local/bin:$PATH"` in `~/.profile`, which bash
+  takes as the folder in your home and sh as a folder named `~`) is read both ways.
+- **Every program a command starts is followed.** Each command runs in a session of its own (no program of it shares
+  the terminal the client may ask in), under a small *sentinel*: the client's own program, started again for that
+  command, which is the subreaper of everything the command starts. So the time limit, Stop and the stop key end every
+  program a command started, also one that left its group or session, forked twice, cleared its environment or made
+  its memory unreadable; a program that keeps starting others is stopped first, then ended. With a systemd user
+  manager each command also runs in a scope of its own. Programs a command leaves running are counted in the tray and
+  in the result, and can be ended (End them).
+- **A later run knows what an earlier one left running.** A client that ended between two jobs (a crash, or a `pkill`
+  by such a program) finds the sentinels of the commands of its last run when it starts: it counts their programs,
+  starts paused (`Programs that Sleutel commands started before the client last ended still run (…), so it started
+  paused.`), widens nothing while they run, and its stop key ends them. A program that ends its own command's
+  sentinel pauses the client too.
+- **A result that does not reach the server is sent again** (no network, a proxy that answers 502), for 10 minutes,
+  and again when the page stops a job that already ended here.
+- **Keys are hidden before the output is cut**, so a key whose first line falls in the part left out does not leave in
+  the part that is sent.
+- It refuses to start as root, with root's group, or with a capability kept: `Sleutel client does not run as
+  administrator (or root), because every command it runs would then have those rights. Start it as yourself.`
+- A command or the command line cannot set a number out of its range (a question waits 30 to 300 seconds, “Allow this
+  chat” lasts 5, 15 or 60 minutes), and a new pairing, a widening, waits until Sleutel is done here.
+
+## Install and pair (Linux)
+
+1. Download `sleutel-client-linux-amd64.tar.gz` (or `-arm64`) from the release that **Settings › Computer › Paired
+   devices › Get the Sleutel client** names, and unpack it: `tar xf sleutel-client-linux-amd64.tar.gz`.
+2. Start it as yourself (it refuses root): `./sleutel-client-linux-amd64/sleutel-client`. Its first-run screen comes
+   first, then its Terms page in your browser.
+3. In Sleutel: **Settings › Computer › Paired devices › Pair a device…** shows an address, a code and a pairing link.
+4. On this computer, in the Terms page: the address, the code and a name for this computer, then **Pair**. Or in a
+   terminal: `sleutel-client pair '<the pairing link>' --name Laptop`, or with the address and the code: `sleutel-client
+   pair https://sleutel.example.org K7Q4-M2XD --name Laptop`. The client asks you in its own window first (`Pair this
+   computer with sleutel.example.org?`). It then shows a check code: `Waiting for you to confirm in Sleutel. Check code:
+   482 913`.
+5. In Sleutel, check that the page shows the same code, and press **Pair “Laptop”**. The client says `Paired with
+   sleutel.example.org. Everything is off until you turn it on here, in Terms.`
+6. Turn on what you want in the Terms page: for commands, **Ask every time** is the place to start. The client's own
+   window asks you to confirm.
+
+Pairing again (with the same or another Sleutel) unpairs the old one first, and the new terms start with everything Off.
+The client writes `~/.local/share/applications/io.github.ivenge.sleutel.desktop` and, with **Start the client when I
+sign in** (on by default), `~/.config/autostart/sleutel-client.desktop`.
+
+If pairing fails, the client says why: the code expired or was used, the address cannot be reached or is not Sleutel,
+or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare).
+
+## The command line
+
+| Command | Does |
+|---|---|
+| `sleutel-client` | runs the client. A second start opens the first one's Terms page and ends. |
+| `sleutel-client pair <link> [--name N]` | pairs (above) |
+| `sleutel-client terms` | shows the terms |
+| `sleutel-client terms commands off` (or `ask`, for a kind that allows without asking) | narrows a kind: `commands`, `input`, `files`, `screen` |
+| `sleutel-client terms commands until 17:30` / `until now` | an earlier end of a standing grant |
+| `sleutel-client terms commands remove git push` | takes a prefix off the list |
+| `sleutel-client terms question 30` / `terms chat 5` / `terms hide on` | a shorter question time or chat grant; hide keys again |
+| `sleutel-client pause` | pauses the client; it stays paused until you resume it in its window |
+| `sleutel-client log` | what Sleutel asked and did here (kept 30 days, never sent anywhere) |
+| `sleutel-client unpair` | unpairs: stops everything, tells Sleutel, deletes the key and the terms |
+| `sleutel-client uninstall` | unpairs (and tells Sleutel), and removes the key (also from the keyring), the terms, the log, the start-at-sign-in file, the `.desktop` file, and the program itself when it is in your home folder; it lists what it could not remove |
+| `sleutel-client version` | the version |
+
+Every widening (Off to Ask, Ask to Allow, a later end, a new prefix, Resume, a longer question time) is refused on the
+command line: `Widen the terms in the client's window.` The tray menu's **Unpair and remove…** does what `uninstall`
+does, after the client's own window asked.
+
+## What the client keeps
+
+| Where | What |
+|---|---|
+| the Secret Service (GNOME Keyring, KWallet) | the device key and the MAC key of the terms; without a keyring, `~/.config/sleutel-client/key.pem` and `terms-mac.secret` (mode 0600), and the client says `Your desktop has no keyring, so the key is a file. A backup of your home folder holds it.` |
+| `~/.config/sleutel-client/terms.json` | the terms, the settings and which Sleutel it is paired with, under the MAC |
+| `~/.local/state/sleutel-client/log.jsonl` | the local log |
+| `~/.local/state/sleutel-client/` | the lock that keeps the client to one run per user, the mark of a running command |
+| `~/Sleutel` | the folder commands start in (they can reach everything you can, not only that folder) |
+| `~/.local/share/applications/io.github.ivenge.sleutel.desktop` | by which your desktop knows the client |
+| `~/.config/autostart/sleutel-client.desktop` | while **Start the client when I sign in** is on (it is, by default) |
+
+## Building
+
+`clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz` and `sleutel-sign`
+in `clients/dist`, the same bytes every time from the same commit (no cgo, `-trimpath`, `-buildvcs=false`, fixed
+`-ldflags`, archives with the commit's time). It needs Go 1.24 and nothing else. It stops when a release binary holds
+the test hook: `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
+`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read.
+
+The client's dependencies are pure Go, BSD licensed: `golang.org/x/sys`, `github.com/godbus/dbus/v5` (the Secret
+Service, notifications, the tray), `github.com/jezek/xgb` (the X server), `golang.org/x/image` with the Go Mono font
+(the text of the client's own windows) and `golang.org/x/text`, which it needs.
+
+The tests: `cd clients/desktop && go vet ./... && go test ./...` (the tests of the client's own windows start an X
+server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...`; from the repository's root, `node
+--test test/client/*.test.js`. `test/client/linux-commands.test.js` runs the real client end to end: built with the
+test hook (`go build -tags sleutel_testhooks`, which answers the client's questions from files of the test and can set
+its terms; never released), as an unprivileged user (uid 65534, with `setpriv`), under `xvfb-run`, against the API
+started from `api/`. It needs root for that, `setpriv`, `xvfb-run` and `git`, and skips without them.
+
+## Making a release (the owner)
+
+A release is signed with the **release key**, an Ed25519 key pair. Its public half is built into every client, so a
+client can check an update by itself. Its private half is yours alone: make it on your own computer, keep it off
+GitHub and out of every repository, and keep a copy somewhere safe. Whoever has it can sign client releases. Losing it
+means a new client version with a new key.
+
+The first release, `client-v0.1.0`, once:
+
+1. On your own computer: `cd clients/sign && go build && ./sleutel-sign keygen ~/sleutel-release.key`. It prints the
+   public key (`Public key: …`).
+2. Put that public key in `clients/desktop/internal/proto/releasekey.go` (`const ReleaseKey = "…"`), and commit it.
+
+Every release (here for 0.1.0):
+
+1. Set `var Version = "0.1.0"` in `clients/desktop/internal/app/app.go` and write `0.1.0` in `clients/VERSION`.
+   This release commit is what makes Paired devices appear in Sleutel's Settings.
+2. `clients/build.sh` (on a clean checkout of that commit).
+3. `cd clients/dist && ./sleutel-sign manifest 0.1.0 $(date -u +%F) manifest.json sleutel-client-linux-*.tar.gz`, then
+   `./sleutel-sign sign ~/sleutel-release.key manifest.json`, and check it with
+   `./sleutel-sign verify <the public key> manifest.json --files`.
+4. Tag the commit `client-v0.1.0` and push the tag. On GitHub, make a release for that tag and upload
+   `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz`, `manifest.json` and `manifest.json.sig`.
+   The Linux client needs no other signature; Windows and macOS builds come later, with their own signing.
+5. Push the release commit to main. Servers that update themselves pick it up; a server with a paired device installs
+   only signed commits (main README: Paired devices, updates).
+
+Builds are reproducible, so anyone can check that a release's files are the ones `clients/build.sh` makes from its tag.

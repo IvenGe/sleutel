@@ -1,0 +1,195 @@
+package store
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"sleutel/client/internal/terms"
+)
+
+// ChangedText is what the client says when its terms were changed by another program (§2.8).
+const ChangedText = "The Sleutel client's terms were changed by another program, so everything is off and Sleutel is paused. Set the terms again if that was you."
+
+// Pairing is what the client keeps of the server it is paired with (the key is in the keyring).
+type Pairing struct {
+	Origin string `json:"origin"`
+	Device string `json:"device"`
+	Name   string `json:"name"`
+	Paired int64  `json:"paired"`
+	KeyAt  int64  `json:"keyAt"`
+}
+
+// State is what the protected file holds: the terms and settings, and the pairing.
+type State struct {
+	Terms   terms.File `json:"terms"`
+	Pairing *Pairing   `json:"pairing,omitempty"`
+}
+
+// A Store keeps the State in <config>/terms.json under an HMAC-SHA256 whose key is in the keyring.
+type Store struct {
+	P       Paths
+	Keyring Keyring
+
+	mu      sync.Mutex
+	last    [32]byte // the sha256 of the last file this client wrote
+	removed bool     // uninstalled: the client keeps nothing more
+}
+
+func (s *Store) gone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removed
+}
+
+func Open(p Paths, k Keyring) *Store { return &Store{P: p, Keyring: k} }
+
+func (s *Store) file() string { return filepath.Join(s.P.Config, "terms.json") }
+
+type sealed struct {
+	State json.RawMessage `json:"state"`
+	MAC   string          `json:"mac"`
+}
+
+func (s *Store) macKey(make bool) ([]byte, error) {
+	k, err := s.Keyring.Get(TermsMAC)
+	if errors.Is(err, ErrNoSecret) && make {
+		k = make32()
+		err = s.Keyring.Set(TermsMAC, k)
+	}
+	return k, err
+}
+
+func make32() []byte {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func mac(key, body []byte) string {
+	m := hmac.New(sha256.New, key)
+	m.Write(body)
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// Load reads the state. A file that another program changed (a MAC that does not hold, no MAC, not readable, gone
+// after the client kept one) gives every kind Off and paused, with the text that says so; the pairing is kept when it
+// can be read, so that the device can still be unpaired.
+func (s *Store) Load() (State, string, error) {
+	b, err := os.ReadFile(s.file())
+	key, kerr := s.macKey(false)
+	if kerr != nil && !errors.Is(kerr, ErrNoSecret) {
+		return State{}, "", kerr
+	}
+	if os.IsNotExist(err) {
+		if key == nil {
+			return State{Terms: terms.Defaults()}, "", nil // a first start
+		}
+		return State{Terms: terms.Defaults().Off()}, ChangedText, nil
+	}
+	if err != nil {
+		return State{}, "", err
+	}
+	var sl sealed
+	var st State
+	ok := json.Unmarshal(b, &sl) == nil && json.Unmarshal(sl.State, &st) == nil
+	if ok && key != nil && hmac.Equal([]byte(mac(key, sl.State)), []byte(sl.MAC)) {
+		st.Terms.Terms.Cloned = false
+		s.mu.Lock()
+		s.last = sha256.Sum256(b)
+		s.mu.Unlock()
+		return st, "", nil
+	}
+	out := State{Terms: terms.Defaults().Off()}
+	if ok {
+		out.Pairing = st.Pairing
+	}
+	return out, ChangedText, nil
+}
+
+// Save writes the state with its MAC, whole, and remembers it as the client's own write.
+func (s *Store) Save(st State) error {
+	if s.gone() {
+		return nil
+	}
+	st.Terms.Terms.Cloned = false // told by the server, never kept
+	key, err := s.macKey(true)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	b, _ := json.Marshal(sealed{State: body, MAC: mac(key, body)})
+	if err := os.MkdirAll(s.P.Config, 0o700); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.last = sha256.Sum256(b)
+	return writeFile(s.file(), b)
+}
+
+// ours says whether the terms file is the one this client wrote last.
+func (s *Store) ours() bool {
+	b, err := os.ReadFile(s.file())
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sha256.Sum256(b) == s.last
+}
+
+func (s *Store) mark() string { return filepath.Join(s.P.State, "running") }
+
+// Mark notes that a job runs, so that a client that ends meanwhile starts paused, even before it reaches the server.
+func (s *Store) Mark(job string) error {
+	if s.gone() {
+		return nil
+	}
+	if err := os.MkdirAll(s.P.State, 0o700); err != nil {
+		return err
+	}
+	return writeFile(s.mark(), []byte(job))
+}
+
+// Unmark: no job runs.
+func (s *Store) Unmark() { os.Remove(s.mark()) }
+
+// Marked says whether the mark of a running job is there, and of which job.
+func (s *Store) Marked() (string, bool) {
+	b, err := os.ReadFile(s.mark())
+	return strings.TrimSpace(string(b)), err == nil
+}
+
+// Remove deletes everything the client keeps: the keys (in the keyring too), the terms, the log, the marks and the
+// .desktop files. It gives what it could not remove.
+func (s *Store) Remove() []string {
+	s.mu.Lock()
+	s.removed = true
+	s.mu.Unlock()
+	var left []string
+	for _, n := range Secrets {
+		if err := s.Keyring.Delete(n); err != nil {
+			left = append(left, "the "+n+" in your "+s.Keyring.Kind()+": "+err.Error())
+		}
+	}
+	for _, p := range []string{s.P.Config, s.P.State} {
+		if err := os.RemoveAll(p); err != nil {
+			left = append(left, p+": "+err.Error())
+		}
+	}
+	left = append(left, RemoveDesktopFiles(s.P)...)
+	return left
+}

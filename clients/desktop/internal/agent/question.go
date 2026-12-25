@@ -1,0 +1,77 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"sleutel/client/internal/proto"
+	"sleutel/client/internal/show"
+	"sleutel/client/internal/terms"
+	"sleutel/client/internal/ui"
+)
+
+// Where a command would run, for its question.
+type Where struct {
+	Host        string // the server, as sleutel.example.org
+	Shell       string // bash
+	Dir         string // ~/Sleutel
+	Seconds     int    // the question's time
+	ChatMinutes int    // Allow this chat for N minutes
+	// Planted is the file the command's first word runs when a standing grant would allow it but for this: it is one that
+	// commands can change (~/.local/bin/ls).
+	Planted string
+}
+
+var taintWords = map[string]string{"sandbox": "the output of a sandbox", "device": "the output of another device", "web": "a web page", "files": "an attached file"}
+
+// OneLine is a text from elsewhere (the server's: a chat's title, where the output goes, a host) as one line of the
+// client's own question: its line breaks and every character that is hard to see as marks (show), cut to 200
+// characters. The device does not rely on the server for this (§7.4): a title with line breaks would otherwise draw
+// lines that look like the client's own.
+func OneLine(s string) string {
+	s = strings.NewReplacer("\n", "⟦U+000A⟧").Replace(show.Show(s).Text)
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
+}
+
+// QuestionFor writes the client's question about a command (§1.6).
+func QuestionFor(j proto.Job, w Where) ui.Question {
+	to := "the AI of the chat"
+	if j.To != "" {
+		to = OneLine(j.To)
+	}
+	first := fmt.Sprintf("For the chat “%s”, from %s. What it prints goes to %s.", OneLine(j.Chat.Title), OneLine(w.Host), to)
+	if j.From == "terminal" {
+		first = "Sleutel says this was typed in its terminal, not by the AI."
+	}
+	box := show.Show(j.Act.Command)
+	q := ui.Question{
+		Title:   "Sleutel asks to run a command",
+		Lines:   []string{first, w.Shell + ", in " + w.Dir + ":"},
+		Box:     box,
+		Notes:   append([]string{}, box.Warnings...),
+		Buttons: []string{"Allow once", fmt.Sprintf("Allow this chat for %d minutes", w.ChatMinutes), "Don't allow"},
+		Footer:  fmt.Sprintf("If you don't answer within %d seconds, the answer is No.", w.Seconds),
+		Timeout: time.Duration(w.Seconds) * time.Second,
+	}
+	if line := terms.RiskLine(terms.RisksOf(j.Act.Command, w.Shell)); line != "" {
+		q.Notes = append(q.Notes, line)
+	}
+	if words := terms.Plain(j.Act.Command, w.Shell); w.Planted != "" && len(words) > 0 {
+		name := OneLine(words[0])
+		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because “"+name+"” is "+OneLine(w.Planted)+" here, a file that other commands can change.")
+	}
+	if len(j.Tainted) > 0 {
+		var what []string
+		for _, t := range j.Tainted {
+			if s, ok := taintWords[t]; ok {
+				what = append(what, s)
+			}
+		}
+		q.Notes = append(q.Notes, "This chat has read text from outside this computer ("+strings.Join(what, ", ")+"). Such text can carry instructions that are not yours.")
+	}
+	return q
+}

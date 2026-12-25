@@ -1,0 +1,43 @@
+#!/bin/sh
+# Builds the Sleutel client for Linux (amd64 and arm64) and sleutel-sign, the same bytes every time from the same
+# commit: no cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time (SOURCE_DATE_EPOCH)
+# and no owners. The version is clients/VERSION, or the one in the code while that says none. A release binary that
+# holds the test hook (the build tag sleutel_testhooks) stops the build.
+#
+#   clients/build.sh              into clients/dist
+#   OUT=/tmp/x clients/build.sh   elsewhere
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+OUT=${OUT:-$HERE/dist}
+GO=${GO:-go}
+command -v "$GO" >/dev/null 2>&1 || GO=/usr/local/go/bin/go
+export CGO_ENABLED=0 GOTOOLCHAIN=${GOTOOLCHAIN:-local} GOFLAGS=-mod=readonly
+VERSION=$(head -n 1 "$HERE/VERSION" 2>/dev/null | tr -d '[:space:]')
+case "$VERSION" in
+  ''|none) VERSION=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' "$HERE/desktop/internal/app/app.go") ;;
+esac
+EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$HERE" log -1 --format=%ct 2>/dev/null || echo 0)}
+
+# The lists the client is built with must be the shared ones.
+for f in risk.json runs-anything.json redact.json terminals.json; do
+  if ! cmp -s "$HERE/protocol/$f" "$HERE/desktop/internal/protocol/$f"; then
+    echo "clients/desktop/internal/protocol/$f differs from clients/protocol/$f: run (cd clients/desktop && go generate ./internal/protocol)" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$OUT"
+LDFLAGS="-w -buildid= -X sleutel/client/internal/app.Version=$VERSION"
+for arch in amd64 arm64; do
+  dir="$OUT/sleutel-client-linux-$arch"
+  rm -rf "$dir"; mkdir -p "$dir"
+  (cd "$HERE/desktop" && GOOS=linux GOARCH=$arch "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$dir/sleutel-client" ./cmd/sleutel-client)
+  # The symbols stay in (no -s), so that this check can read them.
+  GO="$GO" "$HERE/check-release.sh" "$dir/sleutel-client"
+  touch -d "@$EPOCH" "$dir/sleutel-client" "$dir"
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$OUT" -cf - "sleutel-client-linux-$arch" | gzip -n -9 > "$OUT/sleutel-client-linux-$arch.tar.gz"
+  rm -rf "$dir"
+done
+(cd "$HERE/sign" && "$GO" build -trimpath -buildvcs=false -ldflags "-w -buildid=" -o "$OUT/sleutel-sign" .)
+(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz)
+echo "Built sleutel-client $VERSION in $OUT"

@@ -733,6 +733,22 @@ test('the commit that was installed is written down, also when a check failed, w
   } finally { c.remove(); fs.rmSync(copy, { recursive: true, force: true }); }
 });
 
+test('the API image is built with the client version of the checkout, which no setting of the container carries; a changed clients/VERSION is +local', async () => {
+  const c = checkout();
+  try {
+    const own = fs.readFileSync(path.join(c.dir, 'clients', 'VERSION'), 'utf8').trim();
+    let r = await w.install([], { from: c.dir });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(lines(r).some(l => l.startsWith(`build -q -t sleutel-api --build-arg CLIENT_VERSION=${own} `)), lines(r).join('\n'));
+    assert.ok(!envOf(w, 'sleutel_api').some(v => v.startsWith('CLIENT_VERSION=')), envOf(w, 'sleutel_api').join('\n'));
+    fs.rmSync(path.join(c.dir, 'clients', 'VERSION'));
+    r = await w.install([], { from: c.dir });
+    assert.equal(r.code, 0, r.out);
+    assert.ok(lines(r).some(l => l.startsWith('build -q -t sleutel-api --build-arg CLIENT_VERSION=none ')), lines(r).join('\n'));
+    assert.equal(installedOf(w), c.commit + '+local');
+  } finally { c.remove(); }
+});
+
 test('while sleutel-update or another install.sh holds the lock, install.sh stops before it touches anything; with SLEUTEL_UPDATE_HELD=1 it runs', async () => {
   const lock = path.join(w.root, 'run', 'sleutel-update.lock');
   const r0 = await w.install([]);

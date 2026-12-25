@@ -9,7 +9,9 @@
 const http = require('http');
 const https = require('https');
 const dns = require('dns');
+const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const readConfig = require('./lib/config');
 const { createBodyReader, createRouter, listener } = require('./lib/http');
@@ -33,6 +35,7 @@ const createClaudeRoute = require('./lib/claude-route');
 const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
 const createTrash = require('./lib/trash');
+const createPaired = require('./lib/paired');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -76,6 +79,19 @@ const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: co
 const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
 const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent: spend.add });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
+// Paired devices (DESIGN device-control): computers and phones whose Sleutel client asks this server for jobs at
+// /api/client/ (no sign-in there: each request is signed by the device's key) and that the page uses through
+// /api/paired/. The version of the client that this checkout names is clients/VERSION next to the API (in the image of
+// install.sh, /clients/VERSION, which api/Dockerfile writes from the build argument CLIENT_VERSION), and none where
+// there is no such file or it names no version. The limits: pairing codes per
+// account an hour, acts per device and per account a minute, pairing tries and failed signatures a minute for the whole
+// server (the guard) and per caller address (a help: an address can be made up by whoever reaches the server directly).
+const clientVersion = (() => {
+  try { const v = fs.readFileSync(path.join(__dirname, '..', 'clients', 'VERSION'), 'utf8').trim(); return /^(none|\d+\.\d+\.\d+)$/.test(v) ? v : 'none'; } catch { return 'none'; }
+})();
+const paired = createPaired({ dataDir: config.dataDir, files, mayEnter: auth.mayEnter, record: audit.record, now, random: n => crypto.randomBytes(n), log,
+  later: (fn, ms) => setTimeout(fn, ms), cancelLater: t => clearTimeout(t), clientVersion,
+  limits: createPaired.limitsOf(createLimiter, now) });
 
 // The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
 // collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the
@@ -91,10 +107,11 @@ if (!collect) log('the garbage of large bodies is left to the collector of garba
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles]) for (const route of part.routes) router.add(...route);
-// What is answered without signing in is decided here, in plain sight: the pages of shared chats, nothing else.
+for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles, paired]) for (const route of part.routes) router.add(...route);
+// What is answered without signing in is decided here, in plain sight: the pages of shared chats, and the requests of
+// paired devices (/api/client/, each signed by the device's own key), nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody, { collect }), findRoute: router.find, publicPages: [shares.publicPage],
-  takesBytes: router.takesBytes });
+  takesBytes: router.takesBytes, clientGate: paired.clientGate });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
 // 60), and 30 lists of models, which the page asks for when it loads.
@@ -108,6 +125,8 @@ const tookBack = shares.dropDeleted(accounts.dirs(), accounts.at);
 if (tookBack) log(`took back ${tookBack} shared link${tookBack === 1 ? '' : 's'} of chats that were deleted before`);
 // The clean-up of the trash: once now, before anyone can list it; then from the interval below.
 trash.cleanUp();
+// The count of paired devices that the server's updater reads (update.sh), as the index of paired devices says.
+paired.start();
 // Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), the clean-up of the trash once its hour
 // has come (also with NO_SCHEDULER: that stops the tasks, not the trash), and the shared links a delete could not take
 // back yet (shares.retry).
@@ -117,7 +136,9 @@ setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });
 http.createServer(listener(handle, log)).listen(config.port, () => {
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
-  // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour.
+  // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour. In the same
+  // hour, paired devices unseen for 180 days are unpaired (paired.sweep).
   chatFiles.sweep().catch(e => log(e));
-  setInterval(() => chatFiles.sweep().catch(e => log(e)), 3600e3);
+  paired.sweep();
+  setInterval(() => { chatFiles.sweep().catch(e => log(e)); paired.sweep(); }, 3600e3);
 });

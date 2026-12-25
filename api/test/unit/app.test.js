@@ -8,7 +8,8 @@ const { fakeRes } = require('./fakes');
 
 // seen: what was called, in order. routes: 'METHOD /path' -> handler. bytes: the 'METHOD /path' of the routes that
 // take raw bytes (router option {bytes: true}); without it createApp gets no takesBytes, as before.
-function setup({ signedIn = true, routes = {}, bytes } = {}) {
+// gate: give a client gate (paired devices: /api/client/*, answered before signing in); it records what it got.
+function setup({ signedIn = true, routes = {}, bytes, gate } = {}) {
   const seen = [], s = { signedIn };
   const page = { under: '/share/', serve: (res, pathname) => { seen.push('public page ' + pathname); res.writeHead(200, {}); res.end('<html>'); } };
   const handle = createApp({
@@ -18,6 +19,7 @@ function setup({ signedIn = true, routes = {}, bytes } = {}) {
     findRoute: (method, path) => { seen.push(`route ${method} ${path}`); const handler = routes[`${method} ${path}`]; return handler ? { handler, match: [path] } : null; },
     publicPages: [page],
     ...(bytes ? { takesBytes: (method, path) => { seen.push(`bytes? ${method} ${path}`); return bytes.includes(`${method} ${path}`); } } : {}),
+    ...(gate ? { clientGate: { under: '/client/', handle: ctx => { seen.push(`client ${ctx.method} ${ctx.path} ${ctx.pathname}`); gate.got = ctx; return ctx.reply(200, { client: true }); } } } : {}),
   });
   const ask = async (method, url, { headers = {}, body } = {}) => { const res = fakeRes(); const out = await handle({ method, url, headers, body }, res); return { res, out, json: res.text && res.text[0] === '{' ? JSON.parse(res.text) : undefined }; };
   return { seen, s, ask };
@@ -166,4 +168,61 @@ test('a request line that is no address at all is a bad request, for anyone, and
   }
   assert.equal((await ask('POST', '//', { headers: JSON_HEADERS })).res.status, 400);
   assert.deepEqual(seen, []);
+});
+
+/* ---------------- paired devices: the client gate (DESIGN device-control 3.5, 3.9) ---------------- */
+
+test('/api/client/* is handled before sign-in, and every other route still needs Cloudflare Access', async () => {
+  const gate = {}, { ask, seen } = setup({ signedIn: false, gate, routes: { 'GET /paired': ({ reply }) => reply(200, {}) } });
+  for (const [method, url] of [['POST', '/api/client/poll'], ['POST', '/api/client/pair'], ['GET', '/api/client/version'], ['POST', '/api/client/result?x=1']]) {
+    const r = await ask(method, url, { headers: JSON_HEADERS });
+    assert.equal(r.res.status, 200, url); assert.deepEqual(r.json, { client: true });
+  }
+  assert.deepEqual(seen, ['client POST /client/poll /api/client/poll', 'client POST /client/pair /api/client/pair', 'client GET /client/version /api/client/version', 'client POST /client/result /api/client/result'],
+    'nobody was asked who they are, no account was opened, no route looked up');
+  seen.length = 0;
+  for (const url of ['/api/paired', '/api/paired/act', '/api/clientx/poll', '/api/client', '/api/sync', '/client']) {
+    const r = await ask('GET', url);
+    assert.equal(r.res.status, 401, url); assert.equal(r.json.error, 'Not signed in through Cloudflare Access');
+  }
+  assert.deepEqual(seen, Array(6).fill('who'), 'everything else asks who is calling first');
+  // What the gate gets: the request, the answer, the path without and with /api, a way to read the body (with its
+  // bytes for a signature) and to answer, and the caller's browser and address.
+  const { ask: again } = setup({ signedIn: false, gate });
+  await again('POST', '/api/client/poll', { headers: { ...JSON_HEADERS, 'cf-connecting-ip': '203.0.113.9', 'user-agent': 'sleutel-client/0.1.0 (linux)' }, body: { a: 1 } });
+  assert.deepEqual(Object.keys(gate.got), ['req', 'res', 'method', 'path', 'pathname', 'body', 'reply', 'ua', 'addr']);
+  assert.equal(gate.got.addr, '203.0.113.9'); assert.equal(gate.got.ua, 'sleutel-client/0.1.0 (linux)');
+  assert.deepEqual(await gate.got.body(), { a: 1 });
+  // Without a gate the API is as it was: /api/client/* needs signing in like everything else.
+  const { ask: none, seen: whom } = setup({ signedIn: false });
+  assert.equal((await none('POST', '/api/client/poll', { headers: JSON_HEADERS })).res.status, 401);
+  assert.deepEqual(whom, ['who']);
+});
+
+test('only /api/client/* is answered without a sign-in: /client/* without /api needs one, as before paired devices', async () => {
+  const { ask, seen } = setup({ signedIn: false, gate: {} });
+  for (const [method, url] of [['GET', '/client/version'], ['POST', '/client/poll'], ['POST', '/client/pair'], ['GET', '/apiclient/version']]) {
+    assert.equal((await ask(method, url, { headers: JSON_HEADERS, body: {} })).res.status, 401, method + ' ' + url);
+  }
+  assert.deepEqual(seen.filter(x => x.startsWith('client ')), [], 'the gate saw none of them');
+});
+
+test('a GET to /api/client/version needs no x-sleutel header; a POST does', async () => {
+  const gate = {}, { ask, seen } = setup({ signedIn: false, gate });
+  assert.equal((await ask('GET', '/api/client/version')).res.status, 200);
+  for (const headers of [{}, { 'x-sleutel': '1' }, { 'content-type': 'application/json' }, { 'x-sleutel': '1', 'content-type': 'text/plain' }, { 'x-sleutel': '1', 'content-type': 'application/octet-stream' }]) {
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const r = await ask(method, '/api/client/poll', { headers });
+      assert.equal(r.res.status, 403, method + ' ' + JSON.stringify(headers)); assert.deepEqual(r.json, { error: 'Missing X-Sleutel header' });
+    }
+  }
+  assert.deepEqual(seen, ['client GET /client/version /api/client/version'], 'a refused request reaches nothing');
+  assert.equal((await ask('POST', '/api/client/poll', { headers: JSON_HEADERS })).res.status, 200);
+});
+
+test('the health check and the public pages still come first, also with a client gate', async () => {
+  const gate = {}, { ask, seen } = setup({ signedIn: false, gate });
+  assert.equal((await ask('GET', '/api/health')).res.status, 200);
+  assert.equal((await ask('GET', '/share/abc')).res.status, 200);
+  assert.deepEqual(seen, ['public page /share/abc']);
 });

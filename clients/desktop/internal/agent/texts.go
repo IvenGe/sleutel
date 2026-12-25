@@ -1,0 +1,57 @@
+package agent
+
+import "fmt"
+
+// The texts of the client (DESIGN device-control §1.3, §1.8, §1.11, §1.12, §2.8).
+const (
+	RootText      = "Sleutel client does not run as administrator (or root), because every command it runs would then have those rights. Start it as yourself."
+	RestartText   = "Sleutel client ended while a command was running, so it started paused. Resume it if that was you."
+	UnpairedText  = "This computer was unpaired from Sleutel. Pair it again to use it."
+	StopText      = "Sleutel stopped and is paused on this computer. Resume it in the tray menu."
+	NotPairedText = "This computer is not paired with a Sleutel. In Sleutel: Settings › Computer › Paired devices › Pair a device…, then run: sleutel-client pair <the pairing link> --name <a name for this computer>"
+)
+
+// FirstRun is the client's first-run screen (§1.2).
+func FirstRun() (title string, lines []string) {
+	return "Sleutel client", []string{
+		"This program lets your own Sleutel use this computer, but only as you allow here:",
+		"  · run commands, see the screen, use the mouse and keyboard, or read and write chosen folders;",
+		"  · each of these is off until you turn it on, and you can choose to be asked every time;",
+		"  · a frame shows while Sleutel uses the screen, and Ctrl+Alt+Shift+Esc stops it at once;",
+		"  · everything it does is written in a log that stays on this computer.",
+		"A command that Sleutel runs can do anything you can do. Allow commands only where you would let someone type at this computer.",
+	}
+}
+
+// ClonedText is said when two programs answer with this computer's key.
+func ClonedText(name string) string {
+	return fmt.Sprintf("Two programs answer as “%s”. Its key may have been copied. Unpair it, then pair it again.", name)
+}
+
+// NotReachedText is said when the device unpaired itself but could not tell the server.
+func NotReachedText(name string) string {
+	return fmt.Sprintf("Sleutel could not be reached. Unpair “%s” there too: Settings › Computer › Paired devices.", name)
+}
+
+// PairQuestion is the client's own question before it pairs (§1.3).
+func PairQuestion(host string) (title, line string) {
+	return fmt.Sprintf("Pair this computer with %s?", host), "Sleutel there can then ask to use this computer. Everything stays off until you turn it on here."
+}
+
+var reasonWords = map[string]string{
+	"off":       "running commands is off",
+	"paused":    "Sleutel is paused here",
+	"cloned":    "two programs answer with this computer's key",
+	"bad-job":   "this client does not know that job",
+	"no-screen": "this client cannot see the screen yet",
+	"no-input":  "this client cannot use the mouse and keyboard yet",
+	"expired":   "the job came too late",
+}
+
+// EscapedText is said when a program that a command started ended that command's sentinel (§2.8).
+const EscapedText = "A program that a Sleutel command started stopped the client from following that command, so the client paused: what the command started may run where the client cannot see it. Resume it if that was you."
+
+// LeftText is said when a run of the client starts and finds programs that the commands of an earlier run left running.
+func LeftText(n int) string {
+	return fmt.Sprintf("Programs that Sleutel commands started before the client last ended still run (%d), so it started paused. End them in the tray, or resume it once they are done.", n)
+}

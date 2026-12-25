@@ -57,6 +57,19 @@ test('a body over the limit fails with 413 once it has come in whole, and is not
   assert.deepEqual(await ok, { a: '12' });
 });
 
+test('a route may take less than the limit of every body: max refuses a longer one with 413, and never raises the limit', async () => {
+  const small = fakeReq(); small.headers = { 'content-length': '40' };
+  const got = createBodyReader(1000)(small, null, { max: 20 });
+  small.emit('data', Buffer.from('{"a":"' + 'x'.repeat(30) + '"}')); small.emit('end');
+  await assert.rejects(got, e => { assert.equal(e.code, 413); return true; });
+  const fits = fakeReq(), ok = createBodyReader(1000)(fits, null, { max: 20 });
+  fits.emit('data', Buffer.from('{"a":"12"}')); fits.emit('end');
+  assert.deepEqual(await ok, { a: '12' });
+  const over = fakeReq(), more = createBodyReader(10)(over, null, { max: 1000 });
+  over.emit('data', Buffer.from('{"a":"123456789"}')); over.emit('end');
+  await assert.rejects(more, e => e.code === 413, 'the limit of every body still holds');
+});
+
 test('a body that is JSON but no object fails with 400: no route has to deal with null, a list, a text or a number', async () => {
   for (const text of ['null', '[]', '[{"a":1}]', '"text"', '12', 'true', 'false', '0']) {
     const req = fakeReq(), got = createBodyReader(1000)(req);
@@ -257,4 +270,23 @@ test('a body of a known length is gathered into one buffer as it comes; one that
   const got2 = createBodyReader(1000)(more);
   more.emit('data', Buffer.from('{"a"')); more.emit('data', Buffer.from(':1}')); more.emit('end');
   assert.deepEqual(await got2, { a: 1 });
+});
+
+test('a body can be read with its bytes as they came, for a route that checks a signature over them (paired devices)', async () => {
+  const req = fakeReq(), got = createBodyReader(1000)(req, null, { raw: true }), sent = Buffer.from('{ "a" : 1,\n "t":"\\u00e9 é" }');
+  req.emit('data', sent.subarray(0, 5)); req.emit('data', sent.subarray(5)); req.emit('end');
+  const { body, bytes } = await got;
+  assert.deepEqual(body, { a: 1, t: 'é é' });
+  assert.ok(Buffer.isBuffer(bytes)); assert.ok(bytes.equals(sent), 'the bytes as sent, not the JSON written again');
+  const none = fakeReq(), empty = createBodyReader(1000)(none, null, { raw: true });
+  none.emit('end');
+  const e = await empty;
+  assert.deepEqual(e.body, {}); assert.equal(e.bytes.length, 0);
+  const named = fakeReq(); named.headers = { 'content-length': String(sent.length) };
+  const whole = createBodyReader(1000)(named, null, { raw: true });
+  named.emit('data', sent); named.emit('end');
+  assert.ok((await whole).bytes.equals(sent), 'also when the length was named');
+  const plain = fakeReq(), p = createBodyReader(1000)(plain);
+  plain.emit('data', sent); plain.emit('end');
+  assert.deepEqual(await p, { a: 1, t: 'é é' }, 'without the option, the body alone as before');
 });

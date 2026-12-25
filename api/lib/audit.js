@@ -1,6 +1,6 @@
 'use strict';
 // The sandbox log: per user, a file with one line for every command that ran in their sandbox and for every time
-// a sandbox was stopped, so they can see afterwards what was done on the server in their name. Here: what is
+// a sandbox was stopped, and one for every job a paired device did, so they can see afterwards what was done in their name. Here: what is
 // written down, keeping the file from growing without end, reading it back, taking the commands out when the user
 // turns encryption on, and the routes /sandbox/audit. Not here: passing the requests on to the runner (sandbox.js).
 const fs = require('fs');
@@ -18,6 +18,38 @@ const ENTRIES = {
     if (status !== 200) e.error = String(j.error || status).slice(0, 300);
     else if (j.setup === 'failed') e.error = 'setup failed with exit code ' + j.code;
     else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: j.blocked, killed: (j.disk && j.disk.killed) || undefined });
+    return e;
+  },
+  // Paired devices (paired.js): a line for each job when it ended, and for pairing, confirming, cancelling, renaming,
+  // unpairing, a new key, two programs with one key, a restart during a job and Pause all. fwd: { dev, name, chat, private,
+  // act, result } or { dev, name, event, more }. Typed text is never written, only its length; the command only while
+  // encryption is off and the chat is not private; the id of a private chat never.
+  paired(fwd, status, buf, locked) {
+    const e = {};
+    if (fwd.dev) e.dev = String(fwd.dev).slice(0, 40);
+    if (fwd.name) e.name = String(fwd.name).slice(0, 60);
+    if (fwd.event) {
+      e.do = String(fwd.event).slice(0, 30);
+      for (const [k, v] of Object.entries(fwd.more || {})) if (['osText', 'why', 'by', 'on', 'jobs'].includes(k) && v !== undefined && v !== '') e[k] = typeof v === 'string' ? v.slice(0, 60) : v;
+      return e;
+    }
+    const act = fwd.act || {}, r = fwd.result || {}, out = r.output || {};
+    e.chat = fwd.private ? 'private' : (typeof fwd.chat === 'string' ? fwd.chat.slice(0, 64) : undefined);
+    e.do = typeof act.do === 'string' ? act.do.slice(0, 30) : undefined;
+    if (act.do === 'run' && !fwd.private && !locked()) e.cmd = String(act.command || '').slice(0, 2000);
+    if (act.do === 'batch' && Array.isArray(act.steps)) {
+      e.acts = act.steps.slice(0, 50).map(s => String((s && s.do) || '').slice(0, 30));
+      const typed = act.steps.reduce((n, s) => n + (s && s.do === 'type' && typeof s.text === 'string' ? [...s.text].length : 0), 0);
+      if (typed) e.typed = typed;
+    }
+    e.status = typeof r.status === 'string' ? r.status : undefined;
+    if (r.decision) e.decision = r.decision;
+    if (r.reason) e.reason = r.reason;
+    if (Number.isSafeInteger(out.exit)) e.exit = out.exit;
+    if (Number.isSafeInteger(out.ms)) e.ms = out.ms;
+    if (out.timedOut) e.timedOut = true;
+    if (out.left) e.left = out.left;
+    if (r.image && Number.isSafeInteger(r.image.w) && typeof r.image.data === 'string') { e.px = [r.image.w, r.image.h]; e.kb = Math.round(r.image.data.length * 3 / 4 / 1024); }
     return e;
   },
 };

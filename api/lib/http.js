@@ -20,6 +20,8 @@ function send(res, code, obj) {
 // collect(): collects the garbage of the process, called when a body of at least collectFrom bytes is let go (a quarter
 // of the limit), before a paused one goes on: what that body left (its bytes, its text, what was parsed and written of
 // it) is then gone before the next one comes in, whatever the collector of garbage would have waited for by itself.
+// readBody(req, res, {raw: true}) gives {body, bytes}: the body and the bytes it came as, for a route that checks a
+// signature over them (paired devices, paired.js). Those bytes are kept until the route lets go of them.
 function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, collect = null, collectFrom = Math.ceil(maxBytes / 4) } = {}) {
   let held = 0;
   const reading = new Set(), waiting = [];      // the bodies under way, and those paused, oldest first
@@ -33,7 +35,9 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, c
       return;
     }
   };
-  const reader = function readBody(req, res) {
+  // max: a route may take less than the limit of every body (one anyone may send, not signed in: a pairing of a device).
+  const reader = function readBody(req, res, { raw = false, max = maxBytes } = {}) {
+    const limit = Math.min(max, maxBytes);
     const e = { req, mine: 0, paused: false, done: false };
     reading.add(e);
     const free = () => {
@@ -56,13 +60,13 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, c
       // length as it comes: its pieces go as they are copied, so a body of 40 MB is not held as pieces and as their
       // concatenation at once. A piece past that length (a caller that named too little) goes on in pieces.
       const named = Number(req.headers && req.headers['content-length']);
-      let whole = Number.isSafeInteger(named) && named > 0 && named <= maxBytes ? Buffer.allocUnsafe(named) : null, filled = 0;
+      let whole = Number.isSafeInteger(named) && named > 0 && named <= limit ? Buffer.allocUnsafe(named) : null, filled = 0;
       // A body over the limit is read to its end without being kept. Cutting the connection there would be quicker,
       // but a caller that is still sending then sees a lost connection and never the answer that says why.
       req.on('data', c => {
-        if (size < maxBytes) hold(Math.min(c.length, maxBytes - size));      // what is kept, or what came before the limit
+        if (size < limit) hold(Math.min(c.length, limit - size));      // what is kept, or what came before the limit
         size += c.length;
-        if (size > maxBytes) { chunks = null; whole = null; return; }
+        if (size > limit) { chunks = null; whole = null; return; }
         if (whole && filled + c.length <= whole.length) { c.copy(whole, filled); filled += c.length; return; }
         if (whole) { chunks.push(whole.subarray(0, filled)); whole = null; }
         chunks.push(c);
@@ -70,16 +74,17 @@ function createBodyReader(maxBytes, { budget = maxBytes, later = setImmediate, c
       req.on('end', () => {
         later(free);
         if (!chunks) return reject(Object.assign(new Error('too large'), { code: 413 }));
-        let body = {};
+        let body = {}, kept = null;
         // the bytes go before the text is parsed: a body of 40 MB is not held three times while it is
-        const text = () => {      // the text of the body; its bytes are let go before it is parsed
+        const text = () => {      // the text of the body; its bytes are let go before it is parsed (unless raw asks for them)
           const bytes = whole ? whole.subarray(0, filled) : chunks.length ? Buffer.concat(chunks) : null;
           whole = null; chunks = [];
+          if (raw) kept = bytes || Buffer.alloc(0);
           return bytes && bytes.length ? bytes.toString('utf8') : '';
         };
         try { const t = text(); if (t) body = JSON.parse(t); } catch { return reject(Object.assign(new Error('bad json'), { code: 400 })); }
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reject(Object.assign(new Error('The body has to be a JSON object.'), { code: 400 }));
-        resolve(body);
+        resolve(raw ? { body, bytes: kept } : body);
       });
       req.on('error', err => { free(); reject(err); });
     });

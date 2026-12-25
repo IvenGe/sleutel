@@ -1,0 +1,119 @@
+{
+ "about": "What a device hides in command output (redact.json, DESIGN device-control §5.4): out is the output as it leaves the device, hidden how many values were hidden (output.hidden).",
+ "cases": [
+  {
+   "name": "a private key block between other lines",
+   "text": "before\n-----BEGIN OPENSSH PRIVATE\u0020KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\nAAAAAAAAAAAAAAAA\n-----END OPENSSH PRIVATE\u0020KEY-----\nafter",
+   "out": "before\n[hidden on the device: looks like a private key]\nafter",
+   "hidden": 1
+  },
+  {
+   "name": "an RSA private key without its end line",
+   "text": "key:\n-----BEGIN RSA PRIVATE\u0020KEY-----\nMIIEowIBAAKCAQEA1234567890abcdef\nmore",
+   "out": "key:\n[hidden on the device: looks like a private key]",
+   "hidden": 1
+  },
+  {
+   "name": "a public key stays",
+   "text": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----",
+   "out": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----",
+   "hidden": 0
+  },
+  {
+   "name": "a PuTTY key file",
+   "text": "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPrivate-Lines: 1\nAAAAIQ\nPrivate-MAC: 0a1b2c3d\nrest",
+   "out": "[hidden on the device: looks like a private key]\nrest",
+   "hidden": 1
+  },
+  {
+   "name": "a GitHub token in a sentence",
+   "text": "the token is ghp\u005fa1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 for now",
+   "out": "the token is [hidden on the device: looks like a token] for now",
+   "hidden": 1
+  },
+  {
+   "name": "a fine-grained GitHub token",
+   "text": "github\u005fpat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
+   "out": "[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "a GitLab token",
+   "text": "glpat\u002dxY12zW34vU56tS78rQ90",
+   "out": "[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "a Slack token",
+   "text": "SLACK=xoxb\u002d1234567890-abcdefghij",
+   "out": "SLACK=[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "an AWS access key",
+   "text": "aws_key_id \u0041KIAIOSFODNN7EXAMPLE rest",
+   "out": "aws_key_id [hidden on the device: looks like a token] rest",
+   "hidden": 1
+  },
+  {
+   "name": "a JWT",
+   "text": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+   "out": "Authorization: Bearer [hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "a key of an AI service",
+   "text": "export KEY=sk\u002dant-api03-abcdefghijklmnopqrstuvwx",
+   "out": "export KEY=[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "KEY=value lines: the name stays, the value goes",
+   "text": "DB_PASSWORD=hunter2\nUSER=ann\nAPI_KEY = abc123",
+   "out": "DB_PASSWORD=[hidden on the device: looks like a token]\nUSER=ann\nAPI_KEY = [hidden on the device: looks like a token]",
+   "hidden": 2
+  },
+  {
+   "name": "a quoted value",
+   "text": "export CLIENT_SECRET='abc def ghi'",
+   "out": "export CLIENT_SECRET=[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "a value in JSON",
+   "text": "{\"password\": \"hunter2\", \"user\": \"ann\"}",
+   "out": "{\"password\": [hidden on the device: looks like a token], \"user\": \"ann\"}",
+   "hidden": 1
+  },
+  {
+   "name": "YAML",
+   "text": "db:\n  password: hunter2\n  host: localhost",
+   "out": "db:\n  password: [hidden on the device: looks like a token]\n  host: localhost",
+   "hidden": 1
+  },
+  {
+   "name": "a token in a KEY=value line is hidden once",
+   "text": "GITHUB_TOKEN=ghp\u005fa1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+   "out": "GITHUB_TOKEN=[hidden on the device: looks like a token]",
+   "hidden": 1
+  },
+  {
+   "name": "nothing to hide",
+   "text": "total 12\ndrwxr-xr-x 2 ann ann 4096 Jan  1 12:00 .",
+   "out": "total 12\ndrwxr-xr-x 2 ann ann 4096 Jan  1 12:00 .",
+   "hidden": 0
+  },
+  {
+   "name": "the word password in a sentence stays",
+   "text": "Enter your password below.",
+   "out": "Enter your password below.",
+   "hidden": 0
+  },
+  {
+   "name": "too short to be a token",
+   "text": "ghp_short and AKIA123",
+   "out": "ghp_short and AKIA123",
+   "hidden": 0
+  }
+ ]
+}

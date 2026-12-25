@@ -1,0 +1,44 @@
+{
+ "about": "What a device hides in the output of a command before it leaves (DESIGN device-control §5.4), when Hide what looks like private keys and tokens is on. Each pattern, in this order, over the whole output (KEY=value lines before the shapes of tokens, so a value is hidden once): every match is replaced by marker with {what} filled in, after the text of group keep when it names one (the name of a KEY=value line stays). Read by the Go and Kotlin clients alike; the dialect is the one RE2, Java and JavaScript share (no lookaround, no back-references, no inline flags), flags i and m. A help, not a guarantee: the Terms page says so.",
+ "marker": "[hidden on the device: looks like a {what}]",
+ "patterns": [
+  {
+   "what": "private key",
+   "re": "-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----[\\s\\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----|$)"
+  },
+  {
+   "what": "private key",
+   "re": "PuTTY-User-Key-File-[0-9]+:[\\s\\S]*?(Private-MAC:[ ]*[0-9a-fA-F]+|$)"
+  },
+  {
+   "what": "token",
+   "re": "(\\b[A-Za-z0-9_.-]*(password|passwd|pwd|secret|token|api_?key|apikey|access_?key|private_?key|client_?secret)[A-Za-z0-9_.-]*\"?[ \\t]*[=:][ \\t]*)(\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"']+)",
+   "flags": "i",
+   "keep": 1
+  },
+  {
+   "what": "token",
+   "re": "\\b(gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\\b"
+  },
+  {
+   "what": "token",
+   "re": "\\bglpat-[A-Za-z0-9_-]{20,}"
+  },
+  {
+   "what": "token",
+   "re": "\\bxox[abposr]-[A-Za-z0-9-]{10,}"
+  },
+  {
+   "what": "token",
+   "re": "\\b(AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\\b"
+  },
+  {
+   "what": "token",
+   "re": "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"
+  },
+  {
+   "what": "token",
+   "re": "\\b(sk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})"
+  }
+ ]
+}

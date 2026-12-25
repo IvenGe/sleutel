@@ -10,7 +10,8 @@
 # so a checkout of yours on this server is never touched, and a change in it never stops an update. The newest
 # version is installed only when it follows from the one that runs (its history goes through it). After a force
 # push on GitHub nothing is installed: run bash install.sh by hand in the checkout you choose. A version is installed
-# by the install.sh of that version: with --page when only the page changed (web/ and index.html), and otherwise
+# by the install.sh of that version: with --page when only the page changed (web/ and index.html), not at all when only
+# the Sleutel clients changed (clients/ but for clients/VERSION; it is written down as what runs), and otherwise
 # with the options of INSTALL_ARGS. When install.sh does not end with "Done.", the version that ran before is
 # installed again the same way (by the next run, when this one is stopped on that way back), and the version that
 # failed is not tried again; a newer one is. A version whose install was stopped twice before it ended is not tried
@@ -25,6 +26,11 @@
 #   INSTALL_ARGS  the options install.sh gets for a full install: --no-dev, or none (none). Anything else stops the run.
 #   VERIFY        1: only a version whose signature git verify-commit accepts, with the keys of root, is installed (0)
 #   HTML          the folder nginx serves; the state of the updates goes to sleutel/update.json in it, for the page
+#
+# While a device is paired with this server (README: Paired devices), a run behaves as with VERIFY=1, whatever
+# update.env says: a version without such a signature is not installed, as a new page could use what those devices
+# allow. Whether one is paired, the running API says (docker exec sleutel_api reads paired/count in its data folder);
+# when it cannot be asked, the answer of the last run that could ask it counts (/var/lib/sleutel/update/paired).
 #
 # What the last run found and did is in /var/lib/sleutel/update/status.json; what the last 10 runs said, and what
 # install.sh said in them, is in /var/lib/sleutel/update/runs. While install.sh or another update runs, a run does
@@ -189,6 +195,30 @@ words() {
 
 if [ $MODE = status ]; then show_status; exit 0; fi
 
+# ------------------------------------------------------------------------------------------------ paired devices
+
+# Whether devices are paired with this server (README: Paired devices, updates). The API keeps their number in
+# paired/count of its data folder (api/lib/paired.js), raised before a device can be used and lowered once it is gone.
+# It is read in the running sleutel_api with docker exec, as install.sh asks that container for DEV_EMAIL: no network,
+# and a script that only reads. An API from before paired devices has no paired folder: none is paired. A paired folder
+# without a count is no answer. Each answer is kept in $UPD/paired with its time, and when the API cannot be asked (it
+# is down, Docker is, or it gives no answer), the last one counts. PAIRED: the number, or nothing when none is known;
+# PAIRED_AT: the time of that last answer, when it is the one that counts.
+PAIRED=""; PAIRED_AT=""
+ask_paired() {
+  local out rc=0 n="" at=""
+  out=$(timeout -k 5 30 docker exec sleutel_api sh -c 'd="${DATA_DIR:-/data}/paired"; if [ -f "$d/count" ]; then head -n 1 "$d/count"; elif [ -e "$d" ]; then exit 3; else echo 0; fi' 2>/dev/null) || rc=$?
+  out=${out//[[:space:]]/}
+  if [ $rc = 0 ] && [[ $out =~ ^[0-9]{1,9}$ ]]; then
+    PAIRED=$((10#$out)); PAIRED_AT=""
+    put "$UPD/paired" "$PAIRED $(date -u +%Y-%m-%dT%H:%M:%SZ)" || say "!! $UPD/paired could not be written: a later run that cannot ask the API does not know this answer."
+    return 0
+  fi
+  [ ! -f "$UPD/paired" ] || read -r n at < "$UPD/paired" || true
+  if [[ $n =~ ^[0-9]{1,9}$ ]]; then PAIRED=$((10#$n)); PAIRED_AT=$at; fi
+  return 0
+}
+
 # --------------------------------------------------------------------------------------------------- the settings
 
 REMOTE=https://github.com/IvenGe/sleutel.git; BRANCH=main; WHEN=hourly; INSTALL_ARGS=""; VERIFY=0; HTML=""
@@ -265,12 +295,13 @@ unreachable() {
 
 # ------------------------------------------------------------------------------------------------------ deciding
 
-# What to do with the newest version. Sets WHAT (up-to-date, refused, skipped or install), WHY, and PAGE (1: the
-# page alone changed). INSTALLED is what install.sh wrote down at its last full run (or this script, after it
+# What to do with the newest version. Sets WHAT (up-to-date, refused, skipped, clients or install), WHY, and PAGE (1:
+# the page alone changed). clients: only the Sleutel clients changed, which this server does not run. INSTALLED is what install.sh wrote down at its last full run (or this script, after it
 # installed the page alone): a commit, with +local when the checkout it ran from had changes of its own; BASE is that
 # commit, or nothing when it is not known.
 decide() {
   local rc
+  ask_paired
   INSTALLED=$(first_line "$UPD/installed")
   BASE=${INSTALLED%%+*}
   [[ $BASE =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || BASE=""
@@ -306,10 +337,30 @@ decide() {
     WHAT=refused; WHY="$(short "$LATEST"), the newest version on $BRANCH, has no signature that git verify-commit accepts with the keys of root (VERIFY=1 in $ENVF). Nothing was installed."
     return 0
   fi
+  # Devices are paired: as with VERIFY=1 (see ask_paired). The words of the first sentence are those the page reads.
+  if [ "${PAIRED:-0}" -gt 0 ] && ! git -C "$SRC" verify-commit "$LATEST" >>"$LOG" 2>&1; then
+    WHAT=refused
+    WHY="$(short "$LATEST"), the newest version on $BRANCH, has no signature that git verify-commit accepts with the keys of root. Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates). Nothing was installed. To let it update by itself again, sign the commits of $BRANCH and import that public key into the GnuPG keyring of root on this server; to install this version anyway, run bash install.sh by hand in a checkout of it."
+    [ -z "$PAIRED_AT" ] || WHY="$WHY The API could not be asked now: what it said last ($(at "$PAIRED_AT")) counts."
+    return 0
+  fi
   WHAT=install
   # With local changes on top of what runs, what differs from the new version beside the page is not known.
-  if [ -n "$BASE" ] && [ "$INSTALLED" = "$BASE" ] && page_only; then PAGE=1; fi
+  if [ -n "$BASE" ] && [ "$INSTALLED" = "$BASE" ]; then
+    if clients_only; then WHAT=clients; elif page_only; then PAGE=1; fi
+  fi
   return 0
+}
+
+# Did only the Sleutel clients change (clients/, but for clients/VERSION, the client version the API names)? Nothing of
+# them runs on the server: install.sh builds no image from them and starts nothing of them.
+clients_only() {
+  local changed f
+  changed=$(git -C "$SRC" diff --no-renames --name-only "$BASE" "$LATEST") || return 1
+  [ -n "$changed" ] || return 1
+  while IFS= read -r f; do
+    [[ $f == clients/* && $f != clients/VERSION ]] || return 1
+  done <<<"$changed"
 }
 
 # Did only the page change between what runs and the newest version: web/ and index.html?
@@ -480,6 +531,15 @@ get_clone
 back_again
 fetch_branch
 decide
+# Only the clients changed: nothing is installed or restarted (the API keeps what it holds in memory), and the new
+# version is written down as what runs, so that the next run compares with it.
+if [ "$WHAT" = clients ]; then
+  if [ $MODE = check ]; then
+    finish skipped "Checked only: $(short "$LATEST") changes only the Sleutel clients (clients/), which this server does not run. The next update writes it down as what runs, without installing anything." 0
+  fi
+  put "$UPD/installed" "$LATEST"; rm -f "$UPD/failed"
+  finish updated "Updated from $(short "$INSTALLED") to $(short "$LATEST"): only the Sleutel clients changed (clients/), which this server does not run, so nothing was installed and nothing was restarted." 0
+fi
 if [ "$WHAT" != install ]; then finish "$WHAT" "$WHY" 0; fi
 if [ $MODE = check ]; then
   finish skipped "Checked only: $(short "$LATEST") is newer than the version that runs ($([ -n "$BASE" ] && short "$INSTALLED" || echo 'not known')) and would be installed ($(how "$PAGE")). The next update installs it." 0

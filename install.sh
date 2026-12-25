@@ -91,14 +91,15 @@ UPDATER=$ROOT/usr/local/sbin/sleutel-update
 hgit() { git -c safe.directory='*' -c core.fsmonitor=false -C "$HERE" "$@"; }
 # The commit of that checkout, for sleutel-update and for the page; nothing when this folder is not a git checkout of
 # its own (a copy). +local when what this script installs (api/, runner/, sandbox/, web/, index.html, install.sh,
-# update.sh) has changes there that are not in that commit; another file, such as the log of a run, does not count.
+# update.sh, and clients/VERSION, the client version the API's image is built with) has changes there that are not in
+# that commit; another file, such as the log of a run, does not count.
 here_commit() {
   local c st
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
   command -v git >/dev/null || return 0
   [ "$(hgit rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$HERE" && pwd -P)" ] || return 0
   c=$(hgit rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || return 0
-  st=$(GIT_OPTIONAL_LOCKS=0 hgit status --porcelain --untracked-files=all -- api runner sandbox web index.html install.sh update.sh 2>/dev/null) || st=unknown
+  st=$(GIT_OPTIONAL_LOCKS=0 hgit status --porcelain --untracked-files=all -- api runner sandbox web index.html install.sh update.sh clients/VERSION 2>/dev/null) || st=unknown
   [ -z "$st" ] || c="$c+local"
   printf '%s' "$c"
 }
@@ -526,7 +527,10 @@ echo "== building the images (the sandbox images take several minutes the first 
 # No build attestations: with them, Docker's containerd image store gives an image that is built again without a
 # change a new ID every time, and stores the layers of the image that is built on top of it again.
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
-docker build -q -t sleutel-api "$HERE/api" >/dev/null
+# The version of the Sleutel client this checkout goes with goes into the API's image (api/Dockerfile), never into a
+# setting of its container: what the running sleutel_api was given is kept for the next one.
+CLIENT_VERSION=$(head -n 1 "$HERE/clients/VERSION" 2>/dev/null | tr -cd '0-9a-z.' || true)
+docker build -q -t sleutel-api --build-arg CLIENT_VERSION="${CLIENT_VERSION:-none}" "$HERE/api" >/dev/null
 docker build -q -t sleutel-runner "$HERE/runner" >/dev/null
 docker build -q -t sleutel-sandbox "$HERE/sandbox" >/dev/null
 if [ $DEV = 1 ]; then

@@ -66,3 +66,24 @@ test('the limits of the API: 60 pages and 120 commands a minute', () => {
     assert.equal(through, max);
   }
 });
+
+test('a limiter can count over another stretch of time than a minute: 10 pairing codes an hour (paired devices)', () => {
+  const clock = fakeClock(), allowed = createLimiter({ max: 10, per: 3600e3, now: clock.now });
+  for (let k = 0; k < 10; k++) { assert.equal(allowed('ann'), true); clock.tick(60000); }
+  assert.equal(allowed('ann'), false, 'the eleventh within the hour');
+  clock.tick(3600e3 - 10 * 60000); assert.equal(allowed('ann'), true, 'an hour after the first one, its place is free');
+  assert.equal(allowed('ann'), false);
+  clock.tick(2 * 3600e3); allowed('bob');
+  assert.equal(allowed.remembered(), 1, 'who was not let through within the stretch is forgotten');
+});
+
+test('most: a limiter that only helps counts at most so many people at once; a new one past that goes through uncounted', () => {
+  const clock = fakeClock(), allowed = createLimiter({ max: 1, now: clock.now, most: 3 });
+  assert.deepEqual(['a', 'b', 'c'].map(allowed), [true, true, true]);
+  assert.equal(allowed('a'), false, 'one already counted is still held to its count');
+  assert.deepEqual(['d', 'e', 'd'].map(allowed), [true, true, true], 'new ones go on to the guard behind it, and are not remembered');
+  assert.equal(allowed.remembered(), 3);
+  clock.tick(60000);
+  assert.equal(allowed('d'), true); assert.equal(allowed('d'), false, 'a minute later the old ones are forgotten and d is counted');
+  assert.equal(createLimiter({ max: 1, now: clock.now }).remembered(), 0, 'without most nothing changes');
+});
