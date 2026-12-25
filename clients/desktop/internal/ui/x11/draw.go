@@ -189,6 +189,11 @@ type Dialog struct {
 	Footer  string
 }
 
+// KeysNote stands under the buttons of every window with more than its default: the keys say No (Escape, Enter, or
+// space on the default), and allowing takes a click. Another program can give the window the keyboard focus or change
+// what the keys mean without sending a key of its own, so a key never allows.
+const KeysNote = "Allow with the mouse: the keyboard only says No."
+
 // askDialog is the window of a question: its last button, Don't allow, is the default.
 func askDialog(q ui.Question) Dialog {
 	box := q.Box
@@ -302,6 +307,9 @@ func (f *fonts) draw(d Dialog, focus, pressed, scroll, left int, ready bool) lay
 	if d.Footer != "" {
 		h += lineH
 	}
+	if len(d.Buttons) > 1 {
+		h += lineH
+	}
 	h += margin
 	img := image.NewRGBA(image.Rect(0, 0, winWidth, h))
 	fill(img, img.Bounds(), bg)
@@ -387,6 +395,10 @@ func (f *fonts) draw(d Dialog, focus, pressed, scroll, left int, ready bool) lay
 		}
 		f.text(img, f.body, margin, y+13, footer, grey)
 		out.footerY = y
+		y += lineH
+	}
+	if len(d.Buttons) > 1 {
+		f.text(img, f.body, margin, y+13, KeysNote, grey)
 	}
 	return out
 }

@@ -3,8 +3,10 @@
 // §1.6, §2.8, §6.1, §6.2). The text is Go Mono drawn by the client into an image, never markup. A button acts only on a
 // press the client saw come from a real mouse or keyboard: a raw event of XInput2 from a device that is not one of the
 // XTEST devices, at the very time of the window's own event, not sent with SendEvent, not within the first second
-// after the window appeared or was uncovered, and not while another window covers it. Don't allow is the default,
-// and Enter never allows. The stop key (Ctrl+Alt+Shift+Esc) is grabbed on the root window here too.
+// after the window appeared or was uncovered or moved, and not while another window covers it; a click only where the
+// window stood when its first second began, and on a button other than the default only while the window shows what
+// the client drew there. Don't allow is the default, and no key allows: the keyboard only says No. The stop key
+// (Ctrl+Alt+Shift+Esc) is grabbed on the root window here too.
 package x11
 
 import (
@@ -165,7 +167,9 @@ func (g *Gate) Press(k Kind, t uint32, detail uint32, sent bool, now time.Time) 
 }
 
 // keyFocus is the keyboard's place among the buttons. Tab and Shift+Tab move it, space presses the button that has
-// it, and Enter and Escape choose the default, Don't allow: Enter never allows.
+// it, and Enter and Escape choose the default, Don't allow: Enter never allows. The window acts on what a key chooses
+// only when that is the default (window.go): another program can give the window the focus or change the keyboard
+// map without a key of its own, so the keyboard only says No.
 type keyFocus struct{ focus int }
 
 // key gives the button a key chooses, or -1.

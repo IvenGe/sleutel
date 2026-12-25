@@ -230,6 +230,8 @@ func (d *Display) events() {
 			win = e.Window
 		case xproto.ClientMessageEvent:
 			win = e.Window
+		case xproto.ConfigureNotifyEvent:
+			win = e.Window
 		case xproto.MappingNotifyEvent:
 			d.readKeymap()
 			continue
@@ -446,6 +448,23 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 		at     time.Time
 	}
 	var pending []pend
+	// Where the window is on the screen: a press counts only where the window stood when its first second began, so
+	// that a program that moves the window under the person's pointer gets nothing.
+	where := func() image.Point {
+		if r, err := xproto.TranslateCoordinates(d.c, wid, d.screen.Root, 0, 0).Reply(); err == nil {
+			return image.Point{int(r.DstX), int(r.DstY)}
+		}
+		return image.Point{-1 << 20, -1 << 20}
+	}
+	origin, visible := image.Point{}, false
+	restart := func(now time.Time) {
+		if visible {
+			gate.Visible(false, now)
+			gate.Visible(true, now)
+		}
+		origin = where()
+		put()
+	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	lastRaise := time.Time{}
@@ -464,7 +483,9 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			put()
 		case Key:
 			if b := focus.key(dl, p.sym); b >= 0 {
-				return b
+				if b == dl.Default { // the keyboard can say No; only a click can allow (a program can move the focus and change the keyboard map)
+					return b
+				}
 			}
 			put()
 		}
@@ -473,6 +494,16 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 	judge := func(p pend, sent bool) (int, bool) {
 		switch gate.Press(p.kind, p.t, p.detail, sent, p.at) {
 		case Real:
+			if p.kind != Key && where() != origin {
+				restart(time.Now())
+				return -1, true
+			}
+			// Any program may draw on any window of X11: a press on a button other than the default counts only
+			// while the window shows what the client drew.
+			if p.kind == Button && p.button >= 0 && p.button != dl.Default && !d.showsAsDrawn(wid, lay.img) {
+				restart(time.Now())
+				return -1, true
+			}
 			return act(p), true
 		case Refused:
 			if p.kind != Key && pressed >= 0 {
@@ -526,12 +557,20 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 					announce()
 				}
 			case xproto.VisibilityNotifyEvent:
-				gate.Visible(e.State == xproto.VisibilityUnobscured, now)
+				if e.State == xproto.VisibilityUnobscured && !visible {
+					origin = where()
+				}
+				visible = e.State == xproto.VisibilityUnobscured
+				gate.Visible(visible, now)
 				if e.State != xproto.VisibilityUnobscured && now.Sub(lastRaise) > 500*time.Millisecond {
 					lastRaise = now
 					xproto.ConfigureWindow(d.c, wid, xproto.ConfigWindowStackMode, []uint32{xproto.StackModeAbove})
 				}
 				put()
+			case xproto.ConfigureNotifyEvent:
+				if where() != origin {
+					restart(now)
+				}
 			case xproto.EnterNotifyEvent:
 				gate.Pointer(uint32(e.Time), sent)
 			case xproto.MotionNotifyEvent:
@@ -597,6 +636,24 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			}
 		}
 	}
+}
+
+// showsAsDrawn says whether the window holds the picture the client put there last (in the server's BGRX).
+func (d *Display) showsAsDrawn(wid xproto.Window, img *image.RGBA) bool {
+	b := img.Bounds()
+	r, err := xproto.GetImage(d.c, xproto.ImageFormatZPixmap, xproto.Drawable(wid), 0, 0, uint16(b.Dx()), uint16(b.Dy()), 0xffffffff).Reply()
+	if err != nil || len(r.Data) < b.Dx()*b.Dy()*4 {
+		return false
+	}
+	for y := 0; y < b.Dy(); y++ {
+		src, got := img.Pix[y*img.Stride:], r.Data[y*b.Dx()*4:]
+		for x := 0; x < b.Dx(); x++ {
+			if got[x*4] != src[x*4+2] || got[x*4+1] != src[x*4+1] || got[x*4+2] != src[x*4] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ready says whether the window takes a press now: seen whole for more than the first second.

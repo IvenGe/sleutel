@@ -25,9 +25,13 @@ and says this client cannot do them yet.
 - **Its own window asks.** Before a command runs (unless your terms allow it without asking), the client opens a
   window of its own: what will run, exactly, in a box (hard-to-see characters as marks such as `⟦U+202E⟧`), where it
   runs, for which chat, where its output goes, and **Allow once**, **Allow this chat for 15 minutes** and **Don't
-  allow**. Don't allow is the default; Enter and Escape never allow. The buttons take nothing for the first second,
-  nor while another window covers the question, and they act only on a click or key that came from your own mouse or
-  keyboard: input that a program sent (through XTEST, or straight to the window) does nothing. A question nobody
+  allow**. Don't allow is the default, and **allowing takes a click**: the keyboard only says No (Enter, Escape, or
+  space on Don't allow), because another program can give the window the keyboard focus or change what the keys mean
+  without typing anything. The buttons take nothing for the first second, nor while another window covers the
+  question, nor for a second after the window was moved, and a click counts only on your own mouse: input that a
+  program sent (through XTEST, or straight to the window) does nothing, and so does a click on Allow while the window
+  does not show what the client drew there (another program drew on it). On a desktop that composites its windows,
+  a program could still lay a picture of its own over the window; X11 does not tell the client. A question nobody
   answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
   (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and
   where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.

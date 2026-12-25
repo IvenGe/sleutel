@@ -1,0 +1,277 @@
+//go:build linux
+
+package x11
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jezek/xgb/xproto"
+	"github.com/jezek/xgb/xtest"
+
+	"sleutel/client/internal/terms"
+	"sleutel/client/internal/ui"
+)
+
+// What another program can do to a question or a confirmation without sending any input of its own: move the window
+// under the person's pointer, give it the keyboard focus, change the keyboard map, draw on it. Xvfb has no real mouse
+// or keyboard, so here the XTEST devices stand for the person's own (asPerson renames them for the gate): everything
+// the person does goes through XTEST, and the other program uses no input at all.
+func asPerson(d *Display) {
+	d.mu.Lock()
+	for i := range d.devs {
+		d.devs[i].Name = strings.ReplaceAll(d.devs[i].Name, "XTEST", "PERSON")
+	}
+	d.mu.Unlock()
+}
+
+func (s *sender) moveTo(x, y int) {
+	xtest.FakeInput(s.c, xproto.MotionNotify, 0, 0, s.root, int16(x), int16(y), 0)
+	s.c.Sync()
+}
+
+// press: a press and, a moment later, its release, as a hand makes them.
+func (s *sender) press() {
+	xtest.FakeInput(s.c, xproto.ButtonPress, 1, 0, s.root, 0, 0, 0)
+	s.c.Sync()
+	time.Sleep(120 * time.Millisecond)
+	xtest.FakeInput(s.c, xproto.ButtonRelease, 1, 0, s.root, 0, 0, 0)
+	s.c.Sync()
+}
+
+func (s *sender) tap(sym uint32) {
+	k := s.keys[sym]
+	xtest.FakeInput(s.c, xproto.KeyPress, byte(k), 0, s.root, 0, 0, 0)
+	xtest.FakeInput(s.c, xproto.KeyRelease, byte(k), 0, s.root, 0, 0, 0)
+	s.c.Sync()
+}
+
+func asked(t *testing.T, d *Display, shown chan Shown, ctx context.Context) (Shown, chan terms.Answer) {
+	answer := make(chan terms.Answer, 1)
+	go func() { answer <- d.Ask(ctx, question()) }()
+	select {
+	case w := <-shown:
+		return w, answer
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window did not come")
+	}
+	return Shown{}, nil
+}
+
+func answerOf(answer chan terms.Answer, wait time.Duration) string {
+	select {
+	case a := <-answer:
+		return string(a)
+	case <-time.After(wait):
+		return "(no answer)"
+	}
+}
+
+// toLeft: the other program first puts the window at the left edge, so that a later move to the right keeps it whole
+// on the screen (a window partly off the screen counts as covered). It gives the buttons' places after that.
+func toLeft(other *sender, w Shown) Shown {
+	geo, _ := xproto.GetGeometry(other.c, xproto.Drawable(w.Window)).Reply()
+	xproto.ConfigureWindow(other.c, xproto.Window(w.Window), xproto.ConfigWindowX, []uint32{0})
+	other.c.Sync()
+	for i := range w.Buttons {
+		w.Buttons[i].X -= int(geo.X)
+	}
+	return w
+}
+
+// The harness itself: the person's own click on Allow once allows, on Don't allow refuses.
+func TestThePersonsOwnClickAnswers(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s := newSender(t)
+	for _, c := range []struct {
+		button int
+		want   string
+	}{{0, "once"}, {2, "no"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		w, answer := asked(t, d, shown, ctx)
+		x, y := center(w.Buttons[c.button])
+		s.moveTo(x-30, y)
+		time.Sleep(1300 * time.Millisecond)
+		s.moveTo(x, y)
+		time.Sleep(100 * time.Millisecond)
+		s.press()
+		if got := answerOf(answer, 3*time.Second); got != c.want {
+			t.Errorf("clicking %q gave %s", w.Buttons[c.button].Label, got)
+		}
+		cancel()
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestAWindowMovedUnderThePointerTakesNoClick(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t) // other only moves the window, it never sends input
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	w = toLeft(other, w)
+	nx, ny := center(w.Buttons[2]) // Don't allow
+	ax, _ := center(w.Buttons[0])  // Allow once
+	s.moveTo(nx-40, ny)
+	time.Sleep(1300 * time.Millisecond)
+	s.moveTo(nx, ny) // the person's hand puts the pointer on Don't allow
+	time.Sleep(300 * time.Millisecond)
+	geo, _ := xproto.GetGeometry(other.c, xproto.Drawable(w.Window)).Reply()
+	xproto.ConfigureWindow(other.c, xproto.Window(w.Window), xproto.ConfigWindowX, []uint32{uint32(int(geo.X) + nx - ax)})
+	other.c.Sync()
+	time.Sleep(150 * time.Millisecond)
+	s.press() // where they put the pointer: on Don't allow, as they saw it; Allow once is under it now
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("a click aimed at Don't allow answered Allow once after another program moved the window under the pointer")
+	}
+}
+
+func TestAWindowMovedWhileThePersonAimsTakesNoClick(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	w = toLeft(other, w)
+	nx, ny := center(w.Buttons[2])
+	ax, _ := center(w.Buttons[0])
+	s.moveTo(nx-120, ny)
+	time.Sleep(1300 * time.Millisecond)
+	for x := nx - 120; x < nx-20; x += 20 {
+		s.moveTo(x, ny)
+		time.Sleep(15 * time.Millisecond)
+	}
+	geo, _ := xproto.GetGeometry(other.c, xproto.Drawable(w.Window)).Reply()
+	xproto.ConfigureWindow(other.c, xproto.Window(w.Window), xproto.ConfigWindowX, []uint32{uint32(int(geo.X) + nx - ax)})
+	other.c.Sync()
+	s.moveTo(nx-10, ny) // the hand ends its move where it aimed, and clicks
+	time.Sleep(15 * time.Millisecond)
+	s.moveTo(nx, ny)
+	time.Sleep(120 * time.Millisecond)
+	s.press()
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("a click aimed at Don't allow answered Allow once: another program moved the window during the aim")
+	}
+}
+
+func TestTheKeyboardOnlySaysNoWhenAnotherProgramGivesTheWindowTheFocus(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(3, 3) // the person types in another program, far from the window
+	time.Sleep(1300 * time.Millisecond)
+	xproto.SetInputFocus(other.c, xproto.InputFocusPointerRoot, xproto.Window(w.Window), xproto.TimeCurrentTime)
+	other.c.Sync()
+	time.Sleep(100 * time.Millisecond)
+	s.tap(symTab) // completing a file name in their terminal
+	time.Sleep(120 * time.Millisecond)
+	s.tap(symSpace)
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("Tab then space, typed for another program, answered Allow once")
+	}
+}
+
+func TestTypingMeantForAnotherProgramAllowsNothing(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s := newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60) // over the window's text: the focus follows the pointer
+	time.Sleep(1300 * time.Millisecond)
+	for _, k := range []uint32{'D', 'o', 'c', 'u', symTab, '/'} { // "cd Docu<Tab>/ " in a terminal
+		if _, ok := s.keys[k]; ok {
+			s.tap(k)
+			time.Sleep(90 * time.Millisecond)
+		}
+	}
+	s.tap(symSpace)
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("typing meant for a terminal answered Allow once")
+	}
+}
+
+func TestAChangedKeyboardMapAllowsNothing(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60)
+	time.Sleep(1300 * time.Millisecond)
+	setup := xproto.Setup(other.c)
+	km, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(int(setup.MaxKeycode)-int(setup.MinKeycode)+1)).Reply()
+	per := int(km.KeysymsPerKeycode)
+	remap := func(code xproto.Keycode, sym uint32) {
+		syms := make([]xproto.Keysym, per)
+		syms[0] = xproto.Keysym(sym)
+		xproto.ChangeKeyboardMapping(other.c, 1, code, byte(per), syms)
+	}
+	remap(s.keys[symReturn], symTab) // Return now means Tab, Escape means space
+	remap(s.keys[symEscape], symSpace)
+	other.c.Sync()
+	t.Cleanup(func() { // the map as it was, for the tests after this one
+		xproto.ChangeKeyboardMapping(other.c, byte(int(setup.MaxKeycode)-int(setup.MinKeycode)+1), setup.MinKeycode, byte(per), km.Keysyms)
+		other.c.Sync()
+	})
+	time.Sleep(200 * time.Millisecond)
+	s.tap(symReturn) // the person presses Enter, which never allows
+	time.Sleep(150 * time.Millisecond)
+	s.tap(symEscape) // and Escape to close it
+	if got := answerOf(answer, 3*time.Second); got == "once" {
+		t.Errorf("Enter then Escape answered Allow once after another program changed the keyboard map")
+	}
+}
+
+func TestAConfirmationAnotherProgramDrewOnTakesNoClick(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	done := make(chan bool, 1)
+	c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: []string{"Allow Sleutel to run any command without asking, until Sat 12:00?"}, Yes: "Allow", No: "Cancel"}
+	go func() { done <- d.Confirm(ctx, c) }()
+	w := <-shown
+	time.Sleep(1300 * time.Millisecond)
+	// The other program copies the picture of the Cancel button onto the Allow button.
+	origin, _ := xproto.TranslateCoordinates(other.c, xproto.Window(w.Window), other.root, 0, 0).Reply()
+	ox, oy := int(origin.DstX), int(origin.DstY)
+	yes, no := w.Buttons[0], w.Buttons[1]
+	pix, err := xproto.GetImage(other.c, xproto.ImageFormatZPixmap, xproto.Drawable(w.Window), int16(no.X-ox), int16(no.Y-oy), uint16(no.W), uint16(no.H), 0xffffffff).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdt := min(yes.W, no.W)
+	var data []byte
+	for y := 0; y < yes.H; y++ {
+		data = append(data, pix.Data[y*no.W*4:y*no.W*4+wdt*4]...)
+	}
+	gc, _ := xproto.NewGcontextId(other.c)
+	xproto.CreateGC(other.c, gc, xproto.Drawable(w.Window), 0, nil)
+	xproto.PutImage(other.c, xproto.ImageFormatZPixmap, xproto.Drawable(w.Window), gc, uint16(wdt), uint16(yes.H), int16(yes.X-ox), int16(yes.Y-oy), 0, 24, data)
+	other.c.Sync()
+	x, y := center(yes)
+	s.moveTo(x-20, y)
+	time.Sleep(200 * time.Millisecond)
+	s.moveTo(x, y)
+	time.Sleep(100 * time.Millisecond)
+	s.press() // the person clicks what reads Cancel
+	select {
+	case v := <-done:
+		if v {
+			t.Errorf("a click on what the window showed as Cancel confirmed the widening")
+		}
+	case <-time.After(3 * time.Second):
+	}
+}
