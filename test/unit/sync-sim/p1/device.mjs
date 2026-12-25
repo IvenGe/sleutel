@@ -149,7 +149,7 @@ export class P1Device {
       if (local && this.busy.has(id)) { if (paged) skipped.push(rev); else this.fetch.add(id); continue; }
       this.forced.delete(id); this.fetch.delete(id); this.backHere(id);
       const t = R.p1Tombstone(local, [id, rev], meta, { lockTag: '' });
-      if (t.action === 'both' || t.action === 'remove') { delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id]; if (local) this.removeHere(id); }
+      if (t.action === 'both' || t.action === 'remove') { delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id]; this.removedHere.delete(id); if (local) this.removeHere(id); }   // a delete done, as core/sync.js takeTomb
       else if (t.action === 'keep') { meta.rev[id] = rev; if (t.chat) this.replace(t.chat); this.notices.push('kept: deleted elsewhere, changed here: ' + id); }
     }
     return skipped;

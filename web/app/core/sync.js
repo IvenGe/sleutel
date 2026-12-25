@@ -581,7 +581,9 @@ function takeTomb(pair) {
   waiting.delete(id); forced.delete(id); wanted.delete(id); sealedElsewhere.delete(id); backHere(id);
   const t = p1Tombstone(local, [id, rev], meta, { lockTag: lockTag(S) });
   if (t.action === 'both' || t.action === 'remove') {
-    delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id];
+    // A tombstone taken is a delete done, here as in the notes (also one whose answer was lost): a later echo of this
+    // tab's own write of the chat (a server put back from a backup) no longer sends the delete again.
+    delete meta.del[id]; delete meta.sig[id]; delete meta.rev[id]; removed.delete(id);
     if (!local) return false;
     app.chats.splice(i, 1); if (app.currentId === id) app.currentId = null;
     return 'gone';

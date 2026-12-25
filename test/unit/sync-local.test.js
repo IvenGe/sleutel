@@ -679,3 +679,40 @@ test('a busy chat passed over once, the server put back to a backup from before 
   `, { preload: ACCOUNT, server: { strict: true } });
   assert.deepEqual([out.server, out.unsent], [['Hello.', 'Noted: chat-x', 'New here.'], 0], 'what was written here is on the server');
 });
+
+// Run F's closing check, next to seed 75406: the same re-delete, reached through a lost answer. Seen failing on 615d08a:
+// dels ['chat-x', 'chat-x'], and the chat the restore brought back was gone from the server ({onServer: ['chat-y',
+// 'chat-z']}). The server took the delete but its answer never came; the next round's pull brought the tombstone, which
+// cleared the delete from the notes but not from this tab's list of its deletes. The server was then put back from a backup
+// that holds the chat as this tab wrote it, with the cursor below that write: the pull brought it as this tab's own write,
+// and the delete went once more, over what another device may have written into it since. A tombstone taken is a delete
+// done, here as in the notes.
+test('a delete whose answer was lost, its tombstone pulled, then the server put back to a copy this tab wrote: the delete is not sent again', LIMIT, () => {
+  const out = page(`
+    app.chats = [${JSON.stringify(chat('chat-x', 'Delete me.'))}, ${JSON.stringify(chat('chat-y', 'Keep me.'))}, ${JSON.stringify(chat('chat-z', 'Edit me.'))}]; saveChats();
+    await SYNC.init(); await SYNC.push(); await SYNC.pull(); await settled();
+    const z = server.chats['chat-z'].data;                      // another device writes into chat-z while its edit box is open here
+    server.chats['chat-z'] = { rev: ++server.rev, data: { ...z, title: 'Renamed elsewhere', updatedAt: 5 }, by: 'p1-other' };
+    app.busy.add({ id: 'chat-z', why: 'edit' });
+    await SYNC.pull(); await settled();                         // chat-z waits: the cursor stays below it
+    app.chats[0] = { ...app.chats[0], title: 'Renamed here', updatedAt: 6 }; saveChats();
+    await SYNC.push(); await settled();                         // this tab writes chat-x above the cursor
+    const backup = JSON.parse(JSON.stringify({ chats: server.chats, deleted: server.deleted, rev: server.rev }));
+    app.chats = app.chats.filter(c => c.id !== 'chat-x'); SYNC.deleted(['chat-x']); saveChats(); await settled();
+    loseNext = true;                                            // the server takes the delete; its answer never comes
+    await SYNC.push(); await settled();
+    out.takenFirst = !!server.deleted['chat-x'];
+    await SYNC.push(); await settled();                         // the next round: its pull brings the tombstone
+    out.delAfterTomb = Object.keys(notes().del || {});
+    Object.assign(server, backup, { boot: 'b2' });              // the server is put back from the backup, and starts again
+    await SYNC.pull(); await SYNC.push(); await settled();
+    out.dels = server.bodies.filter(b => b.where === '/batch').flatMap(b => b.body.del || []);
+    out.onServer = Object.keys(server.chats).sort();
+    out.here = app.chats.map(c => c.id).sort();
+  `, { preload: ACCOUNT });
+  assert.equal(out.takenFirst, true, 'the server took the delete');
+  assert.deepEqual(out.delAfterTomb, [], 'the tombstone ended the delete in the notes');
+  assert.deepEqual(out.dels, ['chat-x'], 'the delete went once');
+  assert.deepEqual(out.onServer, ['chat-x', 'chat-y', 'chat-z'], 'the chat the restore brought back stays on the server');
+  assert.deepEqual(out.here, ['chat-x', 'chat-y', 'chat-z'], 'and comes back here');
+});
