@@ -12,10 +12,10 @@ import { kbAdd } from './features/kb.js';
 import { addSpend, openCosts } from './features/costs.js';
 import { openTasks } from './features/tasks.js';
 import { openShares, shares } from './features/shares.js';
-import { envOfChat, envSpec, exportEnv, importEnv, sbxEnvs, seedEnvs } from './sandbox/envs.js';
+import { chatComputers, envOfChat, envSpec, exportEnv, importEnv, sbxEnvs, seedEnvs, switchComputer } from './sandbox/envs.js';
 import { sbxLoad } from './sandbox/api.js';
 import { riskOf } from './sandbox/risk.js';
-import { sandboxHint } from './sandbox/tool.js';
+import { sandboxHint, sandboxOffer } from './sandbox/tool.js';
 import { pickEnv, toggleSandbox } from './sandbox/menu.js';
 import { editEnv, envFromRepo, envImport, repoEnv } from './sandbox/editor.js';
 import { openTerminal } from './sandbox/terminal.js';
@@ -39,3 +39,4 @@ try { if (window.__sl) Object.defineProperty(Object.assign(window.__sl, { openSe
 try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, editEnv, seedEnvs, sbxLoad, sandboxHint, riskOf, envOfChat, sbxEnvs, openTerminal, envFromRepo, envImport, importEnv, exportEnv, repoEnv, envSpec, current }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { claude, FIT }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { releaseFiles, lookUnderWay }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { computersOf: chatComputers, switchComputer, sandboxOffer }); } catch {}

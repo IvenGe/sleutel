@@ -146,7 +146,11 @@ function describe(body, text) {
 // The chat a sandbox belongs to: a reply keeps the sandbox its commands ran in (sandboxBox), the server only its name.
 function owners() {
   const m = new Map();
-  for (const c of app.chats) for (const msg of c.messages || []) if (msg && msg.sandboxBox) m.set(msg.sandboxBox, c);
+  // A reply on several computers keeps the box of each (sandbox/tool.js computerOut), besides the one older pages read.
+  for (const c of app.chats) for (const msg of c.messages || []) {
+    if (msg && msg.sandboxBox) m.set(msg.sandboxBox, c);
+    if (msg && msg.computerOut && typeof msg.computerOut === 'object') for (const o of Object.values(msg.computerOut)) if (o && typeof o.box === 'string') m.set(o.box, c);
+  }
   return m;
 }
 const lost = () => !document.activeElement || document.activeElement === document.body;

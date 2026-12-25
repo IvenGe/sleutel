@@ -19,11 +19,12 @@ export function toggleSandbox() {
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
 }
 export const computerCommand = { name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() };
-// Picking an environment counts for the chat that is open and for new chats; other chats stay where they were.
+// Picking an environment counts for the chat that is open and for new chats; other chats stay where they were. It
+// moves the chat: the picked one is then its only computer.
 export function pickEnv(id) {
   if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
   const c = current(); S.sandbox.env = id; S.sandbox.on = true;
-  if (c) { c.envId = id; saveChats(); }
+  if (c) { c.envId = id; if (Array.isArray(c.computers)) c.computers = [id]; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
 // The line of the + menu that opens the Computer menu. With the sandbox on it names the environment of the open chat.

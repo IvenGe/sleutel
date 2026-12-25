@@ -12,26 +12,79 @@ import { openSettingsAt } from '../ui/settings-pages.js';
 import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
-import { allSecrets, envById, envGone, envName, envNet, envOfChat, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
-import { oneHint, RUN_TOOL } from './hint.js';
+import { envKey, offerOf, pinOf, reachesMore, usedIn } from '../core/computers.js';
+import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
+import { namesFor, offerText, RUN_TOOL } from './hint.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
 
 export const SANDBOX_MAX_ROUNDS = 30;
-// What the model is told (sandbox/hint.js), from what this page knows: the environment of the chat, what the server
-// offers, the sandbox secrets of the environment and the privacy mask.
+// What the model is told (sandbox/hint.js), from what this page knows: the environments of the computers, what the
+// server offers, the sandbox secrets of each environment and the privacy mask.
 export { RUN_TOOL } from './hint.js';
+/* ---- what a reply is offered ---- */
+// The environment of a computer (core/computers.js envKey): null for Default, and null too when it was deleted.
+const envOfKey = k => envKey(k) ? envById(envKey(k)) : null;
+// A computer the chat used before, by the name of its environment, or by the name its steps kept when that is gone.
+function usedName(chat, k) {
+  const e = envOfKey(k);
+  if (e || !envKey(k)) return envName(e);
+  const st = (chat.messages || []).flatMap(m => (m && m.steps) || []).filter(x => x && x.t === 'cmd' && x.computer === k && x.computerName).pop();
+  return st ? st.computerName : '';
+}
+// What a reply may run commands on, decided once when it starts (the request formats send the tools once per reply): of
+// the computers switched on for the chat (sandbox/envs.js chatComputers), those whose environment exists, at most as
+// many as the server lets one person have (core/computers.js offerOf); the main one, where a command without a computer
+// runs, last. null: no computer is switched on, and the reply gets no tool. Gives { keys, main, tool, hint, names,
+// shown, envs, several, multi }: names as the model knows them (masked under the privacy mask when masking), shown as
+// the person does, envs as they are now (for a computer whose environment goes during the reply), several: two or more
+// are offered, multi: the steps and the reply say which computer, as more than one is in play (several, or the chat
+// ran commands on another computer before).
+function offerNow(chat, prov, masking) {
+  const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
+  const keys = offerOf(chatComputers(chat), k => !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  if (!keys.length) return null;
+  const envs = keys.map(envOfKey), raw = envs.map(envName), used = chat ? usedIn(chat) : [];
+  const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
+  const { names, tool, hint } = offerText(envs.map((e, i) => ({ e, name: raw[i], net: envNet(e), keys: secretNames(e, sbxNew()) })),
+    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov), earlier, mask: masking ? t => maskText(chat, t) : null });
+  return { keys, main: keys[keys.length - 1], tool, hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0 };
+}
 // prov: the service the hint goes to; left out, the one chosen for the chats (S.provider), as for the privacy mask.
 // Without prov (chat/send.js does not pass it for what the local model reads for names) the chat's chosen model
 // counts: a chat answered by the local model on this device runs its commands with the real values, and is not told
-// otherwise.
-export function sandboxHint(chat, prov) {
-  const e = envOfChat(chat);
-  return oneHint({ e, name: envName(e), net: envNet(e), keys: secretNames(e, sbxNew()) },
-    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov) });
+// otherwise. The text is as the person wrote it (the names unmasked); sandboxOffer gives it as it goes out.
+export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false); return o ? o.hint : ''; }
+// The offer of a reply that is about to start (chat/send.js): the hint names what the server offers, so this waits for
+// that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
+export async function sandboxOffer(chat, prov) {
+  if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
+  return offerNow(chat, prov, maskOn(chat, prov));
 }
-const sbxAllow = new WeakSet();     // replies in which the user chose "Run all"
+// The computer a call names (input.computer), as a key of the offer: without one, the main one. A name is looked up as
+// it was sent, then with the private values of the mask put back, then without case; one that names no computer of
+// the offer (or more than one) gives null, and the command is refused: it never runs elsewhere by a guess.
+function computerFor(chat, offer, asked) {
+  if (asked == null || asked === '') return offer.main;
+  const s = String(asked), real = t => unmaskText(chat, t), low = t => t.toLowerCase();
+  const exact = offer.names.indexOf(s);
+  if (exact >= 0) return offer.keys[exact];
+  for (const same of [(n, x) => real(n) === real(x), (n, x) => low(real(n)) === low(real(x)) || low(n) === low(x)]) {
+    const hits = offer.names.flatMap((n, i) => same(n, s) ? [i] : []);
+    if (hits.length) return hits.length === 1 ? offer.keys[hits[0]] : null;
+  }
+  return null;
+}
+// Each reply's computers for which the person chose Run all: the rest of that reply runs there without asking.
+const sbxAllow = new WeakMap();
+const allowed = (msg, key) => !!(sbxAllow.get(msg) && sbxAllow.get(msg).has(key));
+const allow = (msg, key) => { if (!sbxAllow.has(msg)) sbxAllow.set(msg, new Set()); sbxAllow.get(msg).add(key); };
+// The questions that wait, per chat: the chat is marked in the list at the side (app.waiting) until its last one is
+// answered, as two computers can each wait for an OK at once.
+const WAITS = new Map();
+const waitOn = id => { WAITS.set(id, (WAITS.get(id) || 0) + 1); app.waiting.add(id); };
+const waitOff = id => { const n = (WAITS.get(id) || 1) - 1; if (n > 0) WAITS.set(id, n); else { WAITS.delete(id); app.waiting.delete(id); } };
 // Where a command runs, in the words of the environment list: its name, what it may reach, and whether the workspace
 // is shared. Those decide what a command can do, so the question says them.
 const runsIn = e => `Runs in “${envName(e)}”: ${NET_TEXT[envNet(e)]} · `
@@ -72,7 +125,10 @@ export function sandboxAskEl(st) {
       if (u.how.isConnected && !document.querySelector('dialog[open]')) u.how.focus();
     }, { once: true });
   }, 'btn-link');
-  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), pbtn('Run all in this reply', go('all')), how);
+  // With several computers in the reply, Run all is for the computer of this command only.
+  const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
+  if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
   keepFocus(w, u);
   return w;
 }
@@ -114,38 +170,126 @@ function commandOf(chat, prov, asked) {
   return { run: maskOn(chat, prov) ? wrote : shown, shown };
 }
 const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
-export async function sandboxTool(chat, prov, c, signal, queue, msg) {
+/* ---- the commands of a round ---- */
+export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
+// What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, the
+// computers whose question about that (askReach) the person answered with Run or Run all. In memory only, by reply.
+const REACH = new WeakMap();
+const reachOf = msg => { let r = REACH.get(msg); if (!r) REACH.set(msg, r = { seen: new Set(), ok: new Set() }); return r; };
+// The output of a command on one computer can carry text written to steer the model (a page fetched, a file read), and
+// the model is the only thing that carries data from one computer to another. So a command on a computer that reaches
+// more of the network than one whose output this reply read in an earlier round is asked about first, in every mode of
+// asking and also after Run all, once per reply and computer: the question says why. Calls of one round were written
+// before that round's output, so they never ask for this reason. '' when there is nothing to ask.
+function askReach(at) {
+  const { key, offer, reach } = at;
+  if (reach.ok.has(key)) return '';
+  const envAt = k => envKey(k) ? envById(envKey(k)) || offer.envs[offer.keys.indexOf(k)] || null : null;
+  const net = k => envAt(k) || { net: envNet(null) }, where = k => `“${offer.shown[offer.keys.indexOf(k)]}” (${NET_TEXT[envNet(envAt(k))]})`;
+  const from = [...reach.seen].filter(a => a !== key && reachesMore(net(key), net(a)));
+  if (!from.length) return '';
+  const list = from.map(where);
+  return `runs on ${where(key)} after this reply read the output of ${list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0]}, so it could send that output out`;
+}
+// Runs the run_command calls of one round of a reply and gives their results in the order of the calls, as the request
+// formats hand them back. Each call goes to the computer it names (computerFor); the calls for one computer run one
+// after another, in their order, and those for different computers at the same time. A step that waits for an earlier
+// one on its computer says so (queued) until it starts. Stop ends every call: this waits for all of them, so that no
+// step and no file list is still being written when the reply ends, and only then gives the stop on. Past the limit of
+// rounds every call is answered without running, and its step is done at once.
+export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg, { limit = false } = {}) {
+  if (limit) { calls.forEach(c => { if (c.st) c.st.done = true; }); queue(); return calls.map(() => LIMIT_TEXT); }
+  const reach = reachOf(msg), round = { got: new Set() }, results = new Array(calls.length), groups = new Map();
+  calls.forEach((c, i) => {
+    const asked = c.name === RUN_TOOL.name && c.input ? c.input.computer : undefined, key = computerFor(chat, offer, asked);
+    if (key === null) { results[i] = noComputer(chat, prov, offer, c, asked, queue); return; }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i);
+  });
+  for (const list of groups.values()) list.slice(1).forEach(i => { if (calls[i].st) calls[i].st.queued = true; });
+  // A call that fails for another reason than Stop (the privacy mask could not read an output) ends the round: the
+  // others are stopped then too, as the reply ends with that error.
+  const ctl = new AbortController(), stop = () => ctl.abort();
+  if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+  try {
+    const settled = await Promise.allSettled([...groups].map(async ([key, list]) => {
+      try {
+        for (const i of list) {
+          if (calls[i].st) delete calls[i].st.queued;
+          results[i] = await runOn(chat, prov, calls[i], ctl.signal, queue, msg, { key, offer, reach, round });
+        }
+      } catch (e) { stop(); throw e; }
+    }));
+    // What ended the round: Stop, or else the failure that stopped the other computers (not their being stopped).
+    const failed = settled.filter(x => x.status === 'rejected').map(x => x.reason);
+    if (failed.length) throw signal.aborted ? aborted() : failed.find(e => !e || e.name !== 'AbortError') || failed[0];
+  } finally {
+    signal.removeEventListener('abort', stop);
+    calls.forEach(c => { if (c.st) delete c.st.queued; });
+    round.got.forEach(k => reach.seen.add(k));
+  }
+  return results;
+}
+// A call that names no computer of the offer runs nothing: the model is told which there are, by their names as it knows
+// them (under the privacy mask masked, also the one name of a single computer), and can try again.
+function noComputer(chat, prov, offer, c, asked, queue) {
+  const st = c.st || {}, name = String(asked), sent = n => maskOn(chat, prov) ? maskText(chat, n) : n;
+  Object.assign(st, { error: `No computer called “${unmaskText(chat, name)}” for this message`, done: true }); queue();
+  return `The command was not run: there is no computer called “${name}” for this message. Use one of: ${offer.names.map(n => `“${sent(n)}”`).join(', ')}.`;
+}
+// One call, as a reply of a chat with one computer has always run it: on the main computer of what the chat offers now.
+export function sandboxTool(chat, prov, c, signal, queue, msg) {
+  const offer = offerNow(chat, prov, maskOn(chat, prov));
+  if (!offer) { Object.assign(c.st || {}, { error: 'No computer is switched on for this chat', done: true }); queue(); return 'The command was not run: no computer is switched on for this chat. Tell the user; they can switch one on in the Computer menu (the + button).'; }
+  return sandboxCalls(chat, prov, [c], offer, signal, queue, msg).then(r => r[0]);
+}
+// One command on the computer at.key of the offer at.offer, in a round (at.round: what came back in it) of a reply that
+// read what at.reach says. With one computer in play every text, field and step is what it was before a chat could
+// have several; with more, the steps and the reply say which computer, and the texts name it.
+async function runOn(chat, prov, c, signal, queue, msg, at) {
   const st = c.st || {}; st.done = false;
   if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
-  const { run: command, shown: asShown } = commandOf(chat, prov, c.input.command); st.command = asShown; queue();
+  const { key, offer } = at, i = offer.keys.indexOf(key), called = offer.names[i], named = offer.shown[i];
+  const { run: command, shown: asShown } = commandOf(chat, prov, c.input.command); st.command = asShown;
+  if (offer.multi) Object.assign(st, { computer: key, computerName: named });
+  queue();
   if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
-  let e = envOfChat(chat);
-  if (typeof chat.envId !== 'string') chat.envId = e ? e.id : '';        // a chat stays in the environment it started in
+  // The first command of a chat that follows the environment for new chats pins it to what this reply was offered,
+  // never to what that environment is by now: a chat stays on the computers it started on.
+  const pin = pinOf(chat, offer.keys); if (pin) Object.assign(chat, pin);
+  let e = envOfKey(key);
   // Never fall back to the default sandbox without saying so: it may reach more than the environment did.
   const refuse = (short, long) => { Object.assign(st, { error: short, done: true }); queue(); return `The command was not run: ${long}`; };
-  if (envGone(chat)) return refuse('The environment of this chat no longer exists', 'the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
+  if (envKey(key) && !e) return offer.several ? refuse('The environment of this computer no longer exists', `the environment of the computer “${called}” was deleted while this reply was written. Tell the user; they can switch on another computer in the Computer menu (the + button).`)
+    : refuse('The environment of this chat no longer exists', 'the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
   if (e && !sbxNew()) await sbxLoad(true);
   if (e && !sbxNew()) return refuse(sbxInfo ? 'This environment needs a newer Sleutel server' : 'The server could not be reached to check the environment',
     sbxInfo ? `the environment “${envName(e)}” of this chat needs a newer Sleutel server, which only knows the default environment. Tell the user that install.sh has to be run on the server again.` : 'the Sleutel server could not be reached to check the environment of this chat. Try again in a moment.');
   if (e && envPkgs(e) && !sbxHas('packages')) await sbxLoad(true);
   if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
     `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings › Computer.`);
-  const mode = (e && e.approve) || S.sandbox.approve || 'never', why = mode === 'always' ? true : mode === 'risky' ? riskOf(command, e) : '';
-  if (why && !sbxAllow.has(msg)) {
+  const mode = (e && e.approve) || S.sandbox.approve || 'never', crossing = askReach(at);
+  const risk = mode === 'risky' || crossing ? riskOf(command, e) : '';
+  const why = crossing ? crossing + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : mode === 'risky' ? risk : '';
+  if (why && (crossing || !allowed(msg, key))) {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
     // other end of the reply take the mark away again.
-    // In memory only, as the environment: whether what Run sends holds placeholders where the question shows real values.
+    // In memory only, as the environment: whether what Run sends holds placeholders where the question shows real values,
+    // and the computer Run all is for when the reply has several.
     uiOf(st).placeholders = command !== asShown;
-    st.ask = why; uiOf(st).env = e || null; app.waiting.add(chat.id); queue(); renderList();
+    uiOf(st).allOn = offer.several ? named : '';
+    st.ask = why; uiOf(st).env = e || null; waitOn(chat.id); queue(); renderList();
     notifyWaiting(chat.id);            // a notification, when the person allowed those and Sleutel is in the background
     let answer;
     try {
       answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
-    } finally { delete st.ask; uiOf(st).answer = null; app.waiting.delete(chat.id); renderList(); }
-    if (answer === 'all') sbxAllow.add(msg);
+    } finally { delete st.ask; uiOf(st).answer = null; waitOff(chat.id); renderList(); }
+    if (answer === 'all') allow(msg, key);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
-    if (e && !envById(e.id)) return refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
+    if (crossing) at.reach.ok.add(key);
+    if (e && !envById(e.id)) return offer.several ? refuse('The environment of this computer no longer exists', `the environment of the computer “${called}” was deleted while the command waited for the user's OK. Tell the user; they can switch on another computer in the Computer menu (the + button).`)
+      : refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
   }
@@ -161,9 +305,9 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   // does not go along is said to the model once for every change of what that is (fileNotes below). A file is known by
   // its signature (features/python.js fileSig), and only the files that go are read. Under the privacy mask they go as
   // the service sees them (maskedFiles), which the try below makes of them before anything goes.
-  const key = chat.id + '|' + (e ? e.id : ''), masking = maskOn(chat, prov), sig = f => f.sig;
+  const state = chat.id + '|' + (e ? e.id : ''), masking = maskOn(chat, prov), sig = f => f.sig;
   let all = masking ? [] : runFiles(chat);
-  const known = sbxState.get(key) || { gen: '', up: '', sigs: new Set(), at: 0, told: '' };
+  const known = sbxState.get(state) || { gen: '', up: '', sigs: new Set(), at: 0, told: '' };
   if (!known.gen && Date.now() - known.at > 50 * 60000) known.sigs.clear();   // an older server does not say which sandbox this is
   const before = { gen: known.gen, up: known.up }, t0 = Date.now();
   // A request takes at most FILES_PER files and FILES_MAX bytes of them (api/lib/sandbox.js, runner/lib/files.js). What
@@ -221,7 +365,7 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
         // is forgotten, so that it goes again when it is wanted.
         if (r.filesIn !== false) send.forEach(f => { for (const s of known.sigs) if (s !== f.sig && s.startsWith(f.name + ':')) known.sigs.delete(s); known.sigs.add(f.sig); });
         else if (more) stuck = true;
-        Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(key, known);
+        Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(state, known);
       }
       // Files in, nothing run: on to the next ones, and then the command.
       if (more && !r.setup && r.step !== 'queue') { st.wait = 'Putting the attached files in the sandbox.'; queue(); continue; }
@@ -241,11 +385,13 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
     return `The sandbox could not run the command: ${err.message}`;
   }
   delete st.wait;
-  if (r.box) msg.sandboxBox = r.box;
+  at.round.got.add(key);               // what this computer printed goes back to the model: later rounds count it read
+  keepBox(msg, at, r);
   // Under the privacy mask, what goes back to the service is read for names by the local model first, as a message is
   // (features/mask.js readForNames): a command can print what is in a file the mask held back. While it reads, a step
   // says so; after, what it masked and what it could not read. Without that reading the step of the command says the latter.
-  const masked = async t => {
+  const masked = t => inTurn(chat, () => maskedNow(t));
+  const maskedNow = async t => {
     if (!maskOn(chat, prov)) return t;
     let rs = null;
     const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
@@ -294,9 +440,36 @@ export async function sandboxTool(chat, prov, c, signal, queue, msg) {
   const shown = hideSecrets(unmaskText(chat, [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '')), secrets);
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
     note: [command !== asShown ? WITH_PLACEHOLDERS : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
-  if (Array.isArray(r.files)) msg.sandboxFiles = r.files.slice(0, 30);
+  keepFiles(msg, at, r);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
+}
+// The box and the files a command left in /workspace/out, under the reply. With one computer in play: the box of every
+// answer that has one and the files of every answer with a list, as before. With more: per computer (computerOut: its
+// box, its name, and the list of its last answer that had one), and sandboxBox and sandboxFiles, which older pages
+// read, always written together, from the last answer with a list, so that a list is never downloaded from the box of
+// another computer.
+function keepBox(msg, at, r) {
+  if (!at.offer.multi) { if (r.box) msg.sandboxBox = r.box; return; }
+  if (!r.box) return;
+  const out = msg.computerOut || (msg.computerOut = {}), was = out[at.key];
+  out[at.key] = { box: r.box, files: was ? was.files : [], name: at.offer.shown[at.offer.keys.indexOf(at.key)] };
+}
+function keepFiles(msg, at, r) {
+  if (!Array.isArray(r.files)) return;
+  const files = r.files.slice(0, 30);
+  if (!at.offer.multi) { msg.sandboxFiles = files; return; }
+  if (msg.computerOut && msg.computerOut[at.key]) msg.computerOut[at.key].files = files;
+  if (r.box) msg.sandboxBox = r.box; else delete msg.sandboxBox;
+  msg.sandboxFiles = files;
+}
+// What commands printed is read for names one output at a time per chat (features/mask.js readForNames): outputs of
+// two computers that come back at once would otherwise both work on the chat's map, and each count the other's names.
+const READING = new WeakMap();
+function inTurn(chat, read) {
+  const next = (READING.get(chat) || Promise.resolve()).then(read, read);
+  READING.set(chat, next.catch(() => {}));
+  return next;
 }
 // What the server answered to a command, with each sandbox secret (list: allSecrets()) hidden wherever a command can
 // put one: what it printed, the logs of the scripts, the notes of the server, the hosts the network list refused and the

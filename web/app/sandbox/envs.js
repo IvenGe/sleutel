@@ -1,5 +1,7 @@
 // Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
 import { S } from '../core/settings.js';
+import { app } from '../core/app.js';
+import { computersOf, switched } from '../core/computers.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -23,6 +25,22 @@ export const envOfChat = chat => envById(chat && typeof chat.envId === 'string' 
 // The chat ran in an environment that is not in the settings (any more): deleted, or made on another device and not here yet.
 export const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat.envId && !envById(chat.envId));
 export const envName = e => e ? e.name || 'Environment' : 'Default';
+/* ---- the computers of a chat ---- */
+// A chat can have several computers switched on for its next message: environments, by id ('' Default), in the order
+// they were switched on, the main one last (core/computers.js has the rules). The environment new chats start in: the
+// one marked for them, while it exists ('' Default).
+export const forNew = () => typeof S.sandbox.env === 'string' && envById(S.sandbox.env) ? S.sandbox.env : '';
+// The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat, which the
+// chat takes when it is sent (chat/send.js), else the environment for new chats.
+export const chatComputers = chat => computersOf(chat || app.draftComputers, forNew());
+// Switches one computer of a chat on or off for its next message (on: it becomes the main one), or one of the chat that
+// is about to start. envId follows the main one, for older pages; the chat does not move up in the list for it.
+export function switchComputer(chat, key, on) {
+  const now = switched(chat || app.draftComputers, String(key), !!on, forNew());
+  if (chat) { Object.assign(chat, now); saveChats(); } else app.draftComputers = now;
+  renderModes();
+  return now.computers;
+}
 export const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
 export const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
 // Extra packages of an environment, per kind of package (in sandbox/hint.js, which tells the model of them). The server
