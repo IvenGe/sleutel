@@ -654,8 +654,9 @@ export function openMaskMenu() {
 export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : '', menu: true, run: openMaskMenu });
 // Privacy mask as a pill.
 export const maskPill = () => S.mask.on && { text: 'Privacy mask', title: 'Names, e-mails, numbers and your own words are replaced before anything goes to a cloud model', remove() { S.mask.on = false; saveSettings(); renderModes(); } };
-// The line of a chat's menu (main.js setChatMenu) that opens the panel of what the chat hides.
-export const maskPanelEntry = c => ({ label: 'Hidden values', icon: I.shield, dialog: true, run: () => openMaskPanel(c) });
+// The line of a chat's menu (main.js setChatMenu) that opens the panel of what the chat hides, named as the line of the
+// mask's menu and the panel are. A chat shows it while the mask is on or while it hides a value; else it has no line.
+export const maskPanelEntry = c => (S.mask.on || maskCount(c) ? { label: 'Hidden in this chat', icon: I.list, dialog: true, run: () => openMaskPanel(c) } : null);
 // The values a chat hides: the entries of its map, less those it sends as they are (maskKeep), so that the step of the
 // mask (maskLabel) never says that it masked a value that went out as it is.
 export function maskCount(chat) {
