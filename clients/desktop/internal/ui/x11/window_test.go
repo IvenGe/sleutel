@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,11 +22,16 @@ import (
 	"sleutel/client/internal/ui"
 )
 
+// keeper is a connection to the X server of DISPLAY that stays open for the whole run: an X server starts again when
+// its last client leaves (between two tests), and a test whose first connection meets it half done fails.
+var keeper sync.Once
+
 // xvfb gives the test an X server: the one of DISPLAY when the test runs under xvfb-run, else one it starts with
 // xvfb-run itself. It skips when there is none to be had.
 func xvfb(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DISPLAY") != "" {
+		keeper.Do(func() { xgb.NewConn() })
 		return
 	}
 	if _, err := exec.LookPath("xvfb-run"); err != nil {

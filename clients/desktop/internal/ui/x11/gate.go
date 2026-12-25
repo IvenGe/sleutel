@@ -198,6 +198,15 @@ func newWord() string {
 	return string(out)
 }
 
+// newWordBut gives a new word that is not the one the window shows now.
+func newWordBut(old string) string {
+	for {
+		if w := newWord(); w != old || w == "" {
+			return w
+		}
+	}
+}
+
 // reset forgets what was typed of the word.
 func (f *keyFocus) reset() { f.typed = 0 }
 

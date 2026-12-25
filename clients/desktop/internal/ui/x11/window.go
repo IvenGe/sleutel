@@ -64,7 +64,7 @@ type Place struct {
 }
 
 // Shown says that a window of the client's own is up: its id, title, buttons and the word that allows with the
-// keyboard, for the test hook.
+// keyboard, for the test hook. A window that draws a new word (after a change of the keyboard map) says so again.
 type Shown struct {
 	Window  uint32
 	Title   string
@@ -80,7 +80,7 @@ type Display struct {
 	fonts  *fonts
 	atoms  map[string]xproto.Atom
 
-	// OnShown is told of every window when it is up (the test hook only).
+	// OnShown is told of every window when it is up, and again when it draws a new word (the test hook only).
 	OnShown func(Shown)
 
 	mu      sync.Mutex
@@ -165,7 +165,8 @@ func (d *Display) Close() {
 }
 
 // readKeymap reads the keyboard map; changed says that another program changed it (a MappingNotify), which the
-// windows hear of: what was typed of their word no longer counts, and for a second no key counts toward it.
+// windows hear of: each draws a new word at once (a map made for the word it showed no longer fits), what was typed
+// of the old one no longer counts, and for a second no key counts toward the new one.
 func (d *Display) readKeymap(changed bool) error {
 	setup := xproto.Setup(d.c)
 	first, n := setup.MinKeycode, int(setup.MaxKeycode)-int(setup.MinKeycode)+1
@@ -286,9 +287,18 @@ func (d *Display) events() {
 		case xproto.ConfigureNotifyEvent:
 			win = e.Window
 		case xproto.MappingNotifyEvent:
-			if e.Request == xproto.MappingKeyboard {
-				d.readKeymap(true)
+			if e.Request != xproto.MappingKeyboard {
+				continue
 			}
+			d.readKeymap(true)
+			d.mu.Lock() // every open window hears of it, to draw a new word if the map really changed
+			for _, ch := range d.windows {
+				select {
+				case ch <- ev:
+				default: // a window with a full queue finds out at its next key or tick
+				}
+			}
+			d.mu.Unlock()
 			continue
 		default:
 			continue
@@ -473,11 +483,10 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 		d.putImage(wid, gc, lay.img)
 	}
 	announced := false
-	announce := func() {
-		if announced || d.OnShown == nil {
+	tell := func() {
+		if d.OnShown == nil {
 			return
 		}
-		announced = true
 		ox, oy := x, y
 		if r, err := xproto.TranslateCoordinates(d.c, wid, d.screen.Root, 0, 0).Reply(); err == nil {
 			ox, oy = int(r.DstX), int(r.DstY)
@@ -487,6 +496,27 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			s.Buttons = append(s.Buttons, Place{Label: dl.Buttons[i], X: ox + b.Min.X, Y: oy + b.Min.Y, W: b.Dx(), H: b.Dy()})
 		}
 		d.OnShown(s)
+	}
+	announce := func() {
+		if !announced {
+			announced = true
+			tell()
+		}
+	}
+	// remapped draws a new word when the keyboard map (its count gen) really changed since the window last looked:
+	// another program that read the word off the window could have made a map in which keys the person presses for
+	// another program read as Tab, that word and space, and such a map does not fit a word drawn after it. What was
+	// typed of the old word no longer counts.
+	remapped := func(gen uint64) {
+		if gen != lastMap {
+			lastMap = gen
+			focus.word = newWordBut(focus.word)
+			focus.reset()
+			put()
+			if announced {
+				tell()
+			}
+		}
 	}
 	hit := func(px, py int) int {
 		for i, b := range lay.buttons {
@@ -599,6 +629,8 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 			}
 			pending = rest
 		case <-tick.C:
+			_, gen, _ := d.keyOf(0, 0)
+			remapped(gen)
 			now := time.Now()
 			rest := pending[:0]
 			for _, p := range pending {
@@ -682,13 +714,12 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 				} else {
 					pending = append(pending, p)
 				}
+			case xproto.MappingNotifyEvent:
+				_, gen, _ := d.keyOf(0, 0)
+				remapped(gen)
 			case xproto.KeyPressEvent:
 				sym, gen, changed := d.keyOf(e.Detail, e.State)
-				if gen != lastMap { // the keyboard map changed: what was typed of the word was read with another one
-					lastMap = gen
-					focus.reset()
-					put()
-				}
+				remapped(gen) // a map the window has not heard of yet: a new word before this key counts toward it
 				if now.Sub(changed) < Guard && sym != "Escape" && sym != "Return" && sym != "KP_Enter" {
 					continue // for a second after another program changed what the keys mean, only No counts
 				}

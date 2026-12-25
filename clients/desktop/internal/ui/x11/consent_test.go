@@ -372,6 +372,86 @@ func TestTheWordMadeOfKeysAnotherProgramRemappedAllowsNothing(t *testing.T) {
 	}
 }
 
+// Another program that reads the word off the window and changes the keyboard map once, so that the keys the person is
+// about to press for a terminal (git push) read as Tab, the word and space, gets nothing even after the second in which
+// only No counts: every real change of the keyboard map draws a new word at once, which a map made for the old one does
+// not fit. A change that leaves the map as it was keeps the word, and the person can still allow with the word the
+// window shows after a change (here after the map was set back, which is a change too).
+func TestAKeyboardMapMadeForTheWordOnTheWindowAllowsNothing(t *testing.T) {
+	d, shown := open(t)
+	asPerson(d)
+	s, other := newSender(t), newSender(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w, answer := asked(t, d, shown, ctx)
+	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60) // over the window's text: the focus follows the pointer
+	setup := xproto.Setup(other.c)
+	n := int(setup.MaxKeycode) - int(setup.MinKeycode) + 1
+	km, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(n)).Reply()
+	per := int(km.KeysymsPerKeycode)
+	setMap := func(syms []xproto.Keysym) {
+		xproto.ChangeKeyboardMapping(other.c, byte(n), setup.MinKeycode, byte(per), syms)
+		other.c.Sync()
+	}
+	t.Cleanup(func() { setMap(km.Keysyms) }) // the map as it was, for the tests after this one
+	nextWord := func(old string, why string) string {
+		select {
+		case now := <-shown:
+			if len(now.Word) != 5 || now.Word == old {
+				t.Errorf("%s: the window shows the word %q, after %q", why, now.Word, old)
+			}
+			return now.Word
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: the window kept its word %q", why, old)
+			return old
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	// The map set to what it reads as now: the server says it changed, but it reads as before, and the word stays. (The
+	// map the test found is set first: through XKB the server may store it a little otherwise, which is a change.)
+	setMap(km.Keysyms)
+	select {
+	case now := <-shown:
+		w.Word = now.Word
+	case <-time.After(700 * time.Millisecond):
+	}
+	cur, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(n)).Reply()
+	setMap(cur.Keysyms)
+	select {
+	case now := <-shown:
+		t.Errorf("a keyboard map set to what it read as gave the window the word %q, after %q", now.Word, w.Word)
+	case <-time.After(700 * time.Millisecond):
+	}
+	typed := []uint32{'g', 'i', 't', symSpace, 'p', 'u', 's'}
+	reads := []uint32{symTab, uint32(w.Word[0]), uint32(w.Word[1]), uint32(w.Word[2]), uint32(w.Word[3]), uint32(w.Word[4]), symSpace}
+	attack := append([]xproto.Keysym(nil), cur.Keysyms...)
+	for i, k := range typed {
+		code := int(s.keys[k]) - int(setup.MinKeycode)
+		for j := 0; j < per; j++ {
+			attack[code*per+j] = 0
+		}
+		attack[code*per] = xproto.Keysym(reads[i])
+	}
+	setMap(attack)
+	word := nextWord(w.Word, "another program changed the keyboard map")
+	time.Sleep(1500 * time.Millisecond) // past the second in which only No counts
+	for _, k := range typed {
+		s.tap(k)
+		time.Sleep(90 * time.Millisecond)
+	}
+	if got := answerOf(answer, 3*time.Second); got != "(no answer)" {
+		t.Fatalf("the person's \"git push\" under a keyboard map another program made for the word %q answered %s", w.Word, got)
+	}
+	setMap(cur.Keysyms)
+	word = nextWord(word, "the keyboard map was set back")
+	time.Sleep(1300 * time.Millisecond)
+	s.typeWord(word) // the focus is on Allow once already: the person's g read as Tab
+	s.tap(symSpace)
+	if got := answerOf(answer, 3*time.Second); got != "once" {
+		t.Errorf("the word the window shows after the change, and space: %s, want once", got)
+	}
+}
+
 // The word and space count only on the window as the client drew it: another program that paints Don't allow over
 // Allow once gets nothing from the person's keys either.
 func TestTheWordTypedOnAWindowAnotherProgramDrewOnAllowsNothing(t *testing.T) {

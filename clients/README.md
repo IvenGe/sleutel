@@ -28,10 +28,12 @@ and says this client cannot do them yet.
   allow**. Don't allow is the default: Enter, Escape, and space on Don't allow say No. **To allow, click**, or, with
   the keyboard, Tab to the button, type the word of 5 letters that the window shows (a new one in every window), then
   press space. A key alone never allows, because another program can give the window the keyboard focus or change
-  what the keys mean without typing anything, but typing meant for another program does not make a word it never saw:
-  a wrong letter, another key, Tab, or a change of the keyboard map starts the word again, and for a second after
-  another program changed the keyboard map only No counts. The buttons take nothing for the first second, nor while
-  another window covers the question, nor for a second after the window was moved, and a click or a key counts only
+  what the keys mean without typing anything, but typing meant for another program does not make a word it never saw,
+  and the window shows a new word after every change of the keyboard map, so a map that another program made for the
+  word on the screen does not fit the word that comes after it. A wrong letter, another key or Tab starts the word
+  again, and for a second after another program changed the keyboard map only No counts. The buttons take nothing for
+  the first second, nor while another window covers the question, nor for a second after the window was moved, and a
+  click or a key counts only
   from your own mouse or keyboard: input that a program sent (through XTEST, or straight to the window) does nothing,
   and so does a click on Allow, or the word and space, while the window does not show what the client drew there
   (another program drew on it). On a desktop that composites its windows,
