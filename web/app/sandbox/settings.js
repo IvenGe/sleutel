@@ -12,7 +12,7 @@ import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { openChat } from '../ui/navigation.js';
 import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
-import { ARTEX_ENV, envById, envName, envNet, envOfChat, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
+import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
 import { envSummary, sbxCall, sbxHas, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
@@ -91,7 +91,7 @@ function envPart() {
   const envs = sbxEnvs(), forNew = envById(S.sandbox.env || '') ? S.sandbox.env : '';
   const sec = settingSection({ id: 'sbxEnvs', title: 'Environments', count: envs.length + 1,
     desc: 'An environment decides what a sandbox starts with and what it may reach. '
-      + 'A chat stays in the environment it started in; pick another for it in + › Computer.',
+      + 'A chat can use several: switch them on and off in + › Computer. New chats start with the one marked Default for new chats.',
     action: { label: '+ New ▾', id: 'sbxNewEnv', ariaLabel: 'New environment', menu: () => [
       { label: 'New environment', dialog: true, run: () => editEnv(null) },
       { label: 'From a Git repository', dialog: true, run: () => sbxLoad().then(envFromRepo) },
@@ -313,7 +313,8 @@ async function openSandboxLog() {
 function fillComputerTool(box) {
   box.textContent = '';
   const manage = { label: 'Manage', run: () => openSettingsAt(sandboxSettings.box) };
-  const desc = SYNC.on() ? `The model can run commands in a sandbox on your server; new chats use “${envName(envOfChat(null))}”. Same as + › Computer.`
+  // Where new chats start, also while the screen of a new chat has other computers switched on for itself.
+  const desc = SYNC.on() ? `The model can run commands in a sandbox on your server; new chats use “${envName(envById(S.sandbox.env || ''))}”. Same as + › Computer.`
     : 'Needs the Sleutel server.';
   box.appendChild(settingRow({ name: 'Use the computer in chats', control: [computerSwitch('computerToolOn'), manage], desc }).row);
 }

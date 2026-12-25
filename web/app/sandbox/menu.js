@@ -1,12 +1,13 @@
-// The Computer menu: switching the sandbox on and choosing the environment of a chat.
+// The Computer menu: switching the sandbox on, and the computers a chat's next message may use.
 import { I } from '../core/icons.js';
 import { S } from '../core/settings.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { offerOf, usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
-import { envById, envGone, envName, envNet, envOfChat, NET_TEXT, sbxEnvs, seedEnvs } from './envs.js';
-import { envSummary, sbxLoad } from './api.js';
+import { chatComputers, computerEnv, computerGone, envById, envName, envNet, envOfChat, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
+import { envSummary, sbxLoad, sbxPerUser } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
 import { openTerminal } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
@@ -14,47 +15,100 @@ import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 
 /* ---- turning it on and choosing an environment ---- */
+const NO_SERVER = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.';
 export function toggleSandbox() {
-  if (!S.sandbox.on && !SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  if (!S.sandbox.on && !SYNC.on()) { toast(NO_SERVER); return; }
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
 }
 export const computerCommand = { name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() };
-// Picking an environment counts for the chat that is open and for new chats; other chats stay where they were. It
-// moves the chat: the picked one is then its only computer.
+// Moves the chat that is open to one environment, which is then its only computer, and makes it the one for new chats
+// too: what the pick-one list of this menu did before a chat could have several (window.__sl keeps it for tests).
 export function pickEnv(id) {
-  if (!SYNC.on()) { toast('The sandbox runs on the Sleutel server: open Sleutel through its own web address.'); return; }
+  if (!SYNC.on()) { toast(NO_SERVER); return; }
   const c = current(); S.sandbox.env = id; S.sandbox.on = true;
   if (c) { c.envId = id; if (Array.isArray(c.computers)) c.computers = [id]; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
-// The line of the + menu that opens the Computer menu. With the sandbox on it names the environment of the open chat.
-export const computerEntry = ({ chat }) => ({ label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal,
-  right: S.sandbox.on ? (envGone(chat) ? 'Pick an environment' : envName(envOfChat(chat))) : '', menu: true, run: openComputerMenu });
-// The sandbox as a pill: the environment the open chat runs in. It is greyed out as long as no command can run.
+const nameOf = k => envName(computerEnv(k));
+// A computer of the chat that is open (or of the chat about to start) switched on or off for its next message: its line
+// in this menu, or the cross of its pill. Switching one on while the computer is off turns the computer on, with the
+// toast of before; with the computer on, the switch says it. One message can use no more computers than the server
+// keeps sandboxes per person, so one more is refused. A chat whose only computer is gone moves to the one switched on.
+// Says whether it was done.
+export function setComputer(key, on) {
+  const chat = current(), list = chatComputers(chat);
+  if (!on) {
+    if (!switchComputer(chat, key, false).length) toast('No computer is switched on for this chat. Its messages run no commands until you switch one on.');
+    return true;
+  }
+  if (!SYNC.on()) { toast(NO_SERVER); return false; }
+  const most = sbxPerUser();
+  if (!list.includes(key) && list.filter(k => !computerGone(k)).length >= most) { toast(`One message can use at most ${most} computers on this server. Switch one off first.`); return false; }
+  if (list.length === 1 && list[0] !== key && computerGone(list[0])) switchComputer(chat, list[0], false);
+  switchComputer(chat, key, true);
+  if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(`Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); }
+  return true;
+}
+// The line of the + menu that opens the Computer menu. With the sandbox on it names the computer of the open chat, or
+// how many it has.
+export const computerEntry = ({ chat }) => {
+  const list = chatComputers(chat);
+  const right = !S.sandbox.on ? '' : !list.length ? 'None' : list.length > 1 ? `${list.length} computers` : computerGone(list[0]) ? 'Pick an environment' : nameOf(list[0]);
+  return { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right, menu: true, run: openComputerMenu };
+};
+// The sandbox as pills, one per computer switched on for the open chat, known by its computer (ui/modes.js p.key), so
+// that a switch from a pill's menu keeps that pill. A pill is greyed out as long as its commands cannot run. With one
+// computer its cross turns the computer off, as before a chat could have several; with several, each cross switches its
+// own computer off for this chat.
 export const computerPill = ({ chat }) => {
   if (!S.sandbox.on) return;
-  const env = envOfChat(chat), gone = envGone(chat);
-  return { text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !SYNC.on() || gone,
-    title: !SYNC.on() ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : `Sleutel can run commands in an isolated Linux sandbox${env ? ` (${envSummary(env)})` : ''}`,
-    remove() { S.sandbox.on = false; saveSettings(); renderModes(); } };
+  const list = chatComputers(chat), server = SYNC.on(), what = e => `Sleutel can run commands in an isolated Linux sandbox${e ? ` (${envSummary(e)})` : ''}`;
+  if (!list.length) return;
+  if (list.length === 1) {
+    const k = list[0], env = computerEnv(k), gone = computerGone(k);
+    return [{ key: k, text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !server || gone,
+      title: !server ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : what(env),
+      remove() { S.sandbox.on = false; saveSettings(); renderModes(); } }];
+  }
+  const most = sbxPerUser(), used = offerOf(list, k => !computerGone(k), most);
+  return list.map(k => {
+    const env = computerEnv(k), gone = computerGone(k), out = !gone && !used.includes(k);
+    return { key: k, text: gone ? 'Computer: environment gone' : `Computer: ${nameOf(k)}`, off: !server || gone || out,
+      title: !server ? 'Needs the Sleutel server' : gone ? 'The environment of this computer no longer exists. Switch it off in the + menu under Computer; the other computers work as usual.'
+        : out ? `Only ${most} computers can work on one message on this server, so this one is not used. Switch another one off.` : what(env),
+      removeLabel: gone ? 'Switch off this computer' : `Switch off “${nameOf(k)}”`, remove() { setComputer(k, false); } };
+  });
 };
-// The Computer menu: its switch first, then what is used most (the terminal, the way to Settings), then the environments.
-// They are a pick-one list that counts for this chat and for new chats, so the menu opens on the current choice. The
-// switch draws the menu again, which keeps it open with the focus on that line.
+// The Computer menu: its switch first, then what is used most (the terminal, the way to Settings), then a switch per
+// environment for the next message of this chat (of the chat about to start, on the screen of a new chat). A switch
+// draws the menu again, which keeps it open with the focus on that line; the environment lines keep their places, so
+// the focus finds its line again. While the computer is off no computer is on for the next message, and switching one
+// on turns the computer on.
 export function openComputerMenu() {
   seedEnvs(); sbxLoad();
-  const chat = current(), cur = envOfChat(chat);
+  const chat = current(), list = chatComputers(chat), on = !!S.sandbox.on, lit = k => on && list.includes(k);
+  const earlier = chat ? usedIn(chat).filter(k => !list.includes(k)) : [], used = k => earlier.includes(k) ? ' · used earlier in this chat' : '';
+  const line = (k, label, sub) => ({ label, sub: sub + used(k), on: lit(k), run: () => { setComputer(k, !lit(k)); openComputerMenu(); } });
+  // A computer whose environment is gone can only be switched off: that takes it out of the chat.
+  const gone = list.filter(computerGone).map(k => ({ label: 'An environment that was deleted', sub: 'Its commands cannot run. Switch it off.', on: lit(k),
+    run: () => { setComputer(k, false); openComputerMenu(); } }));
+  // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way.
+  const only = list.length === 1 && on && !computerGone(list[0]) && list[0] !== forNew() ? list[0] : null;
+  const onNow = list.filter(k => lit(k) && !computerGone(k)).length;
   subMenu([
-    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on: !!S.sandbox.on,
+    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
     { label: 'Terminal', sub: chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, dialog: true,
-      run: () => openTerminal(cur, chat) },
+      run: () => openTerminal(envOfChat(chat), chat) },
     // setSandbox is the box of sandbox/settings.js.
     { label: 'Environments, sandboxes and log', sub: 'Settings › Computer', icon: I.gear, dialog: true, run: () => openSettingsAt('setSandbox') },
-    { heading: 'Environment · for this chat and new chats' },
-    { label: 'Default', sub: `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`, checked: !cur && !envGone(chat), run: () => pickEnv('') },
-    ...sbxEnvs().map(e => ({ label: envName(e), sub: envSummary(e), checked: cur === e, run: () => pickEnv(e.id) })),
+    { heading: 'Computers for your next message' },
+    line('', 'Default', `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`),
+    ...sbxEnvs().map(e => line(e.id, envName(e), envSummary(e))),
+    ...gone,
+    ...(only !== null ? [{ label: `Start new chats on “${nameOf(only)}”`, run: () => useForNewChats(only) }] : []),
     { label: 'New environment', icon: I.plus, dialog: true, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, dialog: true, run: () => sbxLoad().then(envFromRepo) },
-  ], { pick: true, note: 'An environment decides what a sandbox starts with and what it may reach. Your choice counts for this chat and for new chats.' });
+  ], { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
+    + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '') });
 }

@@ -1,7 +1,7 @@
 // Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
 import { S } from '../core/settings.js';
 import { app } from '../core/app.js';
-import { computersOf, switched } from '../core/computers.js';
+import { computersOf, envKey, pinOf, switched } from '../core/computers.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -20,10 +20,6 @@ if (!S.sandbox || typeof S.sandbox !== 'object') S.sandbox = { on: false, intern
 /* ---- environments ---- */
 export const sbxEnvs = () => Array.isArray(S.sandbox.envs) ? S.sandbox.envs : [];
 export const envById = id => sbxEnvs().find(e => e && e.id === id) || null;
-// The environment of a chat: the one it ran its first command in, else the one picked for new chats. null: the default.
-export const envOfChat = chat => envById(chat && typeof chat.envId === 'string' ? chat.envId : S.sandbox.env || '');
-// The chat ran in an environment that is not in the settings (any more): deleted, or made on another device and not here yet.
-export const envGone = chat => !!(chat && typeof chat.envId === 'string' && chat.envId && !envById(chat.envId));
 export const envName = e => e ? e.name || 'Environment' : 'Default';
 /* ---- the computers of a chat ---- */
 // A chat can have several computers switched on for its next message: environments, by id ('' Default), in the order
@@ -33,6 +29,17 @@ export const forNew = () => typeof S.sandbox.env === 'string' && envById(S.sandb
 // The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat, which the
 // chat takes when it is sent (chat/send.js), else the environment for new chats.
 export const chatComputers = chat => computersOf(chat || app.draftComputers, forNew());
+// The environment of a computer (core/computers.js envKey): null for Default, and null too when it is gone.
+export const computerEnv = k => envKey(k) ? envById(envKey(k)) : null;
+// A computer whose environment is not in the settings (any more): deleted, or made on another device and not here yet.
+export const computerGone = k => !!envKey(k) && !envById(envKey(k));
+// The main computer of a chat (or of the chat about to start): the last one switched on, where a command without a
+// computer runs. null: none is switched on.
+const mainKey = chat => { const l = chatComputers(chat); return l.length ? l[l.length - 1] : null; };
+// The environment of a chat: that of its main computer. null: the default, also when none is switched on or it is gone.
+export const envOfChat = chat => { const k = mainKey(chat); return k ? computerEnv(k) : null; };
+// The main computer of the chat runs in an environment that is gone, so that a command without a computer cannot run.
+export const envGone = chat => !!chat && computerGone(mainKey(chat) ?? '');
 // Switches one computer of a chat on or off for its next message (on: it becomes the main one), or one of the chat that
 // is about to start. envId follows the main one, for older pages; the chat does not move up in the list for it.
 export function switchComputer(chat, key, on) {
@@ -168,14 +175,15 @@ export function freeEnvName(name) {
 }
 // After the list of environments changed: keep it, and show it where it is on screen.
 export function envsChanged() { saveSettings(); renderModes(); refreshPart('setSandbox'); }       // the box of sandbox/settings.js
-// 'Use for new chats' (Settings › Computer) sets the environment new chats start in, and nothing else: the computer stays
-// on or off, and the chat that is open stays where it is. A chat that never ran a command follows this choice, so the
-// open one keeps the environment it has now; + › Computer is where a chat moves. el: what Undo gives the focus to.
+// 'Use for new chats' (Settings › Computer) and 'Start new chats on …' (+ › Computer) set the environment new chats
+// start in, and nothing else: the computer stays on or off, and the chat that is open keeps the computers it has. A
+// chat that never ran a command and was never switched follows this choice, so the open one is pinned to the computers
+// it has now (core/computers.js pinOf); + › Computer is where its computers change. el: what Undo gives the focus to.
 export function useForNewChats(id, el) {
-  const c = current(), was = envOfChat(c);
-  if (c && typeof c.envId !== 'string') { c.envId = was ? was.id : ''; saveChats(); }
+  const c = current(), pin = c && pinOf(c, chatComputers(c));
+  if (pin) { Object.assign(c, pin); saveChats(); }
   saveSetting({ label: 'Environment for new chats', get: () => S.sandbox.env || '', set: v => { S.sandbox.env = v; renderModes(); }, el }, id);
   refreshPart('setSandbox');                                                                        // the box of sandbox/settings.js
-  const stays = c && !envGone(c) && envOfChat(c) !== envById(id) ? ` This chat stays in “${envName(envOfChat(c))}”: change it in + › Computer.` : '';
-  toast(`New chats use “${envName(envById(id))}”.${stays}`);
+  const own = c ? chatComputers(c) : [], keeps = c && !(own.length === 1 && own[0] === id) ? ' This chat keeps its own computers: change them in + › Computer.' : '';
+  toast(`New chats use “${envName(envById(id))}”.${keeps}`);
 }

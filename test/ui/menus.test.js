@@ -740,7 +740,9 @@ test('on a touch screen a tap at the end of a pill’s text opens its menu, and 
     const point = (text, part) => touch.evaluate(([text, part]) => {
       const p = [...document.querySelectorAll('#modes .pill')].find(x => x.querySelector('.pill-text').textContent === text);
       if (part === 'cross') { const r = p.querySelector('.pill-x').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
-      const n = [...p.querySelector('.pill-text').childNodes].filter(c => c.nodeType === 3).pop(), g = document.createRange(); g.selectNodeContents(n);
+      // The last text in it: the name, in a box of its own that a long name is cut short in (ui/modes.js .pill-name).
+      const all = document.createTreeWalker(p.querySelector('.pill-text'), NodeFilter.SHOW_TEXT); let n; while (all.nextNode()) n = all.currentNode;
+      const g = document.createRange(); g.selectNodeContents(n);
       const r = g.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 };
     }, [text, part]);
     for (const text of ['Work plan', '3 agents', 'Compare']) {

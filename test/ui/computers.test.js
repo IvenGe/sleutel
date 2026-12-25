@@ -1,10 +1,11 @@
 'use strict';
 // Several computers in one chat: the computers switched on for the next message are offered to the model together,
 // one run_command tool names them, and the commands of one round run on them at the same time. With one computer the
-// request, the texts and the steps stay what they were.
+// request, the texts and the steps stay what they were. The person switches computers on and off per chat in
+// + › Computer (or a pill's menu), and each computer switched on has a pill of its own.
 // These tests need a sandbox runner:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:8788 SLEUTEL_RUNNER_TOKEN=... node --test test/ui/computers.test.js
-// Until the Computer menu has its switches, the computers of a chat are switched on through window.__sl.
+// The tests of the reply loop switch computers on through window.__sl; those of the composer use the menu.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path');
@@ -28,6 +29,9 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 beforeEach(async () => {
   script = null;
   if (page) await page.evaluate(() => { const send = document.getElementById('send'); if (send.getAttribute('aria-label') === 'Stop reply') send.click(); });
+  // The switches of the screen of a new chat stay until that chat is sent: a test that stopped before it sent one
+  // leaves them for the next new chat.
+  if (page) await ui.sl(() => { const sl = window.__sl; if (sl.app.draftComputers) { sl.app.draftComputers = null; sl.renderModes(); } });
 });
 
 const sent = () => app.model.requests.filter(r => r.stream);       // the requests for a reply, oldest first
@@ -301,6 +305,401 @@ test('an answer with a box but no file list leaves sandboxBox and sandboxFiles a
     assert.deepEqual(m.sandboxFiles.map(f => f.path), ['kept.txt']);
     assert.deepEqual(m.computerOut.cquiet.files, []);
   } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
+/* ---------------- choosing computers in the composer ---------------- */
+// The environments of the tests below, besides ARTEX, in the order the menu lists them.
+const setEnvs = list => ui.sl(l => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs = [...sl.S.sandbox.envs.filter(e => e.id === 'artex'), ...l]; sl.saveSettings(); sl.renderModes(); }, list);
+const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
+const BASE = 'Base image · no network · a sandbox per chat, in memory';
+const DEFAULT_LINE = 'A fresh sandbox per chat, in memory · open internet';
+const TITLE = 'Sleutel can run commands in an isolated Linux sandbox', QUIET_TITLE = `${TITLE} (${BASE})`;
+const NOTE = 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.';
+// Opens + › Computer: the menu has drawn its lines when Back is the first one.
+const computerMenu = async () => {
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  await page.click('#attach');
+  await page.locator('.menu button', { hasText: 'Computer' }).first().click();
+  await page.waitForFunction(() => { const b = document.querySelector('.menu button'); return !!b && b.textContent === 'Back'; }, null, { polling: 50 });
+};
+// The lines of the open menu: its role, whether it is on, and its text (the label, then ' | ' and the sub).
+const menuRows = () => page.locator('.menu button').evaluateAll(bs => bs.map(b => [b.getAttribute('role'), b.getAttribute('aria-checked'), b.innerText.trim().replace(/\s*\n\s*/g, ' | ')]));
+// The line of the open menu with this label (its sub left out).
+const lineOf = async label => {
+  const i = await page.locator('.menu button').evaluateAll((bs, l) => bs.findIndex(b => ((b.querySelector('span') || b).firstChild || {}).textContent === l), label);
+  assert.ok(i >= 0, `the menu has no line “${label}”: ${JSON.stringify(await menuRows())}`);
+  return page.locator('.menu button').nth(i);
+};
+const flip = async label => (await lineOf(label)).click();
+const isOn = async label => (await lineOf(label)).getAttribute('aria-checked');
+const note = () => page.locator('.menu .menu-note').innerText();
+// The line with the focus, when it is a line of the menu: its label and whether it is on.
+const focusedLine = () => page.evaluate(() => { const a = document.activeElement; return a && a.closest('.menu') ? [((a.querySelector('span') || a).firstChild || {}).textContent, a.getAttribute('aria-checked')] : null; });
+// The pills of the computer: text, greyed or not, title and what the cross says.
+const pills = () => page.locator('#modes .pill').evaluateAll(ps => ps.filter(p => /^Computer/.test(p.querySelector('.pill-text').textContent))
+  .map(p => ({ text: p.querySelector('.pill-text').textContent, off: p.classList.contains('is-off'), title: p.title || '', cross: p.querySelector('.pill-x').getAttribute('aria-label') })));
+const pillTexts = async () => (await pills()).map(p => p.text);
+// The Computer line of the + menu, as it reads.
+const plusLine = async () => {
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  await page.click('#attach');
+  const t = lines(await page.locator('.menu button', { hasText: 'Computer' }).first().innerText());
+  await page.keyboard.press('Escape');
+  return t;
+};
+const toastNow = () => page.evaluate(() => { const t = document.getElementById('toast'); return t && t.classList.contains('is-on') ? t.textContent : ''; });
+const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
+const listed = () => ui.sl(() => window.__sl.computersOf(window.__sl.current()));
+
+test('the Computer menu lists every environment as a switch for the next message', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await fresh(['', 'cquiet']);
+  await computerMenu();
+  const rows = await menuRows();
+  assert.match(rows[2][2], /^Terminal \| /, 'the terminal stays the third line');
+  assert.deepEqual(rows.filter((r, i) => i !== 2), [
+    ['menuitem', null, 'Back'],
+    ['menuitemcheckbox', 'true', 'Computer | Sleutel runs commands in an isolated Linux sandbox'],
+    ['menuitem', null, 'Environments, sandboxes and log | Settings › Computer'],
+    ['menuitemcheckbox', 'true', `Default | ${DEFAULT_LINE}`],
+    ['menuitemcheckbox', 'false', 'ARTEX | Development image · limited network · one workspace for all chats, kept on disk'],
+    ['menuitemcheckbox', 'true', `Quiet room | ${BASE}`],
+    ['menuitemcheckbox', 'false', `Front desk | ${BASE}`],
+    ['menuitemcheckbox', 'false', `Still room | ${BASE}`],
+    ['menuitem', null, 'New environment'],
+    ['menuitem', null, 'New environment from a Git repository'],
+  ]);
+  assert.deepEqual(await page.locator('.menu .menu-head').allInnerTexts(), ['Computers for your next message']);
+  assert.equal(await note(), NOTE + ' This server keeps at most 3 sandboxes of yours at a time.');
+  // It is no longer a pick-one list: it opens on Back, as the other menus with switches do.
+  assert.deepEqual(await focusedLine(), ['Back', null]);
+  // With one computer on, the note says nothing of the limit.
+  await flip('Quiet room');
+  assert.equal(await isOn('Quiet room'), 'false');
+  assert.equal(await note(), NOTE);
+  // A computer this chat ran commands on and that is switched off now says so.
+  await flip('Quiet room');
+  await page.keyboard.press('Escape');
+  await ask(tell({ tools: [run('true', 'Quiet room')] }));
+  await computerMenu();
+  await flip('Quiet room');
+  assert.deepEqual((await menuRows()).filter(r => /^(Quiet room|Front desk) /.test(r[2])),
+    [['menuitemcheckbox', 'false', `Quiet room | ${BASE} · used earlier in this chat`], ['menuitemcheckbox', 'false', `Front desk | ${BASE}`]]);
+  await page.keyboard.press('Escape');
+});
+
+test('switching a second computer on gives two pills, and the next request offers both', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await page.click('#newChat');
+  await ask('say: a chat on one computer');
+  assert.deepEqual(await pills(), [{ text: 'Computer', off: false, title: TITLE, cross: 'Turn off Computer' }]);
+  await computerMenu();
+  await flip('Quiet room');
+  assert.equal(await isOn('Quiet room'), 'true');
+  assert.doesNotMatch(await toastNow(), /^Computer on/, 'with the computer on, the switch says it');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await pills(), [{ text: 'Computer: Default', off: false, title: TITLE, cross: 'Switch off “Default”' },
+    { text: 'Computer: Quiet room', off: false, title: QUIET_TITLE, cross: 'Switch off “Quiet room”' }]);
+  const c = await chat();
+  assert.deepEqual([c.computers, c.envId], [['', 'cquiet'], 'cquiet'], 'the main one last, and envId for older pages');
+  assert.equal(await plusLine(), 'Computer | Sleutel runs commands in an isolated Linux sandbox | 2 computers');
+  const from = runs().length, n = sent().length;
+  await ask(tell({ tools: [run('echo on the second', 'Quiet room')] }));
+  assert.deepEqual(toolOf(sent()[n]).input_schema.properties.computer.enum, ['Default', 'Quiet room']);
+  assert.equal(runs().slice(from).pop().env.id, 'cquiet');
+});
+
+test('switching a second computer on from the pill\'s menu keeps the menu at that pill and the focus on the line', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await fresh(['']);
+  const text = page.locator('#modes .pill .pill-text').first();
+  await text.evaluate(t => { t.dataset.mark = 'the pill'; });
+  await text.click();
+  await page.waitForFunction(() => { const b = document.querySelector('.menu button'); return !!b && b.textContent === 'Back'; }, null, { polling: 50 });
+  const at = () => page.evaluate(() => { const m = document.querySelector('.menu'), a = m && m._anchor; return a ? a.dataset.mark || a.id : null; });
+  assert.equal(await at(), 'the pill');
+  await (await lineOf('Quiet room')).focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+  assert.equal(await at(), 'the pill', 'the pill the menu came from stayed');
+  assert.deepEqual(await focusedLine(), ['Quiet room', 'true']);
+  assert.equal(await text.getAttribute('aria-expanded'), 'true');
+  // When its own pill goes, the menu goes to the + button, with the focus on the same line.
+  await (await lineOf('Default')).focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pillTexts(), ['Computer: Quiet room']);
+  assert.equal(await at(), 'attach');
+  assert.deepEqual(await focusedLine(), ['Default', 'false']);
+  await page.keyboard.press('Escape');
+});
+
+test('the choice stays for the next message of that chat, and another chat keeps its own', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await page.click('#newChat');
+  await computerMenu();
+  await flip('Quiet room');
+  await page.keyboard.press('Escape');
+  const both = () => toolOf(sent().pop()).input_schema.properties.computer.enum;
+  await ask('say: first in the chat on two');
+  const a = (await chat()).id;
+  assert.deepEqual(both(), ['Default', 'Quiet room']);
+  await ask('say: second in the chat on two');
+  assert.deepEqual(both(), ['Default', 'Quiet room']);
+  await page.click('#newChat');
+  await ask('say: a chat of its own');
+  const b = (await chat()).id;
+  assert.equal(JSON.stringify(sent().pop().body.tools), fixture('tool'), 'one computer: the tool of before');
+  assert.deepEqual(await pillTexts(), ['Computer']);
+  await page.locator(`#chatList [data-key="chat:${a}"]`).click();
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+  await ask('say: third in the chat on two');
+  assert.deepEqual(both(), ['Default', 'Quiet room']);
+  await page.locator(`#chatList [data-key="chat:${b}"]`).click();
+  assert.deepEqual(await pillTexts(), ['Computer']);
+});
+
+test('a new chat starts with the computer for new chats, and the new-chat screen\'s switches do not change that default', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await page.click('#newChat');
+  assert.deepEqual(await pillTexts(), ['Computer']);
+  await computerMenu();
+  await flip('Quiet room');
+  await flip('Default');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await pillTexts(), ['Computer: Quiet room']);
+  assert.equal(await ui.sl(() => window.__sl.S.sandbox.env || ''), '', 'the default for new chats is as it was');
+  // Settings › Tools still says where new chats start.
+  await ui.sl(() => window.__sl.openSettingsTab('tools'));
+  assert.match(await page.locator('#setComputerTool').innerText(), /new chats use “Default”\./);
+  await page.click('#setClose');
+  await ask('say: started on the quiet one');
+  const c = await chat();
+  assert.deepEqual([c.computers, c.envId], [['cquiet'], 'cquiet']);
+  assert.ok(told(sent().pop()).includes('\n- It has NO internet access.\n'), 'the model is told of Quiet room');
+  await page.click('#newChat');
+  assert.deepEqual(await pillTexts(), ['Computer'], 'the next new chat starts on the computer for new chats again');
+  await forNew('cstill');
+  await page.click('#newChat');
+  assert.deepEqual(await pillTexts(), ['Computer: Still room']);
+  await forNew('');
+});
+
+test('Start new chats on “Quiet room” sets the default for new chats', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await page.click('#newChat');
+  await ask('say: where new chats start');
+  await computerMenu();
+  const offered = async () => (await menuRows()).filter(r => /^Start new chats on/.test(r[2])).map(r => r[2]);
+  assert.deepEqual(await offered(), [], 'one computer on, and it is the one for new chats');
+  await flip('Quiet room');
+  assert.deepEqual(await offered(), [], 'two computers on');
+  await flip('Default');
+  assert.deepEqual((await menuRows()).slice(-3).map(r => r[2]), ['Start new chats on “Quiet room”', 'New environment', 'New environment from a Git repository']);
+  try {
+    await flip('Start new chats on “Quiet room”');
+    await toast(/^New chats use “Quiet room”\.$/);
+    assert.equal(await ui.sl(() => window.__sl.S.sandbox.env), 'cquiet');
+    await page.click('#newChat');
+    assert.deepEqual(await pillTexts(), ['Computer: Quiet room']);
+    await computerMenu();
+    assert.deepEqual(await offered(), [], 'Quiet room is the one for new chats now');
+    await page.keyboard.press('Escape');
+  } finally { await forNew(''); }
+});
+
+test('the cross of one of several pills switches that computer off; with one pill it turns the computer off as before', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await forNew('');
+  await page.click('#newChat');
+  await computerMenu();
+  await flip('Quiet room');
+  await page.keyboard.press('Escape');
+  await ask('say: two crosses');
+  assert.deepEqual((await pills()).map(p => p.cross), ['Switch off “Default”', 'Switch off “Quiet room”']);
+  await page.focus('#modes .pill-x[aria-label="Switch off “Default”"]');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pills(), [{ text: 'Computer: Quiet room', off: false, title: QUIET_TITLE, cross: 'Turn off Computer: Quiet room' }]);
+  assert.equal(await ui.sl(() => window.__sl.S.sandbox.on), true, 'the computer stays on');
+  assert.deepEqual(await listed(), ['cquiet']);
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Turn off Computer: Quiet room', 'the focus goes to the next pill');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pills(), []);
+  assert.equal(await ui.sl(() => window.__sl.S.sandbox.on), false, 'one pill: its cross turns the computer off');
+  assert.deepEqual(await listed(), ['cquiet'], 'the chat keeps its computer');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); });
+  assert.deepEqual(await pillTexts(), ['Computer: Quiet room']);
+});
+
+// The server lets one person have this many sandboxes at a time: the answer of /status, played here.
+const statusWith = async limits => {
+  await page.route('**/api/sandbox/status', async route => {
+    const res = await route.fetch(), j = await res.json();
+    if (limits) j.limits = { ...(j.limits || {}), ...limits }; else delete j.limits;
+    await route.fulfill({ response: res, json: j });
+  });
+  await ui.sl(() => window.__sl.sbxLoad(true));
+};
+const statusAsIs = async () => { await page.unroute('**/api/sandbox/status'); await ui.sl(() => window.__sl.sbxLoad(true)); };
+
+test('at most perUser computers can be switched on', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await statusWith({ perUser: 2 });
+  try {
+    await fresh(['', 'cquiet']);
+    await computerMenu();
+    assert.equal(await note(), NOTE + ' This server keeps at most 2 sandboxes of yours at a time.');
+    await flip('Still room');
+    await toast(/^One message can use at most 2 computers on this server\. Switch one off first\.$/);
+    assert.equal(await isOn('Still room'), 'false');
+    assert.deepEqual(await focusedLine(), ['Still room', 'false']);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await ui.sl(() => window.__sl.computersOf(null)), ['', 'cquiet']);
+    // Three from somewhere else (another device, an older page): the first one switched on is the one left out.
+    await ui.sl(() => window.__sl.switchComputer(null, 'cstill', true));
+    assert.deepEqual(await pills(), [
+      { text: 'Computer: Default', off: true, title: 'Only 2 computers can work on one message on this server, so this one is not used. Switch another one off.', cross: 'Switch off “Default”' },
+      { text: 'Computer: Quiet room', off: false, title: QUIET_TITLE, cross: 'Switch off “Quiet room”' },
+      { text: 'Computer: Still room', off: false, title: QUIET_TITLE.replace('Quiet room', 'Still room'), cross: 'Switch off “Still room”' }]);
+  } finally { await statusAsIs(); }
+});
+
+test('3 while the server does not say', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await statusWith(null);
+  try {
+    await fresh(['', 'cquiet', 'cstill']);
+    await computerMenu();
+    assert.equal(await note(), NOTE + ' This server keeps at most 3 sandboxes of yours at a time.');
+    await flip('Front desk');
+    await toast(/^One message can use at most 3 computers on this server\. Switch one off first\.$/);
+    assert.equal(await isOn('Front desk'), 'false');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room', 'Computer: Still room']);
+  } finally { await statusAsIs(); }
+});
+
+test('switching every computer off leaves the chat without one, no pill, and the + line says None', { skip }, async () => {
+  await forNew('');
+  await page.click('#newChat');
+  await ask('say: soon without a computer');
+  await computerMenu();
+  await flip('Default');
+  await toast(/^No computer is switched on for this chat\. Its messages run no commands until you switch one on\.$/);
+  assert.equal(await isOn('Default'), 'false');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await pills(), []);
+  assert.equal(await plusLine(), 'Computer | Sleutel runs commands in an isolated Linux sandbox | None');
+  assert.deepEqual((await chat()).computers, []);
+  assert.equal(await ui.sl(() => window.__sl.S.sandbox.on), true, 'the computer itself stays on');
+  // No tool, no word of a sandbox, and a file too large to send is not said to be on a computer.
+  const from = runs().length, n = sent().length, big = Array.from({ length: 9000 }, (_, i) => `Big line ${String(i).padStart(6, '0')} of the file.`).join('\n');
+  await ui.sl(() => { window.__sl.FIT.limit = 200000; });
+  try {
+    await page.setInputFiles('#file', [{ name: 'big.txt', mimeType: 'text/plain', buffer: Buffer.from(big) }]);
+    await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 1);
+    assert.match(await ask('run: echo nothing runs'), /I have no run_command tool in this chat\./);
+    const req = sent()[n];
+    assert.equal(req.tools.includes('run_command'), false);
+    assert.equal(told(req), '');
+    assert.equal(runs().length, from);
+    const body = JSON.stringify(req.body.messages);
+    assert.ok(body.includes('it was too large to send whole'), 'sent in part');
+    assert.ok(!body.includes('on the computer'), 'not said to be on a computer');
+  } finally { await ui.sl(() => { window.__sl.FIT.limit = 30e6; }); }
+  // Another chat keeps its own.
+  const id = (await chat()).id;
+  await page.click('#newChat');
+  assert.deepEqual(await pillTexts(), ['Computer']);
+  await page.locator(`#chatList [data-key="chat:${id}"]`).click();
+  assert.deepEqual(await pillTexts(), []);
+});
+
+test('a chat written by an older page shows its one computer, and an envId outside the list is added', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  const add = c => ui.sl(c => { const sl = window.__sl, q = { role: 'user', content: [{ type: 'text', text: 'hello' }] }, a = { role: 'assistant', content: [{ type: 'text', text: 'hi' }], provider: 'anthropic', model: 'claude-haiku-5-5' };
+    sl.app.chats.push({ title: c.id, pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [q, a], ...c }); sl.saveChats(); sl.openChat(c.id); }, c);
+  // Only envId, as an older page writes it.
+  await add({ id: 'olderpage1', envId: 'cquiet' });
+  assert.deepEqual(await pills(), [{ text: 'Computer: Quiet room', off: false, title: QUIET_TITLE, cross: 'Turn off Computer: Quiet room' }]);
+  assert.equal(await plusLine(), 'Computer | Sleutel runs commands in an isolated Linux sandbox | Quiet room');
+  await computerMenu();
+  assert.deepEqual([await isOn('Default'), await isOn('Quiet room')], ['false', 'true']);
+  await page.keyboard.press('Escape');
+  assert.equal((await chat()).computers, undefined, 'reading it changed nothing');
+  // A chat of this page that an older page moved: its envId is not in the list, and is added as the main computer.
+  await add({ id: 'olderpage2', computers: [''], envId: 'cquiet' });
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+  assert.equal(await plusLine(), 'Computer | Sleutel runs commands in an isolated Linux sandbox | 2 computers');
+  assert.deepEqual(await listed(), ['', 'cquiet']);
+  const from = runs().length;
+  await ask(tell({ tools: [run('echo where the older page put it')] }));
+  assert.equal(runs().slice(from).pop().env.id, 'cquiet', 'a command without a computer runs on the main one');
+});
+
+test('a deleted environment among several greys its pill and the others still run', { skip }, async () => {
+  const TORN = { ...QUIET, id: 'ctorn', name: 'Torn-down room' };
+  await setEnvs([QUIET, FRONT, STILL, TORN]);
+  await fresh(['', 'ctorn', 'cquiet']);
+  await ask('say: three computers');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'ctorn'); sl.saveSettings(); sl.renderModes(); });
+  assert.deepEqual(await pills(), [{ text: 'Computer: Default', off: false, title: TITLE, cross: 'Switch off “Default”' },
+    { text: 'Computer: environment gone', off: true, title: 'The environment of this computer no longer exists. Switch it off in the + menu under Computer; the other computers work as usual.', cross: 'Switch off this computer' },
+    { text: 'Computer: Quiet room', off: false, title: QUIET_TITLE, cross: 'Switch off “Quiet room”' }]);
+  assert.equal(await plusLine(), 'Computer | Sleutel runs commands in an isolated Linux sandbox | 3 computers');
+  await computerMenu();
+  assert.deepEqual((await menuRows()).slice(-3), [['menuitemcheckbox', 'true', 'An environment that was deleted | Its commands cannot run. Switch it off.'],
+    ['menuitem', null, 'New environment'], ['menuitem', null, 'New environment from a Git repository']]);
+  await page.keyboard.press('Escape');
+  const from = runs().length, n = sent().length;
+  await ask(tell({ tools: [run('echo still here', 'Quiet room')] }));
+  assert.deepEqual(toolOf(sent()[n]).input_schema.properties.computer.enum, ['Default', 'Quiet room']);
+  assert.equal(runs().slice(from).pop().env.id, 'cquiet');
+  assert.match(results()[0], /--- stdout ---\nstill here\n/);
+  // Switched off, it is out of the chat, and its line is gone.
+  await computerMenu();
+  await flip('An environment that was deleted');
+  assert.equal((await menuRows()).some(r => /^An environment that was deleted/.test(r[2])), false);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await listed(), ['', 'cquiet']);
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+});
+
+test('Space on a computer\'s switch keeps the focus there and flips aria-checked', { skip }, async () => {
+  await setEnvs([QUIET, FRONT, STILL]);
+  await fresh(['']);
+  await computerMenu();
+  await (await lineOf('Quiet room')).focus();
+  await page.keyboard.press('Space');
+  assert.deepEqual(await focusedLine(), ['Quiet room', 'true']);
+  assert.deepEqual(await pillTexts(), ['Computer: Default', 'Computer: Quiet room']);
+  await page.keyboard.press('Space');
+  assert.deepEqual(await focusedLine(), ['Quiet room', 'false']);
+  assert.deepEqual(await pillTexts(), ['Computer']);
+  await page.keyboard.press('Escape');
+});
+
+test('on a phone, pills with a long name wrap and cut the name, and nothing scrolls sideways', { skip }, async () => {
+  const LONG = { ...QUIET, id: 'clong', name: 'The long room at the far end of the corridor on the third floor' };
+  await setEnvs([QUIET, FRONT, STILL, LONG]);
+  await page.setViewportSize({ width: 360, height: 800 });
+  try {
+    await fresh(['', 'clong']);
+    const got = await page.evaluate(() => ({ wide: document.documentElement.scrollWidth, pills: [...document.querySelectorAll('#modes .pill')].map(p => {
+      const r = p.getBoundingClientRect(), x = p.querySelector('.pill-x').getBoundingClientRect(), n = p.querySelector('.pill-name');
+      return { right: r.right, crossRight: x.right, crossWidth: x.width, top: r.top, cut: n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow === 'ellipsis' }; }) }));
+    assert.ok(got.wide <= 360, `the page is ${got.wide}px wide`);
+    assert.equal(got.pills.length, 2);
+    for (const p of got.pills) assert.ok(p.right <= 360 && p.crossRight <= 360 && p.crossWidth >= 22, JSON.stringify(p));
+    assert.ok(got.pills[1].top > got.pills[0].top, 'the long one wraps onto a line of its own');
+    assert.deepEqual(got.pills.map(p => p.cut), [false, true], 'the long name is cut with an ellipsis');
+    assert.deepEqual(await pillTexts(), ['Computer: Default', `Computer: ${LONG.name}`], 'its whole name is still its text');
+  } finally { await page.setViewportSize({ width: 1280, height: 900 }); }
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

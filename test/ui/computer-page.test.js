@@ -210,7 +210,7 @@ test('Use for new chats only sets where new chats start: the open chat stays in 
     assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Default for new chats');
     assert.equal(lines(await artex.innerText()), 'ARTEX | Development image · limited network · one workspace for all chats, kept on disk | Use for new chats');
     await button('Use for new chats', artex).click();
-    await toast(/^New chats use “ARTEX”\. This chat stays in “Default”: change it in \+ › Computer\.$/);
+    await toast(/^New chats use “ARTEX”\. This chat keeps its own computers: change them in \+ › Computer\.$/);
     assert.deepEqual(await where(), { forNew: 'artex', on: false, chat: 'Default' });
     assert.equal(lines(await artex.innerText()), 'ARTEX | Development image · limited network · one workspace for all chats, kept on disk | Default for new chats');
     assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Use for new chats');

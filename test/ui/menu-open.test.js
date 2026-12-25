@@ -211,20 +211,24 @@ test('the model menu and Effort open on the current choice', async () => {
   }
 });
 
-// + › Computer and + › Add to project are the pick-one lists among the menus of the + menu: they open on the current
-// choice, not on Back, also when that is far down the list.
-test('the pick-one lists of the + menu open on the current choice: the environments under Computer', async () => {
+// + › Computer was a pick-one list of environments, and opened on the one of the chat. A chat can have several computers
+// now: the environments are switches, and the menu opens on Back, as the other menus with switches do.
+test('the Computer menu of the + menu opens on Back: its environments are switches, not a pick-one list', async () => {
   await closeAll();
-  // Two environments of one's own, the second one used for new chats; the computer is off, so its switch line is not on.
+  // Two environments of one's own, the second one used for new chats and switched on, with the computer on.
   await ui.sl(() => {
     const S = window.__sl.S; window.sandboxWas = { envs: S.sandbox.envs, env: S.sandbox.env, on: S.sandbox.on, seeded: S.sandbox.seeded };
     S.sandbox.envs = [...(S.sandbox.envs || []), { id: 'quiet', name: 'Quiet room', net: 'none' }, { id: 'loud', name: 'Loud room', net: 'open' }];
-    S.sandbox.env = 'loud'; S.sandbox.on = false; window.__sl.saveSettings(); window.__sl.renderModes();
+    S.sandbox.env = 'loud'; S.sandbox.on = true; window.__sl.saveSettings(); window.__sl.renderModes();
   });
   try {
     await plus(); await pick('Computer');
     assert.equal((await labels())[0], 'Back');
-    assert.equal((await menu()).focus, 'Loud room');
+    assert.equal((await menu()).focus, 'Back');
+    assert.deepEqual(await page.locator('.menu button').evaluateAll(bs => bs.filter(b => /room$/.test(b.querySelector('span').firstChild.textContent))
+      .map(b => [b.querySelector('span').firstChild.textContent, b.getAttribute('role'), b.getAttribute('aria-checked')])),
+    [['Quiet room', 'menuitemcheckbox', 'false'], ['Loud room', 'menuitemcheckbox', 'true']]);
+    assert.equal(await page.locator('.menu [role=menuitemradio]').count(), 0);
   } finally {
     await closeAll();
     await ui.sl(() => { const S = window.__sl.S; Object.assign(S.sandbox, window.sandboxWas); window.__sl.saveSettings(); window.__sl.renderModes(); });

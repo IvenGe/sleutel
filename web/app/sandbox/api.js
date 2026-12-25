@@ -1,9 +1,11 @@
 // The sandbox part of the Sleutel server: calling it, and what it says it offers.
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { envNet, envPkgs, NET_TEXT } from './envs.js';
+import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 
-export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat);
+// The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
+// computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands.
+export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat && chatComputers(chat).length);
 /* ---- what the server offers ---- */
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
@@ -22,5 +24,8 @@ export function sbxLoad(fresh, detail) {
 }
 export const sbxNew = () => !!(sbxInfo && Array.isArray(sbxInfo.images));   // false: the server is older and only knows the default sandbox
 export const sbxHas = f => !!(sbxInfo && Array.isArray(sbxInfo.features) && sbxInfo.features.includes(f));   // packages, workdir, usage, stop
+// How many sandboxes the server lets one person have at a time, and so how many computers one message can use: what the
+// server said, or 3 while it has not said (runner/lib/config.js MAX_PER_USER).
+export const sbxPerUser = () => { const n = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser; return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3; };
 export const imageTitle = key => { const im = sbxNew() && sbxInfo.images.find(i => i.key === (key || 'base')); return im ? im.title : (key || 'base') === 'base' ? 'Base' : key === 'dev' ? 'Development' : key; };
 export const envSummary = e => `${imageTitle(e.image)} image${envPkgs(e) ? ` with ${envPkgs(e)} extra package${envPkgs(e) > 1 ? 's' : ''}` : ''} · ${NET_TEXT[envNet(e)]} · ${e.scope === 'shared' ? 'one workspace for all chats, kept on disk' : e.storage === 'disk' ? 'a sandbox per chat, on disk' : 'a sandbox per chat, in memory'}`;
