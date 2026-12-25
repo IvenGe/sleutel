@@ -10,7 +10,8 @@
 # so a checkout of yours on this server is never touched, and a change in it never stops an update. The newest
 # version is installed only when it follows from the one that runs (its history goes through it). After a force
 # push on GitHub nothing is installed: run bash install.sh by hand in the checkout you choose. A version is installed
-# by the install.sh of that version: with --page when only the page changed (web/ and index.html), and otherwise
+# by the install.sh of that version: with --page when only the page changed (web/ and index.html), not at all when only
+# the Sleutel clients changed (clients/ but for clients/VERSION; it is written down as what runs), and otherwise
 # with the options of INSTALL_ARGS. When install.sh does not end with "Done.", the version that ran before is
 # installed again the same way (by the next run, when this one is stopped on that way back), and the version that
 # failed is not tried again; a newer one is. A version whose install was stopped twice before it ended is not tried
@@ -294,8 +295,8 @@ unreachable() {
 
 # ------------------------------------------------------------------------------------------------------ deciding
 
-# What to do with the newest version. Sets WHAT (up-to-date, refused, skipped or install), WHY, and PAGE (1: the
-# page alone changed). INSTALLED is what install.sh wrote down at its last full run (or this script, after it
+# What to do with the newest version. Sets WHAT (up-to-date, refused, skipped, clients or install), WHY, and PAGE (1:
+# the page alone changed). clients: only the Sleutel clients changed, which this server does not run. INSTALLED is what install.sh wrote down at its last full run (or this script, after it
 # installed the page alone): a commit, with +local when the checkout it ran from had changes of its own; BASE is that
 # commit, or nothing when it is not known.
 decide() {
@@ -345,8 +346,21 @@ decide() {
   fi
   WHAT=install
   # With local changes on top of what runs, what differs from the new version beside the page is not known.
-  if [ -n "$BASE" ] && [ "$INSTALLED" = "$BASE" ] && page_only; then PAGE=1; fi
+  if [ -n "$BASE" ] && [ "$INSTALLED" = "$BASE" ]; then
+    if clients_only; then WHAT=clients; elif page_only; then PAGE=1; fi
+  fi
   return 0
+}
+
+# Did only the Sleutel clients change (clients/, but for clients/VERSION, the client version the API names)? Nothing of
+# them runs on the server: install.sh builds no image from them and starts nothing of them.
+clients_only() {
+  local changed f
+  changed=$(git -C "$SRC" diff --no-renames --name-only "$BASE" "$LATEST") || return 1
+  [ -n "$changed" ] || return 1
+  while IFS= read -r f; do
+    [[ $f == clients/* && $f != clients/VERSION ]] || return 1
+  done <<<"$changed"
 }
 
 # Did only the page change between what runs and the newest version: web/ and index.html?
@@ -517,6 +531,15 @@ get_clone
 back_again
 fetch_branch
 decide
+# Only the clients changed: nothing is installed or restarted (the API keeps what it holds in memory), and the new
+# version is written down as what runs, so that the next run compares with it.
+if [ "$WHAT" = clients ]; then
+  if [ $MODE = check ]; then
+    finish skipped "Checked only: $(short "$LATEST") changes only the Sleutel clients (clients/), which this server does not run. The next update writes it down as what runs, without installing anything." 0
+  fi
+  put "$UPD/installed" "$LATEST"; rm -f "$UPD/failed"
+  finish updated "Updated from $(short "$INSTALLED") to $(short "$LATEST"): only the Sleutel clients changed (clients/), which this server does not run, so nothing was installed and nothing was restarted." 0
+fi
 if [ "$WHAT" != install ]; then finish "$WHAT" "$WHY" 0; fi
 if [ $MODE = check ]; then
   finish skipped "Checked only: $(short "$LATEST") is newer than the version that runs ($([ -n "$BASE" ] && short "$INSTALLED" || echo 'not known')) and would be installed ($(how "$PAGE")). The next update installs it." 0

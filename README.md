@@ -38,7 +38,9 @@ nginx_schreiffaut_webserver  ──►  sleutel_api  (Node, port 8787, volume sl
 | `sandbox/dev/Dockerfile` | The "dev" image: the base plus Go, Node.js 22, PostgreSQL 16 and shellcheck. |
 | `sandbox/job` | The `job` command in the images, for work that takes longer than one command may. |
 | `install.sh` | One-shot installer/updater for the VPS (see below). |
+| `clients/` | The Sleutel client for your own devices (see [Paired devices](#paired-devices)): the protocol every client speaks with its test cases (`clients/protocol/`), the client for Linux (`clients/desktop/`, Go), the tool that signs a client release (`clients/sign/`) and `clients/build.sh`. How to install, pair and release it: `clients/README.md`. The server runs none of it. |
 | `test/`, `api/test/`, `runner/test/` | Tests of the page, the API and the runner (see [Tests](#tests)). |
+| `test/client/` | Tests of the Linux client from outside: the real program paired with an API of its own, as a user that is not root (see [Tests](#tests)). |
 
 ## The code
 
@@ -699,8 +701,9 @@ timer `sleutel-update.timer` runs `/usr/local/sbin/sleutel-update`, which `insta
    back to an older commit, nothing is installed and the status says why: run `bash install.sh` by hand in the
    checkout you choose;
 3. installs the newer commit with the `install.sh` of that commit: `install.sh --page` when only `web/` and
-   `index.html` changed, and otherwise a full install with the options of the last run by hand that matter
-   (`--no-dev`). That is the same install as by hand, with its backup, the containers that are only replaced when
+   `index.html` changed, nothing at all when only the Sleutel clients changed (`clients/`, but for
+   `clients/VERSION`: the server runs nothing of them; the commit is written down as what runs), and otherwise a
+   full install with the options of the last run by hand that matter (`--no-dev`). That is the same install as by hand, with its backup, the containers that are only replaced when
    the new ones answer, and its checks;
 4. when that install does not end with `Done.`, goes back: the commit that ran before is installed again the same
    way, and the commit that failed is not tried again. A newer commit on `main` is. A run that is stopped or killed
@@ -814,7 +817,13 @@ off, and nginx needs no change: `/api/client/` is under the `/api/` it already p
   report stay readable on the server, as the names of environments do.
 - Unpairing (in the page, from the device, or after 180 days without contact) deletes the device's key at once and
   ends its jobs. A pairing code is good for one pairing within 10 minutes; at most 100 pairing tries a minute reach
-  the whole server.
+  the whole server, and while no code waits the server reads no pairing at all (one it reads is 16 KB at most).
+- After a new key (every 90 days) the record keeps the key before it, only to see a copy of it: a request signed with
+  that old key by another run of the client than the one that made the new key means two programs held the key, and
+  the device is marked as such (`cloned`) until it is unpaired.
+- More than 300 signatures a minute that the server checked and that failed close `/api/client/` for a minute for
+  every device. Refusals that cost the server nothing (an unknown device, another server, a time more than 2 minutes
+  off or before the API started, a nonce seen before) count only against the address they came from.
 
 | Route | Purpose |
 |---|---|
@@ -931,6 +940,17 @@ node --test runner/test/unit/*.test.js
 checks the host rules of the egress proxy and how the runner checks and caps an environment, and then every part of
 the runner on its own: with a Docker that only exists in memory (`runner/test/unit/fakes.js`), a clock that the test
 moves, and a folder that is gone afterwards. They need nothing but Node.js, and never touch a real Docker.
+
+```bash
+(cd clients/desktop && go vet ./... && go test ./...)
+node --test test/client/*.test.js
+```
+
+checks the Linux client: every part of it in Go (the tests that start a program do so as a user that is not root, as
+the client refuses root), then from outside: what the Go client signs is what the API checks, the real client built
+with the test hook and run as an unprivileged user, paired with an API of its own, and the pretend device of
+`test/helpers/fake-device.js` that the API's tests use. The client's windows are drawn on a virtual X server, so
+`test/client/` needs `xvfb-run` (Xvfb), `setpriv` and root to start them; Go 1.24 or newer builds the client.
 
 ```bash
 SLEUTEL_E2E=1 node --test runner/test/e2e.test.js

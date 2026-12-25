@@ -233,6 +233,31 @@ test('a version that changes only the page is installed with --page; one that al
   assert.equal(w.installed(), readme);
 });
 
+test('a version that changes only the Sleutel clients (clients/) installs nothing on the server and is written down as what runs', async () => {
+  const w = server();
+  w.api({ paired: 0 });
+  const client = w.push({ 'clients/desktop/cmd/sleutel-client/main.go': 'package main\n', 'clients/README.md': '# clients\n' }, 'the client only');
+  const c = w.run(['--check']);
+  assert.equal(c.code, 0, c.out);
+  assert.match(w.status().message, /changes only the Sleutel clients/);
+  assert.equal(w.installed(), w.first, '--check writes nothing down');
+  const r = w.run();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(w.installs(), [], 'install.sh did not run: no image was built and no container replaced');
+  assert.equal(w.installed(), client, 'what runs is that version now: the next diff starts there');
+  const s = w.status();
+  assert.equal(s.result, 'updated');
+  assert.match(s.message, new RegExp(`from ${w.first.slice(0, 7)} to ${client.slice(0, 7)}: only the Sleutel clients changed \\(clients/\\), which this server does not run, so nothing was installed`));
+  assert.equal(w.run().code, 0);
+  assert.equal(w.status().result, 'up-to-date');
+  // The client version the API names (clients/VERSION), or anything beside clients/, is installed as before.
+  const version = w.push({ 'clients/VERSION': '0.1.0\n' });
+  assert.equal(w.run().code, 0);
+  const mixed = w.push({ 'clients/desktop/x.go': 'package x\n', 'api/server.js': '// api 2\n' });
+  assert.equal(w.run().code, 0);
+  assert.deepEqual(w.installs().map(i => [i.commit, i.args]), [[version, '--no-dev'], [mixed, '--no-dev']]);
+});
+
 test('without INSTALL_ARGS a full install is install.sh without options, and a server without update.env uses GitHub\'s main', async () => {
   const w = server({ settings: { INSTALL_ARGS: null } });
   const next = w.push({ 'api/server.js': '// api 2\n' });
