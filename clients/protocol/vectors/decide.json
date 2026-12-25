@@ -1517,6 +1517,264 @@
    "prefix": "regsvr32 x.dll",
    "verdict": "refuse",
    "text": "“regsvr32 x.dll” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "LC_ALL=C",
+   "verdict": "refuse",
+   "text": "“LC_ALL=C” runs whatever it is given. Name what it runs too, as “LC_ALL=C python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 BAR=2",
+   "verdict": "refuse",
+   "text": "“FOO=1 BAR=2” runs whatever it is given. Name what it runs too, as “FOO=1 BAR=2 python manage.py check”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 env",
+   "verdict": "refuse",
+   "text": "“FOO=1 env” runs whatever it is given. Name what it runs too, as “FOO=1 env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 sh",
+   "verdict": "refuse",
+   "text": "“FOO=1 sh” runs whatever it is given. Name what it runs too, as “FOO=1 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO+=1 sh",
+   "verdict": "refuse",
+   "text": "“FOO+=1 sh” runs whatever it is given. Name what it runs too, as “FOO+=1 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 nice",
+   "verdict": "refuse",
+   "text": "“FOO=1 nice” runs whatever it is given. Name what it runs too, as “FOO=1 nice make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "LANG=C make",
+   "verdict": "warn",
+   "text": "“LANG=C make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "LC_ALL=C ls",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "FOO=1 nice ls",
+   "verdict": "ok"
+  },
+  {
+   "shell": "zsh",
+   "prefix": "FOO=1",
+   "verdict": "refuse",
+   "text": "“FOO=1” runs whatever it is given. Name what it runs too, as “FOO=1 python manage.py check”."
+  },
+  {
+   "shell": "fish",
+   "prefix": "FOO=1 sh",
+   "verdict": "refuse",
+   "text": "“FOO=1 sh” runs whatever it is given. Name what it runs too, as “FOO=1 sh build.sh”."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "FOO=1",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "coproc",
+   "verdict": "refuse",
+   "text": "“coproc” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "coproc make",
+   "verdict": "refuse",
+   "text": "“coproc make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "env coproc make",
+   "verdict": "refuse",
+   "text": "“env coproc make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "trap",
+   "verdict": "refuse",
+   "text": "“trap” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "compgen",
+   "verdict": "refuse",
+   "text": "“compgen” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "enable",
+   "verdict": "refuse",
+   "text": "“enable” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "jobs",
+   "verdict": "refuse",
+   "text": "“jobs” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "noglob",
+   "verdict": "refuse",
+   "text": "“noglob” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "nocorrect touch x",
+   "verdict": "refuse",
+   "text": "“nocorrect touch x” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "- sh",
+   "verdict": "refuse",
+   "text": "“- sh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "repeat 3 make",
+   "verdict": "refuse",
+   "text": "“repeat 3 make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "zsh",
+   "prefix": "emulate sh",
+   "verdict": "refuse",
+   "text": "“emulate sh” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "fish",
+   "prefix": "not make",
+   "verdict": "refuse",
+   "text": "“not make” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "fish",
+   "prefix": "and",
+   "verdict": "refuse",
+   "text": "“and” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "fish",
+   "prefix": "or ls",
+   "verdict": "refuse",
+   "text": "“or ls” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice ./a=b/sh x",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice ./a=b/sh",
+   "verdict": "refuse",
+   "text": "“nice ./a=b/sh” runs whatever it is given. Name what it runs too, as “nice sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice ./a=b/xterm ls",
+   "verdict": "refuse",
+   "text": "“nice ./a=b/xterm ls” runs whatever it is given. Name what it runs too, as “nice xterm -e make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice ./a=b/tmux ls",
+   "verdict": "refuse",
+   "text": "“nice ./a=b/tmux ls” runs whatever it is given. Name what it runs too, as “nice tmux new-session make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "nice FOO=1",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "timeout 5 FOO=1 ls",
+   "verdict": "ok"
+  },
+  {
+   "shell": "bash",
+   "prefix": "env ./a=b/sh",
+   "verdict": "refuse",
+   "text": "“env ./a=b/sh” runs whatever it is given. Name what it runs too, as “env make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sudo FOO=1 make",
+   "verdict": "warn",
+   "text": "“sudo FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "doas FOO=1 sh",
+   "verdict": "refuse",
+   "text": "“doas FOO=1 sh” runs whatever it is given. Name what it runs too, as “doas FOO=1 sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eval FOO=1",
+   "verdict": "refuse",
+   "text": "“eval FOO=1” runs whatever it is given. Name what it runs too, as “eval make”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eval FOO=1 make",
+   "verdict": "warn",
+   "text": "“eval FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "eval ./a=b/sh",
+   "verdict": "refuse",
+   "text": "“eval ./a=b/sh” runs whatever it is given. Name what it runs too, as “eval sh build.sh”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "watch FOO=1 make",
+   "verdict": "warn",
+   "text": "“watch FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "time FOO=1",
+   "verdict": "refuse",
+   "text": "“time FOO=1” runs whatever it is given. Name what it runs too, as “time make test”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sg users FOO=1",
+   "verdict": "refuse",
+   "text": "“sg users FOO=1” runs whatever it is given. Name what it runs too, as “sg users make”."
+  },
+  {
+   "shell": "bash",
+   "prefix": "sg users FOO=1 make",
+   "verdict": "warn",
+   "text": "“sg users FOO=1 make” runs what the Makefile says, and that file can be changed by other commands."
+  },
+  {
+   "shell": "bash",
+   "prefix": "firejail FOO=1",
+   "verdict": "refuse",
+   "text": "“firejail FOO=1” runs whatever it is given. Name what it runs too, as “firejail make test”."
   }
  ],
  "decide": [
@@ -3422,6 +3680,103 @@
    "out": {
     "result": "allow",
     "via": "standing"
+   }
+  },
+  {
+   "name": "a grant of 30 days with a prefix that sets a variable before a program that can run others (LANG=C make) asks: such a grant lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "LANG=C make"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "LANG=C make test",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
+  },
+  {
+   "name": "a grant of 30 days with a prefix that sets a variable before a plain program (LC_ALL=C ls) allows",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "LC_ALL=C ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "LC_ALL=C ls -l",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "allow",
+    "via": "standing"
+   }
+  },
+  {
+   "name": "a grant of 30 days with a prefix that sets a variable before a program that runs what it is given (FOO=1 nice ls) asks: it lasts at most 24 hours",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1769238400000,
+     "prefixes": [
+      "FOO=1 nice ls"
+     ]
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "FOO=1 nice ls",
+    "shell": "bash",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
    }
   }
  ]

@@ -27,6 +27,8 @@ var (
 	version    = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*$`)
 	windowsExt = regexp.MustCompile(`\.(exe|cmd|bat|com|ps1)$`)
 	number     = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?[smhd]?$`)
+	// A word that sets a variable for the command after it, as bash, sh, zsh and fish read the start of a command.
+	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
 )
 
 // Plain gives the words of a command as its shell's strict reader takes them, or nil when the command is anything but
@@ -94,6 +96,22 @@ func programOf(word, shell string) string {
 	return p
 }
 
+// assigns says whether a shell of the posix family reads a word at the start of a command as setting a variable
+// (LC_ALL=C make): the program it runs is then the word after it.
+func assigns(word, shell string) bool {
+	return family(shell) == "posix" && assignment.MatchString(word)
+}
+
+// programAt is where the program of a prefix stands: after the words that set a variable, or len(words) when the prefix
+// is only such words.
+func programAt(words []string, shell string) int {
+	k := 0
+	for k < len(words) && assigns(words[k], shell) {
+		k++
+	}
+	return k
+}
+
 // A Verdict is what the Terms page says to a prefix of Run commands: ok, warn (with its text), refuse (with its
 // text) or bad (not plain words).
 type Verdict struct {
@@ -128,9 +146,11 @@ func entryOf(prog, shell string) (protocol.Wrapper, bool) {
 // the words, and missing when in some reading nothing stands there (PROTOCOL.md, Prefixes). An option under Runs is
 // followed by what it runs, one under Values takes the next word (also when it is under Flags too), one under Flags or
 // holding = does not; any other may take the next word or not, and both readings count. -- ends the options (unless
-// the program permutes), a word that holds = is passed over, then come the operands, and the first word after them that
-// names something is the program. A program that permutes takes its options anywhere on the line: only a word after an
-// option under Runs is what it runs.
+// the program permutes), then come the operands, and the first word after them that names something is the program. A
+// word that holds = is the program too (nice ./a=b/sh runs that shell), unless the program sets a variable with it (env,
+// sudo: Assigns) or gives what follows to a shell, which does so with NAME=value (eval, watch: Evaluates); in PowerShell
+// and cmd such a word is passed over. A program that permutes takes its options anywhere on the line: only a word after
+// an option under Runs is what it runs.
 func programsOf(words []string, from int, shell string, e protocol.Wrapper, names func(string) bool) (at []int, missing bool) {
 	low := func(w string) string {
 		if windows(shell) {
@@ -184,6 +204,10 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 			walk(pos+1, need, ended)
 		case need > 0:
 			walk(pos+1, need-1, ended)
+		case strings.Contains(w, "=") && (windows(shell) || e.Assigns || (e.Evaluates && assigns(w, shell))):
+			walk(pos+1, need, ended) // a variable it sets
+		case strings.Contains(w, "="):
+			found[pos] = true // a program whose name holds =
 		case !names(w):
 			walk(pos+1, need, ended)
 		default:
@@ -198,21 +222,22 @@ func programsOf(words []string, from int, shell string, e protocol.Wrapper, name
 	return at, missing
 }
 
-// LongPrefix says whether a standing grant with this prefix may last 30 days: its verdict is ok, and its program is
-// not one that runs what it is given (xterm -e make runs make, which can run anything).
+// LongPrefix says whether a standing grant with this prefix may last 30 days: its verdict is ok, and its program (after
+// the words that set a variable) is not one that runs what it is given (xterm -e make runs make, which can run anything).
 func LongPrefix(prefix, shell string) bool {
 	if VerdictOf(prefix, shell).Verdict != "ok" {
 		return false
 	}
 	words := PlainPrefix(prefix, shell)
-	return !runsAny(programOf(words[0], shell), shell)
+	return !runsAny(programOf(words[programAt(words, shell)], shell), shell)
 }
 
-// VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json). A program that runs
-// what it is given takes the verdict of what it runs: the program read where its entry puts it (after "flock /tmp/lock"
-// or "sudo -u root" nothing is named yet, so they run whatever they are given; a program with no entry always does),
-// and every later word that names something, read as a prefix of its own from there ("env sh" is as wide as "sh",
-// "nice make" warns as "make" does); the worst of these counts.
+// VerdictOf says what the Terms page says to a prefix (PROTOCOL.md, Prefixes; runs-anything.json). Its program is the
+// first word after those that set a variable (LANG=C make is warned of as make is); a prefix of only such words runs
+// whatever follows it. A program that runs what it is given takes the verdict of what it runs: the program read where
+// its entry puts it (after "flock /tmp/lock" or "sudo -u root" nothing is named yet, so they run whatever they are
+// given; a program with no entry always does), and every later word that names something, read as a prefix of its own
+// from there ("env sh" is as wide as "sh", "nice make" warns as "make" does); the worst of these counts.
 func VerdictOf(prefix, shell string) Verdict {
 	words := PlainPrefix(prefix, shell)
 	if words == nil {
@@ -274,11 +299,17 @@ func VerdictOf(prefix, shell string) Verdict {
 			}
 		}
 	}
-	at := of[0].at
-	prog := programOf(words[at], shell)
-	switch of[0].verdict {
+	top := said{"refuse", len(words)} // only words that set a variable: whatever follows them runs
+	if k := programAt(words, shell); k < len(words) {
+		top = of[k]
+	}
+	at, prog := top.at, ""
+	if at < len(words) {
+		prog = programOf(words[at], shell)
+	}
+	switch top.verdict {
 	case "refuse":
-		if _, ok := entryOf(prog, shell); !ok {
+		if _, ok := entryOf(prog, shell); prog != "" && !ok {
 			return Verdict{Verdict: "refuse", Text: strings.ReplaceAll(runsAnything.Texts["unknown"], "{prefix}", prefix)}
 		}
 		example := runsAnything.Examples[prog]

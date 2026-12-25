@@ -203,9 +203,15 @@ are exactly the prefix's words.
 
 What the Terms page says to a prefix (`vectors/decide.json`, `prefixes`): `bad` when it is not plain words (no
 quotes); `warn` when its program is under `warn` of `runs-anything.json` (the text with `{prefix}` filled in); `ok` for
-any other program that is not on its `refuse` list. A program is the first word without its folder; in PowerShell and
+any other program that is not on its `refuse` list. A program is a word without its folder; in PowerShell and
 cmd in lower case and without `.exe`, `.cmd`, `.bat`, `.com`, `.ps1`; a version at its end does not count, unless the
 name with its digits is itself on the list (`rundll32`).
+
+The program of a prefix is its first word, but in bash, sh, zsh and fish the words at its start that set a variable
+(`NAME=value` or `NAME+=value`: `^[A-Za-z_][A-Za-z0-9_]*\+?=`) are passed over, as the shell passes them over before it
+runs the word after them: `LANG=C make` is warned of as `make` is, `FOO=1 sh` is refused as `sh` is, and `LC_ALL=C ls`
+is `ok`. A prefix made only of such words runs whatever follows it: `refuse`, with `texts.refuse` and as `{example}`
+those words followed by the `default` example (`LC_ALL=C python manage.py check`).
 
 A program of the `refuse` list runs whatever it is given, so the prefix takes the verdict of what it runs, read by the
 program's entry under `wrappers`:
@@ -214,10 +220,14 @@ program's entry under `wrappers`:
   (there compared in lower case). An option under `runs` is followed by what it runs (`xterm -e make`, `python -m pip`,
   `cmd /c dir`); one under `values` takes the next word as its value (`sudo -u root`, `env -u HOME`, `timeout -s KILL`),
   also when it is under `flags` too; one under `flags`, or one that holds `=`, takes none; any other option may take the
-  next word or not, and both readings count. `--` ends the options. A word that holds `=` is passed over (`env FOO=1`).
-  Then come as many words as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration; one for
+  next word or not, and both readings count. `--` ends the options. Then come as many words as `operands` says (one for `flock`: the lock file; one for `timeout`: the duration; one for
   `chroot`, `taskset`, `chrt`, `sg` and `faketime`), and the first word after them that names something (it is no
-  option, holds no `=` and is no number or duration) is what it runs, read as a prefix of its own from there.
+  option and no number or duration) is what it runs, read as a program of its own from there.
+- A word that holds `=` in that place is the program it runs as well (`nice ./a=b/xterm ls` runs that xterm), with two
+  exceptions: a program under `assigns` (`env`, `sudo`) sets a variable with every such word and passes it over
+  (`env FOO=1 make` runs make), and one under `evaluates` (`eval`, `watch`, `time`, `sg`, `firejail`: what follows is
+  given to a shell) passes over the words that set a variable, as the shell does (`eval FOO=1 make`). In PowerShell and
+  cmd a word that holds `=` is passed over there.
 - A program that `permutes` (the terminals) takes its options anywhere on the line: only a word after an option under
   `runs` is what it runs.
 - A program with `subcommands` (`tmux`, `screen`, `dtach`, `abduco`): only a program of `runs-anything.json`'s lists
@@ -227,8 +237,11 @@ program's entry under `wrappers`:
   `screen -S work`, `tmux new-session` and `sudo -u root` are refused: an option with its value alone names nothing that
   the program runs. `flock /tmp/lock make` and `timeout inf make` are warned of as `make` is.
 - A program of the `refuse` list with no entry is refused whatever follows it, with `texts.unknown`: its words do not say
-  what it runs (`proot`, `bwrap`, `su`, `script`, `emacs` …).
-- As before, every later word that names something is also read as a prefix of its own from there.
+  what it runs (`proot`, `bwrap`, `su`, `script`, `emacs` …). So are the shells' own words that run the words after them
+  as a command: `coproc`, `trap`, `compgen`, `enable` and `jobs` of bash, `noglob`, `nocorrect`, `-`, `repeat` and
+  `emulate` of zsh, `not`, `and` and `or` of fish.
+- As before, every later word that names something (no option, no word that holds `=`, no number) is also read as a
+  prefix of its own from there.
 
 The verdict is the worst of all these: `refuse` when one of them is, else `warn` when one of them is, else `ok`. So
 `env sh`, `nice bash`, `xterm -e sh` and `sudo -u alice bash` are refused as `sh` and `bash` are, and `nice make` and
@@ -237,10 +250,10 @@ taking the readings by where the program stands and then the later words, else t
 the whole prefix and, for a refusal, `{example}` the words before that program followed by its example
 (`env sh build.sh`); a program with no entry gives `texts.unknown`.
 
-A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok` and none starts
-with a program of the `refuse` list (`xterm -e make` runs make); with one that is `warn` (it can run other programs
-through its options or files, so it can become any command) or one that starts with such a program it lasts at most
-24 hours, as one for any command.
+A standing grant of Run commands with prefixes lasts at most 30 days only when every prefix is `ok` and the program of
+none (after the words that set a variable) is on the `refuse` list (`xterm -e make` runs make); with one that is `warn`
+(it can run other programs through its options or files, so it can become any command) or one whose program is such a
+program it lasts at most 24 hours, as one for any command.
 
 ### Batches
 

@@ -48,10 +48,14 @@ type RunsAnythingList struct {
 // A Wrapper says where what a program of the refuse list runs stands among its words (PROTOCOL.md, Prefixes): after its
 // options (Values take the next word too, Flags do not, after one of Runs comes what it runs) and Operands more words.
 // A program that Permutes takes options anywhere, so only a word after one of Runs is what it runs; one with
-// Subcommands counts only a program of runs-anything.json's lists there.
+// Subcommands counts only a program of runs-anything.json's lists there. Where the program stands, a word that holds =
+// is the program, but one that Assigns (env, sudo) sets a variable with it, and one that Evaluates (eval, watch) gives
+// what follows to a shell, which sets a variable with a word as NAME=value.
 type Wrapper struct {
 	Subcommands bool     `json:"subcommands"`
 	Permutes    bool     `json:"permutes"`
+	Assigns     bool     `json:"assigns"`
+	Evaluates   bool     `json:"evaluates"`
 	Operands    int      `json:"operands"`
 	Runs        []string `json:"runs"`
 	Values      []string `json:"values"`

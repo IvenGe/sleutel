@@ -1,5 +1,5 @@
 {
- "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. Such a prefix takes the verdict of what its program runs, read by its entry under wrappers (PROTOCOL.md, Prefixes): its options (a word that starts with - or +, or / in PowerShell and cmd; one under values takes the next word too, one under flags does not, one under runs is followed by what it runs, any other may or may not take the next word, and both count), -- that ends them, words that hold =, then as many words as operands says, and the first word after them that is no number is what it runs, read as a prefix of its own from there. A prefix in which nothing stands there is refused. Under permutes (terminals) only a word after an option under runs is what it runs; under subcommands only a program of these lists counts. A program with no entry is refused whatever follows (texts.unknown). Every later word that names something is also read as a prefix of its own, and the worst verdict counts: env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is the first word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1 (options there are read in lower case too); a version at its end (python3, python3.12) does not count.",
+ "about": "Programs that a prefix of Run commands (Only commands that start with) may not be on its own: they run whatever they are given, so the prefix would allow any command. In bash, sh, zsh and fish the words at the start of a prefix that set a variable (NAME=value, NAME+=value) are passed over, as the shell does, and the program is the first word after them; a prefix of only such words is refused. A prefix whose program is on the refuse list takes the verdict of what that program runs, read by its entry under wrappers (PROTOCOL.md, Prefixes): its options (a word that starts with - or +, or / in PowerShell and cmd; one under values takes the next word too, one under flags does not, one under runs is followed by what it runs, any other may or may not take the next word, and both count), -- that ends them, then as many words as operands says, and the first word after them that is no number is what it runs, read as a program of its own from there. A word that holds = is what it runs there too, but under assigns (env, sudo) such a word sets a variable and is passed over, and under evaluates (eval, watch, time, sg, firejail: what follows is given to a shell) the words that set a variable are passed over as the shell does. A prefix in which nothing stands where the program would be is refused. Under permutes (terminals) only a word after an option under runs is what it runs; under subcommands only a program of these lists counts. A program with no entry is refused whatever follows (texts.unknown). Every later word that names something is also read as a prefix of its own, and the worst verdict counts: env sh is refused as sh is and nice make is warned of as make is. Programs under warn can run other programs through their options or files: the Terms page takes such a prefix and shows its text, and a grant that names one lasts at most 24 hours, as one for any command. A program is a word without its folder, and in PowerShell and cmd in lower case and without .exe, .cmd, .bat, .com or .ps1 (options there are read in lower case too); a version at its end (python3, python3.12) does not count.",
  "refuse": {
   "posix": [
    "bash",
@@ -110,7 +110,20 @@
    "screen",
    "dtach",
    "abduco",
-   "xvfb-run"
+   "xvfb-run",
+   "coproc",
+   "trap",
+   "compgen",
+   "enable",
+   "jobs",
+   "noglob",
+   "nocorrect",
+   "-",
+   "repeat",
+   "emulate",
+   "not",
+   "and",
+   "or"
   ],
   "powershell": [
    "powershell",
@@ -645,7 +658,8 @@
     "--ignore-signal",
     "--help",
     "--version"
-   ]
+   ],
+   "assigns": true
   },
   "xargs": {
    "values": [
@@ -735,7 +749,8 @@
     "--bell",
     "-N",
     "--no-update"
-   ]
+   ],
+   "assigns": true
   },
   "doas": {
    "values": [
@@ -766,7 +781,9 @@
     "-l"
    ]
   },
-  "eval": {},
+  "eval": {
+   "evaluates": true
+  },
   "command": {
    "flags": [
     "-p",
@@ -900,7 +917,8 @@
     "--verbose",
     "-q",
     "--quiet"
-   ]
+   ],
+   "evaluates": true
   },
   "watch": {
    "values": [
@@ -932,7 +950,8 @@
     "--exec",
     "-r",
     "--no-rerun"
-   ]
+   ],
+   "evaluates": true
   },
   "stdbuf": {
    "values": [
@@ -1801,7 +1820,8 @@
     "--private-tmp",
     "--disable-mnt",
     "--deterministic-exit-code"
-   ]
+   ],
+   "evaluates": true
   },
   "xterm": {
    "permutes": true,
@@ -2238,7 +2258,8 @@
    "flags": [
     "-",
     "-c"
-   ]
+   ],
+   "evaluates": true
   },
   "tmux": {
    "subcommands": true,
