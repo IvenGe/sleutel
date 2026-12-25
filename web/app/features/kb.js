@@ -29,10 +29,13 @@ const marked = new Set();
 // A file that could not go up is tried again after a round of sync that ended well, but not after every one (an idle page
 // pulls every half minute, and a file the server kept refusing went up each time): 30 s after it failed, then after twice
 // as long each time, up to 30 minutes. The wait starts again when the page opens, at the unlock, and once sync works again
-// after the server could not be reached or the session had ended. A file that is used or kept anew is tried at once.
+// after the server could not be reached or the session had ended, for a file whose own last try got no answer (or ended
+// with the session, or waited for the question of the lock). A file the server refused (413, 507, an error of its own)
+// keeps its wait then: sync also counts a round whose chats the server refused as not reached, and a full disk refuses
+// both, so every round would else start the wait again. A file that is used or kept anew is tried at once.
 const RETRY_FIRST = 30e3, RETRY_MAX = 30 * 60e3;
-const retry = new Map();             // id -> {wait, at}: the last wait, and when the file may be tried again
-const failedUp = id => { const r = retry.get(id), wait = r ? Math.min(2 * r.wait, RETRY_MAX) : RETRY_FIRST; retry.set(id, { wait, at: Date.now() + wait }); };
+const retry = new Map();             // id -> {wait, at, refused}: the last wait, when the file may be tried again, and whether the server refused it
+const failedUp = (id, refused) => { const r = retry.get(id), wait = r ? Math.min(2 * r.wait, RETRY_MAX) : RETRY_FIRST; retry.set(id, { wait, at: Date.now() + wait, refused: !!refused }); };
 const dueUp = id => { const r = retry.get(id); return !r || r.at <= Date.now(); };
 const mark = (id, on) => { const was = marked.size; if (on) marked.add(id); else { marked.delete(id); retry.delete(id); } if (marked.size !== was) emit('kb-unsent', marked.size); };
 const KBDB = (() => {
@@ -115,15 +118,16 @@ const loose = async id => { const k = !KBDB.mem(id) && await KBDB.kept(id); retu
 const listedIds = () => new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
 // The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
 export const kbHeld = () => KBDB.ids();
-// A file sent up, as the lock is now (sealed while encryption is on). Gives '' once the server has it, else why it could
-// not be sent, in words that follow "it could not be sent to the server (...)" (seal-fails-above-125kb: a seal or an
-// upload that failed was taken for one that went).
+// A file sent up, as the lock is now (sealed while encryption is on). Gives null once the server has it, else {why,
+// refused}: why it could not be sent, in words that follow "it could not be sent to the server (...)" (seal-fails-above-125kb:
+// a seal or an upload that failed was taken for one that went), and refused when the server answered with an error of its
+// own (a status), which a round of sync that ends well does not undo.
 async function kbUpload(doc) {
-  if (!SYNC.on()) return 'sync is off';
-  if (SYNC.paused()) return 'Sleutel is locked';
+  if (!SYNC.on()) return { why: 'sync is off' };
+  if (SYNC.paused()) return { why: 'Sleutel is locked' };
   let data;
-  try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return 'this browser could not encrypt it'; }
-  try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return ''; } catch (e) { return notSent(e); }
+  try { data = await SYNC.wrap({ ...doc, unsynced: undefined }); } catch { return { why: 'this browser could not encrypt it' }; }
+  try { await SYNC.api('PUT', '/kb/' + doc.id, { data }); return null; } catch (e) { return { why: notSent(e), refused: !!e && !e.paused && !e.auth && Number.isFinite(e.status) }; }
 }
 function notSent(e) {
   if (e && e.paused) return 'a question about encryption waits for an answer';
@@ -134,7 +138,7 @@ function notSent(e) {
   return 'the server cannot be reached';
 }
 // A file whose copy on the server is not as this browser keeps it (unsynced) is sent up, as the lock is now.
-async function goUp(d) { if (!(await kbUpload(d))) { delete d.unsynced; await KBDB.unmark(d.id); } else failedUp(d.id); }
+async function goUp(d) { const no = await kbUpload(d); if (!no) { delete d.unsynced; await KBDB.unmark(d.id); } else failedUp(d.id, no.refused); }
 // Whether this browser keeps a file that is not on the server yet as it keeps it (the mark unsynced, which stands next to
 // a sealed copy too, so that it can be read without the key).
 const notUp = async id => { const m = KBDB.mem(id); if (m) return !!m.unsynced; const k = await KBDB.kept(id); return !!(k && k.unsynced); };
@@ -244,7 +248,7 @@ let relocking = Promise.resolve();
 let lastState = '';            // where sync stood before: a round that ends well after it could not reach the server starts the waits again
 on('unlocked', () => { retry.clear(); return kbSettle(); });
 on('sync-state-changed', s => {
-  if (s === 'ok' && (lastState === 'offline' || lastState === 'expired')) retry.clear();
+  if (s === 'ok' && (lastState === 'offline' || lastState === 'expired')) for (const [id, r] of retry) if (!r.refused) retry.delete(id);
   lastState = s;
   if (s === 'ok' && !settled && !S.lock && SYNC.fresh()) { settled = true; kbSettle(); }
   else if (s === 'ok' && marked.size) againUp();
@@ -283,8 +287,8 @@ export async function kbAdd(pr, files) {
     try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, 3e6) };
-    const why = await kbUpload(doc);
-    if (why && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why }); failedUp(doc.id); }
+    const no = await kbUpload(doc);
+    if (no && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why: no.why }); failedUp(doc.id, no.refused); }
     await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); added++;
   }
   saveProjects(); renderAll();
