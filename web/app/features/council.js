@@ -15,6 +15,7 @@ import { ask, explain } from '../chat/api.js';
 import { ownTexts, systemText } from '../chat/system.js';
 import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
+import { longPrompt } from '../core/prices.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -111,8 +112,17 @@ async function askModel(chat, sendChat, prov, model, system, signal, maxTokens =
   // are asked at the same time, and chat/api.js ask waits before it masks, so a note made before ask could go with another.
   const { text, usage } = await ask(prov, { model, system: sys, messages: sendChat.messages, mask: part => { if (masked) noteSent(chat, sys); return maskMessages(chat, prov, part); }, room: maxTokens, signal });
   try { addSpend(prov, model, usage); } catch {}
-  if (tally) { tally.n++; tally.in += (usage && usage.in) || 0; tally.out += (usage && usage.out) || 0; }
+  if (tally) tallied(tally, prov, model, usage);
   return text.trim();
+}
+// Adds what one request took to a tally: its tokens in and out, what of the input was read from a cache and written to it
+// (cr, cw, only when there is any), and with by the same by model (by['<provider>::<model>']), so that the price of a
+// discussion can be told (core/prices.js replyCost). top: the prompt of a request so long that some models cost more.
+function tallied(tally, prov, model, usage) {
+  const u = usage || {}, key = `${prov}::${model}`;
+  const add = t => { t.n++; t.in += u.in || 0; t.out += u.out || 0; for (const k of ['cr', 'cw']) if (u[k] > 0) t[k] = (t[k] || 0) + u[k]; return t; };
+  add(tally);
+  if (tally.by) { const b = add(tally.by[key] || (tally.by[key] = { in: 0, out: 0, n: 0 })); if (longPrompt(model) && u.in > longPrompt(model)) b.top = Math.max(b.top || 0, u.in); }
 }
 
 /* ---- the discussion ---- */
@@ -178,7 +188,7 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
   const named = seats.map(s => ({ name: modelName(s.prov, s.model), place: placeOf(s.prov) }));
   // What the discussion asks, for the line under its reply (ui/message-parts.js usageNote): how many requests, their
   // tokens, and whether an agent sends the conversation to a service that is not on this computer.
-  const tally = reply ? (reply.agents = { n: 0, in: 0, out: 0, away: seats.some(s => !PROVIDERS[s.prov].onDevice) }) : null;
+  const tally = reply ? (reply.agents = { n: 0, in: 0, out: 0, away: seats.some(s => !PROVIDERS[s.prov].onDevice), by: {} }) : null;
   await hideNames(chat, sendChat, reply, seats, step, queue, signal);
   const base = systemText(chat, false, ''), said = [];
   try {

@@ -550,6 +550,67 @@ test('responses: the tokens of every round of tools add up, those of a round tha
   assert.deepEqual([seen.text, seen.usage], ['Done.', { in: 31, out: 11 }]);
 });
 
+// What was read from a cache (cr) and written to it (cw, Anthropic only) is reported apart, next to the whole input (in),
+// added up over the rounds as in is, and only when there is any: reply.usage(in, out, kinds).
+test('every format reports input read from and written to the cache', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const kinds = (format, provider) => {
+    const seen = { usage: null };
+    const reply = { text() {}, step: st => st, repaint() {}, source() {}, stop() {}, usage: (i, o, k) => { seen.usage = { in: i, out: o, ...(k || {}) }; } };
+    const wire = format.start({ provider, base: BASE, headers: HEADERS, model: 'model-1', messages: [user('Hello')], mask: x => x, unmask: t => t, system: '', searches: 0, connectors: [], tools: [RUN], maxTokens: 8192, reply });
+    return { wire, seen };
+  };
+  // Anthropic: the input of every request that began, with what it read from and wrote to the cache, over two rounds.
+  {
+    const { wire, seen } = kinds(FORMATS.anthropic, PROVIDERS.anthropic);
+    feed(wire, A.start({ input_tokens: 7, cache_read_input_tokens: 100, cache_creation_input_tokens: 20, output_tokens: 1 }));
+    assert.deepEqual(seen.usage, { in: 127, out: 0, cr: 100, cw: 20 });
+    feed(wire, A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')), A.end('tool_use', 9));
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, A.start({ input_tokens: 3, cache_read_input_tokens: 140, cache_creation_input_tokens: 0, output_tokens: 1 }), A.said('Done.').slice(1));
+    assert.deepEqual(seen.usage, { in: 270, out: 14, cr: 240, cw: 20 });
+    // Without a cache: no kinds.
+    const plain = kinds(FORMATS.anthropic, PROVIDERS.anthropic);
+    feed(plain.wire, A.said('Hi.'));
+    assert.deepEqual(plain.seen.usage, { in: 10, out: 5 });
+  }
+  // Responses: input_tokens_details.cached_tokens, per round, added up; a round that broke off counts nothing.
+  {
+    const { wire, seen } = kinds(FORMATS.responses, PROVIDERS.openai);
+    const done = (i, o, cached) => ({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: i, output_tokens: o, input_tokens_details: { cached_tokens: cached } } } });
+    feed(wire, R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }), done(100, 7, 60));
+    assert.deepEqual(seen.usage, { in: 100, out: 7, cr: 60 });
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, done(900, 900, 800)); wire.rewind();
+    feed(wire, R.text('Done.'), done(120, 4, 100));
+    assert.deepEqual(seen.usage, { in: 220, out: 11, cr: 160 });
+    const plain = kinds(FORMATS.responses, PROVIDERS.openai);
+    feed(plain.wire, R.text('Hi.'), done(10, 2, 0));
+    assert.deepEqual(plain.seen.usage, { in: 10, out: 2 });
+  }
+  // Chat completions: prompt_tokens_details.cached_tokens (OpenAI) or prompt_cache_hit_tokens (DeepSeek), added up.
+  for (const [p, cached] of [['openai', n => ({ prompt_tokens_details: { cached_tokens: n } })], ['deepseek', n => ({ prompt_cache_hit_tokens: n, prompt_cache_miss_tokens: 1 })]]) {
+    const { wire, seen } = kinds(FORMATS.chat, PROVIDERS[p]);
+    const use = (i, o, n) => ({ choices: [], usage: { prompt_tokens: i, completion_tokens: o, ...cached(n) } });
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"command":"echo a"}')] }), C.d({}, 'tool_calls'), use(50, 7, 40));
+    assert.deepEqual(seen.usage, { in: 50, out: 7, cr: 40 }, p);
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, C.d({ content: 'Done.' }), C.d({}, 'stop'), use(60, 3, 45));
+    assert.deepEqual(seen.usage, { in: 110, out: 10, cr: 85 }, p);
+    const plain = kinds(FORMATS.chat, PROVIDERS[p]);
+    feed(plain.wire, C.d({ content: 'Hi.' }), C.d({}, 'stop'), C.usage(9, 4));
+    assert.deepEqual(plain.seen.usage, { in: 9, out: 4 }, p);
+  }
+  // One question, one answer: the same kinds.
+  const q = (p, more) => ({ provider: PROVIDERS[p], base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', text: 'Hello', room: 30, ...more });
+  assert.deepEqual(FORMATS.anthropic.ask(q('anthropic')).read({ content: [], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } }).usage, { in: 7, out: 8, cr: 2, cw: 4 });
+  assert.deepEqual(FORMATS.anthropic.ask(q('anthropic')).read({ content: [], usage: { input_tokens: 1, output_tokens: 8 } }).usage, { in: 1, out: 8 });
+  assert.deepEqual(FORMATS.responses.ask(q('openai')).read({ output: [], usage: { input_tokens: 30, output_tokens: 2, input_tokens_details: { cached_tokens: 20 } } }).usage, { in: 30, out: 2, cr: 20 });
+  assert.deepEqual(FORMATS.chat.ask(q('openai')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 10 } } }).usage, { in: 30, out: 2, cr: 10 });
+  assert.deepEqual(FORMATS.chat.ask(q('deepseek')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2, prompt_cache_hit_tokens: 25 } }).usage, { in: 30, out: 2, cr: 25 });
+  assert.deepEqual(FORMATS.chat.ask(q('local')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2 } }).usage, { in: 30, out: 2 });
+});
+
 /* ---- one question, one answer ---- */
 test('a question: the body each kind of caller sends, per format', async () => {
   const { FORMATS, PROVIDERS } = await loadAll();
@@ -572,7 +633,7 @@ test('a question: the body each kind of caller sends, per format', async () => {
   assert.deepEqual([FORMATS.anthropic, FORMATS.chat, FORMATS.responses].map(f => f.ask(q('openai', quick)).url), [BASE + '/messages', BASE + '/chat/completions', BASE + '/responses']);
   // What an answer says: text blocks only, and the tokens in the words of the format.
   assert.deepEqual(FORMATS.anthropic.ask(q('anthropic', quick)).read({ content: [{ type: 'thinking', thinking: 'Hm.' }, { type: 'text', text: 'A ' }, { type: 'text', text: 'title' }], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } }),
-    { text: 'A title', usage: { in: 7, out: 8 } });
+    { text: 'A title', usage: { in: 7, out: 8, cr: 2, cw: 4 } });
   assert.deepEqual(FORMATS.chat.ask(q('local', quick)).read({ choices: [{ message: { content: '<think>Hm.</think>A title' } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }), { text: '<think>Hm.</think>A title', usage: { in: 3, out: 2 } });
 });
 

@@ -471,6 +471,7 @@ test('SETTINGS_SCHEMA: the paths of 5.3 below the keys', async () => {
     'keys.openai': 'text', 'skills#abc.name': 'text', 'skills#abc.instructions': 'text', 'skills#abc.on': 'value', 'memory.items#m1.text': 'text',
     'memory.on': 'value', 'compare.on': 'value', 'compare.models': 'set', 'voice.lang': 'value', 'sandbox.on': 'value', 'mask.on': 'value',
     'tierModels.fast': 'value', 'spend.days.2026-12-24.m.in': 'counter', 'spend.days.d.m.out': 'counter', 'spend.days.d.m.n': 'counter',
+    'spend.days.d.m.cr': 'counter', 'spend.days.d.m.cw': 'counter', 'spend.asked': 'value',
     'saved.local': 'counter', 'saved.trimmed': 'counter', 'spend.budget': 'value', 'skills': 'list', 'connectors': 'list', 'memory.items': 'list',
     'prompts': 'list', 'council.agents': 'list', 'services': 'list', 'sandbox.envs': 'list', 'keys': 'object', 'memory': 'object', 'compare': 'object',
     'voice': 'object', 'sandbox': 'object', 'council': 'object', 'mask': 'object', 'tierModels': 'object', 'spend': 'object', 'saved': 'object',

@@ -27,7 +27,9 @@
 //                          | { t: 'cmd', command }; the wire fills it in further as the stream goes on
 //     repaint()            a step changed
 //     source(c)            a page the answer cites: { url, title }
-//     usage(in, out)       the tokens of the reply so far
+//     usage(in, out, kinds)  the tokens of the reply so far: in is the whole prompt of every request, out what the model
+//                          wrote; kinds says how much of in was read from a cache (cr) and written to it (cw, Anthropic),
+//                          each only when there is any: { cr, cw }, or {}
 //     stop(reason)         why the model stopped: 'end_turn', 'stop', 'max_tokens', 'refusal', 'tool_use', ...
 //
 // A wire:
@@ -54,7 +56,7 @@
 //   limit                a cap on the answer that every service is told
 //   temperature          sent when given
 //   quick                a few words, fast: what the provider knows to make such a call quick goes along
-// A call:  { url, headers, body, read(json) -> { text, usage: { in, out } } }
+// A call:  { url, headers, body, read(json) -> { text, usage: { in, out, cr, cw } } }, cr and cw as in reply.usage
 import { anthropic } from './anthropic.js';
 import { responses } from './responses.js';
 import { completions } from './completions.js';

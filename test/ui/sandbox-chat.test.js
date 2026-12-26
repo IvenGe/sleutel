@@ -380,8 +380,8 @@ for (const f of FORMATS) test(`${f.name} gets the tool, the hint and the results
 
 // Every request of the pretend model counts 10 tokens in and 5 out, and each of these replies took two requests.
 test('the line under a reply of Claude counts both rounds of the tool loop', { skip }, () => {
-  assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
-  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
+  assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out · under $0.001');
+  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out · under $0.001');
 });
 test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip }, () => {
   for (const f of FORMATS.slice(0, 4)) assert.match(usage[f.name], /20 tokens in, 10 out/, f.name);

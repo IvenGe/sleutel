@@ -697,18 +697,18 @@ test('the line under a reply made with agents counts their requests too, and say
   };
   // every request of the pretend model counts 10 tokens in and 5 out: the final answer, and the three agents
   await ask('Where should we eat?', 1);
-  assert.equal(await usage(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  assert.equal(await usage(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out · under $0.001');
   // the final answer on this computer, the agents on OpenAI: the conversation left this computer
   await ui.use('local', 'local-test-model');
   await ui.sl(() => { window.__sl.S.council.agents.forEach(a => { a.model = 'openai::gpt-6-sol'; }); window.__sl.saveSettings(); });
   await ask('And where should we sleep?', 2);
-  assert.equal(await usage(), 'local-test-model, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  assert.equal(await usage(), 'local-test-model, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out · under $0.001');
   // every agent on this computer as well: it did not
   await ui.sl(() => { window.__sl.S.council.agents.forEach(a => { a.model = 'local::local-test-model'; }); window.__sl.saveSettings(); });
   await ask('And what should we eat there?', 3);
   assert.equal(await usage(), 'local-test-model, on your computer, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
   // a reply from before this count still reads as it did
-  assert.equal(await ui.page.locator('.msg-assistant').first().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out');
+  assert.equal(await ui.page.locator('.msg-assistant').first().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out; agents: 3 requests, 30 tokens in, 15 out · under $0.001');
 });
 
 // The final answer can fail once the agents have answered. Their requests went out and count in Usage & costs, so the
@@ -720,5 +720,5 @@ test('the line under a reply whose final answer failed still counts the requests
   await ui.say('Where should we eat?');
   await ui.reply();
   assert.equal(await answer().locator('.msg-error').innerText(), "Anthropic's API had a problem. Choose Retry to send the message again.");
-  assert.deepEqual(await answer().locator('.usage').allInnerTexts(), ['Claude Sonnet 5, agents: 3 requests, 30 tokens in, 15 out']);
+  assert.deepEqual(await answer().locator('.usage').allInnerTexts(), ['Claude Sonnet 5, agents: 3 requests, 30 tokens in, 15 out · under $0.001']);
 });

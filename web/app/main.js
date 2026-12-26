@@ -59,7 +59,7 @@ import { readLinksEntry } from './features/links.js';
 import { researchEntry, toolsNote, webPill, webSearchEntry, webToolsSettings } from './features/web.js';
 import { compareCommand, compareEntry, comparePill, compareSettings } from './features/compare.js';
 import './features/python.js';
-import { costsCommand, costsSettings } from './features/costs.js';
+import { costEntry, costsCommand, costsSettings } from './features/costs.js';
 import { tasksCommand, tasksSettings } from './features/tasks.js';
 import { shareCommand, sharesSettings } from './features/shares.js';
 import './sandbox/envs.js';
@@ -253,7 +253,7 @@ setReplyAfter([comparePart]);                   // after the row of buttons unde
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen', 'computers', 'envId', 'computersAt'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setWelcome({ starters: [filesEntry, projectEntry, computerEntry], sandbox: sbxLoad });     // the welcome of an account without chats: what it starts with
-setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, maskPanelEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
+setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, maskPanelEntry, costEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();

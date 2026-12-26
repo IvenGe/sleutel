@@ -6,6 +6,8 @@ import { I } from '../core/icons.js';
 import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
+import { priceText, replyCost, roughCost } from '../core/prices.js';
+import { S } from '../core/settings.js';
 import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
 import { bytesOf, inMemory, materialize, whyNot } from '../core/stored.js';
 import { toast } from './toast.js';
@@ -156,7 +158,9 @@ const serviceOf = m => PROVIDERS[m.provider || 'anthropic'] || {};
 // the reply has no count of tokens. A reply that agents discussed first (features/council.js) counts their requests
 // too, also when its final answer failed, and stayed on this computer only when none of them asked a service elsewhere.
 // A model reached through a service that offers the models of many makers (OpenRouter) says so: by its name alone it
-// looks like the one of its maker.
+// looks like the one of its maker. What the reply cost comes last, by the prices of Usage & costs (core/prices.js
+// replyCost), when it is known: not for a model without a price, nor for what ran on this computer alone, nor for a reply
+// of a scheduled task (the server counted that). An estimate says "about".
 export function usageNote({ m }) {
   const onDevice = !!serviceOf(m).onDevice, a = m.agents && typeof m.agents === 'object' ? m.agents : null, asked = !!a && a.n > 0;
   if (!(m.usage || onDevice || asked)) return null;
@@ -167,7 +171,8 @@ export function usageNote({ m }) {
   const used = m.usage ? `${(m.usage.in || 0).toLocaleString()} tokens in, ${(m.usage.out || 0).toLocaleString()} out` : onDevice ? 'free' : '';
   const agents = asked
     ? `${used ? '; ' : ''}agents: ${a.n} request${a.n === 1 ? '' : 's'}, ${(+a.in || 0).toLocaleString()} tokens in, ${(+a.out || 0).toLocaleString()} out` : '';
-  u.textContent = `${name ? name + via + ', ' : ''}${where}${effort}${used}${agents}`;
+  const cost = replyCost(m, S.prices, S.models), price = cost == null ? '' : ' · ' + priceText(cost, roughCost(m, S.prices, S.models));
+  u.textContent = `${name ? name + via + ', ' : ''}${where}${effort}${used}${agents}${price}`;
   return u;
 }
 

@@ -34,6 +34,8 @@ function start(ctx) {
   let blocks = [];                                   // the content blocks of this round
   let stop = '';                                     // why this round stopped
   let tokensIn = 0, tokensOut = 0, outDone = 0, roundOut = 0;   // input tokens add up over the rounds; output tokens are counted per round
+  let readIn = 0, wroteIn = 0;                       // of the input, what was read from the cache and what was written to it
+  const kinds = () => ({ ...(readIn > 0 ? { cr: readIn } : {}), ...(wroteIn > 0 ? { cw: wroteIn } : {}) });
   // What the model wrote in this round, as it has to be handed back: without our own notes, and without empty text.
   const kept = () => blocks.filter(Boolean).map(({ _step, _json, ...b }) => b).filter(b => b.type !== 'text' || b.text);
   const next = () => { outDone += roundOut; roundOut = 0; blocks = []; stop = ''; };
@@ -43,7 +45,10 @@ function start(ctx) {
     variants: effort => variants(effort, ctx.maxTokens),
     body: variant => ({ ...common, ...variant.fields, messages: [...asked, ...earlier, ...(carry.length ? [{ role: 'assistant', content: carry }] : [])] }),
     read(ev) {
-      if (ev.type === 'message_start') { const u = ev.message?.usage || {}; tokensIn += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); roundOut = 0; reply.usage(tokensIn, tokensOut); }
+      if (ev.type === 'message_start') {
+        const u = ev.message?.usage || {}; readIn += u.cache_read_input_tokens || 0; wroteIn += u.cache_creation_input_tokens || 0;
+        tokensIn += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); roundOut = 0; reply.usage(tokensIn, tokensOut, kinds());
+      }
       else if (ev.type === 'content_block_start') {
         const b = JSON.parse(JSON.stringify(ev.content_block || {})); blocks[ev.index] = b; b._json = '';
         if (b.type === 'thinking') b._step = reply.step({ t: 'think', text: b.thinking || '' });
@@ -72,7 +77,7 @@ function start(ctx) {
         reply.repaint();
       }
       else if (ev.type === 'message_delta') {
-        if (ev.usage?.output_tokens != null) { roundOut = ev.usage.output_tokens; tokensOut = outDone + roundOut; reply.usage(tokensIn, tokensOut); }
+        if (ev.usage?.output_tokens != null) { roundOut = ev.usage.output_tokens; tokensOut = outDone + roundOut; reply.usage(tokensIn, tokensOut, kinds()); }
         if (ev.delta?.stop_reason) { stop = ev.delta.stop_reason; reply.stop(stop); }
       }
       // A busy service halfway says so as its HTTP answer would (chat/stream.js busyOf): overloaded is 529, a rate limit 429.
@@ -98,9 +103,9 @@ function ask(q) {
     url: q.base + '/messages', headers: q.headers,
     body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: asked },
     read(j) {
-      const u = j.usage || {};
+      const u = j.usage || {}, cr = u.cache_read_input_tokens || 0, cw = u.cache_creation_input_tokens || 0;
       return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''),
-        usage: { in: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), out: u.output_tokens || 0 } };
+        usage: { in: (u.input_tokens || 0) + cr + cw, out: u.output_tokens || 0, ...(cr > 0 ? { cr } : {}), ...(cw > 0 ? { cw } : {}) } };
     },
   };
 }
