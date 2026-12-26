@@ -65,7 +65,7 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
 // CORS for every site (a library with a hash is asked for with CORS, and so is a file that the page or a worker
 // fetches) and the type of its file name (a worker and WebAssembly take only their own).
 const CDN = path.join(os.tmpdir(), 'sleutel-ui-cdn');
-const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.ttf': 'font/ttf', '.zip': 'application/zip' };
+const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.woff': 'font/woff', '.zip': 'application/zip' };
 const typeOf = url => TYPES[path.posix.extname(new URL(url).pathname).toLowerCase()] || 'application/octet-stream';
 // A machine that reaches the internet only through a proxy names it in HTTPS_PROXY, and the browser's route.fetch()
 // would go around it: there a file of the CDN is fetched by this process, through a tunnel of that proxy, with the
