@@ -275,6 +275,15 @@ async function whole(ids) {
   list.forEach(id => wanted.add(id));
   await run(false);
 }
+// A delete of this chat waits here: in the notes (meta.del), or taken by the server while this browser's copy still held
+// the chat (meta.left, which the next load drops), made in this page load and not taken yet, or held for its Undo. A
+// restore from a backup brings such a chat back as a copy: on its id it would go with that delete.
+const deleting = id => own(meta.del, id) || own(meta.left, id) || removed.has(id) || delHeld.has(id);
+// The chats a restore from a backup put back or brought up to date in this page load, until the server took each:
+// one whose id the server keeps as deleted comes back through its tombstone ('keep', takeTomb) and its push, and the
+// notice that another device deleted it would be wrong for it.
+const restoredIds = new Set();
+function restored(ids) { for (const id of ids || []) restoredIds.add(id); }
 
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
@@ -614,7 +623,9 @@ function takeTomb(pair) {
   }
   if (t.action !== 'keep') return false;
   put(meta.rev, id, rev);
-  tell(t.notice);                     // deleted elsewhere, but changed here: it stays, and its push brings it back
+  // Deleted elsewhere, but changed here: it stays, and its push brings it back. A chat a restore from a backup put back
+  // on its id meets its own tombstone so: that it comes back is what the person asked for, and no other device changed it.
+  if (!restoredIds.has(id)) tell(t.notice);
   if (t.chat) { app.chats[i] = t.chat; return 'kept'; }
   return false;
 }
@@ -1257,6 +1268,7 @@ async function pushChats() {
       for (const id of sent) if (removed.has(id) && !app.chats.some(c => c.id === id) && Number.isFinite(at(meta.rev, id))) put(meta.del, id, meta.rev[id]);
       // A delete the server took while the copy in this browser still holds the chat: it stays a leftover there (meta.left).
       const took = answer.status === 200 && isObj(answer.body) && isObj(answer.body.revs) ? answer.body.revs : {};
+      for (const id of sent) if (own(took, id)) restoredIds.delete(id);       // a restored chat the server took is one like any other from here on
       for (const id of step.del) if (own(took, id) && !own(meta.del, id) && (storedIds !== null ? storedIds.has(id) : !!staleMark())) put(meta.left, id, 1);
       // A delete the server took is done: an echo of this tab's own write of that chat can then only come from a server put
       // back from a backup, and it is fetched (takeRecord), not deleted again over what another device wrote into it since.
@@ -1695,7 +1707,9 @@ function labelled(method, path, body, signal) {
 // place until the release it gives (ui/toast.js undoable). holdDelete and undelete: the same for a chat that deleted()
 // took out, whose delete goes up only once its release comes, and undelete is its Undo (false: deleted elsewhere too).
 // whole: the chats of these ids that this browser keeps shortened are fetched whole from the server, and waited for.
+// deleting: a delete of this chat waits here; restored: a restore from a backup put these chats back (features/backup.js).
 export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc, holdDelete, undelete, whole,
+  deleting, restored,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.

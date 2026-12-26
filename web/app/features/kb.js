@@ -300,6 +300,28 @@ export async function kbAdd(pr, files) {
   saveProjects(); renderAll();
   if (added) toast(addedWords(pr.name, added, here));
 }
+// The files of a project put back by a restore from a backup (features/backup.js): as kbAdd adds them, but with the text
+// the backup holds (docs: { id, name, at, text }) and under the ids they had, so that a chat in the project finds them as
+// before and another device knows them; nothing is read from a file and nothing is said here (the restore says what came
+// in). A file the project lists already is passed over. One that could not go to the server stays on this device, marked
+// to go up later, as kbAdd keeps it. Locked meanwhile: what is not in yet stays out (the restore says so). Gives { added,
+// here }: how many came in, and those that are only on this device for now ({ name, why }).
+export async function kbRestore(pr, docs) {
+  if (!pr.kb) pr.kb = [];
+  let added = 0;
+  const here = [];
+  for (const d of docs) {
+    if (SYNC.paused()) break;
+    if (pr.kb.some(x => x.id === d.id)) continue;
+    const doc = { id: d.id, projectId: pr.id, name: d.name, size: d.text.length, at: d.at, text: d.text };
+    const no = await kbUpload(doc);
+    if (SYNC.paused()) break;
+    if (no && SYNC.on()) { doc.unsynced = true; here.push({ name: d.name, why: no.why }); failedUp(doc.id, no.refused); }
+    await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.size, at: doc.at }); added++;
+  }
+  if (added && !SYNC.paused()) saveProjects();
+  return { added, here };
+}
 // What adding files says: how many were added, and which of them are on this device only, and why. Such a file keeps its
 // mark and goes up later (when it is next used, or once Sleutel is opened or unlocked again).
 function addedWords(project, added, here) {

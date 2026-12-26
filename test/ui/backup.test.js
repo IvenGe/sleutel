@@ -123,11 +123,14 @@ test('Download everything gives one zip with chats, Markdown, files, projects wi
     messages: [{ role: 'user', content: [{ type: 'text', text: 'The secret plans' }] }] }); sl.app.currentId = 'c-secret'; sl.renderAll(); });
   await round();
 
-  // The row, under its own heading, between Kept aside and Your chats.
+  // The rows, under their own heading, between Kept aside and Your chats (Restore from backup: test/ui/restore.test.js).
   await ui.sl(() => window.__sl.openSettingsTab('data'));
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#setBackup .set-row')].map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-desc').textContent])),
-    [['Download everything', 'One .zip with your chats, their attached files, your projects and their files, your settings and your scheduled tasks. Private chats are left out.']]);
+    [['Download everything', 'One .zip with your chats, their attached files, your projects and their files, your settings and your scheduled tasks. Private chats are left out.'],
+      ['Restore from backup', 'Adds what a backup holds and Sleutel does not have yet. It shows what it will do first.']]);
   assert.deepEqual(await page.evaluate(() => { const b = document.getElementById('backupBtn'); return [b.textContent, b.getAttribute('aria-label')]; }), ['Download', 'Download everything']);
+  assert.deepEqual(await page.evaluate(() => { const b = document.getElementById('restoreBtn'), f = document.getElementById('restoreFile');
+    return [b.textContent, b.getAttribute('aria-label'), f.type, f.accept, f.hidden, b.closest('.set-row-ctl') === f.parentElement]; }), ['Restore…', 'Restore from backup', 'file', '.zip,application/zip', true, true]);
 
   const z = await backup();
   await toast(/^Backup downloaded$/);

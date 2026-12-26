@@ -1,18 +1,24 @@
 // Settings › Data controls › Backup: Download everything makes one .zip of the chats with their attached files, the
-// projects with the text of their files, the settings and the scheduled tasks. What goes in it, and where, is
-// core/backup-file.js; this is the row, the dialog, and the job that fetches and writes it all.
-import { app } from '../core/app.js';
+// projects with the text of their files, the settings and the scheduled tasks; Restore from backup reads one back. What
+// goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, and the jobs.
+import { app, chatBusy } from '../core/app.js';
+import { el, uid } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { projectById } from '../core/chats.js';
+import { saveChats, saveProjects } from '../core/save.js';
 import { isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
-import { withFilesBack } from '../core/stored.js';
-import { chatForFile } from '../core/chat-file.js';
-import { allBlocks, doneLine, fileNameOf, folderOf, isPath, manifestOf, overLine, pickFiles, projectFolderOf, README, settingsPart, toBackupChat } from '../core/backup-file.js';
+import { copyRefs, keepAll, withFilesBack } from '../core/stored.js';
+import { chatForFile, readChatsFile } from '../core/chat-file.js';
+import { accountOf, allBlocks, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, projectFolderOf,
+  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, WHY, zipCount } from '../core/backup-file.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
-import { toast } from '../ui/toast.js';
+import { endUndo, toast } from '../ui/toast.js';
+import { renderList } from '../ui/sidebar.js';
+import { renderAll } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile } from '../files/save.js';
-import { kbFiles } from './kb.js';
+import { kbFiles, kbRestore } from './kb.js';
 import { zipTool } from './vault-import.js';
 
 // What this feature has in Settings: a box, drawn each time its page is shown.
@@ -29,6 +35,13 @@ let making = false;
 function fillBackup(box) {
   box.textContent = '';
   box.appendChild(settingRow({ name: 'Download everything', desc: WHAT, control: { label: 'Download', id: 'backupBtn', ariaLabel: 'Download everything', run: askDownload } }).row);
+  // The file picker of Restore: out of sight in the row, and named by its id, as Import chats has its own.
+  const pick = el('input'); pick.type = 'file'; pick.id = 'restoreFile'; pick.accept = '.zip,application/zip'; pick.hidden = true;
+  pick.addEventListener('change', () => { const f = pick.files && pick.files[0]; pick.value = ''; if (f) restoreFrom(f); });
+  const { row } = settingRow({ name: 'Restore from backup', desc: RESTORE_WHAT, control: { label: 'Restore…', id: 'restoreBtn', ariaLabel: 'Restore from backup', run: askRestore } });
+  row.querySelector('.set-row-ctl').appendChild(pick);
+  box.appendChild(row);
+  paintRestore();
 }
 
 // The chats that go in a backup: every one but a private chat, which is never kept, and without what a block keeps of a
@@ -40,6 +53,7 @@ const saved = () => app.chats.filter(c => !c.private).map(withoutUploads);
 async function askDownload() {
   if (locked()) { toast(LOCKED); return; }
   if (making) { toast(BUSY); return; }
+  if (restoring()) { toast(WHY.busy); return; }
   const Zip = await zipTool();
   if (!Zip) { toast('The zip tool did not load. Check the connection and try again.'); return; }
   if (locked()) { toast(LOCKED); return; }
@@ -53,6 +67,7 @@ async function askDownload() {
 async function downloadEverything(Zip) {
   if (locked()) { toast(LOCKED); return; }
   if (making) { toast(BUSY); return; }
+  if (restoring()) { toast(WHY.busy); return; }
   making = true;
   try { await makeBackup(Zip); }
   catch (e) { console.error(e); toast('The backup could not be made. Try again.'); }
@@ -145,4 +160,256 @@ async function makeBackup(Zip) {
   if (locked()) return stopped();
   saveFile(`sleutel-backup-${new Date(madeAt).toISOString().slice(0, 10)}.zip`, blob);
   toast(doneLine([...new Set(lost)], { tasks: tasksRead }));
+}
+
+/* ================= Restore from backup ================= */
+
+const RESTORE_WHAT = 'Adds what a backup holds and Sleutel does not have yet. It shows what it will do first.';
+// One restore at a time, and none while a backup is made: reading is the backup being read (the button says so), job the
+// backup read while its summary is open (let go of when the summary closes, however it closes: Cancel, Restore, or the
+// lock, which closes every dialog), applying the restore under way.
+let reading = false, job = null, applying = false;
+const restoring = () => reading || !!job || applying;
+// While a backup is read, its button says so: no message shows before the summary, as a message makes a delete that
+// waits for its Undo (ui/toast.js), which would change what the summary says.
+function paintRestore() {
+  const b = document.getElementById('restoreBtn');
+  if (!b) return;
+  b.textContent = reading ? 'Reading…' : 'Restore…';
+  if (reading) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy');
+}
+// Why a restore cannot start now, or ''. With an account it waits for the first pull of this page load: a chat only on the
+// server would else come in as one this page lacks, and meet the server's copy as another version of it.
+function refusal() {
+  if (locked()) return WHY.locked;
+  if (making) return BUSY;
+  if (restoring()) return WHY.busy;
+  if (SYNC.account() && !SYNC.fresh()) return WHY.notFresh;
+  return '';
+}
+function askRestore() {
+  const no = refusal();
+  if (no) { toast(no); return; }
+  const pick = document.getElementById('restoreFile');
+  if (pick) pick.click();
+}
+async function restoreFrom(file) {
+  const no = refusal();
+  if (no) { toast(no); return; }
+  reading = true; paintRestore();
+  let got;
+  try { got = await readBackup(file); } catch (e) { console.error(e); got = { why: WHY.notZip }; } finally { reading = false; paintRestore(); }
+  if (got.why) { toast(got.why); return; }
+  if (locked()) { toast(WHY.locked); return; }               // locked while it was read: the chats to compare with are put away
+  openSummary(got);
+}
+
+/* ---- reading a backup: nothing of the page changes, nothing is saved or sent ---- */
+const decode = bytes => new TextDecoder().decode(bytes);
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const entryOf = (zip, name) => { const f = zip.file(name); return f && !f.dir ? f : null; };
+// The bytes of an entry of the zip, inflated piece by piece and stopped as soon as they pass cap or the budget of the
+// whole restore ({ left }): null then. The zip tool's own check of an entry (checkCRC32) would inflate it whole first;
+// the size and the sha-256 that the backup names are checked on what is read instead.
+function readEntry(f, cap, budget) {
+  return new Promise((ok, no) => {
+    const parts = [];
+    let n = 0, done = false, s;
+    const end = (fn, v) => { if (!done) { done = true; fn(v); } };
+    try { s = f.internalStream('uint8array'); } catch (e) { no(e); return; }
+    s.on('data', c => {
+      if (done) return;
+      n += c.length; budget.left -= c.length;
+      if (n > cap || budget.left < 0) { try { s.pause(); } catch { /* it stops here either way */ } end(ok, null); return; }
+      parts.push(c);
+    }).on('error', e => end(no, e)).on('end', () => {
+      const out = new Uint8Array(n); let at = 0;
+      for (const p of parts) { out.set(p, at); at += p.length; }
+      end(ok, out);
+    }).resume();
+  });
+}
+// A JSON part of the backup: null when the manifest does not list it, its bytes when they are the ones the manifest names,
+// else why the restore stops.
+async function readPart(zip, manifest, name, budget) {
+  if (!own(manifest.parts, name)) return null;
+  const want = manifest.parts[name], f = entryOf(zip, name);
+  if (!f) return { why: WHY.damaged(name) };
+  let bytes;
+  try { bytes = await readEntry(f, CAPS[name], budget); } catch { return { why: WHY.damaged(name) }; }
+  if (!bytes) return { why: WHY.partTooLarge(name) };
+  if (bytes.length !== want.size || (await sha256Hex(bytes)) !== want.sha) return { why: WHY.damaged(name) };
+  return { bytes };
+}
+const parsed = bytes => { try { return JSON.parse(decode(bytes)); } catch { return undefined; } };
+// A backup file as a restore takes it: { backup: { chats, skipped, projects, files, left }, zip, manifest, mine }, or
+// { why } when it is none, of a newer Sleutel, too large or damaged. Its size and the number of its entries are looked at
+// before the zip tool reads it, every part is read with its cap and checked against the manifest, the chats as Import
+// reads them (core/chat-file.js readChatsFile), the projects by readProjects. The files are read only once Restore is
+// chosen.
+async function readBackup(file) {
+  if (/\.json$/i.test(String(file.name || ''))) return { why: WHY.chatsFile };
+  if (file.size > RESTORE_MAX) return { why: WHY.tooLarge };
+  const count = zipCount(new Uint8Array(await file.slice(Math.max(0, file.size - TAIL)).arrayBuffer()));
+  if (count === null) return { why: WHY.notZip };
+  if (count > ENTRIES_MAX) return { why: WHY.tooMany };
+  const Zip = await zipTool();
+  if (!Zip) return { why: 'The zip tool did not load. Check the connection and try again.' };
+  let zip;
+  try { zip = await Zip.loadAsync(file); } catch { return { why: WHY.notZip }; }
+  if (Object.keys(zip.files).length > ENTRIES_MAX) return { why: WHY.tooMany };
+  const budget = { left: READ_MAX }, mf = entryOf(zip, 'manifest.json');
+  let mb = null;
+  if (mf) { try { mb = await readEntry(mf, CAPS['manifest.json'], budget); } catch { mb = null; } }
+  const m = readManifest(mb ? parsed(mb) : null);
+  if (m.why) return m;
+  const manifest = m.manifest, backup = { chats: [], skipped: { chats: 0, messages: 0 }, projects: [], files: [], left: { projects: 0, files: 0 } };
+  const cj = await readPart(zip, manifest, 'chats.json', budget);
+  if (cj && cj.why) return cj;
+  if (cj) {
+    const got = readChatsFile(parsed(cj.bytes) ?? null, () => false);
+    if (!got) return { why: WHY.noChats };
+    backup.chats = got.chats; backup.skipped = got.skipped;
+  }
+  const pj = await readPart(zip, manifest, 'projects.json', budget);
+  if (pj && pj.why) return pj;
+  if (pj) {
+    const j = parsed(pj.bytes);
+    if (j === undefined) return { why: WHY.damaged('projects.json') };
+    Object.assign(backup, readProjects(j));
+  }
+  const here = await accountOf(SYNC.account());
+  return { backup, zip, manifest, mine: !!manifest.account && manifest.account === here };
+}
+
+/* ---- the summary: what a restore will do, before anything changes ---- */
+// What the plan of a restore needs to know of this page (core/backup-file.js planRestore).
+const hereNow = () => ({ chats: app.chats, projects: app.projects || [], kbIds: new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id))),
+  deleting: SYNC.deleting, busy: chatBusy, newId: uid });
+const ROOM = 5 * 1024 * 1024;
+function openSummary(got) {
+  const { backup, zip, manifest } = got, plan = planRestore(backup, hereNow());
+  // The files that are not in this backup: those it says it left out, and those of the chats it would change whose place
+  // in the zip is no place a backup makes, holds no file of a kind the page attaches, or is not there.
+  const missing = manifest.missing.map(x => x.file), changing = plan.chats.filter(x => ['add', 'copy', 'update'].includes(x.action));
+  let inline = 0;
+  for (const x of changing) {
+    const c = x.action === 'update' ? { messages: x.more } : x.chat;
+    for (const b of allBlocks(c)) {
+      if (!('inBackup' in b)) continue;
+      const f = backupFileOf(b);
+      if (!f || !entryOf(zip, f.path)) missing.push(typeof b.fileName === 'string' && b.fileName ? b.fileName : 'file'); else inline += f.size;
+    }
+  }
+  const sum = summaryOf(plan, { madeAt: manifest.madeAt, mine: got.mine, skipped: backup.skipped, left: backup.left, missing,
+    room: !SYNC.account() && inline > ROOM, later: own(manifest.parts, 'settings.json') || own(manifest.parts, 'tasks.json') });
+  if (!sum.todo) { toast(WHY.nothing); return; }
+  const fields = [{ type: 'note', id: 'rsMade', label: sum.head }];
+  for (const g of sum.groups) {
+    if (g.todo) fields.push({ type: 'checkbox', id: g.id, label: g.label });
+    fields.push({ type: 'note', id: g.id + 'Is', label: g.lines.join(' ') });
+  }
+  sum.notes.forEach((text, i) => fields.push({ type: 'note', id: 'rsNote' + i, label: text }));
+  const mine = job = { backup, zip };
+  openEditor({ title: 'Restore from backup', saveLabel: 'Restore', size: 'm', fields, values: Object.fromEntries(sum.groups.filter(g => g.todo).map(g => [g.id, true])),
+    onSave: v => restore(mine, v) });
+  // Closed, however it closes, the summary lets go of the backup and the zip it read.
+  const d = document.getElementById('editor');
+  const gone = () => {
+    if (d.open && document.getElementById('edTitle').textContent === 'Restore from backup' && job === mine) return;
+    d.removeEventListener('close', gone);
+    if (job === mine) job = null;
+  };
+  d.addEventListener('close', gone);
+}
+
+/* ---- the restore itself ---- */
+async function restore(j, v) {
+  if (!v.rsChats && !v.rsProjects) return 'Tick what you want to restore.';
+  if (locked()) { toast(WHY.lockedApply); return; }
+  applying = true;
+  try { await applyRestore(j, v); }
+  catch (e) { console.error(e); toast('The restore could not be finished. What was restored stays: restore again to add the rest.'); }
+  finally { applying = false; }
+}
+// Shortened chats here are made whole first, then a delete that waits for its Undo is made, and with no wait in between
+// the plan is made again on what is here now (a sync may have brought chats meanwhile; a push in between would take that
+// delete and turn a copy into an add). Then chat by chat, each looked at again right before it changes, then the
+// projects and their files. After every wait the lock is looked at: locked meanwhile, the restore stops there, and what
+// it put in before stays (Lock now keeps what the app holds).
+async function applyRestore(j, v) {
+  const { backup, zip } = j, budget = { left: READ_MAX };
+  const ids = new Set(backup.chats.map(c => c.id));
+  const slim = app.chats.filter(c => c._slim && !c.private && ids.has(c.id)).map(c => c.id);
+  if (slim.length) await SYNC.whole(slim);
+  if (locked()) { toast(WHY.lockedApply); return; }
+  endUndo();
+  const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects: v.rsProjects ? backup.projects : [], files: backup.files }, hereNow());
+  const read = async (path, size) => { const f = entryOf(zip, path); try { return f ? await readEntry(f, size, budget) : null; } catch { return null; } };
+  const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, lost: [], notCopied: [], kbHere: 0 }, changed = [], fresh = [], longer = [];
+  let stopped = false;
+  // A chat of the backup in its own right (an add, or a copy with its id of its own): its files put back, its references
+  // to the files of another chat copied for it (as Import does), and only then among the chats, unless a sync brought
+  // that id meanwhile.
+  const addOne = async chat => {
+    const { chat: whole, lost } = await fromBackupChat(chat, read);
+    if (locked()) return false;
+    const { chat: out, failed } = await copyRefs(whole).catch(() => ({ chat: whole, failed: [] }));
+    if (locked()) return false;
+    if (app.chats.some(c => c.id === out.id)) return true;
+    SYNC.restored([out.id]); app.chats.push(out); fresh.push(out); changed.push(out.id);
+    done.added++; done.lost.push(...lost); done.notCopied.push(...failed.map(f => f.name));
+    return true;
+  };
+  for (const item of plan.chats) {
+    if (item.action === 'add' || item.action === 'copy') {
+      if (item.action === 'add' && app.chats.some(c => c.id === item.id)) continue;
+      if (!(await addOne(item.chat))) { stopped = true; break; }
+      continue;
+    }
+    if (item.action !== 'update') continue;
+    const b = backup.chats.find(c => c.id === item.id), { chat: whole, lost } = await fromBackupChat(b, read, { from: item.from });
+    if (locked()) { stopped = true; break; }
+    const now = planRestore({ chats: [b], projects: [], files: [] }, hereNow()).chats[0], h = app.chats.find(c => c.id === item.id);
+    if (now.action === 'copy') { if (!(await addOne(now.chat))) { stopped = true; break; } continue; }
+    if (now.action !== 'update' || !h || now.from < item.from) continue;
+    const more = whole.messages.slice(now.from);
+    h.messages.push(...more); Object.assign(h, now.fields);
+    SYNC.restored([h.id]); changed.push(h.id); longer.push({ id: h.id, private: h.private, messages: more });
+    done.updated++; done.lost.push(...lost);
+  }
+  if (changed.length && !locked()) { saveChats(changed); renderList(); }
+  // Their large files go to the server, as those of an import do (core/stored.js keepAll); of a chat brought up to date
+  // only those of the messages it got.
+  if (!locked()) { fresh.forEach(keepAll); longer.forEach(keepAll); }
+  if (stopped) { toast(WHY.lockedStop); return; }
+
+  // The projects: those not here, then the files each lacks, with their text from the backup (features/kb.js kbRestore).
+  const takes = [];
+  for (const item of plan.projects) {
+    if (item.action === 'same') continue;
+    let pr = projectById(item.id);
+    if (!pr && item.action === 'add') { pr = item.project; app.projects.push(pr); done.projects++; }
+    if (pr) takes.push({ pr, files: item.files, added: pr === item.project });
+  }
+  if (takes.length) saveProjects();
+  for (const t of takes) {
+    const listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id))), docs = [];
+    for (const f of t.files) {
+      if (listed.has(f.id)) continue;
+      const e = entryOf(zip, f.path), bytes = e ? await readEntry(e, TEXT_CAP, budget).catch(() => null) : null;
+      if (locked()) { stopped = true; break; }
+      const text = await projectTextOf(f, bytes);
+      if (text === null) { done.lost.push(f.name); continue; }
+      docs.push({ id: f.id, name: f.name, at: f.at, text });
+    }
+    if (stopped) break;
+    const r = docs.length ? await kbRestore(t.pr, docs) : { added: 0, here: [] };
+    if (!t.added) done.projectFiles += r.added;
+    done.kbHere += r.here.length;
+    if (locked()) { stopped = true; break; }
+  }
+  if (stopped) { toast(WHY.lockedStop); return; }
+  renderAll();
+  toast(resultLine(done));
 }
