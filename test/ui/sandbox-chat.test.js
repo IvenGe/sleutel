@@ -495,7 +495,9 @@ test('with the internet turned off in Settings the sandbox has no network, and t
   await page.click('#setClose');
   await ask('run: ls /sys/class/net');
   assert.equal(runs().pop().body.internet, false);
-  assert.deepEqual(results(), ['Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('lo\n')]);
+  // The sandbox of this chat was made with the internet on: the server makes it again, and says why first.
+  assert.deepEqual(results(), ['Note: the sandbox was made again because the settings of its environment changed.\n'
+    + 'Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('lo\n')]);
   assert.ok(told(sent().pop()).includes('\n- It has NO internet access.\n'));
   await settings();
   await rowMenu('Default', 'Turn internet on');
@@ -1014,12 +1016,14 @@ test('clearing the activity log empties it on the server', { skip }, async () =>
 
 /* ---------------- a private chat ---------------- */
 // A private chat leaves nothing of itself on the server: the activity log keeps neither its commands nor its id, and its
-// sandboxes go with their files once it is left, also by closing the page. The shared runner of these tests does not stop
-// the sandboxes of one chat ('stop-chat'), so the page removes them one by one, by the boxes its commands had
-// (sandbox/tool.js dropChatSandboxes); a runner that does is played with page.route.
+// sandboxes go with their files once it is left, also by closing the page. A runner that stops the sandboxes of one chat
+// ('stop-chat', as the shared runner of these tests and the server's own) is asked once, by the chat; with an older one
+// the page removes them one by one, by the boxes its commands had (sandbox/tool.js dropChatSandboxes). Both are tried
+// on real sandboxes: the older runner by taking 'stop-chat' out of what the runner says it can do.
 const boxesNow = async () => (await server('POST', 'sandbox/status', {})).json.sandboxes.map(x => x.box);
 const boxOfChat = () => ui.sl(() => { const m = window.__sl.current().messages.filter(x => x.sandboxBox).pop(); return m ? m.sandboxBox : ''; });
 const gone = async box => { for (let i = 0; i < 200 && (await boxesNow()).includes(box); i++) await sleep(100); return !(await boxesNow()).includes(box); };
+const stopsByChat = async () => ((await server('POST', 'sandbox/status', {})).json.features || []).includes('stop-chat');
 const PRIVATE_NOTE = ' This chat is private: when you leave it, its sandboxes go with their files. A shared workspace keeps what its commands wrote there.';
 test('a private chat leaves no command in the log and no sandbox on the server', { skip }, async () => {
   // An ordinary chat, whose sandbox stays.
@@ -1040,7 +1044,7 @@ test('a private chat leaves no command in the log and no sandbox on the server',
   await page.click('#newChat');
   assert.ok(await gone(box), 'the sandbox of the private chat is gone');
   assert.ok((await boxesNow()).includes(other), 'the sandbox of the other chat stays');
-  assert.deepEqual(calls.slice(from).filter(c => c.what === 'stop').map(c => c.body), [{ box, wipe: true }]);
+  assert.deepEqual(calls.slice(from).filter(c => c.what === 'stop').map(c => c.body), [await stopsByChat() ? { session: id, wipe: true } : { box, wipe: true }]);
   const log = (await server('GET', 'sandbox/audit')).json.entries, text = JSON.stringify(log);
   assert.ok(!text.includes('secret-private-1'), 'no command of the private chat is in the log');
   assert.ok(!text.includes(id), 'nor its id');
@@ -1048,6 +1052,27 @@ test('a private chat leaves no command in the log and no sandbox on the server',
   assert.deepEqual([mine.chat, 'cmd' in mine, mine.exit], ['private', false, 0]);
   assert.ok(log.some(e => e.what === 'run' && e.cmd === 'echo keeps-its-sandbox' && e.chat && e.chat !== 'private'), 'an ordinary chat is written as before');
   await server('POST', 'sandbox/stop', { box: other, wipe: true });            // the runner as the tests after this one know it
+});
+
+test('with a runner that does not stop by chat, leaving a private chat stops its sandboxes one by one', { skip }, async () => {
+  const status = async r => { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'stop-chat'); await r.fulfill({ response: res, json: j }); };
+  await page.route('**/api/sandbox/status', status);
+  try {
+    await ui.sl(() => window.__sl.sbxLoad(true));
+    await page.click('#newChat'); await page.click('#privBtn');
+    await pick('Default');
+    const from = calls.length;
+    await ask('run: echo private-by-box');
+    assert.equal(main(results()[0]), ok('private-by-box\n'));
+    const box = await boxOfChat();
+    assert.ok(box && (await boxesNow()).includes(box));
+    await page.click('#newChat');
+    assert.ok(await gone(box), 'the sandbox of the private chat is gone');
+    assert.deepEqual(calls.slice(from).filter(c => c.what === 'stop').map(c => c.body), [{ box, wipe: true }], 'its own box, never a stop of everything');
+  } finally {
+    await page.unroute('**/api/sandbox/status', status);
+    await ui.sl(() => window.__sl.sbxLoad(true));
+  }
 });
 
 test('in a private chat the Computer menu says that its sandboxes go with it when it is left', { skip }, async () => {
