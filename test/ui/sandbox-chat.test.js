@@ -1012,6 +1012,136 @@ test('clearing the activity log empties it on the server', { skip }, async () =>
   await page.click('#pnClose'); await page.click('#setClose');
 });
 
+/* ---------------- a private chat ---------------- */
+// A private chat leaves nothing of itself on the server: the activity log keeps neither its commands nor its id, and its
+// sandboxes go with their files once it is left, also by closing the page. The shared runner of these tests does not stop
+// the sandboxes of one chat ('stop-chat'), so the page removes them one by one, by the boxes its commands had
+// (sandbox/tool.js dropChatSandboxes); a runner that does is played with page.route.
+const boxesNow = async () => (await server('POST', 'sandbox/status', {})).json.sandboxes.map(x => x.box);
+const boxOfChat = () => ui.sl(() => { const m = window.__sl.current().messages.filter(x => x.sandboxBox).pop(); return m ? m.sandboxBox : ''; });
+const gone = async box => { for (let i = 0; i < 200 && (await boxesNow()).includes(box); i++) await sleep(100); return !(await boxesNow()).includes(box); };
+const PRIVATE_NOTE = ' This chat is private: when you leave it, its sandboxes go with their files. A shared workspace keeps what its commands wrote there.';
+test('a private chat leaves no command in the log and no sandbox on the server', { skip }, async () => {
+  // An ordinary chat, whose sandbox stays.
+  await page.click('#newChat');
+  await ask('run: echo keeps-its-sandbox');
+  const other = await boxOfChat();
+  await page.click('#newChat'); await page.click('#privBtn');
+  await pick('Default');
+  const from = calls.length;
+  await ask('run: echo secret-private-1 > /workspace/out/p.txt; echo done');
+  assert.equal(main(results()[0]), ok('done\n'));
+  const id = await chatId(), box = await boxOfChat();
+  assert.equal(await ui.sl(() => window.__sl.current().private), true);
+  assert.equal(runs().pop().body.private, true, 'the server is told the chat is private');
+  assert.ok(box && box !== other);
+  assert.deepEqual([(await boxesNow()).includes(box), (await boxesNow()).includes(other)], [true, true]);
+  // Left: its sandbox goes, with its files; the other chat keeps its own.
+  await page.click('#newChat');
+  assert.ok(await gone(box), 'the sandbox of the private chat is gone');
+  assert.ok((await boxesNow()).includes(other), 'the sandbox of the other chat stays');
+  assert.deepEqual(calls.slice(from).filter(c => c.what === 'stop').map(c => c.body), [{ box, wipe: true }]);
+  const log = (await server('GET', 'sandbox/audit')).json.entries, text = JSON.stringify(log);
+  assert.ok(!text.includes('secret-private-1'), 'no command of the private chat is in the log');
+  assert.ok(!text.includes(id), 'nor its id');
+  const mine = log.find(e => e.what === 'run' && e.box === box);
+  assert.deepEqual([mine.chat, 'cmd' in mine, mine.exit], ['private', false, 0]);
+  assert.ok(log.some(e => e.what === 'run' && e.cmd === 'echo keeps-its-sandbox' && e.chat && e.chat !== 'private'), 'an ordinary chat is written as before');
+  await server('POST', 'sandbox/stop', { box: other, wipe: true });            // the runner as the tests after this one know it
+});
+
+test('in a private chat the Computer menu says that its sandboxes go with it when it is left', { skip }, async () => {
+  await page.click('#newChat');
+  await menu('Computer');
+  assert.ok(!(await page.locator('.menu .menu-note').innerText()).includes('This chat is private'));
+  await page.keyboard.press('Escape');
+  await page.click('#privBtn');                          // the chat about to start is private
+  await menu('Computer');
+  assert.ok((await page.locator('.menu .menu-note').innerText()).endsWith(PRIVATE_NOTE));
+  await page.keyboard.press('Escape');
+  await ask('say: A private hello');
+  await menu('Computer');
+  assert.ok((await page.locator('.menu .menu-note').innerText()).endsWith(PRIVATE_NOTE));
+  await page.keyboard.press('Escape');
+  await page.click('#newChat');
+});
+
+test('with a runner that stops by chat, leaving a private chat stops it by chat', { skip }, async () => {
+  const stops = [], made = 'sbx-made-up-private-0001';
+  const status = async r => { const res = await r.fetch(), j = await res.json(); j.features = [...(j.features || []), 'stop-chat']; await r.fulfill({ response: res, json: j }); };
+  const stop = r => { stops.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, removed: 1 } }); };
+  const answer = r => r.fulfill({ json: { box: made, env: 'default', gen: 'g-made-up', up: 'u-made-up', stdout: 'done\n', stderr: '', exit: 0, ms: 5, files: [] } });
+  await page.route('**/api/sandbox/status', status); await page.route('**/api/sandbox/stop', stop); await page.route('**/api/sandbox/run', answer);
+  try {
+    await ui.sl(() => window.__sl.sbxLoad(true));
+    await page.click('#newChat'); await page.click('#privBtn');
+    await ask('run: echo private-two');
+    assert.equal(main(results()[0]), ok('done\n'));
+    const id = await chatId();
+    await page.click('#newChat');
+    for (let i = 0; i < 100 && !stops.length; i++) await sleep(50);
+    await sleep(500);                                      // and nothing more comes
+    assert.deepEqual(stops, [{ session: id, wipe: true }], 'one stop for the chat, never one of everything');
+  } finally {
+    await page.unroute('**/api/sandbox/status', status); await page.unroute('**/api/sandbox/stop', stop); await page.unroute('**/api/sandbox/run', answer);
+    await ui.sl(() => window.__sl.sbxLoad(true));
+  }
+});
+
+test('a private chat that is left by closing the page leaves no sandbox', { skip }, async () => {
+  await page.click('#newChat'); await page.click('#privBtn');
+  await ask('run: echo private-three');
+  const box = await boxOfChat();
+  assert.ok((await boxesNow()).includes(box));
+  // The page asks for it as it goes, with a request that outlives it (the browser does not show that one to the test).
+  await ui.reload();
+  assert.ok(await gone(box), 'the sandbox of the private chat is gone');
+});
+
+// The terminal of a chat: what the server says of a sandbox it replaced, and of the place of its extra packages in the
+// line, as the steps say them (sandbox/words.js); in a private chat its commands go as private. Played with page.route.
+test('the terminal says why the sandbox was replaced and where its extra packages are in line, and a private chat\'s commands go as private', { skip }, async () => {
+  const bodies = [];
+  let answers = [];
+  const answer = r => { bodies.push(r.request().postDataJSON()); return r.fulfill({ json: answers.shift() }); };
+  const done = more => ({ box: 'sbx-made-up-terminal', env: 'default', gen: 'g1', up: 'u1', stdout: 'hi\n', stderr: '', exit: 0, ms: 5, files: [], ...more });
+  const term = async command => {
+    await page.fill('#panel .term-in input', command);
+    await page.press('#panel .term-in input', 'Enter');
+    await page.waitForFunction(c => document.querySelector('#pnBody .term-out').textContent.startsWith('$ ' + c) && document.querySelector('#panel .term-in button').textContent === 'Run', command, { timeout: 30000, polling: 50 });
+  };
+  await page.route('**/api/sandbox/run', answer);
+  try {
+    await page.click('#newChat');
+    await ask('say: A chat with a terminal');
+    await menu('Computer', 'Terminal');
+    await page.locator('#panel .term-in input').waitFor();
+    answers = [done({ replaced: { reason: 'room', jobs: ['build', 'serve'] } })];
+    await term('echo one');
+    assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent),
+      '$ echo one\n[The sandbox was replaced to make room for another one; the jobs build and serve stopped]\nhi\n');
+    // While the extra packages wait for those of other environments: the place in line, and the time so far.
+    answers = [{ env: 'default', step: 'image', setup: 'running', place: 2, log: 'Waiting until the software of other environments is installed.' }, done()];
+    await page.fill('#panel .term-in input', 'echo two');
+    await page.press('#panel .term-in input', 'Enter');
+    await page.waitForFunction(() => /^The extra packages of this environment wait until the software of other environments is installed: this one is number 2 in line\. \d+:\d\d so far\.$/.test(document.querySelector('#pnBody .term-state').textContent), null, { timeout: 10000, polling: 50 });
+    await page.waitForFunction(() => document.querySelector('#panel .term-in button').textContent === 'Run', null, { timeout: 30000, polling: 50 });
+    assert.equal(await page.locator('#pnBody .term-out').evaluate(e => e.textContent).then(t => t.split('$ echo two\n')[1]), 'hi\n');
+    assert.deepEqual(bodies.map(b => 'private' in b), [false, false, false], 'an ordinary chat says nothing of it');
+    await page.click('#pnClose');
+    // A private chat.
+    await page.click('#newChat'); await page.click('#privBtn');
+    await ask('say: A private chat with a terminal');
+    await menu('Computer', 'Terminal');
+    await page.locator('#panel .term-in input').waitFor();
+    answers = [done()];
+    await term('echo three');
+    assert.equal(bodies.pop().private, true);
+    await page.click('#pnClose');
+    await page.click('#newChat');
+  } finally { await page.unroute('**/api/sandbox/run', answer); }
+});
+
 /* ---------------- environments ---------------- */
 // Environments of this test, put straight into the settings: making one by hand is the subject of other tests.
 const ENVS = [
@@ -1385,26 +1515,41 @@ test('while the setup script of an environment runs, the reply shows how far it 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
 
 /* ---------------- a server without a sandbox ---------------- */
+// A server without a sandbox, or whose sandbox does not answer, says so where the person looks: the pill is greyed out
+// with the reason, + › Computer says it, and the model is offered no command it could not run (sandbox/api.js sbxDown).
 const NO_SANDBOX = [
-  ['a server without a sandbox', () => ({ RUNNER_URL: '' }), 'The sandbox is not installed on the server. Run install.sh again.'],
-  ['a server whose sandbox does not answer', async () => ({ RUNNER_URL: 'http://127.0.0.1:' + await freePort(), RUNNER_TOKEN: 'nobody-there' }), 'The sandbox service is not reachable.'],
+  ['a server without a sandbox', () => ({ RUNNER_URL: '' }), 'The sandbox is not installed on the server. Run install.sh again.',
+    'This Sleutel server has no sandbox, so commands cannot run. Whoever runs the server can add it by running install.sh again.', 'Not on this server: install.sh adds it', 'Not installed',
+    'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.'],
+  ['a server whose sandbox does not answer', async () => ({ RUNNER_URL: 'http://127.0.0.1:' + await freePort(), RUNNER_TOKEN: 'nobody-there' }), 'The sandbox service is not reachable.',
+    'The sandbox of this Sleutel server does not answer right now, so commands cannot run. Sleutel tries again in a minute.', 'Does not answer right now', 'Not answering',
+    'The sandbox computer could not be reached.'],
 ];
-for (const [where, env, reason] of NO_SANDBOX) test(`on ${where} the computer can be switched on, and a command fails with the reason`, async () => {
+for (const [where, env, reason, title, why, right, running] of NO_SANDBOX) test(`on ${where} the computer can be switched on, but it is greyed out with the reason and the model gets no command`, async () => {
   await stop();
   await start(await env());
   try {
     await menu('Computer', 'Default');
     await toast(/^Computer on, in the default environment$/);
-    assert.equal(await pill().getAttribute('class'), 'pill');
-    await ask('run: echo anyone-there');
-    assert.deepEqual(results(), ['The sandbox could not run the command: ' + reason]);
-    const [s] = await steps();
-    assert.deepEqual([s.label, s.output, s.exit, s.bad], ['Command failed', '', 'The sandbox could not run it: ' + reason, true]);
-    // The model is still offered the tool, with the short hint of a server that says nothing about itself.
-    assert.ok(sent()[0].tools.includes('run_command'));
-    assert.ok(told(sent()[0]).includes('\n- Each command may run at most 90 seconds; start longer jobs in the background (nohup … &) and check on them with later commands.\n'), told(sent()[0]));
-    assert.equal(await (await settings()).locator('section[aria-labelledby="ss-sbxRunning"] .list-empty').innerText(), 'The sandbox computer could not be reached.');
+    // The server is asked as the computer is switched on, and its answer comes a moment later.
+    await page.waitForFunction(() => { const p = [...document.querySelectorAll('#modes .pill')].find(x => /Computer/.test(x.textContent)); return !!p && p.className === 'pill is-off'; }, null, { timeout: 10000, polling: 50 });
+    assert.equal(await pill().getAttribute('class'), 'pill is-off');
+    assert.equal(await pill().getAttribute('title'), title);
+    const n = runs().length;
+    assert.match(await ask('run: echo anyone-there'), /I have no run_command tool in this chat\./);
+    assert.equal(sent()[0].tools.includes('run_command'), false);
+    assert.equal(told(sent()[0]), '');
+    assert.equal(runs().length, n, 'nothing was sent to run');
+    // + › Computer: its first line says why, and the line that leads there says it in short.
+    await menu('Computer');
+    assert.equal(lines(await page.locator('.menu [role=menuitemcheckbox]').first().innerText()), 'Computer | ' + why);
+    await page.keyboard.press('Escape');
+    await page.click('#attach');
+    assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).first().innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | ' + right);
+    await page.keyboard.press('Escape');
+    assert.equal(await (await settings()).locator('section[aria-labelledby="ss-sbxRunning"] .list-empty').innerText(), running);
     await page.click('#setClose');
+    // The terminal still says what the server said.
     await menu('Computer', 'Terminal');
     await page.fill('#panel .term-in input', 'echo hi');
     await page.press('#panel .term-in input', 'Enter');

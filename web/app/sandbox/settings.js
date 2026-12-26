@@ -13,7 +13,7 @@ import { openChat } from '../ui/navigation.js';
 import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
-import { envSummary, sbxCall, sbxHas, sbxLoad, sbxNew } from './api.js';
+import { envSummary, sbxCall, sbxDown, sbxHas, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
@@ -171,8 +171,10 @@ async function fillRunning(body, refocus, quiet) {
   const opened = fold() ? fold().open : wasOpen;
   if (body.contains(document.activeElement)) refocusing.add(body);
   body.removeAttribute('aria-busy'); body.textContent = '';
+  // A server without a sandbox (sandbox/api.js sbxDown 'none') says so, and what helps; one whose sandbox does not answer
+  // may answer at the next Refresh.
   if (info) drawRunning(body, info, opened);
-  else { describe(body, ''); body.appendChild(line('The sandbox computer could not be reached.')); }
+  else { describe(body, ''); body.appendChild(line(sbxDown === 'none' ? 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.' : 'The sandbox computer could not be reached.')); }
   if (refocusing.has(body) && lost()) { const r = $('sbxRefresh'); if (r) r.focus(); }
   refocusing.delete(body);
 }

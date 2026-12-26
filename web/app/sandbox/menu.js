@@ -1,13 +1,14 @@
 // The Computer menu: switching the sandbox on, and the computers a chat's next message may use.
 import { I } from '../core/icons.js';
 import { S } from '../core/settings.js';
+import { app } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { kindOf, offerOf, usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
 import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
-import { envSummary, sbxLoad, sbxPerUser } from './api.js';
+import { envSummary, sbxDown, sbxLoad, sbxPerUser, sbxTriedAt } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
 import { chatTerminal, chatTerminals, terminalName } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
@@ -21,9 +22,18 @@ import { atText, clonedLine, menuLine, untilText } from '../paired/words.js';
 
 /* ---- turning it on and choosing an environment ---- */
 const NO_SERVER = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.';
+// Why the sandbox of the server cannot run commands (sandbox/api.js sbxDown), for the pills and the lines of this menu.
+// Switching the computer on asks the server, so that they say it a moment later.
+const DOWN_TITLE = {
+  none: 'This Sleutel server has no sandbox, so commands cannot run. Whoever runs the server can add it by running install.sh again.',
+  down: 'The sandbox of this Sleutel server does not answer right now, so commands cannot run. Sleutel tries again in a minute.',
+};
+const DOWN_LINE = { none: 'Not on this server: install.sh adds it', down: 'Does not answer right now' };
+const DOWN_RIGHT = { none: 'Not installed', down: 'Not answering' };
 export function toggleSandbox() {
   if (!S.sandbox.on && !SYNC.on()) { toast(NO_SERVER); return; }
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');
+  if (S.sandbox.on) sbxLoad();
 }
 export const computerCommand = { name: 'computer', note: 'turn the sandbox computer on or off', run: () => toggleSandbox() };
 // Moves the chat that is open to one environment, which is then its only computer, and makes it the one for new chats
@@ -33,6 +43,7 @@ export function pickEnv(id) {
   const c = current(); S.sandbox.env = id; S.sandbox.on = true;
   if (c) { c.envId = id; if (Array.isArray(c.computers)) c.computers = [id]; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
+  sbxLoad();
 }
 // A paired device (paired/registry.js isDeviceKey) is a computer of a chat as an environment is, known by its own name.
 const isDevice = isDeviceKey;
@@ -68,40 +79,44 @@ export function setComputer(key, on) {
     else if (list.length === 1 && list[0] !== key && computerGone(list[0])) switchComputer(chat, list[0], false);
     switchComputer(chat, key, true);
   }
-  if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(device ? `Computer on, with your device “${nameOf(key)}”` : `Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); }
+  if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(device ? `Computer on, with your device “${nameOf(key)}”` : `Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); sbxLoad(); }
   return '';
 }
 // The line of the + menu that opens the Computer menu. With the sandbox on it names the computer of the open chat, or
-// how many it has.
+// how many it has; a sandbox that cannot run commands on this server says so in place of its name.
 export const computerEntry = ({ chat }) => {
   const list = chatComputers(chat);
   if (list.some(isDevice)) ensureDevices();          // their names, which the line and the pills show
-  const right = !S.sandbox.on ? '' : !list.length ? 'None' : list.length > 1 ? `${list.length} computers` : computerGone(list[0]) ? (isDevice(list[0]) ? 'Device unpaired' : 'Pick an environment') : nameOf(list[0]);
+  const right = !S.sandbox.on ? '' : !list.length ? 'None' : list.length > 1 ? `${list.length} computers` : computerGone(list[0]) ? (isDevice(list[0]) ? 'Device unpaired' : 'Pick an environment')
+    : sbxDown && !isDevice(list[0]) ? DOWN_RIGHT[sbxDown] : nameOf(list[0]);
   return { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right, menu: true, run: openComputerMenu };
 };
 // The sandbox as pills, one per computer switched on for the open chat, known by its computer (ui/modes.js p.key), so
 // that a switch from a pill's menu keeps that pill. A pill is greyed out as long as its commands cannot run. With one
 // computer its cross turns the computer off, as before a chat could have several; with several, each cross switches its
-// own computer off for this chat.
+// own computer off for this chat. A sandbox pill is greyed out too while the sandbox of the server cannot run commands
+// (sandbox/api.js sbxDown): the server is asked when that is not known yet, and again a minute after it did not answer.
 export const computerPill = ({ chat }) => {
   if (!S.sandbox.on) return;
   const list = chatComputers(chat), server = SYNC.on(), what = e => `Sleutel can run commands in an isolated Linux sandbox${e ? ` (${envSummary(e)})` : ''}`;
   if (!list.length) return;
   if (list.some(isDevice)) ensureDevices();
   if (list.length === 1 && isDevice(list[0])) return [devicePill(list[0], { alone: true, server })];
+  if (server && (!sbxTriedAt || (sbxDown && Date.now() - sbxTriedAt > 60000))) sbxLoad();
+  const down = server ? sbxDown : '';
   if (list.length === 1) {
     const k = list[0], env = computerEnv(k), gone = computerGone(k);
-    return [{ key: k, text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !server || gone,
-      title: !server ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : what(env),
+    return [{ key: k, text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !server || gone || !!down,
+      title: !server ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : down ? DOWN_TITLE[down] : what(env),
       remove() { S.sandbox.on = false; saveSettings(); renderModes(); } }];
   }
   const most = sbxPerUser(), used = offerOf(list, k => !computerGone(k), most, DEVICES_MAX);
   return list.map(k => {
     if (isDevice(k)) return devicePill(k, { server, out: !computerGone(k) && !used.includes(k) });
     const env = computerEnv(k), gone = computerGone(k), out = !gone && !used.includes(k);
-    return { key: k, text: gone ? 'Computer: environment gone' : `Computer: ${nameOf(k)}`, off: !server || gone || out,
+    return { key: k, text: gone ? 'Computer: environment gone' : `Computer: ${nameOf(k)}`, off: !server || gone || out || !!down,
       title: !server ? 'Needs the Sleutel server' : gone ? 'The environment of this computer no longer exists. Switch it off in the + menu under Computer; the other computers work as usual.'
-        : out ? `Only ${most} computers can work on one message on this server, so this one is not used. Switch another one off.` : what(env),
+        : down ? DOWN_TITLE[down] : out ? `Only ${most} computers can work on one message on this server, so this one is not used. Switch another one off.` : what(env),
       removeLabel: gone ? 'Switch off this computer' : `Switch off “${nameOf(k)}”`, remove() { setComputer(k, false); } };
   });
 };
@@ -187,7 +202,7 @@ function drawComputerMenu(refused) {
     ...unpaired,
     { label: 'Pair a device…', icon: I.plus, dialog: true, run: () => openPairDialog({ paired: () => { forgetList(); ensureDevices({ fresh: true }); } }) }];
   const terms = chatTerminals(chat), items = [
-    { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
+    { label: 'Computer', sub: DOWN_LINE[sbxDown] || 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
     // With several computers in the chat the terminal is a choice of them (sandbox/terminal.js), which leads back here;
     // with a paired device alone, it is the terminal of that device.
@@ -205,7 +220,11 @@ function drawComputerMenu(refused) {
     { label: 'New environment', icon: I.plus, dialog: true, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, dialog: true, run: () => sbxLoad().then(envFromRepo) },
   ];
+  // A private chat (or the one about to start) takes its sandboxes along when it is left (sandbox/tool.js
+  // dropChatSandboxes); a shared workspace stays, as it holds the work of the other chats of its environment.
+  const priv = chat ? !!chat.private : !!app.privateNext;
   subMenu(items, { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
     + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '')
-    + (devices.length || unpaired.length ? ' A paired device is your own computer or phone: it asks there before anything happens, as you set on it.' : '') });
+    + (devices.length || unpaired.length ? ' A paired device is your own computer or phone: it asks there before anything happens, as you set on it.' : '')
+    + (priv ? ' This chat is private: when you leave it, its sandboxes go with their files. A shared workspace keeps what its commands wrote there.' : '') });
 }

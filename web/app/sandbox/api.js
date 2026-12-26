@@ -1,11 +1,20 @@
 // The sandbox part of the Sleutel server: calling it, and what it says it offers.
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { renderModes } from '../ui/modes.js';
+import { isDeviceKey } from '../paired/registry.js';
 import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 
+// Why the sandbox of the server cannot run commands now, from the last answer to sbxLoad: '' (it answered, or it was not
+// asked yet), 'none' (the server has no sandbox: the API answered 503, api/lib/sandbox.js) or 'down' (it did not answer:
+// any other failure). sbxTriedAt: when that answer came. The pills, the Computer menu and Settings say it where the
+// person looks, and a reply is offered no command that could not run (sandbox/tool.js offerNow).
+export let sbxDown = '', sbxTriedAt = 0;
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
-// computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands.
-export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat && chatComputers(chat).length);
+// computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
+// without a sandbox only a paired device can run them.
+export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat && chatComputers(chat).length
+  && !(sbxDown === 'none' && !chatComputers(chat).some(isDeviceKey)));
 /* ---- what the server offers ---- */
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
@@ -19,8 +28,15 @@ export function sbxLoad(fresh, detail) {
   if (!SYNC.on()) return Promise.resolve(null);
   if (!fresh && sbxInfo && Date.now() - sbxInfoAt < 60000) return Promise.resolve(sbxInfo);
   if (sbxInfoBusy && !fresh) return sbxInfoBusy;
-  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); return j; }, () => null).finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
+  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); heard(''); return j; }, err => { heard(err && err.status === 503 ? 'none' : 'down'); return null; })
+    .finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
   return sbxInfoBusy = p;
+}
+// Every answer says whether the sandbox can run commands; the pills are drawn again when that changed.
+function heard(down) {
+  sbxTriedAt = Date.now();
+  if (down === sbxDown) return;
+  sbxDown = down; renderModes();
 }
 export const sbxNew = () => !!(sbxInfo && Array.isArray(sbxInfo.images));   // false: the server is older and only knows the default sandbox
 export const sbxHas = f => !!(sbxInfo && Array.isArray(sbxInfo.features) && sbxInfo.features.includes(f));   // packages, workdir, usage, stop

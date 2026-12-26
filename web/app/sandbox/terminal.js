@@ -15,6 +15,7 @@ import { subMenu } from '../ui/plusmenu.js';
 import { allSecrets, chatComputers, computerEnv, computerGone, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { hideRun, sandboxFilesEl, sbxPause } from './tool.js';
+import { placeLine, replacedLine } from './words.js';
 
 /* ---- a terminal of your own ---- */
 // The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
@@ -106,14 +107,20 @@ export function openTerminal(e, chat) {
       if (!env && secretNames(null, true).length && !sbxNew()) await sbxLoad(true);
       const spec = runEnv(env, sbxNew());
       if (spec.error) throw new Error(spec.error.replace(/\.$/, '') + '; the command was not run');
-      let r;
+      // A private chat says so: the server's activity log then keeps neither the command nor the chat (api/lib/audit.js).
+      // replaced: why the server replaced the sandbox, from the answer that said so (sandbox/words.js), said before the output.
+      let r, replaced = null;
       for (;;) {
-        r = hideRun(await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [] }, signal), io.secrets);
+        r = hideRun(await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [], ...(chat && chat.private ? { private: true } : {}) }, signal), io.secrets);
+        if (r.replaced) replaced = r.replaced;
         if (r.setup !== 'running' && r.setup !== 'ready') break;
-        state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.` : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
+        state.textContent = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? `Another command is still running in this sandbox, ${clock(Date.now() - t0)} so far. This one runs when it is done.`
+          : r.step === 'image' && r.place > 0 ? placeLine(r.place, env ? envName(env) : '') + ` ${clock(Date.now() - t0)} so far.`
+            : `${r.step === 'image' ? 'The extra packages are being installed on the server' : 'The setup of the environment is running'}, ${clock(Date.now() - t0)} so far. The end of the log:\n${String(r.log || '').trim().slice(-700) || '(nothing yet)'}`;
         if (Date.now() - t0 > 45 * 60000) throw new Error('preparing this environment is taking too long');
         if (r.setup === 'running') await sbxPause(r.step === 'image' ? 2500 : 1500, signal);
       }
+      if (replacedLine(replaced)) line(replacedLine(replaced));
       if (!chat && r.box) termBoxes.add(r.box);
       const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
       if (r.setup === 'failed') {

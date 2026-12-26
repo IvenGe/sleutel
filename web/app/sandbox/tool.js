@@ -21,7 +21,7 @@ import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from 
 import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, tainted } from '../paired/run.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
-import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 import { placeLine, replacedLine } from './words.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
@@ -55,9 +55,13 @@ function usedName(chat, k) {
 // ran commands on another computer before).
 // A paired device among them (core/computers.js kindOf) is offered while this account lists it, at most 3 in one
 // message, and is told of as the user's own (paired/hint.js); its facts are what it last reported.
+// While the server has no sandbox, or its sandbox does not answer (sandbox/api.js sbxDown), no sandbox is offered: the
+// model would only try commands that cannot run. offerOf keeps Default and falls back to the last computer whatever it is
+// told, so they are left out after it; a paired device still works.
 function offerNow(chat, prov, masking) {
   const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
-  const keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  let keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  if (sbxDown) keys = keys.filter(isDevice);
   if (!keys.length) return null;
   const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
@@ -83,10 +87,11 @@ export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false);
 // The offer of a reply that is about to start (chat/send.js): the hint names what the server offers, so this waits for
 // that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
 // A chat with a paired device waits for the list of devices the same way, asked anew once per reply: Ask in Sleutel too,
-// and how a device stands, may have been changed in another browser since this page last listed them.
+// and how a device stands, may have been changed in another browser since this page last listed them. A sandbox that did
+// not answer last time (sbxDown) is asked anew the same way, so that one that is back is offered at once.
 export async function sandboxOffer(chat, prov) {
   const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices({ fresh: true }), new Promise(r => setTimeout(r, 2500))]) : null;
-  if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
+  if (sbxInfo && !sbxDown) sbxLoad(); else await Promise.race([sbxLoad(!!sbxDown), new Promise(r => setTimeout(r, 2500))]);
   if (devices) await devices;
   return offerNow(chat, prov, maskOn(chat, prov));
 }
@@ -238,6 +243,35 @@ function keepFocus(w, u) {
 }
 /* ---- running a command ---- */
 export const sbxState = new Map();         // chat + environment -> { gen, up, sigs: the attachments that are in that sandbox, at }
+// The sandboxes of each private chat, by its id: the box of every answer runOn had for it in an environment whose
+// workspace is the chat's own. A shared workspace holds the work of every chat of its environment and is named apart
+// (runner/lib/sandbox.js boxName), so it is never among them. A private chat lives in this page only, so this page saw
+// every answer it had; the list of the server, asked before a command, would not hold the sandbox that command made.
+const CHAT_BOXES = new Map();
+function keepChatBox(chat, e, box) {
+  if (!chat.private || typeof box !== 'string' || !box || (e && e.scope === 'shared')) return;
+  if (!CHAT_BOXES.has(chat.id)) CHAT_BOXES.set(chat.id, new Set());
+  CHAT_BOXES.get(chat.id).add(box);
+}
+// A private chat that goes takes its sandboxes along, with their files (features/private.js): when it is left, and when
+// the page goes, with keepalive, as a request that outlives the page. Only a chat whose commands ran in a sandbox here:
+// for any other the stop would only add a line to the activity log. A server that stops by chat ('stop-chat') gets one
+// stop for the chat, which leaves the shared workspaces alone; another one stop per sandbox of the chat. A stop that
+// fails is let be: the server stops an unused sandbox after its idle time anyway.
+const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
+export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
+  if (!chat || typeof chat.id !== 'string') return;
+  const boxes = [...(CHAT_BOXES.get(chat.id) || [])];
+  const ran = boxes.length > 0 || (chat.messages || []).some(m => m && Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'cmd' && !isDevice(st.computer)));
+  // What this page knows of them goes too: a chat that comes back (the page shown again from the browser's history)
+  // sends its files again to the new sandbox its next command gets.
+  CHAT_BOXES.delete(chat.id);
+  for (const k of [...sbxState.keys()]) if (k.startsWith(chat.id + '|')) sbxState.delete(k);
+  if (!ran) return;
+  if (!sbxInfo && !keepalive) await sbxLoad();
+  const stops = sbxHas('stop-chat') ? [{ session: chat.id, wipe: true }] : boxes.map(box => ({ box, wipe: true }));
+  await Promise.all(stops.map(b => (keepalive ? stopKept(b) : sbxCall('stop', b)).catch(() => {})));
+}
 // What one request takes of the attached files, and the command of a request that only puts files in.
 const FILES_PER = 30, FILES_MAX = 20e6, FILES_ONLY = ': putting the attached files in /workspace/data';
 const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
@@ -500,9 +534,11 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       }
       if (fetching) { if (was === undefined) delete st.wait; else st.wait = was; queue(); }
       inFlight = !(building && all.length) && !more;
+      // A private chat says so: the server's activity log then keeps neither its command nor the chat (api/lib/audit.js).
       r = hide(await sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal));
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}) }, signal));
       inFlight = false;
+      keepChatBox(chat, e, r.box);
       if (r.replaced) replaced = r.replaced;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';

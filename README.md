@@ -460,7 +460,9 @@ running `install.sh` again does not make every environment install its packages 
   time, and a file fetched from `/workspace/out` (at most 50 MB) goes to the one who asked piece by piece.
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
   Activity log). With encryption turned on in the app, the log leaves out the commands themselves, and the
-  commands it kept before are taken out of it at that moment.
+  commands it kept before are taken out of it at that moment. The commands of a private chat are written there
+  without the command and without the chat, and its sandboxes are removed with their files when the chat is left
+  (a shared workspace keeps what its commands wrote there).
 
 What this does **not** do:
 

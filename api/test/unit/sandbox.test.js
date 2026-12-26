@@ -8,20 +8,28 @@ const { fakeRes, call } = require('./fakes');
 
 const account = { dir: '/data/users/0123abcd' };
 const settled = () => new Promise(r => setImmediate(r));
-// answer: what the runner gives: { status, type, body }, or an Error (it cannot be reached).
-function setup({ answer = { status: 200, type: 'application/json', body: '{"exit":0}' }, runnerUrl = 'http://runner:8790', runnerToken = 'secret' } = {}) {
-  const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, hold: null };
+// answer: what the runner gives: { status, type, body }, or an Error (it cannot be reached). status: what it gives to
+// /status in particular, in the same form; left out, /status gets answer too.
+function setup({ answer = { status: 200, type: 'application/json', body: '{"exit":0}' }, status = null, runnerUrl = 'http://runner:8790', runnerToken = 'secret' } = {}) {
+  const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, status, hold: null };
   const fetch = async (url, options) => {
     sent.push({ url, method: options.method, headers: options.headers, body: JSON.parse(options.body), raw: options.body });
     if (s.hold) await new Promise((resolve, reject) => { s.hold.then(resolve); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
-    if (s.answer instanceof Error) throw s.answer;
-    return { status: s.answer.status, headers: { get: name => (name === 'content-type' ? s.answer.type || null : null) }, arrayBuffer: async () => new TextEncoder().encode(s.answer.body).buffer };
+    const a = s.status && url.endsWith('/status') ? s.status : s.answer;
+    if (a instanceof Error) throw a;
+    return { status: a.status, headers: { get: name => (name === 'content-type' ? a.type || null : null) }, arrayBuffer: async () => new TextEncoder().encode(a.body).buffer };
   };
   const sandbox = createSandbox({ runnerUrl, runnerToken, fetch, allowed: email => { limit.asked.push(email); return limit.ok; }, record: (...a) => recorded.push(a) });
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
   const post = (what, body, more = {}) => call(sandbox, 'POST', '/sandbox/' + what, { account, email: 'ann@example.com', body, ...more });
   return { sent, recorded, limit, s, sandbox, hold, post };
 }
+// What /status answers on a runner that stops the sandboxes of one chat, and on one of before that, which does not.
+const STOP_CHAT = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'] }) };
+const OLDER = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'packages'] }) };
+const STATUS_ASKED = ['status', { owner: '0123abcd', detail: false, chats: true }];
+const CANNOT = { error: 'The sandbox of this server cannot stop the sandboxes of one chat. Run install.sh on the server again.' };
+const what = sent => sent.map(x => [x.url.split('/').pop(), x.body]);
 
 test('a command goes to the runner with the name of its owner, and the answer of the runner goes back as it is', async () => {
   const { post, sent } = setup({ answer: { status: 200, type: 'application/json; charset=utf-8', body: '{"exit":0,"out":"hi"}' } });
@@ -95,10 +103,10 @@ test('a chat id that is no text is no chat id: a number or a list never reaches 
 });
 
 test('only commands count for the limit', async () => {
-  const { post, limit, sent } = setup();
+  const { post, limit, sent } = setup({ status: STOP_CHAT });
   limit.ok = false;
   for (const what of ['file', 'log', 'stop', 'status']) assert.equal((await post(what, { session: 'chat-1' })).res.status, 200, what);
-  assert.deepEqual(limit.asked, []); assert.equal(sent.length, 4);
+  assert.deepEqual(limit.asked, []); assert.equal(sent.length, 5);       // the stop of a chat asks the runner's /status first
 });
 
 test('file, log, stop and status: what each passes on', async () => {
@@ -107,15 +115,17 @@ test('file, log, stop and status: what each passes on', async () => {
   await post('log', { box: 'b'.repeat(100), session: 'chat-1' });
   await post('stop', { box: 'box-1', env: 'e'.repeat(100), wipe: 1 });
   await post('stop', { box: 5, env: { id: 'x' } });
-  await post('stop', { session: 'chat-1', env: 'alpha', wipe: true, box: 7 });
+  // A runner that does not say it stops by chat: the stop of a chat goes no further than the question (see below).
+  const byChat = await post('stop', { session: 'chat-1', env: 'alpha', wipe: true, box: 7 });
+  assert.deepEqual([byChat.status, byChat.body], [501, CANNOT]);
   await post('status', { detail: 'yes', box: 'box-1' });
   await post('status', { chats: false });
-  assert.deepEqual(sent.map(x => [x.url.split('/').pop(), x.body]), [
+  assert.deepEqual(what(sent), [
     ['file', { owner: '0123abcd', box: 'box-1', session: 'chat-1', path: '/work/out.csv' }],
     ['log', { owner: '0123abcd', box: 'b'.repeat(64) }],
     ['stop', { owner: '0123abcd', box: 'box-1', env: 'e'.repeat(64), wipe: true }],
     ['stop', { owner: '0123abcd', wipe: false }],
-    ['stop', { owner: '0123abcd', env: 'alpha', session: 'chat-1', wipe: true }],
+    STATUS_ASKED,
     // chats: this API passes the chat of a stop on, whatever the browser says; the runner offers stop by chat only then.
     ['status', { owner: '0123abcd', detail: true, chats: true }],
     ['status', { owner: '0123abcd', detail: false, chats: true }]]);
@@ -134,20 +144,72 @@ test('a stop with a session that is not a chat id is refused and reaches no runn
 });
 
 test('a stop for a chat passes the chat on', async () => {
-  const { post, sent, recorded } = setup();
+  const { post, sent, recorded } = setup({ status: STOP_CHAT });
   await post('stop', { session: 'chat-1' });
   await post('stop', { session: 'chat_0001-x', env: 'alpha', wipe: 'yes' });
   await post('stop', { session: null, box: 'box-1' });              // no chat: as a stop is today
-  assert.deepEqual(sent.map(x => x.body), [
-    { owner: '0123abcd', session: 'chat-1', wipe: false },
-    { owner: '0123abcd', env: 'alpha', session: 'chat_0001-x', wipe: true },
-    { owner: '0123abcd', box: 'box-1', wipe: false }]);
-  assert.deepEqual(recorded.map(x => [x[1], JSON.parse(JSON.stringify(x[2]))]), [['stop', sent[0].body], ['stop', sent[1].body], ['stop', sent[2].body]], 'the log gets what the runner got');
+  // Each stop of a chat first asks the runner whether it stops by chat; a stop without one asks nothing.
+  assert.deepEqual(what(sent), [
+    STATUS_ASKED, ['stop', { owner: '0123abcd', session: 'chat-1', wipe: false }],
+    STATUS_ASKED, ['stop', { owner: '0123abcd', env: 'alpha', session: 'chat_0001-x', wipe: true }],
+    ['stop', { owner: '0123abcd', box: 'box-1', wipe: false }]]);
+  const stops = sent.filter(x => x.url.endsWith('/stop'));
+  assert.deepEqual(recorded.map(x => [x[1], JSON.parse(JSON.stringify(x[2]))]), stops.map(x => ['stop', x.body]), 'the log gets what the runner got, the stops only');
   assert.equal('session' in recorded[2][2], false, 'a stop without a chat has no session at all, not one that is empty');
 });
 
+// An older runner reads a stop with a chat as a stop of everything of the user, shared workspaces too (it does not know
+// the field). So such a stop goes on only to a runner whose /status says it stops by chat, asked each time: a runner
+// can be put back to an older version while the API runs.
+test('a stop with a chat goes on only to a runner whose /status lists stop-chat; to any other it is refused, and nothing is stopped or logged', async () => {
+  for (const status of [OLDER, { status: 200, type: 'application/json', body: '{"ok":true}' }, { status: 200, type: 'application/json', body: '{"features":"stop-chat"}' },
+    { status: 200, type: 'application/json', body: 'stop-chat' }]) {
+    const { post, sent, recorded } = setup({ status });
+    for (const body of [{ session: 'chat-1' }, { session: 'chat-1', env: 'alpha', wipe: true }, { session: 'chat-1', box: 'box-1' }]) {
+      const r = await post('stop', body);
+      assert.deepEqual([r.status, r.body, r.res.status], [501, CANNOT, null], status.body);
+    }
+    assert.deepEqual(what(sent), [STATUS_ASKED, STATUS_ASKED, STATUS_ASKED], 'only the question went to the runner');
+    assert.deepEqual(recorded, []);
+  }
+});
+
+test('a stop with a chat whose question to the runner fails is a 502, and nothing is stopped or logged', async () => {
+  const late = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  for (const status of [new TypeError('fetch failed'), late, { status: 500, type: 'application/json', body: '{"error":"no"}' }, { status: 401, type: 'application/json', body: '{"error":"token"}' }]) {
+    const { post, sent, recorded } = setup({ status });
+    const r = await post('stop', { session: 'chat-1', wipe: true });
+    assert.deepEqual([r.status, r.body], [502, { error: 'The sandbox service is not reachable.' }], String(status.body || status.message));
+    assert.deepEqual(what(sent), [STATUS_ASKED]); assert.deepEqual(recorded, []);
+  }
+});
+
+test('a stop without a chat asks the runner nothing first', async () => {
+  const { post, sent } = setup({ status: OLDER });
+  for (const body of [{}, { box: 'box-1', wipe: true }, { env: 'alpha', wipe: true }, { session: null }]) assert.equal((await post('stop', body)).res.status, 200);
+  assert.deepEqual(sent.map(x => x.url.split('/').pop()), ['stop', 'stop', 'stop', 'stop']);
+});
+
+test('when the caller gives up on a stop of a chat while the runner is asked, no stop goes and nothing is logged', async () => {
+  const { post, sent, recorded, hold } = setup({ status: STOP_CHAT }); hold();
+  const res = fakeRes(), going = post('stop', { session: 'chat-1', wipe: true }, { res });
+  await settled(); res.emit('close');
+  const r = await going;
+  assert.deepEqual([r.status, res.status], [undefined, null]);
+  assert.deepEqual(what(sent), [STATUS_ASKED]); assert.deepEqual(recorded, []);
+});
+
+// A private chat's runs are logged without its command and its chat (audit.js): the runner ignores the field.
+test('run passes private on only when the page says true', async () => {
+  const { post, sent, recorded } = setup();
+  for (const p of [true, 'yes', 1, false, 'true', null]) await post('run', { session: 'chat-1', command: 'ls', private: p });
+  assert.deepEqual(sent.map(x => x.body.private), [true, undefined, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(recorded.map(x => Object.hasOwn(x[2], 'private')), [true, false, false, false, false, false], 'the others have no such field at all');
+  assert.equal(recorded[0][2].private, true);
+});
+
 test('a file comes back as something to save, not to show', async () => {
-  const { post } = setup({ answer: { status: 200, type: 'text/html', body: '<script>alert(1)</script>' } });
+  const { post } = setup({ answer: { status: 200, type: 'text/html', body: '<script>alert(1)</script>' }, status: STOP_CHAT });
   const r = await post('file', { box: 'box-1', path: '/work/page.html' });
   assert.deepEqual(r.res.headers, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': 'attachment' });
   for (const what of ['run', 'log', 'stop', 'status']) assert.equal('content-disposition' in (await post(what, { session: 'chat-1' })).res.headers, false, what);

@@ -226,3 +226,43 @@ test('settings the disk cannot read for one moment (accounts.settingsOf throws):
   fs.writeFileSync(path.join(dir, 'sandbox-log.jsonl'), JSON.stringify({ t: 1, what: 'run', cmd: 'ls' }) + '\n');
   await assert.rejects(call(audit, 'GET', '/sandbox/audit', { account: { dir } }), /EIO/, 'the route fails (500) rather than show the commands');
 });
+
+// A private chat leaves nothing of itself in the log (README): its runs name neither the chat nor the command, nor the
+// hosts the network list refused it or what the runner said went wrong, which can quote the command. When, where and
+// how it ended stay: the box is a hash of account, environment and chat, and the rest says nothing of what ran. The
+// two texts of the API's own (a command given up, one without an answer in time) hold nothing of it either and stay.
+test('a run of a private chat is written without its chat, its command, the hosts it was refused and the error text of the runner, also with encryption off', t => {
+  for (const lock of [undefined, { salt: 'x' }]) {
+    const { dir, audit, settings, lines, file } = setup(t);
+    if (lock) settings.lock = lock;
+    const mine = run({ command: 'cat ~/diary.txt', private: true, env: { id: 'python' } });
+    audit.record(dir, 'run', mine, 200, answer({ env: 'python', box: 'box-1', exit: 0, ms: 42, blocked: ['diary.example.com'], disk: { killed: true } }));
+    audit.record(dir, 'run', mine, 200, answer({ box: 'box-1', exit: 124, ms: 60000, timedOut: true }));
+    audit.record(dir, 'run', mine, 400, answer({ error: 'No such file: cat ~/diary.txt' }));
+    audit.record(dir, 'run', mine, 500, Buffer.from('<html>cat ~/diary.txt</html>'));
+    audit.record(dir, 'run', mine, 200, answer({ box: 'box-1', setup: 'failed', code: 3, log: 'cat ~/diary.txt' }));
+    audit.record(dir, 'run', mine, 499, answer({ error: 'cancelled before it ended' }));
+    audit.record(dir, 'run', mine, 504, answer({ error: 'no answer within 110 seconds; it may have run in part' }));
+    audit.record(dir, 'run', mine, 504, answer({ error: 'no answer: cat ~/diary.txt' }));
+    const t0 = 1700000000000, of = more => ({ t: t0, what: 'run', chat: 'private', env: 'python', ...more });
+    assert.deepEqual(lines(), [
+      of({ box: 'box-1', exit: 0, ms: 42, killed: true }),
+      of({ box: 'box-1', exit: 124, ms: 60000, timedOut: true }),
+      of({ error: 'failed (status 400)' }),
+      of({ error: 'failed (status 500)' }),
+      of({ box: 'box-1', error: 'setup failed with exit code 3' }),
+      of({ error: 'cancelled before it ended' }),
+      of({ error: 'no answer within 110 seconds; it may have run in part' }),
+      of({ error: 'failed (status 504)' })], lock ? 'with encryption on' : 'with encryption off');
+    assert.ok(!/diary|chat-1/.test(fs.readFileSync(file, 'utf8')), 'nothing of the command or the chat is in the file');
+  }
+});
+
+test('a run of a chat that is not private is written as before', t => {
+  const { dir, audit, lines } = setup(t);
+  for (const p of [undefined, false]) audit.record(dir, 'run', run({ private: p }), 400, answer({ error: 'No such environment.' }));
+  audit.record(dir, 'run', run({ private: false }), 200, answer({ box: 'box-1', exit: 0, blocked: ['example.com'] }));
+  const l = lines();
+  assert.deepEqual(l.slice(0, 2).map(e => [e.chat, e.cmd, e.error]), Array(2).fill(['chat-1', 'ls -la', 'No such environment.']));
+  assert.deepEqual(l[2], { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', box: 'box-1', cmd: 'ls -la', exit: 0, blocked: ['example.com'] });
+});
