@@ -4,19 +4,25 @@
 
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
-// Commands the person chose not to run are counted apart, and so are those that did not run to their end: stopped
-// while they may have run, or never run because the reply was stopped or ended first (they have no exit code, ui/steps.js).
-// A reply never says it ran a command it did not. The steps of a reply with several computers in play name the computer
-// of each (sandbox/tool.js): the first part then says on how many computers its commands were, when that is more than one.
+// The commands of a reply in groups, in this order: those that ran (they have an exit code, also one that failed), those
+// that could not run (an error and no exit code: they never started, as the tool was unknown, the command empty, the
+// environment gone, the server too old, the setup failed, the sandbox could not run it or a device refused), those stopped
+// while they may have run, those never run because the reply was stopped or ended first (no exit code and no error,
+// ui/steps.js), and those the person chose not to run. A reply never says it ran a command it did not. The steps of a
+// reply with several computers in play name the computer of each (sandbox/tool.js): the first part then says on how many
+// computers its commands were, when that is more than one.
+const CMD_GROUPS = [
+  { has: x => x.exit != null, first: 'Ran', rest: '' },
+  { has: x => x.exit == null && !!x.error, first: 'Could not run', rest: 'could not run' },
+  { has: x => x.exit == null && !x.error && !!x.stopped, first: 'Stopped', rest: 'stopped' },
+  { has: x => x.exit == null && !x.error && !x.stopped, first: 'Did not run', rest: 'did not run' },
+];
 function commands(mine) {
-  const isCut = x => !x.skipped && !x.error && x.exit == null, cut = mine.filter(isCut);
-  const groups = [mine.filter(x => !x.skipped && !isCut(x)), cut.filter(x => x.stopped), cut.filter(x => !x.stopped), mine.filter(x => x.skipped)];
-  const [ran, stopped, notRun, skipped] = groups.map(g => g.length), lead = groups.find(g => g.length);
+  const groups = [...CMD_GROUPS.map(g => ({ ...g, of: mine.filter(x => !x.skipped && g.has(x)) })), { first: 'Skipped', rest: 'skipped', of: mine.filter(x => x.skipped) }];
+  const i = groups.findIndex(g => g.of.length), lead = groups[i].of;
   const n = new Set(lead.filter(x => typeof x.computer === 'string').map(x => x.computer)).size, where = n > 1 ? ` on ${n} computers` : '';
-  const first = (ran ? `Ran ${plural(ran, 'command')}` : stopped ? `Stopped ${plural(stopped, 'command')}`
-    : notRun ? `Did not run ${plural(notRun, 'command')}` : `Skipped ${plural(skipped, 'command')}`) + where;
-  const rest = [ran && stopped ? `stopped ${stopped}` : '', (ran || stopped) && notRun ? `did not run ${notRun}` : '', (ran || stopped || notRun) && skipped ? `skipped ${skipped}` : ''];
-  return [first, ...rest].filter(Boolean).join(', ');
+  const rest = groups.slice(i + 1).filter(g => g.of.length).map(g => `${g.rest} ${g.of.length}`);
+  return [`${groups[i].first} ${plural(lead.length, 'command')}${where}`, ...rest].join(', ');
 }
 // While a reply is written: how many commands run at once, on whichever computers. A command has started once its step
 // is not done (done false, sandbox/tool.js); one that waits for an earlier one of its computer (queued) runs nothing yet.

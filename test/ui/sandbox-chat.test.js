@@ -287,6 +287,8 @@ test('output beyond what the server keeps is cut off, and the model is told so',
   const got = results()[0];
   assert.match(got, /^exit code: 0\n--- stdout ---\nx{8800}\n… \[\d+ characters left out\] …\nx{6400}\n--- stderr ---\n\n\[output was cut off\]$/);
   assert.doesNotMatch(got, /the-last-line/);
+  // The step says it too, where the person looks: what it shows is not all the command printed.
+  assert.equal((await steps())[0].note, 'The server kept only the first part of the output');
 });
 
 test('a command that takes longer than its time limit is stopped, in the sandbox too', { skip }, async () => {
@@ -313,6 +315,8 @@ test('a tool the page does not have, or an empty command, is answered without ru
   assert.equal(runs().length, n);
   assert.deepEqual(results(), ['Unknown tool: read_file', 'The command was empty.', 'The command was empty.']);
   assert.deepEqual((await steps()).map(s => [s.label, s.exit, s.bad]), [['Command failed', 'Unknown tool', true], ['Command failed', 'Empty command', true], ['Command failed', 'Empty command', true]]);
+  // None of them started, so the line above the steps does not say they ran.
+  assert.equal(await head(), 'Could not run 3 commands');
 });
 
 /* ---------------- the same round trip in every request format ---------------- */
@@ -510,7 +514,10 @@ test('files attached to a message are in /workspace/data when a command runs', {
   await ask('run: cd /workspace/data && ls && cat notes.txt "odd name (1) _.csv" && sha256sum dot.png');
   // A name keeps its letters, digits, dots, dashes, spaces and brackets; anything else becomes an underscore.
   assert.deepEqual(runs().pop().body.files.map(f => f.name), ['notes.txt', 'odd name (1) _.csv', 'dot.png', 'blob.bin']);
-  assert.deepEqual(results(), [ok(`blob.bin\ndot.png\nnotes.txt\nodd name (1) _.csv\nfirst line\nsecond line\na,b\n1,2\n${crypto.createHash('sha256').update(PNG).digest('hex')}  dot.png\n`)]);
+  // The model and the step are told the name it has there, as the model would look for it under its own name.
+  assert.deepEqual(results(), ['Note: in /workspace/data, odd name (1) ü&é.csv is odd name (1) _.csv: the sandbox keeps only the letters A to Z, digits, spaces and . _ - ( ) of a file name.\n'
+    + ok(`blob.bin\ndot.png\nnotes.txt\nodd name (1) _.csv\nfirst line\nsecond line\na,b\n1,2\n${crypto.createHash('sha256').update(PNG).digest('hex')}  dot.png\n`)]);
+  assert.equal((await steps())[0].note, 'In the sandbox as odd name (1) _.csv: odd name (1) ü&é.csv');
 });
 
 test('attached files go to the sandbox once, not with every command', { skip }, async () => {
@@ -577,6 +584,71 @@ test('of many files the reply offers thirty, and the model hears of fifty', { sk
 });
 
 /* ---------------- asking before a command runs ---------------- */
+// A command of 40 lines that waits for an OK: the question shows where it starts, next to Run, says how long it is,
+// and is told to a screen reader once; Run takes the focus only when nothing else has it.
+const LONG = Array.from({ length: 40 }, (_, i) => `printf 'line ${i + 1}\\n'`).join('\n');
+const SAID_LONG = 'Sleutel asks before it runs a command. Runs in “Default”: open internet · a sandbox for this chat. The command has 40 lines. Scroll it to read them all. '
+  + `The command: printf 'line 1\\n' …`;
+// Where the question stands in #scroll, the part of the page the thread scrolls in (the message box does not cover it).
+const askView = () => page.evaluate(() => {
+  const s = document.getElementById('scroll').getBoundingClientRect(), q = [...document.querySelectorAll('.msg-assistant')].pop().querySelector('.cmd-ask');
+  const step = q.closest('.step'), body = step.querySelector('.step-body'), pre = step.querySelector('pre.cmd-in'), cs = getComputedStyle(pre), r = pre.getBoundingClientRect();
+  const top = r.top + parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth), run = [...q.querySelectorAll('button')].find(b => b.textContent === 'Run').getBoundingClientRect();
+  const lines = [...q.querySelectorAll('.sbx-context')], where = lines[0], why = document.getElementById(q.getAttribute('aria-labelledby') || '-');
+  return { asking: body.classList.contains('is-asking'), scrolled: [body.scrollTop, pre.scrollTop], firstLine: top >= s.top && top + parseFloat(cs.lineHeight) <= s.bottom,
+    run: run.top >= s.top && run.bottom <= s.bottom, role: q.getAttribute('role'), labelled: !!why && why === q.querySelector('span'),
+    lines: lines.map(l => l.textContent), countNext: !!where && !!where.nextElementSibling && where.nextElementSibling.textContent };
+});
+const frames = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+test('a long command that waits for an OK shows its start next to Run, and is announced once', { skip }, async () => {
+  const n = runs().length, was = page.viewportSize();
+  await approve('always');
+  // What is written in the status line for a screen reader, from here on.
+  await page.evaluate(() => { const l = document.getElementById('replyNews'); window.__news = []; new MutationObserver(() => window.__news.push(l.textContent)).observe(l, { childList: true, characterData: true, subtree: true }); });
+  const news = () => page.evaluate(() => window.__news.slice());
+  try {
+    for (const size of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      // On a phone the list of chats lies over the thread while it is open.
+      if (size.width < 600 && await page.locator('#closeSide').isVisible()) await page.click('#closeSide');
+      // Sent while nothing has the focus: Run takes it once the question is there.
+      const k = await page.locator('.msg-assistant').count(), said = (await news()).length;
+      await page.fill('#input', tell({ tools: [run(LONG)] }));
+      await page.evaluate(() => { document.getElementById('input').blur(); document.getElementById('send').click(); });
+      await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, k, { polling: 50 });
+      await question().waitFor();
+      await page.waitForFunction(() => { const a = document.activeElement; return !!a && a.textContent === 'Run' && !!a.closest('#thread .cmd-ask'); }, null, { timeout: 5000, polling: 50 });
+      await frames();
+      assert.deepEqual(await askView(), { asking: true, scrolled: [0, 0], firstLine: true, run: true, role: 'group', labelled: true,
+        lines: ['Runs in “Default”: open internet · a sandbox for this chat.', 'The command has 40 lines. Scroll it to read them all.'], countNext: 'The command has 40 lines. Scroll it to read them all.' }, JSON.stringify(size));
+      assert.equal(await page.locator('#replyNews').textContent(), SAID_LONG);
+      assert.deepEqual((await news()).slice(said), [SAID_LONG], 'told once');
+      // The thread drawn anew (news from the server does that) tells nothing again, and leaves the focus on Run.
+      await ui.sl(() => window.__sl.renderAll());
+      await frames();
+      assert.deepEqual((await news()).slice(said), [SAID_LONG], 'not told again');
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Run');
+      await button('Skip', question()).click();
+      await ended();
+      // Sent with Enter in the message box: the box keeps the focus.
+      const j = await page.locator('.msg-assistant').count();
+      await page.fill('#input', tell({ tools: [run(LONG)] })); await page.press('#input', 'Enter');
+      await page.waitForFunction(j => document.querySelectorAll('.msg-assistant').length > j, j, { polling: 50 });
+      await question().waitFor();
+      await frames();
+      assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'input', JSON.stringify(size));
+      assert.equal((await askView()).firstLine, true);
+      await button('Skip', question()).click();
+      await ended();
+    }
+  } finally {
+    await page.setViewportSize(was);
+    if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
+    await approve('never');
+  }
+  assert.equal(runs().length, n, 'nothing ran');
+});
+
 const REFUSED = 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.';
 test('with "always" in Settings a command waits for the user, and Run lets it go', { skip }, async () => {
   await settings();
@@ -1208,6 +1280,91 @@ test('what the server says of a sandbox in trouble reaches the model, and in sho
     await offered().click();
     await toast(/^The file could not be downloaded\.$/);
   } finally { await page.unroute('**/api/sandbox/run'); await page.unroute('**/api/sandbox/file'); }
+});
+
+// Why the server replaced the sandbox of a chat (runner/lib/run.js told, boxes.js, cleanup.js), with the jobs that stopped
+// with it: the step says it first, and so does what the model gets.
+const REPLACED = [
+  ['room', ['build', 'serve'], 'The sandbox was replaced to make room for another one; the jobs build and serve stopped'],
+  ['settings', [], 'The sandbox was made again because the settings of its environment changed'],
+  ['idle', ['serve'], 'The sandbox was replaced because it had not been used for a while; the job serve stopped'],
+  ['disk', [], 'The sandbox was stopped because its workspace went over its disk limit, and started again'],
+  ['gone', [], 'The sandbox was started again because it was gone after a restart of the server'],
+];
+const noted = line => 'Note: ' + line[0].toLowerCase() + line.slice(1) + '.\n';
+const PASS = 'correct horse battery staple', JOB = 'zqJobMadeUp0009';
+test('the step and the result say why the sandbox was replaced, and which jobs stopped', { skip }, async () => {
+  let answer;
+  await page.click('#newChat');
+  await pick('Default');
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(typeof answer === 'function' ? answer(route.request().postDataJSON()) : answer) }));
+  try {
+    for (const [reason, jobs, line] of REPLACED) {
+      answer = bare(0, { replaced: { reason, jobs } });
+      await ask('run: echo anything');
+      const [s] = await steps();
+      assert.deepEqual([s.note, results()[0]], [line, noted(line) + plain(0)], reason);
+    }
+    // Before what else the server says of the command.
+    answer = bare(6, { replaced: { reason: 'room', jobs: [] }, blocked: ['example.org:443'] });
+    await ask('run: echo anything');
+    assert.equal((await steps())[0].note, 'The sandbox was replaced to make room for another one · Refused by the network list: example.org');
+    assert.match(results()[0], /^Note: the sandbox was replaced to make room for another one\.\nNote: the network list of this environment refused: example\.org\./);
+    // The answer that says it can be the one to a request that only put files in, before the command went.
+    const files = Array.from({ length: 31 }, (_, i) => ({ name: `r${String(i + 1).padStart(2, '0')}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`file ${i + 1}\n`) }));
+    await page.setInputFiles('#file', files);
+    await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 31);
+    answer = b => b.command === ': putting the attached files in /workspace/data' ? { exit: 0, replaced: { reason: 'room', jobs: ['build', 'serve'] } } : bare(0);
+    const n = runs().length;
+    await ask('run: ls /workspace/data | wc -l');
+    assert.deepEqual(runs().slice(n).map(c => [c.body.command, c.body.files.length]), [[': putting the attached files in /workspace/data', 30], ['ls /workspace/data | wc -l', 1]]);
+    assert.deepEqual([(await steps())[0].note, results()[0]], [REPLACED[0][2], noted(REPLACED[0][2]) + plain(0)], 'through the files');
+    // And with extra packages that could not be installed.
+    const [, failed, exit, , toModel] = TROUBLE.find(([what]) => what === 'extra packages that could not be installed');
+    answer = { ...failed, replaced: { reason: 'settings', jobs: [] } };
+    await ask('run: echo anything');
+    const [s] = await steps();
+    assert.deepEqual([s.exit, s.note, results()[0]], [exit, REPLACED[1][2], noted(REPLACED[1][2]) + toModel]);
+    // A job named with the value of a sandbox secret is named with [secret NAME], in the step and for the model.
+    await ui.sl(() => window.__sl.openSettingsTab('vault'));
+    await page.waitForSelector('#setSecrets > *', { state: 'attached' });
+    await page.click('#secretEncrypt'); await page.waitForSelector('#editor[open]');
+    await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+    await page.click('#edSave');
+    await toast(/^Encryption is on/);
+    await page.click('#setClose');
+    assert.ok(await ui.sl(async v => !!(await import('/app/core/passwords.js')).putItem({ kind: 'secret', name: 'JOB_KEY', pass: v, env: '*' }), JOB));
+    answer = bare(0, { replaced: { reason: 'room', jobs: ['build', JOB] } });
+    await ask('run: echo anything');
+    const line = 'The sandbox was replaced to make room for another one; the jobs build and [secret JOB_KEY] stopped';
+    assert.deepEqual([(await steps())[0].note, results()[0]], [line, noted(line) + plain(0)]);
+    assert.ok(!(await page.evaluate(() => document.documentElement.outerHTML)).includes(JOB), 'the page shows it');
+    assert.ok(!JSON.stringify(app.model.requests.map(r => r.body)).includes(JOB), 'the model got it');
+  } finally {
+    await page.unroute('**/api/sandbox/run');
+    await ui.sl(async () => { const P = await import('/app/core/passwords.js'); P.listItems('secret').filter(x => x.name === 'JOB_KEY').forEach(x => P.dropItem(x.id)); });
+  }
+});
+
+// The extra packages of an environment wait while the server installs those of other environments (runner/lib/software.js
+// gives the place in line): the step says where they are, without the log.
+test('while the extra packages wait their turn the step says the place in line', { skip }, async () => {
+  let k = 0;
+  const ANSWERS = [{ step: 'image', setup: 'running', place: 2, log: 'Waiting until the software of other environments is installed. This one is number 2 in line.' },
+    { step: 'image', setup: 'running', place: 1, log: 'Waiting until the software of other environments is installed. This one is next in line.' }, bare(0)];
+  await page.click('#newChat');
+  await pick('Default');
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(ANSWERS[Math.min(k++, ANSWERS.length - 1)]) }));
+  const waits = t => page.waitForFunction(t => { const p = [...document.querySelectorAll('.msg-assistant')].pop().querySelector('.cmd-body pre:not(.cmd-in)'); return !!p && p.textContent === t; }, t, { timeout: 10000, polling: 50 });
+  try {
+    await say('run: echo anything');
+    await waits('The extra packages of this environment wait until the software of other environments is installed: this one is number 2 in line.');
+    assert.match(await head(), /^Setting up the environment… \d+:\d\d$/);
+    await waits('The extra packages of this environment wait until the software of other environments is installed: this one is next in line.');
+    await ended();
+    assert.deepEqual(results(), [plain(0)]);
+    assert.equal(k, 3);
+  } finally { await page.unroute('**/api/sandbox/run'); }
 });
 
 test('while the setup script of an environment runs, the reply shows how far it is', { skip: slow }, async () => {

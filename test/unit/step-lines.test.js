@@ -285,3 +285,22 @@ test('while a paired device asks, the line says Asking on it; a question of the 
   assert.strictEqual(liveLabel([laptop({ deviceAsks: undefined })]), 'Running a command…');
   assert.strictEqual(summary([cmd({ computer: 'pd-k3m9q2x7v1c8a4tz', computerName: 'Laptop', deviceAsks: true })]), 'Ran 1 command');
 });
+
+// A command with an error and no exit code never started (an unknown tool, an empty command, an environment that is
+// gone, a setup that failed, a sandbox that could not run it, a device that refused): the line says it could not run,
+// never that it ran. One with an exit code and an error still ran.
+test('a command that could not start is counted apart from the ones that ran', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([cmd({ exit: undefined, error: 'Unknown tool' })]), 'Could not run 1 command');
+  assert.strictEqual(summary([cmd(), cmd({ exit: undefined, error: 'The sandbox could not run it: x' })]), 'Ran 1 command, could not run 1');
+  assert.strictEqual(summary([cmd({ exit: undefined, error: 'x' }), cmd({ exit: undefined, stopped: true }), cmd({ exit: undefined }), cmd({ skipped: true })]),
+    'Could not run 1 command, stopped 1, did not run 1, skipped 1');
+  assert.strictEqual(summary([search(), cmd({ exit: undefined, error: 'x' }), cmd({ exit: undefined, error: 'y' })]), 'Searched the web, could not run 2 commands', 'not the first part: no capital');
+  assert.strictEqual(summary([cmd({ error: 'Command failed' })]), 'Ran 1 command', 'a command with an exit code and an error was still run');
+});
+
+test('commands that could not start on two computers: Could not run 2 commands on 2 computers', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([on('', { exit: undefined, error: 'x' }), on('q', { exit: undefined, error: 'y' })]), 'Could not run 2 commands on 2 computers');
+  assert.strictEqual(summary([on(''), on('q', { exit: undefined, error: 'y' })]), 'Ran 1 command, could not run 1', 'the commands that ran, ran on one computer');
+});

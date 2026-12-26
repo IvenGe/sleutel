@@ -1492,6 +1492,13 @@ dialog.palette[open]{display:flex;flex-direction:column}
    an output held for the privacy mask (Send, Don't send, Send all of this reply) can be tapped: 40 px, as When to ask…
    beside them. The sandbox's own question keeps its size here; that is for the shared touch sizes. */
 @media (pointer:coarse){.cmd-hold .btn{height:40px}}
+
+/* ==== sandbox-after ==== */
+/* A command that waits for an OK (ui/steps.js stepEl, sandbox/tool.js sandboxAskEl): its step is shown whole, not cut at
+   280px nor scrolled to its end, so that the start of the command stands next to Run; a long command scrolls in a box
+   of its own, low enough that its start, the lines under it and the buttons fit one screen of a phone or a laptop. */
+.step-body.is-asking{max-height:none;overflow:visible}
+.step-body.is-asking pre.cmd-in{max-height:40vh;overflow:auto}
 </style>
 </head>
 <body>
@@ -1772,6 +1779,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/sandbox/envs.js">
 <link rel="modulepreload" href="/app/sandbox/api.js">
 <link rel="modulepreload" href="/app/sandbox/risk.js">
+<link rel="modulepreload" href="/app/sandbox/words.js">
 <link rel="modulepreload" href="/app/sandbox/fit.js">
 <link rel="modulepreload" href="/app/sandbox/tool.js">
 <link rel="modulepreload" href="/app/sandbox/menu.js">
