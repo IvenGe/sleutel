@@ -25,7 +25,7 @@ test('the module needs no page: it imports nothing and gives exactly the rules o
   assert.doesNotMatch(src, /\bimport\(/, 'the rules load nothing');
   assert.doesNotMatch(src, /\b(document|window|localStorage|sessionStorage|fetch|setTimeout)\b/, 'the rules touch no page, storage or network');
   const m = await load();
-  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'computersOf', 'envKey', 'mainOf', 'mergeStamps', 'mergeSwitches', 'offerOf', 'pinOf', 'reachesMore', 'stampsOf', 'switched', 'usedIn']);
+  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'computersOf', 'envKey', 'kindOf', 'mainOf', 'mergeStamps', 'mergeSwitches', 'offerOf', 'pinOf', 'reachesMore', 'stampsOf', 'switched', 'usedIn']);
   assert.strictEqual(m.MAX_COMPUTERS, 12);
 });
 
@@ -380,4 +380,50 @@ test('reachesMore: none, limited and open, and two limited ones by their hosts a
   // ['evil.example.net'] on b's list lets b reach evil.example.net.
   assert.strictEqual(reachesMore(lim([['evil.example.net']]), lim(['api.example.com'])), true);
   assert.strictEqual(reachesMore(lim([['api.example.com']]), lim(['api.example.com'])), false);
+});
+
+// A paired device (design device-control §3.9): its key is its device id, 'pd-' and 16 of [0-9a-z], which no
+// environment id can be (uid() and the runner's ENV_ID give no '-' after two letters like that, and no environment is
+// called so). It is one more computer of a chat, switched and kept as environments are.
+const DEV = 'pd-k3m9q2x7v1c8a4tz', DEV2 = 'pd-2222222222222222', DEV3 = 'pd-3333333333333333', DEV4 = 'pd-4444444444444444', DEV5 = 'pd-5555555555555555';
+
+test('a device key is its own kind and keeps its # free', async () => {
+  const { kindOf, envKey, computersOf, switched, usedIn } = await load();
+  assert.strictEqual(kindOf(DEV), 'device');
+  for (const k of ['', 'equiet', 'artex', 'e1a2b3c4', 'pd-k3m9q2x7v1c8a4t', 'pd-K3M9Q2X7V1C8A4TZ', 'pd-k3m9q2x7v1c8a4tzz', `${DEV}#2`, 'equiet#2', ' ' + DEV, null, undefined, 7, {}])
+    assert.strictEqual(kindOf(k), 'sandbox', `${JSON.stringify(k)} is no device`);
+  // No slot: a device is one computer, so its key is whole, and envKey (the environment of a sandbox) leaves it so.
+  assert.strictEqual(envKey(DEV), DEV);
+  assert.ok(!DEV.includes('#'));
+  // Switched on, it goes last and is the main one, as an environment would; envId follows it for older pages.
+  const chat = { id: 'k9', computers: ['', 'equiet'], envId: 'equiet', messages: [] };
+  const now = switched(chat, DEV, true, '', 5);
+  assert.deepStrictEqual(now.computers, ['', 'equiet', DEV]);
+  assert.strictEqual(now.envId, DEV);
+  assert.deepStrictEqual(now.computersAt, { [DEV]: 5 });
+  assert.deepStrictEqual(computersOf({ ...chat, ...now }), ['', 'equiet', DEV]);
+  assert.deepStrictEqual(switched({ ...chat, ...now }, DEV, false, '', 6).computers, ['', 'equiet']);
+  // Its steps name it as any computer's do.
+  assert.deepStrictEqual(usedIn({ messages: [reply([cmd(DEV, { computerName: 'Laptop' }), cmd('')])] }), [DEV, '']);
+});
+
+test('the offer counts sandboxes against the server\'s limit and devices against 3', async () => {
+  const { offerOf } = await load();
+  const all = () => true;
+  // Two sandboxes and three devices on a server that keeps 2 sandboxes per person: all five, in the order switched on.
+  assert.deepStrictEqual(offerOf(['', 'equiet', DEV, DEV2, DEV3], all, 2), ['', 'equiet', DEV, DEV2, DEV3]);
+  // One sandbox per person: the last sandbox, and every device; the main one stays the main one.
+  assert.deepStrictEqual(offerOf(['', DEV, 'equiet', DEV2], all, 1), [DEV, 'equiet', DEV2]);
+  // More than 3 devices (switched on by a page that knew no limit): the last three, whatever the server's limit says.
+  assert.deepStrictEqual(offerOf([DEV, DEV2, '', DEV3, DEV4, DEV5], all, 12), ['', DEV3, DEV4, DEV5]);
+  assert.deepStrictEqual(offerOf([DEV, DEV2, DEV3], all, 3, 2), [DEV2, DEV3], 'the number of devices can be handed in');
+  // A device that cannot run (unpaired, or its key answers twice) is left out as a deleted environment is; with none
+  // left, the main one alone, so that the model and the person get its refusal.
+  const paired = k => k !== DEV2;
+  assert.deepStrictEqual(offerOf(['', DEV2, DEV], paired, 3), ['', DEV]);
+  assert.deepStrictEqual(offerOf([DEV2], paired, 3), [DEV2]);
+  assert.deepStrictEqual(offerOf(['', DEV], () => false, 3), [''], 'Default is always there; a device only when it can run');
+  // Sandboxes alone are offered exactly as before.
+  assert.deepStrictEqual(offerOf(['', 'ea', 'eb', 'ec'], all, 3), ['ea', 'eb', 'ec']);
+  assert.deepStrictEqual(offerOf(['', 'ea', 'eb', 'ec'], all), ['ea', 'eb', 'ec']);
 });

@@ -224,8 +224,9 @@ The first release, `client-v0.1.0`, once:
 
 Every release (here for 0.1.0):
 
-1. Set `var Version = "0.1.0"` in `clients/desktop/internal/app/app.go` and write `0.1.0` in `clients/VERSION`.
-   This release commit is what makes Paired devices appear in Sleutel's Settings.
+1. Set `var Version = "0.1.0"` in `clients/desktop/internal/app/app.go`, and write `0.1.0` in `clients/VERSION` and in
+   `web/app/paired/release.js` (`export const RELEASE = '0.1.0';`; test/unit/paired-release.test.js fails until the two
+   say the same). This release commit is what makes Paired devices appear in Sleutel's Settings.
 2. `clients/build.sh` (on a clean checkout of that commit).
 3. `cd clients/dist && ./sleutel-sign manifest 0.1.0 $(date -u +%F) manifest.json sleutel-client-linux-*.tar.gz`, then
    `./sleutel-sign sign ~/sleutel-release.key manifest.json`, and check it with

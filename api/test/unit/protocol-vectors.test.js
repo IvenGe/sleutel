@@ -320,9 +320,13 @@ function verdictText(prefix, shell, ra, risk = read('risk.json')) {
   const first = words.findIndex(w => !w.includes('='));
   return fill(ra.texts[rule + 'Any'], { prefix, instead: exampleInstead(words[it.stuck], shell, ra), before: it.stuck < 0 ? '' : words.slice(first, it.stuck + 1).join(' ') });
 }
-// The reasons of the device risk list (risk.json) that a command meets, in the list's order.
+// The reasons of the device risk list (risk.json) that a command meets, in the list's order. A command that starts
+// another shell (bash -c, wsl, pwsh -c, powershell -Command, cmd /c) is read with that shell's patterns too.
+const SHELL_CALLS = [[/(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s/i, 'posix'], [/(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s/i, 'powershell'],
+  [/(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(\/\S+\s+)*\/[ckr]\b/i, 'cmd']];
 function risksOf(command, shell, risk) {
-  return risk.reasons.filter(r => r.patterns.some(p => (!p.shells || p.shells.includes(familyOf(shell))) && new RegExp(p.re, p.flags || '').test(command))).map(r => r.id);
+  const fams = [familyOf(shell), ...SHELL_CALLS.filter(([re]) => re.test(command)).map(([, f]) => f)];
+  return risk.reasons.filter(r => r.patterns.some(p => (!p.shells || p.shells.some(s => fams.includes(s))) && new RegExp(p.re, p.flags || '').test(command))).map(r => r.id);
 }
 const MAX = { screen: 24 * 3600e3, input: 24 * 3600e3, files: 30 * 86400e3, commands: 24 * 3600e3, commandsWithPrefixes: 30 * 86400e3 };
 // decide(terms, grants, job, step, now) of §2.3, for one job or one step of a batch.

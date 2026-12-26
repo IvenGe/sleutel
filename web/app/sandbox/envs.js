@@ -1,7 +1,7 @@
 // Environments: the computers a chat can run commands in, each with its own image, network rules and packages.
 import { S } from '../core/settings.js';
 import { app } from '../core/app.js';
-import { computersOf, envKey, pinOf, switched } from '../core/computers.js';
+import { computersOf, envKey, kindOf, pinOf, switched } from '../core/computers.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -11,6 +11,7 @@ import { refreshPart } from '../ui/settings-pages.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { renderModes } from '../ui/modes.js';
 import { PKG_KINDS } from './hint.js';
+import { deviceState } from '../paired/registry.js';
 
 // Commands from the model run on the Sleutel server, in a sandbox made from an environment: the image it starts
 // from, what it may reach on the network, how much memory, CPU and disk it gets, and the scripts that prepare it.
@@ -29,10 +30,13 @@ export const forNew = () => typeof S.sandbox.env === 'string' && envById(S.sandb
 // The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat, which the
 // chat takes when it is sent (chat/send.js), else the environment for new chats.
 export const chatComputers = chat => computersOf(chat || app.draftComputers, forNew());
-// The environment of a computer (core/computers.js envKey): null for Default, and null too when it is gone.
-export const computerEnv = k => envKey(k) ? envById(envKey(k)) : null;
+// The environment of a computer (core/computers.js envKey): null for Default, and null too when it is gone. A paired
+// device has none: it is never read as the Default sandbox (paired/registry.js knows it).
+export const computerEnv = k => kindOf(k) === 'device' ? null : envKey(k) ? envById(envKey(k)) : null;
 // A computer whose environment is not in the settings (any more): deleted, or made on another device and not here yet.
-export const computerGone = k => !!envKey(k) && !envById(envKey(k));
+// A paired device is gone when this account's list no longer has it, or two programs answer with its key; while the
+// list has not come it is not.
+export const computerGone = k => kindOf(k) === 'device' ? ['unpaired', 'cloned'].includes(deviceState(k)) : !!envKey(k) && !envById(envKey(k));
 // The main computer of a chat (or of the chat about to start): the last one switched on, where a command without a
 // computer runs. null: none is switched on.
 const mainKey = chat => { const l = chatComputers(chat); return l.length ? l[l.length - 1] : null; };

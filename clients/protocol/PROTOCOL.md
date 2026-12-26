@@ -159,7 +159,8 @@ that device), `{ status: 'refused', reason: 'unpaired' | 'cloned' | 'paused-all'
 ## The routes of the page
 
 Signed in, as every route of the API: `GET /api/paired` (the devices, with `online`, `seen`, `state`, `report`,
-`pageAsks`; `pausedAll`), `POST /api/paired/code`, `pending { code }` (`{ waiting, expires }`, `{ device: { id, name,
+`pageAsks`; `pausedAll`), `POST /api/paired/code` (`{ code, expires, now, link }`: `now` is the server's time, by which
+the page counts the code's minutes), `pending { code }` (`{ waiting, expires }`, `{ device: { id, name,
 os, osText, kind, check } }` or `{ expired: true }`), `confirm { id }`, `cancel { id }`, `rename { id, name }`,
 `asks { id, pageAsks: 'never' | 'risky' | 'always' }`, `unpair { id }`, `pause { on }`, `act { device, chat: { id,
 title, private }, from, to, tainted, job }` (waits up to 2 seconds: `{ done: result }` or `{ job, state }`), `wait {
@@ -368,7 +369,8 @@ Text is always shown as plain text, never as markup, in a scrolling box, in full
 
 `risk.json`: commands that are asked about although a grant covers them, whatever the device's network. A command
 meets a reason when one of its patterns for the command's shell family (`posix` for bash, sh, zsh and fish;
-`powershell`; `cmd`) matches anywhere in it. The question says `Sleutel asks although you allowed commands, because
+`powershell`; `cmd`), or for the family of a shell the command starts (bash, sh, zsh, dash, ksh, mksh, fish, csh,
+tcsh, ash or wsl; powershell or pwsh; cmd with /c, /k or /r), matches anywhere in it. The question says `Sleutel asks although you allowed commands, because
 this command <text>.` It is a help, not a guarantee, and only adds questions.
 
 ## Hiding keys and tokens

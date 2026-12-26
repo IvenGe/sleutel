@@ -782,6 +782,53 @@ published: `clients/VERSION` says `none` until then, and `GET /api/client/versio
 version when its image is built (install.sh gives `clients/VERSION` of the checkout as the build argument
 `CLIENT_VERSION`, which `api/Dockerfile` writes into the image), never from a setting of its container.
 
+In the page, once the server names a release, Settings › Computer has a section **Paired devices** (`web/app/paired/`):
+- **Pair a device…** shows this server's address, a code that works once for 10 minutes and a pairing link to paste
+  into the client, with the time the code has left. Once a client used the code, the dialog names that device and its
+  check code: pair it only when the client shows the same six digits, else choose **It does not, cancel**.
+- Each device's row says what it is, whether it is online (or since when it is offline, or paused on the device), and
+  what it last reported of its terms ("On the device: commands ask each time · …"): a description, never a setting.
+  Its menu has **Ask in Sleutel too** (a question in the page on top of the device's own), **Rename…** and
+  **Unpair…**. A device whose key two programs answer with can only be unpaired.
+- **Pause all paired devices** makes the server refuse every job (one a device is asking about or running is stopped
+  there, and the model is told the devices were paused in Sleutel); **Get the Sleutel client** opens the release on
+  GitHub that this server names; the last line says how the server's own updates stand (below).
+
+The page names the release of its own checkout too (`web/app/paired/release.js`, which a unit test keeps the same as
+`clients/VERSION`: a release commit names it in both). While that says `none`, the page asks the server nothing about
+paired devices or the client, and sends what a page of before did. Once it names a release, the page asks the server
+which release it names when Settings › Computer or + › Computer is first shown; an API built from an older checkout
+names none, and then nothing of paired devices shows either. A chat that holds a device all the same (synced from a
+browser of before, or imported) shows and sends, where no release is named, what a page of before did: a computer
+whose environment is gone.
+
+A paired device is then one more computer of a chat, next to the sandboxes:
+- **+ › Computer** lists **Your paired devices** after the environments, each with a switch and a line that says what it
+  is and how it stands ("Your Windows computer · online · commands ask on the device"), and **Pair a device…**. One
+  message can use at most 3 devices; they do not count against the sandboxes the server keeps per person. Each device
+  switched on has a pill ("Device: Laptop"): greyed once the device was unpaired, red when two programs answer with its
+  key, which can then not be switched on.
+- The model gets the device's name in the `computer` argument of `run_command` (or, when the device is the only
+  computer, a tool and a text about that device alone), with its system, its shell and its working folder as the device
+  last reported them. Each command asks **on the device** as its terms say; meanwhile the step says
+  `Waiting for your OK on “Laptop”` and the chat waits for your OK in the list. Steps always name the device, and say
+  when a command left programs running there. Stop in the page stops the command on the device.
+- **Ask in Sleutel too** (the row menu in Settings) adds the page's own question before every command, or before the
+  commands the device risk list flags (`clients/protocol/risk.json`, which the page holds a copy of in
+  `web/app/paired/risk.js`; a unit test keeps it the file), also when a command starts another shell (`bash -c`, `wsl`,
+  `pwsh -c`, `cmd /c`), whose patterns then count too. The page asks the server for the devices anew before each reply
+  that has one, so a choice made in another browser counts at once. The page's choice of when to ask for sandboxes never
+  counts for a device.
+- A device's commands run with the real values: it is your own computer, and its files hold them. Under the privacy
+  mask, what comes back is masked before it goes to the service, and output the mask cannot vouch for (that of a
+  command whose private values were put back, and every later output of that device in the reply; output that looks
+  encoded, also wrapped as `base64` and `xxd -p` print it or spaced out as `od`, `xxd` and `hexdump` do; output that is
+  not all text) waits for **Send**. What the device's system says when it refuses something is masked as an output is.
+- A device that is no longer paired is named to the model only as refused: nothing is said of its system or shell.
+- A device switched on in a chat syncs with the chat. In another browser of the same account it is a computer of that
+  chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
+  computer the chat no longer has, and nothing is sent to it.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for
@@ -847,7 +894,8 @@ only signed versions**, as with `VERIFY=1`, whatever `update.env` says: a commit
 `git verify-commit` accepts with the keys of root is not installed, and the status says
 `Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates).
 Nothing was installed.` Settings › General › This app then reads `Not updated: … has no signature that the server
-accepts.` A server with no paired device updates as before.
+accepts.`, and Settings › Computer › Paired devices `Updates of this server are on hold: devices are paired, and the
+newest version is not signed.` A server with no paired device updates as before.
 
 How the updater knows: the API keeps the number of paired devices in `paired/count` of its data folder, raised
 before a new device can be used and lowered once one is gone. Each run reads that file in the running `sleutel_api`

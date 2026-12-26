@@ -267,10 +267,12 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     return true;
   }
   // Stop a job: one the device never got ends here; one it may have gets a cancel, and ends with what the device says.
-  function cancel(j) {
+  // why: a result of the server's own that says why it was stopped (Pause all): the page gets that, instead of a stop
+  // it did not ask for, also once the device answers the cancel with stopped.
+  function cancel(j, why = null) {
     if (j.done || j.cancelled) return false;
-    if (!j.deliveredTo) return finish(j, { status: 'stopped', reason: 'stopped-in-sleutel' });
-    j.cancelled = true;
+    if (!j.deliveredTo) return finish(j, why || { status: 'stopped', reason: 'stopped-in-sleutel' });
+    j.cancelled = true; j.why = why;
     const h = hubs.get(j.dev);
     if (h) wake(h);
     return true;
@@ -525,7 +527,8 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   function result(ctx, who, b) {
     const h = hubOf(who.id), j = typeof b.job === 'string' ? jobs.get(b.job) : null;
     if (!j || j.dev !== who.id || j.done) return ctx.reply(200, { ok: true, ignored: true, cancel: cancelsOf(h), now: now() });
-    finish(j, resultFrom(b));
+    const r = resultFrom(b);
+    finish(j, j.why && r.status === 'stopped' ? j.why : r);
     return ctx.reply(200, { ok: true, cancel: cancelsOf(h), now: now() });
   }
   function rotate(ctx, who, b, run) {
@@ -593,7 +596,8 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       codes.set(code, { dir: a.dir, expires: t + CODE_MS, used: false });
       later(() => codes.delete(code), CODE_MS);
       const origin = pageOrigin(req);
-      return reply(200, { code: shownCode(code), expires: t + CODE_MS, link: origin ? `${origin}/#pair=${shownCode(code)}` : null });
+      // now: the page counts the code's minutes down by the server's clock, which the browser's can be minutes off.
+      return reply(200, { code: shownCode(code), expires: t + CODE_MS, now: t, link: origin ? `${origin}/#pair=${shownCode(code)}` : null });
     }],
     ['POST', '/paired/pending', async ({ account: a, body, reply }) => {
       const code = normalCode((await body()).code), p = pending.get(byCode.get(code)), c = codes.get(code);
@@ -646,7 +650,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       const on = (await body()).on === true, rec = readRec(a.dir);
       rec.pausedAll = on;
       writeRec(a.dir, rec);
-      if (on) for (const d of rec.devices) { const h = hubs.get(d.id); if (h) for (const j of jobsOf(h)) cancel(j); }
+      if (on) for (const d of rec.devices) { const h = hubs.get(d.id); if (h) for (const j of jobsOf(h)) cancel(j, { status: 'refused', reason: 'paused-all' }); }
       event(a.dir, '', '', 'pause-all', { on });
       return reply(200, { pausedAll: on });
     }],

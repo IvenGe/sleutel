@@ -9,6 +9,9 @@
 export const MAX_COMPUTERS = 12;
 const isKey = k => typeof k === 'string' && k.length <= 64;
 export const envKey = key => String(key).split('#')[0];          // the environment of a computer
+// A paired device (design device-control §3.9) is a computer of a chat too: its key is its device id, 'pd-' and 16 of
+// [0-9a-z], which no environment id is, and has no '#' (one device is one computer). Every other key is a sandbox.
+export const kindOf = key => typeof key === 'string' && /^pd-[0-9a-z]{16}$/.test(key) ? 'device' : 'sandbox';
 
 // Keys only, each once, in its last place (so the main one stays the main one), and the last MAX_COMPUTERS of them.
 function clean(list) {
@@ -75,14 +78,18 @@ export function mergeStamps(mine, theirs) {
   return latest(out);
 }
 
-// What one reply is offered: of those switched on, the ones that can run (available(key): its environment exists; a
-// computer of Default, '' or a later '#2', always), the last `limit` of them, so the main one stays. With none
-// available: the main one alone, so that the model and the person get today's refusal texts. An empty list offers
-// nothing. limit: how many sandboxes the server lets one person have; 3 while it does not say.
-export function offerOf(list, available, limit = 3) {
+// What one reply is offered: of those switched on, the ones that can run (available(key): its environment exists, or
+// the device is paired; a computer of Default, '' or a later '#2', always), the last `limit` sandboxes and the last
+// `devices` paired devices of them, in the order switched on, so the main one stays. Devices do not count against the
+// sandboxes: the server keeps no sandbox for them. With none available: the main one alone, so that the model and the
+// person get today's refusal texts. An empty list offers nothing. limit: how many sandboxes the server lets one person
+// have; 3 while it does not say. devices: how many paired devices one message can use (design device-control 1.4).
+export function offerOf(list, available, limit = 3, devices = 3) {
   if (!Array.isArray(list)) return [];
-  const n = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
-  const ok = list.filter(k => envKey(k) === '' || available(k)).slice(-n);
+  const n = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3, d = Number.isFinite(devices) ? Math.max(1, Math.floor(devices)) : 3;
+  const can = list.filter(k => envKey(k) === '' || available(k));
+  const keep = new Set([...can.filter(k => kindOf(k) === 'sandbox').slice(-n), ...can.filter(k => kindOf(k) === 'device').slice(-d)]);
+  const ok = can.filter(k => keep.has(k));
   return ok.length ? ok : list.slice(-1);
 }
 

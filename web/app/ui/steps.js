@@ -46,7 +46,9 @@ function drawTool(st, { isLive }) {
 function drawCommand(st, { live, isLive, stopped, failed }) {
   const asking = !!st.ask && !!live && !st.done, waiting = !!st.wait && !st.done && !!live, queued = !!st.queued && !st.done && !!live;
   const unfinished = !!st.done && !st.skipped && !st.error && st.exit == null, on = st.computerName ? ` on “${st.computerName}”` : '';
-  const label = asking ? 'Wants to run a command' + on : waiting ? (on ? `Setting up “${st.computerName}”` : 'Setting up the environment') : queued ? 'Waiting to run a command' + on
+  // A command on a paired device can say more than a sandbox's (sandbox/tool.js: Waiting for your OK on “Laptop”, Not
+  // allowed on “Laptop”): its own label, while the reply is written or once the step is done.
+  const label = st.label && (st.done || live) ? st.label : asking ? 'Wants to run a command' + on : waiting ? (on ? `Setting up “${st.computerName}”` : 'Setting up the environment') : queued ? 'Waiting to run a command' + on
     : st.skipped || (st.ask && !st.done) || (unfinished && !st.stopped) ? 'Command not run' + on
       : unfinished ? 'Command stopped' + on : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') + on : 'Running a command' + on;
   const body = el('div', 'step-body cmd-body');

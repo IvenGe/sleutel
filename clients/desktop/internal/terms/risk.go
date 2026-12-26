@@ -46,13 +46,32 @@ func compileRisks(l protocol.RiskList) []riskRule {
 	return out
 }
 
+// The shells a command can start, each with the family of its patterns (risk.json's shells).
+var shellCalls = []struct {
+	re  *regexp.Regexp
+	fam string
+}{
+	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s`), "posix"},
+	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s`), "powershell"},
+	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(/\S+\s+)*/[ckr]\b`), "cmd"},
+}
+
 // RisksOf gives the reasons of the device risk list (risk.json) that a command meets, in the list's order. It counts
 // whatever the device's network: the risk list only adds questions.
 func RisksOf(command, shell string) []Risk {
+	// A command can start another shell (bash -c, wsl, pwsh -c, powershell -Command, cmd /c): what it hands that shell is
+	// read with that shell's patterns too, as the page reads it (web/app/paired/risk.js), or Before risky commands would
+	// not ask about bash -c "rm -rf ~" in PowerShell.
+	fams := []string{family(shell)}
+	for _, c := range shellCalls {
+		if c.re.MatchString(command) && !slices.Contains(fams, c.fam) {
+			fams = append(fams, c.fam)
+		}
+	}
 	var out []Risk
 	for _, r := range riskRules {
 		for _, p := range r.patterns {
-			if (len(p.shells) == 0 || slices.Contains(p.shells, family(shell))) && p.re.MatchString(command) {
+			if (len(p.shells) == 0 || slices.ContainsFunc(p.shells, func(s string) bool { return slices.Contains(fams, s) })) && p.re.MatchString(command) {
 				out = append(out, r.Risk)
 				break
 			}

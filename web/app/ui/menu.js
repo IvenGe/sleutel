@@ -51,6 +51,7 @@ function lineOf(it, pick) {
   if (it.menu) b.setAttribute('aria-haspopup', 'menu');
   else if (it.dialog) b.setAttribute('aria-haspopup', 'dialog');
   if (it.danger) b.classList.add('is-danger');
+  if (it.disabled) b.setAttribute('aria-disabled', 'true');
   if (it.icon) b.insertAdjacentHTML('beforeend', it.icon);
   const label = el('span'); label.textContent = it.label;
   if (it.sub) { const s = el('span', 'menu-sub'); s.textContent = it.sub; label.appendChild(s); }

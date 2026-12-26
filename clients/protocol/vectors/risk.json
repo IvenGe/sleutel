@@ -842,6 +842,58 @@
    "reasons": [
     "client"
    ]
+  },
+  {
+   "shell": "powershell",
+   "command": "bash -c \"rm -rf ~\"",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "wsl rm -rf ~",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "sh -c 'rm -rf ~'",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "pwsh -c \"Remove-Item ~ -Recurse -Force\"",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "powershell -Command \"Remove-Item C:\\Users\\me -Recurse\"",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cmd /c rd /s /q C:\\Users\\me",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "echo bash is a shell",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "ssh-add -l",
+   "reasons": []
   }
  ]
 }
