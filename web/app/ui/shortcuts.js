@@ -2,7 +2,7 @@
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { answerOf, current } from '../core/chats.js';
-import { toast } from './toast.js';
+import { toast, undoNow } from './toast.js';
 import { closeMenu, menuEl } from './menu.js';
 import { openPanel } from './panel.js';
 import { setSide } from './theme.js';
@@ -26,6 +26,7 @@ const SHORTCUTS = [
   ['Attach files', '[Ctrl+U]'],
   ['Copy the last reply', '[Ctrl+Shift+;]'],
   ['Edit your last message', '[Ctrl+Shift+E]'],
+  ['Undo a delete', '[Ctrl+Z] while it says Undo'],
   ['Jump to the latest message', '[Ctrl+End]'],
   ['Stop the reply that is being written', '[Esc] (in the message box)'],
   ['Send', '[Enter]'],
@@ -61,6 +62,8 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+// A field where Ctrl+Z undoes typing: a switch or a checkbox is none.
+const editsText = t => !!t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type)));
 // The Stop beside the line above the steps of a discussion (ui/steps.js).
 const isStop = t => !!t && !!t.classList && t.classList.contains('step-stop');
 // Whether a list that takes Esc itself is open on the message box (the / list): main.js hands it over with wireShortcuts.
@@ -69,10 +72,13 @@ let listOpen = () => false;
 // about, behind. Those keys then do nothing, also not what the browser would do with them. A menu that is open goes
 // before Settings opens: left open behind it, it would take the first Esc, which closes nothing that can be seen
 // (ui/events.js), and the focus would not come back to its button. Ctrl+, opens Settings where the gear does: at the
-// key field of Anthropic as long as no service is ready (openSettingsHome), so that a first visit starts there.
+// key field of Anthropic as long as no service is ready (openSettingsHome), so that a first visit starts there. Ctrl+Z
+// is the Undo of the toast after a delete (ui/toast.js), also in a dialog such as Settings, where the delete was made;
+// in a text field it stays the field's own.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
-  if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
+  if (mod && !e.shiftKey && !e.altKey && k === 'z' && !editsText(e.target) && undoNow()) e.preventDefault();
+  else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
   else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettingsHome(); } }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
   else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }

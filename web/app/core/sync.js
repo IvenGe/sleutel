@@ -1104,6 +1104,53 @@ const lockWord = (seen, tag) => (seen === tag ? '' : !seen ? 'on' : !tag ? 'off'
 const carriedOf = kind => [...carried.values()].filter(x => x.kind === kind);
 const forgetCarried = () => { for (const pid of Array.isArray(meta.legacyDone) ? meta.legacyDone : []) carried.delete(pid); };
 const accept = pid => { meta.legacyDone = [...new Set([...(Array.isArray(meta.legacyDone) ? meta.legacyDone : []), pid])]; };
+// A delete of an item of the settings or the projects that waits for its Undo (ui/toast.js undoable: a skill, a prompt, a
+// connector, a remembered fact, a project): nothing of it reaches the server until it is made, and an Undo sends nothing,
+// as the settings sign again as the server has them. It holds nothing else back: a push meanwhile sends what else
+// changed, with the item still in its place. where: where the item was, { path, at, item }: path the keys of its list in
+// the settings ('skills', or 'memory' then 'items'; for the projects none, the list itself), at its index there. Gives
+// the release, which works once; when the last hold of a kind goes (the Undo, or the delete made) a round is asked for.
+// Without where nothing of that kind goes until the release.
+const docsHeld = new Map();          // 'settings' | 'projects' -> [{ where }]
+function holdDoc(kind, where = null) {
+  if (kind !== 'settings' && kind !== 'projects') return () => {};
+  const h = { where: isObj(where) && (kind === 'projects' || (Array.isArray(where.path) && where.path.length)) ? where : null };
+  docsHeld.set(kind, [...(docsHeld.get(kind) || []), h]);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const left = (docsHeld.get(kind) || []).filter(x => x !== h);
+    if (left.length) docsHeld.set(kind, left);
+    else { docsHeld.delete(kind); schedule(); }
+  };
+}
+// While a delete waits for its Undo (holdDoc), the settings or projects that go up are made with the item still in its
+// place: the holder's fields (S for the settings, app for the projects) are put as they were before the delete for the
+// moment the doc is signed and read for the wire (wire.js reads them before it waits for anything), and given back
+// before any other code runs. A field is put back as a new object, so that what was read keeps the item.
+function asHeld(kind, read) {
+  const holds = docsHeld.get(kind);
+  if (!holds) return read();
+  const holder = kind === 'settings' ? S : app, was = {};
+  try {
+    for (const h of holds) {
+      const [top, ...path] = kind === 'settings' ? h.where.path : ['projects', ...(h.where.path || [])];
+      if (!own(was, top)) put(was, top, holder[top]);
+      holder[top] = backAt(holder[top], path, h.where);
+    }
+    return read();
+  } finally { for (const k of Object.keys(was)) holder[k] = was[k]; }
+}
+// The list at path in v, with item back at its index (or at the end of a list that got shorter), unless an item with its
+// id is there already (another device's copy brought it back, or it never went).
+function backAt(v, path, { at: i, item }) {
+  if (path.length) return { ...(isObj(v) ? v : {}), [path[0]]: backAt(isObj(v) ? v[path[0]] : undefined, path.slice(1), { at: i, item }) };
+  const list = Array.isArray(v) ? v : [];
+  if (list.some(x => isObj(x) && isObj(item) && x.id === item.id)) return list;
+  const n = Math.max(0, Math.min(Number.isInteger(i) ? i : list.length, list.length));
+  return [...list.slice(0, n), item, ...list.slice(n)];
+}
 // The steps of push for the settings and the projects (3.3, 5.12): each goes up labelled when its signature is not the
 // one the notes keep, on the revision this device last had of it (setRev, projRev; 0 for the first save), and through
 // p1AfterPush with the answer. A conflict (another device saved in between) is fetched, merged and sent again on the
@@ -1113,12 +1160,19 @@ const accept = pid => { meta.legacyDone = [...new Set([...(Array.isArray(meta.le
 async function sendDoc(kind) {
   const settings = kind === 'settings';
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), view = settings ? syncedSettings(S) : app.projects, sig = signature(tag, view);
+    // A hold that cannot say where its item was keeps the whole doc here until its release.
+    if ((docsHeld.get(kind) || []).some(h => !h.where)) return true;
+    let tag, view, sig, ids, sent, wired;
+    asHeld(kind, () => {
+      tag = lockTag(S); view = settings ? syncedSettings(S) : app.projects; sig = signature(tag, view);
+      if (sig === (settings ? meta.set : meta.proj)) return;
+      ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
+      sent = settings ? (({ passwords: _p, ...v }) => copyOf(v))(view) : copyOf(view);      // what goes up, as it was signed
+      wired = settings ? wireSettings() : wireProjects();       // made from the settings as they were signed above
+    });
     if (sig === (settings ? meta.set : meta.proj)) return true;
     const base = Number.isFinite(meta[settings ? 'setRev' : 'projRev']) ? meta[settings ? 'setRev' : 'projRev'] : 0, word = settings ? lockWord(meta.lockSeen, tag) : '';
-    const ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
-    const sent = settings ? (({ passwords: _p, ...v }) => copyOf(v))(view) : copyOf(view);      // what goes up, as it was signed
-    const data = await (settings ? wireSettings() : wireProjects());     // made from the settings as they were signed above
+    const data = await wired;
     if (paused() || lockTag(S) !== tag) return false;                        // locked, or the lock changed, while sealing: nothing goes
     const answer = await answerOf('PUT', '/' + kind, { pv: 1, tab: TAB, base, data, ...(word ? { lock: word } : {}) });
     const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}), carried: carriedOf(kind) }, answer, Date.now());
@@ -1294,6 +1348,8 @@ async function resume() { keptHere(); if (on) await pull(); emit('unlocked'); }
 // (ui/events.js): count is null when it cannot be made (locked: the chats cannot be read). remove: the person chose to
 // sign out all the same, which forgets what was not sent with the rest (local-copy-dropped-unsynced).
 async function signOut({ remove = false } = {}) {
+  // A delete that waits for its Undo is made by now (the question before Sign out ended it): none holds the push back.
+  docsHeld.clear();
   if (!remove && ACCT) {
     if (on && !paused()) await Promise.race([push().catch(() => {}), new Promise(r => setTimeout(r, 20000))]);
     const ask = unsentHere();
@@ -1581,7 +1637,9 @@ function labelled(method, path, body, signal) {
 // confirmAddresses: the person confirmed the addresses this device took without the passphrase vouching for them.
 // signOut: a round, then this device forgets the account, or says what is not on the server yet ({count, reason});
 // unsent: that, without the round (null when nothing); signIn: the start once more, after a sign-in that could not finish.
-export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on,
+// holdDoc: a delete of an item of the settings or the projects waits for its Undo: what goes up keeps the item in its
+// place until the release it gives (ui/toast.js undoable).
+export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.

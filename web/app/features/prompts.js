@@ -2,11 +2,10 @@
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
-import { ACCT } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { toast, undoable } from '../ui/toast.js';
 import { nowOpen } from '../ui/navigation.js';
 import { autosize } from '../ui/composer.js';
 import { openEditor } from '../ui/editor.js';
@@ -36,7 +35,6 @@ export function setSlashCommands(list) { commands = list; }
 const same = p => x => x === p || (!!p.id && x.id === p.id);
 const find = p => S.prompts.find(same(p));
 const GONE = 'This prompt was deleted meanwhile.';
-const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
 // slashQ: the word the lines were found for; another word starts on its first line, and the arrows keep the word.
 let slashSel = 0, slashItems = [], slashQ = null;
 // slashKeyed: a key was typed in the box, or an arrow pressed in the list, since the box got the focus; only then does Tab
@@ -197,8 +195,9 @@ export function wireSlash() {
   const fine = matchMedia('(hover:hover) and (pointer:fine)');
   paintStartHint(fine); fine.addEventListener('change', () => paintStartHint(fine));
 }
-// After a prompt was made, changed or deleted. In Settings, as in every list there, that is saved as it is, without Undo,
-// and an Undo still offered for an earlier change goes (it may be about this prompt); the list is drawn anew.
+// After a prompt was made, changed or deleted, or put back by the Undo of its delete. In Settings, as in every list
+// there, that is saved as it is, and the Undo the foot still offers for an earlier change goes (it may be about this
+// prompt); a delete has its own Undo, in the toast. The list is drawn anew.
 function changed() {
   if (!$('settings').open) { saveSettings(); return Promise.resolve(); }
   dropUndo(); noteKept(saveSettings());
@@ -217,15 +216,25 @@ export function editPrompt(p, init) {
       changed(); toast('Prompt saved');
     } });
 }
-// Delete asks first. No keeps the prompt, and the editor it was asked from stays open with what was typed in it. In
-// Settings the focus then goes to the prompt that takes its place in the list, or the one before, or else to New prompt.
-async function deletePrompt(p) {
+// Delete takes the prompt out at once, with Undo in the toast (ui/toast.js); the editor it came from closes. Undo puts it
+// back in its place; until the delete is made (its Undo is over) the settings that go to the server keep it
+// (SYNC.holdDoc). In Settings the focus goes to the prompt that takes its place in the list, or the one before, or else
+// to New prompt; after Undo to the prompt's own ⋯.
+function deletePrompt(p) {
   const x = find(p); if (!x) { refreshPart('setPrompts'); return GONE; }
-  if (!(await confirmDialog('Delete this prompt?', `“/${x.name}” is deleted${everywhere()}.`, 'Delete prompt'))) return false;
-  const at = S.prompts.findIndex(same(p)); if (at < 0) return GONE;
-  S.prompts.splice(at, 1);
-  if ($('settings').open) keepFocus(homeOf(S.prompts[at] || S.prompts[at - 1]));
-  changed(); toast('Prompt deleted');
+  let at = -1, release = () => {};
+  undoable('Prompt deleted', () => {
+    at = S.prompts.indexOf(x);
+    release = SYNC.holdDoc('settings', { path: ['prompts'], at, item: x });
+    S.prompts.splice(at, 1);
+    if ($('settings').open) keepFocus(homeOf(S.prompts[at] || S.prompts[at - 1]));
+    changed();
+  }, () => {
+    if (!S.prompts.some(same(x))) S.prompts.splice(Math.min(at, S.prompts.length), 0, x);
+    if ($('settings').open) keepFocus(homeOf(x));
+    const drawn = changed(); release();
+    return drawn;
+  }, () => release());
 }
 // The line of the + menu that opens Prompts and commands, and the / command that does the same.
 export const promptsCommand = { name: 'prompts', note: 'manage your saved prompts', run: () => openPromptsMenu() };

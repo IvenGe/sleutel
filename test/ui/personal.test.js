@@ -61,7 +61,8 @@ beforeEach(async () => {
   await closeSettings();
 });
 const foot = note => page.waitForFunction(n => document.getElementById('setFootNote').textContent === n, note);
-const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
+// The words of the toast: those of .toast-text when it has buttons too (the Undo of a delete).
+const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test((t.querySelector('.toast-text') || t).textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
 const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
 const sent = () => app.model.requests.filter(r => r.stream);
 const told = r => typeof r.body.system === 'string' ? r.body.system : (r.body.system || []).map(b => b.text).join('\n\n');
@@ -126,7 +127,7 @@ const question = async () => {
 const EMPTY = 'Nothing remembered yet. Tell Sleutel something about yourself, say “remember that…” in a chat, or add it here.';
 const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.textContent : null; });
 
-test('Memory: the switch, add, edit, and delete after a question', async () => {
+test('Memory: the switch, add, edit, and delete with Undo', async () => {
   await setMemory([]);
   await openPage('personal');
   // Nothing remembered yet: the line that says how something gets there, and nothing to forget.
@@ -171,35 +172,30 @@ test('Memory: the switch, add, edit, and delete after a question', async () => {
   assert.deepEqual(await memRows(), [['The user grows tulips and roses in Haarlem.', await today()]]);
   await statusSays('Memory changed');
   await page.waitForFunction(() => { const a = document.activeElement; return !!a && a.textContent === 'Edit' && !!a.closest('#setMemory .mem-row'); });
-  // Delete asks first, in red; Cancel keeps it.
+  // Delete goes at once, without a question (the question is gone: the toast offers Undo instead); Undo keeps it.
   await memRow('roses').getByRole('button', { name: 'Delete' }).click();
-  assert.deepEqual(await question(), { title: 'Delete this memory?', text: 'The user grows tulips and roses in Haarlem.', yes: 'Delete', red: true });
-  await page.click('#cfNo');
-  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  await toast(/^Forgotten$/);
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+  assert.deepEqual(await page.locator('#toast button').allInnerTexts(), ['Undo', '']);
+  await statusSays('Forgotten');
+  await page.click('#toast .toast-undo');
   assert.deepEqual(await memory(), ['The user grows tulips and roses in Haarlem.']);
+  await statusSays('Memory back');
   await memRow('roses').getByRole('button', { name: 'Delete' }).click();
-  await question();
-  await page.click('#cfYes');
   await toast(/^Forgotten$/);
   await page.locator('#setMemory .list-empty').waitFor();
   assert.deepEqual(await memory(), []);
   await statusSays('Forgotten');
   assert.equal(await page.locator('#ss-setMemory').innerText(), 'Memory');
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'memAdd');
-  // Delete in the editor asks the same question.
+  // Delete in the editor goes at once as well, and the editor closes (it no longer asks, so it no longer stays open).
   await setMemory(['The user keeps bees.']);
   await closeSettings(); await openPage('personal');
   await memRow('bees').getByRole('button', { name: 'Edit' }).click();
   await page.waitForSelector('#editor[open]');
   await page.click('#edDelete');
-  assert.deepEqual(await question(), { title: 'Delete this memory?', text: 'The user keeps bees.', yes: 'Delete', red: true });
-  await page.click('#cfNo');
-  await page.waitForFunction(() => !document.getElementById('confirm').open);
-  assert.equal(await page.evaluate(() => document.getElementById('editor').open), true, 'the editor stays open');
-  await page.click('#edDelete');
-  await question();
-  await page.click('#cfYes');
   await page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
   await toast(/^Forgotten$/);
   assert.deepEqual(await memory(), []);
   await page.locator('#setMemory .list-empty').waitFor();
@@ -269,11 +265,10 @@ test('the buttons of a memory say which fact they are for, also after Delete and
     ['Edit The user keeps bees.', 'Delete The user keeps bees.']]);
   // The buttons still show the words Edit and Delete.
   assert.deepEqual(await memRow('tulips').locator('button').allInnerTexts(), ['Edit', 'Delete']);
-  // Delete with the keyboard: the focus goes to the row that takes its place, whose buttons name their own fact.
+  // Delete with the keyboard: the focus goes to the row that takes its place, whose buttons name their own fact. (There
+  // is no question before it any more: the toast offers Undo.)
   await memRow('tulips').getByRole('button', { name: 'Delete The user grows tulips.', exact: true }).focus();
   await page.keyboard.press('Enter');
-  await question();
-  await page.click('#cfYes');
   await toast(/^Forgotten$/);
   await page.waitForFunction(() => document.activeElement && document.activeElement.closest('#setMemory .mem-row'));
   assert.equal(await said(), 'Edit The user keeps bees.');

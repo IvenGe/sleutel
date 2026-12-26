@@ -37,7 +37,10 @@ const finds = (...names) => r => kind(r) !== 'names' ? null : { text: JSON.strin
 /* ---- the screen ---- */
 const answer = () => ui.page.locator('.msg-assistant').last();
 const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
-const toast = text => ui.page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 10000 });
+// The words of the toast: those of .toast-text when it has buttons too (the Undo of a delete).
+const toast = text => ui.page.waitForFunction(t => { const b = document.getElementById('toast'); return (b.querySelector('.toast-text') || b).textContent === t; }, text, { timeout: 10000 });
+// A delete is made once its Undo is over: Close message ends it at once, and what it takes along goes then.
+const madeNow = () => ui.page.click('#toast .toast-x');
 const noToast = () => ui.sl(() => { document.getElementById('toast').textContent = ''; });
 // The ⋯ of a row in Settings and one of its lines.
 async function fromMenu(name, line) {
@@ -173,9 +176,9 @@ test('deleting or changing a skill takes the names found in it along', async () 
   await ui.page.fill('#ed-instructions', 'Sign every letter with my first name.');
   await noToast(); await ui.page.click('#edSave'); await toast('Skill saved');
   assert.deepEqual(await seen(), ['Mia Claes'], 'the names found in the skill as it was stay');
-  // ⋯ › Delete › Delete skill
-  await fromMenu('Minutes', 'Delete'); await ui.page.waitForSelector('#confirm[open]');
-  await noToast(); await ui.page.click('#cfYes'); await toast('Skill deleted');
+  // ⋯ › Delete: no question any more, the toast offers Undo; the names go once the delete is made (Close message).
+  await noToast(); await fromMenu('Minutes', 'Delete'); await toast('Skill deleted');
+  await madeNow();
   assert.deepEqual(await seen(), [], 'the names found in a deleted skill stay');
   await closeSettings();
   assert.doesNotMatch(await here(), /Jan Vermeulen|Mia Claes/);
@@ -247,10 +250,11 @@ test("a name found in what is remembered is masked in every chat but kept in no 
   assert.match(sysOf(two.chat[0]), /My sister is ⟦NAME-1⟧\./);
   assert.deepEqual(leaks(away(), /Els|Peeters/), []);
   assert.deepEqual(await words(), []);
-  // the fact is forgotten (Settings › Personalization › Memory › Delete), and the next turn has nothing of it
+  // the fact is forgotten (Settings › Personalization › Memory › Delete, no question any more: Close message makes the
+  // delete at once), and the next turn has nothing of it
   await ui.sl(() => window.__sl.openSettingsTab('personal'));
-  await ui.page.click('#memDelete-m1'); await ui.page.waitForSelector('#confirm[open]');
-  await noToast(); await ui.page.click('#cfYes'); await toast('Forgotten');
+  await noToast(); await ui.page.click('#memDelete-m1'); await toast('Forgotten');
+  await madeNow();
   await closeSettings();
   const three = await turn('say: Bye.', /Els Peeters/);
   assert.equal(three.asked, 0);

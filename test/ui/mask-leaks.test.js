@@ -146,15 +146,16 @@ test('a remembered fact that is forgotten or changed takes the names found in it
   assert.deepEqual(await ui.sl(() => window.__sl.S.memory.items.map(x => x.text)), [facts[0], facts[2], facts[3], facts[4]]);
   assert.equal(await kept('Tom Maes'), false, 'forgotten at the request of the reply');
   await ui.sl(() => window.__sl.openSettingsAt('setMemory'));
+  // Delete no longer asks: the toast offers Undo, and the names go once the delete is made (Close message).
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[0] }).getByRole('button', { name: 'Delete' }).click();
-  await ui.page.click('#cfYes');                                // Delete asks first
   await until(() => ui.sl(() => window.__sl.S.memory.items.length === 3), 'the fact deleted');
+  await ui.page.click('#toast .toast-x');
   assert.equal(await kept('Els Peeters'), false, 'deleted in Settings › Memory');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[2] }).getByRole('button', { name: 'Edit' }).click();
   await ui.page.waitForSelector('#editor[open]');
   await ui.page.click('#edDelete');
-  await ui.page.click('#cfYes');
   await ui.page.waitForFunction(() => !document.getElementById('editor').open);
+  await ui.page.click('#toast .toast-x');
   assert.equal(await kept('Jan Claes'), false, 'deleted in its editor');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[3] }).getByRole('button', { name: 'Edit' }).click();
   await ui.page.waitForSelector('#editor[open]');

@@ -4,8 +4,9 @@ import { $, el, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { saveChats, saveSettings } from '../core/save.js';
+import { SYNC } from '../core/sync.js';
 import { endBlocks } from '../files/fences.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { confirmDialog, toast, undoable } from '../ui/toast.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { afterPaint } from '../ui/settings.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -242,7 +243,7 @@ export function fillMemory(box) {
     const what = shortFact(x.text);
     return { key: x.id, name: x.text, detail: dayOf(x.at), data: { home: 'memAdd' },
       actions: [{ label: 'Edit', ariaLabel: `Edit ${what}`, id: 'memEdit-' + x.id, run: () => editMemory(x.id) },
-        { label: 'Delete', ariaLabel: `Delete ${what}`, id: 'memDelete-' + x.id, run: () => deleteOne(x.id, box) }] };
+        { label: 'Delete', ariaLabel: `Delete ${what}`, id: 'memDelete-' + x.id, run: () => { deleteOne(x.id); } }] };
   });
   const list = settingList({ id: 'setMemory', columns: ['Remembered'], rows, empty: EMPTY, search: 'Search memory' });
   list.querySelectorAll('.pn-row').forEach(r => r.classList.add('mem-row'));
@@ -259,10 +260,7 @@ function editMemory(id) {
   if (id && !x) { tell('warn', GONE); if (memBox()) drawAgain(memBox(), fillMemory, null, () => $('memAdd')); return; }
   openEditor({ title: x ? 'Edit memory' : 'Add to memory', saveLabel: 'Save', values: x ? { text: x.text } : {},
     fields: [{ id: 'text', label: 'What Sleutel should remember', type: 'textarea', placeholder: 'For example: I prefer short answers and work mostly in Python.' }],
-    onDelete: x ? async () => {
-      if (!await confirmDialog('Delete this memory?', (byId(id) || x).text, 'Delete', { danger: true })) return false;
-      drop(id); toast('Forgotten'); tell('ok', 'Forgotten'); redrawBox();
-    } : null,
+    onDelete: x ? () => deleteOne(id) : null,
     onSave: v => {
       const text = (v.text || '').trim();
       if (!text) return 'Write something to remember.';
@@ -276,18 +274,33 @@ const memBox = () => $('setMemory');
 // The list shows a change made in the editor at once. The editor then gives the focus back to the button that opened
 // it, which the new list has too (found by the key of its row), or to + Add when its row is gone.
 const redrawBox = () => { const box = memBox(); if (box) fillMemory(box); };
-// A fact that is deleted takes along the names the privacy mask found in it (features/mask.js): they are kept with the
-// settings, on every device.
-function drop(id) {
-  const x = byId(id); if (!x) return;
-  S.memory.items = S.memory.items.filter(y => y.id !== id); forgetSeen([x.text]); saveSettings();
-}
-async function deleteOne(id, box) {
-  const x = byId(id);
-  if (x && !await confirmDialog('Delete this memory?', x.text, 'Delete', { danger: true })) return;
-  const at = placeIn(box, id);
-  if (x) { drop(id); toast('Forgotten'); tell('ok', 'Forgotten'); } else tell('warn', GONE);
-  await drawAgain(box, fillMemory, at, () => $('memAdd'));
+// Delete, in a row and in the editor of a fact, takes it out at once, and the toast offers Undo (ui/toast.js), which puts
+// it back in its place; the editor closes. Until the delete is made (its Undo is over) the settings that go to the server
+// keep it (SYNC.holdDoc), and the names the privacy mask found in it stay (features/mask.js; they are kept with the
+// settings, on every device); then they go. The list is drawn again at once: the focus goes to the row that took its
+// place, or to + Add; after Undo to the button the delete came from, or to the fact's Edit when that was in its editor.
+// A fact gone meanwhile says so, in the line under the list and in its editor.
+function deleteOne(id) {
+  const x = byId(id), box = memBox();
+  if (!x) { tell('warn', GONE); if (box) drawAgain(box, fillMemory, placeIn(box, id), () => $('memAdd')); return GONE; }
+  let at = -1, release = () => {};
+  undoable('Forgotten', () => {
+    at = S.memory.items.indexOf(x);
+    release = SYNC.holdDoc('settings', { path: ['memory', 'items'], at, item: x });
+    const place = box ? placeIn(box, id) : null;
+    S.memory.items = S.memory.items.filter(y => y !== x); saveSettings();
+    tell('ok', 'Forgotten');
+    if (box) drawAgain(box, fillMemory, place, () => $('memAdd'));
+  }, () => {
+    if (!S.memory.items.some(y => y.id === x.id)) { const items = S.memory.items.slice(); items.splice(Math.min(at, items.length), 0, x); S.memory.items = items; }
+    saveSettings(); tell('ok', 'Memory back'); redrawBox();
+    const edit = $('memEdit-' + x.id);
+    if (edit && (!document.activeElement || document.activeElement === document.body)) edit.focus();
+    release();
+  }, () => {
+    if (forgetSeen([x.text])) saveSettings();
+    release();
+  });
 }
 async function forgetAll(box) {
   const n = S.memory.items.length; if (!n) return;
