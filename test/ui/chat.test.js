@@ -132,7 +132,8 @@ test('an interrupted reply that is no longer the last does not ask for Retry', a
   await lastChat();
   const first = ui.page.locator('.msg-assistant').first();
   assert.equal(await first.locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Retry.');
-  assert.deepEqual(await first.getByRole('button').allInnerTexts(), ['Retry']);
+  // Since UX-FEATURES the reply has Delete reply as well (ui/message-delete.js), a button named only for screen readers.
+  assert.deepEqual(await first.getByRole('button').evaluateAll(bs => bs.map(b => b.textContent.trim() || b.getAttribute('aria-label'))), ['Retry', 'Delete reply']);
   await ui.say('say: The next question'); await ui.reply(/The next question/);
   assert.equal(await first.locator('.msg-note').innerText(), 'This reply was interrupted before it ended.');
   assert.equal(await first.getByRole('button', { name: 'Retry' }).count(), 0);

@@ -793,6 +793,7 @@ const CHAT_KEYS = {
   canvas: 'features/canvas.js',
   plan: 'features/plan.js',
   private: 'chat/send.js',
+  cut: 'core/cut.js (a message deleted: ui/message-delete.js)',
   _slim: 'core/local.js (a copy shortened here)',
 };
 const KINDS = ['id', 'messages', 'text', 'choice', 'derived', 'set', 'map', 'max', 'min', 'or', 'asides', 'local'];
@@ -803,7 +804,7 @@ test('fieldKind: every key the app writes into a chat has a kind', async () => {
   // As 5.1's table and MULTI-COMPUTER 2.5 say.
   const want = { id: 'id', messages: 'messages', title: 'text', brief: 'text', pinned: 'choice', archived: 'choice', projectId: 'choice', taskId: 'choice',
     branchOf: 'choice', envId: 'derived', computers: 'set', computersAt: 'derived', labels: 'set', maskWords: 'set', maskMap: 'map', updatedAt: 'max', createdAt: 'min', unread: 'or',
-    titled: 'or', asides: 'asides', _slim: 'local' };
+    titled: 'or', asides: 'asides', cut: 'set', _slim: 'local' };
   for (const [key, kind] of Object.entries(want)) is(r.fieldKind(key), kind, key);
   is(r.fieldKind('_anything'), 'local', 'every key that starts with _');
   // A key not in the table is unknown, so the first assertion above fails for it until it gets a kind.

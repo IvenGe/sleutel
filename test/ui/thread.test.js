@@ -35,10 +35,13 @@ test('the buttons under a question and under a reply, left to right', async () =
   await ui.say('think: Hello there.');
   await ui.reply(/Hello there/);
   assert.equal(await lastReply().locator('.steps-head .step-label').innerText(), 'Thought it through');
+  // Since UX-FEATURES a message that can be deleted has Delete message or Delete reply (ui/message-delete.js) after the
+  // other buttons, before the note of what the reply took.
   assert.deepEqual(await contents(lastQuestion().locator('.msg-actions')), [
     'button.act | title=Copy message | label=Copy message',
     'button.act | title=Edit and send again | label=Edit message',
     'button.act | title=Save as a / prompt | label=Save as prompt',
+    'button.act.msg-del | title=Delete this message and its reply | label=Delete message',
   ]);
   const row = await contents(lastReply().locator('.msg-actions'));
   assert.deepEqual(row.slice(0, -1), [
@@ -48,6 +51,7 @@ test('the buttons under a question and under a reply, left to right', async () =
     'button.act | popup=menu | text=Download reply',
     'button.act | title=Branch: continue from this reply in a new chat | label=Branch from here',
     'button.act | text=Retry',
+    'button.act.msg-del | title=Delete this reply | label=Delete reply',
   ]);
   assert.match(row.at(-1), /^span\.usage \| text=Claude [^,]+, (\w+ effort, )?10 tokens in, 5 out$/);
 
@@ -59,10 +63,11 @@ test('the buttons under a question and under a reply, left to right', async () =
     'button.act | title=Edit and send again | label=Edit message',
     'button.act | title=Save as a / prompt | label=Save as prompt',
     'button.act | title=Branch: new chat with everything before this message, ready to edit | label=Branch from here',
+    'button.act.msg-del | title=Delete this message and its reply | label=Delete message',
   ]);
   const first = await contents(ui.page.locator('.msg-assistant').first().locator('.msg-actions'));
   assert.deepEqual(first.map(x => x.startsWith('span') ? x.split(' | ')[0] : x.split(' | ')[1]),
-    ['title=Copy reply', 'title=Read aloud', 'title=Open in canvas', 'popup=menu', 'title=Branch: continue from this reply in a new chat', 'span.usage']);
+    ['title=Copy reply', 'title=Read aloud', 'title=Open in canvas', 'popup=menu', 'title=Branch: continue from this reply in a new chat', 'title=Delete this reply', 'span.usage']);
 });
 
 test('the blocks of a finished reply: their buttons, and the blocks that are shown as something else', async () => {
@@ -155,7 +160,8 @@ test('what stands under a reply, top to bottom, and the switch between versions'
   assert.deepEqual(await r1.locator('.ver button').evaluateAll(bs => bs.map(b => `${b.getAttribute('aria-label')} ${b.disabled ? 'off' : 'on'}`)), ['Previous version on', 'Next version off']);
   // A step of a work plan cannot be edited; the last reply, which the router sent to the local model, can go to the cloud model.
   assert.equal(await q2.getAttribute('class'), 'msg msg-user is-step');
-  assert.deepEqual((await contents(q2.locator('.msg-actions'))).map(x => x.split(' | ')[1]), ['title=Copy message', 'title=Save as a / prompt', 'title=Branch: new chat with everything before this message, ready to edit']);
+  assert.deepEqual((await contents(q2.locator('.msg-actions'))).map(x => x.split(' | ')[1]), ['title=Copy message', 'title=Save as a / prompt', 'title=Branch: new chat with everything before this message, ready to edit',
+    'title=Delete this message and its reply']);
   const row2 = await contents(r2.locator('.msg-actions'));
   assert.deepEqual(row2.slice(5, 7), ['button.act | text=Retry', 'button.act | title=Not good enough? Send this question to the cloud model | text=Ask Claude Haiku 5.5 instead']);
   assert.match(row2.at(-1), /^span\.usage \| text=.*on your computer, free$/);

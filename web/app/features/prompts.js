@@ -11,6 +11,7 @@ import { autosize } from '../ui/composer.js';
 import { openEditor } from '../ui/editor.js';
 import { actButton } from '../ui/message.js';
 import { subMenu } from '../ui/plusmenu.js';
+import { setCommandLines } from '../ui/palette.js';
 import { kb } from '../ui/shortcuts.js';
 import { sectionHead, settingList } from '../ui/controls.js';
 import { closeSettingsDialog } from '../ui/settings.js';
@@ -27,9 +28,15 @@ if (!Array.isArray(S.prompts)) S.prompts = [
   { id: uid(), name: 'minutes', text: 'Write short minutes of this meeting: decisions, action items with owner and deadline, open questions.\n\n{{notes}}' },
 ];
 // Which commands there are comes from main.js, in the order of the list. A command is { name, note, run }: run gets what
-// is open now. Picked in the / list it finds the message box emptied; picked in + › Prompts and commands, as it was.
+// is open now. Picked in the / list it finds the message box emptied; picked in + › Prompts and commands, or in the
+// palette of Ctrl+K, as it was. The palette gets the same lines as the / list, the prompts first, as the settings hold
+// them when it draws its lines; a prompt deleted meanwhile says so.
 let commands = [];
-export function setSlashCommands(list) { commands = list; }
+export function setSlashCommands(list) {
+  commands = list;
+  setCommandLines(() => [...S.prompts.map(p => ({ kind: 'prompt', name: p.name, note: excerpt(p.text, 80), run: withPrompt(p, usePrompt, () => {}) })),
+    ...commands.map(c => ({ kind: 'command', name: c.name, note: c.note, run: () => c.run(nowOpen()) }))]);
+}
 // A sync pull gives the settings new objects (core/sync.js), so a menu, a row or an editor that is open across one finds
 // its prompt again by its id, as the settings hold it now. Gone: deleted meanwhile, on another device.
 const same = p => x => x === p || (!!p.id && x.id === p.id);

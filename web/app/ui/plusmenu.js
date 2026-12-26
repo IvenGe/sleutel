@@ -20,6 +20,13 @@ export function openPlusMenu() {
   // It opens on its first line, at the top, whatever is switched on further down.
   openMenu($('attach'), items, { note: note ? note() : '', focus: 'first' });
 }
+// The lines the menu would show now, without its headings: each line with group, the heading it stands under ('' or ' '
+// for none). The palette of Ctrl+K (ui/palette.js) finds and runs them.
+export function plusLines() {
+  const open = nowOpen(), out = [];
+  for (const { heading, entries } of groups) for (const line of entries.flatMap(entry => entry(open) || [])) if (line && !line.heading) out.push({ ...line, group: heading });
+  return out;
+}
 
 // A pill opens the menu of its line here next to itself (ui/modes.js). While that menu, and the menus it leads to, are
 // open, pill is { find, why }: find gives the button of the pill as it is now (the pills are drawn again when something

@@ -528,3 +528,367 @@ test('unslim, then mergeChat: what was written on a slim copy stays, and its att
   is(out.kind, 'mine'); same(out.chat.messages, [...server.messages, msg('user', 'and now?'), msg('assistant', 'the reply')]);
   is('_slim' in out.chat, false);
 });
+
+/* ---- a message deleted (core/cut.js, chat.cut) ---- */
+
+// Delete message (ui/message-delete.js) takes a question and its reply out of the chat, Delete reply a reply; chat.cut
+// keeps a mark of each message that went, with the message before it (cutMark). Without the rule below every merge with
+// a copy that still holds it (P1 merges a chat changed here with UNKNOWN, p1Incoming row 6) brings it back: whole when it
+// was at the end (theirs holds all of mine and more), as versions when it was in the middle (fork).
+const marksOf = async (list, from, to) => { const r = await rules(); return list.slice(from, to).map((m, k) => r.cutMark(list[from + k - 1], m)); };
+const QA = ['q1', 'r1', 'q2', 'r2', 'q3', 'r3'].map((t, i) => msg(i % 2 ? 'assistant' : 'user', t));
+const textsOf = c => c.messages.map(m => m.content.map(b => b.text).join('+'));
+const noVersions = c => c.messages.every(m => !m.versions);
+
+test('a message deleted here stays deleted when theirs still holds it', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat(QA.slice(0, 2), { cut })), theirs = frozen(chat(QA.slice(0, 4)));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1']); is(out.kind, 'mine'); same(out.notes, []);
+  same(out.chat.cut, cut);
+});
+
+test('a message deleted here stays deleted when theirs still holds it and theirs added after it', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat(QA.slice(0, 2), { cut })), theirs = frozen(chat(QA));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, [], 'no forked note'); is(noVersions(out.chat), true);
+  // and the same with the copies the other way round: the deleting side is theirs
+  const back = r.mergeChat(r.UNKNOWN, frozen(chat(QA)), frozen(chat(QA.slice(0, 2), { cut })), CTX);
+  same(textsOf(back.chat), ['q1', 'r1', 'q3', 'r3']); same(back.notes, []); same(back.chat.cut, cut);
+});
+
+test('a message deleted in the middle: no versions', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat([...QA.slice(0, 2), ...QA.slice(4)], { cut })), theirs = frozen(chat(QA));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, []); is(noVersions(out.chat), true);
+  // a reply alone in the middle: its question then stands before the next one
+  const one = await marksOf(QA, 3, 4);
+  const reply = r.mergeChat(r.UNKNOWN, frozen(chat([...QA.slice(0, 3), ...QA.slice(4)], { cut: one })), frozen(chat(QA)), CTX);
+  same(textsOf(reply.chat), ['q1', 'r1', 'q2', 'q3', 'r3']); same(reply.notes, []); is(noVersions(reply.chat), true);
+});
+
+test('a message deleted, with a base: the delete here and the addition there both stay', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const base = frozen(r.baseOf(chat(QA.slice(0, 4))));
+  const mine = frozen(chat(QA.slice(0, 2), { cut, updatedAt: 2 })), theirs = frozen(chat(QA, { updatedAt: 3 }));
+  const out = r.mergeChat(base, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, []); is(out.kind, 'merged');
+  same(out.chat.cut, cut); is(out.chat.updatedAt, 3);
+  // only this side changed the chat since the base: mine as it is
+  const alone = r.mergeChat(base, mine, frozen(chat(QA.slice(0, 4))), CTX);
+  is(alone.kind, 'mine'); same(textsOf(alone.chat), ['q1', 'r1']);
+});
+
+test('the same question asked twice: only the one deleted goes', async () => {
+  const r = await rules();
+  // "continue" twice, with different replies; the first pair is deleted on mine
+  const list = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'continue'), msg('assistant', 'rA'), msg('user', 'continue'), msg('assistant', 'rB')];
+  const cut = await marksOf(list, 2, 4), mine = frozen(chat([...list.slice(0, 2), ...list.slice(4)], { cut })), theirs = frozen(chat(list));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'continue', 'rB']); same(out.notes, []);
+  const back = r.mergeChat(r.UNKNOWN, theirs, mine, CTX);
+  same(textsOf(back.chat), ['q1', 'r1', 'continue', 'rB']); same(back.notes, []);
+  // the second pair deleted, the same way
+  const cut2 = await marksOf(list, 4, 6), mine2 = frozen(chat(list.slice(0, 4), { cut: cut2 }));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine2, theirs, CTX).chat), ['q1', 'r1', 'continue', 'rA']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, theirs, mine2, CTX).chat), ['q1', 'r1', 'continue', 'rA']);
+  // the very same reply twice: the deleting side keeps its second pair, which moved up to the place of the first
+  const twice = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'continue'), msg('assistant', 'same'), msg('user', 'continue'), msg('assistant', 'same')];
+  const cut3 = await marksOf(twice, 2, 4), mine3 = frozen(chat([...twice.slice(0, 2), ...twice.slice(4)], { cut: cut3 }));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine3, frozen(chat(twice)), CTX).chat), ['q1', 'r1', 'continue', 'same']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, frozen(chat(twice)), mine3, CTX).chat), ['q1', 'r1', 'continue', 'same']);
+});
+
+test('a question with the text of a deleted one, asked after the same message where the delete was not seen, stays with its reply', async () => {
+  const r = await rules();
+  const deleted = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'c'), msg('assistant', 'rA')], cut = await marksOf(deleted, 2, 4);
+  const theirs = frozen(chat(deleted.slice(0, 2), { cut }));
+  const mine = frozen(chat([msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'c'), msg('assistant', 'rC')]));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine, theirs, CTX).chat), ['q1', 'r1', 'c', 'rC']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, theirs, mine, CTX).chat), ['q1', 'r1', 'c', 'rC']);
+  // a reply that has its mark goes alone, and the question before it stays
+  same(r.withoutCut(mine.messages, [r.cutMark(mine.messages[2], mine.messages[3])]).map(m => m.content[0].text), ['q1', 'r1', 'c']);
+});
+
+test('a shortened copy of an attached file marks as the whole message', async () => {
+  const r = await rules();
+  const whole = full(), slim = r.slimChat(whole, { lockTag: '' });
+  assert.notDeepStrictEqual(slim.messages[0], whole.messages[0], 'the copy is shortened');
+  is(r.cutMark(undefined, slim.messages[0]), r.cutMark(undefined, whole.messages[0]));
+  is(r.cutMark(slim.messages[0], slim.messages[1]), r.cutMark(whole.messages[0], whole.messages[1]));
+  // and so does a file moved to the Sleutel server: its reference in the place of its bytes
+  const moved = { ...whole.messages[0], content: [whole.messages[0].content[0], { type: 'image', stored: { chat: 'c1', fid: 'f1', size: 9 }, fileName: 'a.png' }, PDF] };
+  is(r.cutMark(undefined, moved), r.cutMark(undefined, whole.messages[0]));
+  // another text, another file, another role or another message before it: another mark
+  const marks = new Set([r.cutMark(undefined, whole.messages[0]), r.cutMark(undefined, { ...whole.messages[0], content: [{ type: 'text', text: 'look!' }, PIC, PDF] }),
+    r.cutMark(undefined, { ...whole.messages[0], content: [{ type: 'text', text: 'look' }, PIC] }), r.cutMark(undefined, { ...whole.messages[0], role: 'assistant' }),
+    r.cutMark(msg('assistant', 'before'), whole.messages[0]), r.cutMark(undefined, { ...whole.messages[0], task: 't1' })]);
+  is(marks.size, 6);
+});
+
+test('a copy the filter changed is never given back as it came', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const out = r.mergeChat(r.UNKNOWN, frozen(chat(QA.slice(0, 2), { cut })), frozen(chat(QA)), CTX);
+  is(out.kind, 'merged'); same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']);
+  const back = r.mergeChat(r.UNKNOWN, frozen(chat(QA)), frozen(chat(QA.slice(0, 2), { cut })), CTX);
+  is(back.kind, 'merged'); same(textsOf(back.chat), ['q1', 'r1', 'q3', 'r3']);
+});
+
+test('cut merges as a set: the marks of both sides stay', async () => {
+  const r = await rules(), a = await marksOf(QA, 2, 4), b = await marksOf(QA, 5, 6);
+  const mine = frozen(chat([...QA.slice(0, 2), ...QA.slice(4)], { cut: a })), theirs = frozen(chat(QA.slice(0, 5), { cut: b }));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same([...out.chat.cut].sort(), [...a, ...b].sort());
+  same(textsOf(out.chat), ['q1', 'r1', 'q3'], 'both deletes stand');
+  // with a base, a mark one side dropped (the oldest, past CUT_MAX) goes
+  const base = frozen(r.baseOf(chat(QA.slice(0, 2), { cut: ['old', ...a] })));
+  same(r.mergeChat(base, frozen(chat(QA.slice(0, 2), { cut: a, updatedAt: 2 })), frozen(chat(QA.slice(0, 2), { cut: ['old', ...a], title: 'Rome' })), CTX).chat.cut, a);
+});
+
+test('without cut on either side the merge is as before', async () => {
+  const r = await rules();
+  // a fork: both continued differently
+  const mine = frozen(chat(['q1', 'r1', 'q2', 'mine'])), theirs = frozen(chat(['q1', 'r1', 'q2', 'theirs']));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(out.notes, [{ code: 'forked', at: 3 }]);
+  same(out.chat.messages[3].versions.map(t => t.map(m => m.content[0].text)), [['theirs'], ['mine']]);
+  is('cut' in out.chat, false);
+  // an empty cut on both sides changes nothing of that
+  const withEmpty = r.mergeChat(r.UNKNOWN, frozen({ ...copy(mine), cut: [] }), frozen({ ...copy(theirs), cut: [] }), CTX);
+  same(withEmpty.notes, out.notes); same(withEmpty.chat.messages, out.chat.messages); same(withEmpty.chat.cut, []);
+  // theirs holds all of mine and more
+  const longer = r.mergeChat(r.UNKNOWN, frozen(chat(['q1', 'r1'])), frozen(chat(['q1', 'r1', 'q2', 'r2'])), CTX);
+  is(longer.kind, 'theirs'); same(textsOf(longer.chat), ['q1', 'r1', 'q2', 'r2']);
+});
+
+/* ---- deletes one after the other, on one device or on both (core/cut.js cutChat, as ui/message-delete.js makes them) ---- */
+
+// A message deleted after the one before it went marks with the one that stood before it then, which the other copy
+// may not hold there (two pairs deleted one after the other at one place, a reply and then the next pair), or not at
+// all (the device that deleted it had deleted its neighbour first, or the other device deleted that neighbour). Every
+// way, what either side deleted stays deleted and what nobody deleted stays, in the merge both ways round, with the base
+// and without it, and the same merge made again with either side changes nothing.
+const cutLib = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'cut.js')).href);
+const deleteAt = async (c, ...at) => { const { cutChat } = await cutLib(); for (const i of at) { const x = cutChat(c, i); assert.ok(!x.why, `delete at ${i}: ${x.why}`); c = { ...c, messages: x.messages, cut: x.cut }; } return c; };
+// Every text a chat holds, its messages and every version of them, all the way down.
+const heldTexts = c => { const out = []; const walk = l => { for (const m of l || []) { if (!m || typeof m !== 'object') continue; out.push(m.content[0].text); (m.versions || []).forEach(walk); } }; walk(c.messages); return out; };
+async function bothWays(start, a, b, want) {
+  const r = await rules();
+  for (const [name, base] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+    for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+      const out = r.mergeChat(base, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat;
+      same(textsOf(out), want, `${name} ${dir}`);
+      same(heldTexts(out), want, `${name} ${dir}: no version keeps more`);
+      for (const w of [mine, theirs]) same(textsOf(r.mergeChat(r.UNKNOWN, frozen(copy(out)), frozen(copy(w)), CTX).chat), want, `${name} ${dir}: made again`);
+    }
+  }
+}
+
+test('two pairs deleted one after the other at one place: a copy that still holds both, and asked on, keeps neither', async () => {
+  const start = chat(['About pears', 'Pears are soft.', 'And plums?', 'Plums are sweet.', 'And figs?', 'Figs are sticky.']);
+  const a = await deleteAt(start, 2, 2);
+  same(textsOf(a), ['About pears', 'Pears are soft.']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'say: Quinces are yellow.'), msg('assistant', 'Quinces are yellow.')] };
+  await bothWays(start, a, b, ['About pears', 'Pears are soft.', 'say: Quinces are yellow.', 'Quinces are yellow.']);
+});
+
+test('two pairs deleted from the top, one after the other: a copy that asked on keeps neither', async () => {
+  const start = chat(['q1', 'r1', 'q2', 'r2', 'q3', 'r3']);
+  const a = await deleteAt(start, 0, 0);
+  same(textsOf(a), ['q3', 'r3']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'q4'), msg('assistant', 'r4')] };
+  await bothWays(start, a, b, ['q3', 'r3', 'q4', 'r4']);
+});
+
+test('a reply deleted and then the pair after it: a copy that asked on keeps neither', async () => {
+  const start = chat(['q1', 'r1', 'q2', 'r2', 'q3', 'r3']);
+  const a = await deleteAt(start, 3, 3);
+  same(textsOf(a), ['q1', 'r1', 'q2']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'q4'), msg('assistant', 'r4')] };
+  await bothWays(start, a, b, ['q1', 'r1', 'q2', 'q4', 'r4']);
+});
+
+test('neighbouring pairs deleted on two devices before they synced: neither comes back', async () => {
+  const start = chat(['q0', 'r1', 'q2', 'r3', 'q4', 'r5']);
+  const a = await deleteAt(start, 2);                        // q2 and r3
+  const b0 = await deleteAt(start, 4);                       // q4 and r5, marked after r3, which a no longer holds
+  const b = { ...b0, messages: [...b0.messages, msg('user', 'Q6'), msg('assistant', 'R7')] };
+  await bothWays(start, a, b, ['q0', 'r1', 'Q6', 'R7']);
+  // both deleted the same pair, and one of them the question after it first (marked after the pair)
+  const s2 = chat(['q0', 'r1', 'q2', 'r3', 'q4', 'r5', 'q6', 'r7']);
+  const a2 = await deleteAt(s2, 4, 2), b2 = await deleteAt(s2, 2);
+  await bothWays(s2, a2, b2, ['q0', 'r1', 'q6', 'r7']);
+});
+
+test('a deleted pair does not come back through the versions of an earlier question that another device switched', async () => {
+  const v0 = [msg('user', 'q1 old'), msg('assistant', 'r1 old')];
+  const v1 = [msg('user', 'q1 new'), msg('assistant', 'r1 new'), msg('user', 'q2'), msg('assistant', 'r2')];
+  const start = { ...chat([]), messages: [{ ...v1[0], versions: [v0, v1], vi: 1 }, ...v1.slice(1)] };
+  const a = await deleteAt(start, 2);
+  // b shows the other version: chat/versions.js has copied the tail it showed, the pair with it, into versions[1]
+  const b = { ...start, messages: [{ ...v0[0], versions: [v0, v1], vi: 0 }, ...v0.slice(1)] };
+  const r = await rules();
+  for (const [name, base] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+    for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+      const out = r.mergeChat(base, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat, held = heldTexts(out);
+      is(held.includes('q2') || held.includes('r2'), false, `${name} ${dir}: ${JSON.stringify(held)}`);
+      for (const t of ['q1 old', 'r1 old', 'q1 new', 'r1 new']) is(held.includes(t), true, `${name} ${dir}: ${t} stays`);
+    }
+  }
+  // a version left without its messages goes, and one version left is none
+  const edited = { ...chat(['q1', 'r1']), messages: [msg('user', 'q1'), msg('assistant', 'r1'), { ...msg('user', 'q2 again'), versions: [[msg('user', 'q2'), msg('assistant', 'r2')], [msg('user', 'q2 again'), msg('assistant', 'r2 again')]], vi: 1 }, msg('assistant', 'r2 again')] };
+  const cut = await marksOf([msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'q2'), msg('assistant', 'r2')], 2, 4);
+  const out = r.mergeChat(r.UNKNOWN, frozen(chat(['q1', 'r1'], { cut })), frozen(edited), CTX).chat;
+  same(textsOf(out), ['q1', 'r1', 'q2 again', 'r2 again']); is(noVersions(out), true);
+});
+
+// The same as a property: two devices start from one chat; each deletes (cutChat) and asks at random; their copies are
+// merged both ways, with the base and without it. Every text is different, so a message is known by its text.
+function rng(seed) { let s = Math.imul(seed, 2654435761) >>> 0 || 1; const f = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; for (let i = 0; i < 8; i++) f(); return f; }
+test('deletes and questions on two devices at random: nothing deleted comes back, nothing else is lost, a merge made again changes nothing', async () => {
+  const r = await rules(), { cutChat } = await cutLib(), bad = [];
+  for (let seed = 1; seed <= 1000; seed++) {
+    const rand = rng(seed); let n = 0; const fresh = p => `${p}${seed}.${n++}`;
+    const base = [];
+    for (let i = Math.floor(rand() * 7); i > 0; i--) { base.push(msg('user', fresh('q'))); if (rand() < 0.9) base.push(msg('assistant', fresh('r'))); }
+    const start = chat(base), gone = new Set(), added = new Set();
+    const side = () => {
+      let c = copy(start);
+      for (let k = Math.floor(rand() * 5); k > 0; k--) {
+        if (rand() < 0.55 && c.messages.length) {
+          const x = cutChat(c, Math.floor(rand() * c.messages.length));
+          if (x.why) continue;
+          x.removed.forEach(m => gone.add(m.content[0].text)); c = { ...c, messages: x.messages, cut: x.cut };
+        } else {
+          const more = [msg('user', fresh('Q'))]; if (rand() < 0.85) more.push(msg('assistant', fresh('R')));
+          more.forEach(m => added.add(m.content[0].text)); c = { ...c, messages: [...c.messages, ...more] };
+        }
+      }
+      return c;
+    };
+    const a = side(), b = side();
+    const want = [...base.map(m => m.content[0].text), ...added].filter(t => !gone.has(t));
+    for (const [name, b0] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+      for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+        const out = r.mergeChat(b0, mine, theirs, CTX).chat, held = new Set(heldTexts(out));
+        const back = [...gone].filter(t => held.has(t)), lost = want.filter(t => !held.has(t));
+        const again = [mine, theirs].some(w => { const y = r.mergeChat(r.UNKNOWN, out, w, CTX).chat; return canonOf(textsOf(y)) !== canonOf(textsOf(out)) || canonOf([...new Set(heldTexts(y))].sort()) !== canonOf([...held].sort()); });
+        if (back.length || lost.length || again) bad.push({ seed, name, dir, back, lost, again });
+      }
+    }
+  }
+  same(bad.slice(0, 5), [], `${bad.length} failing merges`);
+});
+const canonOf = v => JSON.stringify(v);
+
+/* ---- texts that repeat ('yes', 'continue', 'OK.'): chat.cut counts the messages that mark alike ---- */
+
+// Two messages with the very same text after the very same message mark alike (cutMark). The cut counts them
+// ('p.s', 'p.s~2', core/cut.js cutChat), and a merge takes from the other copy at most as many messages of a mark as
+// it has copies: whole questions with their replies first, then replies alone, each with the nearest message before it
+// that can have stood there when it went. Before, one mark took every message that read the same where a deleted one
+// could have stood: a second lone question with the text of a deleted one (its reply had failed), or a second reply
+// just like a deleted one, went with it, and what the other device asked after them came out as versions.
+test('two lone questions with one text, the first deleted: the second stays, and so does what the other device asked on', async () => {
+  const start = chat([msg('user', 'About figs'), msg('assistant', 'Figs are sweet.'), msg('user', 'Is that so?'), msg('user', 'Is that so?')]);
+  const a = await deleteAt(start, 2);
+  same(textsOf(a), ['About figs', 'Figs are sweet.', 'Is that so?']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'And dates?'), msg('assistant', 'Dates are sweeter.')] };
+  await bothWays(start, a, b, ['About figs', 'Figs are sweet.', 'Is that so?', 'And dates?', 'Dates are sweeter.']);
+  // both of them deleted, one after the other: both go, there as well
+  const both = await deleteAt(start, 2, 2);
+  same(textsOf(both), ['About figs', 'Figs are sweet.']);
+  await bothWays(start, both, b, ['About figs', 'Figs are sweet.', 'And dates?', 'Dates are sweeter.']);
+});
+
+test('two replies that read the same, the first deleted: the second stays', async () => {
+  const start = chat([msg('user', 'Check the logs'), msg('assistant', 'Done.'), msg('assistant', 'Done.')]);
+  const a = await deleteAt(start, 1);
+  same(textsOf(a), ['Check the logs', 'Done.']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'Thanks'), msg('assistant', 'You are welcome.')] };
+  await bothWays(start, a, b, ['Check the logs', 'Done.', 'Thanks', 'You are welcome.']);
+});
+
+test('a message deleted after the other device took an earlier delete of one that marks alike: it goes there too', async () => {
+  const r = await rules();
+  const start = chat([msg('user', 'About figs'), msg('assistant', 'Figs are sweet.'), msg('user', 'yes'), msg('user', 'yes'), msg('user', 'And dates?')]);
+  const a1 = await deleteAt(start, 2);
+  // b has taken a's first delete (and asked on); then a deletes the second 'yes', which now stands where the first stood
+  const b = r.mergeChat(r.UNKNOWN, frozen(copy({ ...start, messages: [...start.messages, msg('assistant', 'Dates are sweeter.')] })), frozen(copy(a1)), CTX).chat;
+  same(textsOf(b), ['About figs', 'Figs are sweet.', 'yes', 'And dates?', 'Dates are sweeter.']);
+  const a = await deleteAt(a1, 2);
+  same(textsOf(a), ['About figs', 'Figs are sweet.', 'And dates?']);
+  for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+    same(textsOf(r.mergeChat(r.UNKNOWN, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat), ['About figs', 'Figs are sweet.', 'And dates?', 'Dates are sweeter.'], dir);
+  }
+});
+
+test('two pairs that read the same, the second deleted: the first stays, and what the other device asked on', async () => {
+  const start = chat([msg('user', 'yes'), msg('assistant', 'Done.'), msg('user', 'yes'), msg('assistant', 'Done.')]);
+  const a = await deleteAt(start, 2);
+  const b = { ...start, messages: [...start.messages, msg('user', 'Thanks')] };
+  await bothWays(start, a, b, ['yes', 'Done.', 'Thanks']);
+});
+
+// A stated limit (sync-rules.js, above markOf): a mark cannot tell apart two messages with the very same text after
+// messages with the very same text. Here the reply deleted is the second 'Done.' after a 'yes'; the first one, after the
+// first 'yes', is taken in its place. Nothing that stays is lost: the copy that still had the deleted reply then stands
+// beside the other as a version.
+test('a stated limit: a reply that reads like an earlier one, after a question that reads like the earlier one\'s, may come back as a version, and nothing else is lost', async () => {
+  const r = await rules();
+  const start = chat([msg('user', 'yes'), msg('assistant', 'Done.'), msg('assistant', 'More to do.'), msg('user', 'yes'), msg('assistant', 'Done.')]);
+  const a = await deleteAt(start, 4);
+  const b = { ...start, messages: [...start.messages, msg('user', 'Thanks')] };
+  for (const [name, base] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+    for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+      const held = heldTexts(r.mergeChat(base, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat);
+      for (const t of ['yes', 'Done.', 'More to do.', 'Thanks']) is(held.includes(t), true, `${name} ${dir}: ${t} stays`);
+    }
+  }
+});
+
+// The same as a property: texts repeat often; one device deletes at random, the other asks on. Which messages went is
+// known by a hidden id (mid) while they are deleted; the copies that are merged have no such id, as the page's messages
+// have none, so where two orders of the same texts read the same the result is right either way. What the merge gives
+// is checked as the person sees it: the texts of the chat as it should be, no version that keeps more, and the same
+// merge made again changes nothing; for a chat in which two messages read the same after messages that read the same
+// (the stated limit above) only that nothing which should stay is lost, in the chat or its versions.
+test('texts that repeat, deleted on one device while the other asks on: nothing deleted comes back, nothing else is lost', async () => {
+  const r = await rules(), { cutChat } = await cutLib(), bad = [];
+  const bare = list => list.map(({ mid: _m, ...m }) => m);
+  let limited = 0;
+  for (let seed = 1; seed <= 1500; seed++) {
+    const rand = rng(seed); let n = 0;
+    const one = role => { const t = rand() < 0.35 ? (role === 'user' ? ['continue', 'yes'] : ['OK.', 'Done.'])[Math.floor(rand() * 2)] : `${role[0]}${seed}.${n}`; return msg(role, t, { mid: 'm' + n++ }); };
+    const base = [];
+    for (let i = 1 + Math.floor(rand() * 7); i > 0; i--) { base.push(one('user')); for (let k = rand() < 0.85 ? 1 + Math.floor(rand() * 2) : 0; k > 0; k--) base.push(one('assistant')); }
+    const gone = new Set();
+    let a = copy(chat(base));
+    for (let k = 1 + Math.floor(rand() * 4); k > 0 && a.messages.length; k--) {
+      const x = cutChat(a, Math.floor(rand() * a.messages.length));
+      if (x.why) continue;
+      x.removed.forEach(m => gone.add(m.mid)); a = { ...a, messages: x.messages, cut: x.cut };
+    }
+    const more = [];
+    for (let k = Math.floor(rand() * 3); k > 0; k--) { more.push(one('user')); if (rand() < 0.8) more.push(one('assistant')); }
+    const want = textsOf({ messages: [...base, ...more].filter(m => !gone.has(m.mid)) });
+    const pairs = base.map((m, i) => canonOf([i ? base[i - 1].content[0].text : '', m.role, m.content[0].text]));
+    const alike = pairs.some((p, i) => pairs.indexOf(p) !== i);
+    if (alike) limited++;
+    const start = chat(bare(base)), A = { ...a, messages: bare(a.messages) }, B = chat(bare([...base, ...more]));
+    for (const [name, b0] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+      for (const [dir, mine, theirs] of [['a<-b', A, B], ['b<-a', B, A]]) {
+        const out = r.mergeChat(b0, mine, theirs, CTX).chat, got = textsOf(out), held = heldTexts(out);
+        const left = [...held], lost = want.filter(t => { const at = left.indexOf(t); if (at < 0) return true; left.splice(at, 1); return false; });
+        if (lost.length) { bad.push({ seed, name, dir, want, lost }); continue; }
+        if (alike) continue;
+        const again = [mine, theirs].some(w => canonOf(heldTexts(r.mergeChat(r.UNKNOWN, out, w, CTX).chat)) !== canonOf(held));
+        if (canonOf(got) !== canonOf(want) || canonOf(held) !== canonOf(want) || again) bad.push({ seed, name, dir, want, got, held, again });
+      }
+    }
+  }
+  same(bad.slice(0, 3), [], `${bad.length} failing merges`);
+  assert.ok(limited < 150, `${limited} chats of the limit: the property still checks most chats whole`);
+});

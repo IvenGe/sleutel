@@ -4,7 +4,7 @@ import { I } from './core/icons.js';
 import { isSmall } from './core/dom.js';
 import './core/storage.js';
 import './core/providers.js';
-import './core/app.js';
+import { app } from './core/app.js';
 import { placeServices, S } from './core/settings.js';
 import './features/setting-places.js';         // before any feature is loaded: their settings get the place they always had
 import './core/vault.js';
@@ -63,7 +63,7 @@ import { costsCommand, costsSettings } from './features/costs.js';
 import { tasksCommand, tasksSettings } from './features/tasks.js';
 import { shareCommand, sharesSettings } from './features/shares.js';
 import './sandbox/envs.js';
-import './sandbox/api.js';
+import { sbxLoad } from './sandbox/api.js';
 import './sandbox/risk.js';
 import './sandbox/tool.js';
 import { computerCommand, computerEntry, computerPill } from './sandbox/menu.js';
@@ -154,10 +154,10 @@ setSettingsPages([
     sections: [{ heading: 'Look', parts: [appearanceSettings] }, { heading: 'Accessibility', parts: [accessibilitySettings] }] },
   { id: 'voice', group: APP, label: 'Voice', icon: I.speaker, desc: 'Reading aloud, speech to text',
     intro: 'Reading replies aloud, and speaking instead of typing.',
-    sections: [{ heading: null, parts: [voiceSettings] }] },
+    sections: [{ heading: null, titles: [['Reading aloud', 'ss-voiceRead'], ['Speech to text', 'ss-voiceSpeech']], parts: [voiceSettings] }] },
   { id: 'notify', group: APP, label: 'Notifications', icon: I.bell, desc: 'Replies, approvals, task results',
     intro: 'Messages from Sleutel while it is open in another tab or window. Set per device.',
-    sections: [{ heading: null, parts: [notifySettings] }] },
+    sections: [{ heading: null, titles: [['This browser', 'ss-notifyBrowser'], ['Notify me when', 'ss-notifyWhen'], ['What they show', 'ss-notifyWhat']], parts: [notifySettings] }] },
   { id: 'prompts', group: APP, label: 'Prompts & commands', icon: I.slashIco, desc: 'Your prompts, commands, shortcuts', index: true,
     intro: 'Your own / prompts, the built-in commands, and the keyboard shortcuts.',
     sections: [{ heading: 'Your prompts', parts: [promptsSettings] }, { heading: 'Commands', parts: [commandsSettings] }, { heading: 'Keyboard shortcuts', parts: [shortcutsSettings] }] },
@@ -171,23 +171,25 @@ setSettingsPages([
       { heading: 'Pictures', parts: [picturesSettings] }, { heading: 'Computer', parts: [computerToolSettings] }] },
   { id: 'modes', group: AI, label: 'Modes', icon: I.agents, desc: 'Work plan, multi-agent, compare, save tokens, mask', index: true,
     intro: 'Ways of answering. These are the same switches as in the + menu. What you turn on stays on for every chat.',
-    sections: [{ heading: 'Work plan', parts: [planSettings] }, { heading: 'Multi-agent', parts: [councilSettings] }, { heading: 'Compare models', parts: [compareSettings] },
+    sections: [{ heading: 'Work plan', parts: [planSettings] }, { heading: 'Multi-agent', titles: [['Agents', 'ss-councilAgents'], ['AI services', 'ss-councilServices']], parts: [councilSettings] }, { heading: 'Compare models', parts: [compareSettings] },
       { heading: 'Save tokens', parts: [saveTokensSettings] }, { heading: 'Privacy mask', parts: [maskSettings] }] },
   { id: 'usage', group: AI, label: 'Usage & costs', icon: I.coin, desc: 'What your use costs',
     intro: 'What your use of the AI services costs, by estimate.',
     sections: [{ heading: null, parts: [costsSettings] }] },
   { id: 'computer', group: AUTO, label: 'Computer', icon: I.terminal, desc: 'Sandbox, environments, agent programs', index: true,
     intro: 'The Linux sandbox where Sleutel runs commands: its environments, when it asks you, and what runs on the server.',
-    sections: [{ heading: null, parts: [sandboxSettings] }, { heading: 'Agent programs', parts: [agentsSettings] }] },
+    sections: [{ heading: null, titles: [['Computer', 'ss-sbxComputer'], ['Environments', 'ss-sbxEnvs', () => SYNC.on()], ['Running now', 'ss-sbxRunning', () => SYNC.on()]], parts: [sandboxSettings] },
+      { heading: 'Agent programs', parts: [agentsSettings] }] },
   { id: 'tasks', group: AUTO, label: 'Scheduled tasks', icon: I.clock, desc: 'Prompts that run at a set time',
     intro: 'What Sleutel does on the server at a set time, also when your devices are off.',
     sections: [{ heading: 'Tasks', parts: [tasksSettings] }] },
   { id: 'security', group: DATA, label: 'Security', icon: I.shield, desc: 'Encryption and locking',
     intro: 'Encryption with your passphrase, and locking Sleutel.',
-    sections: [{ heading: 'Encryption', parts: ['lockRow'] }, { heading: 'Locking', parts: [idleSettings] }] },
+    sections: [{ heading: 'Encryption', parts: ['lockRow'] }, { heading: 'Locking', parts: [idleSettings], when: () => !!S.lock }] },
   { id: 'vault', group: DATA, label: 'Passwords & keys', icon: I.lock, desc: 'Keys, sandbox secrets, saved passwords', index: true,
     intro: 'Every key and password Sleutel keeps, in one place. Never sent to an AI service.',
-    sections: [{ heading: null, parts: [vaultSettings] }, { heading: 'Sandbox secrets', parts: [secretsSettings] }, { heading: null, parts: [passwordsSettings] },
+    sections: [{ heading: null, titles: [['Keys Sleutel uses', 'ss-vaultKeys']], parts: [vaultSettings] }, { heading: 'Sandbox secrets', parts: [secretsSettings] },
+      { heading: null, titles: [['Saved passwords', 'ss-vaultItems'], ['Safety', 'ss-vaultSafety']], parts: [passwordsSettings] },
       { heading: 'Move to and from other password managers', parts: [vaultMoveSettings] }] },
   { id: 'data', group: DATA, label: 'Data controls', icon: I.archive, desc: 'Shared links, archive, export, delete',
     intro: 'Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.',
@@ -196,7 +198,8 @@ setSettingsPages([
       { heading: 'Your chats', parts: ['exportBtn'] }, { heading: 'Deleted chats', parts: [trashSettings] }] },
   { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
     intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
-    sections: [{ heading: null, parts: [storageSettings] }] },
+    sections: [{ heading: null, titles: [['This browser', 'ss-storBrowser'], ['What takes the space', 'ss-storParts'], ['Largest chats', 'ss-storLargest', () => app.chats.some(c => !c.private)],
+      ['On the server', 'ss-storServer', () => !!SYNC.account()]], parts: [storageSettings] }] },
   { id: 'account', group: DATA, label: 'Account', icon: I.globe, desc: 'E-mail, sync, sign out', when: () => SYNC.on(),
     intro: 'Your account and sync between devices.',
     sections: [{ heading: 'Account', parts: ['acctField'] }] },
@@ -216,6 +219,7 @@ import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setQuestionClasses, setQuestionFiles, setReplyAfter, setReplyParts } from './ui/message.js';
 import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, questionFiles, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { deleteMessage } from './ui/message-delete.js';
 import { askCloud } from './features/save-tokens.js';
 import { planStepClass, unlessPlanStep } from './features/plan.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
@@ -226,6 +230,7 @@ import { comparePart } from './features/compare.js';
 import { pythonBlock } from './features/python.js';
 import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
 import { setChatMenu, setListTop } from './ui/sidebar.js';
+import { setWelcome } from './ui/welcome.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
 import { projectsPart } from './features/projects.js';
 import { linksNote, shareEntries } from './features/shares.js';
@@ -235,8 +240,8 @@ setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added t
 setQuestionClasses([planStepClass]);            // what marks a question as one of a kind
 setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
 setMessageActions({                             // the row under a message, left to right
-  user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, versionSwitch],
-  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
+  user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, deleteMessage, versionSwitch],
+  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, deleteMessage, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own
@@ -247,6 +252,7 @@ setReplyAfter([comparePart]);                   // after the row of buttons unde
 // messages lose the answers of Compare models.
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen', 'computers', 'envId', 'computersAt'], drop: ['compare'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
+setWelcome({ starters: [filesEntry, projectEntry, computerEntry], sandbox: sbxLoad });     // the welcome of an account without chats: what it starts with
 setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, maskPanelEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----

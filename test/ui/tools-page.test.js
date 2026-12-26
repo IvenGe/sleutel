@@ -515,7 +515,8 @@ test('Use and Run after Settings asked about a key typed and not saved: the focu
 // Ctrl+, opens Settings: General on a computer, the list of pages on a phone (here a service is ready: settings-doors.test.js
 // has Ctrl+, on a first visit, which opens the key field). Behind an open dialog it does nothing.
 test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
-  const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats', 'Ctrl+K'], ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
+  // Ctrl+K opens the palette since UX-FEATURES (ui/palette.js), which finds chats, actions and settings.
+  const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats, actions and settings', 'Ctrl+K'], ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
     ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Undo a delete', 'Ctrl+Z while it says Undo'], ['Jump to the latest message', 'Ctrl+End'],
     ['Stop the reply that is being written', 'Esc (in the message box)'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands', '/ at the start of the message box'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],

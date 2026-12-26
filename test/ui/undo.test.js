@@ -155,7 +155,8 @@ test('a skill deleted in Settings › Tools goes at once, without a question, an
   assert.deepEqual(await seenUnder(BETA), ['Jan Vermeulen']);
   await closeIt();
   assert.equal((await toastNow()).on, false);
-  assert.equal(await seenUnder(BETA), null, 'the names found in the deleted skill go with the delete');
+  // They go once the round that the delete asks for shows that it stays gone (another device may bring it back).
+  await until(async () => (await seenUnder(BETA)) === null, 'the names found in the deleted skill to go with the delete');
   await until(async () => { await S(() => window.__sl.sync.push()); return !(await onServer('skills')).includes('beta'); }, 'the delete on the server');
   assert.deepEqual(await onServer('skills'), ['alpha', 'gamma']);
 });
@@ -223,7 +224,8 @@ test('a remembered fact deleted in its row or its editor goes at once, with Undo
   await deletedWith('Forgotten', () => page.click('#memDelete-m1'));
   await noSaveGoes('nothing went while it could be undone');
   await closeIt();
-  assert.equal(await seenUnder(ELS), null);
+  // They go once the round that the delete asks for shows that it stays gone (another device may bring it back).
+  await until(async () => (await seenUnder(ELS)) === null, 'the names found in the fact to go with it');
   await until(async () => { await S(() => window.__sl.sync.push()); return !(await onServer('memory')).includes('m1'); }, 'the delete of the fact on the server');
   await closeSettings();
 });
@@ -292,7 +294,8 @@ test('another toast or a question ends the Undo, and the delete is made', async 
   await deletedWith('Skill deleted', () => fromMenu('Beta', 'Delete'));
   await page.evaluate(async () => (await import('/app/ui/toast.js')).toast('Copied'));
   assert.deepEqual(await toastNow(), { on: true, role: 'status', text: 'Copied', buttons: [], undo: null });
-  assert.equal(await seenUnder(BETA), null, 'the delete was made');
+  // The delete was made: the names found in the skill go once the round it asks for has ended.
+  await until(async () => (await seenUnder(BETA)) === null, 'the delete to be made');
   await page.keyboard.press('Control+z');
   assert.deepEqual(await idsHere('skills'), ['alpha', 'gamma'], 'nothing left to undo');
   await until(async () => { await S(() => window.__sl.sync.push()); return !(await onServer('skills')).includes('beta'); }, 'the delete on the server');
@@ -561,6 +564,23 @@ test('Delete or Backspace on a row of the list deletes the chat at once, with Un
   assert.equal(await holds('ux-walnut-2'), true); assert.equal(await holds('ux-walnut-3'), true);
 });
 
+test('Undo pressed in Settings, for a chat deleted from its row before, gives the focus back to where it came from in Settings', async () => {
+  await chatsHere([['ux-sorrel', 'Sorrel soup']]);
+  await page.fill('#search', 'Sorrel');
+  await page.waitForFunction(() => document.querySelectorAll('#chatList .chat-link[data-key^="chat:"]').length === 1);
+  await page.focus('#chatList [data-key="chat:ux-sorrel"]');
+  await deletedWith('Chat deleted', () => page.keyboard.press('Delete'));
+  try {
+    // Settings opens over the row, which is out of reach behind it; Tab in Settings comes to the toast that stands in it.
+    await settingsPage('look', '#tab-look');
+    await page.focus('#tab-look');
+    await page.focus('#toast .toast-undo');
+    await page.keyboard.press('Enter');
+    await until(() => S(() => window.__sl.app.chats.some(c => c.id === 'ux-sorrel')), 'the chat back');
+    await keyIs('tab-look', 'the focus is where it came to the toast from');
+  } finally { await closeSettings(); await page.fill('#search', ''); }
+});
+
 test('a project deleted from its menu or its editor goes at once with Undo; its chats and files stay as they are until the delete is made', async () => {
   const TEXT = 'Garden plans\nWrite every letter for Piet Janssens.', PIET = markOf(TEXT);
   await S(() => { const sl = window.__sl; sl.projects.push({ id: 'ux-garden', name: 'Garden plans', instructions: 'Write every letter for Piet Janssens.' }, { id: 'ux-kitchen', name: 'Kitchen' }); sl.saveProjects(); sl.renderAll(); });
@@ -598,7 +618,8 @@ test('a project deleted from its menu or its editor goes at once with Undo; its 
   await page.waitForFunction(() => !document.getElementById('editor').open);
   assert.deepEqual(asks, []);
   await closeIt();
-  assert.equal(await seenUnder(PIET), null, 'the names found in it went with the delete');
+  // They go once the round that the delete asks for shows that it stays gone (another device may bring it back).
+  await until(async () => (await seenUnder(PIET)) === null, 'the names found in it to go with the delete');
   await until(async () => { await S(() => window.__sl.sync.push()); const s = await probe.serverCopy(app);
     return !((s.projects || {}).data || []).some(p => p.id === 'ux-garden') && ['ux-bed-1', 'ux-bed-2'].every(id => !(s.chats.find(c => c.id === id) || {}).data?.projectId); }, 'the delete of the project on the server');
   await until(() => asks.includes('DELETE /api/kb/' + kb[0]), 'the delete of its file');
@@ -715,6 +736,76 @@ test('a project that another device changed while its delete could be undone com
   });
 });
 
+// The same in the usual order: this page has not pulled the other device's change when the delete is made (it pulls every
+// half minute, and the Undo lasts 8 s). The round the delete asks for meets the newer copy on the server and merges it,
+// and the edit outweighs the delete: the project comes back, so the delete takes nothing along, not before that round
+// either.
+test('a project changed on another device while its delete could be undone comes back whole also when this page had not pulled that change yet', async () => {
+  const kb = await projectWithFile(S, 'ux-ditch', 'Ditch', () => S(() => window.__sl.sync.push()));
+  const DITCH = markOf('Ditch\nPlans for Ditch');
+  await chatsHere([['ux-ditch-1', 'Reed row']]);
+  await S(m => { const sl = window.__sl; sl.app.chats.find(c => c.id === 'ux-ditch-1').projectId = 'ux-ditch'; sl.S.maskSeen = { ...(sl.S.maskSeen || {}), [m]: ['Piet Janssens'] }; sl.saveChats(); sl.saveSettings(); sl.renderAll(); }, DITCH);
+  await until(async () => { await S(() => window.__sl.sync.push()); return ((await probe.serverCopy(app)).chats.find(c => c.id === 'ux-ditch-1') || {}).data?.projectId === 'ux-ditch'; }, 'the chat in the project on the server');
+  asks.length = 0;
+  await deletedWith('Project deleted', () => rowMenu('Ditch', 'Delete project'));
+  await page.hover('#toast');
+  const now = await S(() => Date.now()), data = structuredClone(((await probe.serverCopy(app)).projects || {}).data || []);
+  data.forEach(p => { if (p.id === 'ux-ditch') { p.name = 'Ditch, renamed on the phone'; p.updatedAt = now + 5; } });
+  await probe.asDevice(app, 'phone').projects(data);
+  assert.equal(await S(() => window.__sl.projects.some(p => p.id === 'ux-ditch')), false, 'this page has not pulled the change');
+  await closeIt();
+  for (let i = 0; i < 3; i++) { await S(() => window.__sl.sync.push()); await S(() => window.__sl.sync.pull()); await sleep(300); }
+  const server = await probe.serverCopy(app);
+  assert.deepEqual({
+    here: await S(() => { const p = window.__sl.projects.find(x => x.id === 'ux-ditch'); return p ? [p.name, (p.kb || []).map(d => d.id)] : null; }),
+    onServer: (((server.projects || {}).data || []).find(p => p.id === 'ux-ditch') || {}).name || null,
+    fileOnServer: await kbOnServer(kb),
+    fileHere: await S(async id => ((await (await import('/app/features/kb.js')).kbHeld()) || []).includes(id), kb),
+    asked: asks.filter(a => a.startsWith('DELETE ')),
+    chatHere: await S(() => (window.__sl.app.chats.find(c => c.id === 'ux-ditch-1') || {}).projectId || null),
+    chatOnServer: ((server.chats.find(c => c.id === 'ux-ditch-1') || {}).data || {}).projectId || null,
+    names: await seenUnder(DITCH),
+  }, {
+    here: ['Ditch, renamed on the phone', [kb]], onServer: 'Ditch, renamed on the phone', fileOnServer: true, fileHere: true, asked: [],
+    chatHere: 'ux-ditch', chatOnServer: 'ux-ditch', names: ['Piet Janssens'],
+  });
+});
+
+// A skill and a remembered fact work the same way: one that another device changed while its delete here could be
+// undone comes back by the merge of the settings, so the names found in it stay with it.
+const ELS_X = markOf('My sister is Els Peeters.');
+async function changedMeanwhile(set, mark) {
+  await settle({ ...set, maskSeen: { [mark]: ['Someone Named'] } });
+  await until(async () => { const s = await probe.settingsOnServer(app); return !!(s && s.maskSeen && s.maskSeen[mark]); }, 'the names on the server');
+}
+const rounds = async () => { for (let i = 0; i < 3; i++) { await S(() => window.__sl.sync.push()); await S(() => window.__sl.sync.pull()); await sleep(300); } };
+test('a skill changed on another device while its delete could be undone comes back with the names found in it', async () => {
+  await changedMeanwhile({ skills: SKILLS }, BETA);
+  await settingsPage('tools', '#setSkills .pn-row');
+  await deletedWith('Skill deleted', () => fromMenu('Beta', 'Delete'));
+  await page.hover('#toast');
+  // The phone switches it off meanwhile: its text stays as it was.
+  await probe.asDevice(app, 'phone').editSettings(d => { d.skills.find(k => k.id === 'beta').on = false; });
+  await closeIt();
+  await rounds();
+  assert.deepEqual({ here: await idsHere('skills'), onServer: await onServer('skills'), names: await seenUnder(BETA) },
+    { here: ['alpha', 'beta', 'gamma'], onServer: ['alpha', 'beta', 'gamma'], names: ['Someone Named'] });
+  await closeSettings();
+});
+test('a remembered fact changed on another device while its delete could be undone comes back with the names found in it', async () => {
+  await changedMeanwhile({ memory: { on: true, items: [{ id: 'mx', text: 'My sister is Els Peeters.', at: 1000 }] } }, ELS_X);
+  await settingsPage('personal', '#setMemory .mem-row');
+  await deletedWith('Forgotten', () => page.click('#memDelete-mx'));
+  await page.hover('#toast');
+  // The phone changes it meanwhile (when it was noted); its text stays as it was.
+  await probe.asDevice(app, 'phone').editSettings(d => { d.memory.items.find(x => x.id === 'mx').at = 2000; });
+  await closeIt();
+  await rounds();
+  assert.deepEqual({ here: await idsHere('memory'), onServer: await onServer('memory'), names: await seenUnder(ELS_X) },
+    { here: ['mx'], onServer: ['mx'], names: ['Someone Named'] });
+  await closeSettings();
+});
+
 test('on a phone Undo and Close are at least 40 px high', async () => {
   const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
   try {
@@ -724,6 +815,26 @@ test('on a phone Undo and Close are at least 40 px high', async () => {
     for (const [name, h, w] of sizes) assert.ok(h >= 40 && w >= 40, `${name} is ${w}x${h}`);
     assert.equal(await phone.page.evaluate(() => document.getElementById('toast').getAttribute('role')), 'status');
     await phone.sl(async () => (await import('/app/ui/toast.js')).endUndo());
+  } finally { await phone.close(); }
+});
+
+test('on a phone the toast that offers Undo lets a tap through to the button of the chat menu under it; Undo and Close take theirs', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    // A chat is open, so that the top bar shows its title, the button of its menu.
+    await phone.sl(() => { const sl = window.__sl, now = Date.now(); sl.app.chats.unshift({ id: 'ux-phone-top', title: 'Rhubarb', titled: true, pinned: false, createdAt: now, updatedAt: now,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'About rhubarb' }] }] }); sl.saveChats(); sl.openChat('ux-phone-top'); });
+    await phone.page.waitForFunction(() => document.getElementById('topTitleBtn').getClientRects().length > 0);
+    await phone.sl(async () => { (await import('/app/ui/toast.js')).undoable('Skill deleted', () => {}, () => {}, () => {}); });
+    await phone.page.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0);
+    const hit = await phone.page.evaluate(() => {
+      const at = n => { const r = n.getBoundingClientRect(); const x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return x && (x.closest('#toast button') ? 'toast ' + x.closest('button').textContent.trim() || 'toast button' : x.closest('#toast') ? 'toast' : x.closest('#topTitleBtn') ? 'topTitleBtn' : x.id || x.tagName); };
+      const t = document.getElementById('toast').getBoundingClientRect(), b = document.getElementById('topTitleBtn').getBoundingClientRect();
+      return { overlaps: t.bottom > b.top && t.top < b.bottom && t.right > b.left && t.left < b.right, title: at(document.getElementById('topTitleBtn')),
+        undo: at(document.querySelector('#toast .toast-undo')), close: !!document.elementFromPoint(...(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector('#toast .toast-x').getBoundingClientRect())).closest('.toast-x') };
+    });
+    assert.deepEqual(hit, { overlaps: true, title: 'topTitleBtn', undo: 'toast Undo', close: true });
+    await phone.sl(async () => { (await import('/app/ui/toast.js')).endUndo(); const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => c.id !== 'ux-phone-top'); sl.saveChats(); });
   } finally { await phone.close(); }
 });
 

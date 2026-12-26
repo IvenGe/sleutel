@@ -13,7 +13,11 @@ import { sectionHead } from './controls.js';
 //   desc      what is on the page, in a few words: its second line in the list of pages on a phone
 //   index     true for a long page: a list of its sections ('On this page') in the rail, and on a phone above the page
 //   when      a function: the page and its button are left out as long as it gives false
-//   sections  from top to bottom, each { heading, desc, parts }; heading is null for a box that draws its own sections.
+//   sections  from top to bottom, each { heading, desc, parts, titles, when }; heading is null for a box that draws its
+//             own sections. titles: the headings the boxes of the section draw themselves (ui/controls.js
+//             settingSection), each [title, the id of the heading, when] (when, a function, may leave one out), so that
+//             they are known before the page is ever drawn (settingsIndex, and the ways to them: pageWith). when: a
+//             function: the section is left out while it gives false.
 //             A part is one of
 //               'fName'                       a block of the dialog: the one marked data-part around the element
 //                                             with that id (else its field)
@@ -203,7 +207,7 @@ function paintSections(page) {
     const box = p.fill && $(p.box);
     return !!box && (filling.has(box) || holdsSomething(box));
   };
-  page.sections.forEach(s => { s.node.hidden = !s.parts.some(shows); });
+  page.sections.forEach(s => { s.node.hidden = (!!s.when && !s.when()) || !s.parts.some(shows); });
 }
 
 // Shows one page: the pages that have no place right now are left out first, then the page is marked in the rail, put
@@ -341,12 +345,22 @@ export function pageWith(target) {
   const id = typeof target === 'string' ? target : node && node.id, part = id && holder(id);
   return part ? part.page.id : undefined;
 }
-// The box (and its section and page) that says it draws the element with this id.
+// The box (and its section and page) that says it draws the element with this id, or a heading of it (titles).
 function holder(id) {
-  for (const page of pages) for (const s of page.sections) for (const p of s.parts) {
-    if (p.box === id || (p.holds || []).some(h => typeof h === 'string' ? h === id : h.test(id))) return { page, section: s, part: p };
+  for (const page of pages) for (const s of page.sections) {
+    for (const p of s.parts) if (p.box === id || (p.holds || []).some(h => typeof h === 'string' ? h === id : h.test(id))) return { page, section: s, part: p };
+    if ((s.titles || []).some(t => t[1] === id)) return { page, section: s, part: s.parts.find(p => p.box) || s.parts[0] };
   }
   return null;
+}
+// What Settings holds now, for a search over it (ui/palette.js): the pages that show, in the order of the rail, each
+// with the sections it shows, [{ id, label, sections: [{ title, to }] }] (to: the id of its heading, for
+// openSettingsAt). A section's own heading and the headings its boxes draw, known also before the page was ever drawn.
+export function settingsIndex() {
+  const on = x => !x.when || x.when();
+  return pages.filter(on).map(page => ({ id: page.id, label: page.label, sections: page.sections.filter(on).flatMap(s => [
+    ...(s.heading ? [{ title: s.heading, to: 'ss-' + s.parts[0].name }] : []),
+    ...(s.titles || []).filter(([, , when]) => !when || when()).map(([title, to]) => ({ title, to }))]) }));
 }
 // Opens Settings at a part: on its page, once that page is filled, the part is brought into view, its first control
 // gets the focus and its row is marked for a moment. A part that is not there gives way to its section, and that to

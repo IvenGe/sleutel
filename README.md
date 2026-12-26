@@ -1061,6 +1061,6 @@ that need the internet; `SLEUTEL_E2E=slow` runs the three-minute test of the cle
 
 ## Keyboard shortcuts
 
-Press `?` or `Ctrl+/` in the app for the list: `Ctrl+Shift+O` new chat, `Ctrl+K` search, `Ctrl+B` sidebar,
+Press `?` or `Ctrl+/` in the app for the list: `Ctrl+Shift+O` new chat, `Ctrl+K` search chats, actions and settings, `Ctrl+B` sidebar,
 `Ctrl+U` attach, `Ctrl+Shift+;` copy last reply, `Ctrl+Shift+E` edit last message, `Ctrl+End` jump to latest,
 `Esc` (in the message box) stops a reply.

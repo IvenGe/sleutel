@@ -312,9 +312,9 @@ async function lockNow() {
   // that comes after the lock changes nothing here (core/sync.js routeJob).
   if (routing) await Promise.race([routing.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   if (lockState() !== 'on') { paintLock(); return; }
-  // A delete that waits for its Undo is made first, while unlocked: what it takes along (the names the mask found in the
-  // deleted text) goes from the settings before they are sealed (ui/toast.js).
-  endUndo();
+  // A delete that waits for its Undo is made first, while unlocked, and at once: what it takes along (the names the mask
+  // found in the deleted text) goes from the settings before they are sealed (ui/toast.js).
+  endUndo(true);
   stopIdle();
   const stored = await lockVault();
   // Not stored, and the key back (core/vault.js): Sleutel stays unlocked, and a round that met the key gone goes on. A

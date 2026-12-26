@@ -5,7 +5,7 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
 import { forgetSeen } from './mask.js';
-import { toast, undoable } from '../ui/toast.js';
+import { afterRound, toast, undoable } from '../ui/toast.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -48,7 +48,8 @@ function editSkill(k) {
 }
 // Delete takes the skill out at once, with Undo in the toast (ui/toast.js); the editor it came from closes. Undo puts it
 // back in its place. Until the delete is made (its Undo is over) the settings that go to the server keep it
-// (SYNC.holdDoc), and the names the privacy mask found in it stay; then they go. In Settings the focus goes to the skill
+// (SYNC.holdDoc), and the names the privacy mask found in it stay; then they go, unless the merge of the round that the
+// delete asks for brought it back (another device changed it meanwhile). In Settings the focus goes to the skill
 // that takes its place in the list, or the one before, or else to New skill; after Undo to the skill's own ⋯.
 function deleteSkill(k) {
   const x = find(k); if (!x) { refreshPart(BOX); return GONE; }
@@ -64,9 +65,11 @@ function deleteSkill(k) {
     if ($('settings').open) keepFocus(homeOf(x));
     const drawn = changed(); release();
     return drawn;
-  }, () => {
-    if (forgetSeen([skillText(x)])) saveSettings();
+  }, atOnce => {
     release();
+    // The names found in it go with it, once the round its release asks for shows that it stays gone (ui/toast.js
+    // afterRound): one that another device changed meanwhile comes back by the merge of the settings, with its names.
+    afterRound(atOnce, how => { if (how !== 'locked' && !S.skills.some(same(x)) && forgetSeen([skillText(x)])) saveSettings(); });
   });
 }
 // The line of the + menu that opens the list of skills. It says how many are on.

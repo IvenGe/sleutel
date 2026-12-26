@@ -1,10 +1,11 @@
 'use strict';
 // The start of the page: every module loads, main.js wires what the page needs, and nothing logs an error, on a
-// computer and on a phone. With a Sleutel of its own (see lib.js):
+// computer and on a phone; and the welcome of an account without chats (ui/welcome.js). With a Sleutel of its own (see
+// lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/start.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 
 let app;
 before(async () => { app = await stack(); });
@@ -47,4 +48,114 @@ test('the page starts without a page error and wires everything, on a computer a
       assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), [], phone ? 'on a phone' : 'on a computer');
     } finally { await ui.close(); }
   }
+});
+
+/* ================= the welcome of an account without chats (ui/welcome.js) ================= */
+// Every tab below is opened with the welcome (lib.js hides it for every other test). They run in this order: the account
+// has no chat until the third one sends a message, and the last two need that chat.
+
+// What the welcome shows: where it stands, its sentences and its buttons; null when it is not there.
+const welcome = p => p.evaluate(() => {
+  const w = document.getElementById('welcome');
+  if (!w) return null;
+  const hide = w.querySelector('button[aria-label="Hide the welcome"]');
+  return { inHome: !!w.parentElement && w.parentElement.id === 'home', afterSub: !!w.previousElementSibling && w.previousElementSibling.id === 'homeSub',
+    shown: w.getClientRects().length > 0, text: [...w.querySelectorAll('p')].map(x => x.textContent), buttons: [...w.querySelectorAll('button')].map(b => b.textContent.trim()), hide: hide && hide.textContent };
+});
+const account = p => p.evaluate(() => localStorage.getItem('sleutel.account'));
+
+test('an account without chats is welcomed under the greeting: where its chats are kept, and what to start with', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    // Computer only where the server has the sandbox (it says so when asked: the page asks once it is signed in).
+    const want = ['Add files or photos', 'Add to project', ...(app.sandbox ? ['Computer'] : []), 'Install as an app', 'Hide'];
+    await p.waitForFunction(n => { const w = document.getElementById('welcome'); return !!w && w.querySelectorAll('button').length === n; }, want.length);
+    assert.deepEqual(await welcome(p), { inHome: true, afterSub: true, shown: true,
+      text: [`Your chats are kept on this Sleutel server, signed in as ${app.email}.`, 'Start with:'], buttons: want, hide: 'Hide' });
+    // Shift+Tab from the message box reaches its buttons, the last one first.
+    await p.focus('#input');
+    const met = [];
+    for (let i = 0; i < want.length; i++) {
+      await p.keyboard.press('Shift+Tab');
+      met.push(await p.evaluate(() => { const a = document.activeElement; return a.closest('#welcome') ? a.textContent.trim() : a.id || a.tagName; }));
+    }
+    assert.deepEqual(met, want.slice().reverse());
+    assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []);
+  } finally { await ui.close(); }
+});
+
+test('a starter that opens a menu says so, and Esc in its menu gives the focus back to that starter', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    await p.waitForSelector('#welcome');
+    const popups = await p.$$eval('#welcome .welcome-btn', bs => bs.map(b => [b.textContent.trim(), b.getAttribute('aria-haspopup')]));
+    assert.deepEqual(popups.find(([t]) => t === 'Add to project'), ['Add to project', 'menu']);
+    assert.deepEqual(popups.find(([t]) => t === 'Add files or photos'), ['Add files or photos', null]);
+    assert.deepEqual(popups.find(([t]) => t === 'Install as an app'), ['Install as an app', null]);
+    const starter = p.locator('#welcome .welcome-btn', { hasText: 'Add to project' });
+    await starter.focus(); await p.keyboard.press('Enter');
+    await p.waitForSelector('.menu');
+    await p.waitForFunction(() => document.activeElement && !!document.activeElement.closest('.menu'));
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.menu'));
+    assert.equal(await p.evaluate(() => { const a = document.activeElement; return a && a.closest('#welcome') ? a.textContent.trim() : a && (a.id || a.tagName); }), 'Add to project');
+  } finally { await ui.close(); }
+});
+
+test('Hide takes the welcome away, the focus goes to the message box, and a reload keeps it away', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    await p.waitForSelector('#welcome');
+    await p.click('#welcome button[aria-label="Hide the welcome"]');
+    await p.waitForFunction(() => !document.getElementById('welcome'));
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'input');
+    const acct = await account(p);
+    assert.equal(await p.evaluate(a => localStorage.getItem('sleutel.u.' + a + '.welcome'), acct), 'hidden');
+    await ui.reload(); await sleep(400);
+    assert.equal(await welcome(p), null);
+  } finally { await ui.close(); }
+});
+
+test('after the first message and New chat the welcome is gone, also after a reload', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    await p.waitForSelector('#welcome');
+    await ui.say('say: Hello there'); await ui.reply(/Hello there/);
+    await p.click('#newChat');
+    await p.waitForFunction(() => document.getElementById('main').classList.contains('is-home'));
+    assert.equal(await welcome(p), null);
+    await ui.reload(); await sleep(400);
+    assert.equal(await welcome(p), null);
+  } finally { await ui.close(); }
+});
+
+test('a new device of an account that has a chat never shows the welcome, also while its first pull is under way', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    // The tab becomes a device as new: nothing of Sleutel in its storage. From the first paint on, over the reload of its
+    // sign-in, the welcome is watched, and the first pull of the account is held 2 s.
+    await ui.ctx.addInitScript(() => {
+      new MutationObserver(() => { const w = document.getElementById('welcome'); if (w && w.getClientRects().length) try { sessionStorage.setItem('welcomeSeen', '1'); } catch {} })
+        .observe(document, { childList: true, subtree: true, attributes: true });
+    });
+    let held = 0;
+    await ui.ctx.route(/\/api\/sync\?/, async r => { if (r.request().method() === 'GET' && !held++) await sleep(2000); await r.continue().catch(() => {}); });
+    await p.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+    await p.reload(); await ui.ready(); await sleep(400);
+    assert.ok(held > 0, 'the first pull was held');
+    assert.equal(await p.evaluate(() => window.__sl.chats.filter(c => !c.private).length), 1);
+    assert.deepEqual([await p.evaluate(() => sessionStorage.getItem('welcomeSeen')), await welcome(p)], [null, null]);
+  } finally { await ui.close(); }
+});
+
+test('a page without an account says its chats are kept in this browser', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    await ui.ctx.addInitScript(() => { try { localStorage.removeItem('sleutel.account'); } catch {} });
+    await ui.ctx.route(/\/api\/me(\?|$)/, r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found"}' }));
+    await p.reload();
+    await p.waitForFunction(() => document.getElementById('welcome'), null, { timeout: 30000 });
+    const w = await welcome(p);
+    assert.deepEqual([w.shown, w.text, w.buttons], [true, ['Your chats are kept in this browser.', 'Start with:'], ['Add files or photos', 'Add to project', 'Install as an app', 'Hide']]);
+  } finally { await ui.close(); }
 });
