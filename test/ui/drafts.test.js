@@ -2,9 +2,11 @@
 // Drafts of the message box (ui/drafts.js): what is typed and attached in a chat and not sent stays with that chat, and
 // with the chat not started yet, through a switch, New chat, a reload and a lock. A send takes it along; a private chat's
 // box is never kept anywhere; a chat deleted for good takes its draft, and the open chat deleted keeps its words in the
-// box (Undo brings them back with it); an archived chat keeps its own. Sealed while encryption is on, readable again once
-// it is off. Two tabs of a browser keep their own drafts, and what is typed in one box is never changed from the other.
-// A full storage keeps the chats first. Sign out says that what was not sent goes too. With a Sleutel of its own (see
+// box (Undo brings them back with it, and the new chat's own draft back to the new chat); an archived chat keeps its own.
+// Sealed while encryption is on, readable again once it is off, and never left readable when there is no room for them
+// sealed. Two tabs of a browser keep their own drafts, what is typed in one box is never changed from the other, and a
+// message sent from one tab is not left in the other's box. A full storage keeps the chats first, and the drafts held
+// meanwhile are kept. Sign out says that what was not sent goes too. With a Sleutel of its own (see
 // lib.js), on the shared runner as the other browser tests:
 //   SLEUTEL_RUNNER_URL=... SLEUTEL_RUNNER_TOKEN=... node --test --test-concurrency=1 test/ui/drafts.test.js
 // Seen failing at the base (f107c48), before ui/drafts.js: the box kept its words through every switch and lost its
@@ -272,6 +274,36 @@ test('Undo of a delete while chat B or a private chat is open keeps the words wh
   await freshNew();
 });
 
+// The open chat deleted while the new chat has a draft of its own: the box joins the two, and an Undo before anything was
+// typed puts each back where it was written (seen failing on the branch before the cure: the chat got both, and the new
+// chat's own words and file were gone from it).
+test('Undo of a delete puts the new chat\'s own draft back in the new chat', async () => {
+  await freshNew();
+  const N = await chatWith('november');
+  await page.click('#newChat'); await type('words of the new chat');
+  await page.setInputFiles('#file', { name: 'new-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('new notes') });
+  await page.locator('#chips .chip', { hasText: 'new-notes.txt' }).waitFor();
+  await openRow('say: november'); await type('words for november');
+  assert.deepEqual(await chips(), []);
+  await rowMenu('say: november', 'Delete');
+  assert.equal(await box(), 'words of the new chat\n\nwords for november', 'the start screen\'s box holds both');
+  assert.deepEqual(await chips(), ['new-notes.txt']);
+  await page.click('#toast .toast-undo');
+  assert.equal(await currentId(), N);
+  assert.equal(await box(), 'words for november', 'the chat has only its own words');
+  assert.deepEqual(await chips(), [], 'and not the new chat\'s file');
+  const s = await settled();
+  assert.equal(s.drafts[N].text, 'words for november');
+  assert.equal(s.drafts.new.text, 'words of the new chat');
+  assert.deepEqual(s.drafts.new.files.map(f => f.name), ['new-notes.txt']);
+  await page.click('#newChat');
+  assert.equal(await box(), 'words of the new chat', 'the new chat keeps the words written in it');
+  assert.deepEqual(await chips(), ['new-notes.txt'], 'and its file');
+  await page.click('#chips button[aria-label="Remove new-notes.txt"]'); await type('');
+  await openRow('say: november'); await type('');
+  await freshNew();
+});
+
 test('archiving the open chat keeps its words with it', async () => {
   await freshNew();
   await chatWith('india'); await type('archived words');
@@ -306,6 +338,48 @@ test('two tabs keep their own drafts', async () => {
   } finally { await p2.close(); }
 });
 
+// Typed in one tab and sent from another: the words are in the chat and not left in the first tab's box, to be written
+// back and sent twice; a file this browser could not keep, which the other tab never had, stays where it was attached.
+// Seen failing on the branch before the cure: the first tab's box still held the message, also after a reload.
+test('a message typed in one tab and sent from another is not left in the first tab\'s box', async () => {
+  const O = await chatWith('oscar');
+  const p2 = await ui.ctx.newPage();
+  const sendThere = async (words) => {
+    const n = app.model.requests.length;
+    await p2.click('#send');
+    await until('the reply in the other tab', () => p2.evaluate(() => !document.querySelector('#thread .live-dot') && document.querySelector('#send').getAttribute('aria-label') !== 'Stop reply'));
+    const sent = JSON.stringify(app.model.requests.slice(n).filter(r => r.body && r.body.messages).map(r => r.body.messages));
+    assert.ok(sent.includes(words), 'the other tab sent the words');
+    return sent;
+  };
+  try {
+    await p2.goto(app.url); await p2.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    await openRow('say: oscar'); await openRow('say: oscar', p2);
+    await type('say: typed here, sent there');
+    await until('the words in the other tab', async () => (await box(p2)) === 'say: typed here, sent there');
+    await sendThere('typed here, sent there');
+    await until('the box of this tab emptied', async () => (await box()) === '');
+    await sleep(800);
+    const s = await stored();
+    assert.ok(!s || !s.drafts || !(O in s.drafts), 'no draft is written back for the chat');
+    // A file too large to keep in this browser: the other tab gets the words and is told to add the file again.
+    await type('say: and a big file');
+    await page.setInputFiles('#file', { name: 'big.txt', mimeType: 'text/plain', buffer: Buffer.from('b'.repeat(1024 * 1024)) });
+    await page.locator('#chips .chip', { hasText: 'big.txt' }).waitFor();
+    await settled();
+    await openRow('say: alpha', p2); await openRow('say: oscar', p2);
+    assert.equal(await box(p2), 'say: and a big file');
+    const sent = await sendThere('and a big file');
+    assert.ok(!sent.includes('b'.repeat(1000)), 'without the file');
+    await until('the words gone from this tab\'s box', async () => (await box()) === '');
+    assert.deepEqual(await chips(), ['big.txt'], 'the file that was not sent stays');
+  } finally { await p2.close(); }
+  await ui.reload();
+  await openRow('say: oscar');
+  assert.equal(await box(), '', 'after a reload the box holds nothing that was sent');
+  await until('the file named', async () => (await toasts()).includes('big.txt was not kept with what you wrote here: add it again.'));
+});
+
 test('a full storage keeps the chats first', async () => {
   await chatWith('lima'); await type('kept while full');
   const L = await idOf('say: lima'), J = await idOf('say: juliet');
@@ -325,6 +399,42 @@ test('a full storage keeps the chats first', async () => {
   assert.equal((await settled()).drafts[L].text, 'kept while full', 'the drafts are written again');
 });
 
+// The storage refused the chats, so the drafts gave them their room and are held in this tab; another tab writes its own
+// draft into that room meanwhile: the drafts held here are not dropped for it, and are written again with it once there
+// is room. Seen failing on the branch before the cure: the draft of alpha was gone after a reload.
+test('drafts held while the storage is full are kept when another tab writes meanwhile', async () => {
+  await openRow('say: alpha'); await type('alpha while full');
+  await openRow('say: bravo'); await type('bravo while full');
+  const A = await idOf('say: alpha'), B = await idOf('say: bravo'), K = await idOf('say: kilo');
+  assert.equal((await settled()).drafts[A].text, 'alpha while full');
+  const p2 = await ui.ctx.newPage();
+  try {
+    await p2.goto(app.url); await p2.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    await page.evaluate(() => {
+      localStorage.removeItem('zz-test-filler');
+      let lo = 0, hi = 12e6;
+      while (hi - lo > 1000) { const mid = Math.floor((lo + hi) / 2); try { localStorage.setItem('zz-test-filler', 'x'.repeat(mid)); lo = mid; } catch { hi = mid; } }
+      localStorage.setItem('zz-test-filler', 'x'.repeat(lo));
+    });
+    await ui.sl(k => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === k); c.messages.push({ role: 'user', content: [{ type: 'text', text: 'w'.repeat(200000) }] }); c.updatedAt = Date.now(); sl.saveChats([k]); }, K);
+    assert.equal(await stored(), null, 'the drafts gave the chats their room');
+    await openRow('say: charlie', p2); await type('from the other tab', p2);
+    await until('the other tab\'s draft in the room', async () => { const s = await stored(); return !!s && !!s.drafts && Object.values(s.drafts).some(d => d.text === 'from the other tab'); });
+    await sleep(300);
+    await page.evaluate(() => localStorage.removeItem('zz-test-filler'));
+    await ui.sl(k => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === k); c.messages.pop(); c.updatedAt = Date.now(); sl.saveChats([k]); }, K);
+    const s = await settled();
+    assert.equal(s.drafts[A] && s.drafts[A].text, 'alpha while full', 'written again once there is room');
+    assert.equal(s.drafts[B] && s.drafts[B].text, 'bravo while full');
+    assert.ok(Object.values(s.drafts).some(d => d.text === 'from the other tab'), 'with the other tab\'s draft');
+  } finally { await page.evaluate(() => localStorage.removeItem('zz-test-filler')); await p2.close(); }
+  await ui.reload();
+  await openRow('say: alpha'); assert.equal(await box(), 'alpha while full'); await type('');
+  await openRow('say: bravo'); assert.equal(await box(), 'bravo while full'); await type('');
+  await openRow('say: charlie'); assert.equal(await box(), 'from the other tab'); await type('');
+  await settled();
+});
+
 test('turning encryption on seals what was written before; turning it off writes it readable', async () => {
   await openRow('say: alpha'); await type('before the lock');
   await settled();
@@ -335,6 +445,41 @@ test('turning encryption on seals what was written before; turning it off writes
   assert.ok(s.lock && s.iv && s.data && !s.drafts, 'sealed');
   await turnOff();
   await until('the draft readable again', async () => { const t = await stored(); return t && t.drafts && Object.values(t.drafts).some(d => d.text === 'before the lock'); });
+});
+
+// Encryption turned on while the storage has room for the vault but refuses the drafts sealed (a stand-in for a storage
+// that is nearly full: every write of the drafts sealed is refused): the words written before are not left readable,
+// neither while unlocked nor while locked, and they stay in the box. Seen failing on the branch before the cure: the
+// readable copy from before the lock stayed under the drafts key, also while locked.
+test('encryption turned on without room for the drafts sealed leaves no word of them readable', async () => {
+  await openRow('say: alpha'); await type('leak-words of alpha');
+  await settled();
+  assert.equal((await valuesWith('leak-words')).length, 1, 'readable before the lock, as it should be');
+  const refuse = on => page.evaluate(on => {
+    if (!window.__setItem) window.__setItem = Storage.prototype.setItem;
+    const set = window.__setItem;
+    Storage.prototype.setItem = on ? function (k, v) {
+      if (/\.drafts\.v1$/.test(k) && String(v).includes('"iv"')) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      return set.call(this, k, v);
+    } : set;
+  }, on);
+  await refuse(true);
+  try {
+    await encrypt();
+    await sleep(800);
+    assert.deepEqual(await valuesWith('leak-words'), [], 'no value holds the words while unlocked');
+    await security(); await press('Lock now');
+    await page.waitForFunction(() => document.getElementById('unlock').open, null, { timeout: 20000 });
+    assert.deepEqual(await valuesWith('leak-words'), [], 'nor while locked');
+    await unlock();
+    assert.equal(await box(), 'leak-words of alpha', 'the words are still in the box');
+  } finally { await refuse(false); }
+  // Room again: the next change is written sealed.
+  await type('leak-words of alpha, more');
+  await until('the draft sealed', async () => { const s = await stored(); return !!s && !!s.lock && !!s.data; });
+  assert.deepEqual(await valuesWith('leak-words'), []);
+  await type('');
+  await turnOff();
 });
 
 test('with encryption on the drafts are sealed', async () => {

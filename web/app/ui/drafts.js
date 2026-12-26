@@ -31,6 +31,13 @@ let shown, shownPrivate = '', filled = null, stale = false;
 // boxList: the list of files the box held when follow() last looked. A send gives the box a new one (chat/send.js submit);
 // the files still being read for the old one then come with the next message (app.reading: ui/attachments.js addFiles).
 let boxList = null;
+// joined: the box went to a key with a draft of its own and was joined with it (move): that draft as it was and the box's
+// own part, so that a move straight back with nothing typed since (Undo of a delete) puts each back where it was written.
+let joined = null;
+// wrote: the box as this tab last wrote it for the key it shows, and what the storage took of it (done, once written: the
+// text unless it was too long, and the blocks of the files kept). Another tab that drops that draft (it sent it, or took
+// it out of its box) takes the same out of this box when nothing was typed or attached here since (reread).
+let wrote = null;
 // loaded: the stored drafts were read (at the start, or at the unlock); before that nothing is written, so that an unlock
 // or a lock change never writes an empty list over them. gone: the page leaves for good and writes nothing more.
 // yielded: the storage refused the chats or the vault, and the drafts gave them their room. storedLock: the lock the
@@ -136,7 +143,18 @@ export function follow() {
   return move(y, yp) || changed;
 }
 function move(y, yp) {
-  const x = shown, was = asFilled() || emptyBox();
+  const x = shown, was = asFilled() || emptyBox(), j = joined;
+  joined = null;
+  // Straight back to where the box came from when it was joined, with nothing typed or attached since (Undo of a delete
+  // while the new chat had a draft of its own): that draft is its own again, and the box holds only its own part.
+  if (j && j.into === x && j.from === y && box().value === j.text && app.pendingFiles === j.list && same(app.pendingFiles, j.files)) {
+    drafts.set(x, { text: j.own.text, files: j.own.files, seen: j.own.files.slice(), at: Date.now() }); mark(x);
+    app.pendingFiles.splice(0, j.theirs); box().value = j.mine;
+    shown = y; shownPrivate = yp;
+    if (j.was) filled = snapshot();
+    put(y, box().value, app.pendingFiles);
+    return true;
+  }
   // Private turned on in a new chat whose draft nothing was typed into since it was filled: the draft is put aside for
   // the next ordinary new chat, and the private chat starts with an empty box. What is typed after goes with it.
   if (x === 'new' && y === null && asFilled()) {
@@ -156,6 +174,7 @@ function move(y, yp) {
     const theirs = there.files.filter(f => !app.pendingFiles.includes(f));
     if (theirs.length) { app.pendingFiles.unshift(...theirs); changed = true; }
     if (text !== mine) { box().value = text; changed = true; }
+    if (changed && typeof x === 'string') joined = { from: x, into: y, own: { text: there.text, files: there.files }, mine, theirs: theirs.length, was, text: box().value, list: app.pendingFiles, files: app.pendingFiles.slice() };
   }
   if (was) filled = snapshot();
   put(y, box().value, app.pendingFiles);
@@ -210,7 +229,7 @@ export function forgetDrafts() {
   for (const [k, d] of drafts) if (k !== shown) { for (const f of d.files) letGo(f && f.block); goneAll(d.files); }
   // A private box is not kept by the lock either: what is still being read for it adds nothing.
   if (shown === null && boxList) goneAll(boxList);
-  drafts.clear(); dirty.clear(); shown = undefined; shownPrivate = ''; filled = null; loaded = false;
+  drafts.clear(); dirty.clear(); shown = undefined; shownPrivate = ''; filled = null; joined = null; wrote = null; loaded = false;
 }
 // Unlocked with key (ui/lock.js openHere): the stored drafts are opened. Readable ones from before encryption was on are
 // taken and written sealed; one this key cannot open counts as empty and is replaced at the next write. The box is not
@@ -225,7 +244,7 @@ export async function openDrafts(key) {
   drafts.clear(); dirty.clear();
   takeIn(got);
   storedLock = v ? v.lock || '' : null;
-  loaded = true; shown = undefined; shownPrivate = ''; filled = null;
+  loaded = true; shown = undefined; shownPrivate = ''; filled = null; joined = null; wrote = null;
   if (v && !v.lock && tag) rewrite();
 }
 
@@ -251,13 +270,25 @@ function flush(all = false) {
     return [k, at, d && hasContent(d) ? { text: d.text, files: d.files.slice(), at: d.at, left: d.left, lost: d.lost } : null];
   });
   dirty.clear();
-  if (!tag && !busy) { writeOpen(items, all); return queue; }
+  const w = typeof shown === 'string' && items.some(([k]) => k === shown) ? { key: shown, ...snapshot(), seen: app.pendingFiles.slice(), done: false } : null;
+  if (w) wrote = w;
+  if (!tag && !busy) { writeOpen(items, all, w); return queue; }
   busy++;
-  queue = queue.then(() => (tag ? writeSealed(items, all, key, tag) : writeOpen(items, all))).catch(() => back(items)).finally(() => { busy--; });
+  // A sealed write that fails leaves no readable copy behind either (writeSealed).
+  queue = queue.then(() => (tag ? writeSealed(items, all, key, tag, w) : writeOpen(items, all, w)))
+    .catch(() => { if (tag && !gone && tagNow() === tag) dropReadable(); back(items); }).finally(() => { busy--; });
   return queue;
 }
 // A write that could not be done keeps its keys for the next one, which the next change of a draft starts.
 function back(items) { for (const [k, at] of items) if (!dirty.has(k)) dirty.set(k, at); }
+// What the storage took of the box's draft (w, from flush): its text unless it was too long, and the files kept. A newer
+// draft of another tab kept in its place (merge) holds none of this box's words or files.
+function took(w, what) {
+  if (!w) return;
+  const d = what[w.key];
+  w.done = true; w.textKept = isObj(d) && !d.lost && d.text === w.text;
+  w.kept = new Set(isObj(d) && Array.isArray(d.files) ? d.files.map(f => f.block) : []);
+}
 function readStored() {
   let raw = null;
   try { raw = localStorage.getItem(LS_DRAFTS); } catch {}
@@ -301,7 +332,7 @@ function fit(all) {
   return out;
 }
 const bare = fitted => Object.fromEntries(Object.entries(fitted).map(([k, d]) => [k, d.files && d.files.length ? { ...d, files: [], left: [...(d.left || []), ...d.files.map(f => f.name)] } : d]));
-function writeOpen(items, all) {
+function writeOpen(items, all, w) {
   if (!mine()) gone = true;
   if (gone || yielded) { back(items); return; }
   const v = all ? null : readStored(), fitted = fit(merge(v && !v.lock ? v.drafts : {}, items));
@@ -309,29 +340,45 @@ function writeOpen(items, all) {
   for (const what of [fitted, bare(fitted)]) {
     try {
       if (!Object.keys(what).length) { localStorage.removeItem(LS_DRAFTS); storedLock = null; } else { localStorage.setItem(LS_DRAFTS, JSON.stringify({ v: 1, lock: '', drafts: what })); storedLock = ''; }
+      took(w, what);
       return;
     } catch {}
   }
   back(items);
 }
-async function writeSealed(items, all, key, tag) {
+async function writeSealed(items, all, key, tag, w) {
   if (!mine()) gone = true;
   if (gone || yielded) { back(items); return; }
   const v = all ? null : readStored();
   let base = {};
   if (v && !v.lock) base = v.drafts;
   else if (v && v.lock === tag) { try { base = (await unseal(v, key)).drafts; } catch { base = {}; } }
-  const fitted = fit(merge(base, items));
-  for (const what of [fitted, bare(fitted)]) {
-    const empty = !Object.keys(what).length, blob = empty ? null : await seal({ v: 1, drafts: what }, key);
-    // The lock changed meanwhile: its own write of every draft follows (lockFollow).
-    if (gone || yielded || tagNow() !== tag || !mine()) return;
-    try {
-      if (empty) { localStorage.removeItem(LS_DRAFTS); storedLock = null; } else { localStorage.setItem(LS_DRAFTS, JSON.stringify({ v: 1, lock: tag, iv: blob.iv, data: blob.data })); storedLock = tag; }
-      return;
-    } catch {}
+  const fitted = fit(merge(base, items)), tries = [fitted, bare(fitted)], blobs = [];
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < tries.length; i++) {
+      const what = tries[i], empty = !Object.keys(what).length;
+      if (!empty && !blobs[i]) blobs[i] = await seal({ v: 1, drafts: what }, key);
+      // The lock changed meanwhile: its own write of every draft follows (lockFollow).
+      if (gone || yielded || tagNow() !== tag || !mine()) return;
+      try {
+        if (empty) { localStorage.removeItem(LS_DRAFTS); storedLock = null; } else { localStorage.setItem(LS_DRAFTS, JSON.stringify({ v: 1, lock: tag, iv: blobs[i].iv, data: blobs[i].data })); storedLock = tag; }
+        took(w, what);
+        return;
+      } catch {}
+    }
+    // No room for them sealed while a readable copy from before the lock is still there (encryption was just turned on):
+    // that copy goes, for no word is left readable while encryption is on, and the sealed ones are tried once more in its
+    // room. They are in what was sealed (this tab took them in), and stay in this tab when they do not fit even then.
+    if (round || !dropReadable()) break;
   }
   back(items);
+}
+function dropReadable() {
+  const v = readStored();
+  if (!v || v.lock) return false;
+  try { localStorage.removeItem(LS_DRAFTS); } catch {}
+  storedLock = null;
+  return true;
 }
 // Every draft of this tab, written anew in place of what is stored (under another lock, or after the chats had the room).
 function rewrite() { for (const [k, d] of drafts) dirty.set(k, d.at); flush(true); }
@@ -353,16 +400,17 @@ function fromStored(d) {
   return hasContent(e) ? e : null;
 }
 // Another tab of this browser wrote its drafts: they are read again. The draft the box shows is put in the box only when
-// the box is as it was filled or adopted: what is being written in a box is never changed from elsewhere. A value this
-// tab cannot open changes nothing here.
+// the box is as it was filled or adopted, or empty: what is being written in a box is never changed from elsewhere. A
+// value this tab cannot open changes nothing here. While the drafts gave their room to the chats (yielded) the stored
+// value holds only what other tabs wrote since: this tab keeps its own, and merges them in once there is room again.
 async function reread() {
-  if (!ready()) return;
+  if (!ready() || yielded) return;
   const v = readStored(), tag = tagNow();
   let got = {};
   if (v && !v.lock) { if (!isObj(v.drafts)) return; got = v.drafts; }
   else if (v && v.lock === tag && app.vaultKey) { try { got = (await unseal(v, app.vaultKey)).drafts; } catch { return; } }
   else if (v) return;
-  if (!ready()) return;
+  if (!ready() || yielded) return;
   storedLock = v ? v.lock || '' : null;
   const before = typeof shown === 'string' ? drafts.get(shown) : undefined, list = isObj(got) ? got : {};
   // A draft with a file still being read for its list keeps that list: the file lands there (ui/attachments.js).
@@ -373,9 +421,25 @@ async function reread() {
     if (e && (!m || e.at > m.at)) drafts.set(k, e);
   }
   for (const k of [...drafts.keys()]) if (!(k in list) && !busyAt(k)) drafts.delete(k);
-  if (typeof shown !== 'string' || dirty.has(shown) || drafts.get(shown) === before || !asFilled()) return;
+  if (typeof shown !== 'string' || dirty.has(shown) || drafts.get(shown) === before) return;
   const d = drafts.get(shown);
+  if (!d && asWrote()) { followDrop(); return; }
+  if (!asFilled() && !emptyBox()) return;
   box().value = d ? d.text : ''; app.pendingFiles = d ? d.files : []; boxList = app.pendingFiles; filled = snapshot();
+  repaint();
+}
+const asWrote = () => !!wrote && wrote.done && wrote.key === shown && box().value === wrote.text && app.pendingFiles === wrote.files && same(app.pendingFiles, wrote.seen) && !readingFor(app.pendingFiles);
+// Another tab dropped the draft this box shows, as this tab wrote it with nothing typed or attached since: it was sent
+// there (or taken out of the box there). What the storage held of it goes from this box too, so that a message is never in
+// the chat and in a box at once, to be written back and sent twice; what this browser could not keep (a text too long,
+// files kept in this tab only), which the other tab never had, stays, and is written again as this box's draft.
+function followDrop() {
+  const w = wrote, sent = app.pendingFiles.filter(f => w.kept.has(f && f.block));
+  wrote = null;
+  if (w.textKept) box().value = '';
+  for (const f of sent) { app.pendingFiles.splice(app.pendingFiles.indexOf(f), 1); letGo(f.block); }
+  if (emptyBox()) filled = snapshot();
+  take();
   repaint();
 }
 addEventListener('storage', e => { if (e.key === LS_DRAFTS || e.key === null) reread(); });
@@ -395,7 +459,8 @@ on('local-store', (part, kept) => {
   if (gone) return;
   if (part === 'chats' || part === 'vault') {
     if ((kept === 'none' || kept === 'slim') && !yielded) { yielded = true; clearTimeout(timer); timer = 0; try { localStorage.removeItem(LS_DRAFTS); } catch {} storedLock = null; }
-    else if (kept === 'all' && yielded) { yielded = false; for (const [k, d] of drafts) if (!dirty.has(k)) dirty.set(k, d.at); flush(); }
+    // Room again: every draft of this tab is merged with what other tabs wrote meanwhile, which this tab then reads.
+    else if (kept === 'all' && yielded) { yielded = false; for (const [k, d] of drafts) if (!dirty.has(k)) dirty.set(k, d.at); flush().then(() => reread()); }
   }
   if (part === 'settings' && kept === 'all') lockFollow();
 });
