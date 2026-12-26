@@ -1144,7 +1144,8 @@ test('Run now sends the prompt of the task to the model and puts the answer in a
   assert.ok(at >= t.lastRun && at <= Date.now());
   assert.deepEqual(c, { id: 'tasktask-news', title: 'Morning news', pinned: false, createdAt: at, updatedAt: at, unread: true, taskId: 'task-news', messages: [
     { role: 'user', content: [{ type: 'text', text: prompt }], task: 'task-news', at },
-    { role: 'assistant', content: [{ type: 'text', text: `The weather will be fine. (${p.email})` }], provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-news', at, usage: { in: 10, out: 5 } }] });
+    // web: the reply says that this task searched no web, which a job for a paired device reads (web/app/paired/run.js).
+    { role: 'assistant', content: [{ type: 'text', text: `The weather will be fine. (${p.email})` }], provider: 'anthropic', model: 'claude-sonnet-5', task: 'task-news', at, web: false, usage: { in: 10, out: 5 } }] });
   const [again] = await save(p, [task('task-news', { title: 'Morning news', prompt, web: false })]);      // the page saves its list again: what the server knows of the task stays
   assert.deepEqual([again.lastRun, again.lastResult, again.chatId, again.nextRun], [t.lastRun, 'ok', 'tasktask-news', t.nextRun]);
 });
@@ -1226,7 +1227,7 @@ test('a task for a service without a saved key fails and says so, in the task an
   assert.equal(t.lastResult, 'error: No openai API key saved in Sleutel.'); assert.equal(t.chatId, 'tasktask-nokey');
   const [asked, answer] = (await chatOf(p, 'tasktask-nokey')).messages;
   assert.equal(asked.content[0].text, prompt);
-  assert.deepEqual({ ...answer, at: 0 }, { role: 'assistant', content: [{ type: 'text', text: '' }], provider: 'openai', model: 'gpt-6-sol', task: 'task-nokey', at: 0, error: 'The scheduled task could not run: No openai API key saved in Sleutel.' });
+  assert.deepEqual({ ...answer, at: 0 }, { role: 'assistant', content: [{ type: 'text', text: '' }], provider: 'openai', model: 'gpt-6-sol', task: 'task-nokey', at: 0, web: true, error: 'The scheduled task could not run: No openai API key saved in Sleutel.' });      // web: what the task would have searched
   const d = who(dev);                                                    // for Anthropic there is the key of the site, on a server that has one
   await save(d, [task('task-nokey', { prompt })]);
   assert.equal((await runNow(d, 'task-nokey')).lastResult, 'error: No anthropic API key saved in Sleutel.');
