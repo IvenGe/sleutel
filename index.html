@@ -1401,6 +1401,9 @@ p.vm-key{line-height:1.45}
 .toast.is-on .toast-undo{pointer-events:auto}
 .toast:not(.is-on) .toast-undo{visibility:hidden}
 @media (pointer:coarse){.toast .toast-undo,.toast .toast-x{min-height:40px;min-width:40px}}
+/* Delete message and Delete reply in the row under a message (ui/message-delete.js): on a touch screen 40 px at least,
+   so that it is not tapped instead of Copy or Branch next to it. */
+@media (pointer:coarse){.msg-actions .act.msg-del{min-height:40px;min-width:40px;justify-content:center}}
 
 </style>
 </head>
@@ -1601,6 +1604,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/core/stored-rules.js">
 <link rel="modulepreload" href="/app/core/account.js">
 <link rel="modulepreload" href="/app/core/sync-rules.js">
+<link rel="modulepreload" href="/app/core/cut.js">
 <link rel="modulepreload" href="/app/core/computers.js">
 <link rel="modulepreload" href="/app/core/wire.js">
 <link rel="modulepreload" href="/app/core/sync.js">
@@ -1646,6 +1650,7 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/ui/find.js">
 <link rel="modulepreload" href="/app/ui/search.js">
 <link rel="modulepreload" href="/app/ui/message.js">
+<link rel="modulepreload" href="/app/ui/message-delete.js">
 <link rel="modulepreload" href="/app/ui/message-parts.js">
 <link rel="modulepreload" href="/app/ui/thread.js">
 <link rel="modulepreload" href="/app/ui/asides.js">

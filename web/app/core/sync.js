@@ -217,7 +217,8 @@ const busy = id => chatBusy(id);
 // fails the request). They stay on the fetch list, and are asked for again in the next round.
 const refusedNow = new Set();
 // So is a chat that a delete waiting for its Undo changed (core/app.js holdChat, why 'undo': the chats of a deleted
-// project, features/projects.js): until the delete is made or undone, nothing of it goes up.
+// project, features/projects.js; a chat with a message deleted, ui/message-delete.js): until the delete is made or
+// undone, nothing of it goes up.
 const undoHeld = id => [...app.busy].some(b => b.id === id && b.why === 'undo');
 const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id) || undoHeld(id);
 // The chats on the fetch list that can be taken now: a busy one stays on it until it is free, and one whose fetch the

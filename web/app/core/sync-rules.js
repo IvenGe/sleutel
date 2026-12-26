@@ -133,6 +133,10 @@ const KINDS = new Map([
   // * namesSeen (features/mask.js): the marks of the texts the local model already read for names. Like maskWords, a
   //   set: a text read on either device was read, and a mark one side took away (forgotten) goes.
   ['namesSeen', 'set'],
+  // * cut (core/cut.js): the marks of the messages the person deleted (cutMark), so that a copy that still holds one does
+  //   not bring it back (mergeChat). A set: a delete on either device stands; a mark one side let go (the oldest, past
+  //   CUT_MAX) goes.
+  ['cut', 'set'],
   ['maskMap', 'map'],
   ['updatedAt', 'max'],
   // * archivedAt (ui/chat-menu.js, features/archived.js): when the chat went into the archive, a time that goes with
@@ -315,6 +319,47 @@ function mergeSetField(key, b, m, t, hasBase) {
   return empty && Array.isArray(v) && !v.length ? undefined : v;
 }
 
+// A message the person deleted (core/cut.js, ui/message-delete.js) is marked in chat.cut by what it says and what stands
+// before it: cutMark(prev, m), the signature of the marks of both (markOf: '' for no message). A message marks by its
+// role, the texts of its text blocks that are no file (no fileName, no dropped mark), the name of every file in it and
+// the scheduled task it came from: so a file moved to the Sleutel server, and the shortened copy of a picture, a document
+// or a text file that a full storage kept (slimChat), mark as the whole message does. A typed text over 256 KB that a
+// shortened copy left out marks otherwise (a stated limit: the deleting side refuses a shortened chat, and a merge gives a
+// shortened copy its texts back first, unslim). Stated limits as well: a question and its reply with the very texts of a
+// deleted pair, after the same message, on a device that had not seen the delete, go with it; and a page from before
+// chat.cut merges without this rule (cut is an unknown field there, kept as text), so it can bring a deleted message
+// back once, as a version, and where its copy and the other hold different marks it may keep one of them aside.
+function markOf(m) {
+  if (!isObj(m)) return '';
+  const blocks = Array.isArray(m.content) ? m.content.filter(isObj) : typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : [];
+  return [typeof m.role === 'string' ? m.role : '',
+    blocks.filter(b => b.type === 'text' && typeof b.text === 'string' && b.fileName === undefined && !b.dropped).map(b => b.text),
+    blocks.filter(b => typeof b.fileName === 'string').map(b => b.fileName),
+    typeof m.task === 'string' ? m.task : null];
+}
+export const cutMark = (prev, m) => sigOf([markOf(prev), markOf(m)]);
+// The messages of list without those marks names (each with the message before it in list): a question with the replies
+// after it, up to the next question, when every one of them has its mark there, and a reply on its own when its mark is
+// there. So a question with the text of a deleted one, asked after the same message on a device that had not seen the
+// delete, stays with its own reply (its reply marks otherwise). list itself when nothing goes.
+export function withoutCut(list, marks) {
+  const has = new Set(Array.isArray(marks) ? marks : []);
+  if (!Array.isArray(list) || !has.size) return list;
+  const mark = list.map((m, i) => has.has(cutMark(list[i - 1], m))), out = [];
+  for (let i = 0; i < list.length;) {
+    const m = list[i];
+    if (isObj(m) && m.role === 'user') {
+      let j = i + 1;
+      while (j < list.length && !(isObj(list[j]) && list[j].role === 'user')) j++;
+      if (mark.slice(i, j).every(Boolean)) { i = j; continue; }
+      out.push(m);
+      for (let k = i + 1; k < j; k++) if (!mark[k]) out.push(list[k]);
+      i = j;
+    } else { if (!mark[i]) out.push(m); i++; }
+  }
+  return out.length === list.length ? list : out;
+}
+
 // Two copies of one chat as one (5.2). base: baseOf of what both grew from, or UNKNOWN. mine: the copy here. theirs:
 // the copy from the server, a proposal or another tab. ctx {now, dev, shown}: the time and this device, written into an
 // aside (without them an aside has at 0 and dev ''); shown 'theirs' keeps the version theirs showed where the messages
@@ -336,11 +381,20 @@ export function mergeChat(base, mine, theirs, ctx) {
   if (!isObj(wt)) return { kind: 'mine', chat: wm, asides: [], notes: [] };
   if (!isObj(wm)) return { kind: 'theirs', chat: wt, asides: [], notes: [] };
   const b = knownBase(base) ? base : null, f = b ? b.f : null;
-  const M = Array.isArray(wm.messages) ? wm.messages : [], T = Array.isArray(wt.messages) ? wt.messages : [];
-  const mt = textsOf(M), tt = textsOf(T), mText = chatText(wm, mt), tText = chatText(wt, tt);
+  const givenM = Array.isArray(wm.messages) ? wm.messages : [], givenT = Array.isArray(wt.messages) ? wt.messages : [];
+  const mText = chatText(wm, textsOf(givenM)), tText = chatText(wt, textsOf(givenT));
   if (mText === tText) return { kind: 'same', chat: wt, asides: [], notes: [] };
   if (b && sig36(mText) === b.sig) return { kind: 'theirs', chat: wt, asides: [], notes: [] };
   if (b && sig36(tText) === b.sig) return { kind: 'mine', chat: wm, asides: [], notes: [] };
+
+  // A message deleted on one side (cut) leaves the other side's copy before the message rules: mine without the marks
+  // theirs has and mine lacks, theirs without those mine has and theirs lacks, each read with the messages of its own
+  // list. Not a side by its own marks: a second message just like the deleted one, which moved up to its place, stays.
+  // mText and tText stay those of the copies as given, so that 'theirs' or 'mine' below is only ever that copy as it
+  // came; a copy the filter changed comes out 'merged'. cut itself merges as a set, below.
+  const cm = new Set(Array.isArray(wm.cut) ? wm.cut : []), ct = new Set(Array.isArray(wt.cut) ? wt.cut : []);
+  const M = withoutCut(givenM, [...ct].filter(x => !cm.has(x))), T = withoutCut(givenT, [...cm].filter(x => !ct.has(x)));
+  const mt = textsOf(M), tt = textsOf(T);
 
   // The messages (5.2 step 3).
   const notes = [], B = f && own(f, 'messages') ? f.messages : undefined, p = lcpOf(mt, tt);

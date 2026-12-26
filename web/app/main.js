@@ -216,6 +216,7 @@ import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setQuestionClasses, setQuestionFiles, setReplyAfter, setReplyParts } from './ui/message.js';
 import { branchBefore, branchFrom, copyMessage, copyReply, cutOffNote, downloadFiles, downloadReply, editQuestion, errorNote, questionFiles, refusalNote, retryReply,
   sourcesPart, stoppedNote, usageNote, versionSwitch } from './ui/message-parts.js';
+import { deleteMessage } from './ui/message-delete.js';
 import { askCloud } from './features/save-tokens.js';
 import { planStepClass, unlessPlanStep } from './features/plan.js';
 import { imageBlock, visualBlock } from './features/visuals.js';
@@ -235,8 +236,8 @@ setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added t
 setQuestionClasses([planStepClass]);            // what marks a question as one of a kind
 setQuestionFiles(questionFiles);                // the files sent with a question: a picture opens whole, another file downloads
 setMessageActions({                             // the row under a message, left to right
-  user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, versionSwitch],
-  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, usageNote],
+  user: [copyMessage, unlessPlanStep(editQuestion), promptButton, branchBefore, deleteMessage, versionSwitch],
+  assistant: [versionSwitch, copyReply, speakButton, canvasButton, downloadFiles, downloadReply, branchFrom, retryReply, askCloud, deleteMessage, usageNote],
 });
 setReplyParts([sourcesPart, errorNote, stoppedNote, cutOffNote, sandboxFilesPart, refusalNote]);       // under the text of a reply, top to bottom
 setReplyAfter([comparePart]);                   // after the row of buttons under a reply: the answers of other models, with buttons of their own

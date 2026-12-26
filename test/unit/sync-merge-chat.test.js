@@ -528,3 +528,137 @@ test('unslim, then mergeChat: what was written on a slim copy stays, and its att
   is(out.kind, 'mine'); same(out.chat.messages, [...server.messages, msg('user', 'and now?'), msg('assistant', 'the reply')]);
   is('_slim' in out.chat, false);
 });
+
+/* ---- a message deleted (core/cut.js, chat.cut) ---- */
+
+// Delete message (ui/message-delete.js) takes a question and its reply out of the chat, Delete reply a reply; chat.cut
+// keeps a mark of each message that went, with the message before it (cutMark). Without the rule below every merge with
+// a copy that still holds it (P1 merges a chat changed here with UNKNOWN, p1Incoming row 6) brings it back: whole when it
+// was at the end (theirs holds all of mine and more), as versions when it was in the middle (fork).
+const marksOf = async (list, from, to) => { const r = await rules(); return list.slice(from, to).map((m, k) => r.cutMark(list[from + k - 1], m)); };
+const QA = ['q1', 'r1', 'q2', 'r2', 'q3', 'r3'].map((t, i) => msg(i % 2 ? 'assistant' : 'user', t));
+const textsOf = c => c.messages.map(m => m.content.map(b => b.text).join('+'));
+const noVersions = c => c.messages.every(m => !m.versions);
+
+test('a message deleted here stays deleted when theirs still holds it', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat(QA.slice(0, 2), { cut })), theirs = frozen(chat(QA.slice(0, 4)));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1']); is(out.kind, 'mine'); same(out.notes, []);
+  same(out.chat.cut, cut);
+});
+
+test('a message deleted here stays deleted when theirs still holds it and theirs added after it', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat(QA.slice(0, 2), { cut })), theirs = frozen(chat(QA));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, [], 'no forked note'); is(noVersions(out.chat), true);
+  // and the same with the copies the other way round: the deleting side is theirs
+  const back = r.mergeChat(r.UNKNOWN, frozen(chat(QA)), frozen(chat(QA.slice(0, 2), { cut })), CTX);
+  same(textsOf(back.chat), ['q1', 'r1', 'q3', 'r3']); same(back.notes, []); same(back.chat.cut, cut);
+});
+
+test('a message deleted in the middle: no versions', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const mine = frozen(chat([...QA.slice(0, 2), ...QA.slice(4)], { cut })), theirs = frozen(chat(QA));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, []); is(noVersions(out.chat), true);
+  // a reply alone in the middle: its question then stands before the next one
+  const one = await marksOf(QA, 3, 4);
+  const reply = r.mergeChat(r.UNKNOWN, frozen(chat([...QA.slice(0, 3), ...QA.slice(4)], { cut: one })), frozen(chat(QA)), CTX);
+  same(textsOf(reply.chat), ['q1', 'r1', 'q2', 'q3', 'r3']); same(reply.notes, []); is(noVersions(reply.chat), true);
+});
+
+test('a message deleted, with a base: the delete here and the addition there both stay', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const base = frozen(r.baseOf(chat(QA.slice(0, 4))));
+  const mine = frozen(chat(QA.slice(0, 2), { cut, updatedAt: 2 })), theirs = frozen(chat(QA, { updatedAt: 3 }));
+  const out = r.mergeChat(base, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']); same(out.notes, []); is(out.kind, 'merged');
+  same(out.chat.cut, cut); is(out.chat.updatedAt, 3);
+  // only this side changed the chat since the base: mine as it is
+  const alone = r.mergeChat(base, mine, frozen(chat(QA.slice(0, 4))), CTX);
+  is(alone.kind, 'mine'); same(textsOf(alone.chat), ['q1', 'r1']);
+});
+
+test('the same question asked twice: only the one deleted goes', async () => {
+  const r = await rules();
+  // "continue" twice, with different replies; the first pair is deleted on mine
+  const list = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'continue'), msg('assistant', 'rA'), msg('user', 'continue'), msg('assistant', 'rB')];
+  const cut = await marksOf(list, 2, 4), mine = frozen(chat([...list.slice(0, 2), ...list.slice(4)], { cut })), theirs = frozen(chat(list));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(textsOf(out.chat), ['q1', 'r1', 'continue', 'rB']); same(out.notes, []);
+  const back = r.mergeChat(r.UNKNOWN, theirs, mine, CTX);
+  same(textsOf(back.chat), ['q1', 'r1', 'continue', 'rB']); same(back.notes, []);
+  // the second pair deleted, the same way
+  const cut2 = await marksOf(list, 4, 6), mine2 = frozen(chat(list.slice(0, 4), { cut: cut2 }));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine2, theirs, CTX).chat), ['q1', 'r1', 'continue', 'rA']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, theirs, mine2, CTX).chat), ['q1', 'r1', 'continue', 'rA']);
+  // the very same reply twice: the deleting side keeps its second pair, which moved up to the place of the first
+  const twice = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'continue'), msg('assistant', 'same'), msg('user', 'continue'), msg('assistant', 'same')];
+  const cut3 = await marksOf(twice, 2, 4), mine3 = frozen(chat([...twice.slice(0, 2), ...twice.slice(4)], { cut: cut3 }));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine3, frozen(chat(twice)), CTX).chat), ['q1', 'r1', 'continue', 'same']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, frozen(chat(twice)), mine3, CTX).chat), ['q1', 'r1', 'continue', 'same']);
+});
+
+test('a question with the text of a deleted one, asked after the same message where the delete was not seen, stays with its reply', async () => {
+  const r = await rules();
+  const deleted = [msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'c'), msg('assistant', 'rA')], cut = await marksOf(deleted, 2, 4);
+  const theirs = frozen(chat(deleted.slice(0, 2), { cut }));
+  const mine = frozen(chat([msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'c'), msg('assistant', 'rC')]));
+  same(textsOf(r.mergeChat(r.UNKNOWN, mine, theirs, CTX).chat), ['q1', 'r1', 'c', 'rC']);
+  same(textsOf(r.mergeChat(r.UNKNOWN, theirs, mine, CTX).chat), ['q1', 'r1', 'c', 'rC']);
+  // a reply that has its mark goes alone, and the question before it stays
+  same(r.withoutCut(mine.messages, [r.cutMark(mine.messages[2], mine.messages[3])]).map(m => m.content[0].text), ['q1', 'r1', 'c']);
+});
+
+test('a shortened copy of an attached file marks as the whole message', async () => {
+  const r = await rules();
+  const whole = full(), slim = r.slimChat(whole, { lockTag: '' });
+  assert.notDeepStrictEqual(slim.messages[0], whole.messages[0], 'the copy is shortened');
+  is(r.cutMark(undefined, slim.messages[0]), r.cutMark(undefined, whole.messages[0]));
+  is(r.cutMark(slim.messages[0], slim.messages[1]), r.cutMark(whole.messages[0], whole.messages[1]));
+  // and so does a file moved to the Sleutel server: its reference in the place of its bytes
+  const moved = { ...whole.messages[0], content: [whole.messages[0].content[0], { type: 'image', stored: { chat: 'c1', fid: 'f1', size: 9 }, fileName: 'a.png' }, PDF] };
+  is(r.cutMark(undefined, moved), r.cutMark(undefined, whole.messages[0]));
+  // another text, another file, another role or another message before it: another mark
+  const marks = new Set([r.cutMark(undefined, whole.messages[0]), r.cutMark(undefined, { ...whole.messages[0], content: [{ type: 'text', text: 'look!' }, PIC, PDF] }),
+    r.cutMark(undefined, { ...whole.messages[0], content: [{ type: 'text', text: 'look' }, PIC] }), r.cutMark(undefined, { ...whole.messages[0], role: 'assistant' }),
+    r.cutMark(msg('assistant', 'before'), whole.messages[0]), r.cutMark(undefined, { ...whole.messages[0], task: 't1' })]);
+  is(marks.size, 6);
+});
+
+test('a copy the filter changed is never given back as it came', async () => {
+  const r = await rules(), cut = await marksOf(QA, 2, 4);
+  const out = r.mergeChat(r.UNKNOWN, frozen(chat(QA.slice(0, 2), { cut })), frozen(chat(QA)), CTX);
+  is(out.kind, 'merged'); same(textsOf(out.chat), ['q1', 'r1', 'q3', 'r3']);
+  const back = r.mergeChat(r.UNKNOWN, frozen(chat(QA)), frozen(chat(QA.slice(0, 2), { cut })), CTX);
+  is(back.kind, 'merged'); same(textsOf(back.chat), ['q1', 'r1', 'q3', 'r3']);
+});
+
+test('cut merges as a set: the marks of both sides stay', async () => {
+  const r = await rules(), a = await marksOf(QA, 2, 4), b = await marksOf(QA, 5, 6);
+  const mine = frozen(chat([...QA.slice(0, 2), ...QA.slice(4)], { cut: a })), theirs = frozen(chat(QA.slice(0, 5), { cut: b }));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same([...out.chat.cut].sort(), [...a, ...b].sort());
+  same(textsOf(out.chat), ['q1', 'r1', 'q3'], 'both deletes stand');
+  // with a base, a mark one side dropped (the oldest, past CUT_MAX) goes
+  const base = frozen(r.baseOf(chat(QA.slice(0, 2), { cut: ['old', ...a] })));
+  same(r.mergeChat(base, frozen(chat(QA.slice(0, 2), { cut: a, updatedAt: 2 })), frozen(chat(QA.slice(0, 2), { cut: ['old', ...a], title: 'Rome' })), CTX).chat.cut, a);
+});
+
+test('without cut on either side the merge is as before', async () => {
+  const r = await rules();
+  // a fork: both continued differently
+  const mine = frozen(chat(['q1', 'r1', 'q2', 'mine'])), theirs = frozen(chat(['q1', 'r1', 'q2', 'theirs']));
+  const out = r.mergeChat(r.UNKNOWN, mine, theirs, CTX);
+  same(out.notes, [{ code: 'forked', at: 3 }]);
+  same(out.chat.messages[3].versions.map(t => t.map(m => m.content[0].text)), [['theirs'], ['mine']]);
+  is('cut' in out.chat, false);
+  // an empty cut on both sides changes nothing of that
+  const withEmpty = r.mergeChat(r.UNKNOWN, frozen({ ...copy(mine), cut: [] }), frozen({ ...copy(theirs), cut: [] }), CTX);
+  same(withEmpty.notes, out.notes); same(withEmpty.chat.messages, out.chat.messages); same(withEmpty.chat.cut, []);
+  // theirs holds all of mine and more
+  const longer = r.mergeChat(r.UNKNOWN, frozen(chat(['q1', 'r1'])), frozen(chat(['q1', 'r1', 'q2', 'r2'])), CTX);
+  is(longer.kind, 'theirs'); same(textsOf(longer.chat), ['q1', 'r1', 'q2', 'r2']);
+});
