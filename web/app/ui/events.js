@@ -13,7 +13,7 @@ import { renderList } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
-import { autosize } from './composer.js';
+import { autosize, readingHere } from './composer.js';
 import { draftCount } from './drafts.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
@@ -136,14 +136,34 @@ function accountRows() {
   ].map(r => r.row), help = moreFold($('acctHelp'));
   block.textContent = ''; block.append(...rows, help);
 }
-// The message box and the buttons next to it.
+// The message box and the buttons next to it. Enter waits, as Send does, while a file of the message is being read.
 function wireComposer() {
   input.addEventListener('input', autosize);
-  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!app.streaming) submit(); } });
-  input.addEventListener('paste', e => { const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); addFiles(files); } });
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (app.streaming) return;
+    if (readingHere()) { toast('The files are still being read. Send the message once they are there.'); return; }
+    submit();
+  });
+  input.addEventListener('paste', pasted);
   $('send').addEventListener('click', submit);
   $('attach').addEventListener('click', openPlusMenu);
   $('file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+}
+// A paste with files. A copy from a spreadsheet, a document or a web page holds its text, its markup and a picture of the
+// same table or page: the browser pastes the text and nothing is attached. Otherwise the files are attached, and the
+// browser pastes the text with them, unless it is nothing but the names of those files (a file copied in a file manager
+// comes with its name or its path).
+function pasted(e) {
+  const cd = e.clipboardData, files = [...(cd?.files || [])];
+  if (!files.length) return;
+  const text = cd.getData('text/plain') || '';
+  if (text.trim() && cd.getData('text/html')) return;
+  addFiles(files);
+  const names = new Set(files.map(f => f.name)), base = line => { const n = line.split(/[\\/]/).pop(); try { return decodeURIComponent(n); } catch { return n; } };
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.every(l => names.has(base(l)))) e.preventDefault();
 }
 // Files dropped on the message box are added to the message; dropped anywhere else they are ignored.
 function wireDrop() {

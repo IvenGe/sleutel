@@ -28,6 +28,9 @@ const drafts = new Map(), dirty = new Map();
 // tell whether anything was typed or attached since.
 const LEFT = Symbol('left');
 let shown, shownPrivate = '', filled = null, stale = false;
+// boxList: the list of files the box held when follow() last looked. A send gives the box a new one (chat/send.js submit);
+// the files still being read for the old one then come with the next message (app.reading: ui/attachments.js addFiles).
+let boxList = null;
 // loaded: the stored drafts were read (at the start, or at the unlock); before that nothing is written, so that an unlock
 // or a lock change never writes an empty list over them. gone: the page leaves for good and writes nothing more.
 // yielded: the storage refused the chats or the vault, and the drafts gave them their room. storedLock: the lock the
@@ -54,9 +57,12 @@ export function keyNow() {
   return app.privateNext ? null : 'new';
 }
 const privateNow = () => { const c = openNow(); return c && c.private ? c.id : ''; };
-const emptyBox = () => !box().value.trim() && !app.pendingFiles.length;
+// A file still being read for a list counts as one in it: a box with one is not empty, and keeps its draft.
+const readingFor = list => app.reading.some(e => e.list === list && !e.gone);
+const goneAll = list => { for (const e of app.reading) if (e.list === list) e.gone = true; };
+const emptyBox = () => !box().value.trim() && !app.pendingFiles.length && !readingFor(app.pendingFiles);
 const snapshot = () => ({ text: box().value, files: app.pendingFiles, n: app.pendingFiles.length });
-const asFilled = () => !!filled && box().value === filled.text && app.pendingFiles === filled.files && app.pendingFiles.length === filled.n;
+const asFilled = () => !!filled && box().value === filled.text && app.pendingFiles === filled.files && app.pendingFiles.length === filled.n && !readingFor(app.pendingFiles);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const hasContent = d => !!d && (!!d.text.trim() || d.files.length > 0 || !!d.lost || !!(d.left && d.left.length));
 
@@ -64,7 +70,7 @@ const hasContent = d => !!d && (!!d.text.trim() || d.files.length > 0 || !!d.los
 
 function mark(key, at = Date.now()) { dirty.set(key, at); schedule(); }
 function put(key, text, files) {
-  if (!text.trim() && !files.length) { drop(key); return; }
+  if (!text.trim() && !files.length && !readingFor(files)) { drop(key); return; }
   const was = drafts.get(key);
   if (was && was.text === text && was.files === files && same(was.seen, files)) return;
   const at = Date.now();
@@ -77,21 +83,22 @@ function drop(key, release = false) {
   const was = drafts.get(key);
   if (!was) return;
   drafts.delete(key);
-  if (release) for (const f of was.files) letGo(f && f.block);
+  if (release) { for (const f of was.files) letGo(f && f.block); goneAll(was.files); }
   mark(key);
 }
 // What the box holds becomes the draft of the key it shows (or the draft goes, when the box is empty).
 function take() { if (typeof shown === 'string') put(shown, box().value, app.pendingFiles); }
-// The box is left: a box that is not kept ends with what it held, the files held for its blocks included.
+// The box is left: a box that is not kept ends with what it held, the files held for its blocks included, and the files
+// still being read for it add nothing.
 function leave() {
-  if (shown === null) { for (const f of app.pendingFiles) letGo(f && f.block); }
+  if (shown === null) { for (const f of app.pendingFiles) letGo(f && f.block); goneAll(app.pendingFiles); }
   else take();
 }
 function fill(key, priv) {
   const d = typeof key === 'string' ? drafts.get(key) : null;
   shown = key; shownPrivate = priv;
   box().value = d ? d.text : '';
-  app.pendingFiles = d ? d.files : [];
+  app.pendingFiles = d ? d.files : []; boxList = app.pendingFiles;
   filled = snapshot(); stale = true;
   // What this browser could not keep of it is said once, and the draft is written again without the note (its time
   // stays: another tab that still holds the whole of it keeps its own).
@@ -112,6 +119,10 @@ function notKept(d) {
 export function follow() {
   if (!ready()) return false;
   const changed = stale; stale = false;
+  // A send emptied the box into a new list while files of the old one were still being read (features/python.js sendRun
+  // sends by itself; Send and Enter wait): they come with the next message, as they did before.
+  if (boxList && app.pendingFiles !== boxList && shown !== undefined && shown !== LEFT) for (const e of app.reading) if (e.list === boxList && !e.gone) e.list = app.pendingFiles;
+  boxList = app.pendingFiles;
   const y = keyNow(), yp = y === null ? privateNow() : '';
   // Not filled since the page started or was unlocked: an empty box gets the draft of what is open; a box that holds
   // something (ui/lock.js takeBack gave it back) is adopted as it is.
@@ -131,7 +142,7 @@ function move(y, yp) {
   if (x === 'new' && y === null && asFilled()) {
     shown = null; shownPrivate = yp;
     const had = !emptyBox();
-    box().value = ''; app.pendingFiles = []; filled = snapshot();
+    box().value = ''; app.pendingFiles = []; boxList = app.pendingFiles; filled = snapshot();
     return had;
   }
   if (typeof x === 'string') drop(x);
@@ -196,7 +207,9 @@ export function flushDrafts() { return flush(); }
 // box while locked and gives it back at the unlock).
 export function forgetDrafts() {
   clearTimeout(timer); timer = 0;
-  for (const [k, d] of drafts) if (k !== shown) for (const f of d.files) letGo(f && f.block);
+  for (const [k, d] of drafts) if (k !== shown) { for (const f of d.files) letGo(f && f.block); goneAll(d.files); }
+  // A private box is not kept by the lock either: what is still being read for it adds nothing.
+  if (shown === null && boxList) goneAll(boxList);
   drafts.clear(); dirty.clear(); shown = undefined; shownPrivate = ''; filled = null; loaded = false;
 }
 // Unlocked with key (ui/lock.js openHere): the stored drafts are opened. Readable ones from before encryption was on are
@@ -352,15 +365,17 @@ async function reread() {
   if (!ready()) return;
   storedLock = v ? v.lock || '' : null;
   const before = typeof shown === 'string' ? drafts.get(shown) : undefined, list = isObj(got) ? got : {};
+  // A draft with a file still being read for its list keeps that list: the file lands there (ui/attachments.js).
+  const busyAt = k => dirty.has(k) || (drafts.has(k) && readingFor(drafts.get(k).files));
   for (const [k, d] of Object.entries(list)) {
-    if (dirty.has(k)) continue;
+    if (busyAt(k)) continue;
     const e = fromStored(d), m = drafts.get(k);
     if (e && (!m || e.at > m.at)) drafts.set(k, e);
   }
-  for (const k of [...drafts.keys()]) if (!(k in list) && !dirty.has(k)) drafts.delete(k);
+  for (const k of [...drafts.keys()]) if (!(k in list) && !busyAt(k)) drafts.delete(k);
   if (typeof shown !== 'string' || dirty.has(shown) || drafts.get(shown) === before || !asFilled()) return;
   const d = drafts.get(shown);
-  box().value = d ? d.text : ''; app.pendingFiles = d ? d.files : []; filled = snapshot();
+  box().value = d ? d.text : ''; app.pendingFiles = d ? d.files : []; boxList = app.pendingFiles; filled = snapshot();
   repaint();
 }
 addEventListener('storage', e => { if (e.key === LS_DRAFTS || e.key === null) reread(); });
@@ -400,7 +415,7 @@ function lockFollow() {
 }
 // The page leaves for good (Sign out, Forget this device, another account: core/account.js forget): nothing is written
 // after its keys went.
-on('leaving', () => { gone = true; clearTimeout(timer); timer = 0; drafts.clear(); dirty.clear(); });
+on('leaving', () => { gone = true; clearTimeout(timer); timer = 0; drafts.clear(); dirty.clear(); for (const e of app.reading) e.gone = true; });
 addEventListener('pagehide', () => { flush(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
