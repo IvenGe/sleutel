@@ -489,6 +489,26 @@ test('Undo after another device changed the chat meanwhile keeps that change; af
   } finally { await B.close(); }
 });
 
+test('Undo while offline after another device changed the chat still brings that change here, also when the page is reloaded before it was fetched', async () => {
+  await chatsHere([['ux-hazel', 'Hazel']]);
+  const phone = probe.asDevice(app, 'phone');
+  batches.length = 0;
+  await deletedWith('Chat deleted', () => rowMenu('Hazel', 'Delete'));
+  await phone.editChat('ux-hazel', c => { c.title = 'Hazel, renamed on the phone'; c.updatedAt = Date.now() + 5; });
+  // The pull passes over that copy (the chat is deleted here), and its cursor goes past it.
+  await S(() => window.__sl.sync.pull());
+  await ui.ctx.setOffline(true);
+  try {
+    await undo();
+    await page.waitForFunction(() => document.querySelector('#chatList [data-key="chat:ux-hazel"]'));
+  } finally { await ui.ctx.setOffline(false); }
+  // The page goes before the fetch that Undo asked for could be made; the next load makes it.
+  await ui.reload();
+  await until(async () => { await S(() => window.__sl.sync.pull()); return S(() => (window.__sl.app.chats.find(c => c.id === 'ux-hazel') || {}).title === 'Hazel, renamed on the phone'); }, 'the rename of the other device here');
+  assert.equal(delsOf('ux-hazel'), 0, 'no delete of it went up');
+  assert.equal(((await probe.chatOnServer(app, 'ux-hazel')) || {}).title, 'Hazel, renamed on the phone');
+});
+
 test('the chat whose reply is being written: Delete stops the reply, Undo brings the chat back with what came, and Send sends again', async () => {
   await page.click('#newChat');
   await ui.say('slow: Answer for Hawthorn ' + Array.from({ length: 40 }, (_, i) => 'word' + i).join(' '));

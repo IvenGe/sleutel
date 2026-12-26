@@ -1427,14 +1427,17 @@ function notesToPush() {
 // The Undo of a chat delete that waited (holdDelete): the delete is not made. False when it was made elsewhere meanwhile:
 // a tombstone of another device's delete was taken (takeTomb), which took the note out of meta.del; the chat then stays
 // deleted. Otherwise the note goes and the chat is fetched again (wanted), so that what another device wrote into it
-// meanwhile, which the pulls passed over while it was deleted here, is merged in; gives true.
+// meanwhile, which the pulls passed over while it was deleted here, is merged in; gives true. That fetch is kept in the
+// notes as well (meta.back, until the server's answer for it is taken), as for a chat that comes back changed after its
+// delete: an Undo made offline, or a page closed before the fetch was answered, asks for it again at the next load, as
+// the pulls are past that copy by then.
 function undelete(id) {
   const h = delHeld.get(id);
   if (h && h.noted && !own(meta.del, id)) return false;
   removed.delete(id);
   if (!own(meta.del, id)) return true;
   delete meta.del[id];
-  if (on) wanted.add(id);
+  if (on) { wanted.add(id); put(meta.back, id, Number.isFinite(at(meta.rev, id)) ? meta.rev[id] : 0); }
   saveMeta(); emit('sync-counts-changed'); schedule();
   return true;
 }
