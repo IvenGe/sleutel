@@ -22,18 +22,68 @@ import (
 // its descendant, whatever that program does to its group, its session, its environment or its memory (a double
 // fork, setsid, env -i, a daemon that is not dumpable). The client finds a command's programs by that ancestry, ends
 // them all at the time limit, at Stop and with the stop key, and counts what a command left running. The sentinel
-// tells the client on its status pipe (fd 3) the shell's pid and, when the shell ends, how it ended; it stays while
+// tells the client on its status pipe (fd 3) the shell's pid, before any of the command runs (startHeld), and, when
+// the shell ends, how it ended; it stays while
 // anything the command started still runs, and then ends by itself. A later run of the client finds the sentinels an
 // earlier run left (by their arguments and owner) and takes their programs on. owner names the client's home, so
 // that the clients of other homes (the tests of other packages) never take each other's programs.
 const sentinelArg = "__job"
 
-// serveSentinel serves as a command's sentinel when this process was started as one, and then ends the process.
+// heldArg starts a command's shell held: this program again, which becomes the shell once its sentinel lets it go.
+const heldArg = "__held"
+
+// tellHook, set only by the tests of this package, runs in the sentinel after the shell's process started and before
+// the sentinel tells the client its pid.
+var tellHook func(shell int)
+
+// serveSentinel serves as a command's sentinel, or as its shell while held, when this process was started as one, and
+// then ends the process (a held shell becomes the shell).
 func serveSentinel() {
+	if len(os.Args) >= 5 && os.Args[1] == heldArg && os.Args[3] == "--" {
+		os.Exit(held(os.Args[2], os.Args[4:]))
+	}
 	if len(os.Args) < 7 || os.Args[1] != sentinelArg || os.Args[4] != "--" {
 		return
 	}
 	os.Exit(sentinel(os.Args[5:]))
+}
+
+// startHeld starts a command's shell held: this program again (sleutel-client __held <path> -- <shell> -c ...), which
+// waits on its gate (fd 3) and then becomes the shell, the same process. A byte on let lets it go; let closed without one
+// (the sentinel ended first) and it ends without running anything. The shell's pid is known, and can be told, before
+// any of the command runs: before, a command that ended its sentinel before the sentinel told that pid (kill $PPID as
+// its first line) was taken as ended at once, while it still ran.
+func startHeld(command []string) (cmd *exec.Cmd, let *os.File, err error) {
+	path, err := exec.LookPath(command[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	gate, let, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer gate.Close()
+	cmd = exec.Command("/proc/self/exe", append([]string{heldArg, path, "--"}, command...)...)
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, []*os.File{gate}
+	if err := cmd.Start(); err != nil {
+		let.Close()
+		return nil, nil, err
+	}
+	return cmd, let, nil
+}
+
+// held is a command's shell until its sentinel lets it go: then it becomes the shell (path, with the arguments command).
+func held(path string, command []string) int {
+	gate := os.NewFile(3, "gate")
+	var b [1]byte
+	n, _ := gate.Read(b[:])
+	gate.Close()
+	if n != 1 {
+		return 1 // the sentinel ended before it told the client of this shell: nothing runs
+	}
+	err := syscall.Exec(path, command, os.Environ())
+	fmt.Fprintln(os.Stderr, "The command could not start: "+err.Error())
+	return 126
 }
 
 func sentinel(command []string) int {
@@ -46,14 +96,20 @@ func sentinel(command []string) int {
 	// Caught, not ignored: the shell starts with the usual handlers. The client ends the sentinel with SIGKILL, once
 	// the programs of the command are gone.
 	signal.Notify(make(chan os.Signal, 8), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
+	// The shell starts held, and runs only once the client was told its pid: a command that ends its sentinel at once
+	// is still followed until its shell ends.
+	cmd, let, err := startHeld(command)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "The command could not start: "+err.Error())
 		fmt.Fprintln(status, "exit -1")
 		return 1
 	}
+	if tellHook != nil {
+		tellHook(cmd.Process.Pid)
+	}
 	fmt.Fprintf(status, "pid %d\n", cmd.Process.Pid)
+	let.Write([]byte{1})
+	let.Close()
 	// The output is the command's from now on: the sentinel lets go of it, so that it ends when the command's programs
 	// let go of it.
 	if null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0); err == nil {

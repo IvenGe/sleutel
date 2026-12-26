@@ -169,6 +169,34 @@ func TestAProgramLeftWritingToTheOutputIsCutOff(t *testing.T) {
 	}
 }
 
+// A command that ends its own sentinel at once, before that sentinel told the client the pid of its shell (the test
+// holds the sentinel until the command ran its first line, when nothing else holds the command): the client is told,
+// still waits for the shell to end, has what the command printed after, and counts as left running only what the
+// command left, not its shell. Before, the result went back about 0.15 s after the sentinel ended, while the command
+// still ran: without what it printed after, and with its shell counted as a program left running.
+func TestACommandThatEndsItsSentinelAtOnceIsFollowedUntilItsShellEnds(t *testing.T) {
+	r, home := runner(t)
+	started := filepath.Join(home, "started")
+	t.Setenv(tellAfter, started)
+	escaped := make(chan string, 1)
+	r.OnEscape = func(job string) { escaped <- job }
+	res := r.Run(context.Background(), Spec{Job: "j-tellaaaaaa01", Command: "touch " + started + "; kill -KILL $PPID; sleep 0.5; echo after", Timeout: 10 * time.Second})
+	if res.Text != "after\n" || res.Exit != -1 || res.Ms < 500 || res.Left != 0 || res.TimedOut || res.Stopped {
+		t.Errorf("the command that ended its sentinel at once: %+v", res)
+	}
+	select {
+	case job := <-escaped:
+		if job != "j-tellaaaaaa01" {
+			t.Errorf("the client was told of %s", job)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the client was not told that the command ended its sentinel")
+	}
+	if left := r.Left(); len(left) != 0 {
+		t.Errorf("Left lists %+v once the command ended", left)
+	}
+}
+
 // Every command runs in a session of its own, without the terminal the client may have been started in: a program
 // that a command left running cannot type into the client's own question there.
 func TestEveryCommandRunsInASessionOfItsOwnWithoutATerminal(t *testing.T) {
