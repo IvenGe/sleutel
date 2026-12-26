@@ -40,8 +40,11 @@ const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
 // slashQ: the word the lines were found for; another word starts on its first line, and the arrows keep the word.
 let slashSel = 0, slashItems = [], slashQ = null;
 // slashKeyed: a key was typed in the box, or an arrow pressed in the list, since the box got the focus; only then does Tab
-// run the chosen line, so that a list that came back with the focus lets Tab go on. slashLeft: the text the list was
-// closed for with Esc. The list stays closed for that text, also when the focus comes back, until something is typed.
+// run the chosen line, so that a list that came back with the focus lets Tab go on. slashLeft: { chat, text }, the text
+// the list was closed for with Esc and the id of the chat that was open then (null on the start screen). The list stays
+// closed for that text in that chat, also when the focus comes back or Sleutel was locked and unlocked, until something
+// is typed. In another chat it opens for that text as ever: Branch from here on a question sent so puts the text in the
+// box of a new chat.
 let slashKeyed = false, slashLeft = null;
 // While the list is open, the message box is a combobox that controls it: aria-activedescendant names the chosen line,
 // or the note that nothing was found. A list that opens again starts on its first line; a closed one keeps no lines.
@@ -73,24 +76,29 @@ export const slashOpen = () => !$('slash').hidden;
 // A text on one line, cut at n characters with an ellipsis.
 const oneLine = text => text.replace(/\s+/g, ' ');
 const excerpt = (text, n) => { const t = oneLine(text).trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
-// The lines of the list are all { name, note, pick }: the saved prompts of the user first, then the commands.
-const promptLine = p => ({ name: p.name, note: excerpt(p.text, 80), pick: () => usePrompt(p) });
-const commandLine = c => ({ name: c.name, note: c.note, pick: () => { const inp = $('input'); inp.value = ''; autosize(); c.run(nowOpen()); } });
+// The lines of the list are all { kind, name, note, pick }: the saved prompts of the user first, then the commands. A
+// prompt may have the name of a command (Settings allows it); its kind tells the two lines apart.
+const promptLine = p => ({ kind: 'prompt', name: p.name, note: excerpt(p.text, 80), pick: () => usePrompt(p) });
+const commandLine = c => ({ kind: 'command', name: c.name, note: c.note, pick: () => { const inp = $('input'); inp.value = ''; autosize(); c.run(nowOpen()); } });
 const NONE = 'No prompt or command with that name. Add your own under + › Prompts and commands.';
 const allLines = () => [...S.prompts.map(promptLine), ...commands.map(commandLine)];
 // The word the list is for, in small letters: the box holds a / at its start and a word, with nothing after it but spaces
-// (the line runs as without them), and the list was not closed for this text with Esc. Otherwise null.
+// (the line runs as without them), and the list was not closed for this text in this chat with Esc. Otherwise null.
 function slashWord() {
-  const v = $('input').value, m = v !== slashLeft && v.match(/^\/([\p{L}\p{N}_-]*)$|^\/([\p{L}\p{N}_-]+) +$/u);
+  const v = $('input').value, left = !!slashLeft && slashLeft.chat === app.currentId && slashLeft.text === v;
+  const m = !left && v.match(/^\/([\p{L}\p{N}_-]*)$|^\/([\p{L}\p{N}_-]+) +$/u);
   return m ? (m[1] ?? m[2]).toLowerCase() : null;
 }
-// The list follows the box. Its lines are found whatever the case of the word.
+// The list follows the box. Its lines are found whatever the case of the word. A line named just as the word comes
+// first, so that Enter, Tab and Send run it: /plan before a prompt called planning. The sort keeps the order of the lines
+// it finds alike, so the rest stays as it was, and a prompt with a command's name stays before the command.
 function slashUpdate() {
   const q = slashWord();
   if (q === null) { slashClose(); return; }
   const box = $('slash'), top = q === slashQ ? box.scrollTop : 0;
   if (q !== slashQ) { slashQ = q; slashSel = 0; }
-  slashItems = allLines().filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q)));
+  const named = x => x.name.toLowerCase() === q;
+  slashItems = allLines().filter(x => x.name.toLowerCase().startsWith(q) || (q.length > 1 && x.name.toLowerCase().includes(q))).sort((a, b) => named(b) - named(a));
   box.textContent = '';
   // Nothing found: the note is the one line of the list, which cannot be chosen; the message box names it, so that a
   // screen reader reads it out.
@@ -104,8 +112,8 @@ function slashUpdate() {
     const b = el('button'); b.type = 'button'; b.tabIndex = -1; b.id = 'slash-' + k; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', String(k === slashSel)); if (k === slashSel) b.classList.add('is-sel');
     const nb = el('b'); nb.textContent = '/' + x.name; const ns = el('span'); ns.textContent = x.note; b.append(nb, ns);
     // A click or a tap draws the list again from the box first, which may have changed without typing (Branch from here
-    // clicked by a script): the line runs only when the box still names it.
-    b.addEventListener('mousedown', e => { e.preventDefault(); slashUpdate(); const now = slashItems.find(y => y.name === x.name); if (now) slashPick(now); });
+    // clicked by a script): the line runs only when the box still names it, found again by its kind and its name.
+    b.addEventListener('mousedown', e => { e.preventDefault(); slashUpdate(); const now = slashItems.find(y => y.kind === x.kind && y.name === x.name); if (now) slashPick(now); });
     box.appendChild(b);
   });
   slashShow();
@@ -113,15 +121,16 @@ function slashUpdate() {
   box.scrollTop = top; inSight(box, box.children[slashSel]);
 }
 // Esc closes the list, also the one that found nothing, and goes no further: a reply that is being written goes on. The
-// list stays closed for the text the box holds then (Enter sends it as typed, and the next Esc stops that reply), until
-// something is typed. Enter runs the chosen line; Tab does so only when a key was typed or an arrow pressed since the box
-// got the focus, and goes on to the next control otherwise. Shift+Enter is a new line, Shift+Tab goes back, and the
-// Enter that ends a composition (an input method) only ends it. Before one of its keys acts, the list is drawn again from
-// what the box holds, which may have changed without typing: Enter never runs a line the box no longer shows, and when
-// the box holds no / command any more the list closes and the key does what it does without it (Enter sends).
+// list stays closed for the text the box holds then, in the chat that is open (Enter sends it as typed, and the next Esc
+// stops that reply), until something is typed. Enter runs the chosen line; Tab does so only when a key was typed or an
+// arrow pressed since the box got the focus, and goes on to the next control otherwise. Shift+Enter is a new line,
+// Shift+Tab goes back, and the Enter that ends a composition (an input method) only ends it. Before one of its keys acts,
+// the list is drawn again from what the box holds, which may have changed without typing: Enter never runs a line the
+// box no longer shows, and when the box holds no / command any more the list closes and the key does what it does
+// without it (Enter sends).
 function slashKey(e) {
   if ($('slash').hidden) return;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashLeft = $('input').value; slashClose(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); slashLeft = { chat: app.currentId, text: $('input').value }; slashClose(); return; }
   const moves = e.key === 'ArrowDown' || e.key === 'ArrowUp', runs = (e.key === 'Enter' && !e.shiftKey && !e.isComposing) || (e.key === 'Tab' && !e.shiftKey && slashKeyed);
   if (!moves && !runs) return;
   slashUpdate();
@@ -133,7 +142,7 @@ function slashKey(e) {
 // The line Enter would run now: the list drawn again from the box first, as for a key.
 const slashChosen = () => { if (slashOpen()) slashUpdate(); return slashItems[slashSel] || null; };
 // The line whose name the box holds, whatever the case, the list open or not: null when the list was closed for this
-// text with Esc.
+// text in this chat with Esc. A prompt with a command's name comes before the command, as in the list.
 const slashNamed = () => { const q = slashWord(); return q ? allLines().find(x => x.name.toLowerCase() === q) || null : null; };
 function slashPick(x) { slashClose(); x.pick(); }
 // A saved prompt goes into the message box. Words in double braces are asked for first; the box stays as it was when that

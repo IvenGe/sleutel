@@ -685,6 +685,89 @@ test('a / command typed with capitals runs with Send as it does with Enter', asy
   } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
 });
 
+// Saved prompts whose names start with a command's name or hold it (planning and replan for /plan, news for /new) come
+// before the commands in the / list. With the message box holding a command's name in full, the line of that name comes
+// first, and Enter, Tab once a key was typed, and Send, with the list open or after the focus left the box, run the
+// command, not a prompt, and nothing goes to the model; the other lines keep their order.
+test('a / command typed in full comes first in the list, before the saved prompts whose names hold it', async () => {
+  const mine = [{ id: 'p-planning', name: 'planning', text: 'Plan my week.' }, { id: 'p-replan', name: 'replan', text: 'Plan it again.' }, { id: 'p-news', name: 'news', text: 'What is new today?' }];
+  const planOff = () => S(() => { const sl = window.__sl; sl.S.planMode = false; sl.saveSettings(); sl.renderModes(); });
+  const seen = {};
+  await S(list => { const sl = window.__sl; sl.S.prompts.push(...list); sl.saveSettings(); }, mine);
+  await closeAll(); await planOff(); await page.click('#newChat');
+  try {
+    await ui.say('say: ten'); await ui.reply(/ten/);
+    const before = streamed();
+    for (const how of ['Enter', 'Tab', 'Send', 'Send after the focus left']) {
+      await page.focus('#input'); await page.fill('#input', ''); await page.keyboard.type('/plan'); await page.waitForSelector('#slash:not([hidden])');
+      const { lines } = await slashState();
+      if (how === 'Enter' || how === 'Tab') await page.keyboard.press(how);
+      else { if (how !== 'Send') { await page.click('#thread .msg-assistant'); await page.waitForTimeout(300); } await page.click('#send'); }
+      await settled();
+      seen[how] = { lines, plan: await S(() => window.__sl.S.planMode), box: (await slashState()).box };
+      await planOff();
+    }
+    seen.sent = streamed() - before;
+    const chat = (await slashState()).chat;
+    await page.focus('#input'); await page.fill('#input', ''); await page.keyboard.type('/new'); await page.waitForSelector('#slash:not([hidden])');
+    const { lines } = await slashState();
+    await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+    const now = await slashState(); seen.new = { lines, newChat: now.chat !== chat, box: now.box };
+    const ran = { lines: ['/plan', '/planning', '/replan'], plan: true, box: '' };
+    assert.deepEqual(seen, { Enter: ran, Tab: ran, Send: ran, 'Send after the focus left': ran, sent: 0, new: { lines: ['/new', '/news'], newChat: true, box: '' } });
+  } finally {
+    await S(ids => { const sl = window.__sl; sl.S.prompts = sl.S.prompts.filter(p => !ids.includes(p.id)); sl.saveSettings(); }, mine.map(p => p.id));
+    await planOff(); await page.fill('#input', ''); await stopReply(); await closeAll();
+  }
+});
+
+// A saved prompt may have the name of a command (Settings allows it): the / list then shows two lines of that name, the
+// prompt first. A click or a tap on a line runs that line, the command's line the command, although the list is drawn
+// again from the message box first; Enter runs the first line, the prompt, and after an arrow the command.
+test('a saved prompt named as a command: a click on the line of the command runs the command', async () => {
+  const mine = { id: 'p-shortcuts', name: 'shortcuts', text: 'My own list of shortcuts.' }, seen = {};
+  await S(p => { const sl = window.__sl; sl.S.prompts.push(p); sl.saveSettings(); }, mine);
+  await closeAll(); await page.click('#newChat');
+  try {
+    for (const how of ['a click on the command', 'a click on the prompt', 'Enter', 'an arrow and Enter']) {
+      await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+      if (!seen.lines) seen.lines = await page.evaluate(() => [...document.querySelectorAll('#slash [role=option]')].map(b => `${b.querySelector('b').textContent} — ${b.querySelector('span').textContent}`));
+      if (how.startsWith('a click')) await page.locator('#slash [role=option]').nth(how.endsWith('command') ? 1 : 0).click();
+      else { if (how.startsWith('an arrow')) await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); }
+      await page.waitForFunction(t => document.getElementById('panel').open || document.getElementById('input').value === t, mine.text, { timeout: 3000 }).catch(() => {});
+      const { box, panel } = await slashState(); seen[how] = { box, panel };
+      await closeAll();
+    }
+    const prompt = { box: mine.text, panel: null };
+    assert.deepEqual(seen, { lines: ['/shortcuts — My own list of shortcuts.', '/shortcuts — show keyboard shortcuts'],
+      'a click on the command': RAN, 'a click on the prompt': prompt, Enter: prompt, 'an arrow and Enter': RAN });
+  } finally {
+    await S(id => { const sl = window.__sl; sl.S.prompts = sl.S.prompts.filter(p => p.id !== id); sl.saveSettings(); }, mine.id);
+    await page.fill('#input', ''); await closeAll();
+  }
+});
+
+// Esc on the / list holds for its text in the chat it was pressed in: there Enter sends the text as typed. Branch from
+// here on that question opens a new chat with the same text in the message box: the list opens there, and Enter runs
+// the command instead of sending the text to the model once more.
+test('Esc on the / list holds in its own chat: in a branch with the same text in the box the list opens and Enter runs it', async () => {
+  await closeAll(); await page.click('#newChat');
+  try {
+    await ui.say('say: eleven'); await ui.reply(/eleven/);
+    await page.focus('#input'); await page.fill('#input', '/shortcuts'); await page.waitForSelector('#slash:not([hidden])');
+    await page.press('#input', 'Escape'); await page.press('#input', 'Enter'); await settled();
+    const first = await slashState();
+    const question = page.locator('#thread .msg-user').nth(1);
+    await question.hover(); await question.locator('button[aria-label="Branch from here"]').click();
+    await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id, first.chat);
+    const branch = await slashState(), before = streamed();
+    await page.press('#input', 'Enter');
+    const after = await afterRun(); await closeAll(); await settled();
+    assert.deepEqual({ sent: first.messages.slice(-2, -1), branched: { list: branch.list, lines: branch.lines, box: branch.box, messages: branch.messages }, after, model: streamed() - before },
+      { sent: ['/shortcuts'], branched: { list: true, lines: ['/shortcuts'], box: '/shortcuts', messages: ['say: eleven', 'eleven'] }, after: RAN, model: 0 });
+  } finally { await page.fill('#input', ''); await stopReply(); await closeAll(); }
+});
+
 // A chat of its own, called Roses, in the project Garden, which has one file. It is opened every time it is asked for.
 let roses = null;
 async function openRoses() {
