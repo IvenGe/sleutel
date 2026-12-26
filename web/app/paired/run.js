@@ -37,9 +37,43 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
 
 // What looks encoded to the privacy mask, which then cannot vouch for it (§5.2): a run of 64 or more characters of hex,
 // or of base64 (with + and /, or - and _) that mixes small and capital letters and digits. A long path is no such run:
-// its slashes come too often.
+// its slashes come too often. The tools that encode wrap what they print (base64 at 76 or -w N, xxd -p at 60), so lines
+// of such characters, each as long as the first but the last, are one run; and a dump spaces the bytes out (xxd,
+// hexdump, od), which counts as 32 bytes of hex do (dumped).
+const RUN_LINE = /^[A-Za-z0-9+/_=-]{16,}$/;
+function unwrapped(t) {
+  const out = []; let block = [];
+  const flush = () => { if (block.length) out.push(block.join('')); block = []; };
+  for (const l of t.split(/\r?\n/)) {
+    const run = RUN_LINE.test(l);
+    if (!(run && block.length && block[block.length - 1].length === block[0].length && l.length <= block[0].length)) flush();
+    (run ? block : out).push(l);
+  }
+  flush();
+  return out.join('\n');
+}
+// A line of a hex dump has 8 or more groups of 2 or 4 hex digits once its offset and its column of text are left out;
+// 32 bytes of such lines in a row, with a letter a to f among them (a table of numbers has none), are a dump. od's own
+// forms (od, od -b, od -c) start with its offset of 7 octal digits: two such lines in a row are one.
+const HEX_GROUP = /(?:^|\s)([0-9a-fA-F]{4}|[0-9a-fA-F]{2})(?=\s|$)/g;
+const OD_LINE = /^[0-7]{7}((\s+[0-7]{6}){4,}|(\s+[0-7]{3}){8,}|(\s+(\\.|[0-7]{3}|\S)){8,})\s*$/;
+function dumped(t) {
+  let bytes = 0, letters = false, od = 0;
+  for (const l of t.split(/\r?\n/)) {
+    od = OD_LINE.test(l) ? od + 1 : 0;
+    if (od >= 2) return true;
+    const body = l.replace(/^\s*[0-9a-fA-F]{6,8}:?\s/, ' ').replace(/\s\|.*\|\s*$/, ' '), groups = [...body.matchAll(HEX_GROUP)].map(m => m[1]);
+    if (groups.length < 8) { bytes = 0; letters = false; continue; }
+    bytes += groups.reduce((n, g) => n + g.length / 2, 0);
+    letters = letters || groups.some(g => /[a-fA-F]/.test(g));
+    if (bytes >= 32 && letters) return true;
+  }
+  return false;
+}
 export function looksEncoded(text) {
-  for (const m of String(text || '').matchAll(/[A-Za-z0-9+/_=-]{64,}/g)) {
+  const t = String(text || '');
+  if (dumped(t)) return true;
+  for (const m of unwrapped(t).matchAll(/[A-Za-z0-9+/_=-]{64,}/g)) {
     const s = m[0];
     if (/^[0-9a-fA-F]{64,}$/.test(s)) return true;
     if ((s.match(/\//g) || []).length / s.length < 0.05 && /[0-9]/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) return true;

@@ -478,3 +478,59 @@ test('the first time, + › Computer opens at once and adds the paired devices w
   assert.equal(await focused(), was, 'the focus stays on its line');
   await page.keyboard.press('Escape');
 });
+
+/* ---- what the person decided elsewhere, and what the device's system says ---- */
+// The page question or the job, whichever comes first.
+const pageAskedFirst = async (d, was) => Promise.race([
+  reply().locator('.cmd-ask').first().waitFor({ timeout: 20000 }).then(() => 'page question'),
+  until(() => d.jobs.length > was, 'a job', 20000).then(() => 'sent without the page question')]);
+test('Ask in Sleutel too set in another browser holds for the next reply, also while this page\'s list is fresh', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  t.after(async () => { await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); });
+  await newChat([desk.id]);
+  await fresh();                       // this page listed the devices just now
+  // Another browser's row menu sets Before every command: the server keeps it, this page has not heard of it.
+  assert.equal((await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' })).status, 200);
+  const was = desk.jobs.length;
+  rounds([{ tools: [run('rm -rf ~/Documents')] }]);
+  await say('clean my documents');
+  assert.equal(await pageAskedFirst(desk, was), 'page question');
+  assert.equal(desk.jobs.length, was, 'nothing went to the device before the answer');
+  assert.match(await question().innerText(), /^Sleutel asks before it runs a command\./);
+  await button('Skip', question()).click();
+  await ended();
+  assert.equal(desk.jobs.length, was);
+});
+
+test('under the mask, what the system of the device said when it refused goes to the service masked, as an output does', async () => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  await newChat([desk.id]);
+  await maskOn();
+  desk.answer = () => ({ status: 'refused', decision: null, reason: 'refused-by-os', words: 'the folder of anna@example.com is protected' });
+  rounds([{ tools: [run('ls ~/Mail')] }]);
+  const mark = sent().length;
+  await ask('look at the mail of anna@example.com');
+  const mine = sent().slice(mark);
+  assert.equal(mine[0].said, 'look at the mail of ⟦EMAIL-1⟧');
+  assert.equal(mine[mine.length - 1].results[0], 'Not done: the desktop refused this on “Desk”: the folder of ⟦EMAIL-1⟧ is protected. Tell the user how to allow it there.');
+  assert.doesNotMatch(JSON.stringify(mine.map(r => r.body)), /anna@example\.com/);
+  // The step is the person's own page: it says what the system said.
+  assert.equal((await steps())[0].exit, 'Refused by the desktop: the folder of anna@example.com is protected');
+});
+
+test('Pause all paired devices while the device asks: the step and the model say it was paused in Sleutel', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  const g = gate();
+  t.after(async () => { g.open(); await api('POST', '/paired/pause', { on: false }); await fresh(); });
+  await newChat([desk.id]);
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); await g.p; return null; };
+  rounds([{ tools: [run('git status')] }]);
+  const was = desk.jobs.length;
+  await say('status of the repo');
+  await until(() => desk.jobs.length > was, 'the job on Desk');
+  await page.waitForFunction(() => /Asking on/.test((document.querySelector('.msg-assistant:last-of-type .steps-head') || {}).textContent || ''), null, { timeout: 15000, polling: 50 });
+  assert.equal((await api('POST', '/paired/pause', { on: true })).status, 200);
+  await ended();
+  assert.equal(results()[0], 'Not done: the user paused all their devices in Sleutel\'s settings.');
+  assert.equal((await steps())[0].exit, 'All your paired devices are paused in Sleutel\'s settings');
+});

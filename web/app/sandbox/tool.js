@@ -73,9 +73,10 @@ function offerNow(chat, prov, masking) {
 export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false); return o ? o.hint : ''; }
 // The offer of a reply that is about to start (chat/send.js): the hint names what the server offers, so this waits for
 // that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
-// A chat with a paired device waits for the list of devices the same way.
+// A chat with a paired device waits for the list of devices the same way, asked anew once per reply: Ask in Sleutel too,
+// and how a device stands, may have been changed in another browser since this page last listed them.
 export async function sandboxOffer(chat, prov) {
-  const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices(), new Promise(r => setTimeout(r, 2500))]) : null;
+  const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices({ fresh: true }), new Promise(r => setTimeout(r, 2500))]) : null;
   if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
   if (devices) await devices;
   return offerNow(chat, prov, maskOn(chat, prov));
@@ -584,8 +585,12 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   delete st.label; delete st.deviceAsks;
   if (r.status === 'timeout') noAnswer(msg, key);
   if (r.status === 'stopped' && signal.aborted) { st.stopped = true; throw aborted(); }
+  // What the system of the device said when it refused (refused-by-os) is the device's own text, as an output is: every
+  // saved secret hidden, and under the privacy mask read and masked before it goes to the service. The step shows the
+  // real words: it is the person's own page.
+  if (r.words) r = { ...r, words: hideSecrets(r.words, allSecrets()) };
   const no = refusalOf(r, words);
-  if (no) return said(no);
+  if (no) { const text = said(no); return r.words && maskOn(chat, prov) ? maskOutput(chat, prov, msg, st, signal, queue)(text) : text; }
   // It ran: the step shows what it printed with the real values, and every saved secret hidden (hideRun does that for
   // a sandbox); the model gets it through the privacy mask.
   const out = outputOf(r, words), secrets = allSecrets(), shownText = hideSecrets(out.text, secrets);

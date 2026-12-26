@@ -647,7 +647,7 @@ test('pause all refuses every act', async t => {
   assert.deepEqual(await act(s, d), { status: 200, body: { done: { status: 'refused', reason: 'paused-all' } } });
   assert.deepEqual(await act(s, e), { status: 200, body: { done: { status: 'refused', reason: 'paused-all' } } });
   assert.deepEqual((await next.done).body.cancel, [jobs[0].id], 'what was sent already is cancelled on the device');
-  assert.deepEqual((await waiting).body, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } }, 'and what was not sent yet is not sent');
+  assert.deepEqual((await waiting).body, { done: { status: 'refused', reason: 'paused-all' } }, 'and what was not sent yet is not sent, as an act after it');
   assert.equal((await s.page('GET', '/paired', undefined)).body.pausedAll, true);
   assert.equal((await s.page('GET', '/paired', undefined, { email: 'bob@example.com' })).body.pausedAll, false, 'per account');
   await s.page('POST', '/paired/pause', { on: false });
@@ -905,4 +905,30 @@ test('a new pairing code comes with the server\'s time, so that the page counts 
   assert.equal(made.status, 200);
   assert.equal(made.body.now, s.clock.now());
   assert.equal(made.body.expires - made.body.now, 10 * MIN);
+});
+
+// Pause all while a device asks or runs a job: the device stops it when it hears the cancel, and the page hears why,
+// as an act after Pause all does (design device-control 4.6: Not done: the user paused all their devices), not that
+// it stopped on the device. A job that ended before the device heard the cancel keeps what the device said.
+test('pause all while a job waits on the device: the page hears paused-all once the device stopped it', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  // A job the device asks about, and one it runs.
+  const asked = act(s, d);
+  const one = await take(d, open), job = one.jobs[0].id;
+  await d.ask('state', { job, state: 'asking' });
+  const ran = act(s, d, { do: 'run', command: 'ls' });
+  const two = await take(d, one.next), other = two.jobs[0].id;
+  await d.ask('state', { job: other, state: 'running' });
+  await s.after(2000, Promise.all([asked, ran]));
+  const w = s.page('POST', '/paired/wait', { job, state: 'asking' }); await flush();
+  assert.equal((await s.page('POST', '/paired/pause', { on: true })).status, 200);
+  assert.ok((await two.next.done).body.cancel.length, 'the open poll brings the device a cancel');
+  assert.deepEqual((await d.ask('state', { job: other, state: 'running' })).body.cancel.sort(), [job, other].sort(), 'it hears both');
+  await d.ask('result', { job, status: 'stopped', decision: null });
+  assert.deepEqual((await w).body, { done: { status: 'refused', reason: 'paused-all' } });
+  // The other one had ended before the device heard the cancel: what it printed comes back.
+  await d.ask('result', { job: other, status: 'done', decision: 'once', output: { text: 'a\n', exit: 0, ms: 3 } });
+  assert.equal((await s.page('POST', '/paired/wait', { job: other, state: 'running' })).body.done.status, 'done');
+  assert.ok(s.lines().some(l => l.do === 'run' && l.status === 'refused'), 'the activity log says it was refused');
 });

@@ -43,3 +43,19 @@ test('every case of vectors/risk.json, PowerShell and cmd forms included; a devi
   assert.strictEqual(deviceRiskOf('git reset --hard', 'bash'), 'deletes many files or a disk');
   assert.strictEqual(deviceRiskOf('rm -rf $HOME', 'bash'), 'deletes many files or a disk');
 });
+
+// A command can start another shell (bash -c, wsl, sh -c, pwsh -c, powershell -Command, cmd /c): what it gives that
+// shell is read with that shell's patterns too, so that Before risky commands asks about it on every device.
+test('a command that starts another shell is read with that shell\'s patterns as well', async () => {
+  const { deviceRiskOf } = await load();
+  const DELETES = 'deletes many files or a disk';
+  for (const [command, shell] of [
+    ['bash -c "rm -rf ~"', 'PowerShell'], ['wsl rm -rf ~', 'PowerShell'], ['wsl.exe rm -rf ~', 'pwsh'], ['sh -c \'rm -rf ~\'', 'cmd.exe'], ['zsh -c "rm -rf $HOME"', 'cmd'],
+    ['C:\\Windows\\System32\\bash.exe -c "rm -rf ~"', 'PowerShell'], ['env bash -c "rm -rf ~"', 'powershell'],
+    ['pwsh -c "Remove-Item ~ -Recurse -Force"', 'bash'], ['powershell -Command "Remove-Item C:\\Users\\me -Recurse"', 'cmd.exe'], ['powershell.exe -c "Remove-Item . -Recurse"', '/bin/zsh'],
+    ['cmd /c rd /s /q C:\\Users\\me', 'bash'], ['cmd.exe /k "rd /s /q C:\\work"', 'zsh'], ['cmd /s /c "rd /s /q C:\\work"', 'bash'],
+  ]) assert.strictEqual(deviceRiskOf(command, shell), DELETES, `${shell}: ${command}`);
+  // Each shell's own patterns stay its own when no other shell is started.
+  for (const [command, shell] of [['Remove-Item .\\build -Recurse', 'bash'], ['rm -rf ~', 'PowerShell'], ['rd /s /q C:\\work', 'bash'],
+    ['ssh-add -l', 'PowerShell'], ['cmdlet /c', 'bash'], ['flash rm -rf ~', 'PowerShell'], ['echo bash is a shell', 'PowerShell']]) assert.strictEqual(deviceRiskOf(command, shell), '', `${shell}: ${command}`);
+});

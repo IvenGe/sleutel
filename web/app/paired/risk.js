@@ -24,10 +24,14 @@ function familiesOf(shell) {
   if (s === 'cmd') return ['cmd'];
   return /^(bash|sh|zsh|fish|dash|ksh|mksh|ash|termux bash)$/.test(s) ? ['posix'] : ['posix', 'powershell', 'cmd'];
 }
+// A command can start another shell (bash -c, wsl, pwsh -c, powershell -Command, cmd /c): what it hands that shell is
+// read with that shell's patterns too, or Before risky commands would not ask about `bash -c "rm -rf ~"` on Windows.
+const CALLS = [[/(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s/i, 'posix'], [/(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s/i, 'powershell'],
+  [/(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(\/\S+\s+)*\/[ckr]\b/i, 'cmd']];
 // The reasons a command meets, in the order of the list. A device always has the person's network and their own home
 // folder, so nothing here reads a network or a workspace, unlike a sandbox's list (sandbox/risk.js riskOf).
 export function deviceRisksOf(command, shell) {
-  const fam = familiesOf(shell), text = String(command || '');
+  const text = String(command || ''), fam = [...new Set([...familiesOf(shell), ...CALLS.filter(([re]) => re.test(text)).map(([, f]) => f)])];
   return RULES.filter(r => r.patterns.some(p => (!p.shells || p.shells.some(s => fam.includes(s))) && p.re.test(text))).map(({ id, text: t }) => ({ id, text: t }));
 }
 // What the page question says: the words of the first reason ('deletes many files or a disk'), or '' for none.

@@ -790,7 +790,8 @@ In the page, once the server names a release, Settings › Computer has a sectio
   what it last reported of its terms ("On the device: commands ask each time · …"): a description, never a setting.
   Its menu has **Ask in Sleutel too** (a question in the page on top of the device's own), **Rename…** and
   **Unpair…**. A device whose key two programs answer with can only be unpaired.
-- **Pause all paired devices** makes the server refuse every job; **Get the Sleutel client** opens the release on
+- **Pause all paired devices** makes the server refuse every job (one a device is asking about or running is stopped
+  there, and the model is told the devices were paused in Sleutel); **Get the Sleutel client** opens the release on
   GitHub that this server names; the last line says how the server's own updates stand (below).
 
 The page asks the server which release it names when Settings › Computer is first shown, and asks nothing about paired
@@ -809,12 +810,15 @@ A paired device is then one more computer of a chat, next to the sandboxes:
   when a command left programs running there. Stop in the page stops the command on the device.
 - **Ask in Sleutel too** (the row menu in Settings) adds the page's own question before every command, or before the
   commands the device risk list flags (`clients/protocol/risk.json`, which the page holds a copy of in
-  `web/app/paired/risk.js`; a unit test keeps it the file). The page's choice of when to ask for sandboxes never counts
-  for a device.
+  `web/app/paired/risk.js`; a unit test keeps it the file), also when a command starts another shell (`bash -c`, `wsl`,
+  `pwsh -c`, `cmd /c`), whose patterns then count too. The page asks the server for the devices anew before each reply
+  that has one, so a choice made in another browser counts at once. The page's choice of when to ask for sandboxes never
+  counts for a device.
 - A device's commands run with the real values: it is your own computer, and its files hold them. Under the privacy
   mask, what comes back is masked before it goes to the service, and output the mask cannot vouch for (that of a
   command whose private values were put back, and every later output of that device in the reply; output that looks
-  encoded or is not all text) waits for **Send**.
+  encoded, also wrapped as `base64` and `xxd -p` print it or spaced out as `od`, `xxd` and `hexdump` do; output that is
+  not all text) waits for **Send**. What the device's system says when it refuses something is masked as an output is.
 - A device switched on in a chat syncs with the chat. In another browser of the same account it is a computer of that
   chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
   computer the chat no longer has, and nothing is sent to it.
