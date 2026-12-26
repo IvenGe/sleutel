@@ -2,10 +2,13 @@
 import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { S } from '../core/settings.js';
 import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
-import { holdFile } from '../core/stored.js';
+import { holdFile, letGo } from '../core/stored.js';
+import { imageSize } from '../files/image-size.js';
 import { toast } from './toast.js';
 import { renderChips, syncSend } from './composer.js';
+import { filesChanged } from './drafts.js';
 
 const IMG = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 export const readAs = (file, how) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r[how](file); });
@@ -13,6 +16,14 @@ export const readAs = (file, how) => new Promise((ok, no) => { const r = new Fil
 // Office and OpenDocument files and zip archives are unpacked to text, everything else is read as text when it is text,
 // and otherwise described by name, type and size (the services cannot read arbitrary binary files).
 const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 24 * MB, IMG_BYTES = 3.7 * MB, RUN_BYTES = 20e6, KEPT_MAX = 100e6;
+// The most of one attached text that one request carries (about 100,000 tokens, so that it fits the usual models): a longer
+// one goes in part, its start and its end (sandbox/fit.js FIT.text), the same in every request; the chat keeps it whole,
+// and with the computer on the whole file is there. A model on this device gets the whole text.
+export const TEXT_SEND = 400000;
+// A picture longer than MAX_SIDE on a side is refused by the AI services (Anthropic's limit), and one of more than
+// MAX_AREA pixels cannot be drawn on a canvas in every browser (Safari on iOS draws none larger): either is drawn anew.
+export const MAX_SIDE = 8000, MAX_AREA = 16777216;
+const HEAD = 256 * 1024;            // what is read of a picture to learn its size from its header (files/image-size.js)
 // The bytes of the files the AI services cannot read, kept by this page alone for the sandbox and Python
 // (features/python.js runFiles), by the key their block carries (fileRef): never in the chat that is saved, so neither in
 // the storage of this browser, nor in its vault, nor on the server. One such file can be most of what a browser keeps
@@ -78,20 +89,43 @@ export async function officeText(f, ext) {
   }
   return text;
 }
+// A picture the AI services take as it is (one of IMG, small enough in bytes, and in pixels by its header or else by
+// decoding it) goes as it is. Any other is drawn anew: one too large only in pixels at the largest size that fits, as a PNG
+// when that is small enough, else as a JPEG (white under what is transparent) that gets smaller, round by round, until it
+// is. A canvas that cannot be drawn (toDataURL gives 'data:,') counts as too large. drawn: the picture was drawn anew.
+const fits = d => !!d && Math.max(d.width, d.height) <= MAX_SIDE && d.width * d.height <= MAX_AREA;
+const decode = url => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('cannot decode')); i.src = url; });
 async function fitImage(f) {
-  const url = await readAs(f, 'readAsDataURL');
-  if (IMG.includes(f.type) && f.size <= IMG_BYTES) return { url, type: f.type };
-  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('cannot decode')); i.src = url; });
-  let side = 2400, q = 0.9, out = '';
-  for (let k = 0; k < 8; k++) {
-    const sc = Math.min(1, side / Math.max(img.naturalWidth || side, img.naturalHeight || side)), cv = el('canvas');
-    cv.width = Math.max(1, Math.round((img.naturalWidth || side) * sc)); cv.height = Math.max(1, Math.round((img.naturalHeight || side) * sc));
-    const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
-    out = cv.toDataURL('image/jpeg', q);
-    if (out.length * 0.75 <= IMG_BYTES) break;
-    side = Math.round(side * 0.8); q = Math.max(0.6, q - 0.07);
+  const head = imageSize(new Uint8Array(await readAs(f.slice(0, HEAD), 'readAsArrayBuffer')));
+  const url = await readAs(f, 'readAsDataURL'), small = IMG.includes(f.type) && f.size <= IMG_BYTES;
+  if (small && fits(head)) return { url, type: f.type, drawn: false };
+  const img = await decode(url);
+  if (small && !head && img.naturalWidth && img.naturalHeight && fits({ width: img.naturalWidth, height: img.naturalHeight })) return { url, type: f.type, drawn: false };
+  const w = img.naturalWidth || 2400, h = img.naturalHeight || 2400, long = Math.max(w, h);
+  // The largest longest side within MAX_SIDE and MAX_AREA; a picture too large in bytes starts at 2400 px, as before.
+  const most = Math.max(1, Math.floor(long * Math.min(1, MAX_SIDE / long, Math.sqrt(MAX_AREA / (w * h)))));
+  const draw = (side, type, q) => {
+    const sc = Math.min(1, side / long), cv = el('canvas');
+    cv.width = Math.max(1, Math.floor(w * sc)); cv.height = Math.max(1, Math.floor(h * sc));
+    const g = cv.getContext('2d');
+    if (g && type === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); }
+    if (g) g.drawImage(img, 0, 0, cv.width, cv.height);
+    const out = g ? cv.toDataURL(type, q) : 'data:,';
+    cv.width = cv.height = 0;                // a large canvas lets go of its memory at once
+    return out.startsWith(`data:${type};base64,`) ? out : '';
+  };
+  if (small && f.type !== 'image/jpeg') {
+    const out = draw(most, 'image/png');
+    if (out && out.length * 0.75 <= IMG_BYTES) return { url: out, type: 'image/png', drawn: true };
   }
-  return { url: out, type: 'image/jpeg' };
+  let side = small ? most : Math.min(2400, most), q = 0.9, out = '';
+  for (let k = 0; k < 8; k++) {
+    out = draw(side, 'image/jpeg', q);
+    if (out && out.length * 0.75 <= IMG_BYTES) break;
+    side = Math.max(1, Math.round(side * 0.8)); q = Math.max(0.6, q - 0.07);
+  }
+  if (!out) throw new Error('cannot draw');
+  return { url: out, type: 'image/jpeg', drawn: true };
 }
 // A small picture of an attached one, a JPEG data URL of at most 16 KB (or '' when it cannot be drawn): the reference
 // that stands in the chat once the picture is kept on the Sleutel server carries it (core/stored.js; main.js hands this
@@ -109,52 +143,73 @@ export async function pictureThumb(b) {
 }
 // The line of the + menu that opens the file picker of the page. What is picked there comes in through addFiles.
 export const filesEntry = () => ({ label: 'Add files or photos', icon: I.clip, kbd: /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘U' : 'Ctrl+U', run: () => $('file').click() });
+// Each file shows its chip at once while it is read (app.reading; ui/composer.js draws it), and Send and Enter wait until
+// it is there. Then they are read one by one: a file that is read goes into the list of the box it was attached in, also
+// when that box went to another chat meanwhile (ui/drafts.js keeps the list as that chat's draft, and is told); one whose
+// chip was removed meanwhile adds nothing and lets go of what was held for it.
 export async function addFiles(fileList) {
-  for (const f of fileList) {
-    const ext = extOf(f.name), name = f.name || 'file';
-    try {
-      if (f.size > MAX_FILE) { toast(`${name} is larger than ${MAX_FILE / MB} MB.`); continue; }
-      if (f.type.startsWith('image/') && !/heic|heif/i.test(f.type + ext)) {
-        try {
-          const { url, type } = await fitImage(f);
-          const data = url.split(',')[1];
-          app.pendingFiles.push({ name, preview: url, block: withUpId({ type: 'image', fileName: name, source: { type: 'base64', media_type: type, data } }, data.length * 0.75) });
-          if (type !== f.type || f.size > IMG_BYTES) toast(`${name} was made smaller so the AI services accept it.`);
-          continue;
-        } catch { /* not decodable here: handled as a file below */ }
-      }
-      if (f.type === 'application/pdf' || ext === 'pdf') {
-        if (f.size > MAX_PDF) { toast(`${name} is ${sizeTxt(f.size)}. The AI services take PDFs up to about 24 MB; split it or save it smaller.`); continue; }
-        const url = await readAs(f, 'readAsDataURL');
-        app.pendingFiles.push({ name, block: withUpId({ type: 'document', fileName: name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }, f.size) });
-        continue;
-      }
-      let txt = null, how = '';
-      if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|odt|ods|odp|zip|jar|epub)$/.test(ext)) {
-        let missing = false;
-        try { txt = await officeText(f, ext === 'epub' || ext === 'jar' ? 'zip' : ext); how = ' (text taken from the file)'; } catch (e) { txt = null; missing = !!e && e.message === 'load'; }
-        // Not sent as a file the services cannot read: its text is what was wanted, and a try later can read it.
-        if (missing) { toast(`The zip tool did not load, so the text of ${name} could not be read. Check the connection and try again.`); continue; }
-      }
-      if (txt == null && f.size <= MAX_TEXT) {
-        const t = await readAs(f, 'readAsText');
-        if (!/\u0000/.test(t.slice(0, 8000))) txt = t;
-      }
-      if (txt != null) {
-        const block = { type: 'text', fileName: name, text: `<file name="${name}"${how ? ' note="text extracted from the original file"' : ''}>\n${txt}\n</file>` };
-        app.pendingFiles.push({ name, block: withUpId(block, plainSize(block)) });
-        if (txt.length > 600000) toast(`${name} is very long. It may not fit in what the model can read at once.`);
-        continue;
-      }
-      // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
-      // bytes stay with this page (keptBytes above) for the sandbox and Python, up to what a command takes along at once.
-      // A large one may go to the Sleutel server as it is: the file is handed over for that, to be read when it goes.
-      const ref = f.size && f.size <= RUN_BYTES ? keepBytes(new Uint8Array(await readAs(f, 'readAsArrayBuffer'))) : '';
-      const block = withUpId({ type: 'text', fileName: name, text: binaryLine(name, f.type || ext || 'unknown', f.size), ...(ref ? { fileRef: ref } : {}) }, f.size <= STORE_MAX ? f.size : 0);
-      if (block.upId) holdFile(block.upId, f);
-      app.pendingFiles.push({ name, block });
-      toast(`${name} can't be read by the AI services. Only its name, type and size are sent.`);
-    } catch { toast(`${name} could not be read.`); }
-  }
+  const files = [...fileList], list = app.pendingFiles, entries = files.map(f => ({ name: f.name || 'file', list, gone: false }));
+  if (!files.length) return;
+  app.reading.push(...entries);
   renderChips(); syncSend();
+  for (const [k, f] of files.entries()) {
+    const e = entries[k];
+    let got = {};
+    if (!e.gone) { try { got = await readFile(f); } catch { got = { say: `${e.name} could not be read.` }; } }
+    const at = app.reading.indexOf(e); if (at >= 0) app.reading.splice(at, 1);
+    if (e.gone) { if (got.item) { letGo(got.item.block); if (got.item.block.fileRef) KEPT.delete(got.item.block.fileRef); } }
+    else {
+      // Read once Sleutel locked meanwhile (ui/lock.js keeps the open box for the unlock): a locked page keeps no bytes
+      // (forgetKept), and says nothing of the file over the unlock dialog.
+      const locked = !!S.lock && !app.vaultKey;
+      if (got.item && got.item.block.fileRef && locked) KEPT.delete(got.item.block.fileRef);
+      if (got.item) { e.list.push(got.item); filesChanged(e.list); }
+      if (got.say && !locked) toast(got.say);
+    }
+    renderChips(); syncSend();
+  }
+}
+// One file read as what it is: { item, say }, item the entry of the box ({ name, preview?, block }) or none, say a toast.
+async function readFile(f) {
+  const ext = extOf(f.name), name = f.name || 'file';
+  if (f.size > MAX_FILE) return { say: `${name} is larger than ${MAX_FILE / MB} MB.` };
+  if (f.type.startsWith('image/') && !/heic|heif/i.test(f.type + ext)) {
+    try {
+      const { url, type, drawn } = await fitImage(f);
+      const data = url.split(',')[1];
+      return { item: { name, preview: url, block: withUpId({ type: 'image', fileName: name, source: { type: 'base64', media_type: type, data } }, data.length * 0.75) },
+        say: drawn ? `${name} was made smaller so the AI services accept it.` : '' };
+    } catch { /* not decodable here: handled as a file below */ }
+  }
+  if (f.type === 'application/pdf' || ext === 'pdf') {
+    // A PDF the AI services do not take is attached all the same: it goes as the text read from it on this device
+    // (sandbox/fit.js makes a request that holds it fit, and such a PDF never fits one).
+    const url = await readAs(f, 'readAsDataURL');
+    return { item: { name, block: withUpId({ type: 'document', fileName: name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }, f.size) },
+      say: f.size > MAX_PDF ? `${name} is ${sizeTxt(f.size)}. The AI services take PDFs up to about 24 MB, so it goes as the text read from it on this device.` : '' };
+  }
+  let txt = null, how = '';
+  if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|odt|ods|odp|zip|jar|epub)$/.test(ext)) {
+    let missing = false;
+    try { txt = await officeText(f, ext === 'epub' || ext === 'jar' ? 'zip' : ext); how = ' (text taken from the file)'; } catch (e) { txt = null; missing = !!e && e.message === 'load'; }
+    // Not sent as a file the services cannot read: its text is what was wanted, and a try later can read it.
+    if (missing) return { say: `The zip tool did not load, so the text of ${name} could not be read. Check the connection and try again.` };
+  }
+  if (txt == null && f.size <= MAX_TEXT) {
+    const t = await readAs(f, 'readAsText');
+    if (!/\u0000/.test(t.slice(0, 8000))) txt = t;
+  }
+  if (txt != null) {
+    const block = { type: 'text', fileName: name, text: `<file name="${name}"${how ? ' note="text extracted from the original file"' : ''}>\n${txt}\n</file>` };
+    return { item: { name, block: withUpId(block, plainSize(block)) },
+      say: txt.length > TEXT_SEND ? `${name} has ${txt.length.toLocaleString('en-US')} characters. The model gets its start and its end, ${TEXT_SEND.toLocaleString('en-US')} characters in all; with the computer on, it can read the whole file there.`
+        : txt.length > 600000 ? `${name} is very long. It may not fit in what the model can read at once.` : '' };
+  }
+  // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
+  // bytes stay with this page (keptBytes above) for the sandbox and Python, up to what a command takes along at once.
+  // A large one may go to the Sleutel server as it is: the file is handed over for that, to be read when it goes.
+  const ref = f.size && f.size <= RUN_BYTES ? keepBytes(new Uint8Array(await readAs(f, 'readAsArrayBuffer'))) : '';
+  const block = withUpId({ type: 'text', fileName: name, text: binaryLine(name, f.type || ext || 'unknown', f.size), ...(ref ? { fileRef: ref } : {}) }, f.size <= STORE_MAX ? f.size : 0);
+  if (block.upId) holdFile(block.upId, f);
+  return { item: { name, block }, say: `${name} can't be read by the AI services. Only its name, type and size are sent.` };
 }

@@ -1503,6 +1503,19 @@ dialog.palette[open]{display:flex;flex-direction:column}
    of its own, low enough that its start, the lines under it and the buttons fit one screen of a phone or a laptop. */
 .step-body.is-asking{max-height:none;overflow:visible}
 .step-body.is-asking pre.cmd-in{max-height:40vh;overflow:auto}
+
+/* ==== composer ==== */
+/* A file of the message that is still being read (ui/composer.js renderChips): a chip as the others, with its name and
+   'Reading…' in the muted colour, its icon breathing slowly; nothing moves when motion is reduced. */
+.chip-wait{display:flex;align-items:center;gap:8px;max-width:240px;height:40px;padding:0 6px;border-radius:10px;background:var(--bg);border:1px dashed var(--line);font-size:13px;color:var(--muted)}
+.chip-wait .chip-name,.chip-wait .chip-note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip-wait .chip-note{flex:none;font-size:12px}
+.chip-wait .chip-ico{animation:chipWait 1.6s ease-in-out infinite}
+@keyframes chipWait{50%{opacity:.45}}
+.chip-wait button{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--muted);flex:none}
+.chip-wait button:hover{background:var(--surface-2);color:var(--text)}
+:root[data-motion='reduce'] .chip-wait .chip-ico{animation:none}
+@media (prefers-reduced-motion:reduce){.chip-wait .chip-ico{animation:none}}
 </style>
 </head>
 <body>
@@ -1741,6 +1754,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/files/xlsx.js">
 <link rel="modulepreload" href="/app/files/save.js">
 <link rel="modulepreload" href="/app/files/fences.js">
+<link rel="modulepreload" href="/app/files/image-size.js">
 <link rel="modulepreload" href="/app/ui/block-names.js">
 <link rel="modulepreload" href="/app/ui/math.js">
 <link rel="modulepreload" href="/app/ui/markdown.js">
@@ -1757,6 +1771,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/ui/navigation.js">
 <link rel="modulepreload" href="/app/ui/attachments.js">
 <link rel="modulepreload" href="/app/ui/composer.js">
+<link rel="modulepreload" href="/app/ui/drafts.js">
 <link rel="modulepreload" href="/app/features/private.js">
 <link rel="modulepreload" href="/app/features/projects.js">
 <link rel="modulepreload" href="/app/features/skills.js">

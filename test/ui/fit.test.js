@@ -32,7 +32,7 @@ async function fresh(set = {}, limit = LIMIT) {
   await ui.page.click('#newChat');
   app.model.requests.length = 0;
 }
-after(async () => { if (ui) await ui.sl(() => { window.__sl.FIT.limit = 30e6; }).catch(() => {}); });
+after(async () => { if (ui) await ui.sl(async () => { window.__sl.FIT.limit = 30e6; window.__sl.FIT.text = (await import('/app/ui/attachments.js')).TEXT_SEND; }).catch(() => {}); });
 
 const chats = () => app.model.requests.filter(r => r.body.stream);
 // The blocks of the last message of the user in a request to the service.
@@ -134,4 +134,86 @@ test('with the computer on, a file too large to send is put there, and the model
   // the whole file reached the computer: the command saw all of its lines, also the last one
   assert.match(await answer().innerText(), /8999 \/workspace\/data\/big\.txt[\s\S]*Big line 008999 of the file\./);
   assert.equal((await steps())[0], 'Made smaller to send it in one request | big.txt on the computer, with its start and end in the message');
+});
+
+// One attached text goes to the model in part when it is longer than FIT.text (ui/attachments.js TEXT_SEND): its start and
+// its end, the same in every request, while the chat keeps it whole. A test lowers the number for itself.
+const textCap = n => ui.sl(async n => { window.__sl.FIT.text = n === null ? (await import('/app/ui/attachments.js')).TEXT_SEND : n; return window.__sl.FIT.text; }, n);
+const fileBlock = (r, name) => r.body.messages.filter(m => m.role === 'user' && Array.isArray(m.content)).flatMap(m => m.content).find(b => typeof b.text === 'string' && b.text.startsWith(`<file name="${name}"`));
+const toastNow = () => ui.page.evaluate(() => { const t = document.getElementById('toast'); return (t.querySelector('.toast-text') || t).textContent; });
+
+test('one long text goes in part in every request, the chat keeps it whole', async () => {
+  await fresh({}, 30e6);
+  try {
+    await textCap(50000);
+    const whole = lines('Long', 6667);                                                       // about 200,000 characters
+    await attach('long.txt', 'text/plain', Buffer.from(whole));
+    await ui.say('say: Read the long file.');
+    await ui.reply(/Read the long file/);
+    const first = fileBlock(chats()[0], 'long.txt').text;
+    assert.ok(first.length < 52000, `the request holds part of it: ${first.length}`);
+    assert.ok(first.includes('Long line 000000') && first.includes('Long line 006666'), 'its start and its end');
+    assert.match(first, /characters left out here: the file is too long to send whole\. Tell the user that only the start and the end of the file were sent\./);
+    assert.match(first, /note="only part of the file: it is too long to send whole"/);
+    assert.deepEqual(await steps(), ['Made smaller to send it in one request | long.txt sent in part, its start and end']);
+    // the chat keeps it whole
+    const kept = await ui.sl(() => JSON.stringify(window.__sl.current().messages[0]));
+    assert.ok(kept.includes('Long line 003333') && kept.includes('Long line 006666') && !kept.includes('characters left out'), 'the chat holds all of it');
+    // the next message sends the same cut of it (prompt caching keeps working)
+    await ui.say('say: And once more.');
+    await ui.reply(/And once more/);
+    assert.equal(fileBlock(chats()[1], 'long.txt').text, first);
+    assert.deepEqual(await steps(), ['Made smaller to send it in one request | long.txt sent in part, its start and end']);
+    // cut again by the size of the request: said once, by what that did, with one line of what was left out
+    await fresh({}, 100000);
+    await textCap(150000);
+    await attach('long.txt', 'text/plain', Buffer.from(whole));
+    await ui.say('say: Read it again.');
+    await ui.reply(/Read it again/);
+    const again = fileBlock(chats()[0], 'long.txt').text;
+    assert.ok(JSON.stringify(chats()[0].body.messages).length < 100000, 'the request fits');
+    assert.ok(again.includes('Long line 000000') && again.includes('Long line 006666'));
+    assert.equal(again.match(/characters left out here/g).length, 1, again.slice(0, 200));
+    assert.deepEqual(await steps(), ['Made smaller to send it in one request | long.txt sent in part, its start and end']);
+  } finally { await textCap(null); }
+});
+
+test('a 6 MB CSV is attached whole and goes as 400,000 characters', async () => {
+  await fresh({}, 30e6);                                                                     // the limit of the page is not in the way
+  const cap = await textCap(null);
+  assert.equal(cap, 400000, 'TEXT_SEND as shipped');
+  const row = i => `${String(i).padStart(7, '0')},Row ${String(i).padStart(7, '0')},${String(i % 1000).padStart(3, '0')}.50`;
+  const csv = 'id,name,amount\n' + Array.from({ length: 222223 }, (_, i) => row(i)).join('\n');       // about 6 MB
+  await attach('data.csv', 'text/csv', Buffer.from(csv));
+  assert.equal(await toastNow(), `data.csv has ${csv.length.toLocaleString('en-US')} characters. The model gets its start and its end, 400,000 characters in all; with the computer on, it can read the whole file there.`);
+  await ui.say('say: Sum the amounts.');
+  await ui.reply(/Sum the amounts/);
+  const sent = fileBlock(chats()[0], 'data.csv').text, inner = sent.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>$/, '');
+  const line = (inner.match(/\n\n\[… [\d,]+ characters left out here: the file is too long to send whole\.[^\]]*\]\n\n/) || [''])[0];
+  assert.ok(line, 'the line of what was left out');
+  assert.equal(inner.length - line.length, 400000, 'its start and its end, 400,000 characters in all');
+  assert.ok(inner.startsWith('id,name,amount\n0000000,Row 0000000,000.50') && inner.endsWith(row(222222)), 'its start and its end');
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | data.csv sent in part, its start and end']);
+  // the chat keeps it whole: in its block, or as the reference to the file on the Sleutel server once it went there
+  const kept = await ui.sl(() => { const b = window.__sl.current().messages[0].content.find(x => x.fileName === 'data.csv'); return b.stored ? { size: b.stored.size } : { length: b.text.length, end: b.text.slice(-40) }; });
+  if (kept.size !== undefined) assert.equal(kept.size, Buffer.byteLength(csv));
+  else { assert.ok(kept.length > csv.length); assert.ok(kept.end.includes(row(222222))); }
+});
+
+test('a PDF over 24 MB is attached and goes as the text read from it', async t => {
+  await fresh({}, 30e6);
+  const small = pdf(['Annual report: the pond budget is 900 euro.']).toString('latin1'), pad = 25 * 1024 * 1024;
+  // the padding of the helper made 25 MB long, and the place of the cross-reference table moved along with it
+  const big = Buffer.from(small.replace(/% x+\n/, `% ${'x'.repeat(pad)}\n`).replace(/startxref\n(\d+)/, (_, n) => `startxref\n${+n + pad - 250000}`), 'latin1');
+  await ui.page.setInputFiles('#file', { name: 'annual.pdf', mimeType: 'application/pdf', buffer: big });
+  await ui.page.waitForFunction(() => /annual\.pdf/.test(document.getElementById('toast').textContent) || !!document.querySelector('#chips .chip'), null, { timeout: 60000 });
+  assert.equal(await toastNow(), 'annual.pdf is 25.0 MB. The AI services take PDFs up to about 24 MB, so it goes as the text read from it on this device.');
+  await ui.page.locator('#chips .chip', { hasText: 'annual.pdf' }).waitFor({ timeout: 60000 });
+  await ui.say('say: Summarise the annual report.');
+  await ui.reply(/Summarise the annual report/, 180000);
+  if (cdnDown.length) return t.skip('the PDF reader could not be fetched from its CDN: ' + cdnDown[0]);
+  const blocks = lastBlocks(chats()[0]);
+  assert.deepEqual(blocks.filter(b => b.type === 'document'), [], 'the PDF itself did not go');
+  assert.match(blocks.map(b => b.text || '').join('\n'), /note="text read from the PDF on this device: the PDF itself was too large to send"[\s\S]*the pond budget is 900 euro/);
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | annual.pdf sent as the text read from it']);
 });

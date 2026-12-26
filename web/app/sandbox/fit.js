@@ -3,31 +3,53 @@
 // the text read from it on this device, and what is still too large goes in part. When the model can run commands, the
 // files are on the computer (/workspace/data, sandbox/tool.js puts them there with the first command), and the model is
 // told to read them there in parts. Only what is sent changes: the chat keeps every file as it was attached.
+// Before that, one attached text longer than FIT.text goes in part in any request, however large the request is: its
+// start and its end, the same in every request, so that the service's cache of the requests before still holds.
 // A file kept on the Sleutel server (core/stored.js) is weighed by its size, and fetched only when it stays in the
 // request (withBytes, after fitRequest) or when the text of one of this message is needed to make it fit.
-import { isStored, sizeOfStored } from '../core/stored-rules.js';
+import { isStored, sizeOfStored, STAND_IN } from '../core/stored-rules.js';
 import { fetchedFor, heldBlock } from '../core/stored.js';
+import { TEXT_SEND } from '../ui/attachments.js';
 import { pdfText, storedText } from '../features/mask.js';
 import { runName } from '../features/python.js';
 
-// The most one request may hold, in characters of its JSON (Anthropic takes 32 MB; a site in between may take less, and
-// its "413" asks for half of what was sent: chat/send.js). Tests set a smaller limit.
-export const FIT = { limit: 30e6 };
+// limit: the most one request may hold, in characters of its JSON (Anthropic takes 32 MB; a site in between may take
+// less, and its "413" asks for half of what was sent: chat/send.js). text: the most of one attached text a request
+// carries (ui/attachments.js TEXT_SEND). Tests set smaller numbers.
+export const FIT = { limit: 30e6, text: TEXT_SEND };
 const ON_COMPUTER = 20e6;                 // the largest file a command puts on the computer (sandbox/tool.js FILES_MAX)
+// A block cut for its length, and the block of the chat it was cut from: a later pass (this request made smaller, or at
+// half the size after a 413) cuts that one, not the cut, and names its size and its place on the computer.
+const WHOLE = new WeakMap();
 const sizeOf = v => JSON.stringify(v).length;
-const bytesOf = b => isStored(b) ? b.stored.size : b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
+const bytesOf = b => WHOLE.has(b) ? bytesOf(WHOLE.get(b)) : isStored(b) ? b.stored.size : b.source && typeof b.source.data === 'string' ? Math.floor(b.source.data.length * 0.75) : (b.text || '').length;
 // What a block weighs in the request: a stored one what it will weigh with its bytes back, without fetching them.
 const weigh = b => isStored(b) ? sizeOfStored(b) : sizeOf(b);
 const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
 const inner = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
 const fileText = (name, note, text) => `<file name="${name}" note="${note}">\n${text}\n</file>`;
-// The start and the end of a text, as much as keep characters, with a line in between that says what was left out.
-function cut(text, keep, rest) {
+// The start and the end of a text, as much as keep characters, with a line in between that says what was left out, and
+// why: the message was too large, or the file is too long (FIT.text).
+function cut(text, keep, rest, why = 'the message was too large to send whole') {
   if (text.length <= keep) return text;
   const head = Math.floor(keep * 0.6), tail = Math.max(0, keep - head);
-  return `${text.slice(0, head)}\n\n[… ${(text.length - keep).toLocaleString('en')} characters left out here: the message was too large to send whole. ${rest}]\n\n${tail ? text.slice(-tail) : ''}`;
+  return `${text.slice(0, head)}\n\n[… ${(text.length - keep).toLocaleString('en')} characters left out here: ${why}. ${rest}]\n\n${tail ? text.slice(-tail) : ''}`;
 }
 const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+// An attached text longer than FIT.text, as it goes: its start and its end, and where the whole of it is on the computer
+// when it is there (sandbox/tool.js puts the attached files there; features/python.js runFiles gives it whole). null for
+// any other block: a reference to a file on the Sleutel server (cut once it is back), a file the services cannot read, a
+// web page, a block already cut.
+function capped(b, computer) {
+  if (!b || !b.fileName || b.web || b.type !== 'text' || typeof b.text !== 'string' || b.text.length <= FIT.text || isStored(b) || WHOLE.has(b) || STAND_IN.test(b.text)) return null;
+  const text = inner(b.text);
+  if (text.length <= FIT.text) return null;
+  const there = computer && bytesOf(b) <= ON_COMPUTER ? '/workspace/data/' + runName(b) : '';
+  const block = { type: 'text', fileName: b.fileName, text: fileText(b.fileName, there ? 'only part of the file: the whole file is on the computer' : 'only part of the file: it is too long to send whole',
+    cut(text, FIT.text, there ? `The whole file is on the computer at ${there}: read the rest there with commands.` : 'Tell the user that only the start and the end of the file were sent.', 'the file is too long to send whole')) };
+  WHOLE.set(block, b);
+  return block;
+}
 
 // sendChat: { messages } as it would be sent. computer: the model can run commands on the computer, where the attached
 // files are. masked: the privacy mask is on (a picture or a PDF that was not read as text does not go to the computer).
@@ -35,24 +57,34 @@ const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${
 // fitted as it was), and the same by kind for mergeSaid. signal stops the fetch of a file kept on the Sleutel server.
 export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false, signal } = {}) {
   const msgs = sendChat.messages.map(m => Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
+  const said = { old: [], text: [], computer: [], part: [], out: [], long: [] };
+  // Every attached text that is too long to send whole, in every message, whatever the size of the request.
+  msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
+    const c = capped(b, computer);
+    if (c) { m.content[bi] = c; said.long.push({ name: b.fileName, at: `${mi}:${bi}` }); }
+  }));
   let size = sizeOf(msgs);
   msgs.forEach(m => m.role === 'user' && Array.isArray(m.content) && m.content.forEach(b => { if (isStored(b)) size += weigh(b) - sizeOf(b); }));
-  if (size <= limit) return { chat: sendChat, size, note: '', said: null };
+  if (size <= limit) return said.long.length ? { chat: { ...sendChat, messages: msgs }, size, note: noteOf(said), said } : { chat: sendChat, size, note: '', said: null };
   const last = msgs.map(m => m.role).lastIndexOf('user'), items = [];
   msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
     if (b && b.fileName && !b.web) items.push({ mi, bi, b, size: weigh(b), old: mi !== last });
   }));
   // What came with earlier messages first, then what comes with this one; the largest first.
   items.sort((x, y) => (y.old - x.old) || (y.size - x.size));
-  const said = { old: [], text: [], computer: [], part: [], out: [] }, at = it => ({ name: it.b.fileName, at: `${it.mi}:${it.bi}` });
+  const at = it => ({ name: it.b.fileName, at: `${it.mi}:${it.bi}` });
   const put = (it, block) => { msgs[it.mi].content[it.bi] = block; size += sizeOf(block) - it.size; it.size = sizeOf(block); };
   for (const it of items) {
     if (size <= limit) break;
-    // A file of this message kept on the server is fetched: its text may be what still goes.
-    if (isStored(it.b) && !it.old) { put(it, it.b = (masked && heldBlock(it.b)) || await fetchedFor(it.b, signal)); if (size <= limit) continue; }
+    // A file of this message kept on the server is fetched: its text may be what still goes, and no longer than FIT.text.
+    if (isStored(it.b) && !it.old) {
+      put(it, it.b = (masked && heldBlock(it.b)) || await fetchedFor(it.b, signal));
+      const c = capped(it.b, computer); if (c) { put(it, it.b = c); said.long.push(at(it)); }
+      if (size <= limit) continue;
+    }
     // Only a file of an earlier message is still a reference here: it is not fetched, and the text of a PDF of it is the
-    // one this page read before, if any.
-    const b = it.b, name = b.fileName, stored = isStored(b), pdf = (stored ? b.stored.kind : b.type) === 'document';
+    // one this page read before, if any. A text cut for its length is cut again from the whole of it.
+    const b = WHOLE.get(it.b) || it.b, name = b.fileName, stored = isStored(b), pdf = (stored ? b.stored.kind : b.type) === 'document';
     let text = !stored && b.type === 'text' ? inner(b.text) : '';
     if (pdf) { try { text = stored ? storedText(b) || '' : await pdfText(b); } catch { text = ''; } }
     text = text && text.replace(/--- page \d+ ---/g, '').trim() ? text : '';
@@ -84,21 +116,24 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
   return { chat: { ...sendChat, messages: msgs }, size, note: noteOf(said), said };
 }
 
-// What fitRequest changed, by kind ({ old, text, computer, part, out }: for each file its name and its place in the
-// request), in the words of the step.
+// What fitRequest changed, by kind ({ old, text, computer, part, out, long }: for each file its name and its place in the
+// request), in the words of the step. long: cut for its length (FIT.text), said with what went in part; a file the size
+// of the request changed again is said once, by what that did.
 export function noteOf(said) {
   const n = k => (said && said[k]) || [], names = k => n(k).map(x => x.name), one = k => n(k).length === 1;
+  const other = new Set(['old', 'text', 'computer', 'part', 'out'].flatMap(k => n(k).map(x => x.at)));
+  const part = [...n('part'), ...n('long').filter(x => !other.has(x.at))];
   return [n('old').length ? `${n('old').length} file${one('old') ? '' : 's'} of earlier messages left out` : '',
     n('text').length ? `${join(names('text'))} sent as the text read from ${one('text') ? 'it' : 'them'}` : '',
     n('computer').length ? `${join(names('computer'))} on the computer, with ${one('computer') ? 'its' : 'their'} start and end in the message` : '',
-    n('part').length ? `${join(names('part'))} sent in part, ${one('part') ? 'its' : 'their'} start and end` : '',
+    part.length ? `${join(part.map(x => x.name))} sent in part, ${part.length === 1 ? 'its' : 'their'} start and end` : '',
     n('out').length ? `${join(names('out'))} left out` : ''].filter(Boolean).join(', ');
 }
 // A request made to fit more than once (again when the files kept on the Sleutel server are back, again on a 413) says
 // each file once: what the passes changed, joined by the place of each file in the request.
 export function mergeSaid(a, b) {
   const out = {};
-  for (const k of ['old', 'text', 'computer', 'part', 'out']) {
+  for (const k of ['old', 'text', 'computer', 'part', 'out', 'long']) {
     const seen = new Set();
     out[k] = [...((a && a[k]) || []), ...((b && b[k]) || [])].filter(x => !seen.has(x.at) && seen.add(x.at));
   }

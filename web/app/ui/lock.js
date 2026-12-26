@@ -19,6 +19,7 @@ import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
 import { renderAll } from './navigation.js';
 import { autosize, renderChips } from './composer.js';
+import { flushDrafts, forgetDrafts, openDrafts } from './drafts.js';
 import { forgetKept } from './attachments.js';
 import { toBottom } from './thread.js';
 import { openEditor } from './editor.js';
@@ -315,12 +316,15 @@ async function lockNow() {
   // A delete that waits for its Undo is made first, while unlocked, and at once: what it takes along (the names the mask
   // found in the deleted text) goes from the settings before they are sealed (ui/toast.js).
   endUndo(true);
+  // The drafts of the message box (ui/drafts.js) are sealed with the key in hand, taken at once like the vault's contents.
+  const drafted = flushDrafts();
   stopIdle();
   const stored = await lockVault();
   // Not stored, and the key back (core/vault.js): Sleutel stays unlocked, and a round that met the key gone goes on. A
   // lock that changed meanwhile took the key along: then it locks as ever.
   if (!stored.ok && lockState() === 'on') { notLocked(stored.why); paintLock(); armIdle(true); SYNC.schedule(); return; }
-  putAway(); forgetKept();
+  await drafted;
+  putAway(); forgetDrafts(); forgetKept();
   if (reading()) speechSynthesis.cancel();
   listsWith = askedWith();
   app.chats = []; app.projects = []; Object.assign(S, emptySecrets(S)); SYNC.forgetBases();
@@ -425,6 +429,7 @@ async function openHere(key) {
   // A reply that was being written when the page was left is no longer on its way. A message that is no object (a chat of
   // another shape an earlier version took in, import-accepts-any-messages) is passed over, so that the unlock goes on.
   for (const c of app.chats) for (const m of c && Array.isArray(c.messages) ? c.messages : []) if (m && typeof m === 'object') delete m.pending;
+  await openDrafts(key);                             // the drafts of the message box, sealed with the same key (ui/drafts.js)
 }
 // What this device holds, sealed under the account's lock (the questions of p1Lock, SYNC-DESIGN 6.6): steps 2 and 3 of
 // enableLock (everything sealed with key, the vault written, read back and opened, and as much in it as was sealed), then

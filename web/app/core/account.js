@@ -9,8 +9,11 @@ export const addressIn = me => String(me && me.email || '').toLowerCase();
 // Where this browser keeps a part of the data of one address ('' for what it keeps without an account), as storage.js
 // names it for the address it holds the data of.
 const keyOf = (acct, n) => (acct ? `sleutel.u.${acct}.${n}` : `sleutel.${n}`);
-// The parts that move to the account at the first sign-in, in this order (5.12 p1FirstSignIn).
-const NAMES = ['settings.v1', 'chats.v1', 'projects.v1', 'vault.v1'];
+// The parts that move to the account at the first sign-in, in this order (5.12 p1FirstSignIn). The drafts of the message
+// box (ui/drafts.js) go last and always, readable or sealed under any lock: drafts.js seals a readable one at the next
+// unlock and replaces one it cannot open at its next write, and none stays under the name without an account, to come
+// back in the box after a sign-out.
+const NAMES = ['settings.v1', 'chats.v1', 'projects.v1', 'vault.v1', 'drafts.v1'];
 // What an address that another one took the place of in this browser still had to send: {n, at} (n: how many changes,
 // or null when they could not be counted, as with encryption on). Its other keys stay as they were.
 const KEPT = 'kept.v1';
@@ -55,7 +58,7 @@ export function firstSignIn(email, ls = localStorage) {
   // settings kept here without an account (when they are gone, an earlier sign-in moved them: the account's are those).
   const here = ls.getItem(keyOf('', 'settings.v1')), theirs = ls.getItem(keyOf(email, 'settings.v1'));
   const lock = lockIn(theirs != null ? theirs : here), lockHere = here != null ? lockIn(here) : lock;
-  const usable = n => n === 'settings.v1' || (n === 'vault.v1' ? !!lock && lock === lockHere : !lock);
+  const usable = n => n === 'settings.v1' || n === 'drafts.v1' || (n === 'vault.v1' ? !!lock && lock === lockHere : !lock);
   // A part moved here goes back to the name it had, the account's copy out first, so that it fits.
   const back = n => {
     const to = keyOf(email, n), v = ls.getItem(to);
