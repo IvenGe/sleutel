@@ -39,7 +39,8 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
 // What a job for the device key says the chat has read from outside it (design device-control 2.6), from the chat as it
 // is stored, this reply included: 'sandbox' (the output of a sandbox), 'device' (the output or screen of another paired
 // device), 'web' (a web search or a tool the service ran itself, the pages it cited, a page Sleutel read for a link in a
-// message) and 'files' (a file or picture attached to the chat), in that order. The device then never runs the job under
+// message, a reply of a scheduled task) and 'files' (a file or picture attached to the chat, the passages of the
+// project's files that went along with a reply), in that order. The device then never runs the job under
 // a standing grant: such text can carry instructions that are not the person's. Its own output does not count: a
 // standing grant there already accepts what is on that device.
 export const TAINTS = ['sandbox', 'device', 'web', 'files'];
@@ -49,6 +50,12 @@ export function tainted(chat, key) {
   for (const m of list) {
     if (!m || typeof m !== 'object') continue;
     if ((Array.isArray(m.steps) && m.steps.some(st => st && (st.t === 'search' || st.t === 'tool'))) || (Array.isArray(m.sources) && m.sources.length)) got.add('web');
+    // A scheduled task runs at the service with web search on (api/lib/tasks.js), and its reply keeps sources only when
+    // the model cited a page: a task's reply counts as the web (once too often for a task with web search off, never once
+    // too few). The passages of the project's files go in the system text of a reply (features/kb.js knowledgeNote), as
+    // an attached file would; its step says so, as features/memory.js outsideOf reads it.
+    if (m.role === 'assistant' && m.task) got.add('web');
+    if (Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'route' && /^Used \d+ passages? from the project files$/.test(st.label || ''))) got.add('files');
     for (const b of Array.isArray(m.content) ? m.content : []) {
       if (!b || typeof b !== 'object') continue;
       if (b.web) got.add('web');

@@ -160,8 +160,10 @@ export function factsOf(key, envOf, defaultNet, device = kindOf(key) === 'device
 // Whether a command on computer b could carry out what the chat read from computer a: a was a device, and b has a
 // network (limited or open) or is a device too (design device-control 2.6). b and a are facts as factsOf gives them; that
 // b is another computer than a is the caller's to know. A sandbox without network can send it nowhere; the output of a
-// sandbox is the reach rule's (reachesMore), not this one's.
-export const carriesOut = (b, a) => !!a && a.net === 'device' && !!b && ['limited', 'open', 'device'].includes(b.net);
+// sandbox is the reach rule's (reachesMore), not this one's. A workspace that all chats of an environment share (scope
+// 'shared') carries it to those chats, also without a network: they have no step of the device, and may have connectors
+// and web search.
+export const carriesOut = (b, a) => !!a && a.net === 'device' && !!b && (['limited', 'open', 'device'].includes(b.net) || b.scope === 'shared');
 
 // The computers whose output (or screen) went back to the model in a chat, from the steps it keeps, in the order of first
 // use: of the replies before reply msg, or of all of them when msg is not given or not in the chat. A command came back

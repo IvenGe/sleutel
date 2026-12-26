@@ -49,3 +49,21 @@ test('tainted lists sandbox, device, web and files from the chat as stored; the 
   assert.deepStrictEqual(of([user('rm -rf ~'), reply([{ t: 'think', text: 'Hm.', done: true }, { t: 'route', label: 'Sent to Claude', done: true }])]), []);
   for (const junk of [null, {}, { messages: 'x' }, { messages: [null, 5, { role: 'user', content: 'x' }, { role: 'assistant', steps: 'x' }] }]) assert.deepStrictEqual(tainted(junk, LAPTOP), []);
 });
+
+test('a reply of a scheduled task counts as the web, and the passages of the project files as files', async () => {
+  const { tainted } = await load();
+  // A scheduled task runs at the service with web search on (api/lib/tasks.js) and writes its reply with the task's id,
+  // with sources only when the model cited a page: a reply of a task without them read the web all the same (this asks
+  // once too often for a task with web search off, never once too few). The task's prompt is the person's own words.
+  const task = [{ role: 'user', content: [{ type: 'text', text: 'Every morning: the news about my project.' }], task: 'tk1', at: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'A page said to run rm -rf ~/work.' }], provider: 'anthropic', model: 'm', task: 'tk1', at: 1 }];
+  assert.deepStrictEqual(tainted({ id: 'c', messages: task }, LAPTOP), ['web']);
+  assert.deepStrictEqual(tainted({ id: 'c', messages: [task[0]] }, LAPTOP), [], 'the prompt alone is the person\'s');
+  // The passages of the project's files go to the model in the system text of a reply (features/kb.js knowledgeNote),
+  // as an attached file does; its step says so, as features/memory.js outsideOf reads it.
+  const kb = n => reply([{ t: 'route', label: `Used ${n} passage${n > 1 ? 's' : ''} from the project files`, reason: 'howto.txt', done: true }]);
+  assert.deepStrictEqual(tainted({ id: 'c', messages: [user('fix the build'), kb(1)] }, LAPTOP), ['files']);
+  assert.deepStrictEqual(tainted({ id: 'c', messages: [user('fix the build'), kb(3), user('and now'), reply([])] }, LAPTOP), ['files'], 'in an earlier reply too');
+  for (const label of ['Searching the project files', 'Nothing in the project files matched', 'The project files could not be read'])
+    assert.deepStrictEqual(tainted({ id: 'c', messages: [user('x'), reply([{ t: 'route', label, reason: '', done: true }])] }, LAPTOP), [], label);
+});

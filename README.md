@@ -837,17 +837,20 @@ to another, so the page asks first where that could do harm, whatever the page a
   room” (no network), so what came from there could act on your computer.`
 - **A command on a sandbox with a network, or on another device, after the chat read from a device** asks too: `…runs
   on “Default” (open internet) after this chat read from your own device “Laptop”, so it could send what it read there
-  out.` A sandbox without network does not ask: it can send nothing anywhere.
+  out.` A sandbox without network does not ask: it can send nothing anywhere, unless all chats of its environment share
+  its workspace (`…so what it read there could reach the other chats that share its workspace.`).
 - Both count what the whole chat read, earlier replies too, from the steps the chat keeps (so also after a reload);
   **Run** covers that computer for the rest of the reply. Between two sandboxes the rule stays as it was: within one
   reply.
 - **A reply that can use a device sends neither web search nor connectors**, as both run at the service where no
   question of Sleutel's can stop them; a step says so (`Web search and connectors are off in this reply, because it
   can use your device “Laptop”`). Research mode searches nothing then, and the token-saving router's choice of web
-  search is dropped the same way.
+  search is dropped the same way. The same holds for every later reply of a chat that read from a device, also once the
+  device is switched off, as what it printed is still in the chat (`…because this chat read from your device
+  “Laptop”`); a new chat searches again.
 - **Each job says what the chat has read from outside that device** (`tainted`: the output of a sandbox or of another
-  device, the web, an attached file; `paired/run.js`), and the device never runs such a job under a standing grant: it
-  asks. Its own output does not count.
+  device; the web, a reply of a scheduled task included; an attached file or the passages of the project's files;
+  `paired/run.js`), and the device never runs such a job under a standing grant: it asks. Its own output does not count.
 - The attached files go to the sandboxes only: with only devices switched on, a file too large to send goes in part,
   and the model is not told it is on a computer.
 

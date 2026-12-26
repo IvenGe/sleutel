@@ -529,3 +529,19 @@ test('screenOf picks the main computer when it is a device with a screen, else t
   // Facts that say a sandbox has a screen do not make it one: only a device is offered.
   assert.strictEqual(screenOf(['equiet'], () => ({ net: 'open', screen: true })), null);
 });
+
+test('carriesOut: a workspace that all chats of an environment share carries it to them, also without a network', async () => {
+  const { carriesOut, factsOf } = await load();
+  // What the model copies there can be read by every other chat of that environment, which has no step of the device
+  // and may have connectors and web search: so a command there after the chat read from a device asks first.
+  const device = { net: 'device' }, shared = { id: 'eteam', net: 'none', scope: 'shared' }, own = { id: 'equiet', net: 'none', scope: 'chat', storage: 'disk' };
+  assert.strictEqual(carriesOut(shared, device), true, 'a shared workspace without a network');
+  assert.strictEqual(carriesOut({ ...shared, net: 'open' }, device), true);
+  assert.strictEqual(carriesOut(own, device), false, 'a sandbox of this chat alone, kept on disk, reaches no other chat');
+  assert.strictEqual(carriesOut(shared, { net: 'open' }), false, 'the output of a sandbox stays the reach rule\'s');
+  assert.strictEqual(carriesOut(shared, null), false);
+  // The facts askReach reads are the environment as stored, scope included.
+  const envOf = k => ({ eteam: shared, equiet: own })[k] || null;
+  assert.strictEqual(carriesOut(factsOf('eteam', envOf, 'open'), factsOf(DEV, envOf, 'open')), true);
+  assert.strictEqual(carriesOut(factsOf('equiet', envOf, 'open'), factsOf(DEV, envOf, 'open')), false);
+});

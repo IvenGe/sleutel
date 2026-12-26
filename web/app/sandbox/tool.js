@@ -70,6 +70,10 @@ function offerNow(chat, prov, masking) {
 // never to a paired device (design device-control 4.2), so with only devices switched on they are on none
 // (chat/send.js tells sandbox/fit.js so, which then sends a file that is too large in part, and says it is nowhere else).
 export const filesGoTo = chat => chatComputers(chat).some(k => !isDevice(k));
+// The paired devices whose output (or screen) the replies before reply msg read (core/computers.js seenBefore), by their
+// names: what they gave is in the chat, also once they are switched off, so a reply after them sends no web search and
+// no connectors either (chat/send.js; design device-control 2.6 counts what the chat has read).
+export const devicesRead = (chat, msg) => chat ? seenBefore(chat, msg).filter(isDevice).map(k => usedName(chat, k) || 'device') : [];
 // prov: the service the hint goes to; left out, the one chosen for the chats (S.provider), as for the privacy mask.
 // Without prov (chat/send.js does not pass it for what the local model reads for names) the chat's chosen model
 // counts: a chat answered by the local model on this device runs its commands with the real values, and is not told
@@ -281,10 +285,13 @@ function askReach(chat, at) {
     else if (reach.seen.has(a) && reachesMore(facts(key), facts(a))) more.push(a);
   }
   if (!more.length && !act.length && !out.length) return null;
+  // A workspace that all chats of an environment share, without a network of its own, sends nothing out: what is copied
+  // there reaches the other chats of that environment, which is what the question says then.
+  const f = facts(key), spread = !here && !!f && f.scope === 'shared' && !['limited', 'open'].includes(f.net);
   const parts = [
     more.length ? `after this ${reach.plan ? 'work plan' : 'reply'} read the output of ${listOf(more.map(where))}, so it could send that output out` : '',
     act.length ? `after this chat read the output of ${listOf(act.map(where))}, so what came from there could act on your ${phone(key) ? 'phone' : 'computer'}` : '',
-    out.length ? `after this chat read from your own device${out.length > 1 ? 's' : ''} ${listOf(out.map(k => `“${nameOf(k) || 'device'}”`))}, so it could send what it read there out` : ''];
+    out.length ? `after this chat read from your own device${out.length > 1 ? 's' : ''} ${listOf(out.map(k => `“${nameOf(k) || 'device'}”`))}, so ${spread ? 'what it read there could reach the other chats that share its workspace' : 'it could send what it read there out'}` : ''];
   return { from: [...more, ...act, ...out], text: `runs on ${where(key)} ${parts.filter(Boolean).join(', and ')}` };
 }
 // Runs the run_command calls of one round of a reply and gives their results in the order of the calls, as the request

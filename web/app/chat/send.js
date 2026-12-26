@@ -35,7 +35,7 @@ import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady } from '../sandbox/api.js';
-import { filesGoTo, fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
+import { devicesRead, filesGoTo, fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -275,18 +275,22 @@ export async function runAssistant(chat, opts = {}) {
     // A reply that can use a paired device sends neither web search nor connectors (design device-control 2.6): both run
     // at the service within the turn, where no question of Sleutel's can stop them, and either can carry what came from
     // the device out, or instructions in. Research mode and the choice of the token-saving router lose it too. A step
-    // says so, with the words of only what was on.
-    const devices = offer && Array.isArray(offer.devices) ? offer.devices.map(k => offer.shown[offer.keys.indexOf(k)]) : [];
+    // says so, with the words of only what was on. What a device gave in an earlier reply is in the chat too, also once
+    // the device is switched off or the reply gets no tools (the model reads the whole chat): the same holds then.
+    const usable = offer && Array.isArray(offer.devices) ? offer.devices.map(k => offer.shown[offer.keys.indexOf(k)]) : [];
+    const devices = usable.length ? usable : devicesRead(chat, msg);
     if (devices.length && (web || conns.length)) {
-      const named = devices.map(n => `“${n}”`), why = `because it can use your device${devices.length > 1 ? 's' : ''} ${named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0]}`;
+      const named = devices.map(n => `“${n}”`), list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0];
+      const why = `because ${usable.length ? 'it can use' : 'this chat read from'} your device${devices.length > 1 ? 's' : ''} ${list}`;
       const research = web && S.research;
       step({ t: 'route', done: true, label: research ? `Research mode searches nothing in this reply${conns.length ? ', and connectors are off' : ''}`
         : `${web && conns.length ? 'Web search and connectors are' : web ? 'Web search is' : 'Connectors are'} off in this reply`,
-      reason: research ? `${why}. Switch the device off for research.` : why });
+      reason: research ? `${why}. ${usable.length ? 'Switch the device off for research.' : 'Start a new chat for research.'}` : why });
       if (routeSt && routeWeb) routeSt.label = routeSt.label.replace(/, with web search$/, '');
       if (maskSt && conns.length) maskSt.reason = maskSt.reason.replace(/^what your connectors return is not masked(, )?|, what your connectors return is not masked/, '');
       // Research mode told the model to search the web; it is told that it cannot here, so that it does not try another way.
-      if (research) sys = [sys, 'Web search is off in this reply, because it can use the user\'s own device. Do not try to search the web in another way; answer with what you know, and tell the user that research mode searches nothing while a device is switched on.'].join('\n\n');
+      if (research) sys = [sys, usable.length ? 'Web search is off in this reply, because it can use the user\'s own device. Do not try to search the web in another way; answer with what you know, and tell the user that research mode searches nothing while a device is switched on.'
+        : 'Web search is off in this reply, because this chat read from the user\'s own device. Do not try to search the web in another way; answer with what you know, and tell the user that research mode searches nothing in a chat that read from their device, and that a new chat can.'].join('\n\n');
       queue();
     }
     const searches = web && !devices.length ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = devices.length ? [] : conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
