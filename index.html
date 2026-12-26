@@ -1379,6 +1379,32 @@ p.vm-key{line-height:1.45}
   .trash-list .set-list .pn-acts{justify-content:flex-start}
 }
 
+/* ==== paired ==== */
+/* Settings › Computer › Paired devices (paired/settings.js): under a device's name what it is and how it stands, then
+   what it reported of its terms; a device whose key two programs answer with in the colour of an error. Get the Sleutel
+   client is a link beside Pair a device…, with its line under them; the line about the server's updates comes last. */
+.paired-detail{display:flex;flex-direction:column;gap:2px;min-width:0}
+.set-list .pn-main .paired-detail > span{display:block;overflow-wrap:anywhere}
+.set-list .pn-main .paired-bad{color:var(--danger)}
+.paired-foot{align-items:center;gap:8px 16px}
+.paired-get{color:var(--accent);font-size:var(--fs-s);text-underline-offset:2px}
+.paired-get-sub{margin:4px 0 0;color:var(--muted);font-size:var(--fs-xs);line-height:1.45}
+#pairedBody > .set-row{margin-top:12px}
+.paired-updates{margin:10px 0 0;color:var(--muted);font-size:var(--fs-s);line-height:1.45}
+/* The dialog Pair a device (paired/pair.js): the steps, the address and the code in a two-column list, the code and the
+   check code large enough to read out and type, and a long address or link broken anywhere on a narrow screen. */
+.pair-steps{margin:0;padding-left:20px;display:grid;gap:12px}
+.pair-steps p{margin:0 0 6px}
+.pair-what{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:6px 0 10px;align-items:baseline}
+.pair-what dt{color:var(--muted);font-size:var(--fs-s)}
+.pair-what dd{margin:0;min-width:0}
+.pair-what code,.pair-link{font-family:var(--mono);overflow-wrap:anywhere;word-break:break-all}
+.pair-code{font-size:20px;font-weight:600;letter-spacing:.08em}
+.pair-link{display:block;font-size:var(--fs-s)}
+.pair-check{font-family:var(--mono);font-size:18px;letter-spacing:.08em;white-space:nowrap}
+.pair-ask:focus{outline:none}
+.pair-ask:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
+#pairBody .help{color:var(--muted);font-size:var(--fs-s);line-height:1.45}
 </style>
 </head>
 <body>
@@ -1691,6 +1717,11 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/features/vault-formats.js">
 <link rel="modulepreload" href="/app/sandbox/agents.js">
 <link rel="modulepreload" href="/app/sandbox/secrets.js">
+<link rel="modulepreload" href="/app/paired/api.js">
+<link rel="modulepreload" href="/app/paired/registry.js">
+<link rel="modulepreload" href="/app/paired/words.js">
+<link rel="modulepreload" href="/app/paired/pair.js">
+<link rel="modulepreload" href="/app/paired/settings.js">
 <script type="module" src="/app/main.js"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@ import { sbxState } from './tool.js';
 import { editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
 import { repaintAgents } from './agents.js';
+import { pairedPart } from '../paired/settings.js';
 
 /* ---- Settings › Computer ---- */
 // The box draws its own three sections. Its fill runs every time the page is shown or a change is made here, so every
@@ -28,7 +29,7 @@ export function fillSandbox(box) {
   const live = shownRunning && box.contains(shownRunning) ? shownRunning : null;
   box.textContent = '';
   const parts = [computerPart()];
-  if (SYNC.on()) { seedEnvs(); parts.push(envPart(), live ? askAgain(live) : runningPart(box)); }
+  if (SYNC.on()) { seedEnvs(); parts.push(envPart(), ...pairedPart(() => refreshPart(sandboxSettings.box, 'news')), live ? askAgain(live) : runningPart(box)); }
   for (const s of parts) {
     const h = s.querySelector('.set-section-title'), old = heads.get(h.id);
     if (old && old !== h) { old.replaceChildren(...h.childNodes); h.replaceWith(old); }

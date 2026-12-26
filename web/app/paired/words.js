@@ -1,0 +1,70 @@
+// What the page says of a paired device (design device-control 1.3, 1.12, 1.13): the lines of its row in Settings, the
+// check code and the time a pairing code has left, and the line about the server's own updates. Pure (no page, no
+// storage), so that the unit tests read it as the page does; how a time is written is handed in.
+
+export const OS_NAMES = { linux: 'Linux', windows: 'Windows', macos: 'Mac', android: 'Android' };
+// The kinds a device decides on, from the widest to the narrowest (design 2.2), as its report names them.
+const KINDS = ['commands', 'screen', 'input', 'files'];
+const SCOPES = ['off', 'ask', 'allow'];
+
+// A list in words: 'commands, screen and touch'.
+const listed = w => (w.length < 2 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);
+// The mouse and keyboard of a computer is the touch of a phone.
+const wordOf = (k, phone) => (k === 'input' ? (phone ? 'touch' : 'mouse') : k);
+
+// What the device last reported of its terms, as the line under its name says it: 'commands ask each time · screen and
+// mouse off · files off', or 'everything is off'. A report is a description, never a setting, and nothing trusts it
+// (design 1.13): a scope it does not name counts as off. The screen and the mouse go together where they agree, files
+// stand apart, as the design writes them. until(t) writes the end of a standing grant ('Fri 18:00'). '' without a report.
+export function termsLine(report, { phone = false, until = t => String(t) } = {}) {
+  if (!report || typeof report !== 'object' || !report.terms || typeof report.terms !== 'object') return '';
+  const scope = k => (SCOPES.includes(report.terms[k]) ? report.terms[k] : 'off');
+  if (KINDS.every(k => scope(k) === 'off')) return 'everything is off';
+  const standing = report.standing && typeof report.standing === 'object' ? report.standing : {};
+  const end = k => (scope(k) === 'allow' && Number.isFinite(standing[k]) && standing[k] > 0 ? standing[k] : null);
+  const groups = [];
+  for (const k of KINDS) {
+    const last = groups[groups.length - 1];
+    if (last && k !== 'files' && last.scope === scope(k) && last.end === end(k)) last.kinds.push(k);
+    else groups.push({ scope: scope(k), end: end(k), kinds: [k] });
+  }
+  return groups.map(g => {
+    const one = g.kinds.length === 1 && !['commands', 'files'].includes(g.kinds[0]);
+    const how = g.scope === 'off' ? 'off' : g.scope === 'ask' ? (one ? 'asks each time' : 'ask each time') : g.end ? `allowed until ${until(g.end)}` : 'allowed without asking';
+    return `${listed(g.kinds.map(k => wordOf(k, phone)))} ${how}`;
+  }).join(' · ');
+}
+
+// How a device stands: paused in Sleutel (Pause all paired devices), offline since when it was last heard, paused on
+// the device (its last report), or online. at(t) writes a time ('14:02').
+export function stateOf(d, { pausedAll = false, at = t => String(t) } = {}) {
+  if (pausedAll) return 'paused in Sleutel';
+  if (!d.online) return d.seen ? `offline since ${at(d.seen)}` : 'offline';
+  if (d.report && d.report.paused === true) return 'paused on the device';
+  return 'online';
+}
+// The first line of a device's row: 'Windows · client 0.4.0 · online'.
+export function deviceLine(d, opts) {
+  return [OS_NAMES[d.os] || '', d.client ? `client ${d.client}` : '', stateOf(d, opts)].filter(Boolean).join(' · ');
+}
+// A device whose key two programs answer with (design 1.12): its only line, in red.
+export const clonedLine = name => `Two programs answer as “${name}”. Unpair it, then pair it again.`;
+
+// The check code as both sides show it: '482 913'.
+export const checkText = check => String(check ?? '').replace(/^(\d{3})(\d{3})$/, '$1 $2');
+// The time a pairing code has left, in minutes and seconds: '9:41 left'.
+export function leftText(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`;
+}
+
+// The line about the server's own updates (design 1.13 and 6.6), from what its updater wrote last (/update.json):
+// nothing when it is not there or off; on hold when it refused a version because devices are paired; else the rule.
+export const SIGNED_ONLY = 'Updates of this server: only signed versions are installed while a device is paired.';
+export const ON_HOLD = 'Updates of this server are on hold: devices are paired, and the newest version is not signed. Ask whoever runs your Sleutel '
+  + '(see the README: Paired devices, updates).';
+export function updaterLine(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u) || u.auto !== true || typeof u.result !== 'string' || u.result === 'off') return '';
+  if (u.result === 'refused' && /Devices are paired with this server/.test(String(u.message || ''))) return ON_HOLD;
+  return SIGNED_ONLY;
+}

@@ -782,6 +782,20 @@ published: `clients/VERSION` says `none` until then, and `GET /api/client/versio
 version when its image is built (install.sh gives `clients/VERSION` of the checkout as the build argument
 `CLIENT_VERSION`, which `api/Dockerfile` writes into the image), never from a setting of its container.
 
+In the page, once the server names a release, Settings › Computer has a section **Paired devices** (`web/app/paired/`):
+- **Pair a device…** shows this server's address, a code that works once for 10 minutes and a pairing link to paste
+  into the client, with the time the code has left. Once a client used the code, the dialog names that device and its
+  check code: pair it only when the client shows the same six digits, else choose **It does not, cancel**.
+- Each device's row says what it is, whether it is online (or since when it is offline, or paused on the device), and
+  what it last reported of its terms ("On the device: commands ask each time · …"): a description, never a setting.
+  Its menu has **Ask in Sleutel too** (a question in the page on top of the device's own), **Rename…** and
+  **Unpair…**. A device whose key two programs answer with can only be unpaired.
+- **Pause all paired devices** makes the server refuse every job; **Get the Sleutel client** opens the release on
+  GitHub that this server names; the last line says how the server's own updates stand (below).
+
+The page asks the server which release it names when Settings › Computer is first shown, and asks nothing about paired
+devices while it names none.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for
@@ -847,7 +861,8 @@ only signed versions**, as with `VERIFY=1`, whatever `update.env` says: a commit
 `git verify-commit` accepts with the keys of root is not installed, and the status says
 `Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates).
 Nothing was installed.` Settings › General › This app then reads `Not updated: … has no signature that the server
-accepts.` A server with no paired device updates as before.
+accepts.`, and Settings › Computer › Paired devices `Updates of this server are on hold: devices are paired, and the
+newest version is not signed.` A server with no paired device updates as before.
 
 How the updater knows: the API keeps the number of paired devices in `paired/count` of its data folder, raised
 before a new device can be used and lowered once one is gone. Each run reads that file in the running `sleutel_api`

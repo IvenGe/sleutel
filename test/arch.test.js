@@ -5,14 +5,14 @@
 //   core      settings, storage, the chats in memory, sync: knows nothing of the screen
 //   chat      talking to the models: providers, request formats, the send loop
 //   ui files  the general parts of the screen, and the files made from a reply
-//   features sandbox   what Sleutel can do; they plug into the layers below
+//   features sandbox paired   what Sleutel can do; they plug into the layers below (paired: the user's own devices)
 //   main.js   the one place that knows every part and puts them together
 // A lower layer reaches a higher one only through what main.js hands it (a list, a listener), not by importing it.
 const test = require('node:test'), assert = require('node:assert');
 const fs = require('fs'), path = require('path');
 
 const ROOT = path.join(__dirname, '..'), APP = path.join(ROOT, 'web', 'app');
-const LAYER = { core: 0, chat: 1, ui: 2, files: 2, features: 3, sandbox: 3 };
+const LAYER = { core: 0, chat: 1, ui: 2, files: 2, features: 3, sandbox: 3, paired: 3 };
 const TOP = ['main.js', 'testhook.js'];                       // these two may import anything; nothing imports them
 
 // Imports that still point up. This list may only get shorter: take a line out when the import is gone.
