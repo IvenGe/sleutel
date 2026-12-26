@@ -3,9 +3,10 @@
 // moment Delete or Remove is pressed, without a question, and the toast offers Undo, which puts the item back in its
 // place. Nothing of such a delete reaches the server before its Undo is over (core/sync.js holdDoc, holdDelete and the
 // chats held for it), and what it takes along (the names the privacy mask found in the text, a chat's shared links and
-// files, a project's files) goes only then. Its end: 8 seconds, longer while the pointer rests on the toast,
-// until it is closed with Popups 'Stay until closed' (at most 2 minutes); Close, another toast, a question, a reload,
-// and Lock now end it at once, and the delete is made. Ctrl+Z outside a text field is its Undo.
+// files, a project's files) goes only then, also when the page went meanwhile. Its end: 8 seconds, longer while the
+// pointer rests on the toast, until it is closed with Popups 'Stay until closed' (at most 2 minutes); Close, another
+// toast, a question, a reload, and Lock now end it at once, and the delete is made. Ctrl+Z outside a text field is its
+// Undo.
 // With a Sleutel of its own (see lib.js), on the shared runner as the other browser tests:
 //   SLEUTEL_RUNNER_URL=... SLEUTEL_RUNNER_TOKEN=... node --test test/ui/undo.test.js
 const { test, before, after, beforeEach } = require('node:test');
@@ -602,6 +603,81 @@ test('a project deleted from its menu or its editor goes at once with Undo; its 
     return !((s.projects || {}).data || []).some(p => p.id === 'ux-garden') && ['ux-bed-1', 'ux-bed-2'].every(id => !(s.chats.find(c => c.id === id) || {}).data?.projectId); }, 'the delete of the project on the server');
   await until(() => asks.includes('DELETE /api/kb/' + kb[0]), 'the delete of its file');
   assert.deepEqual(await inIt(), []);
+});
+
+// Whether the server has a project file, and the ids of the projects it has.
+const kbOnServer = async id => (await fetch(`http://127.0.0.1:${app.apiPort}/api/kb/${id}`)).status === 200;
+const projectsOnServer = async () => (((await probe.serverCopy(app)).projects || {}).data || []).map(p => p.id);
+// A project with one file, made in the page (sl: a page's ui.sl); the test goes on once the server has both.
+async function projectWithFile(sl, id, name, push) {
+  await sl(([id, name]) => { const sl = window.__sl; sl.projects.push({ id, name, instructions: 'Plans for ' + name }); sl.saveProjects(); sl.renderAll(); }, [id, name]);
+  await sl(async id => { const pr = window.__sl.projects.find(p => p.id === id); await window.__sl.kbAdd(pr, [new File(['Where the trees go, for ' + id], 'trees.txt', { type: 'text/plain' })]); }, id);
+  const [kb] = await sl(id => window.__sl.projects.find(p => p.id === id).kb.map(d => d.id), id);
+  await until(async () => { await push(); return (await kbOnServer(kb)) && (await projectsOnServer()).includes(id); }, 'the project and its file on the server');
+  return kb;
+}
+
+test('a reload while a project delete can be undone leaves it deleted, and its files go from the server once the page is back', async () => {
+  const kb = await projectWithFile(S, 'ux-orchard', 'Orchard', () => S(() => window.__sl.sync.push()));
+  await deletedWith('Project deleted', () => rowMenu('Orchard', 'Delete project'));
+  // The page goes: the delete is made as it goes (pagehide), but what it asks of the server then can be lost with the
+  // page (a reload often drops it); here it is lost for sure: this page's fetch keeps the delete of a file to itself.
+  await page.evaluate(() => { const f = window.fetch; window.fetch = (u, o) => (o && o.method === 'DELETE' && /\/api\/kb\//.test(String(u)) ? new Promise(() => {}) : f(u, o)); });
+  await ui.reload();
+  assert.equal(await S(() => window.__sl.projects.some(p => p.id === 'ux-orchard')), false, 'not back after the reload');
+  await until(async () => { await S(() => window.__sl.sync.push()); return !(await projectsOnServer()).includes('ux-orchard'); }, 'the delete of the project on the server');
+  await until(async () => !(await kbOnServer(kb)), 'the delete of its file on the server');
+});
+
+test('a tab that stopped at once while a project delete could be undone: its files go from the server once that Undo is long over, not before', async () => {
+  // A browser of its own, so that the tabs share their storage and nothing of the other tests.
+  const B = await open(app);
+  let tab = null;
+  try {
+    const kb = await projectWithFile(B.sl, 'ux-meadow', 'Meadow', () => B.sl(() => window.__sl.sync.push()));
+    await rowMenu('Meadow', 'Delete project', B.page);
+    await B.page.waitForSelector('#toast .toast-undo');
+    // The tab stops without a word (a crash): no pagehide, so the delete is not made there.
+    const cdp = await B.ctx.newCDPSession(B.page);
+    await Promise.race([cdp.send('Page.crash').catch(() => {}), sleep(2000)]);
+    await Promise.race([B.page.close().catch(() => {}), sleep(3000)]);
+    // A new tab of that browser, with a clock this test moves on.
+    await B.ctx.clock.install();
+    tab = await B.ctx.newPage();
+    await tab.goto(app.url);
+    await tab.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    const T = fn => tab.evaluate(fn);
+    assert.equal(await T(() => window.__sl.projects.some(p => p.id === 'ux-meadow')), false, 'the delete stands');
+    await until(async () => { await T(() => window.__sl.sync.push()); return !(await projectsOnServer()).includes('ux-meadow'); }, 'the delete of the project on the server');
+    await T(() => window.__sl.sync.pull()); await sleep(500);
+    assert.equal(await kbOnServer(kb), true, 'kept while its Undo could still be showing in another tab of this browser');
+    await tab.clock.fastForward('03:30');
+    await T(() => window.__sl.sync.pull());
+    await until(async () => !(await kbOnServer(kb)), 'the delete of its file on the server');
+  } finally { if (tab) await tab.close().catch(() => {}); await B.close(); }
+});
+
+test('another tab of the same browser that starts while a project delete can be undone leaves its files, and Undo keeps them', async () => {
+  const B = await open(app);
+  let tab = null;
+  try {
+    const kb = await projectWithFile(B.sl, 'ux-copse', 'Copse', () => B.sl(() => window.__sl.sync.push()));
+    await rowMenu('Copse', 'Delete project', B.page);
+    await B.page.waitForSelector('#toast .toast-undo');
+    // A second tab (a second window, or one opened behind this one) starts and syncs while Undo shows in the first.
+    tab = await B.ctx.newPage();
+    await tab.goto(app.url);
+    await tab.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    await tab.evaluate(() => window.__sl.sync.pull()); await sleep(500);
+    const keptHere = () => tab.evaluate(async id => ((await (await import('/app/features/kb.js')).kbHeld()) || []).includes(id), kb);
+    assert.equal(await kbOnServer(kb), true, 'the other tab leaves the file on the server while Undo shows');
+    assert.equal(await keptHere(), true, 'and in this browser');
+    await B.page.click('#toast .toast-undo');
+    assert.equal(await B.sl(() => window.__sl.projects.some(p => p.id === 'ux-copse')), true, 'the project is back');
+    await B.sl(() => window.__sl.sync.push()); await tab.evaluate(() => window.__sl.sync.pull()); await sleep(500);
+    assert.equal(await kbOnServer(kb), true, 'its file is still on the server after Undo');
+    assert.equal(await keptHere(), true, 'and in this browser');
+  } finally { if (tab) await tab.close().catch(() => {}); await B.close(); }
 });
 
 test('on a phone Undo and Close are at least 40 px high', async () => {

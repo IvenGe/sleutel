@@ -123,7 +123,10 @@ const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRe
 // is made and the toast keeps its words without Undo. Ctrl+Z outside a text field is its Undo (ui/shortcuts.js). The
 // toast never takes the focus; after Undo the focus goes back to what had it when the delete was asked for, once that is
 // there again, else from the toast to the message box on a computer.
-const UNDO_MS = 8000, UNDO_REST = 3000, UNDO_MOST = 120000;
+// UNDO_MOST: by then a delete is made or undone at the latest, in a page that still runs (features/projects.js counts on
+// it for the files of a project whose page stopped before it made the delete).
+const UNDO_MS = 8000, UNDO_REST = 3000;
+export const UNDO_MOST = 120000;
 // The key of Undo as this computer writes it (as ui/shortcuts.js writes the keys, which imports this file).
 const UNDO_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z';
 let pending = null;            // { restore, commit, focusId, left, until, timer, most }
