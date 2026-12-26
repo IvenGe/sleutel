@@ -1394,3 +1394,5 @@ Thu Dec  3 16:34:14 UTC 2026
 - Running: SEND part A (retries, continue; lens retries-never-repeat) wf_f3365002-72b task woan9vbed, worktree pkg/send from e607f5c.
   SANDBOX-AFTER part A wf_117b71b4-449 task wefu11lj9, worktree pkg/sandbox-after from e607f5c.
 - TODO later: tasks.js web flag (m.web) + kb:true step marker for the taint (device 2b optional lines 3,4); runner: prefix-approved commands without login profile and fixed PATH; Kotlin/Windows/Mac readers keep the terminal grant rule; Go agent flake.
+- 464c359 (device round 3) ON MAIN: full check lint 0e/4w, arch 10, unit 784, api 976/3s, runner 445, install 129, ui 1587/1/1 (tools-page Skills flake, 24/24 x3 alone). Pushed main, eloquent, claude/wip-merge-dev2b.
+- UX-B merge e607f5c full check running (check-logs/uxB.log).
