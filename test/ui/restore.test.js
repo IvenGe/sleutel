@@ -336,6 +336,49 @@ test('a project deleted long before the restore comes back with its file, and it
   assert.deepEqual(await kbOnServer(), [fileId], 'its file is on the server again');
 });
 
+// A delete whose Undo still shows is made as the restore begins (ui/toast.js endUndo); what the delete of a project takes
+// along is decided after the round of sync that it asks for (features/projects.js). Seen failing before the cure
+// (ad90cc0): the summary said '1 is being answered now and stays as it is.' of its chat, which is held only for the
+// Undo; and the file of the project was gone from the server after the restore, as the delete decided while the file of
+// the restore was on its way, and sent its DELETE after the restore's PUT.
+test('a project deleted with its Undo still showing, then restored: its file stays on the server, and its chat goes back in it', async () => {
+  const fileId = await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-garden').kb[0].id);
+  // As on a slow connection, where the two cross: the restore's PUT of the file waits until the delete sends its DELETE
+  // (10 seconds at most), and that DELETE until the PUT has its answer.
+  const kbRoute = /\/api\/kb\/[^/?]+$/, log = [];
+  let putHeld = false, deleteSeen, putDone;
+  const seenD = new Promise(r => { deleteSeen = r; }), doneP = new Promise(r => { putDone = r; });
+  await page.route(kbRoute, async r => {
+    const m = r.request().method();
+    log.push(m);
+    if (m === 'PUT') { putHeld = true; await Promise.race([seenD, sleep(10000)]); await r.fulfill({ response: await r.fetch() }); putDone(); return; }
+    if (m === 'DELETE') { deleteSeen(); if (putHeld) await Promise.race([doneP, sleep(10000)]); }
+    await r.continue();
+  });
+  await ui.sl(() => { const S = window.__sl.S; S.look = { ...(S.look || {}), popups: 'stay' }; window.__sl.saveSettings(); });     // Undo shows until it is used
+  try {
+    await deleteProject();
+    await dataPage({ keep: true });
+    await pick(zip);
+    const s = await summary();
+    assert.ok(await page.evaluate(() => !!document.querySelector('#toast .toast-undo')), 'the Undo still shows');
+    assert.deepEqual(s.notes.slice(1, 3), ['1 to bring up to date, 3 already here.', '1 to add, with 1 file.']);
+    await restoreNow(/^Restored: 1 brought up to date, 1 project\.$/);
+    await sleep(3000);
+  } finally {
+    await ui.sl(() => { const S = window.__sl.S; delete S.look.popups; window.__sl.saveSettings(); });
+    await page.unroute(kbRoute);
+  }
+  await settled(); await sleep(1500); await settled();
+  assert.deepEqual(await kbOnServer(), [fileId], `its file is on the server (asked: ${log.join(', ')})`);
+  assert.equal(await projectOf(CHATS.dot), 'p-garden', 'its chat is in it again');
+  const two = await open(app);
+  try {
+    await until('the project on a second page', async () => { await round(two); return (await projectOf(CHATS.dot, two)) === 'p-garden'; });
+    assert.deepEqual(await projectText(two), [['garden notes.txt', NOTES]], 'and its file on a second page');
+  } finally { await two.close(); }
+});
+
 // A backup made by hand in the page, as a person who wants to harm could make one: parts with the sizes and sha-256 the
 // manifest names (lie: a name whose sha is said wrong), files by path.
 const crafted = spec => page.evaluate(async ({ manifest = {}, chats, files = {} }) => {

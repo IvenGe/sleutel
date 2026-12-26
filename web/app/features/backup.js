@@ -1,7 +1,7 @@
 // Settings › Data controls › Backup: Download everything makes one .zip of the chats with their attached files, the
 // projects with the text of their files, the settings and the scheduled tasks; Restore from backup reads one back. What
 // goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, and the jobs.
-import { app, chatBusy } from '../core/app.js';
+import { app } from '../core/app.js';
 import { el, uid } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
@@ -285,7 +285,11 @@ async function readBackup(file) {
 /* ---- the summary: what a restore will do, before anything changes ---- */
 // What the plan of a restore needs to know of this page (core/backup-file.js planRestore).
 const hereNow = () => ({ chats: app.chats, projects: app.projects || [], kbIds: new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id))),
-  deleting: SYNC.deleting, busy: chatBusy, newId: uid });
+  deleting: SYNC.deleting, busy: answering, newId: uid });
+// A chat being answered or worked on now (core/app.js chatBusy), but not one held only while a delete waits for its Undo
+// (holdChat 'undo': the chats of a deleted project, or of a deleted message): it is not being answered, and the restore
+// makes that delete first (endUndo), so it is planned as what it is once the delete is made.
+const answering = id => (!!app.streaming && app.streaming.chatId === id) || [...app.busy].some(b => b.id === id && b.why !== 'undo');
 const ROOM = 5 * 1024 * 1024;
 function openSummary(got) {
   const { backup, zip, manifest } = got, plan = planRestore(backup, hereNow());
@@ -393,7 +397,15 @@ async function applyRestore(j, v) {
     if (!pr && item.action === 'add') { pr = item.project; app.projects.push(pr); done.projects++; }
     if (pr) takes.push({ pr, files: item.files, added: pr === item.project });
   }
-  if (takes.length) saveProjects();
+  // A project whose delete was made just now (endUndo, above) decides what that delete takes along once the round of sync
+  // it asked for ends (features/projects.js): the files the project lists then stay, the others go from the server. That
+  // round is waited for here, with the project back, before its files go up, so that a DELETE of a file it lists no more
+  // by then reaches the server before the PUT of the restore, never after it.
+  if (takes.length) {
+    saveProjects();
+    await SYNC.push();
+    if (locked()) { toast(WHY.lockedStop); return; }
+  }
   for (const t of takes) {
     const listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id))), docs = [];
     for (const f of t.files) {
