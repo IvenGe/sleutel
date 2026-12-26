@@ -319,16 +319,19 @@ function mergeSetField(key, b, m, t, hasBase) {
   return empty && Array.isArray(v) && !v.length ? undefined : v;
 }
 
-// A message the person deleted (core/cut.js, ui/message-delete.js) is marked in chat.cut by what it says and what stands
-// before it: cutMark(prev, m), the signature of the marks of both (markOf: '' for no message). A message marks by its
-// role, the texts of its text blocks that are no file (no fileName, no dropped mark), the name of every file in it and
-// the scheduled task it came from: so a file moved to the Sleutel server, and the shortened copy of a picture, a document
-// or a text file that a full storage kept (slimChat), mark as the whole message does. A typed text over 256 KB that a
-// shortened copy left out marks otherwise (a stated limit: the deleting side refuses a shortened chat, and a merge gives a
-// shortened copy its texts back first, unslim). Stated limits as well: a question and its reply with the very texts of a
-// deleted pair, after the same message, on a device that had not seen the delete, go with it; and a page from before
-// chat.cut merges without this rule (cut is an unknown field there, kept as text), so it can bring a deleted message
-// back once, as a version, and where its copy and the other hold different marks it may keep one of them aside.
+// A message the person deleted (core/cut.js, ui/message-delete.js) is marked in chat.cut by what it says and what stood
+// before it when it went: cutMark(prev, m), the signatures of the marks of both apart, 'p.s' (markOf: '' for no
+// message), so that a message whose neighbour before it had gone first, here or on the other device, is still known. A
+// message marks by its role, the texts of its text blocks that are no file (no fileName, no dropped mark), the name of
+// every file in it and the scheduled task it came from: so a file moved to the Sleutel server, and the shortened copy of
+// a picture, a document or a text file that a full storage kept (slimChat), mark as the whole message does. A typed text
+// over 256 KB that a shortened copy left out marks otherwise (a stated limit: the deleting side refuses a shortened chat,
+// and a merge gives a shortened copy its texts back first, unslim). Stated limits as well: a question and its reply with
+// the very texts of a deleted pair, after the same message (or after one that went before it), on a device that had not
+// seen the delete, go with it, and so do both of two such pairs one after the other of which one was deleted (what that
+// device asked after them then stands as a version beside the pair kept); and a page from before chat.cut merges without
+// this rule (cut is an unknown field there, kept as text), so it can bring a deleted message back once, as a version,
+// and where its copy and the other hold different marks it may keep one of them aside.
 function markOf(m) {
   if (!isObj(m)) return '';
   const blocks = Array.isArray(m.content) ? m.content.filter(isObj) : typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : [];
@@ -337,27 +340,87 @@ function markOf(m) {
     blocks.filter(b => typeof b.fileName === 'string').map(b => b.fileName),
     typeof m.task === 'string' ? m.task : null];
 }
-export const cutMark = (prev, m) => sigOf([markOf(prev), markOf(m)]);
-// The messages of list without those marks names (each with the message before it in list): a question with the replies
-// after it, up to the next question, when every one of them has its mark there, and a reply on its own when its mark is
-// there. So a question with the text of a deleted one, asked after the same message on a device that had not seen the
-// delete, stays with its own reply (its reply marks otherwise). list itself when nothing goes.
-export function withoutCut(list, marks) {
-  const has = new Set(Array.isArray(marks) ? marks : []);
-  if (!Array.isArray(list) || !has.size) return list;
-  const mark = list.map((m, i) => has.has(cutMark(list[i - 1], m))), out = [];
-  for (let i = 0; i < list.length;) {
-    const m = list[i];
-    if (isObj(m) && m.role === 'user') {
-      let j = i + 1;
-      while (j < list.length && !(isObj(list[j]) && list[j].role === 'user')) j++;
-      if (mark.slice(i, j).every(Boolean)) { i = j; continue; }
-      out.push(m);
-      for (let k = i + 1; k < j; k++) if (!mark[k]) out.push(list[k]);
-      i = j;
-    } else { if (!mark[i]) out.push(m); i++; }
+const sigMark = m => sigOf(markOf(m));
+export const cutMark = (prev, m) => sigMark(prev) + '.' + sigMark(m);
+// Marks by the message they name: its signature → the signatures of what stood before it when it went.
+function byMessage(marks) {
+  const by = new Map();
+  for (const x of Array.isArray(marks) ? marks : []) {
+    const at = typeof x === 'string' ? x.indexOf('.') : -1;
+    if (at < 0) continue;
+    const s = x.slice(at + 1);
+    if (!by.has(s)) by.set(s, new Set());
+    by.get(s).add(x.slice(0, at));
   }
-  return out.length === list.length ? list : out;
+  return by;
+}
+// The filter of withoutCut for those marks; known: the marks of both copies, which say what stood before a message
+// that went (its own predecessor may have gone too).
+function cutter(marks, known) {
+  const wanted = byMessage(marks), before = byMessage(known);
+  const cut = (list, prev) => {
+    if (!Array.isArray(list) || !wanted.size) return list;
+    const sig = list.map(sigMark), first = sigMark(prev);
+    let kept = -1;
+    // A message is marked when a mark names it with what stood before it when it went: one of the messages from the one
+    // before it here back to the last one kept (those between went before it, so one of them may have stood there then),
+    // prev for the first of the list, or a message that went, here or there, after one of those (a chain of deletes).
+    const hit = k => {
+      const from = wanted.get(sig[k]);
+      if (!from) return false;
+      const here = new Set();
+      for (let p = k - 1; p >= kept; p--) here.add(p < 0 ? first : sig[p]);
+      const seen = new Set(), todo = [...from];
+      while (todo.length) {
+        const p = todo.pop();
+        if (here.has(p)) return true;
+        if (seen.has(p)) continue;
+        seen.add(p);
+        for (const q of before.get(p) || []) todo.push(q);
+      }
+      return false;
+    };
+    const out = [];
+    for (let i = 0; i < list.length;) {
+      const m = list[i];
+      if (isObj(m) && m.role === 'user') {
+        let j = i + 1;
+        while (j < list.length && !(isObj(list[j]) && list[j].role === 'user')) j++;
+        let all = true;
+        for (let k = i; k < j && all; k++) all = hit(k);
+        if (all) { i = j; continue; }
+        out.push(m); kept = i;
+        for (let k = i + 1; k < j; k++) if (!hit(k)) { out.push(list[k]); kept = k; }
+        i = j;
+      } else { if (!hit(i)) { out.push(m); kept = i; } i++; }
+    }
+    return out.length === list.length ? list : out;
+  };
+  cut.none = !wanted.size;
+  return cut;
+}
+// The messages of list without those marks names: a question with the replies after it, up to the next question, when
+// every one of them is marked, and a reply on its own when it is. So a question with the text of a deleted one, asked
+// after the same message on a device that had not seen the delete, stays with its own reply (its reply marks otherwise).
+// prev: the message before the list (none for a chat's own); known: as cutter. list itself when nothing goes.
+export function withoutCut(list, marks, prev, known = marks) { return cutter(marks, known)(list, prev); }
+// withoutCut for the tails of the versions as well (chat/versions.js): another device keeps the tail of a version it
+// does not show as it was, with what was deleted in it since. A tail left without messages goes; one version left is
+// none. The tail of the version shown is the list itself, which the page brings up to date when it switches away.
+function cutAll(cut, list, prev) {
+  const top = cut(list, prev);
+  if (cut.none || !Array.isArray(top)) return top;
+  let changed = top !== list;
+  const out = top.map((m, i) => {
+    if (!isObj(m) || !Array.isArray(m.versions) || !m.versions.length) return m;
+    const vi = Number.isInteger(m.vi) && m.vi >= 0 && m.vi < m.versions.length ? m.vi : m.versions.length - 1, at = i ? top[i - 1] : prev;
+    const vs = m.versions.map((t, k) => (k === vi || !Array.isArray(t) ? t : cutAll(cut, t, at)));
+    if (vs.every((t, k) => t === m.versions[k])) return m;
+    changed = true;
+    const keep = vs.map((_, k) => k).filter(k => k === vi || !Array.isArray(vs[k]) || vs[k].length);
+    return keep.length < 2 ? stripV(m) : { ...m, versions: keep.map(k => vs[k]), vi: keep.indexOf(vi) };
+  });
+  return changed ? out : list;
 }
 
 // Two copies of one chat as one (5.2). base: baseOf of what both grew from, or UNKNOWN. mine: the copy here. theirs:
@@ -387,13 +450,14 @@ export function mergeChat(base, mine, theirs, ctx) {
   if (b && sig36(mText) === b.sig) return { kind: 'theirs', chat: wt, asides: [], notes: [] };
   if (b && sig36(tText) === b.sig) return { kind: 'mine', chat: wm, asides: [], notes: [] };
 
-  // A message deleted on one side (cut) leaves the other side's copy before the message rules: mine without the marks
-  // theirs has and mine lacks, theirs without those mine has and theirs lacks, each read with the messages of its own
-  // list. Not a side by its own marks: a second message just like the deleted one, which moved up to its place, stays.
-  // mText and tText stay those of the copies as given, so that 'theirs' or 'mine' below is only ever that copy as it
-  // came; a copy the filter changed comes out 'merged'. cut itself merges as a set, below.
-  const cm = new Set(Array.isArray(wm.cut) ? wm.cut : []), ct = new Set(Array.isArray(wt.cut) ? wt.cut : []);
-  const M = withoutCut(givenM, [...ct].filter(x => !cm.has(x))), T = withoutCut(givenT, [...cm].filter(x => !ct.has(x)));
+  // A message deleted on one side (cut) leaves the other side's copy before the message rules, also from the versions it
+  // keeps: mine without the marks theirs has and mine lacks, theirs without those mine has and theirs lacks, each read
+  // with the messages of its own list, and the marks of both saying what stood before a message that went. Not a side by
+  // its own marks: a second message just like the deleted one, which moved up to its place, stays. mText and tText stay
+  // those of the copies as given, so that 'theirs' or 'mine' below is only ever that copy as it came; a copy the filter
+  // changed comes out 'merged'. cut itself merges as a set, below.
+  const cm = new Set(Array.isArray(wm.cut) ? wm.cut : []), ct = new Set(Array.isArray(wt.cut) ? wt.cut : []), known = [...new Set([...cm, ...ct])];
+  const M = cutAll(cutter([...ct].filter(x => !cm.has(x)), known), givenM), T = cutAll(cutter([...cm].filter(x => !ct.has(x)), known), givenT);
   const mt = textsOf(M), tt = textsOf(T);
 
   // The messages (5.2 step 3).

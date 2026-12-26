@@ -662,3 +662,123 @@ test('without cut on either side the merge is as before', async () => {
   const longer = r.mergeChat(r.UNKNOWN, frozen(chat(['q1', 'r1'])), frozen(chat(['q1', 'r1', 'q2', 'r2'])), CTX);
   is(longer.kind, 'theirs'); same(textsOf(longer.chat), ['q1', 'r1', 'q2', 'r2']);
 });
+
+/* ---- deletes one after the other, on one device or on both (core/cut.js cutChat, as ui/message-delete.js makes them) ---- */
+
+// A message deleted after the one before it went marks with the one that stood before it then, which the other copy
+// may not hold there (two pairs deleted one after the other at one place, a reply and then the next pair), or not at
+// all (the device that deleted it had deleted its neighbour first, or the other device deleted that neighbour). Every
+// way, what either side deleted stays deleted and what nobody deleted stays, in the merge both ways round, with the base
+// and without it, and the same merge made again with either side changes nothing.
+const cutLib = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'cut.js')).href);
+const deleteAt = async (c, ...at) => { const { cutChat } = await cutLib(); for (const i of at) { const x = cutChat(c, i); assert.ok(!x.why, `delete at ${i}: ${x.why}`); c = { ...c, messages: x.messages, cut: x.cut }; } return c; };
+// Every text a chat holds, its messages and every version of them, all the way down.
+const heldTexts = c => { const out = []; const walk = l => { for (const m of l || []) { if (!m || typeof m !== 'object') continue; out.push(m.content[0].text); (m.versions || []).forEach(walk); } }; walk(c.messages); return out; };
+async function bothWays(start, a, b, want) {
+  const r = await rules();
+  for (const [name, base] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+    for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+      const out = r.mergeChat(base, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat;
+      same(textsOf(out), want, `${name} ${dir}`);
+      same(heldTexts(out), want, `${name} ${dir}: no version keeps more`);
+      for (const w of [mine, theirs]) same(textsOf(r.mergeChat(r.UNKNOWN, frozen(copy(out)), frozen(copy(w)), CTX).chat), want, `${name} ${dir}: made again`);
+    }
+  }
+}
+
+test('two pairs deleted one after the other at one place: a copy that still holds both, and asked on, keeps neither', async () => {
+  const start = chat(['About pears', 'Pears are soft.', 'And plums?', 'Plums are sweet.', 'And figs?', 'Figs are sticky.']);
+  const a = await deleteAt(start, 2, 2);
+  same(textsOf(a), ['About pears', 'Pears are soft.']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'say: Quinces are yellow.'), msg('assistant', 'Quinces are yellow.')] };
+  await bothWays(start, a, b, ['About pears', 'Pears are soft.', 'say: Quinces are yellow.', 'Quinces are yellow.']);
+});
+
+test('two pairs deleted from the top, one after the other: a copy that asked on keeps neither', async () => {
+  const start = chat(['q1', 'r1', 'q2', 'r2', 'q3', 'r3']);
+  const a = await deleteAt(start, 0, 0);
+  same(textsOf(a), ['q3', 'r3']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'q4'), msg('assistant', 'r4')] };
+  await bothWays(start, a, b, ['q3', 'r3', 'q4', 'r4']);
+});
+
+test('a reply deleted and then the pair after it: a copy that asked on keeps neither', async () => {
+  const start = chat(['q1', 'r1', 'q2', 'r2', 'q3', 'r3']);
+  const a = await deleteAt(start, 3, 3);
+  same(textsOf(a), ['q1', 'r1', 'q2']);
+  const b = { ...start, messages: [...start.messages, msg('user', 'q4'), msg('assistant', 'r4')] };
+  await bothWays(start, a, b, ['q1', 'r1', 'q2', 'q4', 'r4']);
+});
+
+test('neighbouring pairs deleted on two devices before they synced: neither comes back', async () => {
+  const start = chat(['q0', 'r1', 'q2', 'r3', 'q4', 'r5']);
+  const a = await deleteAt(start, 2);                        // q2 and r3
+  const b0 = await deleteAt(start, 4);                       // q4 and r5, marked after r3, which a no longer holds
+  const b = { ...b0, messages: [...b0.messages, msg('user', 'Q6'), msg('assistant', 'R7')] };
+  await bothWays(start, a, b, ['q0', 'r1', 'Q6', 'R7']);
+  // both deleted the same pair, and one of them the question after it first (marked after the pair)
+  const s2 = chat(['q0', 'r1', 'q2', 'r3', 'q4', 'r5', 'q6', 'r7']);
+  const a2 = await deleteAt(s2, 4, 2), b2 = await deleteAt(s2, 2);
+  await bothWays(s2, a2, b2, ['q0', 'r1', 'q6', 'r7']);
+});
+
+test('a deleted pair does not come back through the versions of an earlier question that another device switched', async () => {
+  const v0 = [msg('user', 'q1 old'), msg('assistant', 'r1 old')];
+  const v1 = [msg('user', 'q1 new'), msg('assistant', 'r1 new'), msg('user', 'q2'), msg('assistant', 'r2')];
+  const start = { ...chat([]), messages: [{ ...v1[0], versions: [v0, v1], vi: 1 }, ...v1.slice(1)] };
+  const a = await deleteAt(start, 2);
+  // b shows the other version: chat/versions.js has copied the tail it showed, the pair with it, into versions[1]
+  const b = { ...start, messages: [{ ...v0[0], versions: [v0, v1], vi: 0 }, ...v0.slice(1)] };
+  const r = await rules();
+  for (const [name, base] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+    for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+      const out = r.mergeChat(base, frozen(copy(mine)), frozen(copy(theirs)), CTX).chat, held = heldTexts(out);
+      is(held.includes('q2') || held.includes('r2'), false, `${name} ${dir}: ${JSON.stringify(held)}`);
+      for (const t of ['q1 old', 'r1 old', 'q1 new', 'r1 new']) is(held.includes(t), true, `${name} ${dir}: ${t} stays`);
+    }
+  }
+  // a version left without its messages goes, and one version left is none
+  const edited = { ...chat(['q1', 'r1']), messages: [msg('user', 'q1'), msg('assistant', 'r1'), { ...msg('user', 'q2 again'), versions: [[msg('user', 'q2'), msg('assistant', 'r2')], [msg('user', 'q2 again'), msg('assistant', 'r2 again')]], vi: 1 }, msg('assistant', 'r2 again')] };
+  const cut = await marksOf([msg('user', 'q1'), msg('assistant', 'r1'), msg('user', 'q2'), msg('assistant', 'r2')], 2, 4);
+  const out = r.mergeChat(r.UNKNOWN, frozen(chat(['q1', 'r1'], { cut })), frozen(edited), CTX).chat;
+  same(textsOf(out), ['q1', 'r1', 'q2 again', 'r2 again']); is(noVersions(out), true);
+});
+
+// The same as a property: two devices start from one chat; each deletes (cutChat) and asks at random; their copies are
+// merged both ways, with the base and without it. Every text is different, so a message is known by its text.
+function rng(seed) { let s = Math.imul(seed, 2654435761) >>> 0 || 1; const f = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; for (let i = 0; i < 8; i++) f(); return f; }
+test('deletes and questions on two devices at random: nothing deleted comes back, nothing else is lost, a merge made again changes nothing', async () => {
+  const r = await rules(), { cutChat } = await cutLib(), bad = [];
+  for (let seed = 1; seed <= 1000; seed++) {
+    const rand = rng(seed); let n = 0; const fresh = p => `${p}${seed}.${n++}`;
+    const base = [];
+    for (let i = Math.floor(rand() * 7); i > 0; i--) { base.push(msg('user', fresh('q'))); if (rand() < 0.9) base.push(msg('assistant', fresh('r'))); }
+    const start = chat(base), gone = new Set(), added = new Set();
+    const side = () => {
+      let c = copy(start);
+      for (let k = Math.floor(rand() * 5); k > 0; k--) {
+        if (rand() < 0.55 && c.messages.length) {
+          const x = cutChat(c, Math.floor(rand() * c.messages.length));
+          if (x.why) continue;
+          x.removed.forEach(m => gone.add(m.content[0].text)); c = { ...c, messages: x.messages, cut: x.cut };
+        } else {
+          const more = [msg('user', fresh('Q'))]; if (rand() < 0.85) more.push(msg('assistant', fresh('R')));
+          more.forEach(m => added.add(m.content[0].text)); c = { ...c, messages: [...c.messages, ...more] };
+        }
+      }
+      return c;
+    };
+    const a = side(), b = side();
+    const want = [...base.map(m => m.content[0].text), ...added].filter(t => !gone.has(t));
+    for (const [name, b0] of [['base', r.baseOf(start)], ['unknown', r.UNKNOWN]]) {
+      for (const [dir, mine, theirs] of [['a<-b', a, b], ['b<-a', b, a]]) {
+        const out = r.mergeChat(b0, mine, theirs, CTX).chat, held = new Set(heldTexts(out));
+        const back = [...gone].filter(t => held.has(t)), lost = want.filter(t => !held.has(t));
+        const again = [mine, theirs].some(w => { const y = r.mergeChat(r.UNKNOWN, out, w, CTX).chat; return canonOf(textsOf(y)) !== canonOf(textsOf(out)) || canonOf([...new Set(heldTexts(y))].sort()) !== canonOf([...held].sort()); });
+        if (back.length || lost.length || again) bad.push({ seed, name, dir, back, lost, again });
+      }
+    }
+  }
+  same(bad.slice(0, 5), [], `${bad.length} failing merges`);
+});
+const canonOf = v => JSON.stringify(v);

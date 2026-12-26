@@ -39,7 +39,10 @@ export function deleteMessage({ chat, m, i }) {
 // delete left (only this browser can change it meanwhile: a question sent, a reply retried); else the delete stands.
 // The files of what went leave the server once the delete is made, unless something here still refers to them: another
 // message or version of the chat (releaseFiles), or another chat (a branch whose copy of a file failed). A branch made
-// before keeps its own copy of the message. Nothing of the privacy mask changes: a name found stays hidden.
+// before keeps its own copy of the message. Nothing of the privacy mask changes: a name found stays hidden. A stated
+// limit: when another device deletes the whole chat meanwhile, the delete made here is a change that device never saw,
+// so the chat stays, without the message, as after any change the server did not have yet (core/sync-rules.js
+// p1Tombstone, and the page says so); after Undo the chat is as the server last had it, and that device's delete stands.
 function run(id, m, i) {
   endUndo();                // a delete that waits is made first: its hold on this chat would hold this one up
   const c = app.chats.find(x => x.id === id);

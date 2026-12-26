@@ -42,9 +42,9 @@ const push = (p = page) => S(() => window.__sl.sync.push(), undefined, p);
 const pull = (p = page) => S(() => window.__sl.sync.pull(), undefined, p);
 const q = text => ({ role: 'user', content: [{ type: 'text', text }] });
 const r = text => ({ role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' });
-// A chat made in the page from its texts (question, reply, question, ...), open, and on the server.
+// A chat made in the page from its texts (question, reply, question, ...; a message as it is), open, and on the server.
 async function chatOf(id, texts, p = page) {
-  const messages = texts.map((t, i) => (i % 2 ? r(t) : q(t)));
+  const messages = texts.map((t, i) => (typeof t === 'object' ? t : i % 2 ? r(t) : q(t)));
   await S(([id, messages]) => { const sl = window.__sl, now = Date.now(); sl.app.chats.unshift({ id, title: 'About ' + id, titled: true, pinned: false, createdAt: now, updatedAt: now, messages }); sl.saveChats(); sl.openChat(id); }, [id, messages], p);
   await until(async () => { await push(p); return !!(await probe.chatOnServer(app, id)); }, 'the chat on the server');
 }
@@ -312,4 +312,80 @@ test('on a phone the Delete buttons are in the row under the message, at least 4
     await phone.page.tap('#toast .toast-undo');
     assert.deepEqual(await textsHere(id, phone.page), ['About plums on a phone', 'Plums are purple.']);
   } finally { await phone.close(); }
+});
+
+/* ================= deletes one after the other, versions of another device ================= */
+
+// A second device that has not pulled yet, with its own copy of the chat open there.
+async function second(id, n) {
+  const B = await open(app);
+  await B.use('anthropic', 'claude-haiku-5-5');
+  await B.sl(() => { window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+  await until(async () => { await pull(B.page); return ((await textsHere(id, B.page)) || []).length === n; }, 'the chat on the second device');
+  return B;
+}
+const rounds = async (pages, n = 3) => { for (let k = 0; k < n; k++) { for (const p of pages) { await push(p); await pull(p); } await sleep(300); } };
+
+test('two pairs deleted one after the other at one place: another device that asks in its old copy brings neither back', async () => {
+  const id = 'md-pears';
+  await chatOf(id, ['About pears', 'Pears are soft.', 'And plums?', 'Plums are sweet.', 'And figs?', 'Figs are sticky.']);
+  const B = await second(id, 6);
+  try {
+    await S(i => window.__sl.openChat(i), id, B.page);
+    await deleted(id, 2, 'Question and its reply deleted');     // And plums? and its reply
+    await deleted(id, 2, 'Question and its reply deleted');     // And figs? and its reply, which took their place
+    await closeIt();
+    await until(async () => { await push(); return (await textsOnServer(id)).length === 2; }, 'both deletes on the server');
+    await B.say('say: Quinces are yellow.');
+    await B.reply(/Quinces are yellow/);
+    await rounds([B.page, page]);
+    const want = ['About pears', 'Pears are soft.', 'say: Quinces are yellow.', 'Quinces are yellow.'];
+    assert.deepEqual({ here: await textsHere(id), there: await textsHere(id, B.page), server: await textsOnServer(id) }, { here: want, there: want, server: want });
+  } finally { await B.close(); }
+});
+
+test('a pair deleted after an edited question does not come back through the version another device switched to', async () => {
+  const id = 'md-elms';
+  const v0 = [q('Tell me about oaks'), r('Oaks are tall.')];
+  const v1 = [q('Tell me about elms'), r('Elms are elegant.'), q('And their leaves?'), r('Serrated leaves.')];
+  await chatOf(id, [{ ...v1[0], versions: [v0, v1], vi: 1 }, ...v1.slice(1)]);
+  const B = await second(id, 4);
+  try {
+    // The second device shows the first version again: the switch keeps the tail it showed, the pair with it.
+    await B.sl(async i => { const V = await import('/app/chat/versions.js'); const sl = window.__sl, c = sl.app.chats.find(x => x.id === i); V.stepVersion(c, 0, -1); c.updatedAt = Date.now(); sl.saveChats([i]); sl.renderAll(); }, id);
+    await deleted(id, 2, 'Question and its reply deleted');
+    await closeIt();
+    await rounds([page, B.page]);
+    const whole = async p => S(i => JSON.stringify(window.__sl.app.chats.find(x => x.id === i) || null), id, p);
+    const has = { here: (await whole(page)).includes('Serrated leaves.'), there: (await whole(B.page)).includes('Serrated leaves.'),
+      server: JSON.stringify(await probe.chatOnServer(app, id)).includes('Serrated leaves.') };
+    assert.deepEqual(has, { here: false, there: false, server: false }, 'the deleted reply is in no copy and no version');
+    for (const t of ['Oaks are tall.', 'Elms are elegant.']) assert.ok((await whole(page)).includes(t) && (await whole(B.page)).includes(t), `${t} stays`);
+  } finally { await B.close(); }
+});
+
+// A stated limit, as any change made here that the server did not have yet (core/sync-rules.js p1Tombstone, row keep):
+// another device deletes the whole chat while a message delete in it can still be undone here. Close makes the delete
+// of the message, a change the other device never saw, so the chat stays, without the message, and the page says why;
+// Undo leaves the chat as the server last had it, and the other device's delete stands.
+test('the whole chat deleted on another device while a message delete in it can be undone: Close keeps the chat and says so, Undo lets it go', async () => {
+  const phone = probe.asDevice(app, 'phone');
+  const kept = 'md-almonds', gone = 'md-peanuts';
+  await chatOf(kept, ['About almonds', 'Almonds are long.', 'And cashews?', 'Cashews are curved.']);
+  await chatOf(gone, ['About peanuts', 'Peanuts are legumes.', 'And pistachios?', 'Pistachios are green.']);
+  await S(i => window.__sl.openChat(i), kept);
+  await deleted(kept, 2, 'Question and its reply deleted');
+  await phone.del(kept);
+  await pull(); await sleep(300);
+  await closeIt();
+  await until(async () => { await push(); await pull(); return /was deleted on another device, but it had changes that were not on the server yet, so it was kept/.test((await toastNow()).text); }, 'the note that the chat was kept');
+  await rounds([page]);
+  assert.deepEqual({ here: await textsHere(kept), server: await textsOnServer(kept) }, { here: ['About almonds', 'Almonds are long.'], server: ['About almonds', 'Almonds are long.'] });
+  await S(i => window.__sl.openChat(i), gone);
+  await deleted(gone, 2, 'Question and its reply deleted');
+  await phone.del(gone);
+  await pull(); await sleep(300);
+  await undo();
+  await rounds([page]);
+  assert.deepEqual({ here: await textsHere(gone), server: await textsOnServer(gone) }, { here: null, server: null });
 });
