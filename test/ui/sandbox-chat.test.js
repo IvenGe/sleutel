@@ -1732,6 +1732,40 @@ test('a server that had no sandbox offers it at a message a minute after one was
   } finally { await stop(); }
 });
 
+// The reply a minute later asks the server again, but a file too large for one request is fitted before that answer
+// comes: while the server last said it has no sandbox, the file is sent in part and is said to be nowhere else, as the
+// reply that asks again gets no command either when the answer is the same (sandbox/tool.js filesGoTo).
+test('on a server without a sandbox a file too large for one request is never said to be on the computer, also a minute later', async () => {
+  await stop();
+  await start({ RUNNER_URL: '' });
+  const big = (word, n) => Buffer.from(Array.from({ length: n }, (_, i) => `${word} line ${String(i).padStart(6, '0')} of the file.`).join('\n'));    // about 320 kB
+  const attach = async name => { await page.setInputFiles('#file', { name, mimeType: 'text/plain', buffer: big('Big', 9000) }); await page.locator('#chips .chip', { hasText: name }).waitFor(); };
+  const fitted = () => reply().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')).filter(t => /^Made smaller/.test(t)));
+  const userText = () => JSON.stringify(sent().pop().body.messages.filter(m => m.role === 'user').pop().content);
+  const onComputer = () => /whole file is on the computer/.test(userText());
+  try {
+    await page.clock.install();
+    await ui.reload();
+    await ui.sl(() => { window.__sl.FIT.limit = 200000; });
+    await menu('Computer', 'Default');
+    await toast(/^Computer on, in the default environment$/);
+    await pillOff();
+    await attach('big1.txt');
+    await ask('say: read the first file');
+    assert.deepEqual(await fitted(), ['Made smaller to send it in one request | big1.txt sent in part, its start and end']);
+    assert.equal(onComputer(), false, 'the model is not told the file is on the computer');
+    await page.clock.fastForward('01:01');
+    await attach('big2.txt');
+    await ask('say: read the second file');
+    assert.equal(sent().pop().tools.includes('run_command'), false, 'still no sandbox, so no command');
+    assert.equal(onComputer(), false, 'a minute later it is not told so either');
+    assert.ok(/the message was too large to send whole\. Tell the user that only the start and the end of the file were sent\./.test(userText()), 'it is told only the start and the end were sent');
+    assert.deepEqual(await fitted(), ['Made smaller to send it in one request | 1 file of earlier messages left out, big2.txt sent in part, its start and end']);
+    assert.equal(await pill().getAttribute('title'), NO_SANDBOX[0][3]);
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await stop(); }
+});
+
 /* ---------------- signing out of a private chat ---------------- */
 // Sign out goes to the sign-out page of Cloudflare Access, which ends the sign-in with its answer: the stop of a private
 // chat's sandboxes has to leave before that page is asked for (beforeunload), not as the page goes (pagehide), or it goes

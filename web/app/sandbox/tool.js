@@ -74,7 +74,9 @@ function offerNow(chat, prov, masking, down = sbxDown) {
 // Whether the attached files of a chat are on a computer of its next reply: they go to its sandboxes (/workspace/data),
 // never to a paired device (design device-control 4.2), so with only devices switched on they are on none
 // (chat/send.js tells sandbox/fit.js so, which then sends a file that is too large in part, and says it is nowhere else).
-export const filesGoTo = chat => chatComputers(chat).some(k => !isDevice(k));
+// A server that last said it has no sandbox has none for them either: the reply that asks it again a minute later
+// (sandbox/api.js sandboxReady) is fitted before that answer comes, and gets no command when it is the same.
+export const filesGoTo = chat => sbxDown !== 'none' && chatComputers(chat).some(k => !isDevice(k));
 // The paired devices whose output (or screen) the replies before reply msg read (core/computers.js seenBefore), by their
 // names: what they gave is in the chat, also once they are switched off, so a reply after them sends no web search and
 // no connectors either (chat/send.js; design device-control 2.6 counts what the chat has read).
