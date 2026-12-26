@@ -304,3 +304,13 @@ test('commands that could not start on two computers: Could not run 2 commands o
   assert.strictEqual(summary([on('', { exit: undefined, error: 'x' }), on('q', { exit: undefined, error: 'y' })]), 'Could not run 2 commands on 2 computers');
   assert.strictEqual(summary([on(''), on('q', { exit: undefined, error: 'y' })]), 'Ran 1 command, could not run 1', 'the commands that ran, ran on one computer');
 });
+
+// A command stopped where it ran (a paired device stopped it, or its client ended while it ran; a sandbox the server
+// stopped for its disk limit) has an error and no exit code, but it did start: the step is marked stopped
+// (sandbox/tool.js), and the line counts it as stopped, never as one that could not run.
+test('a command stopped where it ran counts as stopped, not as one that could not run', async () => {
+  const { summary } = await load();
+  assert.strictEqual(summary([cmd({ exit: undefined, label: 'Stopped on “Desk”', error: 'Stopped on the device', stopped: true, computer: 'pd-k3m9q2x7v1c8a4tz', computerName: 'Desk' })]), 'Stopped 1 command');
+  assert.strictEqual(summary([cmd(), cmd({ exit: undefined, error: 'x', stopped: true }), cmd({ exit: undefined, error: 'y' })]), 'Ran 1 command, could not run 1, stopped 1');
+  assert.strictEqual(summary([cmd({ exit: undefined, error: 'x', stopped: true }), cmd({ exit: undefined, stopped: true })]), 'Stopped 2 commands');
+});

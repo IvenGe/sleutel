@@ -55,13 +55,13 @@ function usedName(chat, k) {
 // ran commands on another computer before).
 // A paired device among them (core/computers.js kindOf) is offered while this account lists it, at most 3 in one
 // message, and is told of as the user's own (paired/hint.js); its facts are what it last reported.
-// While the server has no sandbox, or its sandbox does not answer (sandbox/api.js sbxDown), no sandbox is offered: the
-// model would only try commands that cannot run. offerOf keeps Default and falls back to the last computer whatever it is
-// told, so they are left out after it; a paired device still works.
-function offerNow(chat, prov, masking) {
+// While the server has no sandbox, or its sandbox does not answer (down: sandbox/api.js sbxDown, unless sandboxOffer
+// knows better), no sandbox is offered: the model would only try commands that cannot run. offerOf keeps Default and
+// falls back to the last computer whatever it is told, so they are left out after it; a paired device still works.
+function offerNow(chat, prov, masking, down = sbxDown) {
   const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
   let keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
-  if (sbxDown) keys = keys.filter(isDevice);
+  if (down) keys = keys.filter(isDevice);
   if (!keys.length) return null;
   const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
@@ -88,12 +88,20 @@ export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false);
 // that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
 // A chat with a paired device waits for the list of devices the same way, asked anew once per reply: Ask in Sleutel too,
 // and how a device stands, may have been changed in another browser since this page last listed them. A sandbox that did
-// not answer last time (sbxDown) is asked anew the same way, so that one that is back is offered at once.
+// not answer last time (sbxDown) is asked anew the same way, so that one that is back is offered at once. Only an answer
+// that fails again leaves it out: one slower than the wait says nothing new, and a sandbox that did not answer once is
+// offered as before (a command that cannot run then says why). A server that said it has no sandbox at all is believed
+// until it says otherwise.
 export async function sandboxOffer(chat, prov) {
   const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices({ fresh: true }), new Promise(r => setTimeout(r, 2500))]) : null;
-  if (sbxInfo && !sbxDown) sbxLoad(); else await Promise.race([sbxLoad(!!sbxDown), new Promise(r => setTimeout(r, 2500))]);
+  let down = '';
+  if (sbxInfo && !sbxDown) sbxLoad();
+  else {
+    const answered = await Promise.race([sbxLoad(!!sbxDown).then(() => true), new Promise(r => setTimeout(() => r(false), 2500))]);
+    down = answered || sbxDown === 'none' ? sbxDown : '';
+  }
   if (devices) await devices;
-  return offerNow(chat, prov, maskOn(chat, prov));
+  return offerNow(chat, prov, maskOn(chat, prov), down);
 }
 // The computer a call names (input.computer), as a key of the offer: without one, the main one. A name is looked up as
 // it was sent, then with the private values of the mask put back, then without case; one that names no computer of
@@ -247,30 +255,56 @@ export const sbxState = new Map();         // chat + environment -> { gen, up, s
 // workspace is the chat's own. A shared workspace holds the work of every chat of its environment and is named apart
 // (runner/lib/sandbox.js boxName), so it is never among them. A private chat lives in this page only, so this page saw
 // every answer it had; the list of the server, asked before a command, would not hold the sandbox that command made.
+// The terminal of the chat notes the boxes of its answers here too (sandbox/terminal.js).
 const CHAT_BOXES = new Map();
-function keepChatBox(chat, e, box) {
-  if (!chat.private || typeof box !== 'string' || !box || (e && e.scope === 'shared')) return;
+export function keepChatBox(chat, e, box) {
+  if (!chat || !chat.private || typeof box !== 'string' || !box || (e && e.scope === 'shared')) return;
   if (!CHAT_BOXES.has(chat.id)) CHAT_BOXES.set(chat.id, new Set());
   CHAT_BOXES.get(chat.id).add(box);
 }
 // A private chat that goes takes its sandboxes along, with their files (features/private.js): when it is left, and when
 // the page goes, with keepalive, as a request that outlives the page. Only a chat whose commands ran in a sandbox here:
 // for any other the stop would only add a line to the activity log. A server that stops by chat ('stop-chat') gets one
-// stop for the chat, which leaves the shared workspaces alone; another one stop per sandbox of the chat. A stop that
-// fails is let be: the server stops an unused sandbox after its idle time anyway.
-const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
+// stop for the chat, which leaves the shared workspaces alone; another one stop per sandbox of the chat.
+// A stop that got no answer (the browser offline, the sandbox service not answering) is sent again when the browser is
+// online again, a minute later, or with the next stop of a private chat, for an hour at most: the server would keep the
+// sandbox with its files until its idle time. Any other answer is the last word. The page that goes sends a chat's stop
+// once (features/private.js leaves at beforeunload and again at pagehide): the second time nothing new of it is known.
+const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) })
+  .then(res => { if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status }); });
+const STOPS_LEFT = new Map();             // a stop that got no answer, as sent (JSON) -> how often it went
+const LEFT_WITH_PAGE = new Set();         // the chats whose stop went as the page goes
+let stopsTimer = 0;
+const STOP_TRIES = 60;                    // one a minute, for an hour
+const unanswered = err => !err || !err.status || err.status === 502 || err.status === 504;
+function sendStop(body, keepalive) {
+  const k = JSON.stringify(body);
+  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); }, err => {
+    const tries = (STOPS_LEFT.get(k) || 0) + 1;
+    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return; }
+    STOPS_LEFT.set(k, tries);
+    if (!stopsTimer) { stopsTimer = setTimeout(stopsAgain, 60000); addEventListener('online', stopsAgain); }
+  });
+}
+function stopsAgain(keepalive = false) {
+  clearTimeout(stopsTimer); stopsTimer = 0; removeEventListener('online', stopsAgain);
+  return [...STOPS_LEFT.keys()].map(k => sendStop(JSON.parse(k), keepalive === true));
+}
 export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
   if (!chat || typeof chat.id !== 'string') return;
   const boxes = [...(CHAT_BOXES.get(chat.id) || [])];
   const ran = boxes.length > 0 || (chat.messages || []).some(m => m && Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'cmd' && !isDevice(st.computer)));
+  const again = stopsAgain(keepalive);
+  if (keepalive && LEFT_WITH_PAGE.has(chat.id) && !boxes.length) { await Promise.all(again); return; }
   // What this page knows of them goes too: a chat that comes back (the page shown again from the browser's history)
   // sends its files again to the new sandbox its next command gets.
   CHAT_BOXES.delete(chat.id);
   for (const k of [...sbxState.keys()]) if (k.startsWith(chat.id + '|')) sbxState.delete(k);
-  if (!ran) return;
+  if (!ran) { await Promise.all(again); return; }
+  if (keepalive) LEFT_WITH_PAGE.add(chat.id);
   if (!sbxInfo && !keepalive) await sbxLoad();
   const stops = sbxHas('stop-chat') ? [{ session: chat.id, wipe: true }] : boxes.map(box => ({ box, wipe: true }));
-  await Promise.all(stops.map(b => (keepalive ? stopKept(b) : sbxCall('stop', b)).catch(() => {})));
+  await Promise.all([...again, ...stops.map(b => sendStop(b, keepalive))]);
 }
 // What one request takes of the attached files, and the command of a request that only puts files in.
 const FILES_PER = 30, FILES_MAX = 20e6, FILES_ONLY = ': putting the attached files in /workspace/data';
@@ -569,6 +603,10 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // (ui/steps.js). Stopped before (a question, a pause between two requests, a request while the extra packages are
     // installed): it never ran, as the server does not start a command whose request was given up.
     if (err.name === 'AbortError') { delete st.wait; if (inFlight) st.stopped = true; throw err; }
+    // The server stopped the sandbox for its disk limit while the command ran (runner/lib/run.js answers 507 with these
+    // words then; its other 507s come before a command starts): it started, so the line above the steps counts it as
+    // stopped (ui/step-lines.js).
+    if (err.status === 507 && /^The sandbox was stopped because\b/.test(err.message)) st.stopped = true;
     delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
     return `${replacedLead()}The sandbox could not run the command: ${err.message}`;
   }
@@ -716,6 +754,9 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   // real words: it is the person's own page.
   if (r.words) r = { ...r, words: hideSecrets(r.words, allSecrets()) };
   const no = refusalOf(r, words);
+  // Stopped on the device, or its client ended while it ran: it had started, so the line above the steps counts it as
+  // stopped (ui/step-lines.js), not as one that could not run.
+  if (no && (r.status === 'stopped' || r.reason === 'restarted')) st.stopped = true;
   if (no) { const text = said(no); return r.words && maskOn(chat, prov) ? maskOutput(chat, prov, msg, st, signal, queue)(text) : text; }
   // It ran: the step shows what it printed with the real values, and every saved secret hidden (hideRun does that for
   // a sandbox); the model gets it through the privacy mask.

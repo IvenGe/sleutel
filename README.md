@@ -461,8 +461,12 @@ running `install.sh` again does not make every environment install its packages 
 - The API allows 120 commands a minute per user and keeps a log per user of what ran (Settings › Automation ›
   Activity log). With encryption turned on in the app, the log leaves out the commands themselves, and the
   commands it kept before are taken out of it at that moment. The commands of a private chat are written there
-  without the command and without the chat, and its sandboxes are removed with their files when the chat is left
-  (a shared workspace keeps what its commands wrote there).
+  without the command and without the chat, and its sandboxes are removed with their files when the chat is left,
+  also by closing the page, signing out or locking Sleutel (a shared workspace keeps what its commands wrote there).
+  A removal that cannot reach the server is sent again once it can, for an hour while Sleutel stays open. A sandbox
+  the server made for a command that had not answered yet when the chat was left stays until its idle time, unless
+  the sandbox part of the server is recent enough to remove the sandboxes of one chat (running `install.sh` again
+  makes it so).
 
 What this does **not** do:
 

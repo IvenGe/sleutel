@@ -7,14 +7,15 @@ const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0)
 // The commands of a reply in groups, in this order: those that ran (they have an exit code, also one that failed), those
 // that could not run (an error and no exit code: they never started, as the tool was unknown, the command empty, the
 // environment gone, the server too old, the setup failed, the sandbox could not run it or a device refused), those stopped
-// while they may have run, those never run because the reply was stopped or ended first (no exit code and no error,
-// ui/steps.js), and those the person chose not to run. A reply never says it ran a command it did not. The steps of a
-// reply with several computers in play name the computer of each (sandbox/tool.js): the first part then says on how many
-// computers its commands were, when that is more than one.
+// while they may have run (the reply was stopped, or the device or the server stopped it there: those have an error
+// too, sandbox/tool.js marks them stopped), those never run because the reply was stopped or ended first (no exit code
+// and no error, ui/steps.js), and those the person chose not to run. A reply never says it ran a command it did not. The
+// steps of a reply with several computers in play name the computer of each (sandbox/tool.js): the first part then says
+// on how many computers its commands were, when that is more than one.
 const CMD_GROUPS = [
   { has: x => x.exit != null, first: 'Ran', rest: '' },
-  { has: x => x.exit == null && !!x.error, first: 'Could not run', rest: 'could not run' },
-  { has: x => x.exit == null && !x.error && !!x.stopped, first: 'Stopped', rest: 'stopped' },
+  { has: x => x.exit == null && !!x.error && !x.stopped, first: 'Could not run', rest: 'could not run' },
+  { has: x => x.exit == null && !!x.stopped, first: 'Stopped', rest: 'stopped' },
   { has: x => x.exit == null && !x.error && !x.stopped, first: 'Did not run', rest: 'did not run' },
 ];
 function commands(mine) {

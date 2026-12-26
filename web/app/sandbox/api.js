@@ -12,9 +12,11 @@ import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 export let sbxDown = '', sbxTriedAt = 0;
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
 // computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
-// without a sandbox only a paired device can run them.
+// without a sandbox only a paired device can run them; but a sandbox can be added there (install.sh run again), so a
+// minute after the server last said it has none, a reply asks again (sandbox/tool.js sandboxOffer).
+const NONE_AGAIN = 60000;
 export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat && chatComputers(chat).length
-  && !(sbxDown === 'none' && !chatComputers(chat).some(isDeviceKey)));
+  && !(sbxDown === 'none' && Date.now() - sbxTriedAt < NONE_AGAIN && !chatComputers(chat).some(isDeviceKey)));
 /* ---- what the server offers ---- */
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
