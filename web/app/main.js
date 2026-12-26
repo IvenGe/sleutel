@@ -90,6 +90,7 @@ import { setPlusMenu } from './ui/plusmenu.js';
 import { renderModes, setPills } from './ui/modes.js';
 import { idleSettings, setLockFiles, showUnlock, wireIdleLock } from './ui/lock.js';
 import './ui/backup.js';
+import { backupSettings } from './features/backup.js';
 import { buildKeyBlocks, paintClaudeKey, settingsEntry, wireKeyFields } from './ui/settings.js';
 import { wireModelButton } from './ui/modelmenu.js';
 import { shortcutsCommand, shortcutsSettings, wireShortcuts } from './ui/shortcuts.js';
@@ -195,7 +196,7 @@ setSettingsPages([
     intro: 'Shared links, archived chats, what a sync kept aside, backups, deleting your chats and restoring them.',
     sections: [{ heading: 'Shared links', parts: [sharesSettings] }, { heading: 'Archived chats', parts: [archivedSettings] },
       { heading: 'Kept aside', desc: 'Settings and projects that another device’s copy replaced when the two were merged. Use puts a value back on every device; Dismiss drops it. A chat shows its own next to its title.', parts: [asidesSettings] },
-      { heading: 'Your chats', parts: ['exportBtn'] }, { heading: 'Deleted chats', parts: [trashSettings] }] },
+      { heading: 'Backup', parts: [backupSettings] }, { heading: 'Your chats', parts: ['exportBtn'] }, { heading: 'Deleted chats', parts: [trashSettings] }] },
   { id: 'storage', group: DATA, label: 'Storage', icon: I.storage, desc: 'Space used in this browser and on the server',
     intro: 'How much this browser and the Sleutel server keep for Sleutel, and what takes the space.',
     sections: [{ heading: null, titles: [['This browser', 'ss-storBrowser'], ['What takes the space', 'ss-storParts'], ['Largest chats', 'ss-storLargest', () => app.chats.some(c => !c.private)],

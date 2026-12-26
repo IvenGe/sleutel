@@ -266,6 +266,15 @@ listen('chat-opened', id => {
   if (!c || !c._slim || c.private || !on || paused()) return;
   wanted.add(id); schedule(0);
 });
+// The same for the chats of ids, and waited for: a backup of everything (features/backup.js) needs every chat as the
+// server has it, not what this browser could keep of it. A pull round fetches and merges each that is still shortened.
+async function whole(ids) {
+  if (!on || paused()) return;
+  const list = (ids || []).filter(id => { const c = app.chats.find(x => x.id === id); return !!c && !!c._slim && !c.private; });
+  if (!list.length) return;
+  list.forEach(id => wanted.add(id));
+  await run(false);
+}
 
 // Where sync stands now. The screen hears it (with the time of the last success) and shows it in its own words.
 function setState(s) { state = s; emit('sync-state-changed', s, lastOk); }
@@ -1685,7 +1694,8 @@ function labelled(method, path, body, signal) {
 // holdDoc: a delete of an item of the settings or the projects waits for its Undo: what goes up keeps the item in its
 // place until the release it gives (ui/toast.js undoable). holdDelete and undelete: the same for a chat that deleted()
 // took out, whose delete goes up only once its release comes, and undelete is its Undo (false: deleted elsewhere too).
-export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc, holdDelete, undelete,
+// whole: the chats of these ids that this browser keeps shortened are fetched whole from the server, and waited for.
+export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc, holdDelete, undelete, whole,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.

@@ -189,8 +189,9 @@ const readBytes = file => new Promise((ok, no) => {
   r.onload = () => ok(new Uint8Array(r.result)); r.onerror = () => no(r.error);
   r.readAsArrayBuffer(file);
 });
-// JSZip for a zip (.zip, .1pux): there with the page, loaded here only when that load failed.
-async function zipTool() {
+// JSZip for a zip (.zip, .1pux, and a backup of features/backup.js): there with the page, loaded here only when that
+// load failed.
+export async function zipTool() {
   if (!window.JSZip) { try { await loadScript(JSZIP); } catch { return null; } }
   return window.JSZip || null;
 }

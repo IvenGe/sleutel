@@ -339,16 +339,18 @@ export function keepAll(chat) {
 // in the versions of the answers, becomes the block it was, with its bytes from the server (a file the services cannot
 // read becomes the line that stands in for it, as it always was in a chat). The chats themselves keep their references.
 // A file that could not be fetched stays a reference in the export, and is named in lost; once the server could not be
-// reached, the others are not asked for (only those this page holds come back). Gives { chats, lost }.
-export async function withFilesBack(chats, { signal } = {}) {
-  const lost = new Set(), out = [];
-  let gone = null;
+// reached, the others are not asked for (only those this page holds come back). Gives { chats, lost }. A backup
+// (features/backup.js) fetches chat by chat and leaves some files out: skip(b) true keeps b as its reference without
+// fetching it and without naming it lost, and across ({ gone }) keeps the failure that said the server cannot be
+// reached from one call to the next, so that no later chat asks it again. Without them it does what Export needs.
+export async function withFilesBack(chats, { signal, skip, across } = {}) {
+  const lost = new Set(), out = [], held = across || { gone: null };
   for (const c of chats) {
     const back = new Map();
     for (const b of storedBlocks(c)) {
-      if (back.has(b)) continue;
-      try { if (gone && !inMemory(b)) throw gone; back.set(b, await materialize(b, { signal })); }
-      catch (e) { if (isAbort(e, signal)) throw aborted(); if (away(e)) gone = e; back.set(b, b); lost.add(b.fileName || 'file'); }
+      if (back.has(b) || (skip && skip(b))) continue;
+      try { if (held.gone && !inMemory(b)) throw held.gone; back.set(b, await materialize(b, { signal })); }
+      catch (e) { if (isAbort(e, signal)) throw aborted(); if (away(e)) held.gone = e; back.set(b, b); lost.add(b.fileName || 'file'); }
     }
     out.push(back.size ? mapStored(c, b => back.get(b) || b) : c);
   }
