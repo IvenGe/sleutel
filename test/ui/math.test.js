@@ -614,6 +614,29 @@ it('a cut-off reply draws a formula that ends it, and formulas after a lone back
   }
 });
 
+// Found by a checker: a reply cut off right after a code span that runs to its end (stopped inside `...`, or after a
+// lone backtick in its prose) showed an unclosed $$, \( or \[ after the backtick as a code span of source: 'Run `ps -o
+// pid= -p $$ | xargs echo' stopped showed '$$ | xargs echo' on a line of its own. While it was written nothing after
+// that backtick was a formula, and a finished reply shows text there too, so a cut-off one does as well.
+it('a cut-off reply that ends in a code span shows what follows its backtick as text, as a finished one does', async () => {
+  const shown = () => prose(p => ({ sources: [...p.querySelectorAll('code.math-src')].map(c => c.textContent), text: p.innerText }));
+  // [the text, what a finished reply shows of it: Markdown's, as while it was written]
+  for (const [text, words] of [['Run `ps -o pid= -p $$ | xargs echo', 'Run `ps -o pid= -p $$ | xargs echo'], ['Press the ` key, then \\[a + b', 'Press the ` key, then [a + b']]) {
+    await put(text);
+    const finished = await shown();
+    assert.deepEqual(finished, { sources: [], text: words }, 'finished: ' + text);
+    for (const cut of [{ stopped: true }, { stopReason: 'max_tokens' }, { unfinished: true }]) {
+      await ui.sl(([id, text, cut]) => {
+        const sl = window.__sl, at = Date.now();
+        sl.chats.push({ id, title: 'Cut ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'question' }] },
+          { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5', ...cut }] });
+        sl.saveChats(); sl.openChat(id);
+      }, ['mc' + (++n) + Date.now().toString(36), text, cut]);
+      assert.deepEqual(await shown(), finished, JSON.stringify(cut) + ': ' + text);
+    }
+  }
+});
+
 // Found by a checker: KaTeX draws a command it may not run (\href, \url, \includegraphics, \html...) as its source in
 // red, #cc0000, which is 2.95:1 against a reply on the dark theme: too faint to read. It has the page's own colour of
 // an error now, which reads on both themes.
