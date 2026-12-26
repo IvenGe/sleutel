@@ -181,8 +181,9 @@ test('Delete waits for its question and closes only when done', async () => {
 // Save and Delete close the editor at once, but the browser sends its close event, and gives the focus back, only with
 // the next frame. When what opened the editor was drawn anew by the save (as Also hide… is, with the panel it is in),
 // the focus is still on Save or Delete in the closed dialog until then. A key in that moment (Enter again, from someone
-// quick or on a slow device) does not save or delete a second time. The click and the key go to the browser at once;
-// the moment is short, so a try whose Enter came after the close event is made again.
+// quick or on a slow device) does not save or delete a second time. The click and the key go to the browser at once,
+// and the close event is held until both were handled, so that the key comes in that moment every time: an Enter after
+// the close event goes to the button that has the focus back, and opens the editor again, as it should.
 test('a key right after Save or Delete does not save or delete again', async () => {
   await page.evaluate(async () => {
     const { openEditor } = await import('/app/ui/editor.js');
@@ -201,27 +202,27 @@ test('a key right after Save or Delete does not save or delete again', async () 
   const count = async what => { const l = await log(); return what === 'saved' ? l.saved.length : l.deleted; };
   try {
     for (const [id, what] of [['#edSave', 'saved'], ['#edDelete', 'deleted']]) {
-      let early = false;
-      for (let i = 0; i < 5 && !early; i++) {
-        await page.click('#openPlant'); await page.waitForSelector('#editor[open]');
-        await page.fill('#ed-name', 'Moss ' + i);
-        const had = await count(what);
-        // whether the Enter came before the close event of the editor, the moment this is about
-        await page.evaluate(() => {
-          const k = window.__key = { closed: false, early: null };
-          document.getElementById('editor').addEventListener('close', () => { k.closed = true; }, { once: true });
-          addEventListener('keydown', function first(e) { if (e.key !== 'Enter') return; k.early = !k.closed; removeEventListener('keydown', first, true); }, true);
-        });
-        const b = await page.locator(id).boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
-        await Promise.all([...['mousePressed', 'mouseReleased'].map(type => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })),
-          key('rawKeyDown', 'Enter', 'Enter', 13), key('char', 'Enter', 'Enter', 13, '\r'), key('keyUp', 'Enter', 'Enter', 13)]);
-        await closed();
-        await page.waitForFunction(() => window.__key.closed);
-        early = await page.evaluate(() => window.__key.early);
-        assert.equal(await count(what), had + 1, `${id}, then Enter (before the close event: ${early}): ${what} once`);
-        await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'openPlant');      // the focus went back to it
-      }
-      assert.ok(early, `${id}: an Enter came before the close event of the editor`);
+      await page.click('#openPlant'); await page.waitForSelector('#editor[open]');
+      await page.fill('#ed-name', 'Moss');
+      const had = await count(what);
+      // The close event the browser sends for the editor is held (k.letGo lets it go); whether the Enter came before
+      // it, the moment this is about, is noted.
+      await page.evaluate(() => {
+        const d = document.getElementById('editor'), k = window.__key = { closed: false, early: null, letGo: null };
+        const hold = e => { if (e.target !== d || !e.isTrusted) return; e.stopImmediatePropagation(); document.removeEventListener('close', hold, true); k.letGo = () => d.dispatchEvent(new Event('close')); };
+        document.addEventListener('close', hold, true);
+        d.addEventListener('close', () => { k.closed = true; }, { once: true });
+        addEventListener('keydown', function first(e) { if (e.key !== 'Enter') return; k.early = !k.closed; removeEventListener('keydown', first, true); }, true);
+      });
+      const b = await page.locator(id).boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+      await Promise.all([...['mousePressed', 'mouseReleased'].map(type => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })),
+        key('rawKeyDown', 'Enter', 'Enter', 13), key('char', 'Enter', 'Enter', 13, '\r'), key('keyUp', 'Enter', 'Enter', 13)]);
+      await closed();
+      await page.waitForFunction(() => !!window.__key.letGo);                   // the browser sent its close event, which waits
+      await page.evaluate(() => window.__key.letGo());
+      assert.equal(await page.evaluate(() => window.__key.early), true, `${id}: the Enter came before the close event of the editor`);
+      assert.equal(await count(what), had + 1, `${id}, then Enter: ${what} once`);
+      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'openPlant');      // the focus went back to it
     }
   } finally {
     await cdp.detach().catch(() => {});
