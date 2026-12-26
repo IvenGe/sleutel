@@ -111,6 +111,30 @@ test('the wait says what it waits for, and Stop ends it at once', async () => {
   assert.deepEqual([asked.length, streamed() - had], [1, 0], 'no request went after Stop');
 });
 
+// The wait after a lost connection or a silence is a wait as the busy one is: its step is at work while it waits, and a
+// Stop meanwhile ends the reply at once, with the step marked stopped (the reply did not try again).
+for (const [what, answer, label] of [
+  ['a stream that ended early', [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], DROPPED],
+  ['a silence', { hold: true }, 'No answer for 2 s, trying again'],
+]) test(`Stop during the wait after ${what} ends it at once, and its step says it was stopped`, async () => {
+  waiting.push(answer, A.said('Should not come.'));
+  const had = streamed();
+  await go(ANTHROPIC);
+  await page.waitForFunction(l => { const c = window.__sl.current(), m = c && c.messages[c.messages.length - 1];
+    return !!m && m.pending && (m.steps || []).some(st => st.label === l); }, label, { timeout: 10000, polling: 20 });
+  const waits = (await lastReply()).steps.filter(st => st.t === 'route').map(st => [st.label, st.done]);
+  assert.deepEqual(waits, [[label, false]], 'the step is at work while the reply waits');
+  const t0 = Date.now();
+  await page.click('#send');
+  await ui.reply(/You stopped this reply\./, 1000);
+  assert.ok(Date.now() - t0 < 1000, 'Stop ended the wait at once');
+  const r = await lastReply();
+  assert.deepEqual([r.stopped, r.error, r.text, r.pending], [true, '', '', false]);
+  assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => [st.label, st.done, st.stopped]), [[label, true, true]], 'the wait says it was stopped');
+  await sleep(2000);
+  assert.deepEqual([asked.length, waiting.length, streamed() - had], [1, 1, 0], 'no request went after Stop');
+});
+
 test('three drops in three rounds do not end the reply', async () => {
   const tool = (index, id, json, stop) => [A.start(), A.block(index, { type: 'tool_use', id, name: 'run_command', input: {} }, A.json(json)), ...(stop ? [A.end('tool_use', 3)] : [])];
   waiting.push(

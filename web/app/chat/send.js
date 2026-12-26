@@ -411,9 +411,11 @@ export async function runAssistant(chat, opts = {}) {
         if (!started && drops >= 1 && e.silent == null) throw e;
         if (drops >= 2) { e.dropped = secs; throw e; }
         drops++; back();
-        step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3`, done: true }
-          : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3`, done: true });
+        // At work while it waits, as the busy step: a Stop meanwhile marks it stopped (the finally below), as no request went.
+        const st = step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3` }
+          : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3` });
         await pause(1500 * drops, controller.signal);
+        st.done = true; queue();
         round--; continue;
       } finally { dog.stop(); controller.signal.removeEventListener('abort', follow); }
       // The model may ask for the tools it was offered: run them, hand the results over and let it go on.
