@@ -443,9 +443,11 @@ test('fromBackupChat with put: a file over 256 kB goes to the server from its by
   };
   const { chat: back, lost } = await fromBackupChat(copy(out), async p => byPath.get(p), { put });
   assert.deepStrictEqual(lost, []);
-  // Offered: the four over 256 kB, each with the sha of its bytes; the same picture in a version of the answer once.
+  // Offered: the four over 256 kB, each with the size and sha of its bytes (a text with the line that names it and its
+  // end, as it was attached); the same picture in a version of the answer once.
+  const docxSize = Buffer.byteLength(chat.messages[0].content[2].text);
   assert.deepStrictEqual(offered, [['image', 'image/png', 300 * KiB, 300 * KiB, true], ['document', 'application/pdf', 300 * KiB, 300 * KiB, true],
-    ['text', 'text/plain', 300 * KiB, 300 * KiB, true], ['image', 'image/png', 300 * KiB, 300 * KiB, true]]);
+    ['text', 'text/plain', docxSize, docxSize, true], ['image', 'image/png', 300 * KiB, 300 * KiB, true]]);
   const [img, pdf, docx, small, refused] = back.messages[0].content, again = back.messages[1].versions[0][0].content[1];
   // A reference as the queue of attached files makes one: the mark of the mask and the attach id in stored, the text of
   // the PDF and the note of the office file kept, nothing of the bytes or of the backup left on it.
@@ -459,6 +461,53 @@ test('fromBackupChat with put: a file over 256 kB goes to the server from its by
   // Not offered or not taken: attached, as without put.
   assert.deepStrictEqual(small, chat.messages[0].content[3]);
   assert.deepStrictEqual(refused, chat.messages[0].content[4]);
+});
+
+// Seen failing before the cure (b427eb5): put was given the bytes of the zip, which of a text are only what is between
+// its first line and its end, so the reference gave back the text without the line that names the file (and its note)
+// nor its end; two texts of the same words under other names went up as one file.
+test('a text over 256 kB goes to the server as an attached one does, with the line that names it and its end: its reference gives back the text as it was', async () => {
+  const { toBackupChat, fromBackupChat, backupFileOf, upKeyOf } = await load();
+  const { blockFrom, fileBody } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'stored-rules.js')));
+  const words = 'The memo says: water the ferns. '.repeat(10000), plainHead = '<file name="notes.txt">';
+  const texts = [
+    { type: 'text', fileName: 'memo.docx', upId: 'u-memo', text: `${MEMO_HEAD}\n${words}\n</file>` },
+    { type: 'text', fileName: 'notes.txt', text: `${plainHead}\n${words}\n</file>` },
+    { type: 'text', fileName: 'loose.txt', text: 'Ünïcödé '.repeat(40000) },
+  ];
+  const chat = { id: 'chat-text1', title: 'Texts', messages: [{ role: 'user', content: [...copy(texts), { type: 'text', text: 'Read them' }] }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'texts-chat-text1');
+  assert.strictEqual(files[0].size, Buffer.byteLength(words), 'the zip holds what is between the first line and the end');
+  const byPath = new Map(files.map(f => [f.path, f.bytes])), server = new Map(), offered = [];
+  const put = async (bytes, f) => {
+    offered.push([f.size === bytes.length, f.sha === sha(bytes)]);
+    const fid = 'F'.repeat(21) + (server.size + 1);
+    server.set(fid, Buffer.from(bytes));
+    return { v: 1, chat: 'chat-text1', fid, kind: f.kind, media_type: f.media_type, size: bytes.length, part: 65536, key: 'k'.repeat(43), sha: sha(bytes) };
+  };
+  const { chat: back, lost } = await fromBackupChat(copy(out), async p => byPath.get(p), { put });
+  assert.deepStrictEqual(lost, []);
+  assert.deepStrictEqual(offered, [[true, true], [true, true], [true, true]], 'each with the size and sha of the bytes that go');
+  const refs = back.messages[0].content.slice(0, 3);
+  assert.deepStrictEqual(new Set(refs.map(r => r.stored.fid)).size, 3, 'the memo and the notes, of the same words, are two files');
+  refs.forEach((ref, i) => {
+    assert.ok(ref.stored && !('inBackup' in ref), texts[i].fileName);
+    // What the server holds is the text of the block as it was attached (core/stored.js bytesFor), and what a page fetches
+    // of it is that block again.
+    assert.strictEqual(server.get(ref.stored.fid).toString('utf8'), texts[i].text, texts[i].fileName);
+    assert.deepStrictEqual(blockFrom(ref, server.get(ref.stored.fid)), { type: 'text', fileName: texts[i].fileName, text: texts[i].text });
+    assert.strictEqual(fileBody(blockFrom(ref, server.get(ref.stored.fid)).text), fileBody(texts[i].text));
+  });
+  assert.deepStrictEqual([refs[0].stored.how, refs[0].stored.up, 'how' in refs[1].stored], ['text extracted from the original file', 'u-memo', false]);
+  assert.match(refs[0].text, new RegExp(`^<file name="memo\\.docx" type="text/plain" size="${Math.round(Buffer.byteLength(texts[0].text) / 1024)} kB">`));
+  // How far a restore is counts what goes up: each of the three once, and a text whose words alone are just under 256 kB
+  // but which is over it as it was attached.
+  const keys = out.messages[0].content.slice(0, 3).map(b => upKeyOf(backupFileOf(b)));
+  assert.strictEqual(new Set(keys.filter(Boolean)).size, 3);
+  const edge = await toBackupChat({ id: 'chat-text2', title: 'Edge', messages: [{ role: 'user', content: [
+    { type: 'text', fileName: 'edge.txt', text: `${plainHead}\n${'e'.repeat(256 * KiB - 4)}\n</file>` },
+    { type: 'text', fileName: 'small.txt', text: `${plainHead}\n${'s'.repeat(256 * KiB - 40)}\n</file>` }] }] }, 'edge-chat-text2');
+  assert.deepStrictEqual(edge.chat.messages[0].content.map(b => upKeyOf(backupFileOf(b)) !== null), [true, false]);
 });
 
 test('a file of a backup is used only as the page would have attached it: a picture of another type, a document that is no PDF, a head of two lines, a path that leaves its folder are missing', async () => {

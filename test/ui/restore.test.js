@@ -66,6 +66,8 @@ function png(w, h) {
 const PHOTO = png(600, 580), DOT = png(4, 4), PDF = Buffer.from('%PDF-1.4\n% a small pdf for the restore\n%%EOF\n');
 const NOTES = 'Roses need sun. Tulips need a cold winter. Ünïcödé stays as it is.';
 const MEMO = '<file name="memo.docx" note="text extracted from the original file">\nThe memo says: water the ferns.\n</file>';
+// A text over 256 kB, which goes to the server as it is attached: with the line that names it and its end.
+const REPORT = `<file name="report.docx" note="text extracted from the original file">\n${'The report says: water the ferns daily. '.repeat(8000)}\n</file>`;
 const text = t => [{ type: 'text', text: t }];
 const said = t => ({ role: 'user', content: text(t) });
 const reply = t => ({ role: 'assistant', content: text(t), provider: 'anthropic', model: 'claude-haiku-5-5' });
@@ -149,7 +151,8 @@ test('a backup restored after Delete all chats and the delete of the project giv
   await add({ id: CHATS.dot, title: 'Small picture', projectId: 'p-garden', pinned: false, createdAt: now, updatedAt: now,
     messages: [{ role: 'user', content: [{ type: 'image', fileName: 'dot.png', source: { type: 'base64', media_type: 'image/png', data: DOT.toString('base64') } }, ...text('A dot')] }, reply('A dot indeed.')] },
   { id: CHATS.memo, title: 'Memo and PDF', pinned: false, createdAt: now, updatedAt: now,
-    messages: [{ role: 'user', content: [{ type: 'text', fileName: 'memo.docx', text: MEMO }, { type: 'document', fileName: 'plan.pdf', source: { type: 'base64', media_type: 'application/pdf', data: PDF.toString('base64') } }, ...text('Read both')] }, reply('Both read.')] },
+    messages: [{ role: 'user', content: [{ type: 'text', fileName: 'memo.docx', text: MEMO }, { type: 'document', fileName: 'plan.pdf', source: { type: 'base64', media_type: 'application/pdf', data: PDF.toString('base64') } },
+      { type: 'text', fileName: 'report.docx', text: REPORT }, ...text('Read all three')] }, reply('All read.')] },
   { id: CHATS.plain, title: 'Plain talk', pinned: false, createdAt: now, updatedAt: now, labels: ['home'], messages: [said('How are the roses?'), reply('They need sun.')] });
   await ui.sl(async notes => {
     const sl = window.__sl;
@@ -161,6 +164,7 @@ test('a backup restored after Delete all chats and the delete of the project giv
   assert.equal(said0.length, 4);
   for (const c of said0) files0[c.id] = await filesOf(c.id);
   assert.equal(files0[picChat]['photo.png'], PHOTO.toString('base64'));
+  assert.equal(files0[CHATS.memo]['report.docx'], REPORT);
   zip = await backup();
 
   // The project goes (its Undo over), then every chat; the server takes it all, and the photo leaves it.
@@ -202,6 +206,13 @@ test('a backup restored after Delete all chats and the delete of the project giv
     const ref = await blockOf(picChat, 'photo.png');
     assert.ok(ref.stored && !ref.source, 'the photo comes in as its reference');
     assert.ok((await serverFilesOf(picChat)).some(f => f.fid === ref.stored.fid), 'its file is on the server');
+    // The report too, as the queue of attached files puts a text there: the whole text of its block, so that it comes
+    // back with the line that names it (its note says it is the text of an office file) and its end. Seen failing before
+    // the cure (b427eb5): the server held only what is between them, and the chat gave back the report without them.
+    const report = await blockOf(CHATS.memo, 'report.docx');
+    assert.ok(report.stored && report.stored.how === 'text extracted from the original file', 'the report comes in as its reference, with its note');
+    assert.equal(report.stored.size, Buffer.byteLength(REPORT), 'the whole text went up');
+    assert.ok((await serverFilesOf(CHATS.memo)).some(f => f.fid === report.stored.fid), 'its file is on the server');
     await settled();
   } finally { await ui.sl(() => { Storage.prototype.setItem = window.__setItem; }); page.off('request', sends); }
   assert.equal(await ui.sl(() => window.__keptPhoto), false, "this browser never kept the photo's bytes");
@@ -217,7 +228,7 @@ test('a backup restored after Delete all chats and the delete of the project giv
   // The server kept their ids as deleted: they came back through their tombstones, which is no delete on another device.
   const told = await toastsOf();
   assert.ok(told.some(t => /^Restored: /.test(t)), told.join(' | '));
-  assert.ok(told.includes('Restoring your backup: 1 of 1 files put on the Sleutel server…'), 'how far it is, while files go to the server: ' + told.join(' | '));
+  assert.ok(told.includes('Restoring your backup: 2 of 2 files put on the Sleutel server…'), 'how far it is, while files go to the server: ' + told.join(' | '));
   for (const t of told) assert.doesNotMatch(t, /deleted on another device/, t);
 
   // After a reload, and on another device of the account.

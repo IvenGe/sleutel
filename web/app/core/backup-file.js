@@ -332,7 +332,10 @@ const decode = bytes => new TextDecoder('utf-8', { ignoreBOM: true }).decode(byt
 // put(bytes, file), for a file over INLINE_MAX (features/backup.js gives one with an account): the file goes to the
 // server from its bytes, and the block becomes the reference put gives, as the queue of attached files makes one
 // (stored-rules.js referenceOf: the attach id, the mark of the mask, the note of an office file and the text of a PDF read
-// on that device kept), never the base64 of the file. null from put: the block comes back attached, as without put.
+// on that device kept), never the base64 of the file. A text goes as the queue sends one (core/stored.js bytesFor): the
+// whole text of its block, with the line that names it and its end, as file gives its size and sha-256; a reference gives
+// back the text of its bytes (blockFrom), and the zip holds only what is between them. null from put: the block comes
+// back attached, as without put.
 async function restoreBlock(b, bytes, put) {
   if (!isObj(b) || !('inBackup' in b)) return { block: b, back: false };
   const { type: _t, text: _x, inBackup, source: _s, stored: _r, localText: _l, namesRead: _n, ...rest } = b, f = backupFileOf(b);
@@ -343,14 +346,23 @@ async function restoreBlock(b, bytes, put) {
     return { block: { ...rest, type: 'text', fileName: name, text: missingLine(name, isText(i.media_type) ? i.media_type : '', i.size) }, back: false };
   }
   const marks = { ...(f.namesRead ? { namesRead: true } : {}), ...(f.localText !== undefined ? { localText: f.localText } : {}) };
-  const stored = put && f.size > INLINE_MAX ? await put(bytes, f) : null;
+  const text = f.kind === 'text' ? (f.head ? `${f.head}\n${decode(bytes)}\n</file>` : decode(bytes)) : null;
+  const up = text === null ? bytes : enc(text), sent = text === null ? f : { ...f, size: up.length, sha: await sha256Hex(up) };
+  const stored = put && up.length > INLINE_MAX ? await put(up, sent) : null;
   if (stored) {
     const { upId, ...kept } = rest;
     return { block: { ...kept, ...referenceOf({ fileName: name, text: f.head || '', upId, fileRef: rest.fileRef, ...marks }, stored) }, back: true };
   }
   const out = blockFrom({ fileName: name, stored: { kind: f.kind, media_type: f.media_type, size: f.size, ...(f.namesRead ? { namesRead: true } : {}) }, ...marks }, bytes);
-  if (f.kind === 'text') out.text = f.head ? `${f.head}\n${decode(bytes)}\n</file>` : decode(bytes);
+  if (text !== null) out.text = text;
   return { block: { ...rest, ...out }, back: true };
+}
+// Whether a file of a backup goes to the server at a restore with an account (restoreBlock), and under which key: the
+// same key for the same bytes going up, so that how far a restore is counts each once (features/backup.js). A text weighs
+// what it is attached as, its first line and end included. null: it comes back attached.
+export function upKeyOf(f) {
+  const size = f.kind === 'text' && f.head ? enc(f.head).length + f.size + 9 : f.size;
+  return size > INLINE_MAX ? `${f.kind}:${f.sha}:${f.kind === 'text' ? f.head || '' : ''}` : null;
 }
 export const fromBackupBlock = async (b, bytes) => (await restoreBlock(b, bytes)).block;
 // A chat of a backup with its files put back from the zip (fromBackupBlock), from message from on (a chat brought up to

@@ -7,11 +7,11 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { projectById } from '../core/chats.js';
 import { saveChats, saveProjects } from '../core/save.js';
-import { bytesToB64, INLINE_MAX, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
+import { bytesToB64, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
 import { accountOf, allBlocks, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, projectFolderOf,
-  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, WHY, zipCount } from '../core/backup-file.js';
+  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
 import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
@@ -372,11 +372,11 @@ async function serverFiles(told) {
     return { put, drop };
   };
 }
-// The files of the chats a plan changes that go to the server (over 256 kB, each of a chat once), for the line that says
-// how far a restore is.
+// The files of the chats a plan changes that go to the server (over 256 kB, each of a chat once: core/backup-file.js
+// upKeyOf), for the line that says how far a restore is.
 const toServer = plan => plan.chats.reduce((n, x) => {
   const c = x.action === 'add' || x.action === 'copy' ? x.chat : x.action === 'update' ? { messages: x.more } : null;
-  return n + (c ? new Set([...allBlocks(c)].map(b => 'inBackup' in b && backupFileOf(b)).filter(f => f && f.size > INLINE_MAX).map(f => f.kind + ':' + f.sha)).size : 0);
+  return n + (c ? new Set([...allBlocks(c)].map(b => 'inBackup' in b && backupFileOf(b)).filter(Boolean).map(upKeyOf).filter(Boolean)).size : 0);
 }, 0);
 // Shortened chats here are made whole first, then a delete that waits for its Undo is made, and with no wait in between
 // the plan is made again on what is here now (a sync may have brought chats meanwhile; a push in between would take that
