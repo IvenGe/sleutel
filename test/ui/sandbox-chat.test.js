@@ -1769,14 +1769,17 @@ test('on a server without a sandbox a file too large for one request is never sa
 /* ---------------- signing out of a private chat ---------------- */
 // Sign out goes to the sign-out page of Cloudflare Access, which ends the sign-in with its answer: the stop of a private
 // chat's sandboxes has to leave before that page is asked for (beforeunload), not as the page goes (pagehide), or it goes
-// without the sign-in and the server refuses it. Here the sign-out page is played with a route that answers late.
+// without the sign-in and the server refuses it. Here the sign-out page is played with a route that answers late. The
+// stop and the request of the sign-out page leave from the same moment in two parts of the browser, so which one the
+// test hears of first is chance (seen under load); what counts is that the stop left, with the sign-in, before the
+// answer of the sign-out page (which ends it). A stop sent at pagehide would leave only after that answer.
 test('Sign out from a private chat sends the stop of its sandboxes before the sign-out page is asked for', { skip }, async () => {
   await stop();
   await start();
   try {
     const u = new URL(app.url), seen = [];
     await ui.ctx.addCookies([{ name: 'CF_Authorization', value: 'made-up-session', domain: u.hostname, path: '/' }]);
-    await ui.ctx.route('**/cdn-cgi/access/logout', async r => { seen.push(['logout']); await sleep(1500); return r.fulfill({ status: 200, contentType: 'text/html', headers: { 'set-cookie': 'CF_Authorization=; Max-Age=0; Path=/' }, body: '<p>Signed out</p>' }); });
+    await ui.ctx.route('**/cdn-cgi/access/logout', async r => { seen.push(['logout']); await sleep(1500); seen.push(['answer']); return r.fulfill({ status: 200, contentType: 'text/html', headers: { 'set-cookie': 'CF_Authorization=; Max-Age=0; Path=/' }, body: '<p>Signed out</p>' }); });
     ui.ctx.on('request', r => { if (/\/api\/sandbox\/stop$/.test(new URL(r.url()).pathname)) seen.push(['stop', r.headers().cookie || '']); });
     await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); });
     await page.click('#newChat'); await page.click('#privBtn');
@@ -1786,8 +1789,10 @@ test('Sign out from a private chat sends the stop of its sandboxes before the si
     await page.evaluate(() => document.getElementById('signOut').click());
     await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
     await page.waitForURL(/cdn-cgi\/access\/logout/, { timeout: 30000 });
-    assert.deepEqual(seen.map(x => x[0]).slice(0, 2), ['stop', 'logout'], JSON.stringify(seen));
-    assert.match(seen[0][1], /CF_Authorization=made-up-session/);
+    const order = seen.map(x => x[0]), stopAt = order.indexOf('stop');
+    assert.ok(stopAt >= 0 && stopAt < order.indexOf('answer'), JSON.stringify(seen));
+    assert.equal(order.filter(x => x === 'stop').length, 1, JSON.stringify(seen));
+    assert.match(seen[stopAt][1], /CF_Authorization=made-up-session/);
     assert.ok(await gone(box), 'the sandbox of the private chat is gone');
   } finally { await stop(); }
 });
