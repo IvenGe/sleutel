@@ -580,6 +580,33 @@ test('planRestore: a backup restored again brings no second copy of a chat it br
   assert.deepStrictEqual(planRestore(backup, hereOf([apartHere, privHere, ...others])).chats.map(x => [x.action, x.why || '']), [['copy', 'apart'], ['add', ''], ['copy', 'private']]);
 });
 
+// Seen failing before the cure (ad90cc0): every one of these was 'same' or an update without a project, so a project
+// deleted before the restore came back with none of its chats in it.
+test('planRestore: a chat here in no project goes back into the project of the backup that the restore adds; not into one that is here, nor out of another', async () => {
+  const { planRestore } = await load();
+  const backup = { chats: [
+    { id: 'chat-in-p1', projectId: 'p-back', messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-in-p2', projectId: 'p-back', messages: [said('Q1'), answer('A1'), said('Q2')] },
+    { id: 'chat-moved', projectId: 'p-back', messages: [said('Q')] },
+    { id: 'chat-took1', projectId: 'p-here', messages: [said('Q')] },
+    { id: 'chat-never', messages: [said('Q')] },
+  ], projects: [{ id: 'p-back', name: 'Back', kb: [] }, { id: 'p-here', name: 'Here', kb: [] }], files: [] };
+  const here = hereOf([
+    { id: 'chat-in-p1', messages: [said('Q1'), answer('A1')] },              // says the same, in no project
+    { id: 'chat-in-p2', messages: [said('Q1'), answer('A1')] },              // says less, in no project
+    { id: 'chat-moved', projectId: 'p-other', messages: [said('Q')] },       // in another project here
+    { id: 'chat-took1', messages: [said('Q')] },                             // its project is here: the person took it out
+    { id: 'chat-never', messages: [said('Q')] },
+  ], { projects: [{ id: 'p-here', name: 'Here', kb: [] }, { id: 'p-other', name: 'Other', kb: [] }] });
+  const p = planRestore(backup, here), by = Object.fromEntries(p.chats.map(x => [x.id, x]));
+  assert.deepStrictEqual([by['chat-in-p1'].action, by['chat-in-p1'].from, by['chat-in-p1'].more, by['chat-in-p1'].fields], ['update', 2, [], { projectId: 'p-back' }]);
+  assert.deepStrictEqual([by['chat-in-p2'].action, by['chat-in-p2'].from, by['chat-in-p2'].fields], ['update', 2, { projectId: 'p-back' }]);
+  assert.deepStrictEqual(['chat-moved', 'chat-took1', 'chat-never'].map(id => by[id].action), ['same', 'same', 'same']);
+  // Without the projects (Projects not ticked) no chat goes into one.
+  const without = planRestore({ ...backup, projects: [] }, here);
+  assert.deepStrictEqual(without.chats.map(x => [x.action, x.fields || null]), [['same', null], ['update', {}], ['same', null], ['same', null], ['same', null]]);
+});
+
 test('planRestore: a project not here is added with its files, one here gets the files it lacks, and a file of another project here is left out', async () => {
   const { planRestore } = await load();
   const file = (id, projectId) => ({ id, projectId, name: id + '.txt', at: 1, path: `projects/p-${projectId}/1-${id}.txt`, sha: 'a'.repeat(64) });

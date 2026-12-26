@@ -304,6 +304,38 @@ test('a chat whose delete still waits for its Undo comes back as a copy, and the
   assert.ok(!(await chatsSaid()).some(c => c.id === CHATS.memo), 'the deleted chat is not back');
 });
 
+// Delete project from the menu of its row at the side, as a person does it; its Undo shows.
+async function deleteProject() {
+  await closeSettings();
+  const row = page.locator('#chatList .chat-item').filter({ has: page.locator('.chat-more[aria-label="Options for Garden"]') });
+  await row.hover(); await row.locator('.chat-more').click();
+  await page.getByRole('menuitem', { name: 'Delete project', exact: true }).click();
+  await page.waitForFunction(() => { const t = document.querySelector('#toast .toast-text'); return !!t && t.textContent === 'Project deleted' && !!document.querySelector('#toast .toast-undo'); });
+}
+const kbOnServer = async () => ((await direct('GET', '/kb')).json.docs || []).map(d => (typeof d === 'string' ? d : d.id));
+const projectOf = (id, u = ui) => chatsSaid(u).then(list => (list.find(c => c.id === id) || {}).projectId);
+
+// The delete of a project takes its chats out of it; a restore that brings the project back puts them in it again (only
+// a project the restore adds: a chat taken out of a project that is still here stays out). Seen failing before the cure
+// (ad90cc0): the summary said 'Chats: 4 are here already.', and Small picture stayed in no project.
+test('a project deleted long before the restore comes back with its file, and its chats go back in it', async () => {
+  const fileId = await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-garden').kb[0].id);
+  await deleteProject();
+  await ui.sl(async () => (await import('/app/ui/toast.js')).endUndo());
+  await settled();
+  await until('the project file gone from the server', async () => { await round(); return !(await kbOnServer()).length; });
+  assert.equal(await projectOf(CHATS.dot), null, 'its chat is in no project');
+  await choose(zip);
+  const s = await summary();
+  assert.deepEqual(s.checks, [['Chats', true], ['Projects', true]]);
+  assert.deepEqual(s.notes.slice(1, 3), ['1 to bring up to date, 3 already here.', '1 to add, with 1 file.']);
+  await restoreNow(/^Restored: 1 brought up to date, 1 project\.$/);
+  assert.equal(await projectOf(CHATS.dot), 'p-garden', 'its chat is in it again');
+  assert.deepEqual(await projectText(), [['garden notes.txt', NOTES]]);
+  await settled();
+  assert.deepEqual(await kbOnServer(), [fileId], 'its file is on the server again');
+});
+
 // A backup made by hand in the page, as a person who wants to harm could make one: parts with the sizes and sha-256 the
 // manifest names (lie: a name whose sha is said wrong), files by path.
 const crafted = spec => page.evaluate(async ({ manifest = {}, chats, files = {} }) => {

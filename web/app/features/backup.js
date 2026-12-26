@@ -344,7 +344,8 @@ async function applyRestore(j, v) {
   if (slim.length) await SYNC.whole(slim);
   if (locked()) { toast(WHY.lockedApply); return; }
   endUndo();
-  const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects: v.rsProjects ? backup.projects : [], files: backup.files }, hereNow());
+  const projects = v.rsProjects ? backup.projects : [];
+  const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects, files: backup.files }, hereNow());
   const read = async (path, size) => { const f = entryOf(zip, path); try { return f ? await readEntry(f, size, budget) : null; } catch { return null; } };
   const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, lost: [], notCopied: [], kbHere: 0 }, changed = [], fresh = [], longer = [];
   let stopped = false;
@@ -370,7 +371,7 @@ async function applyRestore(j, v) {
     if (item.action !== 'update') continue;
     const b = backup.chats.find(c => c.id === item.id), { chat: whole, lost } = await fromBackupChat(b, read, { from: item.from });
     if (locked()) { stopped = true; break; }
-    const now = planRestore({ chats: [b], projects: [], files: [] }, hereNow()).chats[0], h = app.chats.find(c => c.id === item.id);
+    const now = planRestore({ chats: [b], projects, files: [] }, hereNow()).chats[0], h = app.chats.find(c => c.id === item.id);
     if (now.action === 'copy') { if (!(await addOne(now.chat))) { stopped = true; break; } continue; }
     if (now.action !== 'update' || !h || now.from < item.from) continue;
     const more = whole.messages.slice(now.from);

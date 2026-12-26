@@ -431,7 +431,9 @@ function joinedFields(here, b) {
 //              not take), 'private' (a private chat here has its id), 'apart' (the chat here says other things, or it lost
 //              messages here that the backup has: a deleted message never comes back into a chat)
 //            { action: 'update', id, from, more, fields }: the chat here says what the backup says up to from; the backup's
-//              further messages (more, with their versions) are appended, and fields (joinedFields) set
+//              further messages (more, with their versions) are appended, and fields (joinedFields) set; with projectId
+//              when the chat is in no project here and the backup has it in a project this restore adds (more may be
+//              empty then)
 //            { action: 'same', id }: the chat here says it all (or more); or it is still shortened in this browser, and
 //              what it lost is on the server; or a copy that an earlier restore of the backup made of it is here
 //            { action: 'busy', id }: being answered or worked on now, it stays as it is
@@ -439,6 +441,7 @@ function joinedFields(here, b) {
 //            { action: 'same', id, files: [] }. A file whose id is a file of a project here is left out.
 export function planRestore(backup, here) {
   const chatsHere = new Map((here.chats || []).map(c => [c.id, c]));
+  const projectsHere = new Set((here.projects || []).map(p => p.id));
   const copyOf = (b, why) => ({ action: 'copy', id: b.id, why, chat: { ...b, id: here.newId(), title: `${isText(b.title) && b.title ? b.title : 'Chat'} (from backup)` } });
   // A copy an earlier restore of this backup made: a chat here of another id, made at the same moment (a copy keeps the
   // createdAt of the chat it was made of, whatever it is called now), that says what the backup's chat says, or more. So
@@ -456,6 +459,9 @@ export function planRestore(backup, here) {
     const theirs = (Array.isArray(b.messages) ? b.messages : []).map(seenOf);
     return like.some(c => startsWith((Array.isArray(c.messages) ? c.messages : []).map(seenOf), theirs));
   };
+  // The projects this restore adds. The delete of a project took its chats out of it: a chat here in no project that the
+  // backup has in one of them goes back in it. Not into a project that is here: a chat taken out of it stays out.
+  const adding = new Set((backup.projects || []).map(p => p.id).filter(id => !projectsHere.has(id)));
   const chats = (backup.chats || []).map(b => {
     const h = chatsHere.get(b.id);
     if ((!h || h.private) && copied(b)) return { action: 'same', id: b.id };
@@ -464,12 +470,12 @@ export function planRestore(backup, here) {
     if (here.busy(b.id)) return { action: 'busy', id: b.id };
     if (h._slim) return { action: 'same', id: b.id };
     const theirs = (b.messages || []).map(seenOf), mine = (Array.isArray(h.messages) ? h.messages : []).map(seenOf);
-    if (startsWith(mine, theirs)) return { action: 'same', id: b.id };
+    const into = !isText(h.projectId) && isText(b.projectId) && adding.has(b.projectId) ? { projectId: b.projectId } : null;
+    if (startsWith(mine, theirs)) return into ? { action: 'update', id: b.id, from: mine.length, more: [], fields: into } : { action: 'same', id: b.id };
     if (!startsWith(theirs, mine) || (Array.isArray(h.cut) && h.cut.length)) return copied(b) ? { action: 'same', id: b.id } : copyOf(b, 'apart');
-    return { action: 'update', id: b.id, from: mine.length, more: b.messages.slice(mine.length), fields: joinedFields(h, b) };
+    return { action: 'update', id: b.id, from: mine.length, more: b.messages.slice(mine.length), fields: { ...joinedFields(h, b), ...into } };
   });
   const kbIds = here.kbIds instanceof Set ? here.kbIds : new Set(here.kbIds || []);
-  const projectsHere = new Set((here.projects || []).map(p => p.id));
   const projects = (backup.projects || []).map(p => {
     const files = (backup.files || []).filter(f => f.projectId === p.id && !kbIds.has(f.id));
     if (!projectsHere.has(p.id)) return { action: 'add', id: p.id, project: { ...p, kb: [] }, files };
