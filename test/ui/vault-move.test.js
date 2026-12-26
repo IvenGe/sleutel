@@ -35,21 +35,32 @@ async function openVault() {
   await page.evaluate(() => window.__sl.openSettingsTab('vault'));
   await page.waitForSelector('#setVaultMove .set-row');
 }
-// Does act and waits for the toast that says text. The toast is emptied first: the same words may still stand there.
-// What it says is noted from before act on, so that words that stood there only for a while are found also by a look
-// that comes after they made way for the next ones (the count of an import gives way to the reminder to delete the
-// file 3.4 s later, and a busy machine can take longer than that between the click and the look).
+// Does act and waits for the toast that says text, and checks that a person could read it: the words stand a second at
+// least before other words take their place. The toast is emptied first: the same words may still stand there. What it
+// says is noted with the time from before act on, so that words that stood there only for a while are found also by a
+// look that comes after they made way for the next ones (the count of an import gives way to the reminder to delete
+// the file 3.4 s later, and a busy machine can take longer than that between the click and the look), and words that
+// other words replace at once fail.
+const READ_MS = 1000;
 async function toastAfter(text, act) {
   await page.evaluate(() => {
     const t = document.getElementById('toast'), said = window.__toastSaid = [];
     t.textContent = '';
     if (window.__toastSeen) window.__toastSeen.disconnect();
-    window.__toastSeen = new MutationObserver(() => said.push(t.textContent));
+    window.__toastSeen = new MutationObserver(() => said.push([performance.now(), t.textContent]));
     window.__toastSeen.observe(t, { childList: true, characterData: true, subtree: true });
+    // How long the words w stood, from when they came until other words came (gone), or until now; null: not yet said.
+    window.__toastStood = w => {
+      const i = said.findIndex(([, x]) => x === w), j = i < 0 ? -1 : said.findIndex(([, x], k) => k > i && x !== w && x !== '');
+      return i < 0 ? null : { ms: (j < 0 ? performance.now() : said[j][0]) - said[i][0], gone: j >= 0 };
+    };
   });
   await act();
-  await page.waitForFunction(t => window.__toastSaid.includes(t), text);
+  await page.waitForFunction(t => !!window.__toastStood(t), text);
+  await page.waitForFunction(([t, read]) => { const s = window.__toastStood(t); return s.gone || s.ms >= read; }, [text, READ_MS]);
+  const { ms } = await page.evaluate(t => window.__toastStood(t), text);
   await page.evaluate(() => window.__toastSeen.disconnect());
+  assert.ok(ms >= READ_MS, `the toast said ${JSON.stringify(text)} for ${Math.round(ms)} ms only`);
 }
 const toastSays = text => page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 10000 });
 const focusOn = sel => page.waitForFunction(s => !!document.activeElement && document.activeElement.matches(s), sel, { timeout: 10000 });
@@ -315,6 +326,7 @@ test('a key of an AI service in the file is used only when checked, after the ch
   await page.uncheck('#vmAll');
   await page.click('#edSave');
   assert.deepEqual(await question(), ['Replace the OpenAI key?', 'Sleutel already keeps a key for OpenAI. The key from the file is checked, then takes its place.', 'Replace key']);
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });       // the reminder of this import, not the one before
   await page.click('#cfYes');
   await closed();
   await page.waitForFunction(k => window.__sl.S.keys.openai === k, NEXT_KEY, { timeout: 15000 });
@@ -328,6 +340,7 @@ test('a key of an AI service in the file is used only when checked, after the ch
   await choose(csv('OpenRouter', 'https://openrouter.ai/keys', REFUSED_KEY));
   await page.check('.vm-key input[data-service="openrouter"]');
   await page.uncheck('#vmAll');
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });       // the reminder of this import, not the one before
   await page.click('#edSave');
   await closed();
   await page.waitForSelector('#anyway-openrouter', { timeout: 15000 });
@@ -650,7 +663,6 @@ test('on a touch screen All items and Use as … key are 40px high', async () =>
   }
 });
 
-// The browser logs the 401 with which the pretend OpenRouter refused the key; nothing else.
 // The reminder to delete the export file comes 3.4 s after what an import says. Of two imports one right after the
 // other, the reminder of the first gives way to that of the second: it does not come over what the second one says a
 // moment after it came (that is how a reminder of an earlier test once took the words of an import away before the
@@ -684,6 +696,7 @@ test('the reminder of an import a moment before does not come over what the next
   }
 });
 
+// The browser logs the 401 with which the pretend OpenRouter refused the key; nothing else.
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of 401 /.test(e)), []);
 });
