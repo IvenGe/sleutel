@@ -1396,3 +1396,4 @@ Thu Dec  3 16:34:14 UTC 2026
 - TODO later: tasks.js web flag (m.web) + kb:true step marker for the taint (device 2b optional lines 3,4); runner: prefix-approved commands without login profile and fixed PATH; Kotlin/Windows/Mac readers keep the terminal grant rule; Go agent flake.
 - 464c359 (device round 3) ON MAIN: full check lint 0e/4w, arch 10, unit 784, api 976/3s, runner 445, install 129, ui 1587/1/1 (tools-page Skills flake, 24/24 x3 alone). Pushed main, eloquent, claude/wip-merge-dev2b.
 - UX-B merge e607f5c full check running (check-logs/uxB.log).
+- e607f5c (UX-B) ON MAIN: lint 0e/4w, arch 10, unit 815, api 976/3s, runner 445, install 129, ui 1624/1/1. The one failure keyboard.test.js:167 "a line picked from the menu of a row gives the focus back" fails 1/6 on main 464c359 too (pre-existing race: focus goes to #input after chat() returns). TODO small fix round: that focus race + Go agent flake + math export backslashes + cut code span trial patch.
