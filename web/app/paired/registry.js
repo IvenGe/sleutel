@@ -5,12 +5,16 @@ import { SYNC } from '../core/sync.js';
 import { kindOf } from '../core/computers.js';
 import { renderModes } from '../ui/modes.js';
 import { clientVersion, listFresh, listNow, pairedList } from './api.js';
+import { RELEASE } from './release.js';
 
-// The release this server names: '0.4.0', '' while it names none, null while that is not known yet. A server does not
-// name another one while this page runs (an update of the server brings a new page), so the answer is kept; no answer
-// is not, and a part that asks a minute later asks again (Settings draws its pages again often: after every sync).
+// The release this server names: '0.4.0', '' while it names none, null while that is not known yet. The page comes from
+// the same checkout as the API, and while that names none (paired/release.js) the server is not asked: nothing of
+// paired devices shows, and the page sends what a page of before did. Once the checkout names one, the server is asked
+// which it names (an API of an older checkout names none). A server does not name another one while this page runs (an
+// update of the server brings a new page), so the answer is kept; no answer is not, and a part that asks a minute later
+// asks again (Settings draws its pages again often: after every sync).
 const AGAIN_MS = 60e3;
-let release = null, asking = null, failedAt = 0;
+let release = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(RELEASE) ? null : '', asking = null, failedAt = 0;
 export const releaseNow = () => release;
 // Whether a computer of a chat is a paired device: a device key (core/computers.js kindOf), unless this server names no
 // release of the client. Then it is read as the pages before paired devices read it, a computer whose environment is

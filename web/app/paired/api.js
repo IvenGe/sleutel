@@ -45,7 +45,8 @@ export function forgetList() { round++; at = 0; busy = null; }
 export function changeList(fn) { if (list) fn(list); forgetList(); }
 
 // The release of the Sleutel client this server's checkout names (clients/VERSION): '0.4.0', 'none' until the first
-// release, or null when it could not be told (no answer, or one that is no version).
+// release, or null when it could not be told (no answer, or one that is no version). Asked only once the page's own
+// checkout names a release (paired/registry.js).
 export async function clientVersion() {
   try {
     const r = await fetch('/api/client/version', { credentials: 'same-origin', cache: 'no-store', redirect: 'manual' });

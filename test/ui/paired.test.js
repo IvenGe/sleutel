@@ -33,7 +33,7 @@ before(async () => {
   clock = aheadClock(dir);
   app = await stack({ clock });                  // the repository's clients/VERSION: none
   ui = await open(app); page = ui.page;
-  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/paired')) toPaired.push(`${r.method()} ${u.pathname}`); });
+  page.on('request', r => { const u = new URL(r.url()); if (/^\/api\/(paired|client)/.test(u.pathname)) toPaired.push(`${r.method()} ${u.pathname}`); });
 });
 after(async () => {
   for (const d of devices) await d.stop().catch(() => {});
@@ -104,18 +104,22 @@ async function options(name) {
 async function option(name, line) { await button('Options for ' + name, section()).click(); await page.getByRole('menuitem', { name: line, exact: true }).click(); }
 
 test('with clients/VERSION none, Settings › Computer shows no Paired devices', async () => {
-  const asked = page.waitForResponse(r => new URL(r.url()).pathname === '/api/client/version', { timeout: 15000 });
   await ui.sl(() => window.__sl.openSettingsTab('computer'));
-  const v = await asked;
-  assert.equal((await v.json()).version, 'none', 'the page asked the server which client it names');
   await page.waitForSelector('#setSandbox section[aria-labelledby="ss-sbxEnvs"]');
-  await sleep(500);
+  await sleep(1000);
   assert.equal(await page.locator('#ss-pairedDevices').count(), 0, 'no section');
   assert.doesNotMatch(await page.locator('#settings').innerText(), /Paired devices|Pair a device|Sleutel client/, 'not in the page, not in its index');
-  assert.deepEqual(toPaired, [], 'and nothing asked the paired devices of the account');
-  // The server names a release from now on: the page learns it when it is loaded again.
+  // The page of this checkout names no release (web/app/paired/release.js), so it asks the server nothing, as a page
+  // of before: not the paired devices of the account, not which release the server names.
+  assert.deepEqual(toPaired, [], 'nothing asked about paired devices or the client');
+  // The server names a release from now on, and so does its page (the page server plays both): the page learns it
+  // when it is loaded again, and asks the server which release that is.
   app.model.clientVersion('0.4.0');
+  const asked = page.waitForResponse(r => new URL(r.url()).pathname === '/api/client/version', { timeout: 15000 });
   await ui.reload();
+  await page.evaluate(() => { const d = document.getElementById('settings'); if (d && d.open) d.close(); });
+  await ui.sl(() => window.__sl.openSettingsTab('computer'));
+  assert.equal((await (await asked).json()).version, '0.4.0', 'the page asked the server which client it names');
 });
 
 test('Settings › Computer has Paired devices, and Pair a device… shows the address, the code, the link and the time left', async () => {

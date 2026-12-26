@@ -3,7 +3,8 @@
 // holds the key of a paired device all the same (synced from a browser of before, or imported) is read as the pages
 // before paired devices read it, a computer whose environment is gone (design device-control 8: the page shows nothing
 // of paired devices while clients/VERSION says none). Its pill, its line in + › Computer, the terminal and every text
-// that goes to the model are those of the base page; nothing asks for the paired devices of the account. The sandbox of
+// that goes to the model are those of the base page; nothing asks the server about the paired devices of the account or
+// which release it names (the page of this checkout names none itself, web/app/paired/release.js). The sandbox of
 // the server is played by page.route (/api/sandbox/*), so no runner is used. With a Sleutel of its own:
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/paired-none.test.js
 const { test, before, after } = require('node:test');
@@ -39,7 +40,7 @@ const pills = () => page.locator('#modes .pill').evaluateAll(ps => ps.filter(p =
   .map(p => ({ text: p.querySelector('.pill-text').textContent, off: p.classList.contains('is-off'), title: p.title || '' })));
 const menuRows = () => page.locator('.menu > *').evaluateAll(ns => ns.map(n => n.classList.contains('menu-head') ? ['heading', n.textContent]
   : n.matches('button') ? [n.getAttribute('role'), n.getAttribute('aria-checked'), n.innerText.trim().replace(/\s*\n\s*/g, ' | ')] : null).filter(Boolean));
-// + › Computer, once the page knows that the server names no release (it asks once, when the menu opens first).
+// + › Computer, once the page knows that the server names no release (the page of this checkout names none itself).
 async function computerMenu() {
   if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
   await page.click('#attach');
@@ -104,6 +105,33 @@ test('a device key next to Default, either way round: its line and pill are thos
     assert.deepEqual(mine[mine.length - 1].results, ['exit code: 0\n--- stdout ---\nfrom the sandbox\n\n--- stderr ---\n']);
     assert.equal(runs.length, ran + 1, 'the command ran in Default');
   }
-  assert.deepEqual(asked.filter(r => !r.endsWith('/api/client/version')), [], 'nothing asked for the paired devices of the account');
-  assert.ok(asked.length <= 1, `the release is asked once at most: ${asked.join(', ')}`);
+  // The page of this checkout names no release itself (web/app/paired/release.js), so it asks the server nothing: not
+  // the paired devices of the account, and not which release the server names. A page of before asked neither.
+  assert.deepEqual(asked, [], 'nothing asked about paired devices or the client');
+});
+
+test('Settings › Computer and a page loaded anew ask nothing either, and a device key reads as an environment that is gone at once, also where the server would not say which release it names', async () => {
+  let versions = 0;
+  await page.route('**/api/client/version', route => { versions++; return route.fulfill({ status: 500, json: { error: 'The server could not be reached.' } }); });
+  try {
+    await ui.reload();
+    await ui.sl(() => window.__sl.openSettingsTab('computer'));
+    await page.waitForSelector('#setSandbox section[aria-labelledby="ss-sbxEnvs"]');
+    await sleep(1000);
+    assert.equal(await page.locator('#ss-pairedDevices').count(), 0, 'no section');
+    assert.doesNotMatch(await page.locator('#settings').innerText(), /Paired devices|Pair a device|Sleutel client/);
+    await page.evaluate(() => { const d = document.getElementById('settings'); if (d && d.open) d.close(); });
+    // The pill right away, before anything could have been answered: the one of a page of before.
+    await newChat([DEV]);
+    assert.deepEqual(await pills(), [GONE_ONE]);
+    const n = sent().length;
+    await ui.say('run: echo hi');
+    await ui.reply(null, 40000);
+    const mine = sent().slice(n);
+    assert.match((mine[0].body.tools || []).map(t => t.description).join('\n'), SANDBOX_TOOL, 'the sandbox tool');
+    assert.doesNotMatch(told(mine[0]), /device|paired/i, 'the model hears nothing of a device');
+    assert.deepEqual(mine[mine.length - 1].results, ['The command was not run: the sandbox environment this chat was using no longer exists in the user\'s settings. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).']);
+    assert.equal(versions, 0, 'the release was not asked');
+    assert.deepEqual(asked, [], 'nothing asked about paired devices or the client');
+  } finally { await page.unroute('**/api/client/version'); }
 });

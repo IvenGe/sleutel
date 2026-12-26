@@ -16,8 +16,10 @@
 //   - handMade(false) makes it a server without the hand-made nginx block for /anthropic/, as the vhost of install.sh:
 //     a GET there gives the page itself, anything else 405 Not Allowed (handMade(true), the default, plays the block)
 //   - clientVersion('0.4.0') makes it a server whose checkout names that release of the Sleutel client (clients/VERSION,
-//     which the API answers at GET /api/client/version): the API's answer, with its time, and this version in it.
-//     clientVersion(null), the default, passes the API's own answer on (none, as the repository says)
+//     which the API answers at GET /api/client/version): the API's answer, with its time, and this version in it; and
+//     its page names it too (web/app/paired/release.js, from the same checkout), from the next time it is loaded.
+//     clientVersion(null), the default, passes the API's own answer on and serves the page as it is (none, as the
+//     repository says)
 //
 // What the pretend model answers follows from the last thing the user said:
 //   run: <command>             asks for that command with the run_command tool (when the request offers that tool)
@@ -241,6 +243,15 @@ function ownVersion(res, apiPort, version) {
   });
 }
 
+// The page's own copy of the release (web/app/paired/release.js), as a checkout that names this version has it.
+function ownRelease(res, repo, version) {
+  const f = path.join(repo, 'web', 'app', 'paired', 'release.js');
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version) || !fs.existsSync(f)) return false;
+  res.writeHead(200, { 'content-type': TYPES['.js'], 'cache-control': 'no-store' });
+  res.end(fs.readFileSync(f, 'utf8').replace(/^export const RELEASE = '[^']*';$/m, `export const RELEASE = '${version}';`));
+  return true;
+}
+
 // Starts the server. repo: the folder the page comes from. apiPort: where the Sleutel API listens. log: a file that
 // gets the last streamed model request (for looking at by hand). clientVersion: see clientVersion() at the top.
 function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..', '..'), apiPort = 8787, log = '', clientVersion = null } = {}) {
@@ -251,6 +262,7 @@ function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..',
     try {
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }); return res.end(); }
       if (state.clientVersion && req.method === 'GET' && url.pathname === '/api/client/version') return await ownVersion(res, apiPort, state.clientVersion);
+      if (state.clientVersion && req.method === 'GET' && url.pathname === '/app/paired/release.js' && ownRelease(res, repo, state.clientVersion)) return;
       if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/share/')) {
         const up = http.request({ host: '127.0.0.1', port: apiPort, path: req.url, method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
         up.on('error', () => { if (!res.headersSent) json(res, 502, { error: 'The Sleutel API is not running.' }); });

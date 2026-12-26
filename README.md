@@ -794,9 +794,13 @@ In the page, once the server names a release, Settings › Computer has a sectio
   there, and the model is told the devices were paused in Sleutel); **Get the Sleutel client** opens the release on
   GitHub that this server names; the last line says how the server's own updates stand (below).
 
-The page asks the server which release it names when Settings › Computer or + › Computer is first shown, and asks
-nothing about paired devices while it names none. A chat that holds a device all the same (synced from a browser of
-before, or imported) then shows and sends what a page of before did: a computer whose environment is gone.
+The page names the release of its own checkout too (`web/app/paired/release.js`, which a unit test keeps the same as
+`clients/VERSION`: a release commit names it in both). While that says `none`, the page asks the server nothing about
+paired devices or the client, and sends what a page of before did. Once it names a release, the page asks the server
+which release it names when Settings › Computer or + › Computer is first shown; an API built from an older checkout
+names none, and then nothing of paired devices shows either. A chat that holds a device all the same (synced from a
+browser of before, or imported) shows and sends, where no release is named, what a page of before did: a computer
+whose environment is gone.
 
 A paired device is then one more computer of a chat, next to the sandboxes:
 - **+ › Computer** lists **Your paired devices** after the environments, each with a switch and a line that says what it

@@ -46,9 +46,9 @@ function aheadClock(dir) {
 
 // A Sleutel for one test file. repo: where the page and the API come from (default: this repository). env: more
 // settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too. clientVersion: the
-// release of the Sleutel client the server names (test/mock/server.js; app.model.clientVersion(v) changes it later),
-// none when it is not given, as the repository says. clock: a clock of test/helpers/api-proc.js makeClock, which the API
-// then reads its time from (a test moves it with clock.set).
+// release of the Sleutel client the server and its page name (test/mock/server.js; app.model.clientVersion(v) changes
+// it later, for the page from its next load), none when it is not given, as the repository says. clock: a clock of
+// test/helpers/api-proc.js makeClock, which the API then reads its time from (a test moves it with clock.set).
 async function stack(opts = {}) {
   for (let tries = 1; ; tries++) {
     try { return await stackOnce(opts); }
