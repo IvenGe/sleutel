@@ -402,6 +402,25 @@ test('Ask in Sleutel too: Before every command adds the page question; Before ri
   } finally { await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'never'; sl.saveSettings(); }); }
 });
 
+// Always allow… under a question (sandbox/tool.js) is for the sandbox's own question: a paired device has grants of its
+// own, on the device (its Terms page), so the page's question about a command there never offers it, also when every
+// command of a sandbox is asked about. A guard: it passed before the button existed, and keeps passing.
+test('a paired device\'s question never offers Always allow, with Ask in Sleutel too set to every command', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  t.after(async () => { await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'never'; sl.saveSettings(); }); });
+  await newChat([desk.id]);
+  await asks(desk, 'always');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'always'; sl.saveSettings(); });
+  rounds([{ tools: [run('ls -la')] }]);
+  await say('list it, asked first');
+  await question().waitFor();
+  assert.match(await question().innerText(), /^Sleutel asks before it runs a command\./);
+  assert.equal(await button('Always allow…', question()).count(), 0);
+  assert.equal(await question().locator('[id$="-allow"]').count(), 0);
+  await button('Skip', question()).click();
+  await ended();
+});
+
 test('Stop cancels the job on the device and the step says Command stopped on “Laptop”', async () => {
   await newChat([laptop.id]);
   let job = null;

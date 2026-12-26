@@ -242,13 +242,13 @@ test('an environment row has its other actions under Options for its name, and +
   await S(() => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.internet = true; sl.saveSettings(); });
   try {
     await computer();
-    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet off']);
+    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet off', 'Commands that run without asking']);
     assert.deepEqual(await optionsOf('ARTEX'), ['Terminal', 'Edit']);
     // The internet of the default environment is saved at once, with Undo; the focus stays on the options of the row.
     await option('Default', 'Turn internet off');
     await rowOf('default').filter({ hasText: 'in memory · no network' }).waitFor();
     assert.equal(await focusName(), 'Options for Default');
-    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet on']);
+    assert.deepEqual(await optionsOf('Default'), ['Terminal', 'Turn internet on', 'Commands that run without asking']);
     assert.equal(await page.locator('#setFootNote').innerText(), 'Saved: Internet in the default environment');
     await page.click('#setUndo');
     await rowOf('default').filter({ hasText: 'in memory · open internet' }).waitFor();

@@ -1,7 +1,7 @@
 // The run_command tool: what the model is told about the computer, asking the person first when they want that,
 // running the command, and showing what came out.
 import { I } from '../core/icons.js';
-import { $, el, uid } from '../core/dom.js';
+import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { toast } from '../ui/toast.js';
@@ -9,12 +9,13 @@ import { pbtn } from '../ui/panel.js';
 import { uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
+import { openEditor } from '../ui/editor.js';
 import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
 import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
 import { PROVIDERS } from '../core/providers.js';
-import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
+import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText } from '../paired/hint.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
@@ -23,6 +24,7 @@ import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
 import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
+import { ALLOW_MAX, allowing, DAY, heldIn, keptAs, keptFor, lastsUntilRemoved, prefixRefusal, proposedPrefix, startsWithPrefix, warnText } from './allow.js';
 import { placeLine, replacedLine } from './words.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
 
@@ -186,10 +188,72 @@ export function sandboxAskEl(st) {
   // With several computers in the reply, Run all is for the computer of this command only.
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
-  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
   firstDrawn(u, [why, where, masked, many].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
+}
+/* ---- commands that run without asking (sandbox/allow.js) ---- */
+// The list of an environment, or of the default one (S.sandbox.allow), as the settings hold it now. Each device of the
+// person keeps it, and sync merges it as a set (core/sync-rules.js), so that one taken out stays out.
+const allowListOf = e => e ? e.allow : S.sandbox.allow;
+// What the step of a command says that ran without its question: the words that allowed it, and their end.
+const ranAllowed = (entry, e) => `Ran without asking: “${entry.prefix}” is allowed in “${envName(e)}”${entry.until ? ` until ${untilText(entry.until)}` : ''}`;
+// How long the words hold, after what their program can do (owner decision a): ls, cat, echo and the other programs
+// that run nothing else until they are taken out, any other for 24 hours.
+const lastingNote = (prefix, now) => [warnText(prefix), lastsUntilRemoved(prefix) ? 'Commands that start so stay allowed until you remove them from the list.'
+  : `Commands that start so are allowed for 24 hours, until ${untilText(now + DAY)}.`].filter(Boolean).join(' ');
+// Always allow… under a question that "always" asks (runOn sets uiOf(st).lasting). Its id is that of the question with
+// -allow, the same in every drawing: the editor gives the focus back to it after Cancel (ui/editor.js addressOf, by id),
+// also when the thread was drawn anew meanwhile, and finds nothing once the question has gone.
+function lastingEl(st, u) {
+  const b = pbtn('Always allow…', () => alwaysAllow(st, u), 'btn-link');
+  b.id = u.askId + '-allow';
+  b.title = `Always allow commands that start with “${u.lasting.prefix}” in “${envName(envNow(u.env))}”`;
+  return b;
+}
+// The words to keep, offered from the command and editable. They are checked again on Save: plain words, a program that
+// does not start others, and the first words of this very command. Kept in the environment the question is about, then
+// the command runs, once the editor has closed.
+function alwaysAllow(st, u) {
+  const { prefix, envId } = u.lasting, name = () => envName(envId ? envById(envId) || envNow(u.env) : null);
+  openEditor({ title: `Always allow commands that start with these words in “${name()}”`, saveLabel: 'Allow and run', size: 'm', values: { prefix },
+    fields: [
+      { id: 'allowAbout', type: 'note', label: `Sleutel then runs a command in “${name()}” without asking when its first words are exactly these, it is one line of plain words `
+        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What such a command writes can change what later commands do, so list only commands you would let run on their own. '
+        + (envId ? `The editor of “${name()}” lists them.` : 'Settings › Computer lists them, under Options for Default.') },
+      { id: 'prefix', label: 'Commands that start with', attrs: { spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' } },
+      { id: 'allowWarn', type: 'note', label: v => prefixRefusal(v.prefix) || lastingNote(v.prefix, Date.now()) },
+    ],
+    onSave: v => {
+      const p = v.prefix.split(/[ \t]+/).filter(Boolean).join(' '), no = prefixRefusal(p);
+      if (no) return ['prefix', no];
+      if (!startsWithPrefix(p, st.command)) return ['prefix', `This command does not start with “${p}”. Use its first words as they are.`];
+      const e = envId ? envById(envId) : null;
+      if (envId && !e) return 'This environment was deleted meanwhile.';
+      const now = Date.now(), held = heldIn(allowListOf(e), now), at = held.findIndex(x => x.prefix === p), entry = keptFor(p, now);
+      if (at < 0 && held.length >= ALLOW_MAX) return ['prefix', `An environment can have at most ${ALLOW_MAX} of these. Remove one first.`];
+      const list = keptAs(held);
+      if (at < 0) list.push(entry); else list[at] = entry;
+      if (e) e.allow = list; else S.sandbox.allow = list;
+      envsChanged();
+      toast(`Commands that start with “${p}” now run without asking in “${envName(e)}”${typeof entry === 'string' ? '' : ` until ${untilText(entry.until)}`}.`);
+      // The close event comes after the dialog's own focus return (ui/dialog.js), which put the focus on this button.
+      $('editor').addEventListener('close', () => runAllowed(u), { once: true });
+    } });
+}
+// Once the editor has closed: the command runs when its question still waits and still says where it would run (else
+// the line says it anew and the command waits, as at Run), and the focus goes on as at Run: to the Run of another
+// question that waits, else on a computer to the message box, else nowhere (a phone keeps its keyboard down).
+function runAllowed(u) {
+  if (!u.answer) return;
+  if (u.where && u.where.isConnected && u.where.textContent !== whereNow(u.env)) { u.where.textContent = whereNow(u.env); toast('Where this command runs has changed. Check it, then choose again.'); return; }
+  const why = document.getElementById(u.askId), w = why && why.closest('#thread .cmd-ask');
+  const next = [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w);
+  u.answer('run');
+  if (next) next.querySelector('button').focus({ preventScroll: true });
+  else if (!isSmall()) $('input').focus();
+  else if (w && w.contains(document.activeElement)) document.activeElement.blur();
 }
 // The lines of a command as its question counts them (trailing empty lines are no lines), and its first line that is not
 // blank, cut at 120 characters; more: there is more to it than that line.
@@ -485,9 +549,15 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
     `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings › Computer.`);
   const mode = (e && e.approve) || S.sandbox.approve || 'never', crossing = askReach(chat, at);
-  const risk = mode === 'risky' || crossing ? riskOf(command, e) : '';
+  const risk = mode === 'risky' || crossing ? riskOf(command, e, envNet(e)) : '';
   const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : mode === 'risky' ? risk : '';
-  if (why && (crossing || !allowed(msg, key))) {
+  // A command that "always" asks about can be allowed for good in its environment (sandbox/allow.js): one line of plain
+  // words that starts with a prefix kept there, and is not risky, runs without the question. Never one that is asked
+  // about for another reason (what this reply read on another computer, askReach), nor one with placeholders of the
+  // privacy mask, where what runs is not what the person reads. Its question offers to keep its words (Always allow…).
+  const plainAsk = why === true && !crossing && command === asShown && !riskOf(command, e, envNet(e));
+  const lasting = plainAsk ? allowing(allowListOf(e), command) : null;
+  if (why && !lasting && (crossing || !allowed(msg, key))) {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
     // other end of the reply take the mark away again.
@@ -495,6 +565,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // and the computer Run all is for when the reply has several.
     uiOf(st).placeholders = command !== asShown;
     uiOf(st).allOn = offer.several ? named : '';
+    uiOf(st).lasting = plainAsk && proposedPrefix(command) ? { prefix: proposedPrefix(command), envId: e ? e.id : '' } : null;
     st.ask = why; uiOf(st).env = e || null;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
@@ -654,7 +725,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // with. A placeholder can stand for a sandbox secret that was written in the chat, so the secrets are hidden again.
   const shown = hideSecrets(unmaskText(chat, [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '')), secrets);
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [whyReplaced(), command !== asShown ? WITH_PLACEHOLDERS : '', r.cut ? CUT_OFF : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
+    note: [whyReplaced(), lasting ? ranAllowed(lasting, e) : '', command !== asShown ? WITH_PLACEHOLDERS : '', r.cut ? CUT_OFF : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
   keepFiles(msg, at, r);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);

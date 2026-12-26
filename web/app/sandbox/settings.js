@@ -15,7 +15,7 @@ import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
 import { envSummary, sbxCall, sbxDown, sbxHas, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
-import { editEnv, envFromRepo, envImport } from './editor.js';
+import { editAllowed, editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
 import { repaintAgents } from './agents.js';
 import { pairedPart } from '../paired/settings.js';
@@ -107,8 +107,11 @@ function envPart() {
     : { label: 'Use for new chats', run: () => { useForNewChats(id, { id: optsId(id) }); const n = $(optsId(id)); if (n) n.focus(); } };
   const rows = [
     { key: 'default', name: 'Default', detail: `A fresh sandbox for every chat, in memory · ${NET_TEXT[envNet(null)]}`, actions: [use('')],
+      // The commands that run without asking in Default (Always allow… under a question keeps them there): an
+      // environment of one's own lists its own in its editor.
       menu: [{ label: 'Terminal', dialog: true, run: () => openTerminal(null) },
-        { label: S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', run: toggleInternet }] },
+        { label: S.sandbox.internet ? 'Turn internet off' : 'Turn internet on', run: toggleInternet },
+        { label: 'Commands that run without asking', dialog: true, run: () => editAllowed(null) }] },
     ...envs.map(e => ({ key: 'env:' + e.id, name: envName(e), detail: envSummary(e) + asks(e), actions: [use(e.id)],
       // The terminal and the editor find the environment by its id when the line is chosen: the settings come back from
       // the server as objects of their own, and this list is not drawn again while the focus is in it.

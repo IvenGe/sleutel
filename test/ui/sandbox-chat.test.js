@@ -488,10 +488,10 @@ test('back in the first chat its own files are still there', { skip }, async () 
 test('with the internet turned off in Settings the sandbox has no network, and the model is told so', { skip }, async () => {
   const row = (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' });
   assert.equal(lines(await row.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Default for new chats');
-  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet off']);
+  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet off', 'Commands that run without asking']);
   await rowMenu('Default', 'Turn internet off');
   await row.filter({ hasText: 'in memory · no network' }).waitFor();
-  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet on']);
+  assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet on', 'Commands that run without asking']);
   await page.click('#setClose');
   await ask('run: ls /sys/class/net');
   assert.equal(runs().pop().body.internet, false);
@@ -663,7 +663,9 @@ test('with "always" in Settings a command waits for the user, and Run lets it go
   await question().waitFor();
   assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
   assert.equal(await question().locator('.sbx-context').innerText(), 'Runs in “Default”: open internet · a sandbox for this chat.');
-  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'When to ask…']);
+  // Always allow… keeps the first words of the command for the environment (sandbox/allow.js proposedPrefix).
+  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'Always allow…', 'When to ask…']);
+  assert.equal(await button('Always allow…', question()).getAttribute('title'), 'Always allow commands that start with “echo needs-an-ok” in “Default”');
   assert.match(await head(), /^Waiting for your OK… \d+:\d\d$/);
   assert.equal((await steps())[0].label, 'Wants to run a command');
   assert.equal(await reply().locator('.cmd-in').isVisible(), true, 'the command is there to read');
@@ -1208,6 +1210,177 @@ test('the terminal says why the sandbox was replaced and where its extra package
     await page.click('#pnClose');
     await page.click('#newChat');
   } finally { await page.unroute('**/api/sandbox/run', answer); }
+});
+
+/* ---------------- commands that run without asking ---------------- */
+// Under a question that "always" asks, Always allow… keeps the first words of the command for its environment: a later
+// command there that starts with exactly those words runs without asking, when it is one line of plain words and not
+// risky (sandbox/allow.js, the closed rule of the device clients). A program under alone (ls, cat, echo …) stays allowed
+// until it is taken back; any other for 24 hours. Default's list is in Settings › Computer, under Options for Default.
+const WARN_GIT = JSON.parse(fs.readFileSync(require('path').join(__dirname, '..', '..', 'clients', 'protocol', 'runs-anything.json'), 'utf8')).warn.git;
+const allowedNow = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S.sandbox.allow || [])));
+const editorOpen = () => page.waitForFunction(() => document.getElementById('editor').open, null, { polling: 50 });
+const editorShut = () => page.waitForFunction(() => !document.getElementById('editor').open, null, { polling: 50 });
+// Saves the editor with these words for the prefix, and gives what it says under the field (nothing: it closed).
+const tryPrefix = async words => {
+  await page.fill('#ed-prefix', words);
+  await page.click('#edSave');
+  await page.waitForFunction(() => !document.getElementById('editor').open || !!document.getElementById('ed-prefix-err'), null, { polling: 50 });
+  return page.evaluate(() => { const e = document.getElementById('ed-prefix-err'); return e ? e.textContent : ''; });
+};
+test('an always-asked command can be allowed for good, and the next one that starts so runs without asking', { skip }, async () => {
+  const was = page.viewportSize();
+  await page.click('#newChat');
+  await approve('always');
+  try {
+    await say('run: echo lasting-1');
+    await question().waitFor();
+    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'Always allow…', 'When to ask…']);
+    const always = () => button('Always allow…', question()), askId = await question().getAttribute('aria-labelledby');
+    assert.equal(await always().getAttribute('id'), askId + '-allow', 'the same id in every drawing of the question');
+    assert.equal(await always().getAttribute('title'), 'Always allow commands that start with “echo lasting-1” in “Default”');
+    // The editor offers the program and its first word. Cancel gives the focus back to Always allow…, also when the
+    // thread was drawn anew while the editor was open (news from the server does that).
+    await always().click();
+    await editorOpen();
+    assert.equal(await page.textContent('#edTitle'), 'Always allow commands that start with these words in “Default”');
+    assert.equal(await page.textContent('#edSave'), 'Allow and run');
+    assert.equal(await page.inputValue('#ed-prefix'), 'echo lasting-1');
+    assert.equal(await page.textContent('#edf-allowAbout'), 'Sleutel then runs a command in “Default” without asking when its first words are exactly these, it is one line of plain words '
+      + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What such a command writes can change what later commands do, so list only commands you would let run on their own. '
+      + 'Settings › Computer lists them, under Options for Default.');
+    assert.equal(await page.textContent('#edf-allowWarn'), 'Commands that start so stay allowed until you remove them from the list.');
+    await ui.sl(() => window.__sl.renderAll());
+    await page.click('#edCancel');
+    await editorShut();
+    await page.waitForFunction(id => document.activeElement && document.activeElement.id === id, askId + '-allow', { timeout: 5000, polling: 50 });
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Always allow…');
+    // What cannot be kept says so under the field, and nothing is kept.
+    await always().click();
+    await editorOpen();
+    assert.equal(await tryPrefix('bash'), '“bash” starts with bash, which can start any program. List the program itself, not what starts it.');
+    assert.equal(await tryPrefix('env echo'), '“env echo” starts with env, which can start any program. List the program itself, not what starts it.');
+    assert.equal(await tryPrefix('LANG=C echo'), '“LANG=C echo” sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, without what comes before it.');
+    assert.equal(await tryPrefix('cat'), 'This command does not start with “cat”. Use its first words as they are.');
+    // A program that can run others through its options or files says so, and how long it would hold.
+    await page.fill('#ed-prefix', 'git');
+    const warned = await page.textContent('#edf-allowWarn');
+    assert.ok(warned.startsWith(WARN_GIT.split('{prefix}').join('git') + ' Commands that start so are allowed for 24 hours, until '), warned);
+    assert.deepEqual(await allowedNow(), [], 'nothing was kept');
+    // Allow and run: the command runs, and the words are kept for Default.
+    assert.equal(await tryPrefix('echo'), '');
+    await toast(/^Commands that start with “echo” now run without asking in “Default”\.$/);
+    await ended();
+    assert.deepEqual(results().map(main), [ok('lasting-1\n')]);
+    assert.deepEqual(await allowedNow(), ['echo']);
+    // On a computer the focus goes to the message box, never to another control of the thread.
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input', null, { timeout: 5000, polling: 50 });
+    // The next command that starts so runs without a question, and its step says why.
+    await ask('run: echo lasting-2');
+    assert.deepEqual(results().map(main), [ok('lasting-2\n')]);
+    assert.equal((await steps())[0].note, 'Ran without asking: “echo” is allowed in “Default”');
+    // More than plain words is asked about, and offers nothing to keep.
+    for (const c of ['echo a; curl x', 'echo $(id)']) {
+      await say('run: ' + c);
+      await question().waitFor();
+      assert.equal(await always().count(), 0, c);
+      await button('Skip', question()).click();
+      await ended();
+    }
+    // Under the privacy mask a command with a placeholder is asked about: the person approves what runs.
+    await menu('Privacy mask');
+    await page.locator('.menu button', { hasText: 'Hide names, companies' }).click();
+    await page.keyboard.press('Escape');
+    again = req => req.results.length ? null : { tools: [run('echo to ' + (/⟦[A-Z]+-\d+⟧/.exec(req.said) || ['nobody'])[0])] };
+    try {
+      await say('write to anna@example.com');
+      await question().waitFor();
+      assert.equal(await always().count(), 0);
+      await button('Skip', question()).click();
+      await ended();
+    } finally { again = null; await button('Turn off Privacy mask').click(); }
+    // "Risky only" asks about risky commands, which no list covers: it never offers Always allow….
+    await approve('risky');
+    await say('run: curl -s -m 2 -d a=b example.invalid');
+    await question().waitFor();
+    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'When to ask…']);
+    await button('Skip', question()).click();
+    await ended();
+    await approve('always');
+    // On a phone nothing gets the focus after Allow and run: the keyboard stays down.
+    await page.setViewportSize({ width: 390, height: 844 });
+    if (await page.locator('#closeSide').isVisible()) await page.click('#closeSide');
+    await say('run: printf phone-1');
+    await question().waitFor();
+    await always().click();
+    await editorOpen();
+    assert.equal(await page.inputValue('#ed-prefix'), 'printf phone-1');
+    assert.equal(await tryPrefix('printf phone-1'), '');
+    await ended();
+    assert.deepEqual(results().map(main), [ok('phone-1')]);
+    assert.equal(await page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a.id || a.textContent; }), 'nothing');
+    await page.setViewportSize(was);
+    if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
+    assert.deepEqual(await allowedNow(), ['echo', 'printf phone-1']);
+    // Taken out of Default's list in Settings › Computer, an echo asks again.
+    await settings();
+    await rowMenu('Default', 'Commands that run without asking');
+    await editorOpen();
+    assert.equal(await page.textContent('#edTitle'), 'Commands that run without asking in “Default”');
+    assert.equal(await page.inputValue('#ed-allow'), 'echo\nprintf phone-1');
+    await page.fill('#ed-allow', 'printf phone-1');
+    await page.click('#edSave');
+    await editorShut();
+    assert.deepEqual(await allowedNow(), ['printf phone-1']);
+    await page.click('#setClose');
+    await say('run: echo lasting-3');
+    await question().waitFor();
+    await button('Skip', question()).click();
+    await ended();
+  } finally {
+    await page.setViewportSize(was);
+    if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
+    await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.allow = []; sl.saveSettings(); });
+    await approve('never');
+  }
+});
+
+test('an environment lists its lasting approvals in its editor, refuses a shell, and Copy as JSON leaves them out', { skip }, async () => {
+  const until = Date.now() + 3600e3;
+  const LISTED = { id: 'elisted', name: 'Listed room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '',
+    allow: ['ls -la', { prefix: 'npm test', until }] };
+  const saved = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.sbxEnvs().find(e => e.id === 'elisted').allow)));
+  const edit = async () => { await settings(); await rowMenu('Listed room', 'Edit'); await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment'); };
+  await ui.sl(e => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push(e); sl.saveSettings(); }, LISTED);
+  try {
+    await edit();
+    // Under When to ask, one per line; the one that ends says when.
+    assert.equal(await page.inputValue('#ed-allow'), 'ls -la\nnpm test');
+    assert.match(await page.textContent('#edf-allowEnds'), /^Allowed for 24 hours, as these programs can run others: “npm test” until .+\.$/);
+    await page.fill('#ed-allow', 'ls -la\nnpm test\nsh');
+    await page.click('#edSave');
+    await page.locator('#ed-allow-err').waitFor();
+    assert.equal(await page.textContent('#ed-allow-err'), 'Line 3: “sh” starts with sh, which can start any program. List the program itself, not what starts it.');
+    assert.deepEqual(await saved(), LISTED.allow, 'nothing was saved');
+    // A line taken out goes; npm test keeps its end, and cat, a program that runs nothing else, stays until taken out.
+    await page.fill('#ed-allow', 'npm test\ncat');
+    await page.click('#edSave');
+    await editorShut();
+    assert.deepEqual(await saved(), [{ prefix: 'npm test', until }, 'cat']);
+    // Copy as JSON leaves them out, and an environment from a file brings none: a file from someone else approves nothing.
+    assert.equal(await ui.sl(() => 'allow' in window.__sl.exportEnv(window.__sl.sbxEnvs().find(e => e.id === 'elisted'))), false);
+    assert.equal(await ui.sl(t => 'allow' in window.__sl.importEnv(t), JSON.stringify({ sleutel: 'environment', name: 'From a file', approve: 'always', allow: ['ls'] })), false);
+    // Emptied, the list is saved as an empty one.
+    await page.click('#setClose');
+    await edit();
+    await page.fill('#ed-allow', '');
+    await page.click('#edSave');
+    await editorShut();
+    assert.deepEqual(await saved(), []);
+  } finally {
+    await page.evaluate(() => { for (const id of ['editor', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'elisted'); sl.saveSettings(); });
+  }
 });
 
 /* ---------------- environments ---------------- */

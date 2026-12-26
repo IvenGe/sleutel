@@ -1503,6 +1503,8 @@ dialog.palette[open]{display:flex;flex-direction:column}
    of its own, low enough that its start, the lines under it and the buttons fit one screen of a phone or a laptop. */
 .step-body.is-asking{max-height:none;overflow:visible}
 .step-body.is-asking pre.cmd-in{max-height:40vh;overflow:auto}
+/* Always allow… (sandbox/tool.js alwaysAllow): the words a command starts with are read as a command is, letter by letter. */
+#ed-prefix{font-family:var(--mono)}
 
 /* ==== composer ==== */
 /* A file of the message that is still being read (ui/composer.js renderChips): a chip as the others, with its name and
@@ -1813,6 +1815,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/sandbox/api.js">
 <link rel="modulepreload" href="/app/sandbox/risk.js">
 <link rel="modulepreload" href="/app/sandbox/words.js">
+<link rel="modulepreload" href="/app/sandbox/allow.js">
 <link rel="modulepreload" href="/app/sandbox/fit.js">
 <link rel="modulepreload" href="/app/sandbox/tool.js">
 <link rel="modulepreload" href="/app/sandbox/menu.js">

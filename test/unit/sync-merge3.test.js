@@ -577,3 +577,21 @@ test('chooseModel: a fallback is never saved; only the person\'s choice is', asy
   same(choose(r, { stored, locked: true, ready: () => false }), { ...stored, auto: false, save: false });
   same(choose(r, { stored }), { ...stored, auto: false, save: false });
 });
+
+// The commands that run without asking (web/app/sandbox/allow.js: S.sandbox.allow for the default environment, allow of
+// each environment of one's own) are sets: an approval taken back on one device must not come back from another device
+// that added one of its own before the two synced, as a value would (theirs stands, and the one removed here with it).
+test('SETTINGS_SCHEMA: the commands that run without asking are sets, so one removed on a device stays removed', async () => {
+  const r = await rules();
+  is(r.SETTINGS_SCHEMA('sandbox.allow'), 'set');
+  is(r.SETTINGS_SCHEMA('sandbox.envs#e1.allow'), 'set');
+  is(r.SETTINGS_SCHEMA('sandbox.approve'), 'value', 'the other settings of the sandbox stay values');
+  is(r.SETTINGS_SCHEMA('sandbox.envs#e1'), 'object');
+  const day = { prefix: 'git status', until: 5000 };
+  same(m3(r, { sandbox: { allow: ['a', 'b'] } }, { sandbox: { allow: ['a'] } }, { sandbox: { allow: ['a', 'b', 'c'] } }).value.sandbox.allow, ['a', 'c']);
+  same(m3(r, { sandbox: { allow: ['a', day] } }, { sandbox: { allow: ['a'] } }, { sandbox: { allow: ['a', day, 'c'] } }).value.sandbox.allow, ['a', 'c'], 'an approval with an end is an item as well');
+  const env = allow => ({ sandbox: { envs: [{ id: 'e1', name: 'Garden', allow }] } });
+  same(m3(r, env(['a', 'b']), env(['a']), env(['a', 'b', 'c'])).value.sandbox.envs[0].allow, ['a', 'c']);
+  // Without a base the two lists are one: nothing is lost.
+  same(m3(r, r.UNKNOWN, env(['a']), env(['b'])).value.sandbox.envs[0].allow, ['b', 'a']);
+});
