@@ -11,6 +11,13 @@ const { nextRev, headOf, writerTag } = require('./sync-rules');
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;      // a time of day, from 0:00 to 23:59
 const weekday = d => Number.isInteger(d) && d >= 1 && d <= 7;      // Monday is 1, Sunday is 7
 const REPEATS = ['daily', 'weekdays', 'weekend', 'weekly', 'hourly', 'once'];
+// The history of a task: its last ten runs, each { at, took, in, out }, with error and hand where they apply. It
+// says when a run began, how long it took, the tokens of its answer and why it failed, never what was asked or answered:
+// that is in the chat of the task, and a list of tasks that a backup or another device reads holds no copy of it.
+const KEEP_RUNS = 10;
+const tokens = (usage, k) => (usage && Number.isFinite(usage[k]) && usage[k] > 0 ? Math.round(usage[k]) : 0);
+// A run of a stored history as this server writes one; anything else there (written by hand, damaged) is passed over.
+const isRun = r => !!r && typeof r === 'object' && ['at', 'took', 'in', 'out'].every(k => Number.isFinite(r[k]));
 // The index is keyed by chat ids, and an id may be the name of a property of every object (constructor): only own
 // properties count, and they are made as own properties.
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
@@ -47,8 +54,8 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
   }
 
   // Runs one task now: asks the model and adds question and answer to the chat of the task. Gives { chatId, ok, error }
-  // when it did, { busy: true } when the task was running already, { paused } while encryption is on, and { error }
-  // when its chat cannot be added to.
+  // when it did, with usage when the answer came with its tokens; { busy: true } when the task was running already,
+  // { paused } while encryption is on, and { error } when its chat cannot be added to.
   async function runTask(dir, task) {
     const tag = dir + ':' + task.id; if (runningTasks.has(tag)) return { busy: true };
     runningTasks.add(tag);
@@ -101,28 +108,37 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         const rev = nextRev(idx, at), prev = rec || {};
         io.write(file, headOf(old ? { rev: old, wid: prev.wid, hist: prev.hist, shas: prev.shas } : null, chat, { rev, by: writerTag({ task: task.id }), wid: '', now: at, fp: '' }));
         put(idx.chats, chatId, rev); delete idx.deleted[chatId];
-        return { chatId, ok: !result.error, error: result.error };
+        return { chatId, ok: !result.error, error: result.error, ...(result.usage ? { usage: result.usage } : {}) };
       });
     } finally { runningTasks.delete(tag); }
   }
   // The tasks of a user. A file that is not there, cannot be read or holds something else than a list of tasks counts as empty.
   function tasksOf(dir) { const kept = files.readJson(path.join(dir, 'tasks.json'), null), list = kept && kept.tasks; return Array.isArray(list) ? list.filter(t => t && typeof t === 'object') : []; }
   function saveTasks(dir, tasks) { files.writeJson(path.join(dir, 'tasks.json'), { tasks }); }
-  // Writes down how a run ended. byHand: the moment a run that was asked for by hand began (the round has written
-  // the start of its own runs down before they began).
-  function note(dir, id, r, byHand) {
+  // Adds a run to the history of task x, which keeps the last KEEP_RUNS.
+  function remember(x, entry) { x.runs = [...(Array.isArray(x.runs) ? x.runs.filter(isRun) : []), entry].slice(-KEEP_RUNS); }
+  // Writes down how a run ended, in the task and in its history. run: { at, began, hand }: the moment the run began,
+  // which is its name in the history, the moment it was asked (the same, until a run is asked again), and whether it was
+  // asked for by hand (the round has written the start of its own runs down before they began). A run that did not take
+  // place (busy, or paused while encryption is on) has no line in the history.
+  function note(dir, id, r, run) {
     if (r.busy) return;      // nothing ran: the run that is going on writes down its own end
     const list = tasksOf(dir), x = list.find(y => y.id === id); if (!x) return;      // the task was removed in the meantime
     if (r.paused) x.lastResult = 'paused: ' + r.paused;
-    else { if (byHand !== undefined) x.lastRun = byHand; x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId; }
+    else {
+      if (run.hand) x.lastRun = run.at;
+      x.lastResult = r.error ? 'error: ' + r.error : 'ok'; x.chatId = x.chatId || r.chatId;
+      remember(x, { at: run.at, took: Math.max(0, now() - run.began), in: tokens(r.usage, 'in'), out: tokens(r.usage, 'out'),
+        ...(r.error ? { error: String(r.error).slice(0, 400) } : {}), ...(run.hand ? { hand: true } : {}) });
+    }
     saveTasks(dir, list);
   }
   // Runs a task in the background and writes down how it ended. A run that breaks off where runTask expects no
   // failure (the disk refuses the chat, say) is written down as failed as well: after "Run now" the list would
   // otherwise say "running" for good.
-  function start(dir, task, byHand) {
+  function start(dir, task, run) {
     runTask(dir, task).catch(e => { log('task', e); return { error: 'The answer could not be saved.' }; })
-      .then(r => note(dir, task.id, r, byHand)).catch(e => log('task', e));
+      .then(r => note(dir, task.id, r, run)).catch(e => log('task', e));
   }
   // One round of the scheduler: starts every task of every user that is due. What goes wrong with the list of one
   // user (a disk that refuses, a damaged file) is logged and does not stop the round for the people after them.
@@ -144,7 +160,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       if (lock) { if (t.lastResult !== 'paused: ' + PAUSED) { t.lastResult = 'paused: ' + PAUSED; changed = true; } continue; }
       t.lastRun = time; t.nextRun = t.repeat === 'once' ? null : nextRun(t, time + 1000); if (t.repeat === 'once') t.enabled = false;
       saveTasks(dir, tasks); changed = false;
-      start(dir, t);
+      start(dir, t, { at: time, began: time });
     }
     if (changed) saveTasks(dir, tasks);
   }
@@ -164,7 +180,10 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         const x = { id: t.id, title: String(t.title || 'Task').slice(0, 80), prompt: String(t.prompt || '').slice(0, 20000), time: typeof t.time === 'string' && TIME.test(t.time) ? t.time : '08:00',
           repeat: REPEATS.includes(t.repeat) || (typeof t.repeat === 'string' && t.repeat === o.repeat) ? t.repeat : 'daily', days: Array.isArray(t.days) ? [...new Set(t.days.filter(weekday))] : [],
           tz: typeof t.tz === 'string' && t.tz.length < 60 ? t.tz : 'Europe/Brussels', provider: services.includes(t.provider) ? t.provider : 'anthropic', model: String(t.model || '').slice(0, 120),
-          web: t.web !== false, enabled: t.enabled !== false, chatId: isId(t.chatId) ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult };
+          web: t.web !== false, enabled: t.enabled !== false, chatId: isId(t.chatId) ? t.chatId : o.chatId, lastRun: o.lastRun, lastResult: o.lastResult,
+          // The history is the server's own, as the last run is: kept as stored, never taken from what was sent, and a
+          // task that has none gets no key for one.
+          ...(Array.isArray(o.runs) ? { runs: o.runs } : {}) };
         x.tz = zoneOf(x);      // a time zone that does not exist becomes Brussels
         // The next run stays while the task runs at the same moments, also when the editor writes its schedule another way
         // than it was saved in ("weekly" on Monday to Friday is "weekdays"): a run that is due right now is not skipped.
@@ -179,7 +198,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       if (locked(a.dir)) { t.lastResult = 'paused: ' + PAUSED; saveTasks(a.dir, list); return reply(200, { started: false, paused: PAUSED }); }
       // runs in the background: Cloudflare cuts requests after 100 s, a task with web search can take longer
       t.lastResult = 'running'; saveTasks(a.dir, list);
-      start(a.dir, t, now());
+      const at = now(); start(a.dir, t, { at, began: at, hand: true });
       return reply(200, { started: true });
     }],
   ];

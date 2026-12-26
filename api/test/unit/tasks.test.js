@@ -33,7 +33,8 @@ const task = (more = {}) => ({ id: 'task-1', title: 'Morning news', prompt: 'Wha
 test('a run asks the model and adds question and answer to a new chat of the task', async () => {
   const { tasks, files, asked } = setup();
   const r = await tasks.runTask(ANN, task());
-  assert.deepEqual(r, { chatId: 'tasktask-1', ok: true, error: undefined });
+  // The tokens of the answer come along, for the history of the task (note); a run without them gives none.
+  assert.deepEqual(r, { chatId: 'tasktask-1', ok: true, error: undefined, usage: { in: 3, out: 4 } });
   assert.equal(asked.length, 1);
   assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), taskHead(NOON, { id: 'tasktask-1', title: 'Morning news', pinned: false, createdAt: NOON, messages: [
     { role: 'user', content: [{ type: 'text', text: 'What happened?' }], task: 'task-1', at: NOON },
@@ -348,7 +349,7 @@ test('settings the disk cannot read for one moment: before the model is asked no
 test('a chat that was stored without its list of messages gets one, and the rest of it is kept', async () => {
   const { tasks, files } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', title: 'Kept', messages: 'none' } });
-  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined, usage: { in: 3, out: 4 } });      // with the tokens of the answer, for the history
   const chat = files.disk.get(ANN + '/chats/tasktask-1.json').data;
   assert.equal(chat.title, 'Kept'); assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant']);
 });
@@ -574,6 +575,51 @@ test('PUT /tasks: what the server knows about a task is not taken from the brows
   assert.equal(moved.nextRun, Date.UTC(2026, 0, 16, 9, 0)); assert.equal(moved.chatId, 'tasktask-1');
   const other = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task({ time: '10:00', chatId: 'another-chat' })] } })).body.tasks[0];
   assert.equal(other.chatId, 'another-chat');                       // the chat of a task may be chosen
+});
+
+test('every run is written in the history of its task: when it began, how long it took, the tokens of its answer and why it failed, and nothing of what was asked or answered', async () => {
+  const { tasks, store, stored, account, hold, clock, s } = setup({ answer: { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [{ url: 'https://news.test/a', title: 'A' }] } });
+  store([task({ nextRun: NOON })]);
+  let go = hold(); await tasks.tick(); clock.tick(12000); go(); await settled();                  // the round, and twelve seconds for the answer
+  assert.deepEqual(stored()[0].runs, [{ at: NOON, took: 12000, in: 3, out: 4 }]);
+  s.answer = new Error('Invalid API key.');
+  go = hold(); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); clock.tick(800); go(); await settled();      // by hand, and it fails
+  assert.deepEqual(stored()[0].runs, [{ at: NOON, took: 12000, in: 3, out: 4 }, { at: NOON + 12000, took: 800, in: 0, out: 0, error: 'Invalid API key.', hand: true }]);
+  const kept = JSON.stringify(stored()[0].runs);
+  assert.doesNotMatch(kept, /What happened|The answer|news\.test|claude-x/);                        // never what was asked or answered, its sources or its model
+  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].runs, stored()[0].runs);
+});
+
+test('the history keeps the last ten runs; a paused or busy run writes none', async () => {
+  const { tasks, store, stored, account, clock, hold, s } = setup();
+  store([task({ runs: [null, 'text', { at: 1 }, { at: 2, took: 'long', in: 0, out: 0 }] })]);    // what is no run, in a history written by hand, is passed over
+  for (let k = 0; k < 11; k++) { clock.tick(60000); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled(); }
+  const ats = () => stored()[0].runs.map(r => r.at);
+  assert.deepEqual(ats(), Array.from({ length: 10 }, (x, k) => NOON + (k + 2) * 60000));            // the oldest run went
+  // Busy: Run now while the run of before is still going on. One run, one line.
+  clock.tick(60000); let go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  go(); await settled();
+  assert.deepEqual(ats(), Array.from({ length: 10 }, (x, k) => NOON + (k + 3) * 60000));
+  const before = stored()[0].runs;
+  // Paused: encryption switched on while the model was busy, Run now and the round while it is on.
+  clock.tick(60000); go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  s.settings[ANN] = { lock: { salt: 'x' } }; go(); await settled();
+  assert.equal(stored()[0].lastResult, 'paused: encryption is on');
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  store([{ ...stored()[0], nextRun: NOON }]); await tasks.tick(); await settled();
+  assert.deepEqual(stored()[0].runs, before);
+});
+
+test('PUT /tasks: the history is the server\'s: it stays through a save and is never taken from the browser', async () => {
+  const { tasks, store, stored, account } = setup();
+  const runs = [{ at: NOON - 3600e3, took: 900, in: 10, out: 20 }], forged = [{ at: 1, took: 1, in: 1e9, out: 1e9 }];
+  store([task({ runs }), task({ id: 'task-2' })]);
+  const r = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task({ title: 'Changed', runs: [] }), task({ id: 'task-2', runs: forged }), task({ id: 'task-3', runs: forged })] } })).body.tasks;
+  assert.deepEqual(r.map(t => [t.id, t.title, t.runs]), [['task-1', 'Changed', runs], ['task-2', 'Morning news', undefined], ['task-3', 'Morning news', undefined]]);
+  assert.deepEqual(r.map(t => Object.hasOwn(t, 'runs')), [true, false, false]);                    // a task without a history gets no key for one
+  assert.deepEqual(stored().map(t => t.runs), [runs, undefined, undefined]);
 });
 
 test('PUT /tasks: a task saved again with its schedule written another way keeps its next run; a change of when it runs gives a new one', async () => {

@@ -140,7 +140,9 @@ test('ask: a service that says no gives its own reason, or a sentence with the n
   await refused(500, { error: { message: { code: 7 } } });              // a reason that is no text
   await refused(503, ['busy']);
   const none = n => `The openai service answered with error ${n} and gave no reason.`;
-  assert.deepEqual(said, ['Invalid API key.', 'model "m" not found', none(529), none(502), none(500), none(500), none(503)]);
+  // A 404 is a model the service does not know (or a wrong address): the task's editor is where it is put right, and
+  // the service's own words go to the log (the test after the next ones).
+  assert.deepEqual(said, ['Invalid API key.', 'The openai service does not know the model “m”. Pick another model in the task\'s editor.', none(529), none(502), none(500), none(500), none(503)]);
 });
 
 test('ask: an answer that cannot be read is a failure in words for the user, not an empty answer and not the words of this program', async () => {
@@ -193,4 +195,31 @@ test('a new service that speaks chat completions needs only an address', async (
   const { sent, models } = setup({ choices: [{ message: { content: 'Bonjour.' } }] }, { bases: { ...BASES, mistral: 'https://mistral.test/v1' } });
   assert.equal((await models.ask({ mistral: 'k' }, 'mistral', 'm', '', 'Hi', true)).text, 'Bonjour.');
   assert.equal(sent[0].url, 'https://mistral.test/v1/chat/completions');
+});
+
+test('ask: a service that does not know the model says so, with its name', async () => {
+  const logged = [], gone = j => async () => ({ ok: false, status: 404, json: async () => j });
+  const ask = (j, model = 'gpt-gone') => createModels({ fetch: gone(j), bases: BASES, siteKeys: {}, log: (...a) => logged.push(a.join(' ')) }).ask({ openai: 'k' }, 'openai', model, '', 'Hi', false);
+  await assert.rejects(ask({ error: { message: 'The model `gpt-gone` does not exist or you do not have access to it.' } }),
+    e => { assert.equal(e.message, 'The openai service does not know the model “gpt-gone”. Pick another model in the task\'s editor.'); assert.equal(e.status, 404); return true; });
+  assert.equal(logged.length, 1); assert.match(logged[0], /openai.*gpt-gone.*does not exist or you do not have access to it/);      // for whoever runs the server: a wrong address also answers 404
+  await assert.rejects(ask(null, 'gpt-other'), { message: 'The openai service does not know the model “gpt-other”. Pick another model in the task\'s editor.', status: 404 });
+  assert.equal(logged.length, 2); assert.match(logged[1], /openai.*gpt-other/);
+});
+
+test('ask: a failure carries what a task needs to know of it: the number of the error, a time-out, or a service that could not be reached', async () => {
+  const facts = e => ({ status: e.status, timedOut: e.timedOut, unreachable: e.unreachable }), none = { status: undefined, timedOut: undefined, unreachable: undefined };
+  const failed = (asked, want) => assert.rejects(asked, e => { assert.deepEqual(facts(e), want, e.message); return true; });
+  const ask = models => models.ask({ openai: 'k' }, 'openai', 'm', '', 'Hi', false);
+  const no = status => () => ({ ok: false, status, json: async () => ({ error: { message: 'No.' } }) });
+  for (const status of [400, 401, 403, 404, 429, 500, 503, 529]) await failed(ask(setup(no(status)).models), { ...none, status });
+  const hang = (url, options) => new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))));
+  await failed(ask(createModels({ fetch: hang, bases: BASES, siteKeys: {}, timeoutMs: 20 })), { ...none, timedOut: true });
+  const slowBody = async (url, options) => ({ ok: true, status: 200, json: () => hang(url, options) });      // in time, and the time was up while the answer came in
+  await failed(ask(createModels({ fetch: slowBody, bases: BASES, siteKeys: {}, timeoutMs: 20 })), { ...none, timedOut: true });
+  await failed(ask(setup(() => { throw new TypeError('fetch failed'); }).models), { ...none, unreachable: true });
+  // What asking again would not change: an answer that cannot be read, no key, a service without an address.
+  await failed(ask(setup(() => ({ ok: true, status: 200, json: async () => 'Bad gateway' })).models), none);
+  await failed(setup().models.ask({}, 'openai', 'm', '', 'Hi', false), none);
+  await failed(ask(setup({}, { bases: { anthropic: BASES.anthropic } }).models), none);
 });

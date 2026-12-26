@@ -1,20 +1,26 @@
-// Scheduled tasks, which the Sleutel server runs on its own: their list in Settings › Scheduled tasks, Run now, and
-// the editor, whose Repeat builds the schedule the server keeps and plans with (api/lib/tasks.js, api/lib/schedule.js).
+// Scheduled tasks, which the Sleutel server runs on its own: their list in Settings › Scheduled tasks, Run now, Run
+// history, the mark on the page's button while a last run failed, and the editor, whose Repeat builds the schedule the
+// server keeps and plans with (api/lib/tasks.js, api/lib/schedule.js) and whose Model picks what does the task.
 import { $, el, uid } from '../core/dom.js';
-import { PROVIDERS, SERVER_PIDS } from '../core/providers.js';
+import { keyOfModel, PROVIDERS, SERVER_PIDS, toolsOk } from '../core/providers.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { modelName } from '../chat/models.js';
+import { modelList, modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
 import { bestModel } from './council.js';
-import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
+import { openSettingsAt, paintMarks, refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
+import { openPanel } from '../ui/panel.js';
 import { closeTo } from '../ui/dialog.js';
 import { sectionHead, setStatus, settingList } from '../ui/controls.js';
+import { failedFor, runLine, runsOf } from './task-runs.js';
 
 let taskList = [];
+// The list as the server gave it last, and when: what the mark on the page's button counts (tasksMark).
+let lastList = { tasks: [], at: 0 };
+const heard = list => { lastList = { tasks: list, at: Date.now() }; return list; };
 
 /* ---- the schedule ---- */
 // The server keeps a schedule as repeat (daily, weekdays, weekend, hourly, once or weekly) and days (1 for Monday to 7
@@ -84,7 +90,7 @@ function changeTasks(change) {
 async function sendChange(change, signal) {
   const list = (await SYNC.api('GET', '/tasks', undefined, signal)).tasks || [];
   if (change(list) === false) return false;
-  taskList = (await SYNC.api('PUT', '/tasks', { tasks: list }, signal)).tasks || [];
+  taskList = heard((await SYNC.api('PUT', '/tasks', { tasks: list }, signal)).tasks || []);
   return true;
 }
 // The same for one task: change(task) changes it in place. Gives false when the task is gone.
@@ -129,8 +135,22 @@ const again = id => { keepFocus(id); return refreshPart(tasksSettings.box); };
 
 export function openTasks() { return openSettingsAt(tasksSettings.box); }
 export const tasksCommand = { name: 'tasks', note: 'scheduled tasks', run: () => openTasks() };
-// What this feature has in Settings (Scheduled tasks): a box that is filled by fillTasks every time its page is shown.
-export const tasksSettings = { box: 'setTasks', fill: fillTasks };
+// The mark on Scheduled tasks in the rail, while the last run of a task failed: its words, '' for none. Without the
+// server, or with encryption on (the server runs nothing then), there is none and nothing is asked. The list loaded in
+// the last minute will do; otherwise the server is asked once, and whoever asks meanwhile waits for that answer.
+let asking = null;
+async function tasksMark() {
+  if (!SYNC.on() || S.lock) return '';
+  if (Date.now() - lastList.at > 60000) {
+    asking = asking || SYNC.api('GET', '/tasks').then(r => heard(r.tasks || [])).finally(() => { asking = null; });
+    await asking;
+  }
+  const n = failedFor(lastList.tasks);
+  return !n ? '' : n === 1 ? 'the last run of a task failed' : `the last runs of ${n} tasks failed`;
+}
+// What this feature has in Settings (Scheduled tasks): a box that is filled by fillTasks every time its page is shown,
+// and the mark on the page's button.
+export const tasksSettings = { box: 'setTasks', fill: fillTasks, mark: tasksMark };
 
 // Fills the box with what the server has. The list that is there stays while the server is asked, so that the page
 // does not jump; of two fills at once (the settings of another device came in), the last one draws.
@@ -142,7 +162,7 @@ export async function fillTasks(box) {
   let list;
   try { list = (await SYNC.api('GET', '/tasks')).tasks || []; } catch { if (n === fills) draw(box, 'failed'); return; }
   if (n !== fills) return;
-  taskList = list;
+  taskList = heard(list);
   draw(box, S.lock ? 'locked' : 'on');
 }
 // state: 'off' (no server), 'failed' (it did not answer), 'locked' (encryption is on) or 'on'.
@@ -175,6 +195,7 @@ function draw(box, state) {
     const search = list.querySelector('.list-search input');
     if (search && query) { search.value = query; search.dispatchEvent(new Event('input')); }
     if (search && typing) { search.focus(); search.setSelectionRange(...caret); }
+    paintMarks();      // a run that failed, or one that went well after it, changes the mark
   }
   placeFocus();
 }
@@ -184,7 +205,7 @@ function draw(box, state) {
 // (Its lines and its column are elements, not loose text: the search of the list reads their text.)
 function rowOf(t, locked) {
   const detail = el('span'), add = (text, cls) => { const s = el('span', cls); s.textContent = text; detail.appendChild(s); };
-  add([upper(whenText(t)), modelName(t.provider, t.model), t.web !== false ? 'web search' : ''].filter(Boolean).join(' · '));
+  add([upper(whenText(t)), modelName(t.provider, t.model), searches(t) ? 'web search' : ''].filter(Boolean).join(' · '));
   const last = lastRun(t);
   if (last) add(last, /^Last run failed/.test(last) ? 'task-bad' : '');
   const col = el('span'), name = el('span', 'task-col-name'); name.textContent = 'Next run: '; col.append(name, nextRun(t, locked));
@@ -192,10 +213,23 @@ function rowOf(t, locked) {
     actions: locked ? [] : [{ label: 'Run now', ariaLabel: `Run now ${t.title}`, id: runId(t.id), run: b => runNow(t, b) }],
     menu: [
       { label: 'Open chat', run: () => openTaskChat(t) },
+      ...(runsOf(t).length ? [{ label: 'Run history', dialog: true, run: () => showRuns(t) }] : []),
       { label: t.enabled ? 'Pause' : 'Resume', run: () => pauseTask(t) },
       ...(locked ? [] : [{ label: 'Edit', dialog: true, run: () => editTask(t) }]),
       { label: 'Delete', danger: true, dialog: true, run: () => deleteTask(t) },
     ] };
+}
+// A task searches the web when it is meant to and its service can: DeepSeek cannot, whatever the task says.
+const searches = t => t.web !== false && toolsOk(t.provider);
+// Options › Run history: the runs the server kept, the newest first. Never what was asked or answered: that is in the
+// chat of the task.
+function showRuns(t) {
+  openPanel(`Runs of “${t.title}”`, body => {
+    const note = el('p', 'pn-note'), ol = el('ol', 'task-runs');
+    note.textContent = 'The last ten runs, the newest first. What was asked and answered is in the chat of the task.';
+    runsOf(t).forEach(r => { const li = el('li', r.error ? 'task-bad' : ''); li.textContent = runLine(r, upper(atText(r.at))); ol.appendChild(li); });
+    body.append(note, ol);
+  });
 }
 function nextRun(t, locked) {
   if (!t.enabled) return t.repeat === 'once' && t.lastRun ? 'Done' : 'Paused';
@@ -260,60 +294,96 @@ async function runNow(t, b) {
 }
 
 /* ---- the editor ---- */
+// The model of a task is a value of the picker: 'service::model' (core/providers.js keyOfModel). Gives { provider,
+// model }, or null for none ('').
+function pickOf(v) {
+  const i = String(v || '').indexOf('::');
+  return i < 0 ? null : { provider: v.slice(0, i), model: v.slice(i + 2) };
+}
+const serviceName = p => (PROVIDERS[p] ? PROVIDERS[p].name : p);
+const NO_KEY = 'Add an API key for Claude, OpenAI or DeepSeek first';
+// What the picker offers: every model a chat offers (chat/models.js modelList) of each service the server can ask that
+// has a key on this device, as [value, '<model> · <service>']; and what it shows first. A new task starts on the model
+// of today's chat, when the server can ask that one, else on the first. A task keeps its own model also when it is none
+// of those (no key here, or a model the service no longer lists, which a run would say): it comes first, and says why.
+// The server never falls back to another model, which could cost more or answer otherwise.
+function modelChoices(t) {
+  const options = SERVER_PIDS.filter(ready).flatMap(p => modelList(p).map(m => [keyOfModel(p, m.id), `${m.name} · ${serviceName(p)}`]));
+  const has = v => options.some(o => o[0] === v);
+  if (t) {
+    const value = keyOfModel(t.provider, t.model);
+    if (!has(value)) {
+      const fetched = (S.models || {})[t.provider];
+      const why = !ready(t.provider) ? ' (no key saved)' : Array.isArray(fetched) && fetched.length && !fetched.some(m => m.id === t.model) ? ' (not offered any more)' : '';
+      options.unshift([value, `${modelName(t.provider, t.model) || t.model} · ${serviceName(t.provider)}${why}`]);
+    }
+    return { options, value };
+  }
+  const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);
+  const today = prov ? keyOfModel(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
+  if (!options.length) return { options: [['', NO_KEY, true]], value: '' };
+  return { options, value: has(today) ? today : options[0][0] };
+}
 // What the editor says the task will do: 'Runs on Mon, Wed and Fri at 07:30 with Claude Haiku 5.5, with web search.
-// The result goes to the chat of this task.'
-function summaryOf(v, model, custom) {
+// The result goes to the chat of this task.' A service that cannot search the web says so instead.
+function summaryOf(v, custom) {
   if (v.repeat === 'days' && !v.days.length) return 'Pick the days it runs on.';
   if (!/^\d{1,2}:\d{2}$/.test(v.time)) return 'Pick the time it runs at.';
-  const s = v.repeat === 'custom' ? custom : scheduleOf(v.repeat, v.days);
-  return `Runs ${whenText({ ...s, time: v.time })}${model ? ` with ${model}` : ''}, ${v.web ? 'with' : 'without'} web search. The result goes to the chat of this task.`;
+  const s = v.repeat === 'custom' ? custom : scheduleOf(v.repeat, v.days), pick = pickOf(v.model);
+  const model = pick ? modelName(pick.provider, pick.model) || pick.model : '';
+  const runs = `Runs ${whenText({ ...s, time: v.time })}${model ? ` with ${model}` : ''}`;
+  if (pick && !toolsOk(pick.provider)) return `${runs}. ${serviceName(pick.provider)} cannot search the web. The result goes to the chat of this task.`;
+  return `${runs}, ${v.web ? 'with' : 'without'} web search. The result goes to the chat of this task.`;
 }
+// Under the privacy mask the field of what the task should do says to which service the server sends it as written,
+// and what goes along with it (api/lib/tasks.js runTask): the service of the model picked.
+const unmaskedFor = pick => (S.mask.on ? `The privacy mask does not cover this: the server sends it to ${pick && PROVIDERS[pick.provider] ? PROVIDERS[pick.provider].name : 'an AI service'} as you write it, with the name of the task, your own instructions and what Sleutel remembers about you.` : '');
 // t: the task as its row showed it, or nothing for a new one. A Save writes what was changed in the editor to the task
 // with its id as the server has it then (changeTask); what was not changed stays as the server has it, also when
 // another device changed it meanwhile, and so do a Custom schedule, the days in their order and a time written '7:30'.
 function editTask(t) {
-  const prov = SERVER_PIDS.includes(S.provider) ? S.provider : SERVER_PIDS.find(ready);      // the server calls only these itself
-  const model = t ? modelName(t.provider, t.model) : prov ? modelName(prov, prov === S.provider ? S.model : bestModel(prov)) : '';
-  // Under the privacy mask the field of what the task should do says to which service the server sends it as written,
-  // and what goes along with it (api/lib/tasks.js runTask).
-  const svc = PROVIDERS[t ? t.provider : prov], unmasked = S.mask.on ? `The privacy mask does not cover this: the server sends it to ${svc ? svc.name : 'an AI service'} as you write it, with the name of the task, your own instructions and what Sleutel remembers about you.` : '';
+  const models = modelChoices(t);      // the server calls only Claude, OpenAI and DeepSeek itself
   const was = t ? choiceOf(t) : null, custom = was === 'custom' ? { repeat: t.repeat, days: t.days } : null;
   // A new task has its id from the first Save on: a save whose answer did not come may have been kept all the same, and
   // the next one then takes its place instead of adding the task twice.
   const id = t ? t.id : uid();
   // What the editor shows at first, as it reads its fields back (their text without spaces around it).
-  const shown = t ? { title: String(t.title || '').trim(), prompt: String(t.prompt || '').trim(), time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
-    : { time: '07:30', repeat: 'weekdays', days: [], web: true };
+  const shown = t ? { title: String(t.title || '').trim(), prompt: String(t.prompt || '').trim(), model: models.value, time: timeOf(t.time), repeat: was, days: daySet(t.days), web: t.web !== false }
+    : { model: models.value, time: '07:30', repeat: 'weekdays', days: [], web: true };
   openEditor({ title: t ? 'Edit task' : 'New scheduled task', saveLabel: t ? 'Save task' : 'Create task', values: { ...shown },
     // The server keeps 80 characters of a name and 20000 of what the task should do (api/lib/tasks.js): the fields take
     // no more, so nothing is cut short unseen.
     fields: [{ id: 'title', label: 'Name', placeholder: 'Morning news', attrs: { maxlength: 80 } },
-      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', attrs: { maxlength: 20000 }, help: unmasked,
+      { id: 'prompt', label: 'What Sleutel should do', type: 'textarea', attrs: { maxlength: 20000 }, help: unmaskedFor(pickOf(models.value)),
         placeholder: 'Find the most important news about Cloudflare, Docker and Pterodactyl from the last 24 hours and summarize it in 5 points with links.' },
+      { id: 'model', label: 'Model', type: 'select', options: models.options, help: 'Scheduled tasks can use Claude, OpenAI and DeepSeek.' },
       { id: 'time', label: 'Time', type: 'time', half: true },
       { id: 'repeat', label: 'Repeat', type: 'select', half: true, options: [...REPEAT, ...(custom ? [['custom', 'Custom: ' + repeatWords(custom)]] : [])] },
       { id: 'days', label: 'Days', type: 'days', show: v => v.repeat === 'days' },
-      { id: 'web', label: 'Search the web first', type: 'switch' },
-      { id: 'summary', type: 'note', label: v => summaryOf(v, model, custom) }],
+      // A service that cannot search the web has no switch for it; what the task stored stays as it was.
+      { id: 'web', label: 'Search the web first', type: 'switch', show: v => { const pick = pickOf(v.model); return !pick || toolsOk(pick.provider); } },
+      { id: 'summary', type: 'note', label: v => summaryOf(v, custom) }],
     onDelete: t ? async () => { const r = await deleteTask(t); return r === 'deleted' ? true : r === 'cancelled' ? false : 'The task could not be deleted. Try again.'; } : null,
     onSave: async v => {
       if (!v.title) return ['title', 'Give the task a name.'];
       if (!v.prompt) return ['prompt', 'Write what Sleutel should do.'];
       if (!/^\d{1,2}:\d{2}$/.test(v.time)) return ['time', 'Pick a time.'];
       if (v.repeat === 'days' && !v.days.length) return ['days', 'Pick at least one day.'];
-      if (!t && !prov) return 'Add an API key for Claude, OpenAI or DeepSeek first.';
+      const pick = pickOf(v.model);
+      if (!t && !pick) return NO_KEY + '.';
       // What was changed here (all of it, for a new task). Repeat and its days are one schedule; Custom is only ever
-      // the schedule the task had.
+      // the schedule the task had; the model is written only when another one was picked.
       const edits = {}, changed = (key, now) => !t || now !== shown[key];
       for (const key of ['title', 'prompt', 'time', 'web']) if (changed(key, v[key])) edits[key] = v[key];
       if (changed('repeat', v.repeat) || (v.repeat === 'days' && String(v.days) !== String(shown.days))) Object.assign(edits, scheduleOf(v.repeat, v.days));
+      if (pick && changed('model', v.model)) Object.assign(edits, pick);
       const chat = x => { if (!x.chatId) x.chatId = ('task' + x.id).slice(0, 60); return x; };
       const next = t ? nextTo(t.id) : null;
       let sent;
       try {
         sent = await (t ? changeTask(t.id, x => chat(Object.assign(x, edits)))
           : changeTasks(list => {
-            const x = chat({ id, provider: prov, model: prov === S.provider ? S.model : bestModel(prov), enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...edits });
+            const x = chat({ id, enabled: true, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels', ...edits });
             const i = list.findIndex(y => y.id === id);
             if (i < 0) list.push(x); else list[i] = x;
           }));
@@ -323,4 +393,7 @@ function editTask(t) {
       toast('Task saved');
       again(t ? optsId(t.id) : 'taskNew');
     } });
+  // The line under what the task should do follows the model picked (the editor writes the help of a field once).
+  const form = $('edForm'), picker = form && form.querySelector('#ed-model'), help = form && form.querySelector('#edf-prompt .help');
+  if (picker && help) picker.addEventListener('change', () => { help.textContent = unmaskedFor(pickOf(picker.value)); });
 }

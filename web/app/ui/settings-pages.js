@@ -23,10 +23,12 @@ import { sectionHead } from './controls.js';
 //                                             with that id (else its field)
 //               { field: 'fName', maxWidth }   the same block, kept narrow
 //               { row: 'fMax' }                the row of fields that the element with that id stands in
-//               { box, cls, holds, fill }      a box with that id (and class cls), which its feature fills with
+//               { box, cls, holds, fill, mark } a box with that id (and class cls), which its feature fills with
 //                                             fill(box) every time the page is shown; fill may return a Promise. holds
 //                                             names the ids the fill draws (a string or a RegExp each), so that a way
-//                                             to one of them finds the page before it is drawn.
+//                                             to one of them finds the page before it is drawn. mark() gives (a promise
+//                                             of) a few words for a mark on the page's button in the rail, '' for none
+//                                             (paintMarks).
 // A section is left out while it has no block of the dialog and its boxes have no fill or are empty after it; a page
 // is left out only through when(). An unknown page, or one that is left out, shows General instead.
 let pages = [], indexMade = '', indexHeads = [];  // indexMade: what the index lists; indexHeads: the headings it links to
@@ -51,7 +53,7 @@ export function setSettingsPages(list) {
 // is called (the id of its section's heading is made from it) and the elements it puts in its section.
 function partOf(part) {
   if (typeof part === 'string') return block(part);
-  if (part.box) return { name: part.box, box: part.box, holds: part.holds || [], fill: part.fill, nodes: () => { const b = el('div', 'set-box' + (part.cls ? ' ' + part.cls : '')); b.id = part.box; return [b]; } };
+  if (part.box) return { name: part.box, box: part.box, holds: part.holds || [], fill: part.fill, mark: part.mark, nodes: () => { const b = el('div', 'set-box' + (part.cls ? ' ' + part.cls : '')); b.id = part.box; return [b]; } };
   if (part.row) return { name: part.row, nodes: () => { const r = $(part.row) && $(part.row).closest('.two'); return r ? [r] : []; } };
   return block(part.field, part.maxWidth);
 }
@@ -226,6 +228,28 @@ export function showTab(t) {
 function leaveOut() {
   pages.forEach(p => { if (p.when) $('tab-' + p.id).hidden = !p.when(); });
   document.querySelectorAll('#setTabs .set-group').forEach(h => { h.hidden = !pages.some(p => p.group === h.dataset.group && !$('tab-' + p.id).hidden); });
+  paintMarks();
+}
+// The marks on the buttons of the rail (and the rows of the list of pages on a phone): a dot after the name of a page
+// that a part of it asks one for, such as a scheduled task whose last run failed, with its words as the dot's title and
+// in the button's name for a screen reader. The dot stands in the name, so that on a phone it takes no row of its own.
+// A part that cannot say (it throws, or its promise fails) asks for none; of two paintings, the last one asked wins.
+let paints = 0;
+export function paintMarks() {
+  const n = ++paints, marked = pages.filter(p => p.sections.some(s => s.parts.some(part => part.mark)));
+  const said = page => Promise.all(page.sections.flatMap(s => s.parts).filter(part => part.mark)
+    .map(part => new Promise(done => done(part.mark())).then(w => (typeof w === 'string' ? w.trim() : ''), () => '')));
+  return Promise.all(marked.map(said)).then(all => {
+    if (n !== paints) return;
+    marked.forEach((page, i) => {
+      const b = $('tab-' + page.id), name = b && b.querySelector('.set-tab-name'); if (!name) return;
+      const words = all[i].filter(Boolean).join('; ');
+      let dot = name.querySelector('.tab-mark');
+      if (!words) { if (dot) dot.remove(); b.setAttribute('aria-label', page.label); return; }
+      if (!dot) { dot = el('span', 'tab-mark'); dot.setAttribute('aria-hidden', 'true'); name.appendChild(dot); }
+      dot.title = words; b.setAttribute('aria-label', `${page.label}, ${words}`);
+    });
+  });
 }
 function markPage(t) {
   document.querySelectorAll('#settings .set-sec').forEach(s => { s.hidden = s.dataset.tab !== t; s.classList.remove('is-scrolled'); });

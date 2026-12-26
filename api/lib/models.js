@@ -54,6 +54,11 @@ function reasonOf(j) {
   return typeof said === 'string' ? said.trim() : '';
 }
 
+// A failure in words for the user, with what a scheduled task goes by besides (tasks.js): the number of the error the
+// service answered with (status), that the model took too long (timedOut), or that the service could not be reached
+// (unreachable). A failure without them (no key, an answer that cannot be read) would fail the same way again.
+const failure = (message, facts) => Object.assign(new Error(message), facts);
+
 // fetch: what makes the request. bases: the address of every service that can be asked. siteKeys: the keys of the
 // site itself, per service, for users who saved none. log(...): where the server writes down what the user only
 // hears of in a sentence.
@@ -68,11 +73,18 @@ function createModels({ fetch, bases, siteKeys, timeoutMs = 240000, log = () => 
       const format = formatOf(service, web), q = format.request({ base, key, model, system, prompt, web });
       // What goes wrong on the way is said in words for the user: the network's own are "fetch failed" and "This operation was aborted".
       let r; try { r = await fetch(q.url, { method: 'POST', signal: ctl.signal, headers: q.headers, body: JSON.stringify(q.body) }); }
-      catch { throw new Error(ctl.signal.aborted ? 'The model took too long to answer.' : `The ${service} service could not be reached.`); }
+      catch { throw ctl.signal.aborted ? failure('The model took too long to answer.', { timedOut: true }) : failure(`The ${service} service could not be reached.`, { unreachable: true }); }
       // What the service sent back, when that is a JSON object. Anything else says nothing: the page of a gateway, null, a text.
       const got = await r.json().catch(() => null), j = got && typeof got === 'object' && !Array.isArray(got) ? got : null;
-      if (ctl.signal.aborted) throw new Error('The model took too long to answer.');      // cut off while the answer came in: half an answer is no answer
-      if (!r.ok) throw new Error(reasonOf(j) || `The ${service} service answered with error ${r.status} and gave no reason.`);
+      if (ctl.signal.aborted) throw failure('The model took too long to answer.', { timedOut: true });      // cut off while the answer came in: half an answer is no answer
+      // A 404 is a model the service does not know: one it no longer offers, or a name typed wrong. The task's editor is
+      // where it is put right, so the user hears that; what the service said goes to the log, as a wrong address of the
+      // service (BASE_*) answers 404 too.
+      if (r.status === 404) {
+        log(`the ${service} service does not know the model ${model}:`, reasonOf(j) || 'it gave no reason');
+        throw failure(`The ${service} service does not know the model “${model}”. Pick another model in the task's editor.`, { status: 404 });
+      }
+      if (!r.ok) throw failure(reasonOf(j) || `The ${service} service answered with error ${r.status} and gave no reason.`, { status: r.status });
       // An answer that cannot be read is a failure, not an empty answer: the task would say "done" with nothing to show
       // for it. And whatever is wrong with it, the user never gets the words of this program ("Cannot read properties of null"):
       // those go to the log, where whoever runs the server can find out why every task of a service fails.
