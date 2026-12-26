@@ -14,6 +14,7 @@ import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
 import { autosize } from './composer.js';
+import { draftCount } from './drafts.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
 import { bindStaticFields, closeSettingsDialog, openKeyFor, openSettingsHome, settingsClosed } from './settings.js';
@@ -96,8 +97,10 @@ function wirePanel() { $('pnClose').addEventListener('click', () => $('panel').c
 // The account: sync now, and signing out.
 function wireAccount() {
   $('syncNow').addEventListener('click', async () => { await SYNC.pull(); await SYNC.push(); });
+  // What was written in the message box and not sent is kept in this browser alone (ui/drafts.js): it goes with its copy.
   $('signOut').addEventListener('click', async () => {
-    if (!(await confirmDialog('Sign out?', 'Your chats stay on your Sleutel server. This browser forgets its copy and your API keys, and you sign in again with your e-mail next time.', 'Sign out'))) return;
+    const unsent = draftCount() > 0 ? ' What you wrote and did not send goes too.' : '';
+    if (!(await confirmDialog('Sign out?', `Your chats stay on your Sleutel server. This browser forgets its copy and your API keys, and you sign in again with your e-mail next time.${unsent}`, 'Sign out'))) return;
     await signOut();
   });
   accountRows();

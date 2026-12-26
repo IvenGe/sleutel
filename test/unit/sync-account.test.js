@@ -143,3 +143,26 @@ test('keptAccounts names what this browser kept without an account and could not
   assert.deepEqual(out.copy, ['z0']);
   assert.deepEqual(out.after, ['sleutel.account', `sleutel.u.${ME}.chats.v1`]);
 });
+
+// The drafts of the message box (ui/drafts.js) kept without an account go with the chats at the first sign-in, whether
+// they are readable or sealed, and under whatever lock: drafts.js seals a readable one at the next unlock and replaces
+// one it cannot open at its next write. None stays under the name without an account, to come back in the box after a
+// sign-out. Seen failing before the cure: drafts.v1 was not among the parts that move, and Remove left it.
+test('firstSignIn moves the drafts written without an account along, readable or sealed, and forgetKept removes them where they stay', () => {
+  const locked = salt => JSON.stringify({ name: 'x', lock: { salt, check: {} } });
+  const readable = JSON.stringify({ v: 1, lock: '', drafts: { new: { text: 'half a thought', files: [], at: 1 } } });
+  const sealed = JSON.stringify({ v: 1, lock: 'L2', iv: 'aXY=', data: 'c2VhbGVk' });
+  const a = run(`out.r = account.firstSignIn(${JSON.stringify(ME)}); out.after = dump();`, { preload: { 'sleutel.settings.v1': '{"name":"Ann"}', 'sleutel.drafts.v1': readable } });
+  assert.deepEqual(a.r, { ok: true, moved: ['settings.v1', 'drafts.v1'], held: [] });
+  assert.equal(a.after[`sleutel.u.${ME}.drafts.v1`], readable, 'the account holds the drafts');
+  assert.equal(a.after['sleutel.drafts.v1'], undefined, 'none stay without an account');
+  const b = run(`out.r = account.firstSignIn(${JSON.stringify(ME)}); out.after = dump();`, { preload: { 'sleutel.settings.v1': locked('L1'), 'sleutel.drafts.v1': sealed } });
+  assert.deepEqual(b.r, { ok: true, moved: ['settings.v1', 'drafts.v1'], held: [] }, 'sealed under another lock, they move all the same');
+  assert.equal(b.after[`sleutel.u.${ME}.drafts.v1`], sealed);
+  // The account has drafts of its own here: those kept without an account are held, and Remove takes them along.
+  const c = run(`out.r = account.firstSignIn(${JSON.stringify(ME)}); out.held = dump()['sleutel.drafts.v1']; await account.forgetKept(''); out.after = dump();`,
+    { preload: { 'sleutel.account': ME, 'sleutel.drafts.v1': readable, [`sleutel.u.${ME}.drafts.v1`]: sealed } });
+  assert.deepEqual(c.r, { ok: true, moved: [], held: ['drafts.v1'] });
+  assert.equal(c.held, readable, 'held, they stay where they were');
+  assert.deepEqual(c.after, { 'sleutel.account': ME, [`sleutel.u.${ME}.drafts.v1`]: sealed }, 'Remove takes them, and leaves the account\'s own');
+});
