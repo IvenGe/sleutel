@@ -67,6 +67,21 @@ const CASES = [
   ['[$x$](https://ex.example/$a$)', '[@0@](https://ex.example/$a$)', [item('x', false, '$x$')]],
   ['see https://ex.example/?a=$x$&b=$y$ now', 'see https://ex.example/?a=$x$&b=$y$ now', []],
   ['<https://ex.example/$x$>', '<https://ex.example/$x$>', []],
+  // Each of these kept its address before formulas were drawn, and lost it when a formula was found in it: an address
+  // with parentheses that pair up, the address of a reference definition, an autolink of another scheme, and an email
+  // address (which Markdown made a link of once its formula was a placeholder of letters).
+  ['[wiki](https://en.wikipedia.org/wiki/A_(b)_$x$)', '[wiki](https://en.wikipedia.org/wiki/A_(b)_$x$)', []],
+  ['[ref][r2]\n\n[r2]: /local/$d$/x', '[ref][r2]\n\n[r2]: /local/$d$/x', []],
+  ['<mailto:a@$b$.com>', '<mailto:a@$b$.com>', []],
+  ['write to a@$e$.com', 'write to a@$e$.com', []],
+  // What comes after such an address is read as before.
+  ['[w](https://ex.example/A_(b)) and $y$', '[w](https://ex.example/A_(b)) and @0@', [item('y', false, '$y$')]],
+  ['[w](https://ex.example/a\\)b) and $y$', '[w](https://ex.example/a\\)b) and @0@', [item('y', false, '$y$')]],
+  ['  [r]: <https://ex.example/$a$> "t"\n> [q]: /b/$c$/d\n- [s]: /e/$f$\n\nsee $y$', '  [r]: <https://ex.example/$a$> "t"\n> [q]: /b/$c$/d\n- [s]: /e/$f$\n\nsee @0@', [item('y', false, '$y$')]],
+  ['[not a definition] $y$', '[not a definition] @0@', [item('y', false, '$y$')]],
+  ['[note]: $x$ and $y$', '[note]: @0@ and @1@', [item('x', false, '$x$'), item('y', false, '$y$')]],
+  ['<ftp://ex.example/$x$> and <z $y$>', '<ftp://ex.example/$x$> and <z @0@>', [item('y', false, '$y$')]],
+  ['mail a@ex.example about $y$, or cc @$z$', 'mail a@ex.example about @0@, or cc @@1@', [item('y', false, '$y$'), item('z', false, '$z$')]],
   // As in pandoc: names of the shell belong in code spans.
   ['echo $HOME/$USER', 'echo @0@USER', [item('HOME/', false, '$HOME/$')]],
   // What KaTeX makes of a formula is its business (trust off: no link); the pass only finds it.
@@ -120,8 +135,10 @@ test('a formula of more than 10,000 characters is marked long', async () => {
 
 test('the pass takes time in proportion to the text, also for openers without an end', async () => {
   const { mathOut } = await load();
-  // Each opener looks for its end only in its own paragraph.
-  const text = ('\\( \\[ ](a $a \n').repeat(20000), t0 = Date.now();
-  assert.equal(mathOut(text, T).text, text);
-  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  // Each opener looks for its end only in its own paragraph, and each line is read once for the ) of its links.
+  for (const text of [('\\( \\[ ](a $a \n').repeat(20000), ('[a]: (((( ](( a@b $x \n').repeat(20000), '](('.repeat(100000) + ')'.repeat(1000)]) {
+    const t0 = Date.now();
+    assert.equal(mathOut(text, T).text, text);
+    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  }
 });

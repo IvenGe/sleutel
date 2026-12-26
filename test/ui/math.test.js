@@ -219,6 +219,19 @@ it('the formulas of one reply make at most some 3 MB of HTML, and the rest show 
   assert.equal((await look()).html, got.html, 'a redraw shows the same');
 });
 
+// An address that holds a $...$ pair kept it before formulas were drawn; a formula found in it took it away.
+it('a link keeps an address that holds dollar signs', async () => {
+  const got = await page.evaluate(async () => {
+    const { mdToHtml } = await import('/app/ui/markdown.js');
+    return ['[wiki](https://en.wikipedia.org/wiki/A_(b)_$x$)', '[ref][r2]\n\n[r2]: /local/$d$/x', '<mailto:a@$b$.com>', 'write to a@$e$.com', '[ok](https://x.example/$a$)'].map(t => {
+      const d = document.createElement('div'); d.innerHTML = mdToHtml(t);
+      return [...d.querySelectorAll('a')].map(a => a.getAttribute('href')).concat(d.querySelectorAll('.math, code.math-src').length);
+    });
+  });
+  // As before formulas were drawn: the whole address, no link of the bare one, and no formula.
+  assert.deepEqual(got, [['https://en.wikipedia.org/wiki/A_(b)_$x$', 0], ['/local/$d$/x', 0], ['mailto:a@$b$.com', 0], [0], ['https://x.example/$a$', 0]]);
+});
+
 it('a formula cannot paint or catch clicks outside its box', async () => {
   const words = 'These words stand on the line before the formula, where its text is moved to. '.repeat(3);
   await put(`${words}$a\\kern{-20em}\\text{OVER}$ and on.\n\n${words}\n\n$\\smash{\\raisebox{8em}{\\text{UP}}}$`);

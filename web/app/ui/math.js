@@ -8,7 +8,11 @@ const PUNCT = /[!-/:-@[-`{-~]/;               // ASCII punctuation: a backslash 
 const WORD = /[\p{L}\p{N}]/u, SPACE = /\s/, DIGIT = /[0-9]/;
 // What may stand on a line before the backticks or tildes of a fence: indentation, quote markers and list markers.
 const LEAD = /(?:[ \t]*(?:>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+))*[ \t]*/y;
-const ADDRESS = /(?:https?:\/\/|www\.)/y, AUTOLINK = /<https?:\/\//y;
+const ADDRESS = /(?:https?:\/\/|www\.)/y, AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:/y;
+// A reference definition, after what LEAD takes: its [label]: and the spaces before its address; and what may follow
+// its address on its line: a title, and spaces.
+const DEFINITION = /\[(?:\\[^\n]|[^\\[\]\n])+\]:[ \t]*/y;
+const DEFINITION_END = /[ \t]*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))[ \t]*)?\r?(?:\n|$)/y;
 
 // mathOut(text, token, { open }) gives { text, items }: the text with token(i) in the place of the i-th formula, and
 // items[i] = { tex, display, source }: the TeX between the delimiters (trimmed), whether it is drawn on a line of its
@@ -18,11 +22,13 @@ const ADDRESS = /(?:https?:\/\/|www\.)/y, AUTOLINK = /<https?:\/\//y;
 // does not take it apart in the meantime. A single $ never does: it is more often money. And a code span whose end has
 // not come yet is code being written: nothing after its backticks is a formula until it ends (`echo $$` would show
 // a formula of nothing for a moment, and `\(\d+\)` a formula).
-// What Markdown shows as written is left as it is: fenced blocks, code spans, and the addresses of links, autolinks
-// and bare addresses. Money is no formula: a $ opens only before something that is no space and after something that
-// is no letter or digit, and the first $ after it closes only after something that is no space and before something
-// that is no digit; when it does not, the first $ is text ("$5 and $10", as pandoc reads it). A formula does not run
-// across a blank line, and one of nothing ($$ $$) is none.
+// What Markdown shows as written is left as it is: fenced blocks, code spans, and the addresses of links (with the
+// parentheses they hold), of reference definitions and of autolinks of any scheme, bare addresses and email
+// addresses: a formula found in an address would take it away (ui/markdown.js drops an address that holds one).
+// Money is no formula: a $ opens only before something that is no space and after something that is no letter or
+// digit, and the first $ after it closes only after something that is no space and before something that is no digit;
+// when it does not, the first $ is text ("$5 and $10", as pandoc reads it). A formula does not run across a blank
+// line, and one of nothing ($$ $$) is none.
 export function mathOut(text, token, { open = false } = {}) {
   const n = text.length, items = [], out = [];
   let i = 0, last = 0;
@@ -92,17 +98,46 @@ export function mathOut(text, token, { open = false } = {}) {
     }
     return n;
   };
-  // The ) that ends the address of a link, on the same line: its place, or -1. Found once for each line, as endOf.
-  let paren = { stop: -1, at: -1 };
-  const parenAt = from => {
-    if (from > paren.stop) { let q = from; while (q < n && text[q] !== ')' && text[q] !== '\n') q++; paren = { stop: q, at: text[q] === ')' ? q : -1 }; }
-    return paren.at;
+  // The ) that ends the address of a link whose ( is at p, on the same line: its place, or -1. The parentheses of an
+  // address pair up, as in Markdown (https://en.wikipedia.org/wiki/A_(b) is one address), and a backslash takes the
+  // punctuation after it along. The scan that pairs the ( at p pairs every ( after it on its line as well, so that a
+  // line is read once, as endOf reads a paragraph.
+  let pairs = new Map(), pairsEnd = -1;
+  const parenAt = p => {
+    if (p > pairsEnd) {
+      const opened = []; let q = p;
+      pairs = new Map();
+      for (; q < n && text[q] !== '\n'; q++) {
+        if (text[q] === '\\' && PUNCT.test(text[q + 1] || '')) q++;
+        else if (text[q] === '(') opened.push(q);
+        else if (text[q] === ')' && opened.length) pairs.set(opened.pop(), q);
+      }
+      pairsEnd = q;
+    }
+    const e = pairs.get(p);
+    return e === undefined ? -1 : e;
+  };
+  // A reference definition ([label]: address "title") that takes the line at p, which Markdown does not show: the
+  // end of its line, or -1 when the line is none.
+  const definitionAt = p => {
+    LEAD.lastIndex = p; LEAD.exec(text);
+    DEFINITION.lastIndex = LEAD.lastIndex;
+    if (!DEFINITION.test(text)) return -1;
+    let q = DEFINITION.lastIndex;
+    if (q >= n || SPACE.test(text[q])) return -1;
+    while (q < n && !SPACE.test(text[q])) q++;
+    DEFINITION_END.lastIndex = q;
+    if (!DEFINITION_END.test(text)) return -1;
+    const eol = text.indexOf('\n', q);
+    return eol < 0 ? n : eol;
   };
   while (i < n) {
     const c = text[i];
     if (i === 0 || text[i - 1] === '\n') {
       const end = fenceAt(i);
       if (end >= 0) { i = end; continue; }
+      const def = definitionAt(i);
+      if (def >= 0) { i = def; continue; }
     }
     if (c === '`') {
       let k = 1; while (text[i + k] === '`') k++;
@@ -111,9 +146,9 @@ export function mathOut(text, token, { open = false } = {}) {
       i = e >= 0 ? e + k : i + k;
       continue;
     }
-    // The address of a link, to its ) on the same line.
+    // The address of a link, to the ) that pairs with its (, on the same line.
     if (c === ']' && text[i + 1] === '(') {
-      const e = parenAt(i + 2);
+      const e = parenAt(i + 1);
       if (e >= 0) { i = e + 1; continue; }
     }
     if (c === '<') {
@@ -127,6 +162,8 @@ export function mathOut(text, token, { open = false } = {}) {
       ADDRESS.lastIndex = i;
       if (ADDRESS.test(text)) { while (i < n && text[i] !== '<' && !SPACE.test(text[i])) i++; continue; }
     }
+    // An email address, from its @ to a space or a '<' (Markdown makes a link of a@b.example).
+    if (c === '@' && i > 0 && WORD.test(text[i - 1])) { while (i < n && text[i] !== '<' && !SPACE.test(text[i])) i++; continue; }
     if (c === '\\') {
       const d = text[i + 1];
       if (d === '(' || d === '[') {
