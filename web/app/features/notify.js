@@ -2,11 +2,17 @@
 // done, a command waits for an OK, a scheduled task has a result. They come from this page and its service worker
 // (web/sw.js), not from the server, and only while the page is not in view. Set per device: each browser asks for its
 // own permission, so what to show is kept in this browser's storage, not in the settings every device shares.
+// Whatever the notifications are set to, the page itself says which chats want to be looked at: a reply that ended while
+// nobody looked at it marks its chat as the result of a scheduled task does (unread: the row says '(new result)', and
+// the mark syncs), and the tab's title counts those chats and those with a command that waits (ui/thread.js paintTop).
 import { $ } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { LSK, read } from '../core/storage.js';
 import { answerOf } from '../core/chats.js';
+import { saveChats } from '../core/save.js';
+import { renderList } from '../ui/sidebar.js';
+import { paintTop } from '../ui/thread.js';
 import { badge, setStatus, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { afterPaint } from '../ui/settings.js';
@@ -46,17 +52,22 @@ async function show(title, body, chatId, tag) {
 }
 const chatById = id => (app.chats || []).find(c => c.id === id) || null;
 
-// A reply that ended while Sleutel was in the background (told by chat/send.js through main.js). A reply the person
-// stopped is not news to them.
+// A reply that ended (told by chat/send.js through main.js) while nobody looked at it: Sleutel was in the background, or
+// another chat (or none) was open. Its chat is marked; while Sleutel is in the background a notification says so too.
+// A reply the person stopped is not news to them.
 export function notifyReplyDone(chatId) {
-  if (!document.hidden || !prefs().reply) return;
   const chat = chatById(chatId), m = chat && [...chat.messages].reverse().find(x => x.role === 'assistant');
   if (!m || m.stopped) return;
+  if (document.hidden || app.currentId !== chatId) { chat.unread = true; saveChats(); renderList(); paintTop(); }
+  if (!document.hidden || !prefs().reply) return;
   const said = words(chat) && startOf(answerOf(m));
   show(said ? chat.title || 'Sleutel' : 'Sleutel', said || (m.error ? 'A reply could not be finished.' : 'A reply is done.'), chatId, 'reply-' + chatId);
 }
-// A command that waits for Run or Skip (sandbox/tool.js), while Sleutel is in the background.
+// A command that waits for Run or Skip (sandbox/tool.js): the tab's title counts its chat (app.waiting holds it already;
+// the end of the wait is drawn with the next title, at the latest when the reply ends), and while Sleutel is in the
+// background a notification says so.
 export function notifyWaiting(chatId) {
+  paintTop();
   if (!document.hidden || !prefs().waiting) return;
   const chat = chatById(chatId);
   show(words(chat) ? chat.title || 'Sleutel' : 'Sleutel', 'A command waits for your OK.', chatId, 'waiting-' + chatId);
@@ -77,7 +88,12 @@ function newResults() {
   }
   return fresh;
 }
+// A pull may also bring a mark for the chat that is open here, from another device: in a tab in view that chat is being
+// looked at, so the mark goes at once. The title is drawn again after every pull.
 export function notifyTaskResults() {
+  const open = !document.hidden && chatById(app.currentId);
+  if (open && open.unread) { delete open.unread; saveChats(); renderList(); }
+  paintTop();
   const fresh = newResults();
   if (!fresh.length || !document.hidden || !prefs().tasks) return;
   const [{ chat, m }] = fresh, said = fresh.length === 1 && words(chat) && startOf(answerOf(m));
@@ -86,9 +102,16 @@ export function notifyTaskResults() {
 }
 
 // When the page starts: what is here is no news, and a click on a notification in the service worker opens its chat
-// here, as the worker says: { type: 'open-chat', id }.
+// here, as the worker says: { type: 'open-chat', id }. Coming back to the tab reads the chat that is open in it (opening
+// a chat reads it as well: ui/navigation.js openChat); either way the title is drawn again, as the open chat counts
+// while the tab is in the background.
 export function wireNotify() {
   newResults(); since = Date.now() - 10 * 60e3;
+  document.addEventListener('visibilitychange', () => {
+    const open = !document.hidden && chatById(app.currentId);
+    if (open && open.unread) { delete open.unread; saveChats(); renderList(); }
+    paintTop();
+  });
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.addEventListener('message', e => {
     const d = e.data || {};

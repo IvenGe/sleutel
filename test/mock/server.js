@@ -39,8 +39,9 @@
 // A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
 // results, tools, web }; format is 'anthropic', 'chat' or 'responses')
 // and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input }],
-// error: { status, message }, usage: { in, out }, hang }. hang: true streams what the answer has so far (its text) and
-// then keeps the stream open without another word, as a service that went silent. An error that says the service is
+// error: { status, message }, usage: { in, out }, hang, pace }. hang: true streams what the answer has so far (its text) and
+// then keeps the stream open without another word, as a service that went silent. pace: ms streams the text in pieces of
+// 48 characters, ms apart, as a long reply comes in. An error that says the service is
 // busy (429, 503, 529) comes with "retry-after: 0", which the page may read from another site too, so that the page
 // asks again at once. Without a return value the rules above apply. Every request to a model is kept in requests.
 //
@@ -122,7 +123,7 @@ const FORMATS = {
       }
       if (a.text != null || !a.tools) {
         ev({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
-        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: p } }); if (a.slow) await sleep(120); }
+        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: p } }); if (a.slow) await sleep(120); else if (a.pace) await sleep(a.pace); }
         if (a.hang) return;
         if (a.search) a.search.results.forEach(r => ev({ type: 'content_block_delta', index: i, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title } } }));
         ev({ type: 'content_block_stop', index: i }); i++;
@@ -151,7 +152,7 @@ const FORMATS = {
       const chunk = (delta, finish) => frame({ choices: [{ index: 0, delta, finish_reason: finish || null }] });
       chunk({ role: 'assistant', content: '' });
       if (a.think) chunk({ reasoning_content: a.think });
-      if (a.text != null || !a.tools) for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; chunk({ content: p }); if (a.slow) await sleep(120); }
+      if (a.text != null || !a.tools) for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; chunk({ content: p }); if (a.slow) await sleep(120); else if (a.pace) await sleep(a.pace); }
       if (a.hang) return;
       (a.tools || []).forEach((t, i) => chunk({ tool_calls: [{ index: i, id: 'call_' + (++state.n), type: 'function', function: { name: t.name, arguments: JSON.stringify(t.input) } }] }));
       chunk({}, a.tools ? 'tool_calls' : 'stop');
@@ -190,7 +191,7 @@ const FORMATS = {
       if (a.text != null || !a.tools) {
         const id = 'msg_' + (++state.n);
         ev({ type: 'response.output_item.added', item: { type: 'message', id, role: 'assistant', content: [] } });
-        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'response.output_text.delta', item_id: id, delta: p }); if (a.slow) await sleep(120); }
+        for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'response.output_text.delta', item_id: id, delta: p }); if (a.slow) await sleep(120); else if (a.pace) await sleep(a.pace); }
         if (a.hang) return;
         if (a.search) a.search.results.forEach(r => ev({ type: 'response.output_text.annotation.added', item_id: id, annotation: { type: 'url_citation', url: r.url, title: r.title } }));
         ev({ type: 'response.output_item.done', item: { type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text: String(a.text || '') }] } });

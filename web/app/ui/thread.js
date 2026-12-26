@@ -23,11 +23,15 @@ titleBtn.addEventListener('click', () => { const c = current(); if (c && !c.priv
 // The title of the open chat, above the conversation and in the tab. On the start screen and in a private chat (which
 // is not kept, so it has no menu) it is plain text. A chat archived or deleted from its title takes the title with it
 // while the title has the focus: the focus goes to the message box, as when a dialog closes (on a phone nowhere, so
-// that its keyboard stays down), and not to the top of the page.
+// that its keyboard stays down), and not to the top of the page. The tab's title starts with the number of chats that
+// want to be looked at, '(2) ': a new result or a reply that ended while nobody looked (unread, features/notify.js), or a
+// command that waits for Run or Skip (app.waiting); the open chat not while the tab is in view.
 export function paintTop() {
   const c = current(), pr = c && projectById(c.projectId), had = document.activeElement === titleBtn;
   $('topTitle').textContent = c ? (pr ? pr.name + ' / ' : '') + c.title : '';
-  document.title = !c ? 'Sleutel' : c.private ? 'Private chat – Sleutel' : `${c.title} – Sleutel`;
+  const wants = new Set([...(app.chats || []).filter(x => x && x.unread).map(x => x.id), ...app.waiting]);
+  if (c && !document.hidden) wants.delete(c.id);
+  document.title = (wants.size ? `(${wants.size}) ` : '') + (!c ? 'Sleutel' : c.private ? 'Private chat – Sleutel' : `${c.title} – Sleutel`);
   titleBtn.disabled = !c || !!c.private;
   paintAsides(c);                                  // the chip of what a merge kept aside, next to the title (ui/asides.js)
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }

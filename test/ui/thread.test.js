@@ -106,7 +106,8 @@ test('a block while its reply is still being written can only be copied; once st
   ]);
   assert.match(await lastReply().locator('.vis-image').innerText(), /Creating pictures needs an OpenAI key/,
     'in the chat, the picture is made (or says why not)');
-  assert.deepEqual((await contents(lastReply())).slice(1).map(x => x.split(' | ')[0]), ['div.prose', 'div.msg-note', 'div.msg-actions']);
+  // Changed on purpose with SEND (step 2): a reply stopped after some of its words offers Continue under its note.
+  assert.deepEqual((await contents(lastReply())).slice(1).map(x => x.split(' | ')[0]), ['div.prose', 'div.msg-note', 'div.msg-cont', 'div.msg-actions']);
 });
 
 test('the clock above the steps of a reply in the making moves on by itself', async () => {

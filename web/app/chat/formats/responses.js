@@ -2,13 +2,14 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, parseArgs, pretty, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand } from './shared.js';
 
-const inputOf = list => list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
+// Two turns of one role in a row go as one, with the parts of both in their order.
+const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
   ? { role: 'assistant', content: [{ type: 'output_text', text: answerOf(m) }] }
   : { role: 'user', content: m.content.filter(b => b.type !== 'text' || b.text.trim()).map(b => b.type === 'text' ? { type: 'input_text', text: b.text }
       : b.type === 'image' ? { type: 'input_image', image_url: dataUrl(b.source) }
-      : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length);
+      : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
 
 // The effort that was asked with a summary of the thinking, then without the summary, then a lower effort, then none.
 function variants(effort) {

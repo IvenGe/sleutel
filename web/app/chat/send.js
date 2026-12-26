@@ -18,13 +18,14 @@ import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './ro
 import { formatFor } from './formats/index.js';
 import { busyOf, busyWait, pause, PATIENCE, readEvents, silence } from './stream.js';
 import { ownTexts, systemText } from './system.js';
+import { CONTINUE_TEXT } from './cutoff.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
 import { nearBottom, paintTop, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { autosize, syncSend } from '../ui/composer.js';
-import { heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readAll, readForNames, unmaskText } from '../features/mask.js';
+import { heldStep, markRead, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readAll, readForNames, unmaskText } from '../features/mask.js';
 import { agentTexts, runCouncil } from '../features/council.js';
 import { makePlan, planNote, planWords } from '../features/plan.js';
 import { speak } from '../features/voice.js';
@@ -93,6 +94,10 @@ export async function submit() {
   input.value = ''; autosize(); app.pendingFiles = [];
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
+// Continue (continueReply below) asks the model to go on with a reply that was cut off, in a question of its own: the reply
+// to it is the same model going on, so Retry under it asks no agent, no other model and no router either.
+const CONTINUING = { noCouncil: true, noCompare: true, noRoute: true };
+const askedOf = (u, opts) => u && u.cont ? { ...(opts || {}), ...CONTINUING } : opts;
 export async function retry(chat, opts) {
   if (app.streaming) return;
   const last = chat.messages[chat.messages.length - 1];
@@ -101,6 +106,7 @@ export async function retry(chat, opts) {
   if (keep) {                                                                       // the new reply becomes version n+1 of this answer
     const u0 = chat.messages[chat.messages.length - 1];
     if (u0 && u0.planStep && chat.plan) opts = { ...(opts || {}), planNote: planNote(chat.plan, u0.planStep - 1) };
+    opts = askedOf(u0, opts);
     // It is a version from the start, so that what is saved while it is written still holds the answers before it.
     const run = runAssistant(chat, opts), nm = chat.messages[at];
     nm.versions = [...keep, [stripV(nm)]]; nm.vi = keep.length; keepSoFar(chat);
@@ -110,7 +116,20 @@ export async function retry(chat, opts) {
   }
   const u = chat.messages[chat.messages.length - 1];
   if (u && u.planStep && chat.plan) opts = { ...(opts || {}), planNote: planNote(chat.plan, u.planStep - 1) };
-  await runAssistant(chat, opts);
+  await runAssistant(chat, askedOf(u, opts));
+}
+// Continue under a reply that was cut off (ui/message-parts.js continuePart, chat/cutoff.js canContinue): a question of
+// Sleutel's own words asks the chosen model to go on where the reply stopped, and the model writes on in a reply of its
+// own. Nothing is put in the model's mouth: the reply so far goes as its turn, as any earlier reply does. Under the
+// privacy mask the question is not read for names (Sleutel wrote it). The ready and model checks are those of Send.
+export async function continueReply(chat) {
+  if (app.streaming) { toast('Wait until the reply is finished'); return; }
+  if (!ready(S.provider)) { openKeyFor(S.provider); return; }
+  if (!S.model) { toast(noModelText(S.provider)); return; }
+  const q = { role: 'user', cont: true, content: [{ type: 'text', text: CONTINUE_TEXT }] };
+  chat.messages.push(maskOn(chat, S.provider) ? markRead(q) : q);
+  saveChats();
+  await runAssistant(chat, { ...CONTINUING });
 }
 export async function runAssistant(chat, opts = {}) {
   let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3, routeSt = null, maskSt = null;
@@ -125,13 +144,18 @@ export async function runAssistant(chat, opts = {}) {
   $('thread').setAttribute('aria-busy', 'true');
   renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
 
-  let raf = 0;
+  // The reply on screen is drawn again as it comes in, but not with every piece: the next draw comes at the next frame at
+  // the earliest, and waits three times as long as the last one took after it ended (a long reply takes longer to draw
+  // with every piece, and would otherwise keep the page from doing anything else). The steps are drawn again only when
+  // one changed (queue); more text only asks for a draw (more). The end of the reply draws it whole (renderAll below).
+  let raf = 0, timer = 0, dirty = true, lastEnd = 0, lastTook = 0;
   const paint = () => {
     raf = 0;
-    if (app.currentId !== chat.id) return;
+    if (app.currentId !== chat.id || !msg.pending) return;          // a draw asked for after the end: the end drew it whole
     const node = $('thread').lastElementChild; if (!node || !node._prose) return;
-    const stick = nearBottom();
-    node._steps = updateSteps(node._steps, stepsEl(msg, true));
+    const t0 = performance.now(), stick = nearBottom();
+    // A local model that writes its thinking into the text (<think>…) has it shown as a step from that text.
+    if (dirty || (!msg.steps.length && /^\s*<think>/i.test(msg.content[0].text))) { node._steps = updateSteps(node._steps, stepsEl(msg, true)); dirty = false; }
     const shown = answerOf(msg);
     if (shown) {
       renderProse(node._prose, unmaskText(chat, shown), false);
@@ -139,8 +163,15 @@ export async function runAssistant(chat, opts = {}) {
       if (lastBlock && !lastBlock.classList.contains('code')) (lastBlock.tagName === 'UL' || lastBlock.tagName === 'OL' ? lastBlock.lastElementChild || lastBlock : lastBlock).insertAdjacentHTML('beforeend', ' <span class="caret"></span>');
     }
     if (stick) toBottom();
+    lastEnd = performance.now(); lastTook = lastEnd - t0;
   };
-  const queue = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  const tick = () => {
+    raf = 0;
+    const left = lastEnd + 3 * lastTook - performance.now();
+    if (left > 0) timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(paint); }, left); else paint();
+  };
+  const more = () => { if (!timer && !raf) raf = requestAnimationFrame(tick); };
+  const queue = () => { dirty = true; more(); };
   const step = st => { msg.steps.push(st); queue(); return st; };
   const addSource = c => { if (c && /^https?:/i.test(c.url || '') && !msg.sources.some(x => x.url === c.url)) msg.sources.push({ url: c.url, title: c.title || c.url }); };
   const keeper = setInterval(() => keepSoFar(chat), 10000);
@@ -150,7 +181,8 @@ export async function runAssistant(chat, opts = {}) {
     // Save tokens: let the local model decide whether it can answer itself or the question has to go to the cloud model.
     const frontierName = modelName(prov, model);
     if (opts.forceFrontier) step({ t: 'route', label: `Sent to ${frontierName}`, reason: 'because you asked for it', done: true });
-    else if (S.saveTokens && !PROVIDERS[prov].onDevice && ready('local') && routerModel()) {
+    // Not for Continue (opts.noRoute): the model that wrote the reply so far writes the rest of it.
+    else if (S.saveTokens && !opts.noRoute && !PROVIDERS[prov].onDevice && ready('local') && routerModel()) {
       const lastUser = history[history.length - 1] || { content: [] };
       const rule = S.research ? 'research needs the cloud model' : S.connectors.some(c => c.on) ? 'connectors need the cloud model'
         : lastUser.content.some(b => blockKind(b) === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => blockKind(b) === 'image') ? 'the message has an image' : '';
@@ -270,7 +302,7 @@ export async function runAssistant(chat, opts = {}) {
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
     const tools = offer ? offer.tools : [];             // the offer says which tools go (sandbox/tool.js offerNow)
-    const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
+    const reply = { text: t => { msg.content[0].text += t; more(); }, step, repaint: queue, source: addSource,
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
     // A reply that can use a paired device sends neither web search nor connectors (design device-control 2.6): both run
     // at the service within the turn, where no question of Sleutel's can stop them, and either can carry what came from
@@ -330,7 +362,9 @@ export async function runAssistant(chat, opts = {}) {
     // three times; a lost connection, a stream that ended early or one that went silent (drops) twice more. Both count
     // per round. The commands a round asks for run only once it ended whole, after this (sandboxCalls), so a round that
     // is asked again never ran one; once they ran, their results go to the next round, which is never this one again.
-    let drops = 0, busy = 0, toolRounds = 0;
+    // A turn that paused (a long search turn) is taken up again up to PATIENCE.pauses times; rounds of tools and rounds
+    // asked again do not count. At the limit the reply ends with what it has and says so, with Continue.
+    let drops = 0, busy = 0, toolRounds = 0, pauses = 0;
     const patience = PROVIDERS[prov].onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
     const secsOf = ms => ms % 1000 ? +(ms / 1000).toFixed(1) : ms / 1000;
     for (let round = 0; ; round++) {
@@ -396,13 +430,14 @@ export async function runAssistant(chat, opts = {}) {
         continue;
       }
       // A long search turn can pause; hand the work so far back and let the model continue.
-      if (wire.paused() && round < 6) { wire.resume(); delete msg.stopReason; drops = busy = 0; continue; }
+      if (wire.paused() && pauses < PATIENCE.pauses) { pauses++; wire.resume(); delete msg.stopReason; drops = busy = 0; continue; }
       break;
     }
   } catch (e) {
     if (e.name === 'AbortError') msg.stopped = true; else msg.error = explain(e, prov);
   } finally {
     clearInterval(keeper);
+    clearTimeout(timer); timer = 0;
     if (raf) cancelAnimationFrame(raf);
     $('thread').setAttribute('aria-busy', 'false');
     if (chat.maskMap) { msg.content.forEach(b => { if (b.text) b.text = unmaskText(chat, b.text); }); if (msg.reasoning) msg.reasoning = unmaskText(chat, msg.reasoning); (msg.steps || []).forEach(st => { if (st.text) st.text = unmaskText(chat, st.text); }); }

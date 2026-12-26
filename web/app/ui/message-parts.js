@@ -3,7 +3,8 @@
 // of ui/message.js, between what the features add. Each is a function of the message that gives an element or
 // nothing, as that module describes.
 import { I } from '../core/icons.js';
-import { el } from '../core/dom.js';
+import { $, el, isSmall } from '../core/dom.js';
+import { app } from '../core/app.js';
 import { EFFORTS, PROVIDERS } from '../core/providers.js';
 import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
 import { bytesOf, inMemory, materialize, whyNot } from '../core/stored.js';
@@ -14,7 +15,8 @@ import { keptBytes } from './attachments.js';
 import { hostOf } from './steps.js';
 import { modelName } from '../chat/models.js';
 import { errorKindOf } from '../chat/api.js';
-import { retry } from '../chat/send.js';
+import { continueReply, retry } from '../chat/send.js';
+import { canContinue } from '../chat/cutoff.js';
 import { copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
 import { actButton } from './message.js';
 import { branchChat } from './thread.js';
@@ -203,12 +205,35 @@ export function errorNote({ chat, m, i, isLast }) {
 export const stoppedNote = ({ m }) => m.stopped && note('msg-note', 'You stopped this reply.');
 // A reply that reached its length limit. Where Sleutel has a setting for that limit, the note says which. A reply that
 // was still being written when the page was closed or loaded again (chat/send.js keeps it as it went) says so too, and
-// names Retry only where there is one: under the last reply (retryReply), not under one with a question after it.
-export function cutOffNote({ m, isLast }) {
-  if (m.unfinished && !m.pending) return note('msg-note', 'This reply was interrupted before it ended.' + (isLast ? ' Choose Retry.' : ''));
+// names Retry only where there is one: under the last reply (retryReply), not under one with a question after it, and
+// Continue where that stands as well (continuePart). A reply that the service paused again after Sleutel had asked it
+// to go on as often as it does (chat/send.js, PATIENCE.pauses) says so.
+export function cutOffNote({ chat, m, i, isLast }) {
+  if (m.unfinished && !m.pending) return note('msg-note', 'This reply was interrupted before it ended.' + (isLast ? (canContinue(chat, i) ? ' Choose Continue or Retry.' : ' Choose Retry.') : ''));
+  if (m.stopReason === 'pause_turn') return note('msg-note', 'The service paused this reply again after Sleutel had asked it to go on 6 times.');
   if (m.stopReason !== 'max_tokens') return null;
   const setting = serviceOf(m).lengthSetting;
   return note('msg-note', setting ? `This reply reached the length limit and was cut off. Raise “${setting}” in Settings to allow more.`
     : 'This reply reached the model’s length limit and was cut off.');
 }
 export const refusalNote = ({ m }) => m.stopReason === 'refusal' && note('msg-note', 'The model declined to continue this reply.');
+// Continue, under the last reply when it was cut off with words to go on from (chat/cutoff.js canContinue): the model is
+// asked to go on where it stopped, in a question of its own (chat/send.js continueReply). The button has an id of its
+// own, the chat and the place of the reply, as Download reply has. The reply is drawn anew once the question is sent and
+// the button goes with it: the focus goes to the message box on a computer, and nowhere on a phone (its keyboard stays
+// down), as after Send.
+export function continuePart({ chat, i, isLast }) {
+  if (!isLast || !canContinue(chat, i)) return null;
+  const box = el('div', 'msg-cont'), b = el('button', 'btn btn-small');
+  b.type = 'button'; b.textContent = 'Continue'; b.title = 'Ask the model to go on where this reply stopped'; b.id = `continue-${chat.id}-${i}`;
+  b.addEventListener('click', () => {
+    const busy = !!app.streaming;
+    continueReply(chat);
+    if (!busy && app.streaming && !isSmall()) $('input').focus();
+  });
+  box.appendChild(b);
+  return box;
+}
+// The question that Continue sent shows the words that went to the model, set apart as the question of a step of a
+// work plan is (main.js hands this to ui/message.js with the plan's).
+export const continueClass = m => m.cont && 'is-step';

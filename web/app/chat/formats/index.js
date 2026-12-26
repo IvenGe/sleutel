@@ -12,7 +12,9 @@
 //   provider             the description of the service (core/providers.js), for its quirks
 //   base, headers        its address, and the headers with the key
 //   model                the model that answers
-//   messages             the conversation as the page keeps it: [{ role, content: [blocks] }], already shortened
+//   messages             the conversation as the page keeps it: [{ role, content: [blocks] }], already shortened; a reply
+//                        without words is left out, and two neighbouring messages of one role then go as one turn
+//                        (shared.js joinTurns), so that the person and the model take turns, as ask() sends them too
 //   mask(part)           replaces private values in a part of a request; unmask(text) puts them back in a text
 //   system               the instructions; '' for none
 //   searches             how many web searches the reply may do; 0 for no web search

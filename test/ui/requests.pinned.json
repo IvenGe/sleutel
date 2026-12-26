@@ -641,7 +641,7 @@
   "thinking": {"type":"adaptive","display":"summarized"},
   "output_config": {"effort":"medium"},
   "max_tokens": 14192,
-  "messages": [{"role":"user","content":[{"type":"text","text":"say: One."}]},{"role":"user","content":[{"type":"text","text":"say: Two."}]}]
+  "messages": [{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."}]}]
  },
  {
   "model": "claude-sonnet-5",
@@ -650,11 +650,7 @@
   "thinking": {"type":"adaptive","display":"summarized"},
   "output_config": {"effort":"medium"},
   "max_tokens": 14192,
-  "messages": [
-   {"role":"user","content":[{"type":"text","text":"say: One."}]},
-   {"role":"user","content":[{"type":"text","text":"say: Two."}]},
-   {"role":"user","content":[{"type":"text","text":"say: Three."}]}
-  ]
+  "messages": [{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}]
  },
  {
   "model": "claude-sonnet-5",
@@ -662,11 +658,7 @@
   "system": "«text 4ea9ff8b68»",
   "output_config": {"effort":"medium"},
   "max_tokens": 8192,
-  "messages": [
-   {"role":"user","content":[{"type":"text","text":"say: One."}]},
-   {"role":"user","content":[{"type":"text","text":"say: Two."}]},
-   {"role":"user","content":[{"type":"text","text":"say: Three."}]}
-  ]
+  "messages": [{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}]
  }
 ],
 
@@ -1723,7 +1715,7 @@
   "model": "gpt-6-sol",
   "stream": true,
   "stream_options": {"include_usage":true},
-  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":"say: One."},{"role":"user","content":"say: Two."}],
+  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."}]}],
   "reasoning_effort": "medium"
  },
  {
@@ -1732,9 +1724,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ],
   "reasoning_effort": "medium"
  },
@@ -1744,9 +1734,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ]
  }
 ],
@@ -1770,7 +1758,7 @@
    "model": "gpt-6-sol",
    "stream": true,
    "stream_options": {"include_usage":true},
-   "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":"stop me"},{"role":"user","content":"say: Go on."}],
+   "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":[{"type":"text","text":"stop me"},{"type":"text","text":"say: Go on."}]}],
    "reasoning_effort": "medium"
   }
  },
@@ -2644,7 +2632,7 @@
   "model": "deepseek-flash",
   "stream": true,
   "stream_options": {"include_usage":true},
-  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":"say: One."},{"role":"user","content":"say: Two."}],
+  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."}]}],
   "reasoning_effort": "medium"
  },
  {
@@ -2653,9 +2641,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ],
   "reasoning_effort": "medium"
  },
@@ -2665,9 +2651,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ]
  }
 ],
@@ -2691,7 +2675,7 @@
    "model": "deepseek-flash",
    "stream": true,
    "stream_options": {"include_usage":true},
-   "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":"stop me"},{"role":"user","content":"say: Go on."}],
+   "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":[{"type":"text","text":"stop me"},{"type":"text","text":"say: Go on."}]}],
    "reasoning_effort": "medium"
   }
  },
@@ -3480,7 +3464,7 @@
   "model": "local-test-model",
   "stream": true,
   "stream_options": {"include_usage":true},
-  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":"say: One."},{"role":"user","content":"say: Two."}],
+  "messages": [{"role":"system","content":"«text 4ea9ff8b68»"},{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."}]}],
   "reasoning_effort": "medium"
  },
  {
@@ -3489,9 +3473,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ],
   "reasoning_effort": "medium"
  },
@@ -3501,9 +3483,7 @@
   "stream_options": {"include_usage":true},
   "messages": [
    {"role":"system","content":"«text 4ea9ff8b68»"},
-   {"role":"user","content":"say: One."},
-   {"role":"user","content":"say: Two."},
-   {"role":"user","content":"say: Three."}
+   {"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}
   ]
  }
 ],

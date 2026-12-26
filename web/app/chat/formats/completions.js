@@ -1,9 +1,13 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, parseArgs, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, same, showCommand } from './shared.js';
 
-const messagesOf = (list, provider) => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim()))).map(m => {
+// Two turns of one role in a row go as one: two questions as one list of parts (a text alone becomes a part of its own,
+// so that each question keeps its own part and the last one stays the last part), two replies as one text.
+const partsOf = c => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
+const joined = (a, b) => a.role === 'assistant' ? { role: 'assistant', content: `${a.content}\n\n${b.content}` } : { role: a.role, content: [...partsOf(a.content), ...partsOf(b.content)] };
+const turnsOf = (list, provider) => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim()))).map(m => {
   if (m.role === 'assistant') return { role: 'assistant', content: answerOf(m) };
   const parts = m.content.map(b =>
     b.type === 'text' ? { type: 'text', text: b.text }
@@ -12,6 +16,7 @@ const messagesOf = (list, provider) => list.filter(m => !(m.role === 'assistant'
     : { type: 'file', file: { filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) } }).filter(x => x.type !== 'text' || x.text.trim());
   return { role: 'user', content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts };
 }).filter(m => m.content.length);
+const messagesOf = (list, provider) => joinTurns(turnsOf(list, provider), joined);
 
 // Whether the arguments of a tool call, as they came, are whole JSON.
 const whole = text => { try { JSON.parse(text); return true; } catch { return false; } };

@@ -199,10 +199,11 @@ test('chat completions: the body of a request, in every form, and what a provide
       { role: 'assistant', content: 'Done.' }, { role: 'user', content: 'And now?' }],
     tools: [{ type: 'function', function: RUN }], reasoning_effort: 'xhigh' });
   same(began(FORMATS.chat, PROVIDERS.deepseek).wire.body(tries[2]), { model: 'model-1', stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: 'Hello' }] });
-  // A local model cannot read a PDF: it is told so in words.
+  // A local model cannot read a PDF: it is told so in words. Changed on purpose with SEND (step 2, turns that alternate):
+  // two questions in a row (the reply between them came to nothing) go as one user turn, each part as it was, in order.
   const local = began(FORMATS.chat, PROVIDERS.local, { messages: [user(PDF), user(PDF, 'What is it?')] }).first().messages;
-  assert.deepEqual(local, [{ role: 'user', content: '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]' },
-    { role: 'user', content: [{ type: 'text', text: '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]' }, { type: 'text', text: 'What is it?' }] }]);
+  const noPdf = '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]';
+  assert.deepEqual(local, [{ role: 'user', content: [{ type: 'text', text: noPdf }, { type: 'text', text: noPdf }, { type: 'text', text: 'What is it?' }] }]);
 });
 
 test('responses: the body of a request, in every form', async () => {
@@ -219,6 +220,45 @@ test('responses: the body of a request, in every form', async () => {
       { type: 'mcp', server_label: 'notes', server_url: 'https://notes.test/mcp', require_approval: 'never' }, { type: 'function', name: 'run_command', description: 'Runs a command.', parameters: RUN.parameters }],
     instructions: 'Be brief.', reasoning: { effort: 'xhigh', summary: 'auto' } });
   same(began(FORMATS.responses, PROVIDERS.openai, { searches: 5 }).wire.body(tries[3]), { model: 'model-1', stream: true, store: false, input: [{ role: 'user', content: [{ type: 'input_text', text: 'Hello' }] }], tools: [{ type: 'web_search' }] });
+});
+
+// A reply that was stopped or failed before its first word is left out of what is sent; the two questions around it
+// would then stand next to each other, which a service may refuse or misread: they go as one turn of the person, the
+// last question last (the pretend models read what was said from the last text). Two replies in a row (a question
+// without any words between them) go as one turn of the model likewise. Nothing is written in place of what is missing.
+test('two messages of one role in a row go as one turn', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const body = (name, messages, provider = speaker(PROVIDERS, name)) => began(FORMATS[name], provider, { messages }).first();
+  const questions = [user('One'), said(''), user('Two')];
+  same(body('anthropic', questions).messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }, { type: 'text', text: 'Two' }] }]);
+  same(body('chat', questions).messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }, { type: 'text', text: 'Two' }] }]);
+  same(body('responses', questions).input, [{ role: 'user', content: [{ type: 'input_text', text: 'One' }, { type: 'input_text', text: 'Two' }] }]);
+  for (const name of ['anthropic', 'chat', 'responses']) assert.equal(mock.FORMATS[name].read(body(name, questions)).said, 'Two', name);
+  // With a file in the first question: the parts stay as they were, in their order.
+  same(body('chat', [user(IMAGE, 'Look.'), said(''), user('And?')]).messages,
+    [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, { type: 'text', text: 'Look.' }, { type: 'text', text: 'And?' }] }]);
+  same(body('anthropic', [user(IMAGE, 'Look.'), said('  '), user('And?')]).messages,
+    [{ role: 'user', content: [{ type: 'image', source: IMAGE.source }, { type: 'text', text: 'Look.' }, { type: 'text', text: 'And?' }] }]);
+  // Three in a row, as after two replies that came to nothing.
+  same(body('responses', [user('A'), said(''), user('B'), said(''), user('C')]).input,
+    [{ role: 'user', content: [{ type: 'input_text', text: 'A' }, { type: 'input_text', text: 'B' }, { type: 'input_text', text: 'C' }] }]);
+  // Two replies with a question between them that has no words: one turn of the model.
+  const replies = [user('Q'), said('First.'), user(''), said('Second.'), user('Next')];
+  same(body('anthropic', replies).messages, [{ role: 'user', content: [{ type: 'text', text: 'Q' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'First.' }, { type: 'text', text: 'Second.' }] }, { role: 'user', content: [{ type: 'text', text: 'Next' }] }]);
+  same(body('chat', replies).messages, [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'First.\n\nSecond.' }, { role: 'user', content: 'Next' }]);
+  same(body('responses', replies).input, [{ role: 'user', content: [{ type: 'input_text', text: 'Q' }] },
+    { role: 'assistant', content: [{ type: 'output_text', text: 'First.' }, { type: 'output_text', text: 'Second.' }] }, { role: 'user', content: [{ type: 'input_text', text: 'Next' }] }]);
+  // What alternates already is sent as before, and the messages of the chat are not changed.
+  const talk = JSON.parse(JSON.stringify(questions));
+  body('chat', talk); body('anthropic', talk); body('responses', talk);
+  assert.deepEqual(talk, questions);
+  same(body('chat', [user('Hi'), said('Hello.'), user('Bye')]).messages, [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello.' }, { role: 'user', content: 'Bye' }]);
+  // ask() of an agent or of Compare gets the same turns.
+  const q = name => FORMATS[name].ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', messages: questions, room: 100 }).body;
+  same(q('anthropic').messages, body('anthropic', questions).messages);
+  same(q('chat').messages.slice(1), body('chat', questions).messages);
+  same(q('responses').input, body('responses', questions).input);
 });
 
 test('the conversation goes through the mask once, when the reply starts; what a tool round adds does not', async () => {

@@ -156,8 +156,7 @@
   [
    {"role":"user","content":[{"type":"text","text":"One."}]},
    {"role":"assistant","content":[{"type":"text","text":"Whole after the wait."}]},
-   {"role":"user","content":[{"type":"text","text":"Two."}]},
-   {"role":"user","content":[{"type":"text","text":"Three."}]}
+   {"role":"user","content":[{"type":"text","text":"Two."},{"type":"text","text":"Three."}]}
   ]
  ],
  "replies": [
@@ -563,14 +562,12 @@
   [
    {"role":"user","content":[{"type":"input_text","text":"One."}]},
    {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
-   {"role":"user","content":[{"type":"input_text","text":"Two."}]},
-   {"role":"user","content":[{"type":"input_text","text":"Three."}]}
+   {"role":"user","content":[{"type":"input_text","text":"Two."},{"type":"input_text","text":"Three."}]}
   ],
   [
    {"role":"user","content":[{"type":"input_text","text":"One."}]},
    {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
-   {"role":"user","content":[{"type":"input_text","text":"Two."}]},
-   {"role":"user","content":[{"type":"input_text","text":"Three."}]}
+   {"role":"user","content":[{"type":"input_text","text":"Two."},{"type":"input_text","text":"Three."}]}
   ]
  ],
  "replies": [
