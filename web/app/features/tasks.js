@@ -236,10 +236,14 @@ function nextRun(t, locked) {
   if (locked) return 'On hold';
   return t.nextRun ? dayTime(t.nextRun).join(' ') : 'Not planned yet';
 }
+// A reason as a sentence, with a full stop at its end, for the words that come after it.
+const ended = why => (/[.!?…]$/.test(why) ? why : why + '.');
 function lastRun(t) {
   const r = String(t.lastResult || ''), when = t.lastRun ? ', ' + atText(t.lastRun) : '';
   if (isRunning(t)) return 'Running now…';
   if (r === 'ok') return `Last run: done${when}`;
+  // A failure that passes (a busy service) is asked once more by the server; the row says when.
+  if (r.startsWith('error: ') && Number.isFinite(t.retryAt)) return `Last run failed${when}: ${ended(r.slice(7))} Tries again ${atText(t.retryAt)}.`;
   if (r.startsWith('error: ')) return `Last run failed${when}: ${r.slice(7)}`;
   if (r.startsWith('paused: ')) return 'Last run skipped, because encryption was on';
   return r ? `Last run${when}: ${r}` : '';
@@ -284,8 +288,10 @@ async function runNow(t, b) {
         x = ((await SYNC.api('GET', '/tasks')).tasks || []).find(y => y.id === t.id);
         if (!x || x.lastResult !== 'running') break;
       }
+      const why = !x ? '' : String(x.lastResult).replace(/^error: /, '');
       toast(!x || x.lastResult === 'running' ? 'Still running. The result will appear in the chat of the task.'
-        : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.' : `The task failed: ${String(x.lastResult).replace(/^error: /, '')}`);
+        : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.'
+        : Number.isFinite(x.retryAt) ? `The task failed: ${ended(why)} It tries again ${atText(x.retryAt)}.` : `The task failed: ${why}`);
       await SYNC.pull();
     }
   } catch { toast('The server could not be reached.'); }

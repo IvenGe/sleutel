@@ -55,3 +55,13 @@ test('the tasks whose last run failed, as the mark on Scheduled tasks counts the
   assert.equal(failedFor([t({ lastResult: 'error: one' }), t({ lastResult: 'ok' }), t({ lastResult: 'error: two' }), t({ lastResult: 'running' }), t({ lastResult: 'error: three', enabled: false })]), 2);
   for (const list of [null, undefined, 'none', [null, 'text', 5]]) assert.equal(failedFor(list), 0, JSON.stringify(list));
 });
+
+test('a task that fails for a moment and is asked once more puts no mark: it waits for its retry', async () => {
+  const { failedFor, runLine } = await load();
+  const t = more => ({ id: 'x', repeat: 'daily', enabled: true, lastResult: 'error: Overloaded.', ...more });
+  assert.equal(failedFor([t({ retryAt: 1767000300000, retryOf: 1767000000000 })]), 0);
+  assert.equal(failedFor([t({ repeat: 'once', enabled: false, lastRun: 5, retryAt: 1767000300000 })]), 0, 'a task that runs once is asked once more too');
+  assert.equal(failedFor([t({ retryAt: 1767000300000 }), t({}), t({ retryAt: null })]), 2, 'once the retry is over, or none was planned, it counts');
+  // The retry that failed as well: one line of the history, with both tries.
+  assert.equal(runLine({ at: 1, took: 2000, in: 0, out: 0, error: 'Overloaded.', hand: true, tries: 2 }, 'Today at 13:00'), 'Today at 13:00 · 2 s · no tokens counted · failed: Overloaded. · by hand · 2 tries');
+});

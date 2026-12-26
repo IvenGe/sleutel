@@ -1025,6 +1025,48 @@ test('Run history lists the runs, the newest first, and a failed last run marks 
   await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
 });
 
+// A run that fails while the service is busy (429, a 5xx, a time-out, no connection) is asked once more five minutes
+// later by the server (api/lib/tasks.js). The scheduler of this server is off, so the retry is planned and shown here but
+// never asked. Until it has been asked the task waits, so Scheduled tasks gets no mark in the rail.
+const tabMark = () => page.evaluate(() => { const b = document.getElementById('tab-tasks'); return { label: b.getAttribute('aria-label'), dot: !!b.querySelector('.tab-mark') }; });
+const hhmm = ms => page.evaluate(ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), ms);
+
+test('a run that fails for a moment says when it tries again, and Scheduled tasks is not marked meanwhile', async () => {
+  await list([task('task-busy', 'Busy check', { prompt: 'fail: 529 Overloaded.', web: false })]);
+  await page.click('#taskRun-task-busy');
+  await toast(/^The task failed: Overloaded\. It tries again (today|tomorrow) at \d\d:\d\d\.$/);
+  const [t] = await tasks();
+  const gap = t.retryAt - t.runs[0].at;
+  assert.ok(gap >= 300000 && gap < 330000, `five minutes after the run, not ${gap} ms`);
+  const when = await hhmm(t.retryAt);
+  assert.match(await page.textContent('#toast'), new RegExp(`It tries again (today|tomorrow) at ${when}\\.$`));
+  await seen('the line of the last run', () => /Tries again/.test((document.querySelector('#setTasks .pn-row .task-bad') || {}).textContent || ''));
+  const [r] = await rows();
+  assert.match(r.bad[0], /^Last run failed, today at \d\d:\d\d: Overloaded\. Tries again (today|tomorrow) at \d\d:\d\d\.$/);
+  assert.ok(r.bad[0].endsWith(`at ${when}.`), r.bad[0]);
+  await sleep(500);                                   // the mark is painted after the list is drawn
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-busy'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await menu('task-busy', 'Run history'); await page.waitForSelector('#panel[open]');
+  const lines = await page.$$eval('#pnBody li', ls => ls.map(li => li.textContent));
+  assert.equal(lines.length, 1); assert.ok(lines[0].endsWith('· failed: Overloaded. · by hand'), lines[0]);
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+});
+
+test('a planned retry that is seeded shows in the row', async () => {
+  // As the server leaves it: a run by hand a minute ago failed on a busy service, without a full stop, and is asked again in an hour.
+  const at = Date.now() - 60000, retryAt = at + 3600e3;
+  keep([task('task-later', 'Later check', { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'error: The model is busy', retryAt, retryOf: at,
+    runs: [{ at, took: 1200, in: 0, out: 0, error: 'The model is busy', hand: true }] })]);
+  await list();
+  await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+  const [r] = await rows(), when = await hhmm(retryAt);
+  assert.match(r.bad[0], new RegExp(`^Last run failed, today at \\d\\d:\\d\\d: The model is busy\\. Tries again (today|tomorrow) at ${when}\\.$`));
+  await sleep(500);
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  assert.deepEqual(await menu('task-later'), ['Open chat', 'Run history', 'Pause', 'Edit', '!Delete']);
+});
+
 // The failures above that the tests made themselves are the only messages allowed: a server that answers 503, and a
 // save whose answer was lost on the way back.
 test('the page logged no errors', () => {
