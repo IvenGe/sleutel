@@ -120,6 +120,14 @@ func TestADaemonThatIsNotDumpableIsStillCountedAndEnded(t *testing.T) {
 func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	r, home := runner(t)
 	job := "j-leftbbbbbb01"
+	// A program of another home's client with the same job's mark (the agent's tests run a job of this name, at the
+	// same time as these): it is not this command's, and neither Stop nor this test may end it.
+	bystander := exec.Command("sleep", "120")
+	bystander.Env = append(os.Environ(), markVar+"="+job, ownerVar+"=0123456789abcdef")
+	if err := bystander.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bystander.Process.Kill(); bystander.Wait() })
 	done := make(chan Result, 1)
 	go func() {
 		done <- r.Run(context.Background(), Spec{Job: job, Command: `setsid sh -c 'trap "" TERM; i=0; while [ $i -lt 4000 ]; do setsid sleep 120 </dev/null >/dev/null 2>&1 & i=$((i+1)); sleep 0.005; done' </dev/null >/dev/null 2>&1 & echo started > ` + filepath.Join(home, "started") + `; sleep 60`, Timeout: 90 * time.Second})
@@ -135,7 +143,7 @@ func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	var survivors []int
 	for _, pid := range pids() {
-		if j, _ := marksOf(pid); j == job && alive(pid) {
+		if j, o := marksOf(pid); j == job && o == r.owner() && alive(pid) { // this runner's, as Stop finds them
 			survivors = append(survivors, pid)
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
@@ -145,6 +153,9 @@ func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	}
 	if res.Left != len(survivors) || len(r.Left()) != 0 {
 		t.Errorf("what is left after Stop is counted: result %d, Left %d, running %d", res.Left, len(r.Left()), len(survivors))
+	}
+	if !alive(bystander.Process.Pid) {
+		t.Error("a program of another home's client with the same job's mark was ended")
 	}
 }
 
@@ -166,6 +177,34 @@ func TestAProgramLeftWritingToTheOutputIsCutOff(t *testing.T) {
 	}
 	if cpu > 600*time.Millisecond {
 		t.Errorf("the client kept reading the output of a program left running: %v of CPU in 3 s", cpu)
+	}
+}
+
+// A command that ends its own sentinel at once, before that sentinel told the client the pid of its shell (the test
+// holds the sentinel until the command ran its first line, when nothing else holds the command): the client is told,
+// still waits for the shell to end, has what the command printed after, and counts as left running only what the
+// command left, not its shell. Before, the result went back about 0.15 s after the sentinel ended, while the command
+// still ran: without what it printed after, and with its shell counted as a program left running.
+func TestACommandThatEndsItsSentinelAtOnceIsFollowedUntilItsShellEnds(t *testing.T) {
+	r, home := runner(t)
+	started := filepath.Join(home, "started")
+	t.Setenv(tellAfter, started)
+	escaped := make(chan string, 1)
+	r.OnEscape = func(job string) { escaped <- job }
+	res := r.Run(context.Background(), Spec{Job: "j-tellaaaaaa01", Command: "touch " + started + "; kill -KILL $PPID; sleep 0.5; echo after", Timeout: 10 * time.Second})
+	if res.Text != "after\n" || res.Exit != -1 || res.Ms < 500 || res.Left != 0 || res.TimedOut || res.Stopped {
+		t.Errorf("the command that ended its sentinel at once: %+v", res)
+	}
+	select {
+	case job := <-escaped:
+		if job != "j-tellaaaaaa01" {
+			t.Errorf("the client was told of %s", job)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the client was not told that the command ended its sentinel")
+	}
+	if left := r.Left(); len(left) != 0 {
+		t.Errorf("Left lists %+v once the command ended", left)
 	}
 }
 

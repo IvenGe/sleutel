@@ -1,7 +1,8 @@
 // Tables and CSV as an Excel workbook.
 import { cellXml } from './cells.js';
-import { xesc } from './escape.js';
-import { flat } from './pdf.js';
+import { unesc, xesc } from './escape.js';
+import { flat, isBreak, lexed } from './pdf.js';
+import { mathOut } from '../ui/math.js';
 
 /* ---- CSV or Markdown tables -> Excel (.xlsx), written directly as a zip of XML ---- */
 export function parseCsv(text) {
@@ -19,13 +20,39 @@ export function parseCsv(text) {
   rows[rows.length - 1].push(cell);
   return rows.map(r => r.map(x => x.trim()));
 }
+// The text of a cell of a table as the table bar reads it on the page (ui/markdown.js textOf), so that one table gives
+// the same cells in Download reply > Excel workbook as in its own Download as Excel: a line break, also <br>, is a new
+// line, and a formula is written as it was. The page has the cell in pieces of text: each formula is one, and so is
+// each word in bold, in a code span or in a link; text next to text is one. A piece of spaces alone right after a
+// line break (before a formula, a bold word, another line break or the end) is not read, as the page does not show it,
+// and the cell is trimmed.
+function cellText(tokens) {
+  let out = '', run = '';
+  const piece = s => { if (s && (!out.endsWith('\n') || s.trim())) out += s; };
+  const flush = () => {
+    if (!run) return;
+    const { text, items } = mathOut(run.replace(/\u0000/g, ''), i => `\u0000${i}\u0000`);      // a NUL is no character of a cell (xesc drops it): only the marks have one
+    text.split(/\u0000(\d+)\u0000/).forEach((p, k) => { if (k % 2) out += items[p].source; else piece(p); });
+    run = '';
+  };
+  const walk = ts => (ts || []).forEach(t => {
+    if ((t.type === 'text' && !t.tokens) || t.type === 'escape') { run += unesc(t.text != null ? t.text : t.raw || ''); return; }
+    flush();
+    if (isBreak(t)) out += '\n';
+    else if (t.type === 'image') out += unesc(t.text || '');
+    else if (t.tokens) { walk(t.tokens); flush(); }
+    else piece(unesc(t.text != null ? t.text : t.raw || ''));
+  });
+  walk(tokens); flush();
+  return out.trim();
+}
 function sheetsFrom(text, lang, title) {
   const isCsv = ['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(text);
   if (isCsv || !window.marked) return [{ name: title || 'Sheet1', rows: parseCsv(text) }];
   const sheets = []; let heading = '';
-  marked.lexer(text.replace(/\r\n/g, '\n')).forEach(t => {
+  lexed(text).forEach(t => {
     if (t.type === 'heading') heading = flat(t.tokens).replace(/^sheet\s*[:\-]?\s*/i, '');
-    if (t.type === 'table') { sheets.push({ name: heading || `Sheet${sheets.length + 1}`, rows: [t.header.map(c => flat(c.tokens)), ...t.rows.map(r => r.map(c => flat(c.tokens)))] }); heading = ''; }
+    if (t.type === 'table') { sheets.push({ name: heading || `Sheet${sheets.length + 1}`, rows: [t.header.map(c => cellText(c.tokens)), ...t.rows.map(r => r.map(c => cellText(c.tokens)))] }); heading = ''; }
   });
   return sheets.length ? sheets : [{ name: title || 'Sheet1', rows: parseCsv(text) }];
 }

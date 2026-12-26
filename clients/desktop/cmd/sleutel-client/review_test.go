@@ -61,7 +61,12 @@ func TestThePairingWindowDoesNotOpenWhileSleutelRunsACommandHere(t *testing.T) {
 	if err := c.a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer c.runner.StopAll()
+	defer func() {
+		c.runner.StopAll()
+		// The agent writes the job's end to the log once its command stopped: the home goes only after that.
+		for end := time.Now().Add(5 * time.Second); strings.Contains(c.a.Status(), "running a command") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		}
+	}()
 	c.a.Jobs([]proto.Job{{ID: "j-pairaaaaaa01", Chat: proto.Chat{ID: "c1", Title: "t"}, Created: n, Expires: n + 120e3, Act: proto.Act{Do: "run", Command: "sleep 3", Timeout: 10}}})
 	for end := time.Now().Add(5 * time.Second); !c.runner.Running() && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 	}

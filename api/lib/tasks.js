@@ -93,7 +93,8 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         const chat = kept || { id: chatId, title: task.title, pinned: false, createdAt: at, messages: [], taskId: task.id };
         if (!Array.isArray(chat.messages)) chat.messages = [];      // the server stores a chat as it is sent, also one without its list of messages
         chat.messages.push({ role: 'user', content: [{ type: 'text', text: task.prompt }], task: task.id, at });
-        chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
+        // The reply says whether the task searched the web (web), as a job for a paired device reads it (web/app/paired/run.js).
+        chat.messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '' }], provider: task.provider, model: task.model, task: task.id, at, web: task.web !== false, ...(result.usage ? { usage: result.usage } : {}), ...(result.sources && result.sources.length ? { sources: result.sources } : {}), ...(result.error ? { error: `The scheduled task could not run: ${result.error}` } : {}) });
         if (chat.messages.length > 400) chat.messages.splice(0, chat.messages.length - 400);
         chat.updatedAt = at; chat.unread = true;
         const old = own(idx.chats, chatId) ? idx.chats[chatId] : rec && Number.isFinite(rec.rev) ? rec.rev : own(idx.deleted, chatId) ? idx.deleted[chatId] : 0;

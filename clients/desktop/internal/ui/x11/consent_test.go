@@ -392,13 +392,33 @@ func TestAKeyboardMapMadeForTheWordOnTheWindowAllowsNothing(t *testing.T) {
 	s.moveTo(w.Buttons[0].X-200, w.Buttons[0].Y-60) // over the window's text: the focus follows the pointer
 	setup := xproto.Setup(other.c)
 	n := int(setup.MaxKeycode) - int(setup.MinKeycode) + 1
-	km, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(n)).Reply()
-	per := int(km.KeysymsPerKeycode)
-	setMap := func(syms []xproto.Keysym) {
-		xproto.ChangeKeyboardMapping(other.c, byte(n), setup.MinKeycode, byte(per), syms)
+	read := func() *xproto.GetKeyboardMappingReply {
+		m, err := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(n)).Reply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	// Each map is set with its own width (keysyms per key): the server keeps the first map a fresh server is given wider
+	// than the one it had (Xvfb: 15 for 7), and a map read since then is set as it was read. Before, every map was set
+	// with the width of the first one, so on a fresh server the map "set to what it read as" was another map, and the
+	// window rightly drew a new word: the test failed whenever it was the first to change the map of its server.
+	setMap := func(m *xproto.GetKeyboardMappingReply) {
+		xproto.ChangeKeyboardMapping(other.c, byte(n), setup.MinKeycode, m.KeysymsPerKeycode, m.Keysyms)
 		other.c.Sync()
 	}
-	t.Cleanup(func() { setMap(km.Keysyms) }) // the map as it was, for the tests after this one
+	// keysOf is a map as the window reads it: the keysyms of each key.
+	keysOf := func(m *xproto.GetKeyboardMappingReply) map[xproto.Keycode][]uint32 {
+		keys, per := map[xproto.Keycode][]uint32{}, int(m.KeysymsPerKeycode)
+		for i := 0; i < n; i++ {
+			for j := 0; j < per; j++ {
+				keys[xproto.Keycode(int(setup.MinKeycode)+i)] = append(keys[xproto.Keycode(int(setup.MinKeycode)+i)], uint32(m.Keysyms[i*per+j]))
+			}
+		}
+		return keys
+	}
+	km := read()
+	t.Cleanup(func() { setMap(km) }) // the map as it was, for the tests after this one
 	nextWord := func(old string, why string) string {
 		select {
 		case now := <-shown:
@@ -413,15 +433,14 @@ func TestAKeyboardMapMadeForTheWordOnTheWindowAllowsNothing(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	// The map set to what it reads as now: the server says it changed, but it reads as before, and the word stays. (The
-	// map the test found is set first: through XKB the server may store it a little otherwise, which is a change.)
-	setMap(km.Keysyms)
-	select {
-	case now := <-shown:
-		w.Word = now.Word
-	case <-time.After(700 * time.Millisecond):
+	// map the test found is set first: through XKB the server may store it a little otherwise, which is a change, and
+	// the window then draws a new word.)
+	setMap(km)
+	cur := read()
+	if !sameMap(keysOf(km), keysOf(cur)) {
+		w.Word = nextWord(w.Word, "the server keeps the map it was given otherwise")
 	}
-	cur, _ := xproto.GetKeyboardMapping(other.c, setup.MinKeycode, byte(n)).Reply()
-	setMap(cur.Keysyms)
+	setMap(cur)
 	select {
 	case now := <-shown:
 		t.Errorf("a keyboard map set to what it read as gave the window the word %q, after %q", now.Word, w.Word)
@@ -429,13 +448,14 @@ func TestAKeyboardMapMadeForTheWordOnTheWindowAllowsNothing(t *testing.T) {
 	}
 	typed := []uint32{'g', 'i', 't', symSpace, 'p', 'u', 's'}
 	reads := []uint32{symTab, uint32(w.Word[0]), uint32(w.Word[1]), uint32(w.Word[2]), uint32(w.Word[3]), uint32(w.Word[4]), symSpace}
-	attack := append([]xproto.Keysym(nil), cur.Keysyms...)
+	per := int(cur.KeysymsPerKeycode)
+	attack := &xproto.GetKeyboardMappingReply{KeysymsPerKeycode: cur.KeysymsPerKeycode, Keysyms: append([]xproto.Keysym(nil), cur.Keysyms...)}
 	for i, k := range typed {
 		code := int(s.keys[k]) - int(setup.MinKeycode)
 		for j := 0; j < per; j++ {
-			attack[code*per+j] = 0
+			attack.Keysyms[code*per+j] = 0
 		}
-		attack[code*per] = xproto.Keysym(reads[i])
+		attack.Keysyms[code*per] = xproto.Keysym(reads[i])
 	}
 	setMap(attack)
 	word := nextWord(w.Word, "another program changed the keyboard map")
@@ -447,7 +467,7 @@ func TestAKeyboardMapMadeForTheWordOnTheWindowAllowsNothing(t *testing.T) {
 	if got := answerOf(answer, 3*time.Second); got != "(no answer)" {
 		t.Fatalf("the person's \"git push\" under a keyboard map another program made for the word %q answered %s", w.Word, got)
 	}
-	setMap(cur.Keysyms)
+	setMap(cur)
 	word = nextWord(word, "the keyboard map was set back")
 	time.Sleep(1300 * time.Millisecond)
 	s.typeWord(word) // the focus is on Allow once already: the person's g read as Tab

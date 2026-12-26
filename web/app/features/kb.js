@@ -380,6 +380,9 @@ export async function knowledgeNote(chat, history, step, queue, prov, signal) {
     catch (e) { heldStep(st, e); queue(); throw e; }
     st.reason = [names, note].filter(Boolean).join(', ');
   }
+  // The mark of the passages that go along (not of those the privacy mask held back), which a job for a paired device
+  // reads (paired/run.js tainted): the words of the step may change.
+  st.kb = true;
   st.done = true; queue();
   return `# Project files\nPassages from the files of the project "${pr.name}" that match the question. Use them when they help and say which file you used. If they don't contain the answer, say so instead of guessing.\n\n${body}`;
 }

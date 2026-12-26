@@ -416,7 +416,7 @@ test('a reply of a scheduled task and the passages of the project files make a d
   rounds([{ tools: [run('git status', 'Desk')] }]);
   jobs = desk.jobs.length;
   await ask('fix the build as the howto says');
-  assert.ok((await lastSteps()).some(s => s.t === 'route' && s.label === 'Used 1 passage from the project files'), 'the project file went along');
+  assert.ok((await lastSteps()).some(s => s.t === 'route' && s.label === 'Used 1 passage from the project files' && s.kb === true), 'the project file went along, and its step says so by its mark');
   assert.deepEqual(desk.jobs.slice(jobs).map(j => j.tainted), [['files']]);
 });
 

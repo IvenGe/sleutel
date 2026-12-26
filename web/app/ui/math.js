@@ -24,7 +24,8 @@ const DEFINITION_END = /[ \t]*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?
 // far closes nothing, as a digit may come next, and a code span whose end has not come yet is code being written:
 // nothing after its backticks is a formula until it ends (`echo $$` would show a formula of nothing for a moment, and
 // `\(\d+\)` a formula). A cut text gets no more: there, as in a finished text, such a $ closes and such a backtick is
-// text, or the formulas after them would go through Markdown, which eats their backslashes.
+// text, or the formulas after them would go through Markdown, which eats their backslashes; but no formula after such
+// a backtick runs to the end, as none did while the text was written.
 // What Markdown shows as written is left as it is: fenced blocks, code spans, and the addresses of links (with the
 // parentheses they hold), of reference definitions and of autolinks of any scheme, bare addresses and email
 // addresses: a formula found in an address would take it away (ui/markdown.js drops an address that holds one).
@@ -34,7 +35,7 @@ const DEFINITION_END = /[ \t]*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?
 // line, and one of nothing ($$ $$) is none.
 export function mathOut(text, token, { open = false } = {}) {
   const n = text.length, items = [], out = [];
-  let i = 0, last = 0;
+  let i = 0, last = 0, codeOpen = false;
   const take = (at, end, content, display, partial) => {
     const tex = content.trim(), item = { tex, display, source: text.slice(at, end) };
     if (partial) item.partial = true;
@@ -146,6 +147,9 @@ export function mathOut(text, token, { open = false } = {}) {
       let k = 1; while (text[i + k] === '`') k++;
       const e = runOf(k, i + k);
       if (open === true && e === -2) break;
+      // A cut text that ends in a code span was cut in it: what follows its backticks is shown as it was while it was
+      // written, and no formula it holds runs to the end of the text.
+      if (e === -2) codeOpen = true;
       i = e >= 0 ? e + k : i + k;
       continue;
     }
@@ -172,7 +176,7 @@ export function mathOut(text, token, { open = false } = {}) {
       if (d === '(' || d === '[') {
         const e = endOf(d === '(' ? '\\)' : '\\]', i + 2);
         if (e >= 0 && text.slice(i + 2, e).trim()) { take(i, e + 2, text.slice(i + 2, e), d === '['); continue; }
-        if (open && e === -2) { take(i, n, text.slice(i + 2), d === '[', true); continue; }
+        if (open && !codeOpen && e === -2) { take(i, n, text.slice(i + 2), d === '[', true); continue; }
         i += 2; continue;
       }
       i += d !== undefined && PUNCT.test(d) ? 2 : 1;
@@ -181,7 +185,7 @@ export function mathOut(text, token, { open = false } = {}) {
     if (c === '$' && text[i + 1] === '$') {
       const e = endOf('$$', i + 2);
       if (e >= 0 && text.slice(i + 2, e).trim()) { take(i, e + 2, text.slice(i + 2, e), true); continue; }
-      if (open && e === -2) { take(i, n, text.slice(i + 2), true, true); continue; }
+      if (open && !codeOpen && e === -2) { take(i, n, text.slice(i + 2), true, true); continue; }
       i += 2; continue;
     }
     if (c === '$') {

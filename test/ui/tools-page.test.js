@@ -91,12 +91,15 @@ async function settingsPage(id, ready) {
 const closeSettings = async () => { if (await page.evaluate(() => document.getElementById('settings').open)) { await page.click('#setClose'); await page.waitForFunction(() => !document.getElementById('settings').open); } };
 // The heading of the section a box is in, with its count: 'Skills (3)'.
 const heading = box => page.textContent('#ss-' + box);
-// The rows of a list in Settings as [name, line under it, the names of its buttons and switches].
-const rows = box => page.$$eval(`#${box} .pn-row`, rs => rs.filter(r => r.getClientRects().length).map(r => [r.querySelector('.pn-main b').textContent,
+// The rows of a list in Settings as [name, line under it, the names of its buttons and switches]. The rows are found and
+// read in one go, in one task of the page. page.$$eval finds them in one call and reads them in a second: a list drawn
+// anew in between (the page draws it once more in a task of its own when an editor over Settings closes) left it the rows
+// that were just taken out of the page, without a box, and it gave none of them.
+const rows = box => page.evaluate(b => [...document.querySelectorAll(`#${b} .pn-row`)].filter(r => r.getClientRects().length).map(r => [r.querySelector('.pn-main b').textContent,
   (r.querySelector('.pn-main > span') || { textContent: '' }).textContent,
-  [...r.querySelectorAll('.pn-acts button, .pn-acts input')].map(b => (b.getAttribute('role') === 'switch' ? `switch ${b.checked ? 'on' : 'off'} ` : '') + (b.getAttribute('aria-label') || b.textContent))]));
-// The rows of settingRow in a box as [name, line under it].
-const setRows = box => page.$$eval(`#${box} .set-row`, rs => rs.map(r => [r.querySelector('.set-row-name').textContent, (r.querySelector('.set-row-desc') || { textContent: '' }).textContent]));
+  [...r.querySelectorAll('.pn-acts button, .pn-acts input')].map(x => (x.getAttribute('role') === 'switch' ? `switch ${x.checked ? 'on' : 'off'} ` : '') + (x.getAttribute('aria-label') || x.textContent))]), box);
+// The rows of settingRow in a box as [name, line under it], read in one go as well.
+const setRows = box => page.evaluate(b => [...document.querySelectorAll(`#${b} .set-row`)].map(r => [r.querySelector('.set-row-name').textContent, (r.querySelector('.set-row-desc') || { textContent: '' }).textContent]), box);
 // Options for <name>, then a line of it.
 async function fromMenu(name, line) {
   await page.getByRole('button', { name: `Options for ${name}`, exact: true }).click();

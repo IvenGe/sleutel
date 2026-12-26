@@ -14,7 +14,22 @@ import (
 	"time"
 )
 
+// tellAfter names a file through which a test holds the sentinels of its commands before they tell the client the pid
+// of their shell: until the command made that file (it ran its first line), or for as long as its shell is held and
+// cannot run yet. The sentinels are this program, started again.
+const tellAfter = "SLEUTEL_TEST_TELL_AFTER"
+
 func TestMain(m *testing.M) {
+	if file := os.Getenv(tellAfter); file != "" {
+		tellHook = func(shell int) {
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(shell) + "/cmdline")
+				if _, err := os.Stat(file); err == nil || strings.Contains(string(cmdline), "\x00"+heldArg+"\x00") {
+					return
+				}
+			}
+		}
+	}
 	if err := Init(); err != nil {
 		panic(err)
 	}

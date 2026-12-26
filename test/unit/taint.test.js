@@ -67,3 +67,28 @@ test('a reply of a scheduled task counts as the web, and the passages of the pro
   for (const label of ['Searching the project files', 'Nothing in the project files matched', 'The project files could not be read'])
     assert.deepStrictEqual(tainted({ id: 'c', messages: [user('x'), reply([{ t: 'route', label, reason: '', done: true }])] }, LAPTOP), [], label);
 });
+
+// Two sturdier marks (device run 2b): a scheduled task's reply says whether the task searched the web (api/lib/tasks.js
+// writes web on it), so the reply of a task with web search off no longer counts as the web; one without the mark (from
+// a server before it) still does, and so do the pages a reply cited. The step of the project's passages carries kb: true
+// (features/kb.js), so its words may change; a step of an older chat, with the words only, still counts.
+test('a task\'s reply counts as the web unless it says the task searched nothing', async () => {
+  const { tainted } = await load();
+  const of = messages => tainted({ id: 'c', messages }, LAPTOP);
+  const prompt = { role: 'user', content: [{ type: 'text', text: 'Every morning: sum up my notes.' }], task: 'tk1', at: 1 };
+  const answer = more => ({ role: 'assistant', content: [{ type: 'text', text: 'Done.' }], provider: 'anthropic', model: 'm', task: 'tk1', at: 1, ...more });
+  assert.deepStrictEqual(of([prompt, answer({ web: false })]), [], 'a task with web search off read no web');
+  assert.deepStrictEqual(of([prompt, answer({ web: true })]), ['web']);
+  assert.deepStrictEqual(of([prompt, answer({})]), ['web'], 'a reply of a task from before the mark');
+  assert.deepStrictEqual(of([prompt, answer({ web: false, sources: [{ url: 'https://example.org/', title: 'x' }] })]), ['web'], 'a page it cited');
+  assert.deepStrictEqual(of([prompt, answer({ web: false }), user('and now?'), reply([{ t: 'search', query: 'q', results: [], done: true }])]), ['web'], 'a later search');
+});
+
+test('a step marked kb counts as the project files whatever it says, and an older one by its words', async () => {
+  const { tainted } = await load();
+  const of = messages => tainted({ id: 'c', messages }, LAPTOP);
+  assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Read 2 parts of the project files', reason: 'howto.txt', kb: true, done: true }])]), ['files']);
+  assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Used 2 passages from the project files', reason: 'howto.txt', kb: true, done: true }])]), ['files']);
+  assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Used 2 passages from the project files', reason: 'howto.txt', done: true }])]), ['files'], 'an older step');
+  assert.deepStrictEqual(of([user('fix it'), reply([{ t: 'route', label: 'Nothing in the project files matched', reason: '', done: true }])]), []);
+});

@@ -3,8 +3,35 @@ import { S } from '../core/settings.js';
 import { loadBytes, loadLib } from './libs.js';
 import { unesc } from './escape.js';
 import { cmapRanges, fitFonts, FONT_FILES } from './glyphs.js';
+import { mathOut } from '../ui/math.js';
 
-export const flat = tokens => (tokens || []).map(t => t.type === 'br' ? '\n' : t.type === 'image' ? unesc(t.text || '') : t.tokens ? flat(t.tokens) : unesc(t.text != null ? t.text : t.raw || '')).join('');
+// The text of tokens, as a cell or a heading of a file reads it: a line break, also one written <br>, as a new line.
+const BR = /^<br\s*\/?>$/i;
+export const isBreak = t => t.type === 'br' || (t.type === 'html' && BR.test(String(t.text || t.raw).trim()));
+export const flat = tokens => (tokens || []).map(t => isBreak(t) ? '\n' : t.type === 'image' ? unesc(t.text || '') : t.tokens ? flat(t.tokens) : unesc(t.text != null ? t.text : t.raw || '')).join('');
+// The tokens the Markdown reader makes of a reply, for the files made from it (Word, PDF, PowerPoint, Excel). Markdown
+// takes the backslashes of TeX for escapes ($\{x\}$ would be ${x}$, \, a comma), so the formulas are taken out first,
+// as the page does (ui/math.js), each in the place of a token of letters that Markdown leaves as it is, and each is
+// put back as it was written in every piece of text the reader made. The readers read entities in that text as their
+// characters, so the formula goes in with its & < > " ' written as entities, and as it is in a block of code, which
+// they take as it is.
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export function lexed(md) {
+  const nonce = String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)).map(b => 97 + b % 26));
+  const { text, items } = mathOut(md.replace(/\r\n/g, '\n'), i => `M${nonce}${i}Z`), tokens = marked.lexer(text);
+  if (!items.length) return tokens;
+  const mark = 'M' + nonce, re = new RegExp(`M${nonce}(\\d+)Z`, 'g');
+  const put = o => {
+    for (const k of Object.keys(o)) {
+      const v = o[k];
+      if (typeof v === 'string') {
+        if (v.includes(mark)) o[k] = v.replace(re, (all, i) => !items[i] ? all : o.type === 'code' && k === 'text' ? items[i].source : items[i].source.replace(/[&<>"']/g, c => ESC[c]));
+      } else if (v && typeof v === 'object') put(v);
+    }
+  };
+  put(tokens);
+  return tokens;
+}
 /* ---- Markdown -> PDF (pdfmake, loaded the first time you use it) ---- */
 // pdfmake's own font. The others (glyphs.js) are fetched when a text first needs them and kept for the next PDF.
 const ROBOTO = { normal: 'Roboto-Regular.ttf', bold: 'Roboto-Medium.ttf', italics: 'Roboto-Italic.ttf', bolditalics: 'Roboto-MediumItalic.ttf' };
@@ -53,7 +80,7 @@ export async function mdToPdf(md, title) {
   });
   // Every character in a font that has it: code in a monospaced font, arrows, emoji and other scripts in the fonts that
   // have them. What no font has stays an empty box, and the file says which those are (notShown).
-  const content = blk(marked.lexer(md.replace(/\r\n/g, '\n'))), { used, missing } = await fitFonts(content, 'Roboto', rangesOf);
+  const content = blk(lexed(md)), { used, missing } = await fitFonts(content, 'Roboto', rangesOf);
   const fonts = { Roboto: ROBOTO }, vfs = { ...pdfMake.vfs };
   for (const name of used) { const file = name + '.ttf'; vfs[file] = fontBytes[name]; fonts[name] = { normal: file, bold: file, italics: file, bolditalics: file }; }
   const dd = { pageSize: 'A4', pageMargins: [72, 72, 72, 72], info: { title: title || '', author: S.name || '' }, content,

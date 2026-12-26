@@ -164,6 +164,10 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
 // A line picked in a menu opened on the name of a row gives the focus back to that name, and so does what the line
 // opened when it closes (here the dialog of Labels, closed with Esc; it was the Delete question, which is gone since
 // UX-FEATURES: Delete goes at once, with Undo); opened from the ⋯, it all comes back to the ⋯.
+// The browser gives the focus back as the dialog closes, but sends its close event a moment later, and a person can be
+// on their way by then: Esc, then Tab to the ⋯ at once, or the menu opened again. Here that moment is held open (the
+// close event waits until it is let go), so that it is the same every time: the close event that comes late leaves the
+// focus where it went.
 test('a line picked from the menu of a row gives the focus back to where that menu was opened', async () => {
   const id = await chat('Rowan');
   const asked = async () => {
@@ -172,12 +176,30 @@ test('a line picked from the menu of a row gives the focus back to where that me
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.getElementById('editor').open);
   };
+  // Holds the next close event the browser sends for the editor; gives what lets it go, once it was sent.
+  const holdClose = async () => {
+    await page.evaluate(() => {
+      const d = document.getElementById('editor'); window.__letGo = null;
+      const hold = e => { if (e.target !== d || !e.isTrusted) return; e.stopImmediatePropagation(); document.removeEventListener('close', hold, true); window.__letGo = () => d.dispatchEvent(new Event('close')); };
+      document.addEventListener('close', hold, true);
+    });
+    return async () => { await page.waitForFunction(() => !!window.__letGo); await page.evaluate(() => { const go = window.__letGo; window.__letGo = null; go(); }); };
+  };
   await link('Rowan').focus(); await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
+  let letGo = await holdClose();
   await asked();
   assert.equal(await focused(), 'chat:' + id, 'back on the name of the chat');
-  await row('Rowan').locator('.chat-more').focus(); await page.keyboard.press('Enter'); assert.equal(await focused(), 'menu: Pin');
+  await page.keyboard.press('Tab'); assert.equal(await focused(), 'chat-more:' + id);
+  await letGo();
+  assert.equal(await focused(), 'chat-more:' + id, 'the close event that came after Tab leaves the focus on the ⋯');
+  await page.keyboard.press('Enter'); assert.equal(await focused(), 'menu: Pin');
+  letGo = await holdClose();
   await asked();
   assert.equal(await focused(), 'chat-more:' + id, 'back on the ⋯');
+  await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
+  await letGo();
+  assert.equal(await focused(), 'menu: Pin', 'the close event that came after the menu opened again leaves the focus in the menu');
+  await page.keyboard.press('Escape'); assert.equal(await focused(), 'chat-more:' + id);
   assert.equal(await row('Rowan').count(), 1, 'the chat is still there');
 });
 

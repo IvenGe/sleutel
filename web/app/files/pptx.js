@@ -2,7 +2,7 @@
 import { S } from '../core/settings.js';
 import { loadLib } from './libs.js';
 import { unesc } from './escape.js';
-import { flat } from './pdf.js';
+import { flat, lexed } from './pdf.js';
 
 /* ---- Markdown -> PowerPoint (PptxGenJS, loaded the first time you use it) ---- */
 export async function mdToPptx(md, title) {
@@ -33,7 +33,7 @@ export async function mdToPptx(md, title) {
     return [];
   }).filter(Boolean);
 
-  const tokens = marked.lexer(md.replace(/\r\n/g, '\n')).filter(t => t.type !== 'space');
+  const tokens = lexed(md).filter(t => t.type !== 'space');
   const groups = []; let cur = null;
   tokens.forEach((t, i) => {
     if ((t.type === 'heading' && t.depth <= 2) || t.type === 'hr') { cur = { title: t.type === 'heading' ? t : null, cover: t.type === 'heading' && t.depth === 1 && !groups.length, body: [] }; groups.push(cur); return; }

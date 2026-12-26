@@ -37,7 +37,8 @@ test('a run asks the model and adds question and answer to a new chat of the tas
   assert.equal(asked.length, 1);
   assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), taskHead(NOON, { id: 'tasktask-1', title: 'Morning news', pinned: false, createdAt: NOON, messages: [
     { role: 'user', content: [{ type: 'text', text: 'What happened?' }], task: 'task-1', at: NOON },
-    { role: 'assistant', content: [{ type: 'text', text: 'The answer.' }], provider: 'anthropic', model: 'claude-x', task: 'task-1', at: NOON, usage: { in: 3, out: 4 } }], taskId: 'task-1', updatedAt: NOON, unread: true }));
+    // The reply says whether the task searched the web (web), which a job for a paired device reads (web/app/paired/run.js).
+    { role: 'assistant', content: [{ type: 'text', text: 'The answer.' }], provider: 'anthropic', model: 'claude-x', task: 'task-1', at: NOON, web: true, usage: { in: 3, out: 4 } }], taskId: 'task-1', updatedAt: NOON, unread: true }));
   assert.deepEqual(files.disk.get(ANN + '/index.json'), { chats: { 'tasktask-1': NOON }, deleted: {}, rev: NOON });
 });
 
@@ -117,6 +118,21 @@ test('sources are kept when there are some', async () => {
   await tasks.runTask(ANN, task());
   const last = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages[1];
   assert.deepEqual(last.sources, [{ url: 'https://a.example', title: 'A' }]); assert.equal('usage' in last, false);
+});
+
+// A job for a paired device says the chat read the web when a task's reply is in it (web/app/paired/run.js tainted):
+// the reply says whether the task searched the web, so that one of a task with web search off does not count. A task
+// stored before web was a choice searches, and so does its reply; a reply that failed says what the task would have done.
+test('the reply of a task says whether the task searched the web', async () => {
+  for (const [web, want] of [[true, true], [false, false], [undefined, true]]) {
+    const { tasks, files } = setup();
+    await tasks.runTask(ANN, task({ web }));
+    assert.equal(files.disk.get(ANN + '/chats/tasktask-1.json').data.messages[1].web, want, String(web));
+  }
+  const { tasks, files } = setup({ answer: new Error('No anthropic API key saved in Sleutel.') });
+  await tasks.runTask(ANN, task({ web: false }));
+  const failed = files.disk.get(ANN + '/chats/tasktask-1.json').data.messages[1];
+  assert.deepEqual([failed.web, failed.error], [false, 'The scheduled task could not run: No anthropic API key saved in Sleutel.']);
 });
 
 test('a next run goes into the same chat, which becomes unread again', async () => {

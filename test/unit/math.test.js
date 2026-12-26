@@ -154,6 +154,26 @@ test('a text that was cut off reads as a finished one, but for a formula it had 
   assert.deepEqual(cut('so \\(a'), { text: 'so @0@', items: [{ tex: 'a', display: false, source: '\\(a', partial: true }] });
 });
 
+// Found by a checker: in a text cut off right after a code span that runs to its end (cut inside `...`, or a lone
+// backtick in prose), an unclosed $$, \( or \[ made the rest a partial formula, shown as a code span of its source.
+// While the text was written nothing after that backtick was a formula, and a finished text has none there either: so
+// it stays text when it was cut. The trade-off, taken: 'Use the regex `\(\d+' cut shows `(\d+, as the text did while
+// it was written and as a finished one does.
+test('a text cut off in a code span has no partial formula after its backticks', async () => {
+  const { mathOut } = await load();
+  const cut = text => mathOut(text, T, { open: 'cut' });
+  for (const text of ['Run `ps -o pid= -p $$ | xargs echo', 'Press the ` key, then \\[a + b', 'Use the regex `\\(\\d+', 'so ``a ` b $$c']) {
+    assert.deepEqual(cut(text), { text, items: [] }, text);
+    assert.deepEqual(cut(text), mathOut(text, T, { open: true }), 'as while it was written: ' + text);
+    assert.deepEqual(cut(text), mathOut(text, T), 'as a finished text: ' + text);
+  }
+  // A formula before such a code span, and one after a code span that is closed, is as before.
+  assert.deepEqual(cut('so $$a `b'), { text: 'so @0@', items: [{ tex: 'a `b', display: true, source: '$$a `b', partial: true }] });
+  assert.deepEqual(cut('`a` and $$b'), { text: '`a` and @0@', items: [{ tex: 'b', display: true, source: '$$b', partial: true }] });
+  assert.deepEqual(cut('a `b\n\n$$c'), { text: 'a `b\n\n@0@', items: [{ tex: 'c', display: true, source: '$$c', partial: true }] }, 'after a blank line it is no code');
+  assert.deepEqual(cut('Press the ` key, then $\\{x\\}$'), { text: 'Press the ` key, then @0@', items: [item('\\{x\\}', false, '$\\{x\\}$')] }, 'a closed formula is one');
+});
+
 test('a formula of more than 10,000 characters is marked long', async () => {
   const { mathOut } = await load();
   const x = n => 'x'.repeat(n);
