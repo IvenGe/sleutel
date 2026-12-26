@@ -85,11 +85,13 @@ if (window.marked) marked.use({ renderer: {
 // about 10 MB at most (mostly strings of one byte a character), however many chats are opened. That holds a coding chat
 // of some 400 replies with two blocks of 30 lines each (highlighted HTML is some 4.5 times its code), or a chat of 2,000
 // short messages. The HTML KaTeX makes of a formula (some 2 to 3 KB) is kept by its TeX as well, so that a text drawn
-// anew while it is written, or one whose HTML went, draws its formulas from there: with it, about 14 MB at most. KaTeX
-// makes a reply of formulas larger, so the HTML kept holds some 80 replies of 20 formulas each; a larger chat finds
-// the part that was kept, as a coding chat larger than what is kept does. A draw is one round of the caches
-// (core/bounded.js): the thread is drawn in order, at once, and a chat larger than what is kept still finds, on each
-// redraw, the part that was kept, and only the rest is made again.
+// anew while it is written, or one whose HTML went, draws its formulas from there. That HTML is mostly characters
+// outside Latin-1, which a string holds at two bytes each, and it is kept twice (in the HTML of its text and by its
+// TeX): with it, about 20 MB at most (measured: 13.5 MB for the HTML of texts and formulas at their bounds, with the
+// highlighted code on top). KaTeX makes a reply of formulas larger, so the HTML kept holds some 80 replies of 20
+// formulas each; a larger chat finds the part that was kept, as a coding chat larger than what is kept does. A draw is
+// one round of the caches (core/bounded.js): the thread is drawn in order, at once, and a chat larger than what is kept
+// still finds, on each redraw, the part that was kept, and only the rest is made again.
 let draws = 0, drawing = false;
 // A round lasts as long as the code that draws runs (the thread is drawn in one go), and ends before anything else runs.
 const draw = () => { if (!drawing) { drawing = true; draws++; queueMicrotask(() => { drawing = false; }); } return draws; };
@@ -117,7 +119,9 @@ const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.pri
 // what is kept of one does not depend on the order.
 const KATEX_JS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js';
 const KATEX_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css';
-const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml' });
+// A command that trust: false does not run shows as its source in the page's own colour of an error, which reads on
+// both themes (KaTeX's own, #cc0000, is 2.95:1 against a reply on the dark one).
+const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml', errorColor: 'var(--danger)' });
 // A text with more formulas shows the rest as written: drawing them all would hold the page up. So does a text whose
 // formulas make more than MAX_MADE characters of HTML: KaTeX makes some 100 to 150 times as much HTML as TeX (a matrix
 // of 35 by 35 is 8,600 characters and 1 MB of HTML, and 30 of them in a reply were 30 MB, made again at each draw of
@@ -213,8 +217,9 @@ const nonceOf = () => String.fromCharCode(...crypto.getRandomValues(new Uint8Arr
 // next time it is drawn. keepMath: what KaTeX makes of its formulas is kept (not for a private chat), also while it is
 // written. formulas: drawn by KaTeX; without, each shows as written in a code span (a file that needs nothing from
 // elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: the
-// text is still being written, and a formula that has begun but not ended yet shows as written so far (ui/math.js),
-// rather than as what Markdown would make of the half of it that came: such a text is never kept.
+// text is still being written, or was cut off while it was, and a formula that has begun but not ended yet shows as
+// written so far (ui/math.js), rather than as what Markdown would make of the half of it that came: such a text is
+// never kept.
 export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true, open = false } = {}) {
   if (open) keep = false;
   if (window.marked && purifies()) {
@@ -338,7 +343,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final || cutOff(b.ctx) });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -374,12 +379,16 @@ function highlighted(lang, raw, keep) {
   if (keep) litCode.set(key, html);
   return html;
 }
+// A reply that was cut off (stopped, broken off by an error, at the length limit or by a refusal, or interrupted when
+// the page closed) ends where it was cut: a formula it had begun shows as written so far, as it did while it was
+// written, rather than as what Markdown makes of its half (\, as , and \{ as {).
+const cutOff = ctx => { const m = ctx && ctx.m; return !!m && !!(m.stopped || m.error || m.unfinished || m.stopReason === 'max_tokens' || m.stopReason === 'refusal'); };
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
   const keep = keeps(ctx);
   mathWaited = false;
-  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final });
+  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final || cutOff(ctx) });
   wrapTables(target, final ? { ctx } : null);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {

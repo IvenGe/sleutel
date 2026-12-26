@@ -556,6 +556,64 @@ it('copying a selection gives each formula as it was written', async () => {
   await page.fill('#input', '');
 });
 
+// Found by a checker: a reply stopped halfway through a $$, \[ or \( formula went through Markdown once it was drawn
+// as finished, which ate its backslashes (\, became , and \{ became {), though it had shown right while it was
+// written. A reply cut off by an error, by the length limit or by a page that closed did the same.
+it('a reply cut off halfway through a formula shows the formula as written so far, as it did while it was written', async () => {
+  const HALF = 'The area under the curve is $$\\int_0^1 x\\,dx + \\{a\\} \\\\ b_1 * c_2 * d';
+  const sources = () => prose(p => [...p.querySelectorAll('code.math-src')].map(c => c.textContent));
+  await katexIn();
+  await page.click('#newChat');
+  await ui.say('slow: ' + HALF + '$$ which is one half, and then we go on with more words to read.');
+  await until(() => page.evaluate(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(); return p && /\\\{a/.test(p.innerText); }), 'the half formula', 30000);
+  await page.click('#send[aria-label="Stop reply"]');
+  await ui.reply();
+  const stopped = await sources();
+  assert.equal(stopped.length, 1, 'the half formula in a code span: ' + JSON.stringify(stopped));
+  assert.match(stopped[0], /^\$\$\\int_0\^1 x\\,dx \+ \\\{a\\\}/);
+  await ui.sl(() => window.__sl.renderAll());
+  assert.deepEqual(await sources(), stopped, 'and so it stays when the chat is drawn again');
+  // Replies cut off in other ways, as they are stored.
+  for (const cut of [{ error: 'The connection to Anthropic dropped while the reply was being written.' }, { stopReason: 'max_tokens' }, { stopReason: 'refusal' }, { unfinished: true }]) {
+    await ui.sl(([id, text, cut]) => {
+      const sl = window.__sl, at = Date.now();
+      sl.chats.push({ id, title: 'Cut ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'question' }] },
+        { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5', ...cut }] });
+      sl.saveChats(); sl.openChat(id);
+    }, ['mc' + (++n) + Date.now().toString(36), HALF, cut]);
+    assert.deepEqual(await sources(), [HALF.slice(HALF.indexOf('$$'))], JSON.stringify(cut));
+  }
+  // A reply that ended as it should keeps the rule of a finished text: a $$ without its end is text.
+  await put(HALF);
+  assert.deepEqual(await sources(), []);
+});
+
+// Found by a checker: KaTeX draws a command it may not run (\href, \url, \includegraphics, \html...) as its source in
+// red, #cc0000, which is 2.95:1 against a reply on the dark theme: too faint to read. It has the page's own colour of
+// an error now, which reads on both themes.
+it('the source of a command KaTeX may not run reads on both themes', async () => {
+  await put('A link: $\\href{https://outside.example/}{x}$ and $\\url{https://outside.example/u}$.');
+  await proseHas('.math .katex');
+  const was = await page.evaluate(() => document.documentElement.dataset.theme);
+  const ratios = {};
+  try {
+    for (const theme of ['dark', 'light']) {
+      ratios[theme] = await prose((p, theme) => {
+        document.documentElement.dataset.theme = theme;
+        const rgb = s => s.match(/[\d.]+/g).slice(0, 3).map(Number);
+        const lum = c => { const [r, g, b] = c.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const bg = e => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/^rgba\(.*,\s*0\)$|^transparent$/.test(c)) return rgb(c); } return [255, 255, 255]; };
+        const red = [...p.querySelectorAll('.math .katex-html *')].filter(x => x.style.color && x.textContent.trim());
+        return red.map(x => { const a = lum(rgb(getComputedStyle(x).color)), b = lum(bg(x)); return Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100; });
+      }, theme);
+    }
+  } finally { await page.evaluate(was => { if (was) document.documentElement.dataset.theme = was; else delete document.documentElement.dataset.theme; }, was); }
+  for (const theme of ['dark', 'light']) {
+    assert.ok(ratios[theme].length >= 2, `the source of both commands is coloured on the ${theme} theme: ${JSON.stringify(ratios)}`);
+    assert.ok(ratios[theme].every(r => r >= 4.5), `at least 4.5:1 on the ${theme} theme: ${JSON.stringify(ratios)}`);
+  }
+});
+
 // A guard, as test/ui/page-policy.test.js holds the page to its policy.
 it('a reply with formulas makes no page policy violation, and the page logged no errors', async () => {
   assert.deepEqual(await page.evaluate(() => window.__policyViolations || []), []);
