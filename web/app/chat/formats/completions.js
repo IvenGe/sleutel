@@ -13,6 +13,9 @@ const messagesOf = (list, provider) => list.filter(m => !(m.role === 'assistant'
   return { role: 'user', content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts };
 }).filter(m => m.content.length);
 
+// Whether the arguments of a tool call, as they came, are whole JSON.
+const whole = text => { try { JSON.parse(text); return true; } catch { return false; } };
+
 // The effort that was asked (there is no "max" here), then a lower one, then none.
 function variants(effort) {
   const e1 = effort === 'max' ? 'xhigh' : effort, e2 = e1 === 'xhigh' ? 'high' : '';
@@ -26,7 +29,7 @@ function start(ctx) {
   if (ctx.tools.length) body.tools = ctx.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   let wanted = [];                                   // the tool calls of this round, as they arrive: { id, name, args, st }
   let thought = '';                                  // the thinking of this round
-  let thinking = null;                               // the step that thinking is written to; text closes it, a round of tools does not
+  let thinking = null;                               // the step that thinking is written to; text closes it, and so does the end of a round of tools
   let stop = '';                                     // why this round stopped
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
   return {
@@ -47,8 +50,10 @@ function start(ctx) {
       if (d.content) { if (thinking) { thinking.done = true; thinking = null; } reply.text(d.content); }
       if (ch.finish_reason) { stop = ch.finish_reason === 'length' ? 'max_tokens' : ch.finish_reason === 'content_filter' ? 'refusal' : ch.finish_reason; reply.stop(stop); }
     },
-    // A stream may end without a finish reason after tool calls, and at a service that is known to leave it out.
-    complete: () => !!stop || !!provider.quietEnd || wanted.length > 0,
+    // A stream may end without a finish reason at a service that is known to leave it out, and after tool calls whose
+    // arguments are all whole JSON. Arguments that are empty or cut off say the stream broke off inside (or right before)
+    // them: that round is asked for again, not run as a command without its input.
+    complete: () => !!stop || !!provider.quietEnd || (wanted.length > 0 && wanted.every(c => !c || whole(c.args))),
     calls: () => wanted.filter(Boolean).map(c => {
       const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask);
       return { id: c.id, name: c.name, input, st: c.st };
@@ -58,6 +63,7 @@ function start(ctx) {
       body.messages.push({ role: 'assistant', content: text || null, tool_calls: said, ...(provider.reasoningBack && thought ? { reasoning_content: thought } : {}) },
         ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: results[k] })));
       wanted = []; thought = ''; stop = ''; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0;
+      if (thinking) { thinking.done = true; thinking = null; }      // the next round thinks in a step of its own
     },
     paused: () => false,
     resume() {},

@@ -72,7 +72,8 @@ test('the three formats have the same members, and so have their wires and their
       assert.equal(tries[tries.length - 1].effort, '', `${name}: the plainest form asks for no effort`);
       assert.ok(tries[0].effort, `${name}: the fullest form asks for one`);
     }
-    assert.deepEqual([wire.complete(), wire.calls(), wire.paused()], [name !== 'anthropic' && name !== 'chat', [], false], `${name}, before anything was read`);
+    // Nothing read is no whole round: a stream that ends before it says so is asked for again (chat/send.js).
+    assert.deepEqual([wire.complete(), wire.calls(), wire.paused()], [false, [], false], `${name}, before anything was read`);
     const call = format.ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'Name it.', text: 'What?', room: 30 });
     assert.deepEqual(Object.keys(call), ['url', 'headers', 'body', 'read'], name);
   }
@@ -312,6 +313,8 @@ test('anthropic: an error event is thrown; a round that broke off is forgotten',
   const { FORMATS, PROVIDERS } = await loadAll();
   const { wire, seen, first } = began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN] });
   assert.throws(() => feed(wire, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }), e => e.message === 'Overloaded' && e.status === 529);
+  // A rate limit in the middle of a stream is a busy service as its HTTP answer is: 429.
+  assert.throws(() => feed(wire, { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down.' } }), e => e.message === 'Slow down.' && e.status === 429);
   assert.throws(() => feed(wire, { type: 'error', error: { type: 'api_error', message: 'Broken.' } }), e => e.message === 'Broken.' && e.status === undefined);
   assert.throws(() => feed(wire, { type: 'error' }), /^Error: The reply was interrupted\.$/);
   feed(wire, A.start({ input_tokens: 10 }), A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')), { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 50 } });
@@ -346,7 +349,9 @@ test('chat completions: a tool call in pieces, the next body, reasoning handed b
   for (const p of ['deepseek', 'local', 'openai']) {
     const { wire, seen, first } = began(FORMATS.chat, PROVIDERS[p], { tools: [RUN] });
     feed(wire, round);
-    assert.equal(wire.complete(), true, 'tool calls need no finish reason');
+    // call_2's arguments are no JSON and no finish reason came: the stream may have been cut inside them. Only the local
+    // server, which leaves the reason out, has a whole round here.
+    assert.equal(wire.complete(), p === 'local', 'tool calls whose arguments are cut need a finish reason');
     assert.deepEqual(seen.steps.slice(1), [{ t: 'cmd', command: '' }, { t: 'cmd', command: '' }], 'the command shows once the calls are asked for');
     const calls = wire.calls();
     assert.deepEqual(calls.map(({ st, ...c }) => c), [{ id: 'call_1', name: 'run_command', input: { command: 'echo a' } }, { id: 'call_2', name: 'run_command', input: {} }]);
@@ -361,17 +366,38 @@ test('chat completions: a tool call in pieces, the next body, reasoning handed b
     same(last[1], { role: 'tool', tool_call_id: 'call_3', content: 'three' });
     assert.deepEqual([seen.steps.filter(st => st.t === 'think').map(st => st.text), wire.calls(), wire.complete(), seen.usage], [['Need to look.', ' And again.'], [], p === 'local', { in: 40, out: 2 }]);
   }
-  // Thinking that no text closed goes on in the same step after a round of tools.
+  // A round of tools closes the thinking of the round before: the next round thinks in a step of its own.
   const open = began(FORMATS.chat, PROVIDERS.local, { tools: [RUN] });
   feed(open.wire, C.d({ reasoning_content: 'Need to look.' }), C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{}')] }));
   open.wire.answer(open.wire.calls(), ['x'], '');
   feed(open.wire, C.d({ reasoning_content: 'And now?' }), C.d({ content: 'Done.' }));
-  assert.deepEqual(open.seen.steps.filter(st => st.t === 'think'), [{ t: 'think', text: 'Need to look.And now?', done: true }]);
+  assert.deepEqual(open.seen.steps.filter(st => st.t === 'think'), [{ t: 'think', text: 'Need to look.', done: true }, { t: 'think', text: 'And now?', done: true }]);
   const calls = [{ id: 'call_1', type: 'function', function: { name: 'run_command', arguments: '{"command":"echo a"}' } }, { id: 'call_2', type: 'function', function: { name: 'run_command', arguments: 'no json' } }];
   const results = [{ role: 'tool', tool_call_id: 'call_1', content: 'one' }, { role: 'tool', tool_call_id: 'call_2', content: 'two' }];
   same(told.deepseek, [{ role: 'assistant', content: 'Checking.', tool_calls: calls, reasoning_content: 'Need to look.' }, ...results]);
   same(told.local, [{ role: 'assistant', content: 'Checking.', tool_calls: calls }, ...results]);
   same(told.openai, told.local);
+});
+
+// A stream that ends without a finish reason after tool calls is whole only when every call's arguments are whole JSON:
+// cut inside them (or right before them), it is a stream that broke off, which is asked for again, never a command
+// run without its input.
+test('chat completions: tool calls without a finish reason count only with whole arguments', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const two = (a, b, finish) => { const { wire } = began(FORMATS.chat, PROVIDERS.openai, { tools: [RUN] });
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', a)] }), C.d({ tool_calls: [C.call(1, 'call_2', 'run_command', b)] }), ...(finish ? [C.d({}, finish)] : []));
+    return wire.complete(); };
+  assert.equal(two('{"command":"echo a"}', '{"command":"echo b"}'), true, 'all arguments parse');
+  assert.equal(two('{}', '{"command":"ls"}'), true);
+  assert.equal(two('{"command":"echo a"}', '{"command":"ec'), false, 'the second is cut');
+  assert.equal(two('{"command":"echo a"}', ''), false, 'the second has no arguments yet');
+  assert.equal(two('', ''), false);
+  assert.equal(two('{"command":"echo a"}', '{"command":"ec', 'tool_calls'), true, 'with a finish reason the round is whole, whatever its arguments');
+  assert.equal(two('', '', 'tool_calls'), true);
+  // The local server still has a whole round whenever its stream ends.
+  const { wire } = began(FORMATS.chat, PROVIDERS.local, { tools: [RUN] });
+  feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"comm')] }));
+  assert.equal(wire.complete(), true);
 });
 
 test('chat completions: a round that broke off is forgotten', async () => {
@@ -450,7 +476,26 @@ test('responses: function calls and the next input; how a reply stops; what fail
   assert.throws(() => feed(wire, { type: 'error', message: 'A bad request.' }), /^Error: A bad request\.$/);
   assert.throws(() => feed(wire, { type: 'error', error: { message: 'Inside.' } }), /^Error: Inside\.$/);
   assert.throws(() => feed(wire, { type: 'error' }), /^Error: The reply was interrupted\.$/);
-  assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), true, 'a stream that just ends is a whole reply here');
+  assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), false, 'a stream that just ends is no whole reply');
+});
+
+// A round is whole once response.completed (or response.incomplete) came; a stream that just ends broke off.
+test('responses: a round is whole only once the response says it is done', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const { wire } = began(FORMATS.responses, PROVIDERS.openai, { tools: [RUN] });
+  feed(wire, R.text('Looking.'));
+  assert.equal(wire.complete(), false, 'text without response.completed');
+  feed(wire, R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }), R.completed(15, 5));
+  assert.equal(wire.complete(), true);
+  wire.answer(wire.calls(), ['one'], 'Looking.');
+  assert.equal(wire.complete(), false, 'the next round has not ended yet');
+  feed(wire, R.text('Half'), R.completed(3, 1));
+  assert.equal(wire.complete(), true);
+  wire.rewind();
+  assert.equal(wire.complete(), false, 'a round asked again has not ended yet');
+  const cut = began(FORMATS.responses, PROVIDERS.openai);
+  feed(cut.wire, R.text('Cut'), { type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } });
+  assert.equal(cut.wire.complete(), true, 'a reply the service cut off is whole: it says why it ended');
 });
 
 test('responses: the tokens of every round of tools add up, those of a round that broke off do not', async () => {

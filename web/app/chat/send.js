@@ -16,7 +16,7 @@ import { modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
-import { readEvents } from './stream.js';
+import { busyOf, busyWait, pause, PATIENCE, readEvents, silence } from './stream.js';
 import { ownTexts, systemText } from './system.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
@@ -304,15 +304,19 @@ export async function runAssistant(chat, opts = {}) {
     let tries = wire.variants(effort);
     const okKey = `${format.id}:${model}:${effort}`;
     let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true;
-    const open = async () => {
+    // The request of a round, under the signal of its attempt (below). dog is the watchdog of that attempt: the request is
+    // made smaller on this device after a 413, which is no silence of the service, so it is told before and after.
+    const open = async (signal, dog) => {
       for (;; vi++) {
-        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal: controller.signal });
+        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal });
         if (res.ok) return res;
         const err = await apiError(res, prov);
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.
         if (err.status === 413 && firstRound && fitSize > 2e4) {
+          dog.poke();
           const f = await fitRequest(sendChat, { limit: Math.floor(fitSize / 2), computer: filesThere, masked: masking });
+          dog.poke();
           fitSize = f.size > fitSize / 2 ? 0 : f.size;
           if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue; }
         }
@@ -321,31 +325,63 @@ export async function runAssistant(chat, opts = {}) {
     };
 
     msg.usage = { in: 0, out: 0 };
-    let drops = 0, toolRounds = 0;
+    // A round whose stream did not end whole costs that round, not the reply: it is asked for again as it was (the same
+    // body; the rounds before it stay as they were answered). A busy service (busy: 429, 503, 529) after a wait, at most
+    // three times; a lost connection, a stream that ended early or one that went silent (drops) twice more. Both count
+    // per round. The commands a round asks for run only once it ended whole, after this (sandboxCalls), so a round that
+    // is asked again never ran one; once they ran, their results go to the next round, which is never this one again.
+    let drops = 0, busy = 0, toolRounds = 0;
+    const patience = PROVIDERS[prov].onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
+    const secsOf = ms => ms % 1000 ? +(ms / 1000).toFixed(1) : ms / 1000;
     for (let round = 0; ; round++) {
       const textBefore = msg.content[0].text, stepsBefore = msg.steps.length, t0 = Date.now();
       let started = false;                                  // whether this request reached the service at all
+      // Each attempt has a signal of its own, which Stop aborts as well, and a watchdog: when nothing comes for the time
+      // of its format (from before the request goes, so a service that never answers counts too), the attempt is ended.
+      const attempt = new AbortController(), follow = () => attempt.abort();
+      if (controller.signal.aborted) attempt.abort(); else controller.signal.addEventListener('abort', follow, { once: true });
+      let silentFor = 0;
+      const dog = silence(patience, () => { silentFor = Math.round(patience / 1000); attempt.abort(); });
       try {
-        const res = await open(); started = true; firstRound = false;
+        const res = await open(attempt.signal, dog); started = true; firstRound = false;
         if (round === 0) {
           if (S.effortOk[okKey] !== vi) { S.effortOk[okKey] = vi; saveSettings(); }
           msg.effort = tries[vi].effort;
         }
-        await readEvents(res.body, ev => wire.read(ev));
+        await readEvents(res.body, ev => wire.read(ev), dog.poke);
         if (!wire.complete() && !controller.signal.aborted) throw Object.assign(new Error('The stream ended before the reply was finished.'), { name: 'TypeError' });
-      } catch (e) {
-        const dropped = e.name !== 'AbortError' && !e.status && !controller.signal.aborted && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || ''));
+      } catch (err) {
+        dog.stop();
+        if (controller.signal.aborted) throw err;           // Stop, also when it came with a silence
+        // A silence is a lost connection, also when the request never got an answer at all.
+        const e = silentFor ? Object.assign(new Error(`No answer for ${silentFor} s`), { name: 'TypeError', silent: silentFor }) : err;
+        // A tool that the service runs itself (a connector, a tool other than web search) may already have done what it
+        // does in this round: the round is not asked again, and the error ends the reply with what it wrote.
+        const toolRan = msg.steps.slice(stepsBefore).some(st => st.t === 'tool');
+        const back = () => { msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind(); };
+        if (busyOf(e) && !toolRan) {
+          const wait = busyWait(e, busy);
+          if (wait == null) throw e;
+          back();
+          const st = step({ t: 'route', label: 'The service is busy, trying again', reason: `${PROVIDERS[prov].name} answered ${e.status}; waiting ${secsOf(wait)} s, attempt ${busy + 2} of 4` });
+          await pause(wait, controller.signal);
+          st.done = true; queue(); busy++;
+          round--; continue;
+        }
+        const dropped = e.silent != null || (e.name !== 'AbortError' && !e.status && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || '')));
         if (!dropped) throw e;
         const secs = Math.round((Date.now() - t0) / 1000);
+        if (toolRan) { e.dropped = secs; e.toolRan = true; throw e; }
         // A request that did not reach the service goes once more. When that one does not either, the service cannot
         // be reached, and explain() says that instead of a connection that broke off.
-        if (!started && drops >= 1) throw e;
+        if (!started && drops >= 1 && e.silent == null) throw e;
         if (drops >= 2) { e.dropped = secs; throw e; }
-        drops++; msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind();
-        step({ t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3`, done: true });
-        await new Promise(r => setTimeout(r, 1500 * drops));
+        drops++; back();
+        step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3`, done: true }
+          : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3`, done: true });
+        await pause(1500 * drops, controller.signal);
         round--; continue;
-      }
+      } finally { dog.stop(); controller.signal.removeEventListener('abort', follow); }
       // The model may ask for the tools it was offered: run them, hand the results over and let it go on.
       const calls = tools.length ? wire.calls() : [];
       if (calls.length) {
@@ -353,14 +389,14 @@ export async function runAssistant(chat, opts = {}) {
         const limit = toolRounds > SANDBOX_MAX_ROUNDS;
         const results = await sandboxCalls(chat, prov, calls, offer, controller.signal, queue, msg, { limit });
         wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
-        delete msg.stopReason;
+        delete msg.stopReason; drops = busy = 0;
         if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
         keepSoFar(chat);
         if (limit && toolRounds > SANDBOX_MAX_ROUNDS + 1) break;
         continue;
       }
       // A long search turn can pause; hand the work so far back and let the model continue.
-      if (wire.paused() && round < 6) { wire.resume(); delete msg.stopReason; continue; }
+      if (wire.paused() && round < 6) { wire.resume(); delete msg.stopReason; drops = busy = 0; continue; }
       break;
     }
   } catch (e) {

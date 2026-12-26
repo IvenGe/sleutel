@@ -39,8 +39,10 @@
 // A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
 // results, tools, web }; format is 'anthropic', 'chat' or 'responses')
 // and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input }],
-// error: { status, message }, usage: { in, out } }. Without a return value the rules above apply. Every request to
-// a model is kept in requests.
+// error: { status, message }, usage: { in, out }, hang }. hang: true streams what the answer has so far (its text) and
+// then keeps the stream open without another word, as a service that went silent. An error that says the service is
+// busy (429, 503, 529) comes with "retry-after: 0", which the page may read from another site too, so that the page
+// asks again at once. Without a return value the rules above apply. Every request to a model is kept in requests.
 //
 // By hand:  node api/server.js  (with DEV_EMAIL set)  and  API_PORT=8787 PORT=8080 node test/mock/server.js
 const http = require('http'), fs = require('fs'), path = require('path');
@@ -65,7 +67,9 @@ const textOf = c => typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filt
 const lastText = c => typeof c === 'string' ? c : ((Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text')).pop() || {}).text || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pieces = (text, slow) => slow ? text.match(/\S+\s*/g) || [text] : text.match(/[\s\S]{1,48}/g) || [''];
-const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const json = (res, code, obj, more = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...more }); res.end(JSON.stringify(obj)); };
+// A busy service says when to ask again; the tests are told at once.
+const busy = e => [429, 503, 529].includes(e.status) ? { 'retry-after': '0', 'access-control-expose-headers': 'retry-after' } : {};
 const readBody = req => new Promise((resolve, reject) => { const c = []; req.on('data', d => c.push(d)); req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(c).toString() || '{}')); } catch (e) { reject(e); } }); req.on('error', reject); });
 
 // What to answer to a request: see the top of this file.
@@ -100,7 +104,7 @@ const FORMATS = {
       return { said: lastText(last.content), results: blocks.filter(b => b.type === 'tool_result').map(b => textOf(b.content)),
         tools: (body.tools || []).map(t => t.name).filter(Boolean), web: (body.tools || []).some(t => /^web_search/.test(t.type || '')) };
     },
-    fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error', message: e.message } }),
+    fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error', message: e.message } }, busy(e)),
     whole(res, body, a) {
       const u = usageOf(a), cites = a.search ? { citations: a.search.results.map(r => ({ type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title })) } : {};
       json(res, 200, { id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: String(a.text || ''), ...cites }], stop_reason: 'end_turn', usage: { input_tokens: u.in, output_tokens: u.out } });
@@ -119,6 +123,7 @@ const FORMATS = {
       if (a.text != null || !a.tools) {
         ev({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
         for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: p } }); if (a.slow) await sleep(120); }
+        if (a.hang) return;
         if (a.search) a.search.results.forEach(r => ev({ type: 'content_block_delta', index: i, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title } } }));
         ev({ type: 'content_block_stop', index: i }); i++;
       }
@@ -136,7 +141,7 @@ const FORMATS = {
       const lastUser = [...msgs].reverse().find(m => m.role === 'user') || {};
       return { said: lastText(lastUser.content), results, tools: (body.tools || []).map(t => t.function && t.function.name).filter(Boolean), web: false };
     },
-    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }),
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }, busy(e)),
     whole(res, body, a) {
       const u = usageOf(a);
       json(res, 200, { id: 'chatcmpl-test', object: 'chat.completion', model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: String(a.text || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: u.in, completion_tokens: u.out, total_tokens: u.in + u.out } });
@@ -147,6 +152,7 @@ const FORMATS = {
       chunk({ role: 'assistant', content: '' });
       if (a.think) chunk({ reasoning_content: a.think });
       if (a.text != null || !a.tools) for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; chunk({ content: p }); if (a.slow) await sleep(120); }
+      if (a.hang) return;
       (a.tools || []).forEach((t, i) => chunk({ tool_calls: [{ index: i, id: 'call_' + (++state.n), type: 'function', function: { name: t.name, arguments: JSON.stringify(t.input) } }] }));
       chunk({}, a.tools ? 'tool_calls' : 'stop');
       frame({ choices: [], usage: { prompt_tokens: u.in, completion_tokens: u.out, total_tokens: u.in + u.out } });
@@ -162,7 +168,7 @@ const FORMATS = {
       const lastUser = [...input].reverse().find(m => m.role === 'user') || {};
       return { said: lastText(lastUser.content), results, tools: (body.tools || []).filter(t => t.type === 'function').map(t => t.name), web: (body.tools || []).some(t => t.type === 'web_search') };
     },
-    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }),
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }, busy(e)),
     whole(res, body, a) {
       const u = usageOf(a), annotations = a.search ? a.search.results.map(r => ({ type: 'url_citation', url: r.url, title: r.title })) : [];
       json(res, 200, { id: 'resp_test', object: 'response', status: 'completed', model: body.model, output: [{ type: 'message', id: 'msg_test', role: 'assistant', content: [{ type: 'output_text', text: String(a.text || ''), annotations }] }], usage: { input_tokens: u.in, output_tokens: u.out } });
@@ -185,6 +191,7 @@ const FORMATS = {
         const id = 'msg_' + (++state.n);
         ev({ type: 'response.output_item.added', item: { type: 'message', id, role: 'assistant', content: [] } });
         for (const p of pieces(String(a.text || ''), a.slow)) { if (res.destroyed) return; ev({ type: 'response.output_text.delta', item_id: id, delta: p }); if (a.slow) await sleep(120); }
+        if (a.hang) return;
         if (a.search) a.search.results.forEach(r => ev({ type: 'response.output_text.annotation.added', item_id: id, annotation: { type: 'url_citation', url: r.url, title: r.title } }));
         ev({ type: 'response.output_item.done', item: { type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text: String(a.text || '') }] } });
       }

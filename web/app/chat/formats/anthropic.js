@@ -74,7 +74,8 @@ function start(ctx) {
         if (ev.usage?.output_tokens != null) { roundOut = ev.usage.output_tokens; tokensOut = outDone + roundOut; reply.usage(tokensIn, tokensOut); }
         if (ev.delta?.stop_reason) { stop = ev.delta.stop_reason; reply.stop(stop); }
       }
-      else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'); if (ev.error?.type === 'overloaded_error') e.status = 529; throw e; }
+      // A busy service halfway says so as its HTTP answer would (chat/stream.js busyOf): overloaded is 529, a rate limit 429.
+      else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'), status = { overloaded_error: 529, rate_limit_error: 429 }[ev.error?.type]; if (status) e.status = status; throw e; }
     },
     complete: () => !!stop,
     // A tool call counts only when the model stopped to have it run.

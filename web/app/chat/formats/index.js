@@ -34,8 +34,12 @@
 //                        effort is what that form asks of the model ('' when it asks nothing). A model that
 //                        refuses one form is asked again in the next.
 //   body(variant)        the JSON body of the next request
-//   read(event)          takes one event of the stream; throws when the service reports an error
-//   complete()           false when the stream ended before the reply did
+//   read(event)          takes one event of the stream; throws when the service reports an error (with the HTTP status
+//                        of a busy service, 429 or 529, when the event says the service is busy)
+//   complete()           whether the stream of this round ended whole; false when it broke off before the round did, which
+//                        chat/send.js then asks for again. anthropic: a stop reason came. responses: response.completed
+//                        or response.incomplete came. chat: a finish reason came, or tool calls whose arguments are all
+//                        whole JSON, or the service is one that leaves the finish reason out (provider.quietEnd)
 //   calls()              the tools the model wants run: [{ id, name, input, st }], st being the step that shows the call;
 //                        asked again in the same round, it gives the same calls
 //   answer(calls, results, text)   takes the result of every call (and the text of this round); the next body carries them

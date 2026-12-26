@@ -14,7 +14,7 @@ const { A, C, R } = require('../mock/events');      // the events of the three k
 
 const pin = pinned('replies');
 let app, ui, page;
-const waiting = [];          // the answers still to give, in order: a list of events, { status, json } or { lost: true }
+const waiting = [];          // the answers still to give, in order: a list of events, { status, headers, json } or { lost: true }
 const asked = [];            // the requests that got them
 const ran = [];              // the commands the page sent to the sandbox
 
@@ -70,8 +70,10 @@ const SCENES = [
     [A.start({ input_tokens: 20, output_tokens: 1 }), A.block(0, { type: 'text', text: '' }, A.text('Part one. ')), A.block(1, { type: 'thinking', thinking: '' }, A.think('Nearly there.'), A.sign('sig-2')), A.end('pause_turn', 7)],
     [A.start({ input_tokens: 30, output_tokens: 1 }), A.block(0, { type: 'text', text: '' }, A.text('Part two.')), A.end('end_turn', 3)]] },
   { name: 'anthropic: a reply cut off at the limit, a reply that was refused', model: ANTHROPIC, say: ['One.', 'Two.'], answers: [A.said('Cut', 'max_tokens', 4), A.said('No.', 'refusal', 2)] },
+  // Busy servers halfway cost that round: after a wait (about 2 s) it is asked for again, and answered.
   { name: 'anthropic: an error halfway: busy servers, something else, nothing said', model: ANTHROPIC, say: ['One.', 'Two.', 'Three.'], answers: [
     [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half a')), { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }],
+    A.said('Whole after the wait.'),
     [A.start(), { type: 'error', error: { type: 'api_error', message: 'Something broke inside.' } }],
     [A.start(), { type: 'error' }]] },
   { name: 'anthropic: an error that reads like a lost connection is tried again', model: ANTHROPIC, answers: [
@@ -127,8 +129,10 @@ const SCENES = [
   { name: 'openai responses: a reply cut off at the limit, a reply held back', model: OPENAI, set: { webSearch: true }, say: ['One.', 'Two.'], answers: [
     [R.text('Cut'), { type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' }, usage: { input_tokens: 5, output_tokens: 9 } } }],
     [R.text('No.'), { type: 'response.incomplete', response: { incomplete_details: { reason: 'content_filter' } } }]] },
+  // A stream that just ends, without response.completed, broke off: it is asked for again.
   { name: 'openai responses: a reply that failed, an error, a stream that just ends', model: OPENAI, set: { webSearch: true }, say: ['One.', 'Two.', 'Three.'], answers: [
-    [R.text('Half'), { type: 'response.failed', response: { error: { message: 'The model broke.' } } }], [{ type: 'error', message: 'A bad request.' }], [R.text('It just ends')]] },
+    [R.text('Half'), { type: 'response.failed', response: { error: { message: 'The model broke.' } } }], [{ type: 'error', message: 'A bad request.' }], [R.text('It just ends')],
+    [R.text('Ends now.'), R.completed(3, 2)]] },
   { name: 'openai responses: commands, with text before them; a call that was not announced and has no arguments', model: OPENAI, set: { ...COMPUTER, webSearch: true }, answers: [
     [R.text('Looking.'), R.added({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '' }),
       { type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '{"command":' },
@@ -146,7 +150,7 @@ before(async () => {
     const answer = waiting.shift(); asked.push(req.postDataJSON());
     if (answer.lost) return route.abort('connectionreset');
     const headers = { 'access-control-allow-origin': '*' };
-    if (answer.status) return route.fulfill({ status: answer.status, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(answer.json) });
+    if (answer.status) return route.fulfill({ status: answer.status, headers: { ...headers, 'content-type': 'application/json', ...(answer.headers || {}) }, body: JSON.stringify(answer.json) });
     await route.fulfill({ status: 200, headers: { ...headers, 'content-type': 'text/event-stream' }, body: answer.flat(Infinity).map(e => typeof e === 'string' ? e : `data: ${JSON.stringify(e)}\n\n`).join('') });
   });
   await page.route('**/api/sandbox/run', async route => {

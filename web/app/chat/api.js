@@ -32,15 +32,33 @@ export async function ask(p, q) {
   const got = call.read(await res.json());
   return { text: splitThink(got.text).text, usage: got.usage };
 }
+// An error answer as an Error: its message, status and provider, and retryAfter, the seconds a busy service asked to
+// wait (chat/stream.js busyWait), when its retry-after header can be read.
 export async function apiError(res, p) {
   let detail = '';
   try { const got = await res.json(), j = Array.isArray(got) ? got[0] : got; detail = j?.error?.message || j?.message || ''; } catch {}      // Google answers some errors as a list of one
-  const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p; return e;
+  const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p;
+  const wait = retryAfterOf(res); if (wait != null) e.retryAfter = wait;
+  return e;
+}
+// The retry-after header in seconds: a number of seconds, or an HTTP date as the seconds from now (never below 0). None
+// for a value that is neither, or a header the page may not read (a service on another site that does not expose it).
+function retryAfterOf(res) {
+  let v = null; try { v = res.headers && res.headers.get('retry-after'); } catch {}
+  const t = String(v == null ? '' : v).trim();
+  if (!t) return null;
+  if (/^\d+(\.\d+)?$/.test(t)) return +t;
+  const at = Date.parse(t);
+  return /[a-z]/i.test(t) && !isNaN(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : null;
 }
 export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
-  if (e.dropped != null) return `The connection to ${P.name} dropped while the reply was being written (after ${e.dropped} s), also after trying again twice. This mostly happens with very long thinking at Max effort or on an unstable connection. Choose Retry, or pick a lower effort under the message box.`;
+  // A round that broke off is asked for again twice (chat/send.js), unless a tool that the service runs itself had been
+  // used in it (toolRan): that tool may have done its work already.
+  const again = e.toolRan ? `. Sleutel did not ask again, because a tool that ${P.name} runs itself had already been used in it.` : ', also after trying again twice.';
+  if (e.silent != null) return `${P.name} sent nothing for ${e.silent} s${again} Choose Retry, or pick a lower effort under the message box.`;
+  if (e.dropped != null) return `The connection to ${P.name} dropped while the reply was being written (after ${e.dropped} s)${again} This mostly happens with very long thinking at Max effort or on an unstable connection. Choose Retry, or pick a lower effort under the message box.`;
   if (P.onDevice) {
     if (e.name === 'TypeError') return `Could not connect to your local model at ${S.localUrl || 'the address in Settings'}. Check that the server is running and that it lets this page connect: start Ollama with OLLAMA_ORIGINS=* or turn on “Enable CORS” in LM Studio's server settings.`;
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
