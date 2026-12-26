@@ -794,8 +794,9 @@ In the page, once the server names a release, Settings › Computer has a sectio
   there, and the model is told the devices were paused in Sleutel); **Get the Sleutel client** opens the release on
   GitHub that this server names; the last line says how the server's own updates stand (below).
 
-The page asks the server which release it names when Settings › Computer is first shown, and asks nothing about paired
-devices while it names none.
+The page asks the server which release it names when Settings › Computer or + › Computer is first shown, and asks
+nothing about paired devices while it names none. A chat that holds a device all the same (synced from a browser of
+before, or imported) then shows and sends what a page of before did: a computer whose environment is gone.
 
 A paired device is then one more computer of a chat, next to the sandboxes:
 - **+ › Computer** lists **Your paired devices** after the environments, each with a switch and a line that says what it
@@ -819,6 +820,7 @@ A paired device is then one more computer of a chat, next to the sandboxes:
   command whose private values were put back, and every later output of that device in the reply; output that looks
   encoded, also wrapped as `base64` and `xxd -p` print it or spaced out as `od`, `xxd` and `hexdump` do; output that is
   not all text) waits for **Send**. What the device's system says when it refuses something is masked as an output is.
+- A device that is no longer paired is named to the model only as refused: nothing is said of its system or shell.
 - A device switched on in a chat syncs with the chat. In another browser of the same account it is a computer of that
   chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
   computer the chat no longer has, and nothing is sent to it.

@@ -14,7 +14,7 @@ import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { closeMenu, menuEl } from '../ui/menu.js';
 import { renderModes } from '../ui/modes.js';
-import { deviceById, deviceName, deviceState, devicesNow, ensureDevices, pausedAllNow, releaseNow } from '../paired/registry.js';
+import { deviceById, deviceName, deviceState, devicesNow, ensureDevices, isDeviceKey, pausedAllNow, releaseNow } from '../paired/registry.js';
 import { forgetList, listFresh } from '../paired/api.js';
 import { openPairDialog } from '../paired/pair.js';
 import { atText, clonedLine, menuLine, untilText } from '../paired/words.js';
@@ -34,8 +34,8 @@ export function pickEnv(id) {
   if (c) { c.envId = id; if (Array.isArray(c.computers)) c.computers = [id]; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
-// A paired device (core/computers.js kindOf) is a computer of a chat as an environment is, known by its own name.
-const isDevice = k => kindOf(k) === 'device';
+// A paired device (paired/registry.js isDeviceKey) is a computer of a chat as an environment is, known by its own name.
+const isDevice = isDeviceKey;
 const nameOf = k => isDevice(k) ? deviceName(k) || 'device' : envName(computerEnv(k));
 // One message can use at most this many paired devices (design device-control 1.4); they do not count as sandboxes.
 const DEVICES_MAX = 3, TOO_MANY_DEVICES = `One message can use at most ${DEVICES_MAX} of your paired devices. Switch one off first.`;
@@ -134,8 +134,10 @@ export function openComputerMenu(refused = null) {
   drawComputerMenu(refused);
   if (known) { if (releaseNow() && !listFresh()) ensureDevices(); return; }
   const mine = menuEl;
+  // Drawn again once that is known: with the devices, or, where the server names no release, with a device key of the
+  // chat read as an environment that is gone (it was left out while that was not known).
   ensureDevices().then(() => {
-    if (!releaseNow() || !mine || menuEl !== mine || !mine.isConnected) return;
+    if ((!releaseNow() && !chatComputers(current()).some(k => kindOf(k) === 'device')) || !mine || menuEl !== mine || !mine.isConnected) return;
     const a = document.activeElement, label = mine.contains(a) ? labelOf(a) : null, top = mine.scrollTop;
     closeMenu(); drawComputerMenu(refused);
     const back = label && menuEl && [...menuEl.querySelectorAll(':scope > button')].find(b => labelOf(b) === label);

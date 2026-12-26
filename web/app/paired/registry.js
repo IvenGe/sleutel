@@ -2,6 +2,7 @@
 // release of the Sleutel client (until it does, nothing of paired devices shows and nothing asks for them, design 1.2),
 // and the devices as the server last listed them (paired/api.js keeps the list).
 import { SYNC } from '../core/sync.js';
+import { kindOf } from '../core/computers.js';
 import { renderModes } from '../ui/modes.js';
 import { clientVersion, listFresh, listNow, pairedList } from './api.js';
 
@@ -11,6 +12,11 @@ import { clientVersion, listFresh, listNow, pairedList } from './api.js';
 const AGAIN_MS = 60e3;
 let release = null, asking = null, failedAt = 0;
 export const releaseNow = () => release;
+// Whether a computer of a chat is a paired device: a device key (core/computers.js kindOf), unless this server names no
+// release of the client. Then it is read as the pages before paired devices read it, a computer whose environment is
+// gone (refused, and switched off in + › Computer): nothing of paired devices shows and no model hears of one, also in a
+// chat that holds a device key (synced from a browser of before, or imported).
+export const isDeviceKey = k => kindOf(k) === 'device' && release !== '';
 export function learnRelease() {
   if (release !== null) return Promise.resolve(release);
   if (!SYNC.on() || Date.now() - failedAt < AGAIN_MS) return Promise.resolve(null);

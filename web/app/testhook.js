@@ -28,7 +28,7 @@ import { FIT } from './sandbox/fit.js';
 import { releaseFiles } from './core/stored.js';
 import { lookUnderWay } from './ui/version.js';
 import { forgetList, pairedList } from './paired/api.js';
-import { ensureDevices } from './paired/registry.js';
+import { ensureDevices, releaseNow } from './paired/registry.js';
 
 // test hook (only when this browser has sleutel.test set)
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
@@ -42,4 +42,4 @@ try { if (window.__sl) Object.assign(window.__sl, { toggleSandbox, pickEnv, edit
 try { if (window.__sl) Object.assign(window.__sl, { claude, FIT }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { releaseFiles, lookUnderWay }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { computersOf: chatComputers, switchComputer, sandboxOffer }); } catch {}
-try { if (window.__sl) Object.assign(window.__sl, { pairedList, forgetList, ensureDevices }); } catch {}
+try { if (window.__sl) Object.assign(window.__sl, { pairedList, forgetList, ensureDevices, releaseNow }); } catch {}

@@ -131,3 +131,24 @@ test('under the mask the device names are masked alike in the enum and the text'
   // The device is told that its commands run with the real values.
   assert.ok(alone.hint.includes('\n- The privacy mask is on: on this device a command runs with the real values in place of the placeholders you write, and what it prints comes back masked.'), alone.hint);
 });
+
+// A device key of the chat that this account no longer lists (unpaired here or in another browser): the page has no
+// record of it, so the model is told no system, shell or working folder of it, only that it is no longer paired and
+// that its commands are refused (sandbox/tool.js refuses them with design 4.6's text).
+test('a device that is no longer paired: named, said to be refused, and nothing made up about it', async () => {
+  const { offerText } = await load();
+  const gone = { name: 'Old', device: { id: 'pd-3333333333333333', os: '', report: null, unpaired: true } };
+  const { names, tool, hint } = offerText([gone], CTX);
+  assert.deepStrictEqual(names, ['Old']);
+  assert.strictEqual(tool.description, 'Run a command on “Old”, a device of the user that is no longer paired with Sleutel: every command there is refused.');
+  assert.strictEqual(hint, ['# The user\'s own device',
+    'The device “Old” is no longer paired with Sleutel, so every command there is refused. Tell the user when they ask for something to be done there: they can pair it again, or switch it off in the Computer menu (the + button).'].join('\n'));
+  // Among other computers: its section says the same, and nothing else.
+  const many = offerText([computer(null), gone], CTX).hint;
+  assert.ok(many.endsWith(['## Device “Old” (no longer paired)', '- It is no longer paired with Sleutel: every command there is refused.'].join('\n')), many);
+  for (const t of [tool.description, hint, many.slice(many.indexOf('## Device'))]) assert.doesNotMatch(t, /unknown system|its shell|~\/Sleutel|%USERPROFILE%/);
+  // Under the mask its name is masked as any device's name.
+  const masked = offerText([{ ...gone, name: 'Ondrel\'s old laptop' }], { ...CTX, masked: true, mask: t => t.replace(/Ondrel/g, '⟦NAME-1⟧') });
+  assert.doesNotMatch(masked.hint + masked.tool.description, /Ondrel/);
+  assert.match(masked.tool.description, /^Run a command on “⟦NAME-1⟧'s old laptop”, a device of the user that is no longer paired/);
+});

@@ -3,7 +3,8 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { kindOf, usedIn } from '../core/computers.js';
+import { usedIn } from '../core/computers.js';
+import { deviceState, isDeviceKey } from '../paired/registry.js';
 import { toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
@@ -22,9 +23,10 @@ export const termBoxes = new Set();
 // The computers of a chat a terminal can be opened on: those switched on for its next message, then those its commands
 // ran on before (core/computers.js usedIn), in that order. With more than one, the terminal of the chat is a choice. A
 // paired device has no terminal here (yet): it is never one, so that it is never read as the default sandbox.
-export const chatTerminals = chat => chat ? [...new Set([...chatComputers(chat), ...usedIn(chat)])].filter(k => kindOf(k) !== 'device') : [];
+export const chatTerminals = chat => chat ? [...new Set([...chatComputers(chat), ...usedIn(chat)])].filter(k => !isDeviceKey(k)) : [];
 const GONE = 'The environment of this chat no longer exists. Pick another one first.';
 const DEVICES_ONLY = 'The commands of this chat run on your paired device, which has no terminal in Sleutel. Switch on a sandbox in + › Computer to use the terminal.';
+const UNPAIRED_ONLY = 'The device of this chat is no longer paired. Switch on a sandbox in + › Computer to use the terminal.';
 // The terminal of the open chat, as + › Computer › Terminal and / open it: with one computer that of its main computer,
 // refused as before when its environment is gone (it would otherwise open the default one); with several, the choice of
 // a computer (opened from back, a menu of its own, or else from the + menu). A chat whose main computer is a paired
@@ -32,8 +34,8 @@ const DEVICES_ONLY = 'The commands of this chat run on your paired device, which
 export function chatTerminal(chat, back) {
   const keys = chatTerminals(chat), main = chat ? chatComputers(chat).slice(-1)[0] : undefined;
   if (SYNC.on() && keys.length > 1) { terminalMenu(chat, back); return; }
-  if (kindOf(main) === 'device') {
-    if (!keys.length) { toast(DEVICES_ONLY); return; }
+  if (isDeviceKey(main)) {
+    if (!keys.length) { toast(deviceState(main) === 'unpaired' ? UNPAIRED_ONLY : DEVICES_ONLY); return; }
     if (SYNC.on() && computerGone(keys[0])) { toast(GONE); return; }
     openTerminal(computerEnv(keys[0]), chat); return;
   }

@@ -46,10 +46,15 @@ export function termsSaid(d, until = t => new Date(t).toISOString()) {
 // holds the real files: the model works with the placeholders all the same.
 const MASK_LINE = '- The privacy mask is on: on this device a command runs with the real values in place of the placeholders you write, and what it prints comes back masked.';
 
+// A device key of the chat that this account no longer lists (sandbox/tool.js offers it only as the one computer left,
+// so that the model hears the refusal of §4.6): the page has no record of it, so nothing is said of its system, its
+// shell or where its commands start, only that they are refused.
+const UNPAIRED = d => !!(d && d.unpaired);
 // The tool when the one computer of a reply is a device (§4.1).
 export function deviceTool(name, d) {
   return { name: RUN_TOOL.name,
-    description: `Run a command on “${name}”, the user's own ${what(d)} (${osOf(d)}, ${shellOf(d)}), and get back its output and exit code. The user may be asked on the device first.`,
+    description: UNPAIRED(d) ? `Run a command on “${name}”, a device of the user that is no longer paired with Sleutel: every command there is refused.`
+      : `Run a command on “${name}”, the user's own ${what(d)} (${osOf(d)}, ${shellOf(d)}), and get back its output and exit code. The user may be asked on the device first.`,
     parameters: { type: 'object', properties: { command: { type: 'string', description: 'The command or script to run.' }, timeout_seconds: RUN_TOOL.parameters.properties.timeout_seconds },
       required: ['command'] } };
 }
@@ -57,6 +62,7 @@ export function deviceTool(name, d) {
 // until(t), how the end of a standing grant is written.
 export function oneDeviceHint(c, ctx) {
   const d = c.device, it = what(d);
+  if (UNPAIRED(d)) return ['# The user\'s own device', `The device “${c.name}” is no longer paired with Sleutel, so every command there is refused. Tell the user when they ask for something to be done there: they can pair it again, or switch it off in the Computer menu (the + button).`].join('\n');
   return ['# The user\'s own device',
     `You can run commands with the run_command tool on “${c.name}”, the user's own ${it} (${osOf(d)}), not a sandbox. ${runs(d)}, starting in ${workdirOf(d)}; they can reach ${reach(d)}, so do only what the user asked.`,
     '- The user may be asked on the device before a command runs. When they do not allow it, do not try the same thing in another way: go on without it, or ask them what they would like instead. When nobody answers, say so.',
@@ -71,6 +77,7 @@ export function oneDeviceHint(c, ctx) {
 // The section of a device among several computers (§4.2), under the name the model knows it by.
 function deviceLines(c, name, ctx) {
   const d = c.device, terms = termsSaid(d, ctx.until);
+  if (UNPAIRED(d)) return [`## Device “${name}” (no longer paired)`, '- It is no longer paired with Sleutel: every command there is refused.'];
   return [`## Device “${name}” (the user's own ${what(d)}, ${osOf(d)})`,
     `- ${runs(d)}, starting in ${workdirOf(d)}, and can reach ${reach(d)}.`,
     '- The user may be asked on the device before anything runs there; when they do not allow it, do not try it in another way.',

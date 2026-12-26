@@ -534,3 +534,23 @@ test('Pause all paired devices while the device asks: the step and the model say
   assert.equal(results()[0], 'Not done: the user paused all their devices in Sleutel\'s settings.');
   assert.equal((await steps())[0].exit, 'All your paired devices are paused in Sleutel\'s settings');
 });
+
+test('a chat whose one computer is a device that was unpaired: the model is told nothing made up about it, and the terminal says why', async () => {
+  const old = await paired({ name: 'Gone', os: 'linux' });
+  await newChat([old.id]);
+  await ask('say: before');
+  assert.equal((await api('POST', '/paired/unpair', { id: old.id })).status, 200);
+  const was = acts.length, from = sent().length;
+  rounds([{ tools: [run('ls')] }]);
+  await ask('list it there');
+  const mine = sent().slice(from);
+  assert.equal(toolOf(mine[0]).description, 'Run a command on “Gone”, a device of the user that is no longer paired with Sleutel: every command there is refused.');
+  assert.match(told(mine[0]), /\n# The user's own device\nThe device “Gone” is no longer paired with Sleutel, so every command there is refused\./);
+  assert.doesNotMatch(told(mine[0]) + toolOf(mine[0]).description, /unknown system|its shell|~\/Sleutel/);
+  assert.equal(results()[0], 'Not done: the device “Gone” was unpaired.');
+  assert.equal(acts.length, was, 'nothing is sent');
+  await computerMenu();
+  await page.locator('.menu button', { hasText: 'Terminal' }).first().click();
+  await toast(/^The device of this chat is no longer paired\. Switch on a sandbox in \+ › Computer to use the terminal\.$/);
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+});

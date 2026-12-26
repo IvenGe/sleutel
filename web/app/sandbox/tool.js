@@ -17,7 +17,7 @@ import { PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText } from '../paired/hint.js';
-import { deviceById, deviceName, deviceState, ensureDevices } from '../paired/registry.js';
+import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
 import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf } from '../paired/run.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
@@ -32,7 +32,7 @@ export { RUN_TOOL } from './hint.js';
 /* ---- what a reply is offered ---- */
 // The environment of a computer (core/computers.js envKey): null for Default, and null too when it was deleted.
 const envOfKey = k => kindOf(k) === 'device' ? null : envKey(k) ? envById(envKey(k)) : null;
-const isDevice = k => kindOf(k) === 'device';
+const isDevice = isDeviceKey;
 // A paired device can be offered while this account lists it (or the list has not come yet: its run asks again).
 const deviceCan = k => ['paired', 'unknown'].includes(deviceState(k));
 // A computer the chat used before, by the name of its environment, or by the name its steps kept when that is gone. A
@@ -60,7 +60,7 @@ function offerNow(chat, prov, masking) {
   if (!keys.length) return null;
   const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
-  const list = keys.map((k, i) => isDevice(k) ? { name: raw[i], device: deviceById(k) || { id: k, os: '', report: null } } : { e: envs[i], name: raw[i], net: envNet(envs[i]), keys: secretNames(envs[i], sbxNew()) });
+  const list = keys.map((k, i) => isDevice(k) ? { name: raw[i], device: deviceById(k) || { id: k, os: '', report: null, unpaired: deviceState(k) === 'unpaired' } } : { e: envs[i], name: raw[i], net: envNet(envs[i]), keys: secretNames(envs[i], sbxNew()) });
   const { names, tool, hint } = offerText(list,
     { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov), earlier, mask: masking ? t => maskText(chat, t) : null, until: untilText });
   return { keys, main: keys[keys.length - 1], tool, tools: [tool], hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0,
