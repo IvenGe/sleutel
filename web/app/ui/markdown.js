@@ -1,12 +1,13 @@
-// Turns the text of a reply into what is shown: Markdown to safe HTML, formulas, code blocks, files in a reply.
+// Turns the text of a reply into what is shown: Markdown to safe HTML, formulas, tables, code blocks, files in a reply.
 import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
 import { on } from '../core/events.js';
 import { current } from '../core/chats.js';
 import { toast } from './toast.js';
-import { parseCsv } from '../files/xlsx.js';
-import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
+import { parseCsv, sheetsToXlsx } from '../files/xlsx.js';
+import { tsvOf } from '../files/cells.js';
+import { copyText, KIND_OF, KINDS, saveAs, saveFile, slug } from '../files/save.js';
 import { loadScript, loadStyle } from '../files/libs.js';
 import { fileOf, parseInfo } from './block-names.js';
 import { mathOut } from './math.js';
@@ -84,11 +85,13 @@ if (window.marked) marked.use({ renderer: {
 // about 10 MB at most (mostly strings of one byte a character), however many chats are opened. That holds a coding chat
 // of some 400 replies with two blocks of 30 lines each (highlighted HTML is some 4.5 times its code), or a chat of 2,000
 // short messages. The HTML KaTeX makes of a formula (some 2 to 3 KB) is kept by its TeX as well, so that a text drawn
-// anew while it is written, or one whose HTML went, draws its formulas from there: with it, about 14 MB at most. KaTeX
-// makes a reply of formulas larger, so the HTML kept holds some 80 replies of 20 formulas each; a larger chat finds
-// the part that was kept, as a coding chat larger than what is kept does. A draw is one round of the caches
-// (core/bounded.js): the thread is drawn in order, at once, and a chat larger than what is kept still finds, on each
-// redraw, the part that was kept, and only the rest is made again.
+// anew while it is written, or one whose HTML went, draws its formulas from there. That HTML is mostly characters
+// outside Latin-1, which a string holds at two bytes each, and it is kept twice (in the HTML of its text and by its
+// TeX): with it, about 20 MB at most (measured: 13.5 MB for the HTML of texts and formulas at their bounds, with the
+// highlighted code on top). KaTeX makes a reply of formulas larger, so the HTML kept holds some 80 replies of 20
+// formulas each; a larger chat finds the part that was kept, as a coding chat larger than what is kept does. A draw is
+// one round of the caches (core/bounded.js): the thread is drawn in order, at once, and a chat larger than what is kept
+// still finds, on each redraw, the part that was kept, and only the rest is made again.
 let draws = 0, drawing = false;
 // A round lasts as long as the code that draws runs (the thread is drawn in one go), and ends before anything else runs.
 const draw = () => { if (!drawing) { drawing = true; draws++; queueMicrotask(() => { drawing = false; }); } return draws; };
@@ -116,7 +119,9 @@ const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.pri
 // what is kept of one does not depend on the order.
 const KATEX_JS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js';
 const KATEX_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css';
-const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml' });
+// A command that trust: false does not run shows as its source in the page's own colour of an error, which reads on
+// both themes (KaTeX's own, #cc0000, is 2.95:1 against a reply on the dark one).
+const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml', errorColor: 'var(--danger)' });
 // A text with more formulas shows the rest as written: drawing them all would hold the page up. So does a text whose
 // formulas make more than MAX_MADE characters of HTML: KaTeX makes some 100 to 150 times as much HTML as TeX (a matrix
 // of 35 by 35 is 8,600 characters and 1 MB of HTML, and 30 of them in a reply were 30 MB, made again at each draw of
@@ -211,9 +216,10 @@ const nonceOf = () => String.fromCharCode(...crypto.getRandomValues(new Uint8Arr
 // on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
 // next time it is drawn. keepMath: what KaTeX makes of its formulas is kept (not for a private chat), also while it is
 // written. formulas: drawn by KaTeX; without, each shows as written in a code span (a file that needs nothing from
-// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: the
-// text is still being written, and a formula that has begun but not ended yet shows as written so far (ui/math.js),
-// rather than as what Markdown would make of the half of it that came: such a text is never kept.
+// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: true
+// while the text is still being written, 'cut' when it was cut off while it was: a formula that has begun but not
+// ended shows as written so far (ui/math.js), rather than as what Markdown would make of the half of it that came. Only
+// while more can come (true) does the pass also wait for what comes next. Such a text is never kept.
 export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true, open = false } = {}) {
   if (open) keep = false;
   if (window.marked && purifies()) {
@@ -236,10 +242,84 @@ export function mdToHtml(text, { pictures = false, keep = false, keepMath = fals
     return part.split(/\n{2,}/).filter(p => p.trim()).map(p => '<p>' + p.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>') + '</p>').join('');
   }).join('');
 }
-const wrapTables = root => root.querySelectorAll('table').forEach(t => { const w = el('div', 'table-wrap'); t.replaceWith(w); w.appendChild(t); });
-// A button in the row above a block. d: { label, icon, title, run(button), cls }.
+
+/* ---- tables ---- */
+// Each table of a text stands in a box that scrolls sideways where it is wider than the text. In a finished reply (bar:
+// { ctx }) the box holds a bar above it as well, to take the table along: a table in a cell of another is part of that
+// one, and a table of a document card has the card's own Download, so neither gets one. A reply that is still being
+// written gets none: its next piece draws it anew. The markup has no ids, so that a text drawn again is the same HTML.
+function wrapTables(root, bar) {
+  let n = 0;
+  root.querySelectorAll('table').forEach(t => {
+    const outer = t.parentElement.closest('table'), w = el('div', 'table-wrap');
+    t.replaceWith(w); w.appendChild(t);
+    if (!bar || (outer && root.contains(outer))) return;
+    const box = el('div', 'table-box'); w.replaceWith(box); box.append(tableBar(t, box, ++n, bar.ctx), w);
+  });
+}
+// The bar: Copy, as tab-separated text that a spreadsheet takes in as the table (a selection loses the columns), and
+// Download as Excel, the table as a sheet of its own. n is the number of the table among the bars of the text.
+function tableBar(table, box, n, ctx) {
+  const bar = el('div', 'table-bar');
+  bar.append(
+    toolButton({ label: 'Copy', name: 'Copy table', icon: I.copy, title: 'Copy the table as tab-separated text, to paste into a spreadsheet',
+      run: b => copyText(tsvOf(rowsOf(table)), b, 'Copy') }),
+    toolButton({ label: 'Download as Excel', icon: I.down, title: 'Download the table as an Excel file', run: () => tableToExcel(table, box, n, ctx) }));
+  return bar;
+}
+// The file is named by the chat and the number of the table; its sheet by the heading right above the table, read as
+// Download reply > Excel workbook reads it (files/xlsx.js), or else by the number. The chat is read at the click: a
+// chat that was named after its first reply has its name by then.
+async function tableToExcel(table, box, n, ctx) {
+  const chat = (ctx && ctx.chat) || current(), file = `${slug(chat && chat.title)}-table-${n}.xlsx`, h = box.previousElementSibling;
+  const name = (h && /^H[1-6]$/.test(h.nodeName) ? textOf(h).trim().replace(/^sheet\s*[:\-]?\s*/i, '') : '') || `Table ${n}`;
+  toast(`Making ${file}…`);
+  try { saveFile(file, await sheetsToXlsx([{ name, rows: rowsOf(table) }])); toast(`${file} downloaded`); }
+  catch (e) {
+    console.error(e);
+    toast(e && e.message === 'load' ? 'The Excel converter could not load. Check your internet connection and try again.' : 'The Excel file could not be made from this table.');
+  }
+}
+// The rows of a table as the text of their cells: its own rows, not those of a table in one of its cells. A cell that
+// spans columns is followed by empty ones, so that the cells after it stay in their columns; one that spans rows is
+// not repeated. No row is longer than a sheet is wide (16,384 columns), so the file stays one a spreadsheet opens.
+const rowsOf = table => [...table.rows].map(r => [...r.cells].flatMap(c => [textOf(c).trim(), ...Array(Math.max(0, c.colSpan - 1)).fill('')]).slice(0, 16384));
+// The text of a cell (or a heading) as the person reads it: a line break as a new line, a formula as it was written
+// (a drawn one holds that in data-math, which only this page sets: the sanitizer keeps no data- attribute of a reply),
+// a picture as its words, a button that stands in for one (Load picture) as nothing, and each block on a line of its
+// own. What the reply hid (the hidden attribute) or what the browser does not show (the parentheses of a ruby, a
+// datalist, what a closed details holds besides its summary) is left out: it would go into the spreadsheet unseen,
+// and could make a formula of what shows (=B1*100 hidden before a 5). The table is on the page when it is read (a
+// click on its bar), so the browser says what it shows.
+const BLOCKS = new Set(['P', 'DIV', 'UL', 'OL', 'LI', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'DL', 'DT', 'DD', 'TABLE', 'CAPTION',
+  'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'FIGURE', 'FIGCAPTION', 'DETAILS', 'SUMMARY', 'SECTION', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'NAV', 'ADDRESS']);
+function textOf(node) {
+  let out = '';
+  const line = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+  for (const c of node.childNodes) {
+    if (c.nodeType === Node.TEXT_NODE) { if (!out.endsWith('\n') || c.data.trim()) out += c.data; }
+    else if (c.nodeType !== Node.ELEMENT_NODE || c.nodeName === 'BUTTON' || c.hidden || (c.isConnected && c.checkVisibility && !c.checkVisibility())) continue;
+    else if (c.nodeName === 'BR') out += '\n';
+    else if (c.nodeName === 'DETAILS' && !c.open) { const s = [...c.children].find(x => x.nodeName === 'SUMMARY'); line(); if (s) out += textOf(s); line(); }
+    else if (c.hasAttribute('data-math')) out += c.getAttribute('data-math');
+    else if (c.nodeName === 'IMG') out += c.getAttribute('alt') || '';
+    else if (BLOCKS.has(c.nodeName)) { line(); out += textOf(c); line(); }
+    else out += textOf(c);
+  }
+  return out;
+}
+
+// A table or a block of a reply can stand in a link of the reply (an <a href> around it, which the sanitizer keeps): a
+// click on a button the page put there (the bar of a table, the tools of a block, Load picture, Run, Preview) is the
+// button's, not the link's, which would open the address the reply chose (under the privacy mask, with the real names
+// put back). A middle click too. The page puts no button in a link of its own.
+const inReplyLink = t => { const b = t instanceof Element && t.closest('button'); return !!b && !!b.closest('.prose a[href]'); };
+for (const type of ['click', 'auxclick']) document.addEventListener(type, e => { if (inReplyLink(e.target)) e.preventDefault(); }, true);
+// A button in the row above a block. d: { label, icon, title, run(button), cls, name }. name: what a screen reader
+// calls it, where its words alone say less (Copy, above a table, is Copy table).
 function toolButton(d) {
   const b = el('button', d.cls || 'code-copy', d.icon + `<span>${d.label}</span>`); b.type = 'button'; if (d.title) b.title = d.title;
+  if (d.name) b.setAttribute('aria-label', d.name);
   b.addEventListener('click', () => d.run(b));
   return b;
 }
@@ -263,7 +343,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final || (cutOff(b.ctx) && 'cut') });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -299,13 +379,18 @@ function highlighted(lang, raw, keep) {
   if (keep) litCode.set(key, html);
   return html;
 }
+// A reply that was cut off (stopped, broken off by an error, at the length limit or by a refusal, or interrupted when
+// the page closed) ends where it was cut: a formula it had begun shows as written so far, as it did while it was
+// written, rather than as what Markdown makes of its half (\, as , and \{ as {). It is 'cut', not still being written:
+// no more of it comes, so a $ that ends it closes its formula and a lone backtick in it is text, as in a finished reply.
+const cutOff = ctx => { const m = ctx && ctx.m; return !!m && !!(m.stopped || m.error || m.unfinished || m.stopReason === 'max_tokens' || m.stopReason === 'refusal'); };
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
   const keep = keeps(ctx);
   mathWaited = false;
-  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final });
-  wrapTables(target);
+  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final || (cutOff(ctx) && 'cut') });
+  wrapTables(target, final ? { ctx } : null);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
     const code = pre.querySelector('code'); if (!code) return;
@@ -387,6 +472,8 @@ function copyFormulas(e) {
   if (!touched) return;
   box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
   box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
+  // Nor the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
+  box.querySelectorAll('.table-bar').forEach(x => x.remove());
   const html = box.innerHTML;
   // innerText reads the copy as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is
   // on the page for that moment, where nobody sees or reaches it.

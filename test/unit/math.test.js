@@ -113,6 +113,18 @@ test('while a reply is written, a formula without its end yet is one partial for
   for (const text of ['the area is $$\\int_0^', 'so \\[a +', 'so \\(a']) assert.deepEqual(mathOut(text, T), { text, items: [] }, text);
 });
 
+// Found by a checker: while a reply is written, a piece can end right after the second $ of money ($5/$ before the 10
+// of $5/$10 comes). That $ looked like the end of a formula, so the piece showed a formula of 5/ until the next one.
+// A $ that ends a text still being written closes nothing yet: a digit may come next.
+test('while a reply is written, a $ that ends the text closes no formula yet', async () => {
+  const { mathOut } = await load();
+  const open = text => mathOut(text, T, { open: true });
+  for (const text of ['It costs $5/$', 'It costs $5-$', 'Pick $5,$', 'between $5 and$', 'so $x$']) assert.deepEqual(open(text), { text, items: [] }, text);
+  assert.deepEqual(open('so $x$ and'), { text: 'so @0@ and', items: [item('x', false, '$x$')] }, 'once more has come, it is a formula');
+  assert.deepEqual(open('It costs $5/$1'), { text: 'It costs $5/$1', items: [] }, 'and money stays money');
+  assert.deepEqual(mathOut('so $x$', T), { text: 'so @0@', items: [item('x', false, '$x$')] }, 'a finished reply that ends in a formula has it');
+});
+
 // A code span whose end has not come yet is code that is being written: what comes after its backticks is no formula
 // until it is closed (`echo $$` would show a formula of nothing for a moment, `\(\d+\)` a formula).
 test('while a reply is written, nothing after a code span that is not closed yet is a formula', async () => {
@@ -123,6 +135,23 @@ test('while a reply is written, nothing after a code span that is not closed yet
   assert.deepEqual(open('`a` and $$b'), { text: '`a` and @0@', items: [{ tex: 'b', display: true, source: '$$b', partial: true }] }, 'a closed code span is code');
   assert.deepEqual(open('a `b\n\n$$c'), { text: 'a `b\n\n@0@', items: [{ tex: 'c', display: true, source: '$$c', partial: true }] }, 'after a blank line no end can make it code');
   assert.deepEqual(mathOut('a lone ` then $$x$$', T), { text: 'a lone ` then @0@', items: [item('x', true, '$$x$$')] }, 'in a finished reply a lone backtick is text');
+});
+
+// Found by a checker: a reply that was cut off (stopped, broken off by an error, at the length limit) was read as one
+// still being written, also by the two rules that wait for more: a $ that ended it closed nothing, and nothing after a
+// lone backtick in its prose was a formula. No more of it comes, so those formulas went through Markdown, which ate
+// their backslashes ('The set is ${x}$'). With open: 'cut' only a formula it had begun shows as written so far.
+test('a text that was cut off reads as a finished one, but for a formula it had begun', async () => {
+  const { mathOut } = await load();
+  const cut = text => mathOut(text, T, { open: 'cut' });
+  assert.deepEqual(cut('The set is $\\{x\\}$'), { text: 'The set is @0@', items: [item('\\{x\\}', false, '$\\{x\\}$')] }, 'a $ that ends it closes its formula');
+  assert.deepEqual(cut('Press the ` key, then $\\{x\\}$ and $\\|v\\|$ more.'), { text: 'Press the ` key, then @0@ and @1@ more.',
+    items: [item('\\{x\\}', false, '$\\{x\\}$'), item('\\|v\\|', false, '$\\|v\\|$')] }, 'a lone backtick is text');
+  for (const text of ['so $x$', 'price $5 and', 'It costs $5 and $10', 'run `echo $x$` and $y$', 'a lone ` then $$x$$', 'so $$a\n\nb'])
+    assert.deepEqual(cut(text), mathOut(text, T), text);
+  assert.deepEqual(cut('the area is $$\\int_0^'), { text: 'the area is @0@', items: [{ tex: '\\int_0^', display: true, source: '$$\\int_0^', partial: true }] }, 'a half formula as written so far');
+  assert.deepEqual(cut('so \\[a +'), { text: 'so @0@', items: [{ tex: 'a +', display: true, source: '\\[a +', partial: true }] });
+  assert.deepEqual(cut('so \\(a'), { text: 'so @0@', items: [{ tex: 'a', display: false, source: '\\(a', partial: true }] });
 });
 
 test('a formula of more than 10,000 characters is marked long', async () => {

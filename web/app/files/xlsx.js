@@ -29,9 +29,12 @@ function sheetsFrom(text, lang, title) {
   });
   return sheets.length ? sheets : [{ name: title || 'Sheet1', rows: parseCsv(text) }];
 }
-export async function toXlsx(text, title, lang) {
+export async function toXlsx(text, title, lang) { return sheetsToXlsx(sheetsFrom(text, lang, title)); }
+// Sheets ([{ name, rows: [[the text of each cell]] }]) as an Excel workbook: also the one table of a reply's table bar
+// (ui/markdown.js). Each name is made one a sheet can have, and one of its own.
+export async function sheetsToXlsx(sheets) {
   if (!window.JSZip) throw new Error('load');
-  const sheets = sheetsFrom(text, lang, title), names = new Set();
+  const names = new Set();
   sheets.forEach((sh, i) => { let n = (sh.name || '').replace(/[\[\]:*?\/\\]/g, ' ').replace(/\s+/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || `Sheet${i + 1}`; while (names.has(n.toLowerCase())) n = n.slice(0, 27) + ` ${i + 1}`; names.add(n.toLowerCase()); sh.name = n; });
   const col = i => { let n = ''; for (i++; i > 0; i = Math.floor((i - 1) / 26)) n = String.fromCharCode(65 + (i - 1) % 26) + n; return n; };
   const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';

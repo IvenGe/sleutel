@@ -95,7 +95,7 @@ test('a picture in a reply is fetched only after a click on Load picture from <h
   await sleep(1200);
   const early = seen.slice(from).filter(r => /leak-|pictures\.example\.org/.test(r.url)).map(r => r.url);
   assert.deepEqual(early, [], 'no picture was fetched before a click');
-  const buttons = await prose(p => [...p.querySelectorAll('button')].map(b => [b.querySelector('.pic-what').textContent, b.title]));
+  const buttons = await prose(p => [...p.querySelectorAll('button.pic-load')].map(b => [b.querySelector('.pic-what').textContent, b.title]));
   assert.deepEqual(buttons.sort(), [[`Load picture from ${own}`, `${u}leak-picture.png?d=secret-picture`], [`Load picture from ${own}`, `a cat\n${u}leak-md.png?d=secret-md`],
     ['Load picture from pictures.example.org', 'remote cat\nhttps://pictures.example.org/p.png']].sort());
   assert.equal(await prose(p => p.querySelectorAll('img[src]').length), 0, 'no picture is drawn before a click');
