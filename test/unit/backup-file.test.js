@@ -714,6 +714,30 @@ test('planRestore: a project not here is added with its files, one here gets the
 
 /* ---- what the summary and the result say (note 16) ---- */
 
+// Seen failing before the cure (1e2e748): there was no such rule, and the entries a delete left in the server's trash
+// stayed next to the chats a restore put back on their ids (Deleted chats listed both, and its Restore made a second chat).
+test('saysNoMore: the version a delete left in the trash says nothing the chat put back here does not, or it is a way back to more', async () => {
+  const { saysNoMore } = await load();
+  const said = t => ({ role: 'user', content: [{ type: 'text', text: t }] });
+  const answer = (t, versions) => ({ role: 'assistant', content: [{ type: 'text', text: t }], ...(versions ? { versions, vi: 0 } : {}) });
+  const file = (name, how) => ({ role: 'user', content: [how === 'stored' ? { type: 'text', fileName: name, text: '<file …>', stored: { fid: 'F'.repeat(22) } } : { type: 'image', fileName: name, source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] });
+  const here = { id: 'c-roses-0001', title: 'Roses', messages: [file('rose.png', 'inline'), said('Roses?'), answer('Sun.', [[answer('Shade.')]])] };
+  // The same, its picture on the server there and in the chat here, its title another, a project left: nothing more.
+  assert.strictEqual(saysNoMore({ ...copy(here), title: 'Old title', messages: [file('rose.png', 'stored'), said('Roses?'), answer('Sun.', [[answer('Shade.')]])] }, here), true);
+  // Fewer messages, or fewer versions of an answer: nothing more either.
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [file('rose.png'), said('Roses?')] }, here), true);
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [file('rose.png'), said('Roses?'), answer('Sun.')] }, here), true);
+  // More: a message after, another answer, a version the chat here lacks, a file of another name.
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [...copy(here.messages), said('And tulips?')] }, here), false);
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [file('rose.png'), said('Roses?'), answer('Rain.')] }, here), false);
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [file('rose.png'), said('Roses?'), answer('Sun.', [[answer('Shade.')], [answer('Wind.')]])] }, here), false);
+  assert.strictEqual(saysNoMore({ id: here.id, messages: [file('tulip.png'), said('Roses?')] }, here), false);
+  // Not the same chat, or not a chat.
+  assert.strictEqual(saysNoMore({ ...copy(here), id: 'c-other-0001' }, here), false);
+  for (const was of [null, 'x', [], {}, { id: here.id }, { id: here.id, messages: 'x' }]) assert.strictEqual(saysNoMore(was, here), false, JSON.stringify(was));
+  assert.strictEqual(saysNoMore(copy(here), { id: here.id }), false);
+});
+
 test('summaryOf says what a restore will do, group by group, and that nothing changes before Restore', async () => {
   const { summaryOf, madeWords } = await load();
   const at = new Date(2026, 11, 26, 14, 5).getTime();

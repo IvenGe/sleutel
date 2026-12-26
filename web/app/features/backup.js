@@ -11,7 +11,7 @@ import { bytesToB64, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } 
 import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
 import { accountOf, allBlocks, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, projectFolderOf,
-  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
+  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
 import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
@@ -473,4 +473,35 @@ async function applyRestore(j, v) {
   if (stopped) { toast(WHY.lockedStop); return; }
   renderAll();
   toast(resultLine(done));
+  const back = plan.chats.filter(x => x.action === 'add' && changed.includes(x.id)).map(x => x.id);
+  if (back.length) tidyTrash(back).catch(e => console.error(e));
+}
+// A chat a restore put back on its own id may still be in the server's trash (Deleted chats), from the delete it came
+// back from: Deleted chats would list it next to the chat itself, and its Restore there would make a second chat, whose
+// files went with that delete. So, once the server has every chat of this page (rounds of sync, a minute at most: Deleted
+// chats' own Restore takes the entry away once the server has the chat too), each entry of those ids is opened, and one
+// that says nothing the chat here does not (core/backup-file.js saysNoMore) goes from the trash, as after a Restore
+// there. One that says more (a version deleted after the backup was made) stays: it is the way back to what the backup
+// lacks. Nothing here changes; locked meanwhile, or a request that fails, and the trash stays as it is.
+async function tidyTrash(ids) {
+  for (let i = 0; ; i++) {
+    if (!SYNC.on() || locked()) return;
+    await SYNC.push().catch(() => {});
+    if (locked()) return;
+    if (SYNC.status().unsent.chats === 0) break;
+    if (i >= 5) return;
+    await new Promise(r => setTimeout(r, 10000));
+  }
+  let list;
+  try { const r = await SYNC.api('GET', '/v2/trash'); list = r && Array.isArray(r.items) ? r.items : []; } catch { return; }
+  const gone = [];
+  for (const e of list.filter(x => x && typeof x.tid === 'string' && ids.includes(x.id))) {
+    let item = null;
+    try { const r = await SYNC.api('POST', '/v2/trash/fetch', { tids: [e.tid] }); item = (r && Array.isArray(r.items) ? r.items : []).find(x => x && x.tid === e.tid) || null; } catch { /* it stays */ }
+    const was = item && item.data && typeof item.data === 'object' ? await SYNC.open(item.data) : null;
+    if (locked()) return;
+    const here = app.chats.find(c => c.id === e.id);
+    if (here && !here._slim && !here.private && saysNoMore(was, here)) gone.push(e.tid);
+  }
+  if (gone.length) await SYNC.api('POST', '/v2/trash/drop', { tids: gone }).catch(() => {});
 }

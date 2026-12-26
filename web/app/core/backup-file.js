@@ -510,6 +510,17 @@ export function planRestore(backup, here) {
   return { chats, projects };
 }
 
+// Whether a chat of the server's trash (was: the version a delete left there, opened) says nothing that the chat here of
+// its id does not: each of its messages is at its place here, saying the same (seenOf), with the versions of its answers
+// before any the chat here has more. A restore put the chat here back on that id; such an entry is then only a second
+// way to a chat that is back (features/backup.js takes it from the trash). One that says more, a version deleted after
+// the backup was made, is a way back to what the backup lacks: false.
+export function saysNoMore(was, here) {
+  if (!isObj(was) || !isObj(here) || !isText(was.id) || was.id !== here.id || !Array.isArray(was.messages) || !Array.isArray(here.messages)) return false;
+  const tails = m => (isObj(m) && Array.isArray(m.versions) ? m.versions : []).map(t => JSON.stringify(Array.isArray(t) ? t.map(seenOf) : []));
+  return startsWith(here.messages.map(seenOf), was.messages.map(seenOf)) && was.messages.every((m, i) => startsWith(tails(here.messages[i]), tails(m)));
+}
+
 /* ---- what the summary and the result say ---- */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const two = n => String(n).padStart(2, '0');

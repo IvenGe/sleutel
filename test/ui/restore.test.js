@@ -166,6 +166,9 @@ test('a backup restored after Delete all chats and the delete of the project giv
   assert.equal(files0[picChat]['photo.png'], PHOTO.toString('base64'));
   assert.equal(files0[CHATS.memo]['report.docx'], REPORT);
   zip = await backup();
+  // Plain talk goes on after the backup: the version its delete leaves in the server's trash says more than the backup.
+  await ui.sl(([id, m]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.messages.push(m); c.updatedAt = Date.now(); sl.saveChats(); }, [CHATS.plain, said('And the tulips?')]);
+  await settled();
 
   // The project goes (its Undo over), then every chat; the server takes it all, and the photo leaves it.
   await closeSettings();
@@ -230,6 +233,18 @@ test('a backup restored after Delete all chats and the delete of the project giv
   assert.ok(told.some(t => /^Restored: /.test(t)), told.join(' | '));
   assert.ok(told.includes('Restoring your backup: 2 of 2 files put on the Sleutel server…'), 'how far it is, while files go to the server: ' + told.join(' | '));
   for (const t of told) assert.doesNotMatch(t, /deleted on another device/, t);
+  // The server kept the deleted chats in its trash (Deleted chats). Of the chats back on their ids, an entry that says
+  // nothing the chat does not goes from it, as after a Restore in Deleted chats: listed next to the chat, its Restore there
+  // made a second one, whose files had gone with the delete. Plain talk's says more (its message after the backup): it
+  // stays, the way back to that message. Seen failing before the cure (1e2e748): Deleted chats listed all four.
+  const inTrash = async () => ((await direct('GET', '/v2/trash')).json.items || []).map(e => e.id).filter(id => said0.some(c => c.id === id));
+  await until('the trash without the chats that are back', async () => (await inTrash()).every(id => id === CHATS.plain), 90000);
+  assert.deepEqual(await inTrash(), [CHATS.plain]);
+  await ui.sl(() => window.__sl.openSettingsTab('data'));
+  await page.click('#trashShow');
+  await page.waitForSelector('#panel[open] #trashBox[data-state="ready"]', { timeout: 30000 });
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#trashBox .pn-row')].filter(r => !r.hidden).map(r => r.querySelector('.pn-main > b').textContent)), ['Plain talk']);
+  await ui.sl(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); });
 
   // After a reload, and on another device of the account.
   await ui.reload();
