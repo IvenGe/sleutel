@@ -1382,3 +1382,15 @@ Thu Dec  3 16:34:14 UTC 2026
 - Device 2b RUNNING: wf_6f8315c0-bec (task w950k1fcw) on pkg-device-page from c591299.
 - Plans RUNNING: wf_6c7461c4-555 (task wp1fq955u): SEND, SANDBOX-AFTER, COMPOSER, BACKUP, SMALL-SERVER, one at a time (plan + check), plans in result; notes in ux/build/<id>/plan/.
 - TODO: Go flake clients/desktop/internal/agent TestAProgramThatEndsItsCommandsSentinelPausesTheClient (LeftRunning 2 once).
+
+## 2026-12-26 device 2b + UX-B merged (not yet on main), SEND-A and SANDBOX-AFTER-A started
+- Device run 2b (wf_6f8315c0-bec) done: pkg-device-page a8fae7e, pushed claude/wip-device-page. Report ux/build/device-control/pkg-2b/REPORT.md.
+  Merge tree $S/merge/dev2b, branch merge-dev2b 464c359 (= cbd2fda + 2b + lines: client grantChat/grantsFor with failing test first, PROTOCOL.md step 5 sentence, mask.js device note, memory.js isDeviceKey variant).
+  Go: gofmt/vet clean, all packages ok; test/client 18/18; protocol-vectors 9/9. check-all running: lint 0e/4w, arch 10, unit 784, api 976/3s, runner 445, install 129; ui pending (check-logs/dev2b.log).
+- UX-B (wf_614e6242-cb1) done: pkg-ux-features 63f993b, pushed claude/wip-ux-features. Report ux/build/ux-features/part-B/REPORT.md.
+  Merge tree $S/merge/uxB, branch merge-uxB e607f5c (on top of merge-dev2b) with lines: thread/chat tests, K5 settings index diff, sync-rules stated-limits wording, toast rule (hover:none), README Ctrl+K. Full check after dev2b's.
+- Plans: send, sandbox-after, composer checked -> pkg-args/<id>.checked.json; backup, small-server still being planned (wf_6c7461c4-555).
+  Decisions in pkg-args/<id>.plan-A.json notes (OWNER DECISIONS). SANDBOX-AFTER order changed: part A = prompt-and-steps + private-and-offered; part B = risky-and-lasting + hosts-and-log. Before SANDBOX-AFTER A ships: run stop-probe.test.js against the shared runner.
+- Running: SEND part A (retries, continue; lens retries-never-repeat) wf_f3365002-72b task woan9vbed, worktree pkg/send from e607f5c.
+  SANDBOX-AFTER part A wf_117b71b4-449 task wefu11lj9, worktree pkg/sandbox-after from e607f5c.
+- TODO later: tasks.js web flag (m.web) + kb:true step marker for the taint (device 2b optional lines 3,4); runner: prefix-approved commands without login profile and fixed PATH; Kotlin/Windows/Mac readers keep the terminal grant rule; Go agent flake.
