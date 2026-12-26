@@ -50,6 +50,35 @@ export function deviceLine(d, opts) {
 // A device whose key two programs answer with (design 1.12): its only line, in red.
 export const clonedLine = name => `Two programs answer as “${name}”. Unpair it, then pair it again.`;
 
+// A time as the page says it: '14:02' today, with the day before that; and the end of a standing grant: 'Fri 18:00',
+// with the date when it is more than six days away. In the browser's own words for days and months.
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+export const atText = t => (sameDay(t, Date.now()) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  : new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
+export const untilText = t => new Date(t).toLocaleString([], { weekday: 'short', ...(t - Date.now() > 6 * 864e5 ? { day: 'numeric', month: 'short' } : {}), hour: '2-digit', minute: '2-digit' });
+
+// The line of a device in + › Computer (design 1.4): 'Your Windows computer · online · commands ask on the device'. What
+// it allows is said only while it is online: offline or paused, that is what counts. A scope the report does not name
+// counts as off, and off kinds are not named; with nothing allowed it says so.
+export function menuTerms(report, { phone = false, until = t => String(t) } = {}) {
+  if (!report || typeof report !== 'object' || !report.terms || typeof report.terms !== 'object') return '';
+  const scope = k => (SCOPES.includes(report.terms[k]) ? report.terms[k] : 'off');
+  if (KINDS.every(k => scope(k) === 'off')) return 'everything is off on the device';
+  const standing = report.standing && typeof report.standing === 'object' ? report.standing : {};
+  const end = k => (scope(k) === 'allow' && Number.isFinite(standing[k]) && standing[k] > 0 ? standing[k] : null);
+  const groups = [];
+  for (const k of KINDS.filter(x => scope(x) !== 'off')) {
+    const g = groups.find(x => x.scope === scope(k) && x.end === end(k));
+    if (g) g.kinds.push(k); else groups.push({ scope: scope(k), end: end(k), kinds: [k] });
+  }
+  return groups.map(g => `${listed(g.kinds.map(k => wordOf(k, phone)))} ${g.scope === 'ask' ? 'ask on the device' : g.end ? `allowed until ${until(g.end)}` : 'allowed without asking'}`).join(' · ');
+}
+export function menuLine(d, { pausedAll = false, at = t => String(t), until } = {}) {
+  const phone = d.kind === 'phone' || d.os === 'android', state = stateOf(d, { pausedAll, at });
+  const what = phone ? `Your ${OS_NAMES[d.os] || ''} phone`.replace('  ', ' ') : `Your ${OS_NAMES[d.os] ? OS_NAMES[d.os] + ' ' : ''}computer`;
+  return [what, state, state === 'online' ? menuTerms(d.report, { phone, until }) : ''].filter(Boolean).join(' · ');
+}
+
 // The check code as both sides show it: '482 913'.
 export const checkText = check => String(check ?? '').replace(/^(\d{3})(\d{3})$/, '$1 $2');
 // The time a pairing code has left, in minutes and seconds: '9:41 left'.

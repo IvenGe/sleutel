@@ -796,6 +796,29 @@ In the page, once the server names a release, Settings › Computer has a sectio
 The page asks the server which release it names when Settings › Computer is first shown, and asks nothing about paired
 devices while it names none.
 
+A paired device is then one more computer of a chat, next to the sandboxes:
+- **+ › Computer** lists **Your paired devices** after the environments, each with a switch and a line that says what it
+  is and how it stands ("Your Windows computer · online · commands ask on the device"), and **Pair a device…**. One
+  message can use at most 3 devices; they do not count against the sandboxes the server keeps per person. Each device
+  switched on has a pill ("Device: Laptop"): greyed once the device was unpaired, red when two programs answer with its
+  key, which can then not be switched on.
+- The model gets the device's name in the `computer` argument of `run_command` (or, when the device is the only
+  computer, a tool and a text about that device alone), with its system, its shell and its working folder as the device
+  last reported them. Each command asks **on the device** as its terms say; meanwhile the step says
+  `Waiting for your OK on “Laptop”` and the chat waits for your OK in the list. Steps always name the device, and say
+  when a command left programs running there. Stop in the page stops the command on the device.
+- **Ask in Sleutel too** (the row menu in Settings) adds the page's own question before every command, or before the
+  commands the device risk list flags (`clients/protocol/risk.json`, which the page holds a copy of in
+  `web/app/paired/risk.js`; a unit test keeps it the file). The page's choice of when to ask for sandboxes never counts
+  for a device.
+- A device's commands run with the real values: it is your own computer, and its files hold them. Under the privacy
+  mask, what comes back is masked before it goes to the service, and output the mask cannot vouch for (that of a
+  command whose private values were put back, and every later output of that device in the reply; output that looks
+  encoded or is not all text) waits for **Send**.
+- A device switched on in a chat syncs with the chat. In another browser of the same account it is a computer of that
+  chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
+  computer the chat no longer has, and nothing is sent to it.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for

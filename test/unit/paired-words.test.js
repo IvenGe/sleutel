@@ -62,3 +62,25 @@ test('the line about the server\'s updates: nothing while the updater is off, th
   const why = 'Not updated: 1a2b3c4 has no signature that git verify-commit accepts. Devices are paired with this server, so only signed versions are installed (README: Paired devices, updates). Nothing was installed.';
   assert.equal(updaterLine({ auto: true, result: 'refused', message: why }), ON_HOLD);
 });
+
+test('the line of a device in + › Computer: what it is, how it stands, and while online what it lets ask (design 1.4)', async () => {
+  const { menuLine, menuTerms } = await load();
+  const at = t => 'at ' + t, until = t => 'until ' + t;
+  const laptop = { name: 'Laptop', kind: 'computer', os: 'windows', online: true, seen: 5, report: terms('ask', 'off', 'off', 'off') };
+  assert.equal(menuLine(laptop, { at, until }), 'Your Windows computer · online · commands ask on the device');
+  assert.equal(menuLine({ ...laptop, report: terms('ask', 'ask', 'ask', 'off') }, { at }), 'Your Windows computer · online · commands, screen and mouse ask on the device');
+  assert.equal(menuLine({ ...laptop, report: terms('allow', 'off', 'off', 'off', { commands: 9 }) }, { at, until: t => 'Fri ' + t }), 'Your Windows computer · online · commands allowed until Fri 9');
+  assert.equal(menuLine({ ...laptop, report: terms('off', 'off', 'off', 'off') }, { at }), 'Your Windows computer · online · everything is off on the device');
+  // Offline or paused, that is what counts, and the terms are not said.
+  const phone = { name: 'Phone', kind: 'phone', os: 'android', online: false, seen: 1400, report: terms('ask', 'ask', 'ask', 'off') };
+  assert.equal(menuLine(phone, { at }), 'Your Android phone · offline since at 1400');
+  assert.equal(menuLine({ ...phone, online: true }, { at }), 'Your Android phone · online · commands, screen and touch ask on the device');
+  assert.equal(menuLine({ ...laptop, report: { ...terms('ask', 'off', 'off', 'off'), paused: true } }, { at }), 'Your Windows computer · paused on the device');
+  assert.equal(menuLine(laptop, { at, pausedAll: true }), 'Your Windows computer · paused in Sleutel');
+  assert.equal(menuLine({ ...laptop, os: 'linux' }, { at }), 'Your Linux computer · online · commands ask on the device');
+  assert.equal(menuLine({ ...laptop, os: 'macos' }, { at }), 'Your Mac computer · online · commands ask on the device');
+  // A report it cannot read says nothing of its terms.
+  assert.equal(menuTerms(null), '');
+  assert.equal(menuTerms({ terms: 'all' }), '');
+  assert.equal(menuTerms(terms('ask', 'allow', 'allow', 'off', { screen: 7, input: 7 }), { until }), 'commands ask on the device · screen and mouse allowed until until 7');
+});

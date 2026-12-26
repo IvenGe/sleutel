@@ -10,7 +10,7 @@ import { sectionHead, settingList, settingRow, settingSection, switchEl } from '
 import { changeList, forgetList, listFresh, listNow, pairedCall, pairedList, updaterStatus } from './api.js';
 import { learnRelease, releaseNow } from './registry.js';
 import { openPairDialog } from './pair.js';
-import { clonedLine, deviceLine, termsLine, updaterLine } from './words.js';
+import { atText as at, clonedLine, deviceLine, termsLine, untilText as until, updaterLine } from './words.js';
 
 const ABOUT = 'Your own computers and phones, paired with Sleutel through the Sleutel client. A chat can use one when you switch it on in + › Computer. '
   + 'Nothing runs, is seen or typed on a device unless you allow it there, on the terms you set on that device; Sleutel cannot change those terms.';
@@ -21,13 +21,6 @@ const ASKS_INTRO = 'Sleutel can ask you here too, before it sends a command. The
 const ASKED = { never: name => `Sleutel adds no question for “${name}”; the device asks as you set it there.`,
   risky: name => `Sleutel asks you too before risky commands on “${name}”.`, always: name => `Sleutel asks you too before every command and action on “${name}”.` };
 const optsId = id => 'pairedOpts-' + id;
-
-// A time as a row says it: '14:02' today, with the day before that; and the end of a standing grant: 'Fri 18:00', with
-// the date when it is more than six days away.
-const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
-const at = t => (sameDay(t, Date.now()) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  : new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
-const until = t => new Date(t).toLocaleString([], { weekday: 'short', ...(t - Date.now() > 6 * 864e5 ? { day: 'numeric', month: 'short' } : {}), hour: '2-digit', minute: '2-digit' });
 
 // The section, after the environments of Settings › Computer (sandbox/settings.js fillSandbox draws it with the others).
 // While it is not known whether the server names a release, there is none, and again() draws the page once it is.

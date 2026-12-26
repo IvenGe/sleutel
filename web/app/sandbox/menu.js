@@ -4,7 +4,7 @@ import { S } from '../core/settings.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { offerOf, usedIn } from '../core/computers.js';
+import { kindOf, offerOf, usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
 import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
 import { envSummary, sbxLoad, sbxPerUser } from './api.js';
@@ -12,8 +12,12 @@ import { editEnv, envFromRepo } from './editor.js';
 import { chatTerminal, chatTerminals } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
-import { menuEl } from '../ui/menu.js';
+import { closeMenu, menuEl } from '../ui/menu.js';
 import { renderModes } from '../ui/modes.js';
+import { deviceById, deviceName, deviceState, devicesNow, ensureDevices, pausedAllNow, releaseNow } from '../paired/registry.js';
+import { forgetList, listFresh } from '../paired/api.js';
+import { openPairDialog } from '../paired/pair.js';
+import { atText, clonedLine, menuLine, untilText } from '../paired/words.js';
 
 /* ---- turning it on and choosing an environment ---- */
 const NO_SERVER = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.';
@@ -30,7 +34,11 @@ export function pickEnv(id) {
   if (c) { c.envId = id; if (Array.isArray(c.computers)) c.computers = [id]; saveChats(); }
   saveSettings(); renderModes(); toast(`Computer on, in the ${id ? '“' + envName(envById(id)) + '”' : 'default'} environment`);
 }
-const nameOf = k => envName(computerEnv(k));
+// A paired device (core/computers.js kindOf) is a computer of a chat as an environment is, known by its own name.
+const isDevice = k => kindOf(k) === 'device';
+const nameOf = k => isDevice(k) ? deviceName(k) || 'device' : envName(computerEnv(k));
+// One message can use at most this many paired devices (design device-control 1.4); they do not count as sandboxes.
+const DEVICES_MAX = 3, TOO_MANY_DEVICES = `One message can use at most ${DEVICES_MAX} of your paired devices. Switch one off first.`;
 // A computer of the chat that is open (or of the chat about to start) switched on or off for its next message: its line
 // in this menu, or the cross of its pill. Switching one on while the computer is off turns the computer on, with the
 // toast of before; with the computer on, the switch says it. One message can use no more computers than the server
@@ -47,9 +55,11 @@ export function setComputer(key, on) {
     return '';
   }
   if (!SYNC.on()) { toast(NO_SERVER); return NO_SERVER; }
-  const most = sbxPerUser();
-  if (S.sandbox.on && !list.includes(key) && list.filter(k => !computerGone(k)).length >= most) {
-    const why = `One message can use at most ${most} computers on this server. Switch one off first.`;
+  const most = sbxPerUser(), device = isDevice(key), alike = k => isDevice(k) === device && !computerGone(k);
+  // A device whose key two programs answer with cannot be switched on: nothing is sent to it.
+  if (device && !list.includes(key) && deviceState(key) === 'cloned') { const why = clonedLine(nameOf(key)); toast(why); return why; }
+  if (S.sandbox.on && !list.includes(key) && list.filter(alike).length >= (device ? DEVICES_MAX : most)) {
+    const why = device ? TOO_MANY_DEVICES : `One message can use at most ${most} computers on this server. Switch one off first.`;
     toast(why); return why;
   }
   if (!S.sandbox.on && chat && !Array.isArray(chat.computers)) { chat.envId = key; saveChats(); }
@@ -58,14 +68,15 @@ export function setComputer(key, on) {
     else if (list.length === 1 && list[0] !== key && computerGone(list[0])) switchComputer(chat, list[0], false);
     switchComputer(chat, key, true);
   }
-  if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(`Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); }
+  if (!S.sandbox.on) { S.sandbox.on = true; saveSettings(); renderModes(); toast(device ? `Computer on, with your device “${nameOf(key)}”` : `Computer on, in the ${key ? '“' + nameOf(key) + '”' : 'default'} environment`); }
   return '';
 }
 // The line of the + menu that opens the Computer menu. With the sandbox on it names the computer of the open chat, or
 // how many it has.
 export const computerEntry = ({ chat }) => {
   const list = chatComputers(chat);
-  const right = !S.sandbox.on ? '' : !list.length ? 'None' : list.length > 1 ? `${list.length} computers` : computerGone(list[0]) ? 'Pick an environment' : nameOf(list[0]);
+  if (list.some(isDevice)) ensureDevices();          // their names, which the line and the pills show
+  const right = !S.sandbox.on ? '' : !list.length ? 'None' : list.length > 1 ? `${list.length} computers` : computerGone(list[0]) ? (isDevice(list[0]) ? 'Device unpaired' : 'Pick an environment') : nameOf(list[0]);
   return { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, right, menu: true, run: openComputerMenu };
 };
 // The sandbox as pills, one per computer switched on for the open chat, known by its computer (ui/modes.js p.key), so
@@ -76,14 +87,17 @@ export const computerPill = ({ chat }) => {
   if (!S.sandbox.on) return;
   const list = chatComputers(chat), server = SYNC.on(), what = e => `Sleutel can run commands in an isolated Linux sandbox${e ? ` (${envSummary(e)})` : ''}`;
   if (!list.length) return;
+  if (list.some(isDevice)) ensureDevices();
+  if (list.length === 1 && isDevice(list[0])) return [devicePill(list[0], { alone: true, server })];
   if (list.length === 1) {
     const k = list[0], env = computerEnv(k), gone = computerGone(k);
     return [{ key: k, text: gone ? 'Computer: environment gone' : env ? `Computer: ${envName(env)}` : 'Computer', off: !server || gone,
       title: !server ? 'Needs the Sleutel server' : gone ? 'The environment this chat ran in no longer exists. Pick another one in the + menu under Computer; until then no command runs.' : what(env),
       remove() { S.sandbox.on = false; saveSettings(); renderModes(); } }];
   }
-  const most = sbxPerUser(), used = offerOf(list, k => !computerGone(k), most);
+  const most = sbxPerUser(), used = offerOf(list, k => !computerGone(k), most, DEVICES_MAX);
   return list.map(k => {
+    if (isDevice(k)) return devicePill(k, { server, out: !computerGone(k) && !used.includes(k) });
     const env = computerEnv(k), gone = computerGone(k), out = !gone && !used.includes(k);
     return { key: k, text: gone ? 'Computer: environment gone' : `Computer: ${nameOf(k)}`, off: !server || gone || out,
       title: !server ? 'Needs the Sleutel server' : gone ? 'The environment of this computer no longer exists. Switch it off in the + menu under Computer; the other computers work as usual.'
@@ -91,13 +105,45 @@ export const computerPill = ({ chat }) => {
       removeLabel: gone ? 'Switch off this computer' : `Switch off “${nameOf(k)}”`, remove() { setComputer(k, false); } };
   });
 };
+// The pill of a paired device (design device-control 1.4): its name, greyed when it was unpaired, in the colour of an
+// error when two programs answer with its key; its title says what it is, and since when it is offline. Alone, its cross
+// turns the computer off as the one pill does; among several it switches this device off for the chat.
+function devicePill(k, { alone = false, server = true, out = false }) {
+  const d = deviceById(k), state = deviceState(k), name = nameOf(k), off = () => setComputer(k, false);
+  if (state === 'unpaired') return { key: k, text: 'Device: unpaired', off: true, title: 'This device was unpaired. Switch it off in the + menu under Computer.', removeLabel: 'Switch off this computer', remove: off };
+  const own = `Sleutel can ask to use your own ${d && (d.kind === 'phone' || d.os === 'android') ? 'phone' : 'computer'} “${name}”. It asks on the device, as you set there.`;
+  const title = !server ? 'Needs the Sleutel server' : state === 'cloned' ? `Two programs answer as “${name}”. Its key may have been copied. Unpair it, then pair it again.`
+    : out ? `Only ${DEVICES_MAX} of your paired devices can work on one message, so this one is not used. Switch another one off.`
+      : d && !d.online && d.seen ? `${own} It is offline since ${atText(d.seen)}.` : own;
+  // Until the list of devices has come, its name is not known yet: the pill says Device, and its name a moment later.
+  return { key: k, text: deviceName(k) ? `Device: ${name}` : 'Device', off: !server || out, bad: state === 'cloned', title, removeLabel: alone ? `Turn off Computer: ${name}` : `Switch off “${name}”`,
+    remove() { if (alone) { S.sandbox.on = false; saveSettings(); renderModes(); } else off(); } };
+}
 // The Computer menu: its switch first, then what is used most (the terminal, the way to Settings), then a switch per
 // environment for the next message of this chat (of the chat about to start, on the screen of a new chat). A switch
 // draws the menu again, which keeps it open with the focus on that line; the environment lines keep their places, so
 // the focus finds its line again. While the computer is off no computer is on for the next message, and switching one
 // on turns the computer on. refused: { key, why } of a switch that was just refused: its line says why, in place of
 // what it says of its environment, so that it is seen (and read with the line) where the toast is not.
+// Paired devices come after the environments, under their own heading, once this server names a release of the Sleutel
+// client (paired/registry.js). The first time, that and the list of devices come a moment after the menu opens: it is
+// drawn again with them while it is still open, with the focus on the line it was on.
+const labelOf = b => ((b.querySelector('span') || b).firstChild || {}).textContent;
 export function openComputerMenu(refused = null) {
+  const known = releaseNow() !== null && (!releaseNow() || devicesNow());
+  drawComputerMenu(refused);
+  if (known) { if (releaseNow() && !listFresh()) ensureDevices(); return; }
+  const mine = menuEl;
+  ensureDevices().then(() => {
+    if (!releaseNow() || !mine || menuEl !== mine || !mine.isConnected) return;
+    const a = document.activeElement, label = mine.contains(a) ? labelOf(a) : null, top = mine.scrollTop;
+    closeMenu(); drawComputerMenu(refused);
+    const back = label && menuEl && [...menuEl.querySelectorAll(':scope > button')].find(b => labelOf(b) === label);
+    if (back) back.focus({ preventScroll: true });
+    if (menuEl) menuEl.scrollTop = top;
+  });
+}
+function drawComputerMenu(refused) {
   seedEnvs(); sbxLoad();
   const chat = current(), list = chatComputers(chat), on = !!S.sandbox.on, lit = k => on && list.includes(k);
   const earlier = chat ? usedIn(chat).filter(k => !list.includes(k)) : [], used = k => earlier.includes(k) ? ' · used earlier in this chat' : '';
@@ -105,7 +151,7 @@ export function openComputerMenu(refused = null) {
     run: () => { const why = setComputer(k, !lit(k)); openComputerMenu(why ? { key: k, why } : null); } });
   // A computer whose environment is gone can only be switched off: that takes it out of the chat, and its line with it,
   // so the focus goes to the line that takes its place (the menu drawn again finds a line by its place and its label).
-  const gone = list.filter(computerGone).map(k => {
+  const gone = list.filter(k => !isDevice(k) && computerGone(k)).map(k => {
     const it = { label: 'An environment that was deleted', sub: 'Its commands cannot run. Switch it off.', on: lit(k), run: () => {
       const at = 1 + items.filter(x => !x.heading).indexOf(it);           // its place among the buttons, after Back
       setComputer(k, false); openComputerMenu();
@@ -115,8 +161,24 @@ export function openComputerMenu(refused = null) {
     return it;
   });
   // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way.
-  const only = list.length === 1 && on && !computerGone(list[0]) && list[0] !== forNew() ? list[0] : null;
-  const onNow = list.filter(k => lit(k) && !computerGone(k)).length;
+  const only = list.length === 1 && on && !isDevice(list[0]) && !computerGone(list[0]) && list[0] !== forNew() ? list[0] : null;
+  const onNow = list.filter(k => lit(k) && !isDevice(k) && !computerGone(k)).length;
+  // The paired devices of the account, then the devices of this chat that it no longer lists (unpaired), which can
+  // only be switched off, as an environment that was deleted.
+  const devices = releaseNow() ? devicesNow() || [] : [], listed = new Set(devices.map(d => d.id));
+  const unpaired = releaseNow() ? list.filter(k => isDevice(k) && !listed.has(k) && deviceState(k) !== 'unknown').map(k => {
+    const it = { label: 'A device that was unpaired', sub: 'Its commands cannot run. Switch it off.', on: lit(k), run: () => {
+      const at = 1 + items.filter(x => !x.heading).indexOf(it);
+      setComputer(k, false); openComputerMenu();
+      const b = menuEl && menuEl.querySelectorAll(':scope > button')[at];
+      if (b) b.focus();
+    } };
+    return it;
+  }) : [];
+  const deviceLines = !releaseNow() ? [] : [{ heading: 'Your paired devices' },
+    ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }))),
+    ...unpaired,
+    { label: 'Pair a device…', icon: I.plus, dialog: true, run: () => openPairDialog({ paired: () => { forgetList(); ensureDevices({ fresh: true }); } }) }];
   const items = [
     { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
@@ -129,10 +191,12 @@ export function openComputerMenu(refused = null) {
     line('', 'Default', `A fresh sandbox per chat, in memory · ${NET_TEXT[envNet(null)]}`),
     ...sbxEnvs().map(e => line(e.id, envName(e), envSummary(e))),
     ...gone,
+    ...deviceLines,
     ...(only !== null ? [{ label: `Start new chats on “${nameOf(only)}”`, run: () => useForNewChats(only) }] : []),
     { label: 'New environment', icon: I.plus, dialog: true, run: () => editEnv(null) },
     { label: 'New environment from a Git repository', icon: I.plus, dialog: true, run: () => sbxLoad().then(envFromRepo) },
   ];
   subMenu(items, { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
-    + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '') });
+    + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '')
+    + (devices.length || unpaired.length ? ' A paired device is your own computer or phone: it asks there before anything happens, as you set on it.' : '') });
 }

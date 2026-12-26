@@ -29,6 +29,21 @@ const post = (port, route, body) => new Promise(resolve => { const r = http.requ
 // stack() then tries again with new ones.
 async function twoPorts() { const a = await freePort(); let b = await freePort(); while (b === a) b = await freePort(); return [a, b]; }
 
+// A clock for the API that test files move forward (stack({ clock })): the real time and a shift that the file holds,
+// which only grows. Unlike a clock that is set (test/helpers/api-proc.js makeClock), it keeps going, so that sync,
+// nonces and long polls work as they do on a server. clock.ahead(ms) moves it.
+const AHEAD = `'use strict';
+const fs = require('fs'), Real = Date, file = process.env.SLEUTEL_TEST_CLOCK;
+const now = () => { let s = 0; try { s = +fs.readFileSync(file, 'utf8') || 0; } catch {} return Real.now() + s; };
+globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } };
+`;
+function aheadClock(dir) {
+  const file = path.join(dir, 'ahead'), script = path.join(dir, 'ahead.js');
+  fs.writeFileSync(script, AHEAD);
+  let shift = 0;
+  return { file, script, ahead(ms) { shift += ms; fs.writeFileSync(file + '.new', String(shift)); fs.renameSync(file + '.new', file); } };
+}
+
 // A Sleutel for one test file. repo: where the page and the API come from (default: this repository). env: more
 // settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too. clientVersion: the
 // release of the Sleutel client the server names (test/mock/server.js; app.model.clientVersion(v) changes it later),
@@ -184,4 +199,4 @@ async function done() { if (browser) { await browser.close(); browser = null; } 
 // first asks whether the CDN can be reached at all.
 const fromCdn = (url, ms) => PROXY ? viaProxy(url, ms) : fetch(url, { signal: AbortSignal.timeout(ms) }).then(async r => ({ status: r.status, body: Buffer.from(await r.arrayBuffer()) }));
 
-module.exports = { stack, open, done, sleep, post, freePort, ROOT, fromCdn, CDN };
+module.exports = { stack, open, done, sleep, post, freePort, ROOT, fromCdn, CDN, aheadClock };

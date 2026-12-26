@@ -8,7 +8,8 @@ import { toast } from './toast.js';
 
 // Which pills there are is not known here. main.js hands over pairs [maker, entry], in the order of the pills. A maker
 // gets what is open now and gives nothing, one pill or a list of them. A pill is { text, off, title, remove }, and may
-// have an icon, a removeLabel and a key: off greys it out, title shows when the pointer is on it, remove is what its cross
+// have an icon, a removeLabel, a key and bad: off greys it out, bad gives it the colour of an error (a paired device
+// whose key two programs answer with), title shows when the pointer is on it, remove is what its cross
 // does and removeLabel names that cross ('Turn off <text>' when there is none); key tells a pill of a list from the
 // others when its text can change (a computer, sandbox/menu.js). entry is the + menu line of the same feature:
 // the pill opens that line's menu and shows its icon. A pill paired with null opens nothing; its text stays plain text.
@@ -42,7 +43,7 @@ function drawPill(key, p, line) {
   r.p = p; r.line = line;
   const kind = line ? 'menu' : p.off && p.title ? 'why' : 'plain';
   if (r.kind !== kind) { const t = textOf(kind, r); if (r.t) r.t.replaceWith(t); else r.w.prepend(t); r.t = t; r.kind = kind; }
-  r.w.className = 'pill' + (p.off ? ' is-off' : '');
+  r.w.className = 'pill' + (p.off ? ' is-off' : '') + (p.bad ? ' is-bad' : '');
   // The title shows on the whole pill; on its text it is also what a screen reader says after the name, such as why a
   // greyed-out pill does nothing, which a title on the pill around it is not.
   for (const n of [r.w, r.t]) { if (p.title) n.title = p.title; else n.removeAttribute('title'); }

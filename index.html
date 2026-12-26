@@ -1405,6 +1405,9 @@ p.vm-key{line-height:1.45}
 .pair-ask:focus{outline:none}
 .pair-ask:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-s)}
 #pairBody .help{color:var(--muted);font-size:var(--fs-s);line-height:1.45}
+/* A paired device in a chat (sandbox/menu.js, ui/modes.js): the pill of a device whose key two programs answer with is
+   in the colour of an error. It is a warning to act on, not a switch that is off, so it is not crossed through. */
+.pill.is-bad{background:var(--danger-soft);color:var(--danger)}
 </style>
 </head>
 <body>
@@ -1722,6 +1725,9 @@ p.vm-key{line-height:1.45}
 <link rel="modulepreload" href="/app/paired/words.js">
 <link rel="modulepreload" href="/app/paired/pair.js">
 <link rel="modulepreload" href="/app/paired/settings.js">
+<link rel="modulepreload" href="/app/paired/risk.js">
+<link rel="modulepreload" href="/app/paired/hint.js">
+<link rel="modulepreload" href="/app/paired/run.js">
 <script type="module" src="/app/main.js"></script>
 </body>
 </html>

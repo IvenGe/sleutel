@@ -36,8 +36,8 @@ export function fillSandbox(box) {
   }
   box.append(...parts);
 }
-// What the sandbox has in Settings › Computer. holds names the fields it draws, so that a way to one of them finds the page.
-export const sandboxSettings = { box: 'setSandbox', holds: ['sbxApprove', /^sbx/], fill: fillSandbox };
+// What the sandbox has in Settings › Computer. holds names the fields it draws (Paired devices, paired/settings.js, among them), so that a way to one of them finds the page.
+export const sandboxSettings = { box: 'setSandbox', holds: ['sbxApprove', /^sbx/, /^paired/], fill: fillSandbox };
 // The / command that opens the page this is on.
 export const environmentsCommand = { name: 'environments', note: 'sandbox environments and what runs on the server', run: () => openSettingsAt(sandboxSettings.box) };
 

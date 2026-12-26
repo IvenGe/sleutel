@@ -12,9 +12,15 @@ import { openSettingsAt } from '../ui/settings-pages.js';
 import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
-import { envKey, offerOf, pinOf, reachesMore, usedIn } from '../core/computers.js';
+import { envKey, kindOf, offerOf, pinOf, reachesMore, usedIn } from '../core/computers.js';
+import { PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
-import { namesFor, offerText, RUN_TOOL } from './hint.js';
+import { namesFor, RUN_TOOL } from './hint.js';
+import { offerText } from '../paired/hint.js';
+import { deviceById, deviceName, deviceState, ensureDevices } from '../paired/registry.js';
+import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf } from '../paired/run.js';
+import { deviceRiskOf } from '../paired/risk.js';
+import { atText, untilText } from '../paired/words.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
@@ -25,11 +31,16 @@ export const SANDBOX_MAX_ROUNDS = 30;
 export { RUN_TOOL } from './hint.js';
 /* ---- what a reply is offered ---- */
 // The environment of a computer (core/computers.js envKey): null for Default, and null too when it was deleted.
-const envOfKey = k => envKey(k) ? envById(envKey(k)) : null;
-// A computer the chat used before, by the name of its environment, or by the name its steps kept when that is gone.
+const envOfKey = k => kindOf(k) === 'device' ? null : envKey(k) ? envById(envKey(k)) : null;
+const isDevice = k => kindOf(k) === 'device';
+// A paired device can be offered while this account lists it (or the list has not come yet: its run asks again).
+const deviceCan = k => ['paired', 'unknown'].includes(deviceState(k));
+// A computer the chat used before, by the name of its environment, or by the name its steps kept when that is gone. A
+// paired device by its name as listed.
 function usedName(chat, k) {
   const e = envOfKey(k);
-  if (e || !envKey(k)) return envName(e);
+  if (isDevice(k) && deviceName(k)) return deviceName(k);
+  if (e || (!envKey(k) && !isDevice(k))) return envName(e);
   const st = (chat.messages || []).flatMap(m => (m && m.steps) || []).filter(x => x && x.t === 'cmd' && x.computer === k && x.computerName).pop();
   return st ? st.computerName : '';
 }
@@ -41,15 +52,19 @@ function usedName(chat, k) {
 // the person does, envs as they are now (for a computer whose environment goes during the reply), several: two or more
 // are offered, multi: the steps and the reply say which computer, as more than one is in play (several, or the chat
 // ran commands on another computer before).
+// A paired device among them (core/computers.js kindOf) is offered while this account lists it, at most 3 in one
+// message, and is told of as the user's own (paired/hint.js); its facts are what it last reported.
 function offerNow(chat, prov, masking) {
   const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
-  const keys = offerOf(chatComputers(chat), k => !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  const keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
   if (!keys.length) return null;
-  const envs = keys.map(envOfKey), raw = envs.map(envName), used = chat ? usedIn(chat) : [];
+  const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
-  const { names, tool, hint } = offerText(envs.map((e, i) => ({ e, name: raw[i], net: envNet(e), keys: secretNames(e, sbxNew()) })),
-    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov), earlier, mask: masking ? t => maskText(chat, t) : null });
-  return { keys, main: keys[keys.length - 1], tool, hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0 };
+  const list = keys.map((k, i) => isDevice(k) ? { name: raw[i], device: deviceById(k) || { id: k, os: '', report: null } } : { e: envs[i], name: raw[i], net: envNet(envs[i]), keys: secretNames(envs[i], sbxNew()) });
+  const { names, tool, hint } = offerText(list,
+    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov), earlier, mask: masking ? t => maskText(chat, t) : null, until: untilText });
+  return { keys, main: keys[keys.length - 1], tool, tools: [tool], hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0,
+    devices: keys.filter(isDevice) };
 }
 // prov: the service the hint goes to; left out, the one chosen for the chats (S.provider), as for the privacy mask.
 // Without prov (chat/send.js does not pass it for what the local model reads for names) the chat's chosen model
@@ -58,8 +73,11 @@ function offerNow(chat, prov, masking) {
 export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false); return o ? o.hint : ''; }
 // The offer of a reply that is about to start (chat/send.js): the hint names what the server offers, so this waits for
 // that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
+// A chat with a paired device waits for the list of devices the same way.
 export async function sandboxOffer(chat, prov) {
+  const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices(), new Promise(r => setTimeout(r, 2500))]) : null;
   if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
+  if (devices) await devices;
   return offerNow(chat, prov, maskOn(chat, prov));
 }
 // The computer a call names (input.computer), as a key of the offer: without one, the main one. A name is looked up as
@@ -100,6 +118,7 @@ const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so
 // the internet of the default sandbox on, an environment is edited), so an answer reads the line again first: when it
 // no longer says what Run would do, it says it anew, and the person answers again.
 export function sandboxAskEl(st) {
+  if (uiOf(st).hold) return holdEl(st);
   const u = uiOf(st), w = el('div', 'cmd-ask'), why = el('span');
   why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
   w.appendChild(why);
@@ -121,8 +140,9 @@ export function sandboxAskEl(st) {
   // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
   // so this button is gone when Settings closes: the question drawn last says what Settings changed and takes the focus
   // back itself, as long as it still waits.
+  // For a paired device that is its Ask in Sleutel too, in its row of Paired devices (paired/settings.js, the row's ⋯).
   const how = u.how = pbtn('When to ask…', () => {
-    openSettingsAt('sbxApprove');
+    openSettingsAt(u.device ? 'pairedOpts-' + u.device : 'sbxApprove');
     $('settings').addEventListener('close', () => {
       if (!u.answer) return;
       if (u.where) u.where.textContent = whereNow(u.env);
@@ -133,6 +153,22 @@ export function sandboxAskEl(st) {
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
   w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
+  keepFocus(w, u);
+  return w;
+}
+// The question under a command on a paired device whose output waits for an OK under the privacy mask (design
+// device-control 5.2): it shows the output above it, says why the mask cannot vouch for it, and sends it only on Send.
+function holdEl(st) {
+  const u = uiOf(st), w = el('div', 'cmd-ask cmd-hold'), why = el('span'), ask = el('p', 'sbx-context');
+  why.textContent = u.hold === 'putBack' ? HOLD_WORDS.putBack : HOLD_WORDS.encoded;
+  ask.textContent = HOLD_WORDS.ask(u.service);
+  const go = v => () => {
+    if (!u.answer) return;
+    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
+    u.answer(v);
+    if (next) next.querySelector('button').focus({ preventScroll: true });
+  };
+  w.append(why, ask, pbtn('Send', go('send'), 'btn btn-primary'), pbtn('Don\'t send', go('no')), pbtn('Send all of this reply', go('all')));
   keepFocus(w, u);
   return w;
 }
@@ -195,6 +231,16 @@ function readBy(chat, msg) {
   }
   return PLAN_READ.get(k);
 }
+// Waits for the answer to the question under step st (sandboxAskEl, or the one about an output held back), with the chat
+// marked in the list at the side meanwhile and a notification when the person allowed those and Sleutel is in the
+// background. Every end of it (an answer, Stop, any other end of the reply) takes the question and the mark away.
+async function answerOf(chat, st, signal, queue) {
+  waitOn(chat.id); queue(); renderList();
+  notifyWaiting(chat.id);
+  try {
+    return await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
+  } finally { delete st.ask; uiOf(st).answer = null; waitOff(chat.id); renderList(); }
+}
 // The output of a command on one computer can carry text written to steer the model (a page fetched, a file read), and
 // the model is the only thing that carries data from one computer to another. So a command on a computer that reaches
 // more of the network than one whose output this reply (or this run of a work plan) read in an earlier round is asked
@@ -206,7 +252,9 @@ function askReach(at) {
   const { key, offer, reach } = at, covered = reach.ok.get(key) || new Set();
   const envAt = k => envKey(k) ? envById(envKey(k)) || offer.envs[offer.keys.indexOf(k)] || null : null;
   const net = k => envAt(k) || { net: envNet(null) }, where = k => `“${offer.shown[offer.keys.indexOf(k)]}” (${NET_TEXT[envNet(envAt(k))]})`;
-  const from = [...reach.seen].filter(a => a !== key && !covered.has(a) && reachesMore(net(key), net(a)));
+  // A paired device is not in this rule yet: it is never read as the Default sandbox, here or anywhere (design
+  // device-control 2.6 adds its own branch, both ways).
+  const from = [...reach.seen].filter(a => a !== key && !isDevice(a) && !covered.has(a) && reachesMore(net(key), net(a)));
   if (!from.length) return null;
   const list = from.map(where), what = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
   return { from, text: `runs on ${where(key)} after this ${reach.plan ? 'work plan' : 'reply'} read the output of ${what}, so it could send that output out` };
@@ -271,6 +319,7 @@ export function sandboxTool(chat, prov, c, signal, queue, msg) {
 async function runOn(chat, prov, c, signal, queue, msg, at) {
   const st = c.st || {}; st.done = false;
   if (c.name !== RUN_TOOL.name) { st.error = 'Unknown tool'; st.done = true; return `Unknown tool: ${c.name}`; }
+  if (isDevice(at.key)) return onDevice(chat, prov, c, signal, queue, msg, at);
   const { key, offer } = at, i = offer.keys.indexOf(key), called = offer.names[i], named = offer.shown[i];
   const { run: command, shown: asShown } = commandOf(chat, prov, c.input.command); st.command = asShown;
   if (offer.multi) Object.assign(st, { computer: key, computerName: named });
@@ -301,12 +350,8 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // and the computer Run all is for when the reply has several.
     uiOf(st).placeholders = command !== asShown;
     uiOf(st).allOn = offer.several ? named : '';
-    st.ask = why; uiOf(st).env = e || null; waitOn(chat.id); queue(); renderList();
-    notifyWaiting(chat.id);            // a notification, when the person allowed those and Sleutel is in the background
-    let answer;
-    try {
-      answer = await new Promise((resolve, reject) => { uiOf(st).answer = resolve; if (signal.aborted) reject(aborted()); else signal.addEventListener('abort', () => reject(aborted()), { once: true }); });
-    } finally { delete st.ask; uiOf(st).answer = null; waitOff(chat.id); renderList(); }
+    st.ask = why; uiOf(st).env = e || null;
+    const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
     if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
@@ -412,21 +457,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // Under the privacy mask, what goes back to the service is read for names by the local model first, as a message is
   // (features/mask.js readForNames): a command can print what is in a file the mask held back. While it reads, a step
   // says so; after, what it masked and what it could not read. Without that reading the step of the command says the latter.
-  const masked = t => inTurn(chat, () => maskedNow(t));
-  const maskedNow = async t => {
-    if (!maskOn(chat, prov)) return t;
-    let rs = null;
-    const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
-    let note;
-    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' }); }
-    catch (e) { if (!rs) say(''); heldStep(rs, e); queue(); throw e; }
-    // That no local model looks for names, the step about the mask of the turn says once: not each command again.
-    if (note === NO_NAMES) note = '';
-    const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
-    if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
-    else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
-    return out;
-  };
+  const masked = maskOutput(chat, prov, msg, st, signal, queue);
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
   if (r.setup === 'failed' && r.step === 'image') {
@@ -465,6 +496,119 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   keepFiles(msg, at, r);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
+}
+// What a command printed, as it goes back to the service: under the privacy mask, read for names by the local model
+// first, as a message is (features/mask.js readForNames): a command can print what is in a file the mask held back. While
+// it reads, a step says so; after, what it masked and what it could not read. Without that reading the step st of the
+// command says the latter.
+function maskOutput(chat, prov, msg, st, signal, queue) {
+  const maskedNow = async t => {
+    if (!maskOn(chat, prov)) return t;
+    let rs = null;
+    const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
+    let note;
+    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' }); }
+    catch (e) { if (!rs) say(''); heldStep(rs, e); queue(); throw e; }
+    // That no local model looks for names, the step about the mask of the turn says once: not each command again.
+    if (note === NO_NAMES) note = '';
+    const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
+    if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
+    else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
+    return out;
+  };
+  return t => inTurn(chat, () => maskedNow(t));
+}
+/* ---- a command on a paired device ---- */
+// The device decides whether anything runs (design device-control 2.1): the page asks it, and adds a question of its
+// own only when the device's record says so (Ask in Sleutel too, never S.sandbox.approve, which every browser syncs).
+// What a reply held back for the privacy mask, and how often a device did not answer, are kept per reply, in memory.
+const DEVICE_HOLD = new WeakMap();       // reply -> { all: Send all of this reply, back: Set(device keys whose values were put back) }
+const holdOf = msg => { let h = DEVICE_HOLD.get(msg); if (!h) DEVICE_HOLD.set(msg, h = { all: false, back: new Set() }); return h; };
+const NO_ANSWER = new WeakMap();         // reply -> Map(device key -> questions nobody answered)
+const noAnswers = (msg, key) => (NO_ANSWER.get(msg) || new Map()).get(key) || 0;
+const noAnswer = (msg, key) => { if (!NO_ANSWER.has(msg)) NO_ANSWER.set(msg, new Map()); NO_ANSWER.get(msg).set(key, noAnswers(msg, key) + 1); };
+// The shell a device's commands run in, as the device risk list reads it (paired/risk.js); its system's when it said none.
+const shellOf = d => (d.report && typeof d.report.shell === 'string' && d.report.shell) || (d.os === 'windows' ? 'powershell' : d.os ? 'bash' : '');
+async function onDevice(chat, prov, c, signal, queue, msg, at) {
+  const st = c.st || {}, { key, offer } = at, i = offer.keys.indexOf(key), called = offer.names[i], named = offer.shown[i];
+  // The command as the step shows it and as it runs: on the user's own device with the real values put back, as its
+  // files hold the real values; what that can print is what the privacy mask holds back below (§5.2).
+  const wrote = String(c.input.command || ''), command = unmaskText(chat, wrote), putBack = command !== wrote;
+  // A device's steps always name it, also when it is the only computer: the person sees where it ran.
+  Object.assign(st, { command, computer: key, computerName: named });
+  queue();
+  if (!command.trim()) { st.error = 'Empty command'; st.done = true; return 'The command was empty.'; }
+  const pin = pinOf(chat, offer.keys); if (pin) Object.assign(chat, pin);
+  const said = w => { Object.assign(st, { label: w.label, error: w.error, done: true }); delete st.deviceAsks; queue(); return w.text; };
+  const words = { name: called, shown: named, at: atText };
+  if (deviceState(key) === 'unknown') await ensureDevices();
+  // Still not known: the server did not say which devices this account has, so nothing is sent on a guess.
+  if (deviceState(key) === 'unknown') return said({ label: `Command not run on “${named}”`, error: 'Sleutel could not reach the list of your paired devices',
+    text: `Not done: Sleutel could not reach the list of the user's paired devices, so nothing was sent to “${called}”. Try again in a moment.` });
+  const d = deviceById(key);
+  if (!d || deviceState(key) === 'unpaired') return said(refusalOf({ status: 'refused', reason: 'unpaired' }, words));
+  if (d.state === 'cloned') return said(refusalOf({ status: 'refused', reason: 'cloned' }, words));
+  // Twice nobody answered in this reply: the device is asked nothing more in it (§2.4).
+  if (noAnswers(msg, key) >= 2) return said({ label: `No answer on “${named}”`, error: 'Not sent: nobody answered there twice in this reply',
+    text: `Not sent: the device “${called}” did not answer twice in this reply, so Sleutel asks it nothing more now. Tell the user.` });
+  // Ask in Sleutel too (§2.5): the page's question comes on top of the device's, with the device risk list for risky.
+  const mode = ['risky', 'always'].includes(d.pageAsks) ? d.pageAsks : 'never', risk = mode === 'risky' ? deviceRiskOf(command, shellOf(d)) : '';
+  const why = mode === 'always' ? true : risk;
+  if (why && !allowed(msg, key)) {
+    Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id });
+    st.ask = why;
+    const answer = await answerOf(chat, st, signal, queue);
+    if (answer === 'all') allow(msg, key);
+    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    queue();
+  }
+  // The job. While the device asks, the step says so and the chat waits for an OK as for a question of the page.
+  const service = (PROVIDERS[prov === undefined ? S.provider : prov] || {}).name || '';
+  const job = { do: 'run', command, timeout: Math.min(90, Math.max(1, Math.round(+c.input.timeout_seconds) || 60)) };
+  let r, waiting = false;
+  const onState = state => {
+    const asks = state === 'asking';
+    if (asks && !waiting) { waiting = true; waitOn(chat.id); renderList(); notifyWaiting(chat.id); }
+    if (!asks && waiting) { waiting = false; waitOff(chat.id); renderList(); }
+    if (asks) Object.assign(st, { label: `Waiting for your OK on “${named}”`, deviceAsks: true }); else { delete st.label; delete st.deviceAsks; }
+    queue();
+  };
+  try {
+    r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: [], job }, signal, onState);
+  } catch (e) {
+    delete st.label; delete st.deviceAsks;
+    // Stopped once the device had it: it may have run in part, and the step says the command was stopped there.
+    if (e.name === 'AbortError') { if (e.started) st.stopped = true; throw e; }
+    return said({ label: `Command failed on “${named}”`, error: `Sleutel could not send it: ${e.message}`, text: `Not done: Sleutel could not send the command to the device “${called}”: ${e.message}. Try again in a moment.` });
+  } finally { if (waiting) { waitOff(chat.id); renderList(); } }
+  delete st.label; delete st.deviceAsks;
+  if (r.status === 'timeout') noAnswer(msg, key);
+  if (r.status === 'stopped' && signal.aborted) { st.stopped = true; throw aborted(); }
+  const no = refusalOf(r, words);
+  if (no) return said(no);
+  // It ran: the step shows what it printed with the real values, and every saved secret hidden (hideRun does that for
+  // a sandbox); the model gets it through the privacy mask.
+  const out = outputOf(r, words), secrets = allSecrets(), shownText = hideSecrets(out.text, secrets);
+  Object.assign(st, { output: shownText.length > 8000 ? shownText.slice(0, 4400) + `\n… [${shownText.length - 8000} characters left out] …\n` + shownText.slice(-3200) : shownText,
+    exit: out.exit, timedOut: out.timedOut, ms: out.ms, note: out.note });
+  const toModel = hideSecrets(out.model, secrets);
+  if (!maskOn(chat, prov)) { st.done = true; queue(); return toModel; }
+  // Under the privacy mask, what the mask cannot vouch for waits for Send (§5.2): the output of a command whose
+  // placeholders were put back, and every later output of that device in this reply; and output that looks encoded or
+  // is not all text.
+  const hold = holdOf(msg);
+  if (putBack) hold.back.add(key);
+  const doubt = hold.back.has(key) ? 'putBack' : looksEncoded(out.text) || out.binary ? 'encoded' : '';
+  if (doubt && !hold.all) {
+    Object.assign(uiOf(st), { hold: doubt, service: service || 'the service' });
+    st.label = `Ran a command on “${named}”`; st.ask = 'hold';
+    let answer;
+    try { answer = await answerOf(chat, st, signal, queue); } finally { delete st.label; uiOf(st).hold = ''; }
+    if (answer === 'all') hold.all = true;
+    if (answer === 'no') { Object.assign(st, { done: true, note: [st.note, `Not sent to ${service || 'the service'}: you chose not to send it`].filter(Boolean).join(' · ') }); queue(); return HOLD_WORDS.kept; }
+  }
+  st.done = true; queue();
+  return maskOutput(chat, prov, msg, st, signal, queue)(toModel);
 }
 // The box and the files a command left in /workspace/out, under the reply. With one computer in play: the box of every
 // answer that has one and the files of every answer with a list, as before. With more: per computer (computerOut: its

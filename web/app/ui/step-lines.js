@@ -26,9 +26,12 @@ function commandsLive(st, mine) {
   return n > 1 ? `Running ${n} commands…` : 'Running a command…';
 }
 // A command that waits for its environment holds the reply up: with several computers in play the line names it, as the
-// step does (ui/steps.js).
+// step does (ui/steps.js). So does a command on a paired device while the device asks (deviceAsks, sandbox/tool.js): the
+// line names the device, after a question of the page, which is answered here.
 function commandsHold(mine) {
   if (mine.some(x => x.ask && !x.done)) return 'Waiting for your OK…';
+  const asking = [...new Set(mine.filter(x => x.deviceAsks && !x.done).map(x => x.computerName))];
+  if (asking.length) return asking.length > 1 ? `Asking on ${asking.length} devices…` : `Asking on “${asking[0]}”…`;
   const setting = mine.filter(x => x.wait && !x.done);
   if (!setting.length) return '';
   const names = [...new Set(setting.map(x => x.computerName))];

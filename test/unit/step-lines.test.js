@@ -270,3 +270,18 @@ test('one computer: today\'s words', async () => {
   assert.strictEqual(liveLabel([cmd({ ask: true, done: false })]), 'Waiting for your OK…');
   assert.strictEqual(liveLabel([cmd()]), 'Working…');
 });
+
+// A command on a paired device whose question is open on the device (sandbox/tool.js sets deviceAsks while it asks
+// there; design device-control 1.5): the line names the device, as the page's own question names nothing.
+test('while a paired device asks, the line says Asking on it; a question of the page comes first', async () => {
+  const { liveLabel, holding, summary } = await load();
+  const laptop = (more = {}) => cmd({ done: false, exit: undefined, computer: 'pd-k3m9q2x7v1c8a4tz', computerName: 'Laptop', deviceAsks: true, ...more });
+  assert.strictEqual(liveLabel([laptop()]), 'Asking on “Laptop”…');
+  assert.strictEqual(liveLabel([laptop(), think(false)]), 'Asking on “Laptop”…', 'it holds the reply up');
+  assert.strictEqual(holding([laptop()]), true);
+  assert.strictEqual(liveLabel([laptop(), laptop({ computer: 'pd-2222222222222222', computerName: 'Phone' })]), 'Asking on 2 devices…');
+  assert.strictEqual(liveLabel([laptop(), cmd({ ask: true, done: false })]), 'Waiting for your OK…', 'the page asks here, so that comes first');
+  // Once it runs, or is done, the line is the one of any command.
+  assert.strictEqual(liveLabel([laptop({ deviceAsks: undefined })]), 'Running a command…');
+  assert.strictEqual(summary([cmd({ computer: 'pd-k3m9q2x7v1c8a4tz', computerName: 'Laptop', deviceAsks: true })]), 'Ran 1 command');
+});

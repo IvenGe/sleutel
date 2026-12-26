@@ -267,7 +267,7 @@ export async function runAssistant(chat, opts = {}) {
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
-    const tools = offer ? [offer.tool] : [];
+    const tools = offer ? offer.tools : [];             // the offer says which tools go (sandbox/tool.js offerNow)
     const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
     const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));

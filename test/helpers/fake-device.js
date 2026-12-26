@@ -11,6 +11,8 @@
 //   await dev.stop();
 //
 // answer(job, dev) gives the result to post (sync or async), or null to post nothing (a device that never answers).
+// The jobs the server says to stop (a poll's cancel) are kept in dev.cancelled; onCancel(id, dev), when given to start,
+// gives the result to post for one (a real client posts stopped).
 // It may post states on the way: await dev.state(job.id, 'asking'). dev.restart() takes a new run id (a client that
 // started again); dev.request(route, body, opts) sends any signed request (opts: run, time, nonce, key: another key).
 // A request refused with nothing said (its time, for one, once a test moved the API's clock) makes the poll loop set its
@@ -28,7 +30,7 @@ const normalCode = typed => String(typed || '').toUpperCase().replace(/[\s-]/g, 
 
 function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = 'linux', osText = 'Ubuntu 24.04', client = '0.1.0', can = ['commands'], report, fetch: get = fetch } = {}) {
   const base = url.replace(/\/+$/, '');
-  const dev = { id: null, check: null, key: newKey(), run: hex(16), origin, name, jobs: [], heard: [], results: [], running: false, offset: 0 };
+  const dev = { id: null, check: null, key: newKey(), run: hex(16), origin, name, jobs: [], heard: [], results: [], cancelled: [], running: false, offset: 0 };
   dev.report = report || { terms: { commands: 'ask', screen: 'off', input: 'off', files: 'off' }, paused: false, locked: false, shell: 'bash', workdir: '~/Sleutel', can };
   let loop = null, stopping = null;
   // A signed request (PROTOCOL.md, Signed requests). Gives { status, json }.
@@ -54,7 +56,7 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
   };
   dev.restart = () => { dev.run = hex(16); return dev.run; };
   // The poll loop: each answer's jobs are acked in the next poll, and answered one by one as answer() says.
-  dev.start = ({ answer = () => ({ status: 'done', decision: 'once', output: { text: '', exit: 0, ms: 1 } }) } = {}) => {
+  dev.start = ({ answer = () => ({ status: 'done', decision: 'once', output: { text: '', exit: 0, ms: 1 } }), onCancel = null } = {}) => {
     if (loop) return loop;
     dev.running = true;
     const ctl = new AbortController();
@@ -72,6 +74,11 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
         }
         if (typeof r.json.now === 'number') dev.offset = r.json.now - Date.now();
         acked = (r.json.jobs || []).map(j => j.id);
+        for (const id of r.json.cancel || []) {
+          if (dev.cancelled.includes(id)) continue;
+          dev.cancelled.push(id);
+          if (onCancel) Promise.resolve(onCancel(id, dev)).then(result => result && dev.running && dev.request('result', { job: id, ...result }).then(x => dev.results.push(x))).catch(() => {});
+        }
         for (const job of r.json.jobs || []) {
           if (dev.jobs.some(j => j.id === job.id)) continue;      // a job seen before is not run again
           dev.jobs.push(job);
