@@ -177,6 +177,25 @@ it('a hostile formula draws nothing that acts', async () => {
   assert.equal(app.model.requests.filter(r => r.stream).length - before, 1, 'Enter sent the message once');
 });
 
+// KaTeX's maxExpand counts the expansions of a macro, not what each gives: a formula of 1,408 characters that defines a
+// macro of 1,000 letters and uses it 200 times held the page up for half a minute, at each draw of its chat.
+it('a formula that defines a macro is shown as written, at once', async () => {
+  await put('KaTeX first: $x$.');
+  await proseHas('.math .katex'); await katexIn();
+  const body = 'x'.repeat(1000);
+  const defines = ['\\def\\a{' + body + '}' + '\\a'.repeat(200), '\\gdef\\b{y}\\b', '\\edef\\c{y}\\c', '\\xdef\\d{y}\\d', '\\let\\e=y\\e', '\\futurelet\\f\\relax y',
+    '\\global\\def\\h{y}\\h', '\\long\\def\\k#1{#1}\\k y', '\\newcommand{\\m}{y}\\m', '\\renewcommand{\\sin}{y}\\sin', '\\providecommand{\\p}{y}\\p'];
+  // Commands whose names begin like those, which define nothing.
+  const plain = '\\deg x \\longrightarrow \\leftarrow y \\newline z';
+  const t0 = Date.now();
+  await put('Defines:\n\n' + defines.map(f => `- $${f}$`).join('\n') + `\n\nAnd $${plain}$.`);
+  const ms = Date.now() - t0;
+  const got = await prose(p => ({ src: [...p.querySelectorAll('code.math-src')].map(c => [c.textContent, c.title]), drawn: [...p.querySelectorAll('.math')].map(m => m.dataset.math) }));
+  assert.ok(ms < 5000, `the reply was drawn in ${ms} ms`);
+  assert.deepEqual(got.src, defines.map(f => [`$${f}$`, 'Sleutel could not draw this formula; this is how it was written.']), 'each is shown as written');
+  assert.deepEqual(got.drawn, [`$${plain}$`]);
+});
+
 it('a formula cannot paint or catch clicks outside its box', async () => {
   const words = 'These words stand on the line before the formula, where its text is moved to. '.repeat(3);
   await put(`${words}$a\\kern{-20em}\\text{OVER}$ and on.\n\n${words}\n\n$\\smash{\\raisebox{8em}{\\text{UP}}}$`);

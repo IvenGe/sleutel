@@ -111,8 +111,9 @@ const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.pri
 // keep as text, and are put back into the sanitized HTML as elements this page makes: drawn by KaTeX, or as written in
 // a code span. KaTeX's HTML is not sanitized: it is made from the TeX alone, with these options, and nothing of it can
 // link, load or run (trust: false draws \href, \url, \includegraphics and \html... as red text; the sizes it takes
-// are bounded, and a macro that grows without end stops). Each formula is drawn with options of its own and no
-// macros, so that a \gdef of one reaches no other, and what is kept of one does not depend on the order.
+// are bounded, a macro that calls itself without end stops, and a formula that defines a macro is not drawn: see
+// DEFINES). Each formula is drawn with options of its own and no macros, so that a \gdef of one reaches no other, and
+// what is kept of one does not depend on the order.
 const KATEX_JS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js';
 const KATEX_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css';
 const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml' });
@@ -132,9 +133,15 @@ function loadMath() {
   mathLoad = Promise.all([loadScript(KATEX_JS), loadStyle(KATEX_CSS)]).then(() => !!window.katex && typeof window.katex.renderToString === 'function', () => false)
     .then(ok => { mathLoad = null; if (!ok) { mathFailed = Date.now(); return; } mathIn = true; redrawWaiting(); });
 }
+// maxExpand counts the expansions of a macro, not what each gives: a macro that a formula defines for itself can give
+// a thousand tokens each of the 1,000 times (\def\a{xx...x}\a\a...: 1,400 characters that held the page up for half a
+// minute). Such a formula is shown as written. Models seldom define macros in a reply, and each formula is drawn on
+// its own anyway, so a definition would reach no other formula.
+const DEFINES = /\\(?:[gex]?def|let|futurelet|global|long|(?:re)?newcommand|providecommand)(?![A-Za-z@])/;
 // The HTML KaTeX makes of a formula, or null when it cannot draw it. keep: it is kept for the next draw (not for a
 // private chat).
 function katexHtml(tex, display, keep) {
+  if (DEFINES.test(tex)) return null;
   const key = (display ? 'D' : 'i') + tex;
   let html = drawnMath.get(key);
   if (html !== undefined) return html;
