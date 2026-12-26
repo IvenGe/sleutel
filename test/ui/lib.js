@@ -30,20 +30,24 @@ const post = (port, route, body) => new Promise(resolve => { const r = http.requ
 async function twoPorts() { const a = await freePort(); let b = await freePort(); while (b === a) b = await freePort(); return [a, b]; }
 
 // A Sleutel for one test file. repo: where the page and the API come from (default: this repository). env: more
-// settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too.
+// settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too. clientVersion: the
+// release of the Sleutel client the server names (test/mock/server.js; app.model.clientVersion(v) changes it later),
+// none when it is not given, as the repository says. clock: a clock of test/helpers/api-proc.js makeClock, which the API
+// then reads its time from (a test moves it with clock.set).
 async function stack(opts = {}) {
   for (let tries = 1; ; tries++) {
     try { return await stackOnce(opts); }
     catch (e) { if (e.code !== 'EADDRINUSE' || tries === 3) throw e; }
   }
 }
-async function stackOnce({ repo = ROOT, env = {} } = {}) {
+async function stackOnce({ repo = ROOT, env = {}, clientVersion = null, clock = null } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-')), [apiPort, webPort] = await twoPorts();
   const email = `test-${path.basename(dataDir).slice(-6).toLowerCase()}@example.com`, web = `http://127.0.0.1:${webPort}`;
   const log = [];
-  const api = spawn(process.execPath, [path.join(repo, 'api', 'server.js')], { stdio: ['ignore', 'pipe', 'pipe'],
+  const api = spawn(process.execPath, [...(clock ? ['--require', clock.script] : []), path.join(repo, 'api', 'server.js')], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: String(apiPort), DATA_DIR: dataDir, DEV_EMAIL: email, RUNNER_URL: process.env.SLEUTEL_RUNNER_URL || '', RUNNER_TOKEN: process.env.SLEUTEL_RUNNER_TOKEN || '',
-      BASE_ANTHROPIC: web + '/anthropic/v1', BASE_OPENAI: web + '/openai/v1', BASE_DEEPSEEK: web + '/deepseek', SITE_ANTHROPIC_KEY: 'site-key-for-tests', ...env } });
+      BASE_ANTHROPIC: web + '/anthropic/v1', BASE_OPENAI: web + '/openai/v1', BASE_DEEPSEEK: web + '/deepseek', SITE_ANTHROPIC_KEY: 'site-key-for-tests',
+      ...(clock ? { SLEUTEL_TEST_CLOCK: clock.file } : {}), ...env } });
   api.stdout.on('data', d => log.push(String(d))); api.stderr.on('data', d => log.push(String(d)));
   for (let i = 0; i < 100 && await get(apiPort, '/api/health') !== 200; i++) await sleep(100);
   if (await get(apiPort, '/api/health') !== 200) { api.kill(); throw new Error('the Sleutel API did not start:\n' + log.join('')); }
@@ -51,7 +55,7 @@ async function stackOnce({ repo = ROOT, env = {} } = {}) {
   // and stops. Only the API that knows the account of this file is its own; otherwise stack() tries again with new ports.
   if (await whoAt(apiPort) !== email) { api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true }); throw Object.assign(new Error(`port ${apiPort} has the API of another test file`), { code: 'EADDRINUSE' }); }
   let model;
-  try { model = await mock.start({ repo, apiPort, port: webPort }); }
+  try { model = await mock.start({ repo, apiPort, port: webPort, clientVersion }); }
   catch (e) { api.kill(); await sleep(50); fs.rmSync(dataDir, { recursive: true, force: true }); throw e; }   // no API left running to hold the test file open
   return { url: model.url, model, apiPort, dataDir, email, apiLog: log, sandbox: !!process.env.SLEUTEL_RUNNER_URL,
     async stop() {

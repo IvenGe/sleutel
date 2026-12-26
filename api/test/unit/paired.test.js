@@ -895,3 +895,14 @@ test('a Windows folder written with forward slashes loses the account name too',
   for (const [p, shown] of [['C:/Users/Ann/Sleutel', '%USERPROFILE%/Sleutel'], ['c:/users/ann', '%USERPROFILE%'], ['C:\\Users\\Ann/Sleutel', '%USERPROFILE%/Sleutel'],
     ['C:\\Users\\Ann\\Sleutel', '%USERPROFILE%\\Sleutel'], ['D:/Work', 'D:/Work'], ['C:/Usersx/Ann', 'C:/Usersx/Ann']]) assert.equal(createPaired.homeless(p), shown, p);
 });
+
+// The page counts down the time a code has left (design 1.3, "9:41 left") by the server's clock, not by the clock of the
+// browser, which can be minutes off: so the answer that gives a code says what time it is on the server.
+test('a new pairing code comes with the server\'s time, so that the page counts its minutes by the server\'s clock', async t => {
+  const s = server(t);
+  s.clock.tick(123456);
+  const made = await s.page('POST', '/paired/code', {});
+  assert.equal(made.status, 200);
+  assert.equal(made.body.now, s.clock.now());
+  assert.equal(made.body.expires - made.body.now, 10 * MIN);
+});

@@ -13,6 +13,8 @@
 // answer(job, dev) gives the result to post (sync or async), or null to post nothing (a device that never answers).
 // It may post states on the way: await dev.state(job.id, 'asking'). dev.restart() takes a new run id (a client that
 // started again); dev.request(route, body, opts) sends any signed request (opts: run, time, nonce, key: another key).
+// A request refused with nothing said (its time, for one, once a test moved the API's clock) makes the poll loop set its
+// clock by the server's (dev.setClock(): GET /api/client/version), as PROTOCOL.md tells a client to.
 // As a process: node test/helpers/fake-device.js <url> <code> [name] pairs, then answers every job with "done" until stopped.
 const crypto = require('crypto');
 
@@ -47,6 +49,9 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
     return { status: res.status, body: json };
   };
   dev.state = (job, state, step) => dev.request('state', { job, state, ...(step !== undefined ? { step } : {}) });
+  dev.setClock = async () => {
+    try { const j = await (await get(base + '/api/client/version')).json(); if (typeof j.now === 'number') dev.offset = j.now - Date.now(); } catch {}
+  };
   dev.restart = () => { dev.run = hex(16); return dev.run; };
   // The poll loop: each answer's jobs are acked in the next poll, and answered one by one as answer() says.
   dev.start = ({ answer = () => ({ status: 'done', decision: 'once', output: { text: '', exit: 0, ms: 1 } }) } = {}) => {
@@ -60,7 +65,11 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
         let r;
         try { r = await dev.request('poll', { report: dev.report, acked }, { signal: ctl.signal }); } catch { if (!dev.running) break; await new Promise(x => setTimeout(x, 100)); continue; }
         dev.heard.push(r);
-        if (r.status !== 200) { if (r.json && ['revoked', 'cloned', 'cancelled', 'expired'].includes(r.json.error)) break; await new Promise(x => setTimeout(x, 100)); continue; }
+        if (r.status !== 200) {
+          if (r.json && ['revoked', 'cloned', 'cancelled', 'expired'].includes(r.json.error)) break;
+          if (r.status === 401) await dev.setClock();
+          await new Promise(x => setTimeout(x, 100)); continue;
+        }
         if (typeof r.json.now === 'number') dev.offset = r.json.now - Date.now();
         acked = (r.json.jobs || []).map(j => j.id);
         for (const job of r.json.jobs || []) {

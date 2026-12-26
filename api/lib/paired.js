@@ -593,7 +593,8 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       codes.set(code, { dir: a.dir, expires: t + CODE_MS, used: false });
       later(() => codes.delete(code), CODE_MS);
       const origin = pageOrigin(req);
-      return reply(200, { code: shownCode(code), expires: t + CODE_MS, link: origin ? `${origin}/#pair=${shownCode(code)}` : null });
+      // now: the page counts the code's minutes down by the server's clock, which the browser's can be minutes off.
+      return reply(200, { code: shownCode(code), expires: t + CODE_MS, now: t, link: origin ? `${origin}/#pair=${shownCode(code)}` : null });
     }],
     ['POST', '/paired/pending', async ({ account: a, body, reply }) => {
       const code = normalCode((await body()).code), p = pending.get(byCode.get(code)), c = codes.get(code);
