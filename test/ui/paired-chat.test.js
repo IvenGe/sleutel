@@ -14,6 +14,12 @@ const { fakeDevice } = require('../helpers/fake-device');
 const STATUS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'unit', 'fixtures', 'sandbox-hint-status.txt'), 'utf8'));
 let app, ui, page, clock, dir, script = null, perUser = 3;
 const devices = [], acts = [], sandboxRuns = [];
+async function sandboxRoute(route) {
+  const what = new URL(route.request().url()).pathname.split('/').pop();
+  if (what === 'status') return route.fulfill({ json: { ...STATUS, limits: { ...STATUS.limits, perUser } } });
+  if (what === 'run') { sandboxRuns.push(route.request().postDataJSON()); return route.fulfill({ json: { stdout: 'from the sandbox\n', stderr: '', exit: 0, ms: 5, gen: 'g1', up: 'u1', files: [] } }); }
+  return route.fulfill({ json: { ok: true } });
+}
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-chat-'));
   clock = aheadClock(dir);
@@ -21,12 +27,7 @@ before(async () => {
   ui = await open(app); page = ui.page;
   page.on('request', r => { const u = new URL(r.url()); if (u.pathname === '/api/paired/act') acts.push(r.postDataJSON()); });
   // The sandbox of the server, as the page asks for it: what it offers, and a command that runs.
-  await page.route('**/api/sandbox/**', async route => {
-    const what = new URL(route.request().url()).pathname.split('/').pop();
-    if (what === 'status') return route.fulfill({ json: { ...STATUS, limits: { ...STATUS.limits, perUser } } });
-    if (what === 'run') { sandboxRuns.push(route.request().postDataJSON()); return route.fulfill({ json: { stdout: 'from the sandbox\n', stderr: '', exit: 0, ms: 5, gen: 'g1', up: 'u1', files: [] } }); }
-    return route.fulfill({ json: { ok: true } });
-  });
+  await page.route('**/api/sandbox/**', sandboxRoute);
   app.model.script(req => req.stream && script ? script(req) : null);
   await ui.sl(async () => { const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
 });
@@ -463,19 +464,32 @@ test('an unpaired device: the greyed pill, the menu line, and nothing is sent', 
   assert.deepEqual((await chatNow()).computers, []);
 });
 
-test('the first time, + › Computer opens at once and adds the paired devices when the server has said them, the focus kept', async () => {
+test('the first time, + › Computer opens at once and adds the paired devices when the server has said them, the focus kept', async t => {
   await ui.reload();
   await ui.sl(async () => { await window.__sl.sbxLoad(true); });
   await page.click('#newChat');
+  // Where the focus goes from here on, as a screen reader follows it; the server says which release it names only once
+  // the focus is on a line of the menu.
+  await page.evaluate(() => { window.__went = []; document.addEventListener('focusin', e => window.__went.push(e.target.id ? '#' + e.target.id : e.target.getAttribute('role') || e.target.tagName)); });
+  let answer; const held = new Promise(r => { answer = r; });
+  await page.route('**/api/client/version', async route => { await held; await route.continue(); });
+  t.after(() => { answer(); return page.unroute('**/api/client/version'); });
   await computerMenu();
-  // Drawn at once with what the page knows: the environments, the focus on its first line.
+  // Drawn at once with what the page knows: the environments, the focus on its first line. (The rows are read once the
+  // menu is laid out: innerText of a menu not laid out yet has no line breaks.)
+  await page.waitForFunction(() => { const m = document.querySelector('.menu'); return !!m && m.innerText.includes('\n'); }, null, { polling: 50 });
   const first = await menuRows();
   assert.ok(first.some(r => r[2] && r[2].startsWith('Default | ')), JSON.stringify(first));
   await page.keyboard.press('ArrowDown');
   const focused = () => page.evaluate(() => { const a = document.activeElement; return a && a.closest('.menu') ? ((a.querySelector('span') || a).firstChild || {}).textContent : null; });
   const was = await focused();
+  const from = await page.evaluate(() => window.__went.length);
+  answer();
   await page.waitForFunction(() => [...document.querySelectorAll('.menu .menu-head')].some(h => h.textContent === 'Your paired devices'), null, { timeout: 15000, polling: 50 });
   assert.equal(await focused(), was, 'the focus stays on its line');
+  // The menu drawn again never puts the focus on the + button on the way: a screen reader would say it between two
+  // lines of one menu.
+  assert.ok(!(await page.evaluate(k => window.__went.slice(k), from)).includes('#attach'), JSON.stringify(await page.evaluate(k => window.__went.slice(k), from)));
   await page.keyboard.press('Escape');
 });
 
@@ -553,4 +567,54 @@ test('a chat whose one computer is a device that was unpaired: the model is told
   await page.locator('.menu button', { hasText: 'Terminal' }).first().click();
   await toast(/^The device of this chat is no longer paired\. Switch on a sandbox in \+ › Computer to use the terminal\.$/);
   if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+});
+
+test('a device whose key two programs answer with: its line in + › Computer is an off switch that cannot be used, and a press says why', async () => {
+  const twin = await paired({ name: 'Twin2', os: 'linux' });
+  const other = 'c'.repeat(32);
+  for (const run of [other, twin.run, other]) await twin.request('poll', { report: twin.report, acked: [] }, { run, signal: AbortSignal.timeout(300) }).catch(() => {});
+  await until(async () => (await listed()).devices.find(x => x.id === twin.id).state === 'cloned', 'Twin2 cloned');
+  await fresh();
+  await newChat(['']);
+  await computerMenu();
+  const line = await lineOf('Twin2');
+  assert.deepEqual([await line.getAttribute('role'), await line.getAttribute('aria-checked'), await line.getAttribute('aria-disabled')], ['menuitemcheckbox', 'false', 'true']);
+  await line.focus(); await page.keyboard.press('Enter');          // as a keyboard or screen reader user would
+  await toast(/^Two programs answer as “Twin2”\. Unpair it, then pair it again\.$/);
+  assert.equal(await (await lineOf('Twin2')).getAttribute('aria-checked'), 'false');
+  await page.keyboard.press('Escape');
+  await twin.stop();
+});
+
+test('on a touch phone the page\'s question before a device command and the one about a held output can be tapped: 40 px', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  const phoneUi = await open(app, { viewport: { width: 360, height: 780 }, context: { hasTouch: true, isMobile: true } });
+  t.after(async () => { await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); await phoneUi.close(); });
+  const p = phoneUi.page, q = () => p.locator('.msg-assistant').last().locator('.cmd-ask').last();
+  await p.route('**/api/sandbox/**', sandboxRoute);
+  await phoneUi.sl(async () => { const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.S.mask.on = false; sl.saveSettings(); await sl.sbxLoad(true); });
+  await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' });
+  await phoneUi.sl(async () => { await window.__sl.ensureDevices({ fresh: true }); });
+  await p.evaluate(() => document.getElementById('newChat').click());
+  await phoneUi.sl(k => { const sl = window.__sl; for (const c of sl.computersOf(null)) sl.switchComputer(null, c, false); sl.switchComputer(null, k, true); }, desk.id);
+  const heights = () => q().locator('button').evaluateAll(bs => bs.map(b => [b.textContent.trim(), Math.round(b.getBoundingClientRect().height)]));
+  // The page's question: Run, Skip, When to ask….
+  rounds([{ tools: [run('ls')] }]);
+  await phoneUi.say('list it');
+  await q().waitFor({ timeout: 20000 });
+  assert.deepEqual((await heights()).filter(([, h]) => h < 40), [], JSON.stringify(await heights()));
+  await q().getByRole('button', { name: 'Skip', exact: true }).click();
+  await p.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000, polling: 50 });
+  // The question about an output held for the privacy mask: Send, Don't send, Send all of this reply.
+  await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' });
+  await phoneUi.sl(async () => { const sl = window.__sl; sl.S.mask.on = true; sl.saveSettings(); await sl.ensureDevices({ fresh: true }); });
+  const b64 = Buffer.from('a key that is long enough to be written out as base64 over sixty-four characters').toString('base64');
+  desk.answer = () => ({ status: 'done', decision: 'once', output: { text: `${b64}\n`, exit: 0, ms: 3 } });
+  rounds([{ tools: [run('cat key.txt')] }]);
+  await phoneUi.say('show the key file');
+  await p.locator('.msg-assistant').last().locator('.cmd-hold').waitFor({ timeout: 20000 });
+  assert.deepEqual((await heights()).filter(([, h]) => h < 40), [], JSON.stringify(await heights()));
+  await q().getByRole('button', { name: 'Don\'t send', exact: true }).click();
+  await p.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000, polling: 50 });
+  await phoneUi.sl(() => { const sl = window.__sl; sl.S.mask.on = false; sl.saveSettings(); });
 });

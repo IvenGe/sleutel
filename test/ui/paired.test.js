@@ -75,6 +75,9 @@ const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
 const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
 const focusId = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a.id || a.getAttribute('aria-label') || a.textContent; });
 // The name of what has the focus, as a screen reader says it: the ⋯ of a row is 'Options for <name>'.
+// What a screen reader says with the control after its name: the text of what its aria-describedby names.
+const described = sel => page.evaluate(q => { const n = document.querySelector(q), ids = ((n && n.getAttribute('aria-describedby')) || '').split(/\s+/).filter(Boolean);
+  return ids.map(id => (document.getElementById(id) || {}).textContent || '').join(' ').replace(/\s+/g, ' ').trim(); }, sel);
 const focusName = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a.getAttribute('aria-label') || a.textContent.trim(); });
 const section = () => page.locator('#setSandbox section[aria-labelledby="ss-pairedDevices"]');
 const rowOf = name => section().locator('.pn-row', { has: page.locator('.pn-main > b', { hasText: new RegExp(`^${name}$`) }) });
@@ -136,6 +139,9 @@ test('Settings › Computer has Paired devices, and Pair a device… shows the a
     + origin.replace(/[.]/g, '\\.') + ' \\| Code \\| ' + code + ' \\| Or paste this pairing link into the client: \\| ' + origin.replace(/[.]/g, '\\.') + '/#pair=' + code
     + ' \\| The code works once, for 10 minutes\\. \\((9:[0-5]\\d|10:00) left\\) \\| What commands print is kept in the chat, like any reply; screenshots are not kept\\. '
     + 'Turn on encryption \\(Settings › Security\\) to keep chats unreadable on the server\\.$'));
+  // Close has the focus: a screen reader says the steps, the address, the code, the link and the time left with it.
+  assert.match(await described('#pairClose'), new RegExp('^Install the Sleutel client on the device and open it\\. ?In the client, enter this address and code: ?Address ?' + origin.replace(/[.]/g, '\\.')
+    + ' ?Code ?' + code + ' ?Or paste this pairing link into the client: ?' + origin.replace(/[.]/g, '\\.') + '/#pair=' + code + ' The code works once, for 10 minutes\\. \\((9:[0-5]\\d|10:00) left\\)$'));
   const left = async () => /\((\d+):(\d\d) left\)/.exec(await page.textContent('#pairLeft')).slice(1).map(Number).reduce((m, s) => m * 60 + s);
   const first = await left(); await sleep(2100);
   assert.ok(await left() < first, 'the time left counts down');
@@ -156,6 +162,7 @@ test('the fake device uses the code; the dialog shows its name and check code; P
   assert.equal(await dialogText(), `“Laptop” (Ubuntu 24.04) wants to pair. | Does the Sleutel client on that device show the check code ${shown}?`);
   assert.deepEqual((await page.locator('#pairDlg .dlg-foot button').allInnerTexts()).map(s => s.trim()), ['It does not, cancel', 'Pair “Laptop”']);
   assert.equal(await focusId(), 'pairAsk', 'the question has the focus: Enter does not pair by accident');
+  assert.equal(await described('#pairAsk'), '“Laptop” (Ubuntu 24.04) wants to pair.', 'and says which device asks');
   await button('Pair “Laptop”').click();
   await toast(/^“Laptop” is paired\. Everything on it is off until you turn it on there, in the Sleutel client\.$/);
   assert.equal(await dialog().evaluate(d => d.open), false);
@@ -178,6 +185,7 @@ test('It does not, cancel: nothing is paired and the fake device is told', async
   await page.waitForFunction(() => !!document.getElementById('pairNew'), null, { timeout: 10000, polling: 50 });
   assert.equal(await dialogText(), 'Nothing was paired, and the Sleutel client on that device was told so. To pair your own device, make a new code.');
   assert.equal(await focusId(), 'pairNew');
+  assert.equal(await described('#pairNew'), 'Nothing was paired, and the Sleutel client on that device was told so. To pair your own device, make a new code.', 'New code says why with it');
   await until(() => stranger.heard.some(h => h.status === 401 && h.json && h.json.error === 'cancelled'), 'the device hears it was cancelled');
   assert.equal(await deviceNamed('Stranger'), undefined);
   await page.keyboard.press('Escape');
@@ -192,6 +200,8 @@ test('an expired code says so, and New code makes another', async () => {
   await page.waitForFunction(() => !!document.getElementById('pairNew'), null, { timeout: 10000, polling: 50 });
   assert.equal(await dialogText(), 'This code has expired. Make a new one to pair a device.');
   assert.deepEqual((await page.locator('#pairDlg .dlg-foot button').allInnerTexts()).map(s => s.trim()), ['Close', 'New code']);
+  assert.equal(await focusId(), 'pairNew');
+  assert.equal(await described('#pairNew'), 'This code has expired. Make a new one to pair a device.', 'New code says why with it');
   await button('New code').click();
   await page.waitForSelector('#pairCode');
   const again = (await page.locator('#pairCode').innerText()).trim();
@@ -384,4 +394,15 @@ test('keyboard: the dialog takes and gives back the focus; at 390 px nothing is 
     const box = await p.locator('#pairDlg').boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 390, `the dialog stays on the screen: ${JSON.stringify(box)}`);
   } finally { await phone.close(); }
+  // On a touch phone every control of the section can be tapped: 40 px high, as the other controls of Settings.
+  const touch = await open(app, { viewport: { width: 360, height: 780 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    const p = touch.page;
+    await touch.sl(() => window.__sl.openSettingsTab('computer'));
+    await p.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-pairedDevices"]'); return !!s && /Phone/.test(s.innerText) && !/Loading…/.test(s.innerText); }, null, { timeout: 20000 });
+    const small = await p.evaluate(() => [...document.querySelectorAll('#setSandbox section[aria-labelledby="ss-pairedDevices"] a, #setSandbox section[aria-labelledby="ss-pairedDevices"] button')]
+      .filter(n => n.getAttribute('role') !== 'switch')            // the shared switch of Settings, 44 by 26, as everywhere
+      .map(n => [n.id || n.textContent.trim(), Math.round(n.getBoundingClientRect().height)]).filter(([, h]) => h && h < 40));
+    assert.deepEqual(small, []);
+  } finally { await touch.close(); }
 });

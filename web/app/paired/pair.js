@@ -71,14 +71,18 @@ function showCode(my, first) {
   const value = (id, text, cls) => { const d = el('dd'), v = el('code', cls); v.id = id; v.textContent = text; d.appendChild(v); return d; };
   const term = text => { const t = el('dt'); t.textContent = text; return t; };
   const steps = el('ol', 'pair-steps'), install = el('li'), enter = el('li'), what = el('dl', 'pair-what');
+  steps.id = 'pairSteps';
   install.textContent = 'Install the Sleutel client on the device and open it.';
   what.append(term('Address'), value('pairAddress', address, 'pair-address'), term('Code'), value('pairCode', c.code, 'pair-code'));
   enter.append(para('In the client, enter this address and code:'), what);
   if (c.link) { const l = el('code', 'pair-link'); l.id = 'pairLink'; l.textContent = c.link; enter.append(para('Or paste this pairing link into the client:'), l); }
   steps.append(install, enter);
   const works = para(`The code works once, for ${c.minutes} minute${c.minutes === 1 ? '' : 's'}. `), left = el('span');
-  left.id = 'pairLeft'; works.appendChild(left);
-  const close = closeButton();
+  left.id = 'pairLeft'; works.appendChild(left); works.id = 'pairWorks';
+  // Close has the focus, also when the code comes in after 'Making a pairing code…': a screen reader says the steps, the
+  // address, the code, the link and the time left with it, which a description of the dialog (read once, as it opens)
+  // would not.
+  const close = closeButton(); close.setAttribute('aria-describedby', 'pairSteps pairWorks');
   show([steps, works, para(KEPT, 'help')], [close], close);
   tick(my); ask(my, first);
 }
@@ -112,7 +116,9 @@ function showDevice(my, dev) {
   q.id = 'pairAsk'; q.tabIndex = -1;
   q.append('Does the Sleutel client on that device show the check code ', check, '?');
   const no = button('pairNo', 'It does not, cancel', () => decide(my, dev, false)), yes = button('pairYes', `Pair “${name}”`, () => decide(my, dev, true), 'btn btn-primary');
-  show([para(`“${name}”${dev.osText ? ` (${dev.osText})` : ''} wants to pair.`), q], [no, yes], q);
+  // Which device asks is said with the question, which has the focus.
+  const who = para(`“${name}”${dev.osText ? ` (${dev.osText})` : ''} wants to pair.`); who.id = 'pairWho'; q.setAttribute('aria-describedby', 'pairWho');
+  show([who, q], [no, yes], q);
 }
 let deciding = false;
 async function decide(my, dev, pair) {
@@ -137,6 +143,8 @@ function ended(my, text) {
   if (my !== turn) return;
   stopTimers();
   if (text === EXPIRED) code = null;
-  const again = button('pairNew', 'New code', () => make(), 'btn btn-primary');
-  show([para(text)], [closeButton(), again], again);
+  // New code has the focus: the view changed while the dialog was open, so a screen reader says why with it.
+  const why = para(text), again = button('pairNew', 'New code', () => make(), 'btn btn-primary');
+  why.id = 'pairEnd'; again.setAttribute('aria-describedby', 'pairEnd');
+  show([why], [closeButton(), again], again);
 }

@@ -120,7 +120,7 @@ const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so
 // no longer says what Run would do, it says it anew, and the person answers again.
 export function sandboxAskEl(st) {
   if (uiOf(st).hold) return holdEl(st);
-  const u = uiOf(st), w = el('div', 'cmd-ask'), why = el('span');
+  const u = uiOf(st), w = el('div', u.device ? 'cmd-ask cmd-device' : 'cmd-ask'), why = el('span');
   why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
   w.appendChild(why);
   const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => whereNow(u.env);

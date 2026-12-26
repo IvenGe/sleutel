@@ -139,6 +139,9 @@ export function openComputerMenu(refused = null) {
   ensureDevices().then(() => {
     if ((!releaseNow() && !chatComputers(current()).some(k => kindOf(k) === 'device')) || !mine || menuEl !== mine || !mine.isConnected) return;
     const a = document.activeElement, label = mine.contains(a) ? labelOf(a) : null, top = mine.scrollTop;
+    // The menu closed with the focus in it would give the focus to the + button first, which a screen reader says
+    // between two lines of one menu: the line lets it go, and the menu drawn again gives it back.
+    if (label !== null) a.blur();
     closeMenu(); drawComputerMenu(refused);
     const back = label && menuEl && [...menuEl.querySelectorAll(':scope > button')].find(b => labelOf(b) === label);
     if (back) back.focus({ preventScroll: true });
@@ -149,7 +152,7 @@ function drawComputerMenu(refused) {
   seedEnvs(); sbxLoad();
   const chat = current(), list = chatComputers(chat), on = !!S.sandbox.on, lit = k => on && list.includes(k);
   const earlier = chat ? usedIn(chat).filter(k => !list.includes(k)) : [], used = k => earlier.includes(k) ? ' · used earlier in this chat' : '';
-  const line = (k, label, sub) => ({ label, sub: refused && refused.key === k ? refused.why : sub + used(k), on: lit(k),
+  const line = (k, label, sub, more = {}) => ({ ...more, label, sub: refused && refused.key === k ? refused.why : sub + used(k), on: lit(k),
     run: () => { const why = setComputer(k, !lit(k)); openComputerMenu(why ? { key: k, why } : null); } });
   // A computer whose environment is gone can only be switched off: that takes it out of the chat, and its line with it,
   // so the focus goes to the line that takes its place (the menu drawn again finds a line by its place and its label).
@@ -178,7 +181,9 @@ function drawComputerMenu(refused) {
     return it;
   }) : [];
   const deviceLines = !releaseNow() ? [] : [{ heading: 'Your paired devices' },
-    ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }))),
+    // A device whose key two programs answer with cannot be switched on: its line says so and is disabled (aria-disabled,
+    // which ui/menu.js lineOf sets for a disabled line), and a press still says why, as the toast does.
+    ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }), d.state === 'cloned' ? { disabled: true } : {})),
     ...unpaired,
     { label: 'Pair a device…', icon: I.plus, dialog: true, run: () => openPairDialog({ paired: () => { forgetList(); ensureDevices({ fresh: true }); } }) }];
   const items = [

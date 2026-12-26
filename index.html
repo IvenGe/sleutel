@@ -1388,6 +1388,7 @@ p.vm-key{line-height:1.45}
 .set-list .pn-main .paired-bad{color:var(--danger)}
 .paired-foot{align-items:center;gap:8px 16px}
 .paired-get{color:var(--accent);font-size:var(--fs-s);text-underline-offset:2px}
+@media (pointer:coarse){.paired-get{display:inline-flex;align-items:center;min-height:40px}}
 .paired-get-sub{margin:4px 0 0;color:var(--muted);font-size:var(--fs-xs);line-height:1.45}
 #pairedBody > .set-row{margin-top:12px}
 .paired-updates{margin:10px 0 0;color:var(--muted);font-size:var(--fs-s);line-height:1.45}
@@ -1408,6 +1409,10 @@ p.vm-key{line-height:1.45}
 /* A paired device in a chat (sandbox/menu.js, ui/modes.js): the pill of a device whose key two programs answer with is
    in the colour of an error. It is a warning to act on, not a switch that is off, so it is not crossed through. */
 .pill.is-bad{background:var(--danger-soft);color:var(--danger)}
+/* On a touch screen the page's question before a command on a device (Run, Skip, Run all on “Laptop”) and the one about
+   an output held for the privacy mask (Send, Don't send, Send all of this reply) can be tapped: 40 px, as When to ask…
+   beside them. The sandbox's own question keeps its size here; that is for the shared touch sizes. */
+@media (pointer:coarse){.cmd-ask.cmd-device .btn,.cmd-hold .btn{height:40px}}
 </style>
 </head>
 <body>
