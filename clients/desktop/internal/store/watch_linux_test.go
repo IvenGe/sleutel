@@ -3,8 +3,10 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +78,58 @@ func TestTwoWritesOfTheClientsOwnInARowAreItsOwn(t *testing.T) {
 	}
 	if !<-ours {
 		t.Error("the client took its own two writes in a row for another program's change")
+	}
+}
+
+// The client ends while its watch is reading the terms file, and its folder is then removed (as the tests remove a
+// home, or as a person may remove ~/.config/sleutel-client once the client ended): the watch tells nothing, and nothing
+// writes the folder back. Here the read is held: the terms file is a pipe, whose writing end the test holds until the
+// client ended. Before, the watch looked whether the client still ran before it read the file, and then took the file
+// it could no longer read for another program's change: the client wrote its terms again, into the removed folder.
+func TestTheWatchTellsNothingOnceTheClientEnded(t *testing.T) {
+	p := paths(t)
+	st := Open(p, FileKeyring(p.Config))
+	if err := st.Save(withCommands(terms.Ask)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	seen := make(chan string, 10)
+	if err := st.Watch(ctx, func(why string) { seen <- why; st.Save(State{Terms: terms.Defaults().Off()}) }); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(p.Config, "terms.pipe")
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(pipe, st.file()); err != nil {
+		t.Fatal(err)
+	}
+	opened := make(chan *os.File, 1)
+	go func() {
+		w, err := os.OpenFile(st.file(), os.O_WRONLY, 0) // done once the watch opened the pipe to read it
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- w
+	}()
+	var w *os.File
+	select {
+	case w = <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watch did not read the terms file")
+	}
+	stop()
+	if err := os.RemoveAll(p.Config); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	select {
+	case why := <-seen:
+		t.Errorf("the watch told %q after the client ended", why)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := os.Stat(p.Config); !os.IsNotExist(err) {
+		t.Errorf("%s is back after the client ended", p.Config)
 	}
 }

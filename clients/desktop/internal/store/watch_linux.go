@@ -43,7 +43,9 @@ func (s *Store) Watch(ctx context.Context, onChange func(why string)) error {
 				}
 				off += unix.SizeofInotifyEvent + int(ev.Len)
 			}
-			if touched && ctx.Err() == nil && !s.gone() && !s.ours() {
+			// Whether the client still runs is looked at once the file was read: what is seen after it ended (its folder
+			// removed then) is not told, so nothing writes the terms back.
+			if touched && !s.gone() && !s.ours() && ctx.Err() == nil {
 				onChange(ChangedText)
 			}
 		}
