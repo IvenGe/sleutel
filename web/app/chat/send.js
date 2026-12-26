@@ -12,7 +12,7 @@ import { keepOnServer, withBytes } from '../core/stored.js';
 import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
-import { modelList, modelName } from './models.js';
+import { maxInputOf, modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
@@ -20,6 +20,7 @@ import { TURN_LEAD } from './formats/shared.js';
 import { busyOf, busyWait, pause, PATIENCE, readEvents, silence } from './stream.js';
 import { ownTexts, systemText } from './system.js';
 import { CONTINUE_TEXT } from './cutoff.js';
+import { countBody, smallerFor, tooLongOf, VARIANT } from './too-long.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
@@ -378,13 +379,22 @@ export async function runAssistant(chat, opts = {}) {
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     let tries = wire.variants(effort);
     const okKey = `${format.id}:${model}:${effort}`;
-    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true;
+    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true, refits = 0;
     // The request of a round, under the signal of its attempt (below). dog is the watchdog of that attempt: the request is
-    // made smaller on this device after a 413, which is no silence of the service, so it is told before and after.
+    // made smaller on this device after a 413 or a refusal for its length, which is no silence of the service, so it is
+    // told before and after.
+    // A request the service refuses as longer than the model takes, as the service says in a form meant for programs
+    // (chat/too-long.js), goes again made smaller, as after a 413: in the first round, at most twice in a reply. Claude by
+    // as much as count_tokens says it was over the model's context window (max_input_tokens, from the list of models;
+    // where the list did not say, the window is not known), asked with what the refused request held, as it went;
+    // OpenAI and the chat-completions kinds by half. When the count finds it within the window, or nothing more can be
+    // left out, the error stands with the service's words.
     const open = async (signal, dog) => {
       for (;; vi++) {
-        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal });
+        const body = wire.body(tries[vi]);
+        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(body), signal });
         if (res.ok) { askedAt.set(chat.id, Date.now()); return res; }
+        const said = res.status === 400 ? await res.clone().json().catch(() => null) : null;
         const err = await apiError(res, prov);
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.
@@ -395,7 +405,28 @@ export async function runAssistant(chat, opts = {}) {
           fitSize = f.size > fitSize / 2 ? 0 : f.size;
           if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue; }
         }
-        if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !/effort|think|reason|output_config|max_tokens|param|support|unknown|unrecognized|extra|invalid|summary/i.test(err.message)) throw err;
+        const how = firstRound && refits < 2 && !PROVIDERS[prov].onDevice ? tooLongOf(format.id, res.status, said) : '';
+        if (how) {
+          dog.poke();
+          let limit = 0;
+          if (how === 'half') limit = Math.floor(fitSize / 2);
+          else if (fitSize > 0 && maxInputOf(prov, model)) {
+            const counted = await fetch(wire.url + '/count_tokens', { method: 'POST', headers: wire.headers, body: JSON.stringify(countBody(body)), signal })
+              .then(r => r.ok ? r.json() : null).catch(e => { if (controller.signal.aborted) throw e; return null; });
+            limit = smallerFor(fitSize, counted && counted.input_tokens, maxInputOf(prov, model));
+          }
+          dog.poke();
+          if (limit) {
+            const f = await fitRequest(sendChat, { limit, computer: filesThere, masked: masking, signal: controller.signal });
+            dog.poke();
+            // A request that could not be made as small as that goes once more; a refusal of it then stands.
+            if (f.note && f.size < fitSize) {
+              refits = f.size > limit ? 2 : refits + 1; fitSize = f.size;
+              sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue;
+            }
+          }
+        }
+        if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !VARIANT.test(err.message)) throw err;
       }
     };
 

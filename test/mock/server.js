@@ -3,7 +3,9 @@
 //   - it serves the page from this repository (index.html and web/),
 //   - it passes /api/ and /share/ on to a Sleutel API that runs next to it,
 //   - it plays the model providers, each in its own request format:
-//       /anthropic/v1   Anthropic's Messages API (the page uses this address out of the box)
+//       /anthropic/v1   Anthropic's Messages API (the page uses this address out of the box), with its count of the tokens
+//                       of a request (POST /messages/count_tokens) and the context window of each model in its list
+//                       (max_input_tokens)
 //       /openai/v1      OpenAI: chat completions and the Responses API
 //       /deepseek       DeepSeek: chat completions
 //       /local/v1       a local model server (Ollama, LM Studio): chat completions
@@ -39,7 +41,14 @@
 // A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
 // results, tools, web }; format is 'anthropic', 'chat' or 'responses')
 // and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input }],
-// error: { status, message }, usage: { in, out }, hang, pace }. hang: true streams what the answer has so far (its text) and
+// error: { status, message, type, code }, usage: { in, out }, hang, pace, tooLong }. An error's type and code go in the
+// body as each kind of service writes them (Anthropic: error.type; the others: error.type and error.code). tooLong
+// refuses the request as longer than the model's context window, in the words and the form of its kind (Anthropic: 400
+// invalid_request_error "prompt is too long: <n> tokens > <window> maximum"; OpenAI and the chat-completions kinds: 400
+// with error.code context_length_exceeded); a number gives the tokens it says the request held. A count of tokens
+// (format 'count', not streamed) is answered with { count } when the test gives one, else with a rough count of its own
+// (a token for every four characters of its instructions, messages and tools); an error fails it as a message would.
+// hang: true streams what the answer has so far (its text) and
 // then keeps the stream open without another word, as a service that went silent. pace: ms streams the text in pieces of
 // 48 characters, ms apart, as a long reply comes in. An error that says the service is
 // busy (429, 503, 529) comes with "retry-after: 0", which the page may read from another site too, so that the page
@@ -51,7 +60,7 @@ const http = require('http'), fs = require('fs'), path = require('path');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
 const MODELS = {
-  anthropic: [{ id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', type: 'model' }, { id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5', type: 'model' }],
+  anthropic: [{ id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', type: 'model', max_input_tokens: 1000000 }, { id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5', type: 'model', max_input_tokens: 1000000 }],
   openai: [{ id: 'gpt-6-sol', object: 'model', created: 2 }, { id: 'gpt-6-luna', object: 'model', created: 1 }, { id: 'local-test-model', object: 'model' }],
   deepseek: [{ id: 'deepseek-flash', object: 'model' }, { id: 'deepseek-v4-pro', object: 'model' }],
   local: [{ id: 'local-test-model', object: 'model' }],
@@ -98,6 +107,11 @@ function decide(req, state) {
   return { tools: commands.map(command => ({ name: 'run_command', input: { command, timeout_seconds: 60 } })) };
 }
 const usageOf = a => ({ in: 10, out: 5, ...(a.usage || {}) });
+// The context window of a model as the list of its service gives it (only Anthropic's does), else that of a common
+// model; and the rough count of the tokens of a request: a token for every four characters.
+const windowOf = (provider, model) => ((MODELS[provider] || []).find(m => m.id === model) || {}).max_input_tokens || 128000;
+const countOf = b => Math.ceil(JSON.stringify([b.system || b.instructions || '', b.messages || b.input || [], b.tools || []]).length / 4);
+const tooLongTokens = (a, b, most) => typeof a.tooLong === 'number' ? a.tooLong : Math.max(most + 1, countOf(b));
 
 // The three request formats. Each one reads a request (read), and writes an answer as a stream of events (stream),
 // as one JSON document (whole), or as an error (fail).
@@ -109,7 +123,8 @@ const FORMATS = {
       return { said: lastText(last.content), results: blocks.filter(b => b.type === 'tool_result').map(b => textOf(b.content)),
         tools: (body.tools || []).map(t => t.name).filter(Boolean), web: (body.tools || []).some(t => /^web_search/.test(t.type || '')) };
     },
-    fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error', message: e.message } }, busy(e)),
+    fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.type || (e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error'), message: e.message } }, busy(e)),
+    tooLong: (res, n, most) => json(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: `prompt is too long: ${n} tokens > ${most} maximum` } }),
     whole(res, body, a) {
       const u = usageOf(a), cites = a.search ? { citations: a.search.results.map(r => ({ type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title })) } : {};
       json(res, 200, { id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: String(a.text || ''), ...cites }], stop_reason: 'end_turn', usage: { input_tokens: u.in, output_tokens: u.out } });
@@ -146,7 +161,9 @@ const FORMATS = {
       const lastUser = [...msgs].reverse().find(m => m.role === 'user') || {};
       return { said: lastText(lastUser.content), results, tools: (body.tools || []).map(t => t.function && t.function.name).filter(Boolean), web: false };
     },
-    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }, busy(e)),
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: e.type || 'api_error', code: e.code === undefined ? null : e.code } }, busy(e)),
+    tooLong: (res, n, most) => json(res, 400, { error: { message: `This model's maximum context length is ${most} tokens. However, your messages resulted in ${n} tokens. Please reduce the length of the messages.`,
+      type: 'invalid_request_error', param: 'messages', code: 'context_length_exceeded' } }),
     whole(res, body, a) {
       const u = usageOf(a);
       json(res, 200, { id: 'chatcmpl-test', object: 'chat.completion', model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: String(a.text || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: u.in, completion_tokens: u.out, total_tokens: u.in + u.out } });
@@ -173,7 +190,8 @@ const FORMATS = {
       const lastUser = [...input].reverse().find(m => m.role === 'user') || {};
       return { said: lastText(lastUser.content), results, tools: (body.tools || []).filter(t => t.type === 'function').map(t => t.name), web: (body.tools || []).some(t => t.type === 'web_search') };
     },
-    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: 'api_error', code: null } }, busy(e)),
+    fail: (res, e) => json(res, e.status, { error: { message: e.message, type: e.type || 'api_error', code: e.code === undefined ? null : e.code } }, busy(e)),
+    tooLong: res => json(res, 400, { error: { message: 'Your input exceeds the context window of this model. Please adjust your input and try again.', type: 'invalid_request_error', param: 'input', code: 'context_length_exceeded' } }),
     whole(res, body, a) {
       const u = usageOf(a), annotations = a.search ? a.search.results.map(r => ({ type: 'url_citation', url: r.url, title: r.title })) : [];
       json(res, 200, { id: 'resp_test', object: 'response', status: 'completed', model: body.model, output: [{ type: 'message', id: 'msg_test', role: 'assistant', content: [{ type: 'output_text', text: String(a.text || ''), annotations }] }], usage: { input_tokens: u.in, output_tokens: u.out } });
@@ -211,8 +229,10 @@ const FORMATS = {
   },
 };
 
-// Which provider and which format a path belongs to: /openai/v1/responses -> ['openai', 'responses'].
+// Which provider and which format a path belongs to: /openai/v1/responses -> ['openai', 'responses'], and Anthropic's
+// count of tokens /anthropic/v1/messages/count_tokens -> ['anthropic', 'count'].
 function route(pathname) {
+  if (/^\/anthropic\/v1\/messages\/count_tokens$/.test(pathname)) return { provider: 'anthropic', what: 'count' };
   const m = /^\/(anthropic|openai|deepseek|local)(?:\/v1)?\/(models|messages|chat\/completions|responses)$/.exec(pathname)
     || /^\/(gemini)\/v1beta\/openai\/(models|chat\/completions)$/.exec(pathname) || /^\/(openrouter)\/api\/v1\/(models|chat\/completions|key)$/.exec(pathname);
   if (!m) return null;
@@ -225,15 +245,28 @@ async function model(req, res, to, state, log) {
   if (to.provider === 'gemini' && (bad || !keyIn(req))) return json(res, 400, [{ error: { code: 400, message: 'Please pass a valid API key', status: 'INVALID_ARGUMENT' } }]);
   if (to.what === 'models') return json(res, 200, { object: 'list', data: MODELS[to.provider] });
   if (req.method !== 'POST') return json(res, 405, { error: { message: 'POST only' } });
+  if (to.what === 'count') return count(req, res, to, state);
   const body = await readBody(req), format = FORMATS[to.what];
   if (log && body.stream) fs.writeFileSync(log, JSON.stringify(body, null, 1));
   const seen = { provider: to.provider, format: to.what, path: req.url, body, stream: !!body.stream, headers: req.headers, ...format.read(body) };
   state.requests.push(seen);
   const a = decide(seen, state);
   if (a.error) return format.fail(res, a.error);
+  if (a.tooLong) { const most = windowOf(to.provider, body.model); return format.tooLong(res, tooLongTokens(a, body, most), most); }
   if (!body.stream) return format.whole(res, body, a);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   await format.stream(res, body, a, state);
+}
+
+// Anthropic's count of the tokens of a request: { input_tokens }. It is kept in requests (format 'count') and goes by
+// the test's script as any request does: { count } is the number it answers, { error } fails it.
+async function count(req, res, to, state) {
+  const body = await readBody(req);
+  const seen = { provider: to.provider, format: 'count', path: req.url, body, stream: false, headers: req.headers, ...FORMATS.anthropic.read(body) };
+  state.requests.push(seen);
+  const own = (state.script && state.script(seen)) || {};
+  if (own.error) return FORMATS.anthropic.fail(res, own.error);
+  json(res, 200, { input_tokens: typeof own.count === 'number' ? own.count : countOf(body) });
 }
 
 // nginx with the vhost of install.sh, for an address that is no file: the page for a GET (try_files), 405 for the rest.
@@ -281,7 +314,7 @@ function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..',
         res.on('close', () => { if (!res.writableEnded) up.destroy(); });      // like nginx: a request the browser gave up on is closed upstream too
         return req.pipe(up);
       }
-      const own = /^\/api\.anthropic\.com(\/v1\/(?:models|messages))$/.exec(url.pathname);
+      const own = /^\/api\.anthropic\.com(\/v1\/(?:models|messages(?:\/count_tokens)?))$/.exec(url.pathname);
       if (own) return await model(req, res, route('/anthropic' + own[1]), state, log);
       if (!state.handMade && url.pathname.startsWith('/anthropic/')) return vhost(req, res, repo);
       const to = route(url.pathname);

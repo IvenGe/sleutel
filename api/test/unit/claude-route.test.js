@@ -93,7 +93,7 @@ test('without a key of the site everything here is "not included", and nothing r
   const up = await anthropic();
   for (const key of [undefined, null, '']) {
     const s = await site({ key, upstream: up.url });
-    for (const [method, path] of [['GET', '/api/anthropic/v1/models?limit=100'], ['POST', '/api/anthropic/v1/messages'], ['GET', '/api/anthropic/v1/files'], ['GET', '/api/anthropic'], ['DELETE', '/api/anthropic/v1/messages']]) {
+    for (const [method, path] of [['GET', '/api/anthropic/v1/models?limit=100'], ['POST', '/api/anthropic/v1/messages'], ['POST', '/api/anthropic/v1/messages/count_tokens'], ['GET', '/api/anthropic/v1/files'], ['GET', '/api/anthropic'], ['DELETE', '/api/anthropic/v1/messages']]) {
       const r = await ask(s, method, path, { headers: PAGE });
       assert.equal(r.status, 404, `${key} ${method} ${path}`); assert.deepEqual(r.json, { error: 'not included' });
     }
@@ -138,7 +138,8 @@ test('the list of models goes with what it may be asked with, and nothing else o
   assert.equal(up.seen[0].headers['x-api-key'], KEY);
   await ask(s, 'GET', '/api/anthropic/v1/models');
   assert.equal(up.seen[1].url, '/v1/models');
-  for (const [method, path] of [['GET', '/api/anthropic/v1/models/claude-haiku-5-5'], ['POST', '/api/anthropic/v1/messages/count_tokens'], ['POST', '/api/anthropic/v1/messages/batches'],
+  for (const [method, path] of [['GET', '/api/anthropic/v1/models/claude-haiku-5-5'], ['GET', '/api/anthropic/v1/messages/count_tokens'], ['POST', '/api/anthropic/v1/messages/count_tokens/'],
+    ['POST', '/api/anthropic/v1/messages/count_tokens/../batches'], ['POST', '/api/anthropic/v1/messages/batches'],
     ['GET', '/api/anthropic/v1/messages'], ['POST', '/api/anthropic/v1/models'], ['GET', '/api/anthropic/v1/files'], ['POST', '/api/anthropic/v1/complete'], ['POST', '/api/anthropic/v2/messages'],
     ['PUT', '/api/anthropic/v1/messages'], ['DELETE', '/api/anthropic/v1/messages'], ['PATCH', '/api/anthropic/v1/messages'], ['POST', '/api/anthropic/v1/messages/../files'],
     ['POST', '/api/anthropic/v1/messages%2F..%2Ffiles'], ['GET', '/api/anthropic/v1/models/../files'], ['POST', '/api/anthropic//v1/messages'], ['POST', '/api/anthropic/v1/messages/']]) {
@@ -146,6 +147,44 @@ test('the list of models goes with what it may be asked with, and nothing else o
     assert.equal(r.status, 404, `${method} ${path}`);
   }
   assert.equal(up.seen.length, 2);
+});
+
+// A request the service refused may have been longer than the model takes: the page asks how many tokens it held
+// (web/app/chat/send.js), with the same body. That count goes on as a message does: for someone signed in, past the
+// guard, no larger than the API takes, and counted among the messages of the minute (a count is free at Anthropic, but
+// made with the key of the site all the same).
+test('a count of the tokens of a request goes to Anthropic as a message does, with the same checks and the same cap', LIMIT, async () => {
+  const COUNT = '/api/anthropic/v1/messages/count_tokens';
+  const up = await anthropic((req, res) => req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json', 'request-id': 'req_c1', 'set-cookie': 'a=b' }); res.end('{"input_tokens":1234}'); }));
+  const clock = fakeClock(), s = await site({ upstream: up.url, maxBody: 1000, allowed: createLimiter({ max: 2, now: clock.now }) });
+  const body = JSON.stringify({ model: 'claude-sonnet-5', system: [{ type: 'text', text: 'Be brief.' }], messages: [{ role: 'user', content: SECRET }] });
+  let r = await ask(s, 'POST', COUNT, { body, headers: { ...PAGE, 'anthropic-beta': 'mcp-client-2025-11-20', cookie: 'CF_Authorization=the-sign-in-cookie', 'x-api-key': 'included', authorization: 'Bearer of-the-caller' } });
+  assert.equal(r.status, 200); assert.deepEqual(r.json, { input_tokens: 1234 });
+  assert.deepEqual(own(r.headers), { 'cache-control': 'no-store', 'content-type': 'application/json', 'request-id': 'req_c1', 'x-accel-buffering': 'no', 'x-content-type-options': 'nosniff' });
+  assert.equal(up.seen.length, 1);
+  const [got] = up.seen;
+  assert.deepEqual([got.method, got.url, got.body], ['POST', '/v1/messages/count_tokens', body]);
+  assert.deepEqual(Object.keys(got.headers).sort(), ['accept-encoding', 'anthropic-beta', 'anthropic-version', 'connection', 'content-length', 'content-type', 'host', 'x-api-key']);
+  assert.equal(got.headers['x-api-key'], KEY);
+  // Only for someone who is signed in, and past the guard against other websites.
+  s.who = '';
+  assert.equal((await ask(s, 'POST', COUNT, { headers: PAGE, body })).status, 401);
+  s.who = 'ann@example.com';
+  assert.equal((await ask(s, 'POST', COUNT, { headers: { 'content-type': 'application/json' }, body })).status, 403);
+  // No larger than the API takes.
+  const big = JSON.stringify({ text: 'x'.repeat(1200) });
+  r = await ask(s, 'POST', COUNT, { headers: PAGE, body: big });
+  assert.equal(r.status, 413); assert.deepEqual(r.json, { type: 'error', error: { type: 'request_too_large', message: 'This request is larger than this site lets through.' } });
+  assert.equal(up.seen.length, 1);
+  // Counted among the messages of the minute: one count and one message, and the next count waits.
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200);
+  r = await ask(s, 'POST', COUNT, { headers: PAGE, body });
+  assert.equal(r.status, 429); assert.equal(r.headers['retry-after'], '60'); assert.equal(r.json.error.type, 'rate_limit_error');
+  assert.equal(up.seen.length, 2);
+  clock.tick(60001);
+  assert.equal((await ask(s, 'POST', COUNT, { headers: PAGE, body })).status, 200);
+  assert.deepEqual(up.seen.map(c => c.url), ['/v1/messages/count_tokens', '/v1/messages', '/v1/messages/count_tokens']);
+  clean(s);
 });
 
 test('the answer comes back as it comes, piece by piece, and nginx is told not to hold it back', LIMIT, async () => {

@@ -593,4 +593,124 @@ test('the mask counts a name found only in what the agents said', async () => {
   assert.doesNotMatch(JSON.stringify(final.body), /Numonix/, 'the name went out masked');
 });
 
+/* ---- a message longer than the model takes goes again, made smaller ---- */
+// A service that refuses a request for its length, as it says in a form meant for programs, gets it again made smaller,
+// as after a 413: what came with earlier messages is left out first. Claude answers a 400 invalid_request_error, and
+// count_tokens then says how long the request was, against the model's context window from the list of models (here
+// 1,000,000 tokens); OpenAI and the chat-completions kinds say context_length_exceeded in error.code, and the request
+// goes at half its size. The refusals and the counts come from the pretend models (test/mock/server.js).
+const lines = (word, n) => Array.from({ length: n }, (_, i) => `${word} line ${String(i).padStart(6, '0')} of the file.`).join('\n');
+async function attach(name, text) { await page.setInputFiles('#file', { name, mimeType: 'text/plain', buffer: Buffer.from(text) }); await page.locator('#chips .chip', { hasText: name }).waitFor(); }
+const routeSteps = r => r.steps.filter(st => st.t === 'route').map(st => [st.label, st.reason]);
+const counts = from => app.model.requests.slice(from).filter(r => r.format === 'count');
+const chatsFrom = from => app.model.requests.slice(from).filter(r => r.stream);
+const TOO_LONG = 'prompt is too long: 1500000 tokens > 1000000 maximum';
+test('a message too long for the model goes again, made smaller, and the reply comes', async () => {
+  for (const [model, kind] of [[ANTHROPIC, 'anthropic'], [OPENAI, 'chat']]) {
+    await ui.use(...model); await set({}); await page.click('#newChat');
+    await attach('first.txt', lines('First', 3000));                                  // about 100 kB
+    const n = await messages();
+    await ui.say('say: Keep the first file.'); await ended(n);
+    let from = app.model.requests.length, refused = 0;
+    app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && !refused++ ? { tooLong: 1500000 } : null);
+    await ui.say('say: And the second one.'); await ended(n + 2);
+    const [first, second, ...more] = chatsFrom(from);
+    assert.equal(more.length, 0, kind);
+    assert.equal(first.format, kind);
+    assert.ok(JSON.stringify(first.body).includes('First line 002999'), `${kind}: the first request held the earlier file`);
+    if (kind === 'anthropic') {
+      // Counted once, with what the refused request held, as it went.
+      const [c, ...again] = counts(from);
+      assert.equal(again.length, 0, 'one count');
+      assert.deepEqual(Object.keys(c.body).sort(), ['messages', 'model', 'system', 'tools'].filter(k => k in first.body));
+      assert.deepEqual([c.body.model, c.body.system, c.body.messages], [first.body.model, first.body.system, first.body.messages]);
+      assert.equal(c.headers['anthropic-version'], first.headers['anthropic-version']);
+    } else assert.equal(counts(from).length, 0, 'no count');
+    assert.ok(JSON.stringify(second.body).length < JSON.stringify(first.body).length / 2, `${kind}: the second request is smaller`);
+    assert.ok(!JSON.stringify(second.body).includes('First line 002999'), `${kind}: without the earlier file`);
+    assert.match(JSON.stringify(second.body), /first\.txt \(\d+ kB\), attached to an earlier message, is left out of this request to keep it small enough to send\./);
+    const r = await lastReply();
+    assert.deepEqual([r.text, r.error], ['And the second one.', ''], kind);
+    assert.deepEqual(routeSteps(r), [['Made smaller to send it in one request', '1 file of earlier messages left out']], kind);
+    assert.equal(await shown().last().locator('.msg-error').count(), 0, kind);
+    // The chat keeps the file as it was attached.
+    assert.ok(await ui.sl(() => JSON.stringify(window.__sl.current().messages[0]).includes('First line 002999')), kind);
+    app.model.script(null);
+  }
+});
+
+test('a message that stays too long is made smaller twice in a reply, then the refusal stands', async () => {
+  await ui.use(...ANTHROPIC); await set({}); await page.click('#newChat');
+  await attach('first.txt', lines('First', 3000));
+  const n = await messages();
+  await ui.say('say: Keep the first file.'); await ended(n);
+  const from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream ? { tooLong: 1500000 } : null);
+  await attach('notes.txt', lines('Notes', 3000));
+  await ui.say('say: Read my notes.'); await ended(n + 2);
+  const sent = chatsFrom(from).map(r => JSON.stringify(r.body).length);
+  assert.equal(sent.length, 3, 'the request, and twice made smaller');
+  assert.ok(sent[1] < sent[0] && sent[2] < sent[1], `each one smaller: ${sent}`);
+  assert.equal(counts(from).length, 2, 'a count for each refusal it answered');
+  const r = await lastReply();
+  assert.equal(r.error, TOO_LONG);
+  assert.deepEqual(routeSteps(r), [['Made smaller to send it in one request', '1 file of earlier messages left out, notes.txt sent in part, its start and end']]);
+  app.model.script(null);
+});
+
+test('under the privacy mask the count and the smaller request go masked, as the first one did', async () => {
+  await ui.use(...ANTHROPIC); await set({ mask: { on: true, detect: false, words: ['Numonix'] } }); await page.click('#newChat');
+  await attach('first.txt', lines('Numonix', 3000));
+  const n = await messages();
+  await ui.say('say: Keep the file of Numonix.'); await ended(n);
+  const from = app.model.requests.length; let refused = 0;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && !refused++ ? { tooLong: 1500000 } : null);
+  await ui.say('say: What does Numonix make?'); await ended(n + 2);
+  const [first, second] = chatsFrom(from), [c] = counts(from);
+  assert.ok(first && second && c, 'a request, a count, a smaller request');
+  assert.deepEqual(c.body.messages, first.body.messages, 'the count holds what the first request held, as it went');
+  for (const r of [first, c, second]) assert.doesNotMatch(JSON.stringify(r.body), /Numonix/, 'masked');
+  assert.match(JSON.stringify(first.body), /⟦/, 'with the placeholders of the mask');
+  assert.deepEqual(routeSteps(await lastReply()).filter(([label]) => /^Made smaller/.test(label)), [['Made smaller to send it in one request', '1 file of earlier messages left out']]);
+  app.model.script(null);
+});
+
+test('a 400 that is not about the length stands', async () => {
+  const retryOf = async () => { const reply = shown().last(); await reply.hover(); return reply.locator('.msg-actions button', { hasText: 'Retry' }).count(); };
+  // Claude: the count is within the window, so the refusal was about something else. Its words stand, with Retry.
+  const WORDS = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  let from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1200 } : r.stream ? { error: { status: 400, type: 'invalid_request_error', message: WORDS } } : null);
+  await ended(await go(ANTHROPIC, {}, 'say: Hello.'));
+  let r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length], [1, 1], 'one request, one count');
+  assert.equal(r.error, WORDS);
+  assert.deepEqual(routeSteps(r), []);
+  assert.equal(await shown().last().locator('.msg-error').innerText(), WORDS);
+  assert.equal(await retryOf(), 1);
+  // Claude, too long, with nothing that can be left out: counted, and its words stand.
+  from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream ? { tooLong: 1500000 } : null);
+  await ended(await go(ANTHROPIC, {}, 'say: A short question.'));
+  r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 1, TOO_LONG, []]);
+  // A 400 whose words name a parameter goes the road of the simpler forms of a request, and nothing is counted.
+  from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && r.body.output_config ? { error: { status: 400, type: 'invalid_request_error', message: 'output_config: Extra inputs are not permitted' } } : null);
+  await ended(await go(ANTHROPIC, { effortOk: {} }, 'say: Plain, please.'));
+  r = await lastReply();
+  assert.deepEqual([r.text, r.error, counts(from).length], ['Plain, please.', '', 0]);
+  assert.ok(chatsFrom(from).length >= 2 && !chatsFrom(from).pop().body.output_config, 'the plainest form went');
+  await set({ effortOk: {} });
+  // OpenAI: a 400 without the code says nothing of the length, also when its words do. Nothing is counted or sent again.
+  const SAID = "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens.";
+  from = app.model.requests.length;
+  app.model.script(r => r.stream ? { error: { status: 400, type: 'invalid_request_error', code: 'invalid_request_error', message: SAID } } : null);
+  await ended(await go(OPENAI, {}, 'say: Hello.'));
+  r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, SAID, []]);
+  assert.equal(await retryOf(), 1);
+  app.model.script(null);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
