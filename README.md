@@ -829,6 +829,47 @@ A paired device is then one more computer of a chat, next to the sandboxes:
   chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
   computer the chat no longer has, and nothing is sent to it.
 
+What a command prints can carry text written to steer the model, and the model is what carries data from one computer
+to another, so the page asks first where that could do harm, whatever the page asks otherwise and also after Run all
+(sandbox/tool.js `askReach`, `core/computers.js`):
+- **A command on a device after the chat read the output of a sandbox or of another device** asks in the page: `Sleutel
+  asks first, because this command runs on “Laptop” (your own computer) after this chat read the output of “Quiet
+  room” (no network), so what came from there could act on your computer.`
+- **A command on a sandbox with a network, or on another device, after the chat read from a device** asks too: `…runs
+  on “Default” (open internet) after this chat read from your own device “Laptop”, so it could send what it read there
+  out.` A sandbox without network does not ask: it can send nothing anywhere, unless all chats of its environment share
+  its workspace (`…so what it read there could reach the other chats that share its workspace.`).
+- Both count what the whole chat read, earlier replies too, from the steps the chat keeps (so also after a reload);
+  **Run** covers that computer for the rest of the reply. Between two sandboxes the rule stays as it was: within one
+  reply.
+- **A reply that can use a device sends neither web search nor connectors**, as both run at the service where no
+  question of Sleutel's can stop them; a step says so (`Web search and connectors are off in this reply, because it
+  can use your device “Laptop”`). Research mode searches nothing then, and the token-saving router's choice of web
+  search is dropped the same way. The same holds for every later reply of a chat that read from a device, also once the
+  device is switched off, as what it printed is still in the chat (`…because this chat read from your device
+  “Laptop”`); a new chat searches again.
+- **Each job says what the chat has read from outside that device** (`tainted`: the output of a sandbox or of another
+  device; the web, a reply of a scheduled task included; an attached file or the passages of the project's files;
+  `paired/run.js`), and the device never runs such a job under a standing grant: it asks. Its own output does not count.
+- The attached files go to the sandboxes only: with only devices switched on, a file too large to send goes in part,
+  and the model is not told it is on a computer.
+
+**The terminal** (+ › Computer › Terminal, or `/terminal`) opens on a device too: a chat whose one computer is a device
+(switched on, or used earlier in the chat) opens its terminal at once, and a chat with more computers offers the device
+in its choice next to the sandboxes, as `Your paired device · switched on`, so that an environment of the same name is
+not taken for it. Each device keeps its own history of the lines typed (the up arrow), apart from the sandboxes'. Each
+line typed there goes to the device as a job `from: terminal`, and the device asks (or runs it) as its terms say; its
+question says `Sleutel says this was typed in its terminal, not by the AI.` where a command of the model names the chat.
+The page asks nothing of its own, as for a sandbox's terminal, and while the device asks the terminal says
+`Asking on “Laptop”…`. What comes back shows in the terminal only (it goes to no model, so the privacy mask has nothing
+to do), with saved secrets hidden; a refusal shows there in the words the step of a model's command uses (`[You did not
+allow it on the device]`). Stop, or closing the terminal, stops the command on the device. The job says what the chat
+read from outside the device, as the model's do, so a standing grant there asks first.
+
+The **activity log** of Settings › Computer shows what each device did next to what ran in the sandboxes: the command
+(or `Screenshot 1456×819`, `Typed 11 characters`, `Paired`, …) and then the device, how it went (`allowed once`, `chat
+grant`, `not allowed`, `no answer`, `turned off on the device`, …) and its exit code.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for

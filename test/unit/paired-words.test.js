@@ -84,3 +84,58 @@ test('the line of a device in + › Computer: what it is, how it stands, and whi
   assert.equal(menuTerms({ terms: 'all' }), '');
   assert.equal(menuTerms(terms('ask', 'allow', 'allow', 'off', { screen: 7, input: 7 }), { until }), 'commands ask on the device · screen and mouse allowed until until 7');
 });
+
+// The activity log of Settings › Computer (design device-control 3.7, 1.13): a line for every job a paired device did
+// and for what happened to it (paired, renamed, unpaired, a copied key), in the log's own two lines: what (the command, as
+// for a sandbox, or what was done) and, after the time, the device and how it went.
+test('the lines of the activity log about paired devices: what was done, by which device, and how it went', async () => {
+  const { logLine } = await load();
+  const job = more => ({ t: 1, what: 'paired', dev: 'pd-0123456789abcdef', name: 'Laptop', chat: 'c1', do: 'run', cmd: 'git status', status: 'done', decision: 'once', exit: 0, ms: 412, ...more });
+  assert.deepStrictEqual(logLine(job()), { what: 'git status', parts: ['Laptop', 'allowed once', 'exit code 0, 0.4 s'] });
+  assert.deepStrictEqual(logLine(job({ decision: 'chat' })).parts, ['Laptop', 'chat grant', 'exit code 0, 0.4 s']);
+  assert.deepStrictEqual(logLine(job({ decision: 'standing', exit: 2, ms: 90000, timedOut: true })).parts, ['Laptop', 'allowed without asking', 'exit code 2 (took too long), 90.0 s']);
+  assert.deepStrictEqual(logLine(job({ left: 1 })).parts, ['Laptop', 'allowed once', 'exit code 0, 0.4 s', '1 program left running']);
+  assert.deepStrictEqual(logLine(job({ left: 3 })).parts.pop(), '3 programs left running');
+  // With encryption on, or from a private chat, the server keeps no command.
+  assert.deepStrictEqual(logLine(job({ cmd: undefined, chat: 'private' })).what, '(command not kept)');
+  assert.deepStrictEqual(logLine(job({ cmd: 'echo one\necho two' })).what, 'echo one …');
+  assert.deepStrictEqual(logLine(job({ cmd: 'x'.repeat(300) })).what, 'x'.repeat(200) + ' …');
+  // What did not run says why, in a few words.
+  const no = more => logLine(job({ decision: undefined, exit: undefined, ms: undefined, ...more })).parts;
+  assert.deepStrictEqual(no({ status: 'denied' }), ['Laptop', 'not allowed']);
+  assert.deepStrictEqual(no({ status: 'timeout' }), ['Laptop', 'no answer']);
+  assert.deepStrictEqual(no({ status: 'offline' }), ['Laptop', 'offline']);
+  assert.deepStrictEqual(no({ status: 'busy' }), ['Laptop', 'too many waiting']);
+  assert.deepStrictEqual(no({ status: 'stopped' }), ['Laptop', 'stopped']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'off' }), ['Laptop', 'turned off on the device']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'paused' }), ['Laptop', 'paused on the device']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'paused-all' }), ['Laptop', 'paused in Sleutel']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'unpaired' }), ['Laptop', 'unpaired']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'cloned' }), ['Laptop', 'two programs answer with its key']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'restarted' }), ['Laptop', 'the client restarted']);
+  assert.deepStrictEqual(no({ status: 'refused', reason: 'something new' }), ['Laptop', 'refused']);
+  assert.deepStrictEqual(no({ status: 'failed', reason: 'lost' }), ['Laptop', 'lost on the way']);
+  assert.deepStrictEqual(no({ status: 'failed' }), ['Laptop', 'failed']);
+  // A screenshot and the mouse and keyboard (later steps of the design): their size, never what was typed.
+  assert.deepStrictEqual(logLine(job({ do: 'screenshot', cmd: undefined, exit: undefined, ms: undefined, px: [1456, 819], kb: 212, decision: 'chat' })), { what: 'Screenshot 1456×819', parts: ['Laptop', 'chat grant'] });
+  assert.deepStrictEqual(logLine(job({ do: 'batch', cmd: undefined, exit: undefined, ms: undefined, acts: ['left_click', 'type', 'key'], typed: 11, status: 'denied', decision: undefined })),
+    { what: 'Typed 11 characters', parts: ['Laptop', 'not allowed'] });
+  assert.deepStrictEqual(logLine(job({ do: 'batch', cmd: undefined, exit: undefined, ms: undefined, acts: ['left_click'] })).what, 'Used the mouse and keyboard');
+  // What happened to the device.
+  const ev = (what, more = {}) => logLine({ t: 1, what: 'paired', dev: 'pd-0123456789abcdef', name: 'Laptop', do: what, ...more });
+  assert.deepStrictEqual(ev('pairing', { osText: 'Windows 11' }), { what: 'Asked to be paired', parts: ['Laptop', 'Windows 11'] });
+  assert.deepStrictEqual(ev('pair', { osText: 'Windows 11' }), { what: 'Paired', parts: ['Laptop', 'Windows 11'] });
+  assert.deepStrictEqual(ev('cancel', { why: 'cancelled' }), { what: 'Pairing cancelled', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('cancel', { why: 'expired' }), { what: 'Pairing not confirmed in time', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('rename'), { what: 'Renamed', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('unpair', { by: 'page' }), { what: 'Unpaired', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('unpair', { by: 'device' }), { what: 'Unpaired on the device', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('revoked', { by: 'sweep' }), { what: 'Unpaired: not seen for 180 days', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('rotate'), { what: 'New key', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('cloned'), { what: 'Two programs answered with its key; jobs refused', parts: ['Laptop'] });
+  assert.deepStrictEqual(ev('restarted', { jobs: 1 }), { what: 'The client ended during a job and started again paused', parts: ['Laptop'] });
+  assert.deepStrictEqual(logLine({ t: 1, what: 'paired', do: 'pause-all', on: true }), { what: 'All paired devices paused', parts: [] });
+  assert.deepStrictEqual(logLine({ t: 1, what: 'paired', do: 'pause-all', on: false }), { what: 'Paired devices no longer paused', parts: [] });
+  assert.deepStrictEqual(ev('something later'), { what: 'something later', parts: ['Laptop'] }, 'a line of a later server');
+  assert.deepStrictEqual(logLine({ t: 1, what: 'paired' }), { what: 'A paired device', parts: [] }, 'a line it cannot read');
+});

@@ -122,7 +122,9 @@ export function usedIn(chat) {
 // a port as ports 443 and 80. A list with an entry the runner refuses never runs: the runner refuses the environment.
 // Where it cannot tell (a registry host that one lists by name and the other through the registries), it says more:
 // the question that follows is then asked once too often, never once too few.
-const NETS = ['none', 'limited', 'open'];
+// A paired device ranks above open (design device-control 2.6): it has the person's own network and their own files and
+// programs, so a command there after a sandbox's output asks first, whatever that sandbox could reach.
+const NETS = ['none', 'limited', 'open', 'device'];
 const netOf = e => Math.max(0, NETS.indexOf(e && e.net));
 function ruleOf(raw) {
   let s = String(raw == null ? '' : raw).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), port = 0;
@@ -143,4 +145,50 @@ export function reachesMore(b, a) {
   if (b.registries && !a.registries) return true;
   const theirs = rulesOf(a);
   return rulesOf(b).some(s => (s.port ? [s.port] : [443, 80]).some(p => !allows(theirs, s, p)));
+}
+
+// What the reach rule reads of a computer: a paired device { net: 'device' }, Default (key '' or '#2') the network the
+// default sandbox has (defaultNet), an environment what envOf(key) gives (its settings), and one that is gone null.
+// The device comes first: a device key is no environment, and must never be read as Default, which is what a key that
+// names no environment would otherwise fall back on. device: whether the page counts the key as a device (it does not
+// while the server names no release of the client: then it is an environment that is gone).
+export function factsOf(key, envOf, defaultNet, device = kindOf(key) === 'device') {
+  if (device) return { net: 'device' };
+  if (envKey(key) === '') return { net: defaultNet };
+  return (envOf && envOf(key)) || null;
+}
+// Whether a command on computer b could carry out what the chat read from computer a: a was a device, and b has a
+// network (limited or open) or is a device too (design device-control 2.6). b and a are facts as factsOf gives them; that
+// b is another computer than a is the caller's to know. A sandbox without network can send it nowhere; the output of a
+// sandbox is the reach rule's (reachesMore), not this one's. A workspace that all chats of an environment share (scope
+// 'shared') carries it to those chats, also without a network: they have no step of the device, and may have connectors
+// and web search.
+export const carriesOut = (b, a) => !!a && a.net === 'device' && !!b && (['limited', 'open', 'device'].includes(b.net) || b.scope === 'shared');
+
+// The computers whose output (or screen) went back to the model in a chat, from the steps it keeps, in the order of first
+// use: of the replies before reply msg, or of all of them when msg is not given or not in the chat. A command came back
+// when its step has an output (a setup that failed gave its log); a refusal, a skip or a stop has none. The model reads
+// the whole chat in every reply, so what an earlier reply read can act in this one, also after a reload. A step that
+// names no computer (a reply with one computer, an older page) was on a sandbox that cannot be named now: UNNAMED, as no
+// device ever runs a command without its name on the step.
+export const UNNAMED = '?';
+const cameBack = st => !!st && typeof st === 'object' && (st.t === 'cmd' ? typeof st.output === 'string' : st.t === 'screen' && !!st.done && !st.error && !st.skipped && !st.stopped);
+export function seenBefore(chat, msg) {
+  const list = chat && Array.isArray(chat.messages) ? chat.messages : [], end = msg && list.includes(msg) ? list.indexOf(msg) : list.length, out = [];
+  for (const m of list.slice(0, end))
+    for (const st of m && Array.isArray(m.steps) ? m.steps : [])
+      if (cameBack(st)) { const k = typeof st.computer === 'string' ? st.computer : UNNAMED; if (!out.includes(k)) out.push(k); }
+  return out;
+}
+
+// The one device whose screen (and mouse and keyboard) a reply offers (design device-control 1.4: one screen per reply):
+// the main computer when it is a device that shows its screen, else the last device switched on that does. keys: the
+// computers of the reply in the order switched on, the main one last; facts(key): what is known of each, a device's
+// { net: 'device', screen: true } when it reports screen or input and not both off. null: none.
+export function screenOf(keys, facts) {
+  for (const k of Array.isArray(keys) ? [...keys].reverse() : []) {
+    const f = facts(k);
+    if (f && f.net === 'device' && f.screen === true) return k;
+  }
+  return null;
 }

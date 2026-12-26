@@ -208,6 +208,9 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
    does not read `job.changeable`.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
+   A chat grant chosen at the question about a job `from: terminal` holds for the terminal jobs of that chat only,
+   never for a `model` job of it (that question names no chat and says nothing of the AI); one chosen at the question
+   about a `model` job covers the chat's terminal jobs too.
 6. Otherwise → `ask`.
 
 ### Prefixes

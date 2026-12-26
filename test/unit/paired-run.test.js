@@ -68,3 +68,27 @@ test('the output of everyday commands is not held', async () => {
   // Hashes stay held, as they were: the mask cannot tell a hash from the hex of a private text.
   assert.strictEqual(looksEncoded('3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b  notes.txt\n'), true, 'sha256sum');
 });
+
+// A line typed in Sleutel's terminal on a paired device (design device-control P3c): what came back as the terminal shows
+// it. The output as printed, then a line each for what the person should know (the exit code, a time limit, output cut
+// off, programs left running, values hidden); a refusal as the line under the step of the model's command says it.
+test('what the terminal shows of a device\'s answer: the output and its lines, or why it did not run', async () => {
+  const { terminalOf } = await load();
+  const words = { shown: 'Desk', at: t => 'at ' + t };
+  const done = (output, more = {}) => ({ status: 'done', decision: 'once', output: { exit: 0, ms: 3, ...output }, ...more });
+  assert.deepStrictEqual(terminalOf(done({ text: 'ran ls\n' }), words), { text: 'ran ls\n', lines: [] });
+  assert.deepStrictEqual(terminalOf(done({ text: 'no newline' }), words), { text: 'no newline\n', lines: [] }, 'the next line starts on a line of its own');
+  assert.deepStrictEqual(terminalOf(done({ text: '', exit: 3 }), words), { text: '', lines: ['exit code 3'] });
+  assert.deepStrictEqual(terminalOf(done({ text: 'half\n', exit: 124, timedOut: true }), words), { text: 'half\n', lines: ['stopped: it took longer than 90 seconds'] });
+  assert.deepStrictEqual(terminalOf(done({ text: 'a lot\n', clipped: true, left: 2, hidden: 1, binary: true }), words),
+    { text: 'a lot\n', lines: ['the output was cut off on the device', '2 programs it started are still running on “Desk”', '1 value hidden on the device', 'What it printed is not all text'] });
+  // Not run: the words under the step of a model's command, which say why without naming more than the terminal does.
+  assert.deepStrictEqual(terminalOf({ status: 'denied', decision: null }, words), { text: '', lines: ['You did not allow it on the device'] });
+  assert.deepStrictEqual(terminalOf({ status: 'refused', reason: 'off' }, words), { text: '', lines: ['Running commands is off on that device'] });
+  assert.deepStrictEqual(terminalOf({ status: 'timeout' }, words), { text: '', lines: ['Nobody answered the question on the device'] });
+  assert.deepStrictEqual(terminalOf({ status: 'offline', seen: 5 }, words), { text: '', lines: ['Not connected to Sleutel (last seen at 5)'] });
+  assert.deepStrictEqual(terminalOf({ status: 'refused', reason: 'paused-all' }, words), { text: '', lines: ['All your paired devices are paused in Sleutel\'s settings'] });
+  assert.deepStrictEqual(terminalOf({ status: 'refused', reason: 'refused-by-os', os: 'linux', words: 'the portal said no' }, words), { text: '', lines: ['Refused by the desktop: the portal said no'] });
+  assert.deepStrictEqual(terminalOf({ status: 'stopped' }, words), { text: '', lines: ['Stopped on the device'] });
+  assert.deepStrictEqual(terminalOf(null, words), { text: '', lines: ['The device did not run it'] }, 'an answer it cannot read');
+});

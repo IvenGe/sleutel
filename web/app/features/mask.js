@@ -22,6 +22,8 @@ import { selectEl, settingRow, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
+import { chatHasDevice } from '../paired/registry.js';
+import { MASK_DEVICE_NOTE } from '../paired/words.js';
 
 if (!S.mask || typeof S.mask !== 'object') S.mask = { on: false, words: [], detect: true };
 export const MASK_HINT = 'Privacy: some values in this conversation are replaced by placeholders such as ⟦NAME-1⟧ or ⟦EMAIL-2⟧. Each placeholder stands for one consistent real value (a name, e-mail address, phone number, IP address, account number or other private term). Reason about them as if they were the real values and copy every placeholder into your answer exactly as written, character for character; never invent or alter one.';
@@ -648,7 +650,8 @@ export function openMaskMenu() {
       : { label: 'Let your local model spot names', sub: 'Needs a local model', icon: I.leaf, dialog: true, run: () => openKeyFor('local') },
     { label: 'Words to always hide', sub: S.mask.words.length ? S.mask.words.slice(0, 5).join(', ') + (S.mask.words.length > 5 ? '…' : '') : 'Names, companies, project code names…', icon: I.pen, dialog: true, run: () => editWords() },
     ...(chat ? [{ label: 'Hidden in this chat', sub: n ? `${n} value${n === 1 ? '' : 's'}` : 'Nothing yet', icon: I.list, dialog: true, run: () => openMaskPanel(chat) }] : []),
-  ], { note: 'The real values stay in this browser; cloud models only see placeholders and are told to keep them as they are. PDFs are read on your device and sent as masked text; images are not sent while the mask is on. The connection itself is already encrypted (HTTPS). Local models see the real text.' });
+  ], { note: 'The real values stay in this browser; cloud models only see placeholders and are told to keep them as they are. PDFs are read on your device and sent as masked text; images are not sent while the mask is on. The connection itself is already encrypted (HTTPS). Local models see the real text.'
+    + (chatHasDevice(chat) ? ' ' + MASK_DEVICE_NOTE : '') });          // a paired device: what the mask cannot promise there (paired/words.js)
 }
 // The line of the + menu that opens the menu above.
 export const maskEntry = () => ({ label: 'Privacy mask', sub: 'Cloud models see ⟦NAME-1⟧ instead of real names', icon: I.shield, right: S.mask.on ? 'On' : '', menu: true, run: openMaskMenu });

@@ -9,7 +9,7 @@ import { toast } from '../ui/toast.js';
 import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
 import { envSummary, sbxLoad, sbxPerUser } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
-import { chatTerminal, chatTerminals } from './terminal.js';
+import { chatTerminal, chatTerminals, terminalName } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { closeMenu, menuEl } from '../ui/menu.js';
@@ -186,12 +186,14 @@ function drawComputerMenu(refused) {
     ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }), d.state === 'cloned' ? { disabled: true } : {})),
     ...unpaired,
     { label: 'Pair a device…', icon: I.plus, dialog: true, run: () => openPairDialog({ paired: () => { forgetList(); ensureDevices({ fresh: true }); } }) }];
-  const items = [
+  const terms = chatTerminals(chat), items = [
     { label: 'Computer', sub: 'Sleutel runs commands in an isolated Linux sandbox', icon: I.terminal, on,
       run: () => { toggleSandbox(); openComputerMenu(); } },
-    // With several computers in the chat the terminal is a choice of them (sandbox/terminal.js), which leads back here.
-    chatTerminals(chat).length > 1 ? { label: 'Terminal', sub: 'Run commands yourself on a computer of this chat', icon: I.terminal, menu: true, run: () => chatTerminal(chat, openComputerMenu) }
-      : { label: 'Terminal', sub: chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox', icon: I.terminal, dialog: true, run: () => chatTerminal(chat) },
+    // With several computers in the chat the terminal is a choice of them (sandbox/terminal.js), which leads back here;
+    // with a paired device alone, it is the terminal of that device.
+    terms.length > 1 ? { label: 'Terminal', sub: 'Run commands yourself on a computer of this chat', icon: I.terminal, menu: true, run: () => chatTerminal(chat, openComputerMenu) }
+      : { label: 'Terminal', sub: terms.length && isDevice(terms[0]) ? `Run commands yourself on “${terminalName(chat, terms[0])}”` : chat ? 'Run commands yourself in the sandbox of this chat' : 'Run commands yourself in a sandbox',
+        icon: I.terminal, dialog: true, run: () => chatTerminal(chat) },
     // setSandbox is the box of sandbox/settings.js.
     { label: 'Environments, sandboxes and log', sub: 'Settings › Computer', icon: I.gear, dialog: true, run: () => openSettingsAt('setSandbox') },
     { heading: 'Computers for your next message' },

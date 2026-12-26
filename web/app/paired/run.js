@@ -2,6 +2,7 @@
 // through the server's relay (/api/paired/act and /wait, Stop with /stop), how far it is while it waits, and what the
 // result says to the model and in the step. The device decides whether anything runs; the page only asks it and shows
 // what it answered. sandbox/tool.js runs the call (the page's own question, the steps, the privacy mask) with these.
+import { kindOf, seenBefore } from '../core/computers.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 async function post(route, body, signal) {
@@ -33,6 +34,35 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
     if (e.name === 'AbortError') e.started = state !== 'queued';
     throw e;
   }
+}
+
+// What a job for the device key says the chat has read from outside it (design device-control 2.6), from the chat as it
+// is stored, this reply included: 'sandbox' (the output of a sandbox), 'device' (the output or screen of another paired
+// device), 'web' (a web search or a tool the service ran itself, the pages it cited, a page Sleutel read for a link in a
+// message, a reply of a scheduled task) and 'files' (a file or picture attached to the chat, the passages of the
+// project's files that went along with a reply), in that order. The device then never runs the job under
+// a standing grant: such text can carry instructions that are not the person's. Its own output does not count: a
+// standing grant there already accepts what is on that device.
+export const TAINTS = ['sandbox', 'device', 'web', 'files'];
+export function tainted(chat, key) {
+  const got = new Set(), list = chat && Array.isArray(chat.messages) ? chat.messages : [];
+  for (const k of seenBefore(chat)) if (k !== key) got.add(kindOf(k) === 'device' ? 'device' : 'sandbox');
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    if ((Array.isArray(m.steps) && m.steps.some(st => st && (st.t === 'search' || st.t === 'tool'))) || (Array.isArray(m.sources) && m.sources.length)) got.add('web');
+    // A scheduled task runs at the service with web search on (api/lib/tasks.js), and its reply keeps sources only when
+    // the model cited a page: a task's reply counts as the web (once too often for a task with web search off, never once
+    // too few). The passages of the project's files go in the system text of a reply (features/kb.js knowledgeNote), as
+    // an attached file would; its step says so, as features/memory.js outsideOf reads it.
+    if (m.role === 'assistant' && m.task) got.add('web');
+    if (Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'route' && /^Used \d+ passages? from the project files$/.test(st.label || ''))) got.add('files');
+    for (const b of Array.isArray(m.content) ? m.content : []) {
+      if (!b || typeof b !== 'object') continue;
+      if (b.web) got.add('web');
+      else if (b.fileName || b.stored || b.type === 'image' || b.type === 'document') got.add('files');
+    }
+  }
+  return TAINTS.filter(t => got.has(t));
 }
 
 // What looks encoded to the privacy mask, which then cannot vouch for it (§5.2): a run of 64 or more characters of hex,
@@ -117,7 +147,7 @@ export function refusalOf(r, { name, shown = name, act = 'run', at = t => String
   return said(`Command not run on “${shown}”`, `The device did not run it${why}`, `Not done: the device “${name}” did not run this${why}. Tell the user.`);
 }
 // A command that ran (status done): what the step shows and what the model gets, before the privacy mask. output: what
-// the device posted ({ text, exit, ms, timedOut, clipped, hidden, left, binary }).
+// the device posted ({ text, exit, ms, timedOut, clipped, hidden, left, binary }). notes: the step's note, line by line.
 export function outputOf(r, { name, shown = name } = {}) {
   const o = r && r.output && typeof r.output === 'object' ? r.output : {}, text = typeof o.text === 'string' ? o.text : '';
   const left = Number.isSafeInteger(o.left) && o.left > 0 ? o.left : 0, hidden = Number.isSafeInteger(o.hidden) && o.hidden > 0 ? o.hidden : 0;
@@ -127,7 +157,19 @@ export function outputOf(r, { name, shown = name } = {}) {
     '--- output (stdout and stderr) ---', cut(text, 16000) + (o.clipped ? '\n[output was cut off on the device]' : ''),
     hidden ? `(${plural(hidden, 'value that looked like a key or a token was', 'values that looked like keys or tokens were')} hidden on the device.)` : '',
     left ? `(${plural(left, 'program it started is', 'programs it started are')} still running on “${name}”.)` : ''].filter(Boolean).join('\n');
-  return { text, model, exit: Number.isSafeInteger(o.exit) ? o.exit : null, ms: Number.isSafeInteger(o.ms) ? o.ms : null, timedOut: !!o.timedOut, binary: !!o.binary, note: notes.join(' · ') };
+  return { text, model, exit: Number.isSafeInteger(o.exit) ? o.exit : null, ms: Number.isSafeInteger(o.ms) ? o.ms : null, timedOut: !!o.timedOut, binary: !!o.binary, clipped: !!o.clipped,
+    note: notes.join(' · '), notes };
+}
+// A line typed in Sleutel's terminal on the device (design device-control P3c): what the terminal shows of the answer.
+// text: what it printed, ending on a new line; lines: what else the person should know, each a line of its own in the
+// terminal (as sandbox/terminal.js writes them for a sandbox). A refusal is said as under the step of a model's command:
+// the terminal names the device in its title. Nothing of it goes to a service, so nothing is masked here.
+export function terminalOf(r, { shown = 'the device', at } = {}) {
+  const no = refusalOf(r, { name: shown, shown, at });
+  if (no) return { text: '', lines: [no.error] };
+  const out = outputOf(r, { name: shown, shown }), text = out.text && !out.text.endsWith('\n') ? out.text + '\n' : out.text;
+  return { text, lines: [out.clipped ? 'the output was cut off on the device' : '',
+    out.timedOut ? 'stopped: it took longer than 90 seconds' : out.exit ? `exit code ${out.exit}` : '', ...out.notes].filter(Boolean) };
 }
 
 // The question under a step whose output waits for an OK under the privacy mask (§5.2), and what the model gets when the

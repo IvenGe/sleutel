@@ -19,6 +19,7 @@ import { editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
 import { repaintAgents } from './agents.js';
 import { pairedPart } from '../paired/settings.js';
+import { logLine } from '../paired/words.js';
 
 /* ---- Settings › Computer ---- */
 // The box draws its own three sections. Its fill runs every time the page is shown or a change is made here, so every
@@ -290,13 +291,18 @@ function openSetupLog(s) {
 }
 async function openSandboxLog() {
   const fill = (j, problem) => openPanel('Sandbox activity', b => {
-    const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it does not keep the commands themselves'}.` : 'Loading…'); b.appendChild(p);
+    // What paired devices did is in the same log (the server writes it there, design device-control 3.7): the note names
+    // them only when there is a line of theirs, so a log of sandboxes alone reads as it always did.
+    const devices = !!j && j.entries.some(x => x.what === 'paired');
+    const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes${devices ? ' and on your paired devices' : ''}, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it does not keep the commands themselves'}.` : 'Loading…'); b.appendChild(p);
     if (!j) return;
     if (!j.entries.length) { const n = el('p', 'pn-note'); n.textContent = 'Nothing yet.'; b.appendChild(n); }
     j.entries.forEach(x => {
       const r = el('div', 'pn-row'), main = el('div', 'pn-main'), cmd = el('code'), s = el('span'), e = envById(x.env);
+      const time = new Date(x.t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      if (x.what === 'paired') { const l = logLine(x); cmd.textContent = l.what; s.textContent = [time, ...l.parts].join(' · '); main.append(cmd, s); r.appendChild(main); b.appendChild(r); return; }
       cmd.textContent = x.what === 'stop' ? (x.wipe ? 'Sandbox removed, with its files' : 'Sandbox stopped') : x.cmd != null ? x.cmd.split('\n')[0].slice(0, 200) + (x.cmd.includes('\n') || x.cmd.length > 200 ? ' …' : '') : '(command not kept)';
-      s.textContent = [new Date(x.t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }), x.env ? (x.env === 'default' ? 'Default' : e ? envName(e) : x.env) : '',
+      s.textContent = [time, x.env ? (x.env === 'default' ? 'Default' : e ? envName(e) : x.env) : '',
         x.error ? x.error : x.what === 'run' ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${x.ms != null ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '', x.killed ? 'stopped: over a disk limit' : '', x.blocked && x.blocked.length ? 'refused: ' + x.blocked.join(', ') : ''].filter(Boolean).join(' · ');
       main.append(cmd, s); r.appendChild(main); b.appendChild(r);
     });

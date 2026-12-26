@@ -35,7 +35,7 @@ import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
 import { addSpend } from '../features/costs.js';
 import { sandboxReady } from '../sandbox/api.js';
-import { fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
+import { devicesRead, filesGoTo, fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -113,7 +113,7 @@ export async function retry(chat, opts) {
   await runAssistant(chat, opts);
 }
 export async function runAssistant(chat, opts = {}) {
-  let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3;
+  let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3, routeSt = null, maskSt = null;
   const history = chat.messages.slice();
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, unfinished: true, steps: [], sources: [] };
   Object.defineProperty(msg, 'toJSON', { configurable: true, value: () => keptAs(chat, msg) });     // until the end below
@@ -155,7 +155,7 @@ export async function runAssistant(chat, opts = {}) {
       const rule = S.research ? 'research needs the cloud model' : S.connectors.some(c => c.on) ? 'connectors need the cloud model'
         : lastUser.content.some(b => blockKind(b) === 'document') ? 'the local model cannot read PDF files' : lastUser.content.some(b => blockKind(b) === 'image') ? 'the message has an image' : '';
       const options = allowedOptions(), cloud = options.filter(o => !PROVIDERS[o.prov].onDevice);
-      const st = step({ t: 'route', label: 'Asking your local model who should answer', reason: '' });
+      const st = routeSt = step({ t: 'route', label: 'Asking your local model who should answer', reason: '' });
       let d;
       if (!cloud.length) d = { pick: { prov, model }, web: false, reason: 'no cloud models allowed, using your chosen model' };
       else if (rule) d = { pick: cloud[cloud.length - 1], web: false, reason: rule };
@@ -187,7 +187,7 @@ export async function runAssistant(chat, opts = {}) {
     if (!routed && !toolsOk(prov) && (S.webSearch || S.research || S.connectors.some(c => c.on))) toast('Web search and connectors work with Anthropic and OpenAI models. This reply is written without them.');
     // Privacy mask: find names with the local model, then replace private values before anything leaves this device.
     if (maskOn(chat, prov)) {
-      const st = step({ t: 'route', label: 'Masking private values', reason: '' });
+      const st = maskSt = step({ t: 'route', label: 'Masking private values', reason: '' });
       const say = t => { st.reason = t; queue(); };
       // The local model reads what it has not read yet of all that goes out (features/mask.js readForNames): every
       // message, also of the earlier turns that stayed on this computer, and what is sent in their place when the
@@ -228,10 +228,12 @@ export async function runAssistant(chat, opts = {}) {
     // a PDF goes as the text read from it, and a file that is too large goes in part, the whole of it on the computer
     // when the model can run commands. A step says what was changed. A local model on this computer is not asked this.
     const computer = sandboxReady(chat, prov) && !opts.noTools, masking = maskOn(chat, prov);
+    // The files are on the computer only when a sandbox is switched on: a paired device gets none (sandbox/tool.js).
+    const filesThere = computer && filesGoTo(chat);
     let fitSize = 0, fitSt = null, fitSaid = null;
     const fitSay = said => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSaid = mergeSaid(fitSaid, said); fitSt.reason = noteOf(fitSaid); fitSt.done = true; queue(); };
     if (!PROVIDERS[prov].onDevice) {
-      const f = await fitRequest(sendChat, { computer, masked: masking, signal: controller.signal });
+      const f = await fitRequest(sendChat, { computer: filesThere, masked: masking, signal: controller.signal });
       fitSize = f.size; if (f.note) { sendChat = f.chat; fitSay(f.said); }
     }
     // The files kept on the Sleutel server that go along get their bytes back (core/stored.js withBytes). A step says
@@ -243,7 +245,7 @@ export async function runAssistant(chat, opts = {}) {
       // A file back from the server can weigh more in the request than fitRequest reckoned without it (in the JSON a line
       // end or a quote of a text takes two characters): with every file as it is now, the request is made to fit again.
       if (got.chat !== sendChat && !PROVIDERS[prov].onDevice) {
-        const f = await fitRequest(got.chat, { computer, masked: masking, signal: controller.signal });
+        const f = await fitRequest(got.chat, { computer: filesThere, masked: masking, signal: controller.signal });
         fitSize = f.size; if (f.note) { got.chat = f.chat; fitSay(f.said); }
       }
       sendChat = got.chat;
@@ -270,7 +272,28 @@ export async function runAssistant(chat, opts = {}) {
     const tools = offer ? offer.tools : [];             // the offer says which tools go (sandbox/tool.js offerNow)
     const reply = { text: t => { msg.content[0].text += t; queue(); }, step, repaint: queue, source: addSource,
       usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
-    const searches = web ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
+    // A reply that can use a paired device sends neither web search nor connectors (design device-control 2.6): both run
+    // at the service within the turn, where no question of Sleutel's can stop them, and either can carry what came from
+    // the device out, or instructions in. Research mode and the choice of the token-saving router lose it too. A step
+    // says so, with the words of only what was on. What a device gave in an earlier reply is in the chat too, also once
+    // the device is switched off or the reply gets no tools (the model reads the whole chat): the same holds then.
+    const usable = offer && Array.isArray(offer.devices) ? offer.devices.map(k => offer.shown[offer.keys.indexOf(k)]) : [];
+    const devices = usable.length ? usable : devicesRead(chat, msg);
+    if (devices.length && (web || conns.length)) {
+      const named = devices.map(n => `“${n}”`), list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0];
+      const why = `because ${usable.length ? 'it can use' : 'this chat read from'} your device${devices.length > 1 ? 's' : ''} ${list}`;
+      const research = web && S.research;
+      step({ t: 'route', done: true, label: research ? `Research mode searches nothing in this reply${conns.length ? ', and connectors are off' : ''}`
+        : `${web && conns.length ? 'Web search and connectors are' : web ? 'Web search is' : 'Connectors are'} off in this reply`,
+      reason: research ? `${why}. ${usable.length ? 'Switch the device off for research.' : 'Start a new chat for research.'}` : why });
+      if (routeSt && routeWeb) routeSt.label = routeSt.label.replace(/, with web search$/, '');
+      if (maskSt && conns.length) maskSt.reason = maskSt.reason.replace(/^what your connectors return is not masked(, )?|, what your connectors return is not masked/, '');
+      // Research mode told the model to search the web; it is told that it cannot here, so that it does not try another way.
+      if (research) sys = [sys, usable.length ? 'Web search is off in this reply, because it can use the user\'s own device. Do not try to search the web in another way; answer with what you know, and tell the user that research mode searches nothing while a device is switched on.'
+        : 'Web search is off in this reply, because this chat read from the user\'s own device. Do not try to search the web in another way; answer with what you know, and tell the user that research mode searches nothing in a chat that read from their device, and that a new chat can.'].join('\n\n');
+      queue();
+    }
+    const searches = web && !devices.length ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = devices.length ? [] : conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
     await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
     const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
@@ -289,7 +312,7 @@ export async function runAssistant(chat, opts = {}) {
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.
         if (err.status === 413 && firstRound && fitSize > 2e4) {
-          const f = await fitRequest(sendChat, { limit: Math.floor(fitSize / 2), computer, masked: masking });
+          const f = await fitRequest(sendChat, { limit: Math.floor(fitSize / 2), computer: filesThere, masked: masking });
           fitSize = f.size > fitSize / 2 ? 0 : f.size;
           if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue; }
         }

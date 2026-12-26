@@ -1,0 +1,393 @@
+'use strict';
+// The terminal on a paired device (sandbox/terminal.js, paired/run.js; design device-control 1.6, 3.5, 3.7, 3.9, build
+// step P3c): the terminal of a chat offers its device next to its sandboxes, a line typed there goes to the device as a
+// job from the terminal, which the device asks about as its terms say and shows as typed in Sleutel's terminal, and what
+// the device answers, a refusal too, shows in the terminal. The activity log says what each paired device did. The device
+// is a pretend Sleutel client (test/helpers/fake-device.js); the sandbox next to it is played by page.route
+// (/api/sandbox/*, its activity log excepted), so no runner is used. With a Sleutel of its own:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/paired-terminal.test.js
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { stack, open, done, sleep, aheadClock } = require('./lib');
+const { fakeDevice } = require('../helpers/fake-device');
+
+const STATUS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'unit', 'fixtures', 'sandbox-hint-status.txt'), 'utf8'));
+let app, ui, page, clock, dir, script = null, desk;
+const devices = [], acts = [], sandboxRuns = [];
+// The sandbox of the server as the page asks for it; its activity log is the API's own, which has the lines of the device.
+async function sandboxRoute(route) {
+  const what = new URL(route.request().url()).pathname.split('/').pop();
+  if (what === 'audit') return route.continue();
+  if (what === 'status') return route.fulfill({ json: STATUS });
+  if (what === 'run') { sandboxRuns.push(route.request().postDataJSON()); return route.fulfill({ json: { stdout: 'from the sandbox\n', stderr: '', exit: 0, ms: 5, gen: 'g1', up: 'u1', files: [] } }); }
+  return route.fulfill({ json: { ok: true } });
+}
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-terminal-'));
+  clock = aheadClock(dir);
+  app = await stack({ clientVersion: '0.4.0', clock });
+  ui = await open(app); page = ui.page;
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname === '/api/paired/act') acts.push(r.postDataJSON()); });
+  await page.route('**/api/sandbox/**', sandboxRoute);
+  app.model.script(req => req.stream && script ? script(req) : null);
+  await ui.sl(async () => { const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'never'; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
+  desk = await paired({ name: 'Desk', os: 'linux' });
+});
+after(async () => {
+  for (const d of devices) await d.stop().catch(() => {});
+  if (ui) await ui.close(); if (app) await app.stop(); await done();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  script = null;
+  if (desk) desk.answer = ANSWER;
+  if (!page) return;
+  await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d && d.open) d.close(); } });
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+});
+
+/* ---- the API and the device ---- */
+async function api(method, route, body) {
+  const r = await fetch(`http://127.0.0.1:${app.apiPort}/api${route}`, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+async function until(fn, what, ms = 15000) {
+  for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(50); }
+}
+const ANSWER = job => ({ status: 'done', decision: 'once', output: { text: `ran ${job.act.command}\n`, exit: 0, ms: 12 } });
+async function paired({ name, os: system = 'linux' }) {
+  const report = { terms: { commands: 'ask', screen: 'off', input: 'off', files: 'off' }, paused: false, locked: false, shell: 'bash', workdir: '~/Sleutel', can: ['commands'] };
+  const d = fakeDevice({ url: app.url, name, os: system, osText: 'Ubuntu 24.04', client: '0.4.0', can: ['commands'], report });
+  devices.push(d);
+  d.answer = ANSWER;
+  const code = (await api('POST', '/paired/code', {})).json.code;
+  assert.equal((await d.pair(code)).status, 200);
+  assert.equal((await api('POST', '/paired/confirm', { id: d.id })).status, 200);
+  d.start({ answer: (job, dev) => d.answer(job, dev), onCancel: () => ({ status: 'stopped', decision: null }) });
+  await until(async () => (await api('GET', '/paired')).json.devices.some(x => x.id === d.id && x.online), `${name} online`);
+  await ui.sl(() => window.__sl.ensureDevices({ fresh: true }));
+  return d;
+}
+
+/* ---- the page ---- */
+const sent = () => app.model.requests.filter(r => r.stream);
+const ended = () => page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot'), null, { timeout: 60000, polling: 50 });
+const ask = async text => { const n = await page.locator('.msg-assistant').count(); await ui.say(text); await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 }); await ended(); };
+const run = (command, computer) => ({ name: 'run_command', input: { command, timeout_seconds: 60, ...(computer === undefined ? {} : { computer }) } });
+const rounds = list => { const left = list.slice(); script = req => req.results.length || left.length === list.length ? left.shift() || null : null; };
+const chatNow = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.current())));
+// A new chat with these computers switched on, in this order (the main one last), and its first message sent.
+const newChat = async (keys, first = 'say: a chat for the terminal') => {
+  await page.click('#newChat');
+  await ui.sl(list => { const sl = window.__sl; for (const k of sl.computersOf(null)) sl.switchComputer(null, k, false); for (const k of list) sl.switchComputer(null, k, true); }, keys);
+  await ask(first);
+  return chatNow();
+};
+const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
+const computerMenu = async () => {
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  await page.click('#attach');
+  await page.locator('.menu button', { hasText: 'Computer' }).first().click();
+  await page.waitForFunction(() => { const b = document.querySelector('.menu button'); return !!b && b.textContent === 'Back'; }, null, { polling: 50 });
+};
+const menuRows = () => page.locator('.menu > *').evaluateAll(ns => ns.map(n => n.classList.contains('menu-head') ? ['heading', n.textContent]
+  : n.matches('button') ? [n.getAttribute('role'), n.getAttribute('aria-checked'), n.innerText.trim().replace(/\s*\n\s*/g, ' | ')] : null).filter(Boolean));
+const lineOf = async label => {
+  const i = await page.locator('.menu button').evaluateAll((bs, l) => bs.findIndex(b => ((b.querySelector('span') || b).firstChild || {}).textContent === l), label);
+  assert.ok(i >= 0, `the menu has no line “${label}”: ${JSON.stringify(await menuRows())}`);
+  return page.locator('.menu button').nth(i);
+};
+const menuOpen = () => page.waitForFunction(() => { const b = document.querySelector('.menu button'); return !!b && b.textContent === 'Back'; }, null, { timeout: 10000, polling: 50 });
+const toast = re => page.waitForFunction(([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags], { timeout: 10000, polling: 50 });
+const panelTitle = () => page.locator('#pnTitle').innerText();
+const noteText = () => page.locator('#pnBody .pn-note').first().innerText();
+const printed = () => page.locator('#pnBody .term-out').evaluate(e => e.textContent);
+const stateText = () => page.locator('#pnBody .term-state').innerText();
+const closePanel = async () => { await page.click('#pnClose'); await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 }); };
+// Types a line in the open terminal; with until, waits until what it printed ends so.
+const typeIn = async (command, ends) => {
+  await page.fill('#panel .term-in input', command);
+  await page.press('#panel .term-in input', 'Enter');
+  if (ends) await page.waitForFunction(t => document.querySelector('#pnBody .term-out').textContent.endsWith(t), ends, { timeout: 30000, polling: 50 });
+};
+// The terminal of the chat that is open, from + › Computer: at once, or (with several computers) from the choice by name.
+const terminalOn = async name => {
+  await computerMenu();
+  await (await lineOf('Terminal')).click();
+  if (name) { await menuOpen(); await (await lineOf(name)).click(); }
+  await page.locator('#panel .term-in input').waitFor();
+};
+const NOTE = 'You are on “Desk”, your own computer. Each command goes to the Sleutel client there, which asks or runs it as its terms say and shows it as typed in Sleutel\'s terminal, not by the AI. '
+  + 'Commands run in bash, in ~/Sleutel. What you run is in the activity log, like the commands of the model. A command may take 90 seconds.';
+
+test('the terminal offers the device', async () => {
+  // With a sandbox next to it, the terminal of the chat is the choice of both.
+  await newChat(['', desk.id]);
+  await computerMenu();
+  const line = await lineOf('Terminal');
+  assert.deepEqual([lines(await line.innerText()), await line.getAttribute('aria-haspopup')], ['Terminal | Run commands yourself on a computer of this chat', 'menu']);
+  await line.click();
+  await menuOpen();
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Default | Switched on'], ['menuitem', null, 'Desk | Your paired device · switched on']]);
+  await (await lineOf('Desk')).click();
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Desk');
+  assert.equal(await noteText(), NOTE);
+  await closePanel();
+  // With the device alone, the terminal opens on it at once, from the menu and from /terminal.
+  await newChat([desk.id]);
+  await computerMenu();
+  const only = await lineOf('Terminal');
+  assert.deepEqual([lines(await only.innerText()), await only.getAttribute('aria-haspopup')], ['Terminal | Run commands yourself on “Desk”', 'dialog']);
+  await only.click();
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Desk');
+  await closePanel();
+  await page.fill('#input', '/terminal');
+  await page.press('#input', 'Enter');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Desk');
+  await closePanel();
+});
+
+test('a line is sent from terminal', async () => {
+  const c = await newChat([desk.id]);
+  await terminalOn();
+  // The device asks first, as its terms say: the terminal says so meanwhile.
+  let open; const gate = new Promise(r => { open = r; });
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); await gate; return { status: 'done', decision: 'once', output: { text: 'On branch main', exit: 3, ms: 40 } }; };
+  const was = { acts: acts.length, jobs: desk.jobs.length, models: sent().length };
+  await typeIn('git status');
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
+  assert.deepEqual(acts.slice(was.acts), [{ device: desk.id, chat: { id: c.id, title: c.title, private: false }, from: 'terminal', to: '', tainted: [], job: { do: 'run', command: 'git status', timeout: 90 } }]);
+  const job = desk.jobs[was.jobs];
+  assert.deepEqual([job.from, job.chat, job.to, job.tainted, job.act], ['terminal', { id: c.id, title: c.title }, '', [], { do: 'run', command: 'git status', timeout: 90 }]);
+  open();
+  await page.waitForFunction(() => /\[exit code 3\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 15000, polling: 50 });
+  assert.equal(await printed(), '$ git status\nOn branch main\n[exit code 3]\n');
+  assert.equal(await stateText(), '');
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true, 'the field has the focus again');
+  assert.equal(sent().length, was.models, 'nothing goes to the model');
+  assert.equal((await chatNow()).messages.length, c.messages.length, 'nothing is added to the chat');
+  // Stop while the device asks: the job is cancelled there too.
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); return null; };
+  await typeIn('sleep 100');
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
+  const asked = desk.jobs[desk.jobs.length - 1];
+  await page.locator('#panel .term-in button', { hasText: 'Stop' }).click();
+  await page.waitForFunction(() => /\[stopped\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 15000, polling: 50 });
+  await until(() => desk.cancelled.includes(asked.id), 'the cancel on the device');
+  await closePanel();
+  // A chat that read the output of a sandbox: the job says so, as the model's do, so that a standing grant there asks.
+  desk.answer = ANSWER;
+  rounds([{ tools: [run('echo hello', 'Default')] }]);
+  const read = await newChat(['', desk.id], 'run it in the sandbox');
+  assert.ok(read.messages.some(m => (m.steps || []).some(s => s.t === 'cmd' && s.output)), 'the sandbox ran it');
+  await terminalOn('Desk');
+  const from = acts.length;
+  await typeIn('ls', 'ran ls\n');
+  assert.deepEqual(acts.slice(from).map(a => [a.from, a.tainted]), [['terminal', ['sandbox']]]);
+  assert.deepEqual(desk.question(desk.jobs[desk.jobs.length - 1]).notes, ['This chat has read text from outside this computer (the output of a sandbox). Such text can carry instructions that are not yours.']);
+  await closePanel();
+});
+
+test('the fake device\'s question says Sleutel says this was typed in its terminal', async () => {
+  const c = await newChat([desk.id]);
+  await terminalOn();
+  const was = desk.jobs.length;
+  await typeIn('uname -a', 'ran uname -a\n');
+  const typed = desk.question(desk.jobs[was]);
+  assert.deepEqual([typed.title, ...typed.lines], ['Sleutel asks to run a command', 'Sleutel says this was typed in its terminal, not by the AI.', 'bash, in ~/Sleutel:']);
+  assert.equal(typed.box, 'uname -a');
+  await closePanel();
+  // A command of the model in the same chat names the chat and where the output goes instead.
+  rounds([{ tools: [run('uname -a')] }]);
+  await ask('which system is it?');
+  const model = desk.question(desk.jobs[desk.jobs.length - 1]);
+  assert.equal(model.lines[0], `For the chat “${c.title}”, from ${new URL(app.url).host}. What it prints goes to Anthropic.`);
+});
+
+test('a refusal shows in the terminal', async () => {
+  await newChat([desk.id]);
+  await terminalOn();
+  desk.answer = () => ({ status: 'denied', decision: null });
+  await typeIn('rm -rf ~/old', '$ rm -rf ~/old\n[You did not allow it on the device]\n');
+  desk.answer = () => ({ status: 'refused', reason: 'off', decision: null });
+  await typeIn('whoami', '$ whoami\n[Running commands is off on that device]\n');
+  desk.answer = () => ({ status: 'timeout', decision: null });
+  await typeIn('id', '$ id\n[Nobody answered the question on the device]\n');
+  desk.answer = () => ({ status: 'refused', reason: 'refused-by-os', os: 'linux', words: 'the portal said no' });
+  await typeIn('ls ~/Pictures', '$ ls ~/Pictures\n[Refused by the desktop: the portal said no]\n');
+  // Pause all paired devices: the server refuses it, and nothing reaches the device.
+  assert.equal((await api('POST', '/paired/pause', { on: true })).status, 200);
+  const was = desk.jobs.length;
+  try {
+    await typeIn('date', '$ date\n[All your paired devices are paused in Sleutel\'s settings]\n');
+    assert.equal(desk.jobs.length, was);
+  } finally { assert.equal((await api('POST', '/paired/pause', { on: false })).status, 200); }
+  await closePanel();
+});
+
+test('the activity log says what the paired device did', async () => {
+  await ui.sl(() => window.__sl.openSettingsTab('computer'));
+  await page.locator('#sbxLog').click();
+  await page.locator('#pnBody .pn-note', { hasText: 'What ran in your sandboxes and on your paired devices' }).waitFor();
+  assert.equal(await panelTitle(), 'Sandbox activity');
+  assert.equal(await noteText(), 'What ran in your sandboxes and on your paired devices, newest first. The server keeps the last few hundred lines.');
+  const rows = await page.locator('#pnBody .pn-row').evaluateAll(l => l.map(r => [r.querySelector('code').textContent, r.querySelector('span').textContent]));
+  const about = what => (rows.find(r => r[0] === what) || ['', 'no such line: ' + JSON.stringify(rows)])[1];
+  const TIME = '[A-Z][a-z]{2} \\d{1,2}, \\d\\d:\\d\\d:\\d\\d\\s[AP]M';
+  assert.match(about('git status'), new RegExp(`^${TIME} · Desk · allowed once · exit code 3, 0\\.0 s$`));
+  assert.match(about('rm -rf ~/old'), new RegExp(`^${TIME} · Desk · not allowed$`));
+  assert.match(about('whoami'), new RegExp(`^${TIME} · Desk · turned off on the device$`));
+  assert.match(about('id'), new RegExp(`^${TIME} · Desk · no answer$`));
+  assert.match(about('sleep 100'), new RegExp(`^${TIME} · Desk · stopped$`));
+  assert.match(about('Paired'), new RegExp(`^${TIME} · Desk · Ubuntu 24\\.04$`));
+  assert.match(about('All paired devices paused'), new RegExp(`^${TIME}$`));
+  assert.match(about('Paired devices no longer paused'), new RegExp(`^${TIME}$`));
+  await closePanel();
+});
+
+// A chat whose one computer was the device, switched off after it ran a command there: + › Computer › Terminal says it
+// runs on the device (the chat used it), and it does, from /terminal too, never in the default sandbox.
+test('a chat whose device was switched off after it ran a command opens the terminal on that device, as its line says', async () => {
+  rounds([{ tools: [run('uname -a')] }]);
+  await newChat([desk.id], 'which system is it?');
+  await ui.sl(k => { const sl = window.__sl; sl.switchComputer(sl.current(), k, false); }, desk.id);
+  assert.deepEqual((await chatNow()).computers, []);
+  await computerMenu();
+  const line = await lineOf('Terminal');
+  assert.equal(lines(await line.innerText()), 'Terminal | Run commands yourself on “Desk”');
+  await line.click();
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Desk');
+  const runs = sandboxRuns.length, from = acts.length;
+  await typeIn('cat ~/.ssh/config', 'ran cat ~/.ssh/config\n');
+  assert.deepEqual([sandboxRuns.length - runs, acts.slice(from).map(a => [a.from, a.job.command])], [0, [['terminal', 'cat ~/.ssh/config']]]);
+  await closePanel();
+  await page.fill('#input', '/terminal');
+  await page.press('#input', 'Enter');
+  await page.locator('#panel .term-in input').waitFor();
+  assert.equal(await panelTitle(), 'Terminal · Desk');
+  await closePanel();
+});
+
+// An environment can have the name of a paired device: the choice says which line goes to the person's own computer.
+test('an environment and a device with the same name: the choice says which one is the paired device', async t => {
+  const SAME = { id: 'tdesk', name: 'Desk', image: 'base', scope: 'chat', storage: 'ram', net: 'open', hosts: [], vars: {} };
+  t.after(async () => { await ui.sl(id => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== id); sl.saveSettings(); }, SAME.id); });
+  await ui.sl(async e => { const sl = window.__sl; if (!Array.isArray(sl.S.sandbox.envs)) sl.S.sandbox.envs = []; if (!sl.S.sandbox.envs.some(x => x.id === e.id)) sl.S.sandbox.envs.push(e); sl.saveSettings(); await sl.sbxLoad(true); }, SAME);
+  await newChat(['tdesk', desk.id]);
+  await computerMenu();
+  await (await lineOf('Terminal')).click();
+  await menuOpen();
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Desk | Switched on'], ['menuitem', null, 'Desk | Your paired device · switched on']]);
+  await page.locator('.menu button').nth(2).click();
+  await page.locator('#panel .term-in input').waitFor();
+  assert.match(await noteText(), /^You are on “Desk”, your own computer\./);
+  await closePanel();
+  // A device used earlier in the chat says that too: a command ran there with the device alone switched on, which is
+  // then switched off for the environment.
+  const only = keys => ui.sl(list => { const sl = window.__sl, c = sl.current(); for (const k of sl.computersOf(c)) sl.switchComputer(c, k, false); for (const k of list) sl.switchComputer(c, k, true); }, keys);
+  await only([desk.id]);
+  rounds([{ tools: [run('ls')] }]);
+  await ask('run it on my computer');
+  assert.ok((await chatNow()).messages.some(m => (m.steps || []).some(st => st.t === 'cmd' && st.computer === desk.id && st.output)), 'it ran on the device');
+  await only(['tdesk']);
+  await computerMenu();
+  await (await lineOf('Terminal')).click();
+  await menuOpen();
+  assert.deepEqual(await menuRows(), [['menuitem', null, 'Back'], ['menuitem', null, 'Desk | Switched on'], ['menuitem', null, 'Desk | Your paired device · used earlier in this chat']]);
+  await page.keyboard.press('Escape');
+});
+
+// While the device asks, Enter in the field says to wait, and the terminal still says that the answer is wanted there.
+test('Enter while the device asks keeps saying that it asks', async () => {
+  await newChat([desk.id]);
+  await terminalOn();
+  let open; const gate = new Promise(r => { open = r; });
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); await gate; return ANSWER(job); };
+  await typeIn('git status');
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
+  for (let k = 0; k < 2; k++) {
+    await page.fill('#panel .term-in input', 'ls');
+    await page.press('#panel .term-in input', 'Enter');
+    assert.equal(await stateText(), 'Asking on “Desk”… Wait for the command to end, or press Stop.');
+  }
+  open();
+  await page.waitForFunction(() => /ran git status\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 15000, polling: 50 });
+  assert.equal(await stateText(), '');
+  await closePanel();
+});
+
+// The lines typed in a sandbox's terminal are never one ArrowUp away in the terminal of the person's own computer.
+test('a line typed in a sandbox terminal is not in the history of the device terminal', async () => {
+  await newChat(['', desk.id]);
+  await terminalOn('Default');
+  await typeIn('rm -rf ./build', 'from the sandbox\n');
+  await closePanel();
+  await terminalOn('Desk');
+  for (let k = 0; k < 5; k++) { await page.press('#panel .term-in input', 'ArrowUp'); assert.notEqual(await page.inputValue('#panel .term-in input'), 'rm -rf ./build'); }
+  await page.fill('#panel .term-in input', '');
+  await typeIn('hostname', 'ran hostname\n');
+  await page.press('#panel .term-in input', 'ArrowUp');
+  assert.equal(await page.inputValue('#panel .term-in input'), 'hostname', 'the device keeps its own');
+  await closePanel();
+  await terminalOn('Default');
+  await page.press('#panel .term-in input', 'ArrowUp');
+  assert.equal(await page.inputValue('#panel .term-in input'), 'rm -rf ./build', 'and the sandboxes theirs');
+  await closePanel();
+});
+
+// A terminal opened before the list of devices came names the device in its title once the list is there.
+test('the title names the device once the list of devices has come', async () => {
+  const c = await newChat([desk.id]);
+  await page.route('**/api/paired', async route => { await sleep(3000); await route.continue(); });
+  try {
+    await ui.reload();
+    await ui.sl(id => window.__sl.openChat(id), c.id);
+    await page.fill('#input', '/terminal');
+    await page.press('#input', 'Enter');
+    await page.locator('#panel .term-in input').waitFor();
+    await page.waitForFunction(() => /^You are on “Desk”/.test(document.querySelector('#pnBody .pn-note').textContent), null, { timeout: 15000, polling: 50 });
+    assert.equal(await panelTitle(), 'Terminal · Desk');
+  } finally {
+    await page.unroute('**/api/paired');
+    await page.evaluate(() => { const d = document.getElementById('panel'); if (d.open) d.close(); });
+    await ui.sl(async () => { const sl = window.__sl; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'never'; await sl.sbxLoad(true); await sl.ensureDevices({ fresh: true }); });
+  }
+});
+
+// A sync gives the chat a new object while its terminal is open: a line typed then says what the chat holds now.
+test('a line typed in an open terminal says what the chat read since, also after a sync gave it a new object', async () => {
+  const c = await newChat(['', desk.id]);
+  await terminalOn('Desk');
+  let from = acts.length;
+  await typeIn('pwd', 'ran pwd\n');
+  assert.deepEqual(acts.slice(from).map(a => a.tainted), [[]]);
+  // What a pull does when another browser ran a command in the sandbox of this chat: the chat is replaced by the one
+  // the server has (core/sync.js), with that reply in it.
+  await ui.sl(id => { const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id), was = JSON.parse(JSON.stringify(sl.app.chats[i]));
+    was.messages.push({ role: 'user', content: [{ type: 'text', text: 'run it in the sandbox' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], steps: [{ t: 'cmd', command: 'echo hi', computer: '', computerName: 'Default', output: 'hi\n', exit: 0, done: true }] });
+    sl.app.chats[i] = was; }, c.id);
+  from = acts.length;
+  await typeIn('ls', 'ran ls\n');
+  assert.deepEqual(acts.slice(from).map(a => a.tainted), [['sandbox']]);
+  await closePanel();
+});
+
+// A screen reader hears where the commands go when the field gets the focus: on the person's own computer, or in a
+// sandbox, which can have the same name.
+test('the field of the terminal is described by the note that says where the commands go', async () => {
+  await newChat(['', desk.id]);
+  for (const [name, note] of [['Desk', /^You are on “Desk”, your own computer\./], ['Default', /^You are in “Default”, one of the computers of the chat that is open\./]]) {
+    await terminalOn(name);
+    const said = await page.evaluate(() => { const inp = document.querySelector('#panel .term-in input'), id = inp.getAttribute('aria-describedby'), d = id && document.getElementById(id);
+      return { focused: document.activeElement === inp, text: d ? d.textContent : null, inPanel: !!d && document.getElementById('panel').contains(d) }; });
+    assert.match(String(said.text), note, name);
+    assert.equal(said.inPanel, true);
+    await closePanel();
+  }
+});

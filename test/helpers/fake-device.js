@@ -17,6 +17,9 @@
 // started again); dev.request(route, body, opts) sends any signed request (opts: run, time, nonce, key: another key).
 // A request refused with nothing said (its time, for one, once a test moved the API's clock) makes the poll loop set its
 // clock by the server's (dev.setClock(): GET /api/client/version), as PROTOCOL.md tells a client to.
+// dev.question(job) gives the question a real client shows for a command job (clients/desktop/internal/agent/question.go
+// QuestionFor): { title, lines, box, notes }, with the line that says whose it is (the chat's, or typed in Sleutel's
+// terminal), where it runs, and the line about what the chat read from outside, so that a test reads what the device says.
 // As a process: node test/helpers/fake-device.js <url> <code> [name] pairs, then answers every job with "done" until stopped.
 const crypto = require('crypto');
 
@@ -27,6 +30,7 @@ const newKey = () => {
 };
 const sign = (key, text) => crypto.sign('sha256', Buffer.from(text, 'utf8'), { key: key.privateKey, dsaEncoding: 'der' }).toString('base64url');
 const normalCode = typed => String(typed || '').toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+const TAINT_WORDS = { sandbox: 'the output of a sandbox', device: 'the output of another device', web: 'a web page', files: 'an attached file' };
 
 function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = 'linux', osText = 'Ubuntu 24.04', client = '0.1.0', can = ['commands'], report, fetch: get = fetch } = {}) {
   const base = url.replace(/\/+$/, '');
@@ -55,6 +59,13 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
     try { const j = await (await get(base + '/api/client/version')).json(); if (typeof j.now === 'number') dev.offset = j.now - Date.now(); } catch {}
   };
   dev.restart = () => { dev.run = hex(16); return dev.run; };
+  dev.question = job => {
+    const first = job.from === 'terminal' ? 'Sleutel says this was typed in its terminal, not by the AI.'
+      : `For the chat “${job.chat.title}”, from ${new URL(dev.origin).host}. What it prints goes to ${job.to || 'the AI of the chat'}.`;
+    const tainted = (job.tainted || []).filter(t => TAINT_WORDS[t]).map(t => TAINT_WORDS[t]);
+    return { title: 'Sleutel asks to run a command', lines: [first, `${dev.report.shell}, in ${dev.report.workdir}:`], box: job.act.command,
+      notes: tainted.length ? [`This chat has read text from outside this computer (${tainted.join(', ')}). Such text can carry instructions that are not yours.`] : [] };
+  };
   // The poll loop: each answer's jobs are acked in the next poll, and answered one by one as answer() says.
   dev.start = ({ answer = () => ({ status: 'done', decision: 'once', output: { text: '', exit: 0, ms: 1 } }), onCancel = null } = {}) => {
     if (loop) return loop;

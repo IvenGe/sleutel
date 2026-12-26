@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -515,6 +516,34 @@ func (a *Agent) isStopped(id string) bool {
 	return a.stopped[id]
 }
 
+// grantChat is the chat a chat grant counts for. A line typed in Sleutel's terminal is the person's own: its question
+// names no chat and says nothing of the AI, so "Allow this chat" chosen there holds for that chat's terminal lines only,
+// never for the AI's commands in it. A grant chosen at a question about the AI's command named the chat, and covers its
+// terminal lines too (grantsFor).
+func grantChat(j proto.Job) string {
+	if j.From == "terminal" && j.Chat.ID != "" {
+		return "terminal:" + j.Chat.ID
+	}
+	return j.Chat.ID
+}
+
+// grantsFor gives the chat grants as Decide reads them for job j: for a line typed in Sleutel's terminal, a grant of the
+// AI's commands in its chat counts too.
+func grantsFor(list []terms.ChatGrant, j proto.Job) []terms.ChatGrant {
+	key := grantChat(j)
+	if key == j.Chat.ID {
+		return list
+	}
+	out := slices.Clone(list)
+	for _, g := range list {
+		if g.Chat == j.Chat.ID {
+			g.Chat = key
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // decide reads the terms for a job now. planted is the file the command's first word runs when it is one that commands
 // can change and a standing grant would allow the command but for that, for the question to say why it asks.
 func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string) {
@@ -524,12 +553,12 @@ func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string) {
 	a.mu.Unlock()
 	now := a.ms()
 	fam := shell.Family(a.Runner.ShellPath())
-	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: j.Chat.ID, Tainted: j.Tainted}
+	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted}
 	var path string
 	if words := terms.Plain(j.Act.Command, fam); len(words) > 0 {
 		path, job.Changeable = a.Runner.Program(words[0])
 	}
-	grants := a.Grants.List(now)
+	grants := grantsFor(a.Grants.List(now), j)
 	d = terms.Decide(t, grants, job, terms.Step{}, now)
 	if d.Result == terms.Asks && job.Changeable {
 		job.Changeable = false
@@ -594,7 +623,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		}
 		via = string(answer)
 		if answer == terms.Chat {
-			a.Grants.Add(j.Chat.ID, terms.Commands, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
+			a.Grants.Add(grantChat(j), terms.Commands, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
 		}
 		// Paused, turned off or unpaired while the question was open: the answer no longer counts.
 		if d, _ := a.decide(j); d.Result == terms.Refuse {
@@ -721,8 +750,8 @@ func (a *Agent) ranText(j proto.Job, via string) string {
 	how := "allowed until " + terms.When(until, a.ms())
 	if via == "chat" {
 		how = "allowed in this chat for a while"
-		for _, g := range a.Grants.List(a.ms()) {
-			if g.Chat == j.Chat.ID && g.Kind == terms.Commands {
+		for _, g := range grantsFor(a.Grants.List(a.ms()), j) {
+			if g.Chat == grantChat(j) && g.Kind == terms.Commands {
 				how = "allowed in this chat until " + terms.When(g.Until, a.ms())
 			}
 		}

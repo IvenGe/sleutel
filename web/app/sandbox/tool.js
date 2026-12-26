@@ -12,13 +12,13 @@ import { openSettingsAt } from '../ui/settings-pages.js';
 import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
-import { envKey, kindOf, offerOf, pinOf, reachesMore, usedIn } from '../core/computers.js';
+import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
 import { PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText } from '../paired/hint.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
-import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf } from '../paired/run.js';
+import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, tainted } from '../paired/run.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
 import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
@@ -66,6 +66,14 @@ function offerNow(chat, prov, masking) {
   return { keys, main: keys[keys.length - 1], tool, tools: [tool], hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0,
     devices: keys.filter(isDevice) };
 }
+// Whether the attached files of a chat are on a computer of its next reply: they go to its sandboxes (/workspace/data),
+// never to a paired device (design device-control 4.2), so with only devices switched on they are on none
+// (chat/send.js tells sandbox/fit.js so, which then sends a file that is too large in part, and says it is nowhere else).
+export const filesGoTo = chat => chatComputers(chat).some(k => !isDevice(k));
+// The paired devices whose output (or screen) the replies before reply msg read (core/computers.js seenBefore), by their
+// names: what they gave is in the chat, also once they are switched off, so a reply after them sends no web search and
+// no connectors either (chat/send.js; design device-control 2.6 counts what the chat has read).
+export const devicesRead = (chat, msg) => chat ? seenBefore(chat, msg).filter(isDevice).map(k => usedName(chat, k) || 'device') : [];
 // prov: the service the hint goes to; left out, the one chosen for the chats (S.provider), as for the privacy mask.
 // Without prov (chat/send.js does not pass it for what the local model reads for names) the chat's chosen model
 // counts: a chat answered by the local model on this device runs its commands with the real values, and is not told
@@ -215,19 +223,22 @@ const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mas
 export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
 // What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, per
 // computer, the computers whose output the person's Run or Run all on the question about it (askReach) covered. In
-// memory only, by reply.
+// memory only, by reply. before: the computers whose output earlier replies of the chat read, from its stored steps
+// (core/computers.js seenBefore), so that it holds after a reload too: the model reads the whole chat in every reply.
+// It counts where a paired device is on either side (design device-control 2.6); between two sandboxes the rule stays
+// what it was, per reply.
 const REACH = new WeakMap();
-const reachOf = msg => { let r = REACH.get(msg); if (!r) REACH.set(msg, r = { seen: new Set(), ok: new Map() }); return r; };
+const reachOf = (chat, msg) => { let r = REACH.get(msg); if (!r) REACH.set(msg, r = { seen: new Set(), ok: new Map(), before: new Set(seenBefore(chat, msg)) }); return r; };
 // The steps of a work plan (features/plan.js) are replies of their own that follow each other while nobody sends a
 // message: what an earlier step of the same run of the plan read counts as read in the later ones. Kept by chat and
 // plan, as a sync can give the chat a new object; Run all stays per reply.
 const PLAN_READ = new Map();
 function readBy(chat, msg) {
   const list = Array.isArray(chat.messages) ? chat.messages : [], i = list.indexOf(msg), q = i > 0 ? list[i - 1] : null;
-  if (!q || !q.planStep || !chat.plan || typeof chat.plan !== 'object') return reachOf(msg);
+  if (!q || !q.planStep || !chat.plan || typeof chat.plan !== 'object') return reachOf(chat, msg);
   const k = chat.id + '|' + chat.plan.created;
   if (!PLAN_READ.has(k)) {
-    PLAN_READ.set(k, { seen: new Set(), ok: new Map(), plan: true });
+    PLAN_READ.set(k, { seen: new Set(), ok: new Map(), plan: true, before: new Set(seenBefore(chat, msg)) });
     if (PLAN_READ.size > 50) PLAN_READ.delete(PLAN_READ.keys().next().value);
   }
   return PLAN_READ.get(k);
@@ -249,16 +260,39 @@ async function answerOf(chat, st, signal, queue) {
 // only the computers the question named, so output read later on another one is asked about again. The question says
 // why. Calls of one round were written before that round's output, so they never ask for this reason. Gives { from: the
 // computers read, text }, or null when there is nothing to ask.
-function askReach(at) {
+// A paired device (design device-control 2.6) is the person's own computer, which reaches more than any sandbox: a
+// command there asks after the chat read the output of a sandbox or of another device (what came from there could act
+// there), and a command on a computer with a network, or on another device, asks after the chat read from a device (it
+// could send that out). Both count what the whole chat read, earlier replies too (reach.before). A device key is read as
+// a device first (core/computers.js factsOf), never as the Default sandbox it would fall back on as no environment.
+function askReach(chat, at) {
   const { key, offer, reach } = at, covered = reach.ok.get(key) || new Set();
   const envAt = k => envKey(k) ? envById(envKey(k)) || offer.envs[offer.keys.indexOf(k)] || null : null;
-  const net = k => envAt(k) || { net: envNet(null) }, where = k => `“${offer.shown[offer.keys.indexOf(k)]}” (${NET_TEXT[envNet(envAt(k))]})`;
-  // A paired device is not in this rule yet: it is never read as the Default sandbox, here or anywhere (design
-  // device-control 2.6 adds its own branch, both ways).
-  const from = [...reach.seen].filter(a => a !== key && !isDevice(a) && !covered.has(a) && reachesMore(net(key), net(a)));
-  if (!from.length) return null;
-  const list = from.map(where), what = list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0];
-  return { from, text: `runs on ${where(key)} after this ${reach.plan ? 'work plan' : 'reply'} read the output of ${what}, so it could send that output out` };
+  const facts = k => factsOf(k, envAt, envNet(null), isDevice(k));
+  const phone = k => { const d = deviceById(k); return !!d && (d.kind === 'phone' || d.os === 'android'); };
+  const nameOf = k => offer.keys.includes(k) ? offer.shown[offer.keys.indexOf(k)] : k === UNNAMED ? '' : usedName(chat, k);
+  const where = k => {
+    if (isDevice(k)) return `“${nameOf(k) || 'device'}” (${phone(k) ? 'your own phone' : NET_TEXT.device})`;
+    const n = nameOf(k), f = facts(k);
+    return !n ? 'a sandbox' : f ? `“${n}” (${NET_TEXT[envNet(envAt(k))]})` : `“${n}”`;
+  };
+  const listOf = l => l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}` : l[0];
+  const here = isDevice(key), more = [], act = [], out = [];
+  for (const a of new Set([...reach.seen, ...reach.before])) {
+    if (a === key || covered.has(a)) continue;
+    if (isDevice(a)) { if (carriesOut(facts(key), facts(a))) out.push(a); }
+    else if (here) act.push(a);                                          // a device reaches more than any sandbox
+    else if (reach.seen.has(a) && reachesMore(facts(key), facts(a))) more.push(a);
+  }
+  if (!more.length && !act.length && !out.length) return null;
+  // A workspace that all chats of an environment share, without a network of its own, sends nothing out: what is copied
+  // there reaches the other chats of that environment, which is what the question says then.
+  const f = facts(key), spread = !here && !!f && f.scope === 'shared' && !['limited', 'open'].includes(f.net);
+  const parts = [
+    more.length ? `after this ${reach.plan ? 'work plan' : 'reply'} read the output of ${listOf(more.map(where))}, so it could send that output out` : '',
+    act.length ? `after this chat read the output of ${listOf(act.map(where))}, so what came from there could act on your ${phone(key) ? 'phone' : 'computer'}` : '',
+    out.length ? `after this chat read from your own device${out.length > 1 ? 's' : ''} ${listOf(out.map(k => `“${nameOf(k) || 'device'}”`))}, so ${spread ? 'what it read there could reach the other chats that share its workspace' : 'it could send what it read there out'}` : ''];
+  return { from: [...more, ...act, ...out], text: `runs on ${where(key)} ${parts.filter(Boolean).join(', and ')}` };
 }
 // Runs the run_command calls of one round of a reply and gives their results in the order of the calls, as the request
 // formats hand them back. Each call goes to the computer it names (computerFor); the calls for one computer run one
@@ -340,7 +374,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   if (e && envPkgs(e) && !sbxHas('packages')) await sbxLoad(true);
   if (e && envPkgs(e) && !sbxHas('packages')) return refuse('This server cannot install the extra packages of this environment',
     `the environment “${envName(e)}” of this chat lists extra packages, and this Sleutel server cannot install those: it is an older version, or it was turned off there. Tell the user: they can run install.sh on the server again, or take the extra packages out of the environment in Settings › Computer.`);
-  const mode = (e && e.approve) || S.sandbox.approve || 'never', crossing = askReach(at);
+  const mode = (e && e.approve) || S.sandbox.approve || 'never', crossing = askReach(chat, at);
   const risk = mode === 'risky' || crossing ? riskOf(command, e) : '';
   const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : mode === 'risky' ? risk : '';
   if (why && (crossing || !allowed(msg, key))) {
@@ -553,14 +587,18 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   if (noAnswers(msg, key) >= 2) return said({ label: `No answer on “${named}”`, error: 'Not sent: nobody answered there twice in this reply',
     text: `Not sent: the device “${called}” did not answer twice in this reply, so Sleutel asks it nothing more now. Tell the user.` });
   // Ask in Sleutel too (§2.5): the page's question comes on top of the device's, with the device risk list for risky.
-  const mode = ['risky', 'always'].includes(d.pageAsks) ? d.pageAsks : 'never', risk = mode === 'risky' ? deviceRiskOf(command, shellOf(d)) : '';
-  const why = mode === 'always' ? true : risk;
-  if (why && !allowed(msg, key)) {
+  // The reach question (§2.6) is asked in every mode and after Run all, as for a sandbox: the chat read the output of a
+  // sandbox or of another device, and what came from there could act on this one.
+  const crossing = askReach(chat, at), mode = ['risky', 'always'].includes(d.pageAsks) ? d.pageAsks : 'never';
+  const risk = mode === 'risky' || crossing ? deviceRiskOf(command, shellOf(d)) : '';
+  const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : risk;
+  if (why && (crossing || !allowed(msg, key))) {
     Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id });
     st.ask = why;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     queue();
   }
   // The job. While the device asks, the step says so and the chat waits for an OK as for a question of the page.
@@ -575,7 +613,8 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
     queue();
   };
   try {
-    r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: [], job }, signal, onState);
+    // The job says what the chat has read from outside this device (§2.6), so that the device asks under a standing grant.
+    r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: tainted(chat, key), job }, signal, onState);
   } catch (e) {
     delete st.label; delete st.deviceAsks;
     // Stopped once the device had it: it may have run in part, and the step says the command was stopped there.
@@ -594,6 +633,7 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   // It ran: the step shows what it printed with the real values, and every saved secret hidden (hideRun does that for
   // a sandbox); the model gets it through the privacy mask.
   const out = outputOf(r, words), secrets = allSecrets(), shownText = hideSecrets(out.text, secrets);
+  at.round.got.add(key);               // what the device printed is read: later rounds count it (askReach, carriesOut)
   Object.assign(st, { output: shownText.length > 8000 ? shownText.slice(0, 4400) + `\n… [${shownText.length - 8000} characters left out] …\n` + shownText.slice(-3200) : shownText,
     exit: out.exit, timedOut: out.timedOut, ms: out.ms, note: out.note });
   const toModel = hideSecrets(out.model, secrets);

@@ -1,5 +1,5 @@
-// What the page says of a paired device (design device-control 1.3, 1.12, 1.13): the lines of its row in Settings, the
-// check code and the time a pairing code has left, and the line about the server's own updates. Pure (no page, no
+// What the page says of a paired device (design device-control 1.3, 1.12, 1.13, 3.7): the lines of its row in Settings, the
+// check code and the time a pairing code has left, the line about the server's own updates, and its lines in the activity log. Pure (no page, no
 // storage), so that the unit tests read it as the page does; how a time is written is handed in.
 
 export const OS_NAMES = { linux: 'Linux', windows: 'Windows', macos: 'Mac', android: 'Android' };
@@ -79,6 +79,11 @@ export function menuLine(d, { pausedAll = false, at = t => String(t), until } = 
   return [what, state, state === 'online' ? menuTerms(d.report, { phone, until }) : ''].filter(Boolean).join(' · ');
 }
 
+// What the privacy mask cannot promise on a paired device (design 5.2), in its note for a chat with a device: the
+// command reaches the device with the real values, and what comes back is masked only where it is plain text.
+export const MASK_DEVICE_NOTE = 'On your own device a command can read your files. The privacy mask hides the names it knows in what comes back as plain text; '
+  + 'it cannot hide them in pictures or in text that a command scrambles. Keep commands on Ask every time when you use the mask.';
+
 // The check code as both sides show it: '482 913'.
 export const checkText = check => String(check ?? '').replace(/^(\d{3})(\d{3})$/, '$1 $2');
 // The time a pairing code has left, in minutes and seconds: '9:41 left'.
@@ -96,4 +101,36 @@ export function updaterLine(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u) || u.auto !== true || typeof u.result !== 'string' || u.result === 'off') return '';
   if (u.result === 'refused' && /Devices are paired with this server/.test(String(u.message || ''))) return ON_HOLD;
   return SIGNED_ONLY;
+}
+
+// A line of the activity log of Settings › Computer about a paired device (design 3.7, written by the server's relay,
+// api/lib/audit.js ENTRIES.paired), in the log's own two lines: what (the command, as for a sandbox, or what was done or
+// happened) and, after the time, the parts: the device, how the job went, its exit code. A command the server did not
+// keep (encryption on, a private chat) says so; typed text is only ever a count.
+const DECISIONS = { once: 'allowed once', chat: 'chat grant', standing: 'allowed without asking' };
+const NOT_DONE = { denied: 'not allowed', timeout: 'no answer', offline: 'offline', busy: 'too many waiting', stopped: 'stopped' };
+const REASONS = { off: 'turned off on the device', paused: 'paused on the device', 'paused-all': 'paused in Sleutel', unpaired: 'unpaired', cloned: 'two programs answer with its key',
+  restarted: 'the client restarted', locked: 'the screen was locked', 'refused-by-os': 'refused by the system', terminal: 'into a terminal while commands are off', lost: 'lost on the way',
+  expired: 'it came too late' };
+const EVENTS = {
+  pairing: () => 'Asked to be paired', pair: () => 'Paired', rename: () => 'Renamed', rotate: () => 'New key', cloned: () => 'Two programs answered with its key; jobs refused',
+  restarted: () => 'The client ended during a job and started again paused', revoked: () => 'Unpaired: not seen for 180 days',
+  cancel: x => (x.why === 'expired' ? 'Pairing not confirmed in time' : 'Pairing cancelled'), unpair: x => (x.by === 'device' ? 'Unpaired on the device' : 'Unpaired'),
+  'pause-all': x => (x.on ? 'All paired devices paused' : 'Paired devices no longer paused'),
+};
+const firstLine = t => t.split('\n')[0].slice(0, 200) + (t.includes('\n') || t.length > 200 ? ' …' : '');
+const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+export function logLine(x) {
+  const name = typeof x.name === 'string' && x.name ? [x.name] : [];
+  if (typeof x.status !== 'string') {
+    const ev = typeof x.do === 'string' && Object.hasOwn(EVENTS, x.do) ? EVENTS[x.do](x) : typeof x.do === 'string' && x.do ? x.do : 'A paired device';
+    return { what: ev, parts: [...name, ...(['pairing', 'pair'].includes(x.do) && typeof x.osText === 'string' && x.osText ? [x.osText] : [])] };
+  }
+  const what = x.do === 'run' ? (typeof x.cmd === 'string' ? firstLine(x.cmd) : '(command not kept)')
+    : x.do === 'screenshot' ? `Screenshot ${Array.isArray(x.px) ? x.px.join('×') : ''}`.trim()
+      : x.do === 'batch' ? (Number.isSafeInteger(x.typed) && x.typed > 0 ? `Typed ${count(x.typed, 'character')}` : 'Used the mouse and keyboard') : String(x.do || 'A job');
+  const how = x.status === 'done' ? DECISIONS[x.decision] || 'done' : NOT_DONE[x.status] || REASONS[x.reason] || (x.status === 'failed' ? 'failed' : 'refused');
+  const exit = Number.isSafeInteger(x.exit) ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${Number.isFinite(x.ms) ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '';
+  const left = Number.isSafeInteger(x.left) && x.left > 0 ? `${count(x.left, 'program')} left running` : '';
+  return { what, parts: [...name, how, exit, left].filter(Boolean) };
 }

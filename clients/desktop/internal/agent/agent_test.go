@@ -637,3 +637,48 @@ func TestAStandingGrantAsksForAProgramInAFolderOfThePathWrittenWithATilde(t *tes
 		t.Error("bash did not run the planted ls; the test shows nothing")
 	}
 }
+
+// "Allow this chat" chosen at the question about a line typed in Sleutel's terminal, which names no chat and says nothing
+// of the AI, holds for the terminal lines of that chat only: a command of the AI in it asks, tainted or not. A chat grant
+// chosen at a question about the AI's command named the chat, and covers its terminal lines too.
+func TestAChatGrantOfATerminalLineDoesNotCoverTheAI(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Commands = terms.Grant{Scope: terms.Ask} })
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { return terms.Chat }
+	typed := job("j-aaaaaaaaaaaa", "echo typed")
+	typed.From, typed.To = "terminal", ""
+	w.a.Jobs([]proto.Job{typed})
+	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); *r.Decision != "chat" {
+		t.Fatalf("%+v", r)
+	}
+	w.who.answer = nil
+	again := job("j-bbbbbbbbbbbb", "echo typed again")
+	again.From, again.To = "terminal", ""
+	w.a.Jobs([]proto.Job{again})
+	if r := w.srv.result(t, "j-bbbbbbbbbbbb"); r.Decision == nil || *r.Decision != "chat" || len(w.who.asked) != 1 {
+		t.Fatalf("the next terminal line of the chat goes without a question: %+v", r)
+	}
+	for i, tainted := range [][]string{nil, {"web"}} {
+		id := []string{"j-cccccccccccc", "j-dddddddddddd"}[i]
+		model := job(id, "echo from the model")
+		model.Tainted = tainted
+		w.a.Jobs([]proto.Job{model})
+		if r := w.srv.result(t, id); r.Status != "denied" || len(w.who.asked) != 2+i {
+			t.Fatalf("the AI's command in that chat asks (tainted %v): %+v, asked %d", tainted, r, len(w.who.asked))
+		}
+	}
+	// A grant chosen for the AI's command covers both.
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { return terms.Chat }
+	other := job("j-eeeeeeeeeeee", "echo model")
+	other.Chat.ID = "c2"
+	w.a.Jobs([]proto.Job{other})
+	if r := w.srv.result(t, "j-eeeeeeeeeeee"); *r.Decision != "chat" {
+		t.Fatalf("%+v", r)
+	}
+	w.who.answer = nil
+	line := job("j-ffffffffffff", "echo typed in c2")
+	line.Chat.ID, line.From, line.To = "c2", "terminal", ""
+	w.a.Jobs([]proto.Job{line})
+	if r := w.srv.result(t, "j-ffffffffffff"); r.Decision == nil || *r.Decision != "chat" || len(w.who.asked) != 4 {
+		t.Fatalf("a terminal line in a chat the AI was allowed in goes without a question: %+v, asked %d", r, len(w.who.asked))
+	}
+}

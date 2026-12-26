@@ -5,6 +5,8 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { seenBefore } from '../core/computers.js';
+import { isDeviceKey } from '../paired/registry.js';
 import { endBlocks } from '../files/fences.js';
 import { confirmDialog, toast, undoable } from '../ui/toast.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
@@ -82,15 +84,20 @@ function describe(st, added, dropped) {
   st.reason = [...added.map(x => x.text), ...dropped.map((x, i) => added.length && !i ? 'forgot: ' + x.text : x.text)].join('; ').slice(0, 200);
 }
 
-// What came into this reply from outside the chat: a search, a tool, a command, passages of the project files, a page
-// read through a link, an attached file. What such a reply asks to remember may have been written there instead of by
-// the person, so it waits for a press of Remember. Gives how the reply took it in, or '' for none.
+// What came into this reply from outside the chat: a search, a tool, a command, passages of the project files, what a
+// paired device printed in an earlier reply, a page read through a link, an attached file. What such a reply asks to
+// remember may have been written there instead of by the person, so it waits for a press of Remember. Gives how the
+// reply took it in, or '' for none.
 function outsideOf(chat, msg) {
   const steps = msg.steps || [];
   if (steps.some(st => st.t === 'search') || (msg.sources || []).length) return 'searched the web';
   if (steps.some(st => st.t === 'cmd')) return 'ran commands';
   if (steps.some(st => st.t === 'tool')) return 'used a tool';
   if (steps.some(st => st.t === 'route' && /^Used \d+ passages? from the project files$/.test(st.label || ''))) return 'read the project files';
+  // What a device printed (or showed of its screen) stays in the chat for every later reply (design device-control 2.6),
+  // and a fact remembered now goes with every other chat, where web search and connectors are on: it would carry what
+  // the device printed there. The whole chat, this reply too: a screen it read is no command of its own.
+  if (seenBefore(chat).some(isDeviceKey)) return 'came after this chat read from your device';
   const files = (chat.messages || []).filter(m => m.role === 'user').flatMap(m => (m.content || []).filter(b => b.fileName || b.type === 'image' || b.type === 'document'));
   if (files.some(b => b.web)) return 'read a web page';
   return files.length ? 'read attached files' : '';
