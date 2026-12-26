@@ -1369,3 +1369,9 @@ Thu Dec  3 16:34:14 UTC 2026
 - MATH-TABLES part B RUNNING: wf_21985500-696 (task wfokdso5u) in $S/pkg/math-tables (from 130f988): table-bar; lenses render-safety, reply-reading.
 - Device 2a still RUNNING (wqe6vvlm2).
 - UX part B READY: $S/wf-pkg-ux-features-B.js (base 7adbe47; steps delete-message [with R9b first], palette-welcome; lenses keyboard-and-readers, deletes-and-sync; baseline pkg-args/baseline-uxB.txt via BASELINE env in make-pkg2.js). Worktree pkg/ux-features ff'd to 7adbe47. Launch when math-B or device-2a finishes.
+
+## 2026-12-26 DEVICE RUN 2a ON MAIN (c591299)
+- Device 2a done (wf_d1d77c0c-6d5): 7c94060, c34e03c (P2), 1a0dffa (P3a), repairs 3686be3, cdea628, fbcad19 (round 1, 17 confirmed), 5e670b1 (round 2: web/app/paired/release.js names the release, kept equal to clients/VERSION by test/unit/paired-release.test.js). open 0. Report ux/build/device-control/pkg-2a/REPORT.md. Pushed claude/wip-device-page 5e670b1.
+- Merge $S/merge/dev2a (branch merge-dev2a) c591299: clean merge + linesForMerge: steps.js st.label, menu.js aria-disabled, Go risk.go shellCalls + 8 vectors + protocol-vectors reference risksOf + PROTOCOL.md (risk para, code answer now), clients/README.md release.js line, index.html .cmd-ask .btn 40px coarse. Go: old risk.go fails 6 new vectors, new ok. Full check: lint 0e/4w, arch 10, unit 765, api 976 (3 skip), runner 445, install 129, ui 1550/1/1 (tools-page Skills flake, 24/24 x3 alone). test/client 18, vectors 9, Go all ok (agent TestAProgramThatEndsItsCommandsSentinelPausesTheClient flaked once, 5/5 alone -> TODO fix flake). main = eloquent = c591299.
+- Device 2b READY: $S/wf-pkg-device-2b.js (base c591299, P3b reach, P3c terminal; lenses reach-taint, terminal; common patched with UPDATE paragraph). Worktree pkg/device-page ff'd to c591299. Launch when math-B or UX-B finishes.
+- Running: MATH-TABLES B wf_21985500-696 (wfokdso5u), UX-FEATURES B wf_614e6242-cb1 (wbu0hp5si, base 7adbe47).
