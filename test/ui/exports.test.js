@@ -219,6 +219,26 @@ test('Download reply > Excel workbook writes each formula of a cell as it was wr
   });
 });
 
+// Found by a checker (steady): a <br> with spaces around it gave a cell of Download reply > Excel workbook other than the
+// cell of the table's own Download as Excel, which reads the cell as the page has it (ui/markdown.js textOf): spaces
+// alone between a line break and a formula, a bold word or the end were kept in the reply's file. One table gives the
+// same cells in both files now.
+test('Download reply > Excel workbook gives the cells that the table bar gives, also at a <br> with spaces around it', async () => {
+  const rows = [['Formulas', '\\(\\alpha\\) <br> $$\\beta$$'], ['Words', 'one <br> two'], ['Bold', '**one** <br> **two**'],
+    ['Formula, words', '$x$ <br> words'], ['Words, formula', 'words <br> $y$'], ['Break last', 'last <br>'], ['Code', '`c` <br> d']];
+  await addChat('Break sheet', [['user', 'a table'], ['assistant', '| Case | Cell |\n|---|---|\n' + rows.map(r => `| ${r.join(' | ')} |`).join('\n') + '\n']]);
+  const cellsOf = async file => Object.fromEntries([...(await unzip(file.bytes, ['xl/worksheets/sheet1.xml']))[0].matchAll(/<c r="(\w+)"[^>]*>(.*?)<\/c>/gs)]
+    .map(([, ref, body]) => [ref, xmlText(body, 't').join('')]));
+  await quiet();
+  const reply = await cellsOf(await download(() => downloadReply('Excel workbook')));
+  await toast(/^break-sheet\.xlsx downloaded$/);
+  await quiet();
+  const bar = await cellsOf(await download(() => ui.page.locator('.msg-assistant').last().getByRole('button', { name: 'Download as Excel', exact: true }).click()));
+  assert.deepEqual(reply, bar, 'the same cells in both files');
+  assert.deepEqual(rows.map((_, i) => reply['B' + (i + 2)]),
+    ['\\(\\alpha\\) \n$$\\beta$$', 'one \n two', 'one \ntwo', '$x$ \n words', 'words \n$y$', 'last', 'c \n d']);
+});
+
 test('Download reply > Word document writes each formula as it was written, also in a table', async () => {
   await addChat('Formula notes', [['user', 'formulas'], ['assistant', FORMULAS]]);
   await quiet();

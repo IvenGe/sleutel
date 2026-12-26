@@ -7,7 +7,8 @@ import { mathOut } from '../ui/math.js';
 
 // The text of tokens, as a cell or a heading of a file reads it: a line break, also one written <br>, as a new line.
 const BR = /^<br\s*\/?>$/i;
-export const flat = tokens => (tokens || []).map(t => t.type === 'br' || (t.type === 'html' && BR.test(String(t.text || t.raw).trim())) ? '\n' : t.type === 'image' ? unesc(t.text || '') : t.tokens ? flat(t.tokens) : unesc(t.text != null ? t.text : t.raw || '')).join('');
+export const isBreak = t => t.type === 'br' || (t.type === 'html' && BR.test(String(t.text || t.raw).trim()));
+export const flat = tokens => (tokens || []).map(t => isBreak(t) ? '\n' : t.type === 'image' ? unesc(t.text || '') : t.tokens ? flat(t.tokens) : unesc(t.text != null ? t.text : t.raw || '')).join('');
 // The tokens the Markdown reader makes of a reply, for the files made from it (Word, PDF, PowerPoint, Excel). Markdown
 // takes the backslashes of TeX for escapes ($\{x\}$ would be ${x}$, \, a comma), so the formulas are taken out first,
 // as the page does (ui/math.js), each in the place of a token of letters that Markdown leaves as it is, and each is
