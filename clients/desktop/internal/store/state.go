@@ -40,6 +40,7 @@ type Store struct {
 
 	mu      sync.Mutex
 	last    [32]byte // the sha256 of the last file this client wrote
+	writes  int      // how many files this client wrote: a look at the file that one of them overtook is taken again
 	removed bool     // uninstalled: the client keeps nothing more
 }
 
@@ -136,19 +137,29 @@ func (s *Store) Save(st State) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.writes++
 	s.last = sha256.Sum256(b)
 	return writeFile(s.file(), b)
 }
 
-// ours says whether the terms file is the one this client wrote last.
+// ours says whether the terms file is the one this client wrote last. A write of its own holds the lock while it
+// writes; the file is read without it (a file that does not answer must not hold up the client's writes), and a look
+// that a write of the client's own overtook is taken again. Before, the watch, woken by the first of two writes in a
+// row, read that file and held it against what the second one wrote: the client took its own writes for another
+// program's change.
 func (s *Store) ours() bool {
-	b, err := os.ReadFile(s.file())
-	if err != nil {
-		return false
+	for {
+		s.mu.Lock()
+		before := s.writes
+		s.mu.Unlock()
+		b, err := os.ReadFile(s.file())
+		s.mu.Lock()
+		again, last := s.writes != before, s.last
+		s.mu.Unlock()
+		if !again {
+			return err == nil && sha256.Sum256(b) == last
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return sha256.Sum256(b) == s.last
 }
 
 func (s *Store) mark() string { return filepath.Join(s.P.State, "running") }
