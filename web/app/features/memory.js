@@ -6,7 +6,7 @@ import { S } from '../core/settings.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { endBlocks } from '../files/fences.js';
-import { confirmDialog, toast, undoable } from '../ui/toast.js';
+import { afterRound, confirmDialog, toast, undoable } from '../ui/toast.js';
 import { openSettingsAt, refreshPart } from '../ui/settings-pages.js';
 import { afterPaint } from '../ui/settings.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -277,7 +277,8 @@ const redrawBox = () => { const box = memBox(); if (box) fillMemory(box); };
 // Delete, in a row and in the editor of a fact, takes it out at once, and the toast offers Undo (ui/toast.js), which puts
 // it back in its place; the editor closes. Until the delete is made (its Undo is over) the settings that go to the server
 // keep it (SYNC.holdDoc), and the names the privacy mask found in it stay (features/mask.js; they are kept with the
-// settings, on every device); then they go. The list is drawn again at once: the focus goes to the row that took its
+// settings, on every device); then they go, unless the merge of the round that the delete asks for brought it back
+// (another device changed it meanwhile). The list is drawn again at once: the focus goes to the row that took its
 // place, or to + Add; after Undo to the button the delete came from, or to the fact's Edit when that was in its editor.
 // A fact gone meanwhile says so, in the line under the list and in its editor.
 function deleteOne(id) {
@@ -297,9 +298,11 @@ function deleteOne(id) {
     const edit = $('memEdit-' + x.id);
     if (edit && (!document.activeElement || document.activeElement === document.body)) edit.focus();
     release();
-  }, () => {
-    if (forgetSeen([x.text])) saveSettings();
+  }, atOnce => {
     release();
+    // Its names go once the round its release asks for shows that it stays gone (ui/toast.js afterRound): a fact that
+    // another device changed meanwhile comes back by the merge of the settings, with its names.
+    afterRound(atOnce, how => { if (how !== 'locked' && !S.memory.items.some(y => y.id === x.id) && forgetSeen([x.text])) saveSettings(); });
   });
 }
 async function forgetAll(box) {

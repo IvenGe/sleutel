@@ -7,7 +7,7 @@ import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { on } from '../core/events.js';
 import { LSK } from '../core/storage.js';
-import { toast, undoable, UNDO_MOST } from '../ui/toast.js';
+import { afterRound, toast, undoable, UNDO_MOST } from '../ui/toast.js';
 import { renderAll } from '../ui/navigation.js';
 import { menuOnRow } from '../ui/sidebar.js';
 import { kbForget, openKnowledge } from './kb.js';
@@ -63,19 +63,22 @@ export function editProject(pr, then) {
 // project meanwhile stays there). From the list at the side the focus goes to the project that took its place, or the one
 // before, or New project, and after Undo back to its row. Its files are noted in this browser at the delete (kbNote,
 // below), so that a page that goes while Undo shows, or as the delete is made, still has them deleted on the server.
-// When the delete is made with the project back here (another device changed it meanwhile, and the merge of the projects
-// kept that change over a delete the server never got), the delete does not stand, so it takes nothing along: the files
-// a project lists stay (as the sweep below leaves them), its chats go back in it as Undo puts them, and the names found
-// in its text stay (the mask hides more, never less).
+// What it takes along is decided after the round that the delete asks for (with an account; at once when the page goes
+// or Sleutel locks): when the project is back here then (another device changed it meanwhile, and the merge of the
+// projects kept that change over a delete the server never got, also when this page had not pulled that change before),
+// the delete does not stand, so it takes nothing along: the files a project lists stay (as the sweep below leaves them),
+// its chats go back in it as Undo puts them, and the names found in its text stay (the mask hides more, never less).
 function deleteProject(pr) {
-  let item = pr, at = -1, ids = [], holds = [], from = null, files = [];
-  const releaseAll = () => holds.splice(0).forEach(r => r());
+  let item = pr, at = -1, ids = [], held = () => {}, holds = [], from = null, files = [];
+  const releaseDoc = () => { const r = held; held = () => {}; r(); };
+  const releaseAll = () => { releaseDoc(); holds.splice(0).forEach(r => r()); };
   undoable('Project deleted', () => {
     at = app.projects.findIndex(x => x.id === pr.id);
     if (at >= 0) item = app.projects[at];         // a sync may have put a newer copy in place since the menu was made
     ids = app.chats.filter(c => c.projectId === pr.id).map(c => c.id);
     from = rowFocus(pr.id);
-    holds = [...(at >= 0 ? [SYNC.holdDoc('projects', { at, item })] : []), ...ids.map(id => holdChat(id, 'undo'))];
+    if (at >= 0) held = SYNC.holdDoc('projects', { at, item });
+    holds = ids.map(id => holdChat(id, 'undo'));
     files = (item.kb || []).map(d => d.id); kbNote(files, false);
     app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
     saveProjects(); saveChats(ids); renderAll();
@@ -85,12 +88,22 @@ function deleteProject(pr) {
     saveProjects(); chatsBack(); releaseAll(); renderAll(); kbUnnote(files);
     const a = document.activeElement, back = from && keyed(from.key);
     if (back && (!a || a === document.body || $('chatList').contains(a) || $('toast').contains(a))) back.focus();
-  }, () => {
-    const back = (app.projects || []).some(x => x.id === pr.id), listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
-    const gone = files.filter(id => !listed.has(id));
-    gone.forEach(id => kbForget(id)); kbNote(gone, true); kbUnnote(files.filter(id => listed.has(id)));
-    if (back) { chatsBack(); renderAll(); } else forgetProject(projectText(item));
-    releaseAll();
+  }, atOnce => {
+    // The projects go up without it now; the round this asks for brings what another device did meanwhile, and what the
+    // delete takes along is decided after it (ui/toast.js afterRound). Its chats wait as they are until then.
+    releaseDoc();
+    afterRound(atOnce, how => {
+      if (how !== 'locked') {
+        const back = (app.projects || []).some(x => x.id === pr.id), listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
+        const gone = files.filter(id => !listed.has(id));
+        // After a round that stopped, the files wait in the notes: the sweep takes them once a round has ended well
+        // with no project listing them (and the Undo long over).
+        if (how !== 'unmerged') { gone.forEach(id => kbForget(id)); kbNote(gone, true); }
+        kbUnnote(files.filter(id => listed.has(id)));
+        if (back) { chatsBack(); renderAll(); } else forgetProject(projectText(item));
+      }
+      releaseAll(); SYNC.schedule();          // its chats go up as they are now
+    });
   });
   // Its chats in it again (Undo, or the project back by the merge), saved before their hold goes; one put in another
   // project meanwhile stays there.

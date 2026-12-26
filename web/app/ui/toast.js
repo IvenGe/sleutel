@@ -3,6 +3,7 @@
 import { $, el, isSmall } from '../core/dom.js';
 import { I } from '../core/icons.js';
 import { S } from '../core/settings.js';
+import { SYNC } from '../core/sync.js';
 import { showModal } from './dialog.js';
 
 // The modal dialogs that are open, in the order they opened: the last one is on top. Such a dialog makes the rest of the
@@ -164,7 +165,7 @@ export function undoable(label, remove, restore, commit = () => {}) {
 // The time of an Undo runs while the pointer and the focus are elsewhere.
 function run(u) {
   if (pending !== u || u.timer || T.matches(':hover') || T.contains(document.activeElement)) return;
-  u.until = Date.now() + u.left; u.timer = setTimeout(() => { if (settle(u)) { T.classList.remove('is-on', 'is-undo'); tryRun(u.commit); } }, u.left);
+  u.until = Date.now() + u.left; u.timer = setTimeout(() => { if (settle(u)) { T.classList.remove('is-on', 'is-undo'); tryRun(() => u.commit(false)); } }, u.left);
 }
 function hold(u) {
   if (!u || pending !== u || !u.timer) return;
@@ -183,15 +184,29 @@ function overdue(u) {
   T.classList.remove('is-undo');
   const b = T.querySelector('.toast-undo'); if (b) b.remove();
   if (!stays()) toastT = setTimeout(() => T.classList.remove('is-on'), 3200);
-  tryRun(u.commit);
+  tryRun(() => u.commit(false));
 }
 // The delete that shows with Undo is made: its time is over, Close, another toast or Undo, a question, the page left or
-// hidden, Sleutel locked. The toast goes first.
-export function endUndo() {
+// hidden, Sleutel locked. The toast goes first. commit hears atOnce: true when nothing may wait for a later moment (the
+// page goes or is hidden, Lock now seals what is here next): what the delete takes along is done then, not after the
+// round of sync it asks for (features/projects.js, skills.js, memory.js wait for that round otherwise).
+export function endUndo(atOnce = false) {
   const u = pending;
   if (!settle(u)) return;
   if (T) T.classList.remove('is-on', 'is-undo');
-  tryRun(u.commit);
+  tryRun(() => u.commit(atOnce === true));
+}
+// What a delete takes along (the names the mask found in the item, a project's files and its chats) is decided once the
+// round of sync that its release asks for has ended, with an account: another device may have changed the item while
+// Undo showed, and the merge in that round brings it back (an edit outweighs a delete the server never got), which this
+// page cannot know before. decide(how) runs then, with how: 'merged' (that round ended well: the merge has run), or
+// 'unmerged' (it stopped: offline, refused); at once with 'now' when the delete is made at once (atOnce, endUndo) or
+// without sync; and with 'locked' when Sleutel is locked by then (from elsewhere: Lock now makes the delete at once):
+// the settings are sealed and put away, so the names found in it stay (the mask hides more, never less).
+export function afterRound(atOnce, decide) {
+  const round = !atOnce && SYNC.account() && SYNC.on() && !SYNC.paused() ? SYNC.push() : null;
+  const end = () => tryRun(() => decide(SYNC.paused() ? 'locked' : !round ? 'now' : SYNC.state() === 'ok' ? 'merged' : 'unmerged'));
+  if (round) round.then(end, end); else end();
 }
 // Undo of the delete that shows: false when none does. The toast goes first, so that a toast restore() gives is seen.
 export function undoNow() {
@@ -209,8 +224,8 @@ export function undoNow() {
 }
 // A page that is left (a reload, another address) or hidden (another tab, the phone's home screen) makes the delete: the
 // Undo would otherwise be lost with the page, and with it the delete's place in what goes to the server.
-addEventListener('pagehide', () => endUndo());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') endUndo(); });
+addEventListener('pagehide', () => endUndo(true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') endUndo(true); });
 
 // The first verb of a step that cannot be undone, which makes its button red: Delete, Remove, Forget, Reset, Sign out,
 // Stop, Clear, Turn … off, Discard.

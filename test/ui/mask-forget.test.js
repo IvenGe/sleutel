@@ -39,8 +39,9 @@ const answer = () => ui.page.locator('.msg-assistant').last();
 const steps = () => answer().locator('.step-row').evaluateAll(rows => rows.map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
 // The words of the toast: those of .toast-text when it has buttons too (the Undo of a delete).
 const toast = text => ui.page.waitForFunction(t => { const b = document.getElementById('toast'); return (b.querySelector('.toast-text') || b).textContent === t; }, text, { timeout: 10000 });
-// A delete is made once its Undo is over: Close message ends it at once, and what it takes along goes then.
-const madeNow = () => ui.page.click('#toast .toast-x');
+// A delete is made once its Undo is over: Close message ends it at once, and what it takes along goes once the round of
+// sync that this asks for has ended (another device may have brought the item back meanwhile): a push waits for it.
+const madeNow = async () => { await ui.page.click('#toast .toast-x'); await ui.sl(() => window.__sl.sync.push()); };
 const noToast = () => ui.sl(() => { document.getElementById('toast').textContent = ''; });
 // The ⋯ of a row in Settings and one of its lines.
 async function fromMenu(name, line) {

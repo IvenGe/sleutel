@@ -149,13 +149,14 @@ test('a remembered fact that is forgotten or changed takes the names found in it
   // Delete no longer asks: the toast offers Undo, and the names go once the delete is made (Close message).
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[0] }).getByRole('button', { name: 'Delete' }).click();
   await until(() => ui.sl(() => window.__sl.S.memory.items.length === 3), 'the fact deleted');
-  await ui.page.click('#toast .toast-x');
+  // Its names go once the round of sync that the delete asks for has ended (a push waits for it).
+  await ui.page.click('#toast .toast-x'); await ui.sl(() => window.__sl.sync.push());
   assert.equal(await kept('Els Peeters'), false, 'deleted in Settings › Memory');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[2] }).getByRole('button', { name: 'Edit' }).click();
   await ui.page.waitForSelector('#editor[open]');
   await ui.page.click('#edDelete');
   await ui.page.waitForFunction(() => !document.getElementById('editor').open);
-  await ui.page.click('#toast .toast-x');
+  await ui.page.click('#toast .toast-x'); await ui.sl(() => window.__sl.sync.push());
   assert.equal(await kept('Jan Claes'), false, 'deleted in its editor');
   await ui.page.locator('#setMemory .mem-row', { hasText: facts[3] }).getByRole('button', { name: 'Edit' }).click();
   await ui.page.waitForSelector('#editor[open]');
