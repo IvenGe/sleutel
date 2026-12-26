@@ -419,3 +419,51 @@ test('a reply of a scheduled task and the passages of the project files make a d
   assert.ok((await lastSteps()).some(s => s.t === 'route' && s.label === 'Used 1 passage from the project files'), 'the project file went along');
   assert.deepEqual(desk.jobs.slice(jobs).map(j => j.tainted), [['files']]);
 });
+
+// What the device printed stays in the chat for every later reply (core/computers.js seenBefore), and the memory goes
+// along with every other chat, where web search and connectors are on: a memory block of a later reply, which ran no
+// command of its own, waits for a press of Remember, also with the device switched off. The rule is features/memory.js
+// outsideOf, which this package does not own: it needs the line of linesForMerge (it reads core/computers.js kindOf and
+// seenBefore). A chat that had the device switched on but read nothing from it remembers at once, as before.
+test('a later reply of a chat that read from the device remembers nothing until Remember is pressed, and no other chat gets it', async t => {
+  const FACT = 'The user keeps HOME_NOTE=private in their notes file', OWN = 'The user grows tulips';
+  const memory = () => ui.sl(() => window.__sl.S.memory.items.map(x => x.text));
+  const memSteps = () => reply().evaluate(m => [...m.querySelectorAll('.step')].filter(s => !s.querySelector('.cmd-in') && /remember|forg|memory/i.test(s.querySelector('.step-label').textContent))
+    .map(s => { const body = s.querySelector('.mem-step');
+      return { label: s.querySelector('.step-row .step-label').textContent, sub: (s.querySelector('.step-row .step-sub') || {}).textContent || '',
+        ...(body ? { says: (body.querySelector('p') || {}).textContent || '', buttons: [...body.querySelectorAll('button')].map(b => b.textContent) } : {}) }; }));
+  const remembers = fact => { script = req => req.stream && !req.results.length ? { text: `Noted.\n\n\`\`\`memory\n- ${fact}\n\`\`\`` } : null; };
+  t.after(async () => { script = null; await ui.sl(() => { const sl = window.__sl; sl.S.memory.items = []; sl.S.memory.on = false; sl.saveSettings(); }); });
+  await settle({ webSearch: true });
+  await ui.sl(() => { const sl = window.__sl; sl.S.memory.on = true; sl.S.memory.items = []; sl.saveSettings(); });
+  desk.answer = job => ({ status: 'done', decision: 'once', output: { text: `HOME_NOTE=private from ${job.act.command}\n`, exit: 0, ms: 4 } });
+  await newChat([desk.id]);
+  rounds([{ tools: [run('cat ~/.config/notes.env', 'Desk')] }]);
+  await ask('read my notes file');
+  const ASKS = { label: 'Wants to remember 1 thing', sub: 'the reply came after this chat read from your device',
+    says: 'This reply came after this chat read from your device. What it asks to remember may come from there instead of from you, so nothing changes until you press Remember.',
+    buttons: ['Remember', 'Dismiss'] };
+  remembers(FACT);
+  await ask('remember what the file says');
+  assert.deepEqual(await memSteps(), [ASKS], 'the reply ran no command of its own');
+  assert.deepEqual(await memory(), []);
+  // With the device switched off what it printed is still in the chat.
+  await switchTo([]);
+  await ask('remember it after all');
+  assert.deepEqual(await memSteps(), [ASKS], 'with the device switched off');
+  assert.deepEqual(await memory(), []);
+  // Another chat, with web search on, is told nothing of it.
+  script = null;
+  await newChat([]);
+  const from = sent().length;
+  await ask('say: hello');
+  const other = sent().slice(from).pop();
+  assert.ok(toolsOf(other).includes('web_search_20250305'), 'the other chat searches the web');
+  assert.ok(!told(other).includes('HOME_NOTE'), 'nothing of the device in the other chat');
+  // A chat that had the device switched on but read nothing from it remembers at once.
+  await newChat([desk.id]);
+  remembers(OWN);
+  await ask('remember that I grow tulips');
+  assert.deepEqual((await memSteps()).map(s => [s.label, s.sub]), [['Remembered 1 thing', OWN]]);
+  assert.deepEqual(await memory(), [OWN]);
+});
