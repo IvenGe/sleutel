@@ -120,6 +120,14 @@ func TestADaemonThatIsNotDumpableIsStillCountedAndEnded(t *testing.T) {
 func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	r, home := runner(t)
 	job := "j-leftbbbbbb01"
+	// A program of another home's client with the same job's mark (the agent's tests run a job of this name, at the
+	// same time as these): it is not this command's, and neither Stop nor this test may end it.
+	bystander := exec.Command("sleep", "120")
+	bystander.Env = append(os.Environ(), markVar+"="+job, ownerVar+"=0123456789abcdef")
+	if err := bystander.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { bystander.Process.Kill(); bystander.Wait() })
 	done := make(chan Result, 1)
 	go func() {
 		done <- r.Run(context.Background(), Spec{Job: job, Command: `setsid sh -c 'trap "" TERM; i=0; while [ $i -lt 4000 ]; do setsid sleep 120 </dev/null >/dev/null 2>&1 & i=$((i+1)); sleep 0.005; done' </dev/null >/dev/null 2>&1 & echo started > ` + filepath.Join(home, "started") + `; sleep 60`, Timeout: 90 * time.Second})
@@ -135,7 +143,7 @@ func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	var survivors []int
 	for _, pid := range pids() {
-		if j, _ := marksOf(pid); j == job && alive(pid) {
+		if j, o := marksOf(pid); j == job && o == r.owner() && alive(pid) { // this runner's, as Stop finds them
 			survivors = append(survivors, pid)
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
@@ -145,6 +153,9 @@ func TestStopEndsAProgramThatKeepsStartingNewOnes(t *testing.T) {
 	}
 	if res.Left != len(survivors) || len(r.Left()) != 0 {
 		t.Errorf("what is left after Stop is counted: result %d, Left %d, running %d", res.Left, len(r.Left()), len(survivors))
+	}
+	if !alive(bystander.Process.Pid) {
+		t.Error("a program of another home's client with the same job's mark was ended")
 	}
 }
 
