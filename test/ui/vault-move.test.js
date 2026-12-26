@@ -36,10 +36,20 @@ async function openVault() {
   await page.waitForSelector('#setVaultMove .set-row');
 }
 // Does act and waits for the toast that says text. The toast is emptied first: the same words may still stand there.
+// What it says is noted from before act on, so that words that stood there only for a while are found also by a look
+// that comes after they made way for the next ones (the count of an import gives way to the reminder to delete the
+// file 3.4 s later, and a busy machine can take longer than that between the click and the look).
 async function toastAfter(text, act) {
-  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await page.evaluate(() => {
+    const t = document.getElementById('toast'), said = window.__toastSaid = [];
+    t.textContent = '';
+    if (window.__toastSeen) window.__toastSeen.disconnect();
+    window.__toastSeen = new MutationObserver(() => said.push(t.textContent));
+    window.__toastSeen.observe(t, { childList: true, characterData: true, subtree: true });
+  });
   await act();
-  await page.waitForFunction(t => document.getElementById('toast').textContent === t, text);
+  await page.waitForFunction(t => window.__toastSaid.includes(t), text);
+  await page.evaluate(() => window.__toastSeen.disconnect());
 }
 const toastSays = text => page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 10000 });
 const focusOn = sel => page.waitForFunction(s => !!document.activeElement && document.activeElement.matches(s), sel, { timeout: 10000 });
@@ -641,6 +651,39 @@ test('on a touch screen All items and Use as … key are 40px high', async () =>
 });
 
 // The browser logs the 401 with which the pretend OpenRouter refused the key; nothing else.
+// The reminder to delete the export file comes 3.4 s after what an import says. Of two imports one right after the
+// other, the reminder of the first gives way to that of the second: it does not come over what the second one says a
+// moment after it came (that is how a reminder of an earlier test once took the words of an import away before the
+// test could read them), and the file is named once, after the last import.
+test('the reminder of an import a moment before does not come over what the next import says', async () => {
+  const REMIND = 'Delete the export file now: it is not encrypted.';
+  await openVault();
+  await page.evaluate(() => {
+    const t = document.getElementById('toast'), said = window.__said = [];
+    window.__saidSeen = new MutationObserver(() => said.push([performance.now(), t.textContent]));
+    window.__saidSeen.observe(t, { childList: true, characterData: true, subtree: true });
+  });
+  const made = [];
+  try {
+    for (const [name, pass] of [['First quick', 'fake-quick-5'], ['Second quick', 'fake-quick-6']]) {
+      await openImport();
+      await page.selectOption('#ed-from', 'chrome');
+      await choose(chromeCsv([[name, `https://${name.split(' ')[0].toLowerCase()}.example.org/login`, 'bob', pass, '']]));
+      assert.deepEqual((await preview()).rows.map(r => r[0]), ['x'], 'a new login is checked');
+      await page.click('#edSave'); await closed();
+      made.push(...(await login()).filter(x => x.name === name).map(x => x.id));
+    }
+    // The second import said its count at t; its own reminder comes 3.4 s after that, and no other one after t.
+    const t = await page.evaluate(() => window.__said.filter(([, w]) => w === 'Imported 1 password.').pop()[0]);
+    await page.waitForFunction(([at, r]) => window.__said.some(([when, w]) => w === r && when >= at + 3400), [t, REMIND], { timeout: 15000 });
+    const after = await page.evaluate(([at, r]) => window.__said.filter(([when, w]) => when > at && w === r).map(([when]) => Math.round(when - at)), [t, REMIND]);
+    assert.equal(after.length, 1, `one reminder after the count of the second import, its own (ms after the count: ${after.join(', ')})`);
+  } finally {
+    await page.evaluate(() => window.__saidSeen.disconnect());
+    await ui.sl(async ids => { const P = await import('/app/core/passwords.js'); for (const id of ids) P.dropItem(id); }, made);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of 401 /.test(e)), []);
 });

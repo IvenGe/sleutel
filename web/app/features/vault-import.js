@@ -349,6 +349,9 @@ function counted(st) {
 
 /* ---- keeping what was picked ---- */
 
+// The import whose reminder to delete the export file is the one to come (importItems).
+let reminding = 0;
+
 // One save for all items (putItems), then the two messages, and the keys are checked and kept in Models & keys.
 async function importItems(st) {
   if (st.busy) return 'Wait a moment: the file is being read.';
@@ -373,8 +376,10 @@ async function importItems(st) {
     : !notes ? `Imported ${count(pw, 'password', 'passwords')}.` : !pw ? `Imported ${count(notes, 'note', 'notes')}.` : `Imported ${kept.length} passwords and notes.`;
   if (said) toast(said);
   // The reminder comes last, once the other messages had their time: the one of the import, and those of the check of
-  // the keys (a service that a key adds says so).
-  const remind = () => toast('Delete the export file now: it is not encrypted.');
+  // the keys (a service that a key adds says so). One reminder at a time: the one of an earlier import that still waits
+  // (the check of its keys can take 15 seconds) gives way to this one, and does not come over what this import says.
+  const mine = ++reminding;
+  const remind = () => { if (mine === reminding) toast('Delete the export file now: it is not encrypted.'); };
   if (keys.length) afterPaint(() => useKeys(keys).then(() => setTimeout(remind, 4600)));
   else setTimeout(remind, said ? 3400 : 0);
 }
