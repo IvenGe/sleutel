@@ -17,11 +17,12 @@ const DEFINITION_END = /[ \t]*(?:(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?
 // mathOut(text, token, { open }) gives { text, items }: the text with token(i) in the place of the i-th formula, and
 // items[i] = { tex, display, source }: the TeX between the delimiters (trimmed), whether it is drawn on a line of its
 // own, and the formula as written, delimiters and all; with partial: true for one that is not finished yet, and
-// long: true for one that is too long to draw. open: the text is still being written, and a formula opened with $$,
-// \[ or \( whose end has not come yet (and that no blank line has ended) runs to the end of the text, so that Markdown
-// does not take it apart in the meantime. A single $ never does: it is more often money. And a code span whose end has
-// not come yet is code being written: nothing after its backticks is a formula until it ends (`echo $$` would show
-// a formula of nothing for a moment, and `\(\d+\)` a formula).
+// long: true for one that is too long to draw. open: the text is still being written (or was cut off while it was:
+// ui/markdown.js shows it as it was then), and a formula opened with $$, \[ or \( whose end has not come yet (and that
+// no blank line has ended) runs to the end of the text, so that Markdown does not take it apart in the meantime. A
+// single $ never does: it is more often money, and one that ends the text so far closes nothing, as a digit may come
+// next. And a code span whose end has not come yet is code being written: nothing after its backticks is a formula
+// until it ends (`echo $$` would show a formula of nothing for a moment, and `\(\d+\)` a formula).
 // What Markdown shows as written is left as it is: fenced blocks, code spans, and the addresses of links (with the
 // parentheses they hold), of reference definitions and of autolinks of any scheme, bare addresses and email
 // addresses: a formula found in an address would take it away (ui/markdown.js drops an address that holds one).
@@ -185,7 +186,8 @@ export function mathOut(text, token, { open = false } = {}) {
       const next = text[i + 1];
       if (next !== undefined && !SPACE.test(next) && !(i > 0 && WORD.test(text[i - 1]))) {
         const e = endOf('$', i + 1);
-        if (e >= 0 && !SPACE.test(text[e - 1]) && !DIGIT.test(text[e + 1] || '')) { take(i, e + 1, text.slice(i + 1, e), false); continue; }
+        // While the text is written, a $ that ends it closes nothing yet: a digit may come next ($5/$10).
+        if (e >= 0 && !SPACE.test(text[e - 1]) && !(open && e + 1 >= n) && !DIGIT.test(text[e + 1] || '')) { take(i, e + 1, text.slice(i + 1, e), false); continue; }
       }
       i++; continue;
     }

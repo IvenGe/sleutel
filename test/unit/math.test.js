@@ -113,6 +113,18 @@ test('while a reply is written, a formula without its end yet is one partial for
   for (const text of ['the area is $$\\int_0^', 'so \\[a +', 'so \\(a']) assert.deepEqual(mathOut(text, T), { text, items: [] }, text);
 });
 
+// Found by a checker: while a reply is written, a piece can end right after the second $ of money ($5/$ before the 10
+// of $5/$10 comes). That $ looked like the end of a formula, so the piece showed a formula of 5/ until the next one.
+// A $ that ends a text still being written closes nothing yet: a digit may come next.
+test('while a reply is written, a $ that ends the text closes no formula yet', async () => {
+  const { mathOut } = await load();
+  const open = text => mathOut(text, T, { open: true });
+  for (const text of ['It costs $5/$', 'It costs $5-$', 'Pick $5,$', 'between $5 and$', 'so $x$']) assert.deepEqual(open(text), { text, items: [] }, text);
+  assert.deepEqual(open('so $x$ and'), { text: 'so @0@ and', items: [item('x', false, '$x$')] }, 'once more has come, it is a formula');
+  assert.deepEqual(open('It costs $5/$1'), { text: 'It costs $5/$1', items: [] }, 'and money stays money');
+  assert.deepEqual(mathOut('so $x$', T), { text: 'so @0@', items: [item('x', false, '$x$')] }, 'a finished reply that ends in a formula has it');
+});
+
 // A code span whose end has not come yet is code that is being written: what comes after its backticks is no formula
 // until it is closed (`echo $$` would show a formula of nothing for a moment, `\(\d+\)` a formula).
 test('while a reply is written, nothing after a code span that is not closed yet is a formula', async () => {
