@@ -117,8 +117,12 @@ const keeps = ctx => { const c = ctx ? ctx.chat : current(); return !(c && c.pri
 const KATEX_JS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.js';
 const KATEX_CSS = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.19.2/katex.min.css';
 const KATEX_OPTIONS = Object.freeze({ throwOnError: true, trust: false, strict: 'ignore', maxSize: 20, maxExpand: 1000, output: 'htmlAndMathml' });
-// A text with more formulas shows the rest as written: drawing them all would hold the page up.
-const MAX_DRAWN = 1000;
+// A text with more formulas shows the rest as written: drawing them all would hold the page up. So does a text whose
+// formulas make more than MAX_MADE characters of HTML: KaTeX makes some 100 to 150 times as much HTML as TeX (a matrix
+// of 35 by 35 is 8,600 characters and 1 MB of HTML, and 30 of them in a reply were 30 MB, made again at each draw of
+// the chat), while 1,000 ordinary formulas make some 2 to 3 MB. What is drawn depends on the text alone, so that its
+// HTML can be kept.
+const MAX_DRAWN = 1000, MAX_MADE = 3e6;
 const MAY_HAVE_MATH = /\$|\\[([]/;
 const NOT_DRAWN = 'Sleutel could not draw this formula; this is how it was written.';
 // KaTeX is fetched the first time a text has a formula, one load at a time. A load that fails (no connection, a file
@@ -164,7 +168,7 @@ function putMath(html, nonce, items, withKatex, keepMath) {
   const mark = 'M' + nonce, TOKEN = new RegExp(`M${nonce}(\\d+)Z`, 'g'), itemOf = n => items[Number(n)];
   const written = s => s.replace(TOKEN, (_, n) => itemOf(n) ? itemOf(n).source : '');
   const ready = withKatex && mathReady();
-  let tried = 0, waited = false;
+  let tried = 0, made = 0, waited = false;
   const asWritten = (it, title) => { const c = doc.createElement('code'); c.className = 'math-src' + (it.display ? ' is-display' : ''); c.textContent = it.source; if (title) c.title = title; return c; };
   const formula = it => {
     if (!it) return '';
@@ -173,6 +177,7 @@ function putMath(html, nonce, items, withKatex, keepMath) {
     if (!ready) { waited = true; loadMath(); return asWritten(it); }
     const drawn = katexHtml(it.tex, it.display, keepMath);
     if (drawn === null) return asWritten(it, NOT_DRAWN);
+    if ((made += drawn.length) > MAX_MADE) { tried = MAX_DRAWN; return asWritten(it); }
     const s = doc.createElement('span'); s.className = 'math' + (it.display ? ' is-display' : ''); s.dataset.math = it.source; s.innerHTML = drawn;
     return s;
   };

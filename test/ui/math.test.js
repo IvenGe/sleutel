@@ -196,6 +196,29 @@ it('a formula that defines a macro is shown as written, at once', async () => {
   assert.deepEqual(got.drawn, [`$${plain}$`]);
 });
 
+// KaTeX makes some 100 to 150 times as much HTML as the TeX of a formula (a matrix of 35 by 35 is 8,600 characters of
+// TeX and some 1 MB of HTML): a reply of 30 such matrices made 30 MB of HTML and 857,190 elements, which every draw of
+// its chat made again (too large to keep). What the formulas of one text make is bounded; the rest show as written.
+it('the formulas of one reply make at most some 3 MB of HTML, and the rest show as written', async () => {
+  await put('KaTeX first: $x$.');
+  await proseHas('.math .katex'); await katexIn();
+  const matrix = k => '$$\\begin{matrix}' + Array.from({ length: 35 }, (_, r) => Array.from({ length: 35 }, (_, c) => `a_{${(r + c + k) % 9}}`).join('&')).join('\\\\') + '\\end{matrix}$$';
+  const count = 8, sources = Array.from({ length: count }, (_, k) => matrix(k));
+  await put(sources.map((m, k) => `Matrix ${k + 1}:\n\n${m}`).join('\n\n'));
+  const look = () => prose(p => ({ html: p.innerHTML, made: [...p.querySelectorAll('.math')].reduce((s, m) => s + m.innerHTML.length, 0),
+    order: [...p.querySelectorAll('.math, code.math-src')].map(x => x.matches('.math') ? 'drawn' : 'written'), sources: [...p.querySelectorAll('.math, code.math-src')].map(x => x.dataset.math || x.textContent),
+    titles: [...p.querySelectorAll('code.math-src')].map(c => c.title) }));
+  const got = await look();
+  const drawn = got.order.filter(o => o === 'drawn').length;
+  assert.ok(drawn >= 1 && drawn < count, `${drawn} of ${count} drawn`);
+  assert.ok(got.made <= 3.2e6, `the drawn formulas are ${got.made} characters of HTML`);
+  assert.deepEqual(got.order, [...Array(drawn).fill('drawn'), ...Array(count - drawn).fill('written')], 'the first ones are drawn, all after them shown as written');
+  assert.deepEqual(got.sources, sources, 'each as it was written, in its place');
+  assert.deepEqual(got.titles, Array(count - drawn).fill(''), 'as one past the 1,000th formula: no title');
+  await ui.sl(() => window.__sl.renderAll());
+  assert.equal((await look()).html, got.html, 'a redraw shows the same');
+});
+
 it('a formula cannot paint or catch clicks outside its box', async () => {
   const words = 'These words stand on the line before the formula, where its text is moved to. '.repeat(3);
   await put(`${words}$a\\kern{-20em}\\text{OVER}$ and on.\n\n${words}\n\n$\\smash{\\raisebox{8em}{\\text{UP}}}$`);
