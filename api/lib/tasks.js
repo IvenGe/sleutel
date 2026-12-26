@@ -24,6 +24,10 @@ const RESTARTED = 'The server was restarted before the task ended.';
 const tokens = (usage, k) => (usage && Number.isFinite(usage[k]) && usage[k] > 0 ? Math.round(usage[k]) : 0);
 // A run of a stored history as this server writes one; anything else there (written by hand, damaged) is passed over.
 const isRun = r => !!r && typeof r === 'object' && ['at', 'took', 'in', 'out'].every(k => Number.isFinite(r[k]));
+// A stored history as this server writes one: the last KEEP_RUNS runs, each with the keys of a run only, so that a
+// history written by hand or damaged brings nothing else along (a question, a long text) into what is kept and shown.
+const historyOf = runs => (Array.isArray(runs) ? runs : []).filter(isRun).slice(-KEEP_RUNS).map(r => ({ at: r.at, took: r.took, in: r.in, out: r.out,
+  ...(typeof r.error === 'string' && r.error ? { error: r.error.slice(0, 400) } : {}), ...(r.hand === true ? { hand: true } : {}), ...(r.tries === 2 ? { tries: 2 } : {}) }));
 // The index is keyed by chat ids, and an id may be the name of a property of every object (constructor): only own
 // properties count, and they are made as own properties.
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
@@ -135,7 +139,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
   // Adds a run to the history of task x, which keeps the last KEEP_RUNS. A run asked a second time (tries: 2) takes the
   // place of its first try, the entry with the same at, and keeps whether it was by hand: one run, one line.
   function remember(x, entry) {
-    const runs = Array.isArray(x.runs) ? x.runs.filter(isRun) : [], i = entry.tries === 2 ? runs.findLastIndex(r => r.at === entry.at) : -1;
+    const runs = historyOf(x.runs), i = entry.tries === 2 ? runs.findLastIndex(r => r.at === entry.at) : -1;
     if (i >= 0) runs.splice(i, 1, { ...entry, ...(runs[i].hand ? { hand: true } : {}) }); else runs.push(entry);
     x.runs = runs.slice(-KEEP_RUNS);
   }
@@ -180,14 +184,28 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
   }
   // A run that was going on when this server started (running is written down, and no run of this process has it): an
   // update or a restart cut it off. Its answer may be in the chat already (the server stopped between writing the chat
-  // and writing the list): then that reply says how it ended, and nothing is asked. Gives the reply, null for none, and
-  // throws when the disk refuses the read of the chat.
-  function replyOf(dir, t) {
+  // and writing the list): then that reply says how it ended, and nothing is asked. was: the mark of that run (running).
+  // Gives the reply, null for none, and throws when the disk refuses the read of the chat.
+  function replyOf(dir, t, was) {
     const { chat } = recordOf(files.readText(accountAt(dir).chatFile(chatIdOf(t))));
     const msgs = chat && !chat.enc && Array.isArray(chat.messages) ? chat.messages : [];
-    return msgs.find(m => m && m.role === 'assistant' && m.task === t.id && Number.isFinite(m.at) && m.at >= t.running.began) || null;
+    return msgs.find(m => m && m.role === 'assistant' && m.task === t.id && Number.isFinite(m.at) && m.at >= was.began) || null;
   }
   const CANNOT = 'The scheduled task could not run: ';
+  // Writes down how a run that a restart cut off ended, in task t and its history, when it is not asked again: from its
+  // reply in the chat when there is one, else as cut off by the restart. was: its mark; time: the moment of the round.
+  function cutOff(t, was, reply, time) {
+    const cut = { at: was.at, hand: was.hand, tries: was.tries };
+    if (was.hand) t.lastRun = was.at;
+    if (reply) {
+      const error = typeof reply.error === 'string' ? reply.error.replace(CANNOT, '').slice(0, 400) : '';      // as short as the error of any run
+      t.lastResult = error ? 'error: ' + error : 'ok'; t.chatId = t.chatId || chatIdOf(t);
+      remember(t, entryOf(cut, reply.at - was.began, reply.usage, error));
+    } else {
+      t.lastResult = 'error: ' + RESTARTED;
+      remember(t, entryOf(cut, time - was.began, null, RESTARTED));
+    }
+  }
   function round(dir, time) {
     const tasks = tasksOf(dir); let changed = false, lock;      // lock: is encryption on? Looked up once, when a task of this user needs it.
     const isLocked = () => { if (lock === undefined) lock = locked(dir); return lock; };
@@ -196,35 +214,30 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     const begin = (t, run) => { t.running = { at: run.at, began: run.began, tries: run.tries, ...(run.hand ? { hand: true } : {}) }; saveTasks(dir, tasks); changed = false; start(dir, t, run); };
     for (const t of tasks) {
       // Still busy (started by hand, or slow): the task waits for a later round. Nothing ran, so nothing is written down about a run.
-      const busy = runningTasks.has(dir + ':' + t.id);
+      // due: the task's own time has come, so a run of it is asked now whatever else waits.
+      const busy = runningTasks.has(dir + ':' + t.id), due = !!(t.enabled && t.nextRun && t.nextRun <= time);
       // A run that a restart cut off: settled first. With encryption on nothing runs; an answer in the chat says how it
-      // ended; else it runs once more (once: a run asked twice is not asked a third time), when the task may still run.
+      // ended; else it runs once more (once: a run asked twice is not asked a third time), when the task may still run,
+      // and unless the task's own time came while the server was down: that run is asked at the next round, in its place,
+      // as two runs one after the other would put two answers to one question in the chat.
       if (t.running && typeof t.running === 'object' && !busy) {
-        const was = t.running, cut = { at: was.at, hand: was.hand, tries: was.tries };
+        const was = t.running;
         if (!Number.isFinite(was.at) || !Number.isFinite(was.began)) { delete t.running; changed = true; continue; }      // written by hand: nothing to go by
         if (isLocked()) { delete t.running; paused(t); changed = true; continue; }
-        let reply; try { reply = replyOf(dir, t); } catch (e) { log('tasks', e); continue; }      // the disk refused the chat: the next round looks again
+        let reply; try { reply = replyOf(dir, t, was); } catch (e) { log('tasks', e); continue; }      // the disk refused the chat: the next round looks again
         delete t.running; changed = true;
-        if (reply) {
-          const error = typeof reply.error === 'string' ? reply.error.replace(CANNOT, '') : '';
-          if (was.hand) t.lastRun = was.at;
-          t.lastResult = error ? 'error: ' + error : 'ok'; t.chatId = t.chatId || chatIdOf(t);
-          remember(t, entryOf(cut, reply.at - was.began, reply.usage, error));
-        } else if ((was.tries || 1) < 2 && askAgain(t, was)) begin(t, { at: was.at, began: time, tries: 2, ...(was.hand ? { hand: true } : {}) });
-        else {
-          if (was.hand) t.lastRun = was.at;
-          t.lastResult = 'error: ' + RESTARTED;
-          remember(t, entryOf(cut, time - was.began, null, RESTARTED));
-        }
+        if (!reply && (was.tries || 1) < 2 && askAgain(t, was) && !due) begin(t, { at: was.at, began: time, tries: 2, ...(was.hand ? { hand: true } : {}) });
+        else cutOff(t, was, reply, time);
         continue;
       }
       // A run that failed for a moment is asked once more when its time has come, unless the task's own time has come
-      // now: that run is asked anyway, and takes its place. One that is no time at all (written by hand) just goes.
-      const due = t.enabled && t.nextRun && t.nextRun <= time, ready = Number.isFinite(t.retryAt);
+      // now: that run is asked anyway, and takes its place. One whose moment or run is no number (written by hand,
+      // damaged) is dropped: there is nothing to go by.
+      const ready = Number.isFinite(t.retryAt);
       if (t.retryAt !== undefined && !busy && (!ready || (t.retryAt <= time && !due))) {
         const of = t.retryOf, first = (Array.isArray(t.runs) ? t.runs : []).filter(isRun).findLast(r => r.at === of);
         delete t.retryAt; delete t.retryOf; changed = true;
-        if (!Number.isFinite(of)) continue;                                              // written by hand: nothing to go by
+        if (!ready || !Number.isFinite(of)) continue;
         if (isLocked()) { paused(t); continue; }
         begin(t, { at: of, began: time, tries: 2, ...(first && first.hand ? { hand: true } : {}) });
         continue;
@@ -261,7 +274,7 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
           // task that has none gets no key for one. So is the mark of a run that is going on (running), and the retry that
           // is planned (retryAt, retryOf), which Pause and Resume drop: a paused task is not asked again, and one that is
           // switched on again runs at its own times.
-          ...(Array.isArray(o.runs) ? { runs: o.runs } : {}), ...(own(o, 'running') ? { running: o.running } : {}) };
+          ...(Array.isArray(o.runs) ? { runs: historyOf(o.runs) } : {}), ...(own(o, 'running') ? { running: o.running } : {}) };
         if (o.enabled === x.enabled) for (const k of ['retryAt', 'retryOf']) if (own(o, k)) x[k] = o[k];
         x.tz = zoneOf(x);      // a time zone that does not exist becomes Brussels
         // The next run stays while the task runs at the same moments, also when the editor writes its schedule another way
@@ -277,9 +290,17 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
       if (locked(a.dir)) { t.lastResult = 'paused: ' + PAUSED; saveTasks(a.dir, list); return reply(200, { started: false, paused: PAUSED }); }
       // A press while this process runs the task: that run goes on, and says how it ended; nothing is written.
       if (runningTasks.has(a.dir + ':' + t.id)) return reply(200, { started: true });
+      const at = now(), run = { at, began: at, tries: 1, hand: true };
+      // A run that a restart cut off and that no round has settled yet (the first half minute after a start): written
+      // down first, as the round would when it does not ask it again, so that its line in the history is not lost. This
+      // run is asked anyway. A read of the chat the disk refuses is logged, and that run counts as cut off.
+      const was = t.running;
+      if (was && typeof was === 'object' && Number.isFinite(was.at) && Number.isFinite(was.began)) {
+        let replied = null; try { replied = replyOf(a.dir, t, was); } catch (e) { log('tasks', e); }
+        cutOff(t, was, replied, at);
+      }
       // runs in the background: Cloudflare cuts requests after 100 s, a task with web search can take longer. It asks
       // anyway, so a retry that was planned goes; its start is written down (running), so a restart runs it once more.
-      const at = now(), run = { at, began: at, tries: 1, hand: true };
       delete t.retryAt; delete t.retryOf;
       t.running = { ...run }; t.lastResult = 'running'; saveTasks(a.dir, list);
       start(a.dir, t, run);

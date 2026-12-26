@@ -969,3 +969,83 @@ test('an answer that ends with memory or forget blocks is written without them; 
     assert.equal(chatAt(files).messages[1].content[0].text, want === null ? text : want, text);
   }
 });
+
+test('a run cut off long before the task\'s own time came is not asked again: that time\'s run is asked instead, once', async () => {
+  // A daily task cut off on Monday at 08:00 Brussels (the machine went down); the server comes back on Wednesday at 10:00
+  // UTC, when the run of Tuesday is due. Asking both would put two answers to one question in the chat, at twice the cost.
+  const MON = Date.UTC(2026, 0, 12, 7, 0), TUE = Date.UTC(2026, 0, 13, 7, 0), WED = Date.UTC(2026, 0, 14, 9, 0);
+  for (const hand of [false, true]) {
+    const { tasks, store, stored, files, asked, clock } = setup();
+    store([task({ lastRun: hand ? MON - 864e5 : MON, lastResult: hand ? 'running' : 'ok', nextRun: TUE, running: { at: MON, began: MON, tries: 1, ...(hand ? { hand: true } : {}) } })]);
+    clock.set(WED);
+    for (let k = 0; k < 4; k++) { await tasks.tick(); await settled(); clock.tick(30000); }
+    const t = stored()[0];
+    assert.equal(asked.length, 1, String(hand));
+    assert.deepEqual(t.runs, [{ at: MON, took: WED - MON, in: 0, out: 0, error: restarted, ...(hand ? { hand: true } : {}) }, { at: WED + 30000, took: 0, in: 3, out: 4 }], String(hand));
+    assert.deepEqual([t.lastResult, t.lastRun, t.nextRun, Object.hasOwn(t, 'running')], ['ok', WED + 30000, Date.UTC(2026, 0, 15, 7, 0), false], String(hand));
+    assert.deepEqual(textsOf(chatAt(files)), ['What happened?', 'The answer.'], String(hand));
+  }
+});
+
+test('a planned retry whose moment is no number is dropped, also when it names its run', async () => {
+  for (const retryAt of ['soon', null, {}, [], true]) {
+    const { tasks, store, stored, asked } = setup(), what = JSON.stringify(retryAt);
+    store([task({ nextRun: NOON + 86400e3, lastResult: 'error: Overloaded.', retryAt, retryOf: NOON - RETRY, runs: [{ at: NOON - RETRY, took: 0, in: 0, out: 0, error: 'Overloaded.' }] })]);
+    await tasks.tick(); await settled();
+    const t = stored()[0];
+    assert.equal(asked.length, 0, what);
+    assert.deepEqual([Object.hasOwn(t, 'retryAt'), Object.hasOwn(t, 'retryOf'), t.lastResult], [false, false, 'error: Overloaded.'], what);
+  }
+});
+
+test('Run now in the first half minute after a restart writes down the run that was cut off first, then runs', async () => {
+  // Its answer in the chat already (the server stopped between the chat and the list): noted from that reply.
+  const one = setup();
+  await one.tasks.runTask(ANN, task());
+  one.store([task({ nextRun: NOON + 86400e3, lastRun: NOON, running: { at: NOON, began: NOON, tries: 1 } })]);
+  one.clock.tick(5000);
+  assert.deepEqual((await call(one.make(), 'POST', '/tasks/task-1/run', { account: one.account() })).body, { started: true });
+  await settled();
+  let t = one.stored()[0];
+  assert.equal(one.asked.length, 2, 'the run that was cut off is not asked again: Run now asks its own');
+  assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4 }, { at: NOON + 5000, took: 0, in: 3, out: 4, hand: true }]);
+  assert.deepEqual([t.lastResult, t.lastRun, Object.hasOwn(t, 'running')], ['ok', NOON + 5000, false]);
+  // No answer in the chat: cut off, as the round would have written it down.
+  const two = setup(), at = NOON - 60000;
+  two.store([task({ nextRun: NOON + 86400e3, lastRun: at, lastResult: 'running', running: { at, began: at, tries: 1, hand: true } })]);
+  await call(two.make(), 'POST', '/tasks/task-1/run', { account: two.account() }); await settled();
+  t = two.stored()[0];
+  assert.equal(two.asked.length, 1);
+  assert.deepEqual(t.runs, [{ at, took: 60000, in: 0, out: 0, error: restarted, hand: true }, { at: NOON, took: 0, in: 3, out: 4, hand: true }]);
+  assert.deepEqual(textsOf(chatAt(two.files)), ['What happened?', 'The answer.']);
+  // A read of the chat that the disk refuses: logged, and the run that was cut off counts as cut off.
+  const three = setup();
+  three.store([task({ nextRun: NOON + 86400e3, lastRun: at, running: { at, began: at, tries: 1 } })]);
+  refuseReads(three.files, '/chats/tasktask-1.json');
+  await call(three.make(), 'POST', '/tasks/task-1/run', { account: three.account() }); await settled();
+  assert.equal(three.logged[0][1].code, 'EMFILE');
+  assert.deepEqual(three.stored()[0].runs.map(r => [r.at, r.error]), [[at, restarted], [NOON, undefined]]);
+});
+
+test('a history written by hand or damaged is kept tidy: the last ten runs, each with the keys of a run only', async () => {
+  const { tasks, make, store, stored, account, clock, files } = setup();
+  const runs = Array.from({ length: 50 }, (_, i) => ({ at: i, took: 1, in: 1, out: 1, prompt: 'What happened? ' + i, ...(i === 49 ? { error: 'E'.repeat(5000), hand: 'yes', tries: 3 } : {}) }));
+  store([task({ runs })]);
+  const tidy = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task({ title: 'Renamed' })] } })).body.tasks[0].runs;
+  assert.deepEqual(tidy.map(r => r.at), Array.from({ length: 10 }, (_, i) => 40 + i));
+  assert.deepEqual(tidy.map(r => Object.keys(r)), [...Array(9).fill(['at', 'took', 'in', 'out']), ['at', 'took', 'in', 'out', 'error']]);
+  assert.equal(tidy[9].error.length, 400);
+  assert.deepEqual(stored()[0].runs, tidy);
+  // A run adds its line to a tidy history as well, also when it was stored untidy.
+  store([task({ runs })]); clock.tick(60000);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.doesNotMatch(JSON.stringify(stored()[0].runs), /What happened/);
+  assert.deepEqual(stored()[0].runs.map(r => r.at), [...Array.from({ length: 9 }, (_, i) => 41 + i), NOON + 60000]);
+  // The error of a reply in the chat, written down after a restart, is as short as any error of a run.
+  const rec = files.disk.get(ANN + '/chats/tasktask-1.json');
+  rec.data.messages.at(-1).error = 'The scheduled task could not run: ' + 'E'.repeat(5000); files.disk.set(ANN + '/chats/tasktask-1.json', rec);
+  store([task({ nextRun: NOON + 86400e3, lastRun: NOON + 60000, running: { at: NOON + 60000, began: NOON + 60000, tries: 1 } })]);
+  clock.tick(30000); await make().tick(); await settled();
+  const t = stored()[0];
+  assert.deepEqual([t.lastResult.length, t.runs.at(-1).error.length], ['error: '.length + 400, 400]);
+});
