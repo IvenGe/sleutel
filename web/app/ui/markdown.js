@@ -216,10 +216,10 @@ const nonceOf = () => String.fromCharCode(...crypto.getRandomValues(new Uint8Arr
 // on the page such a picture waits for a click (renderProse). keep: the text is final, and its HTML is kept for the
 // next time it is drawn. keepMath: what KaTeX makes of its formulas is kept (not for a private chat), also while it is
 // written. formulas: drawn by KaTeX; without, each shows as written in a code span (a file that needs nothing from
-// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: the
-// text is still being written, or was cut off while it was, and a formula that has begun but not ended yet shows as
-// written so far (ui/math.js), rather than as what Markdown would make of the half of it that came: such a text is
-// never kept.
+// elsewhere). An HTML whose formulas wait for KaTeX is not kept: it is another HTML once KaTeX is there. open: true
+// while the text is still being written, 'cut' when it was cut off while it was: a formula that has begun but not
+// ended shows as written so far (ui/math.js), rather than as what Markdown would make of the half of it that came. Only
+// while more can come (true) does the pass also wait for what comes next. Such a text is never kept.
 export function mdToHtml(text, { pictures = false, keep = false, keepMath = false, formulas = true, open = false } = {}) {
   if (open) keep = false;
   if (window.marked && purifies()) {
@@ -343,7 +343,7 @@ function docCard(b, kinds) {
   if (kind === 'xlsx' && (['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(raw))) {
     const rows = parseCsv(raw).slice(0, 200);
     body.innerHTML = '<table>' + rows.map((r, i) => '<tr>' + r.map(c => `<${i ? 'td' : 'th'}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('') + '</table>';
-  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final || cutOff(b.ctx) });
+  } else body.innerHTML = mdToHtml(raw, { keep: final && keeps(b.ctx), keepMath: keeps(b.ctx), open: !final || (cutOff(b.ctx) && 'cut') });
   wrapTables(body);
   head.append(name, tools); card.append(head, body);
   return card;
@@ -381,14 +381,15 @@ function highlighted(lang, raw, keep) {
 }
 // A reply that was cut off (stopped, broken off by an error, at the length limit or by a refusal, or interrupted when
 // the page closed) ends where it was cut: a formula it had begun shows as written so far, as it did while it was
-// written, rather than as what Markdown makes of its half (\, as , and \{ as {).
+// written, rather than as what Markdown makes of its half (\, as , and \{ as {). It is 'cut', not still being written:
+// no more of it comes, so a $ that ends it closes its formula and a lone backtick in it is text, as in a finished reply.
 const cutOff = ctx => { const m = ctx && ctx.m; return !!m && !!(m.stopped || m.error || m.unfinished || m.stopReason === 'max_tokens' || m.stopReason === 'refusal'); };
 // Fills target and returns the files found in the reply: [{ name, text, kind, lang }]. ctx is { chat, m } when the
 // text is that of a message in a chat, for the blocks that need to know where they are; it is left out elsewhere.
 export function renderProse(target, text, final, ctx = null) {
   const keep = keeps(ctx);
   mathWaited = false;
-  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final || cutOff(ctx) });
+  target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final || (cutOff(ctx) && 'cut') });
   wrapTables(target, final ? { ctx } : null);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {

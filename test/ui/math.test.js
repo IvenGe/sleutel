@@ -588,6 +588,30 @@ it('a reply cut off halfway through a formula shows the formula as written so fa
   assert.deepEqual(await sources(), []);
 });
 
+// Found by a checker: a cut-off reply was read as one still being written, also by the two rules that wait for more: a
+// $ that ended it closed nothing, and nothing after a lone backtick in its prose was a formula. No more of it comes,
+// so those formulas went through Markdown, which ate their backslashes: 'The set is $\{x\}$' showed 'The set is ${x}$'.
+it('a cut-off reply draws a formula that ends it, and formulas after a lone backtick, as a finished one does', async () => {
+  const drawn = () => prose(p => ({ formulas: [...p.querySelectorAll('.math .katex')].map(k => k.closest('.math').dataset.math),
+    sources: [...p.querySelectorAll('code.math-src')].map(c => c.textContent), braces: /\$\{x\}\$/.test(p.innerText) }));
+  for (const [text, formulas] of [['The set is $\\{x\\}$', ['$\\{x\\}$']], ['Press the ` key, then $\\{x\\}$ and $\\|v\\|$ more.', ['$\\{x\\}$', '$\\|v\\|$']]]) {
+    const want = { formulas, sources: [], braces: false };
+    await put(text);
+    // The first formula of the page asks for KaTeX, and the reply is drawn again once it is in.
+    await until(async () => (await drawn()).formulas.length === formulas.length, 'the finished reply drawn', 20000);
+    assert.deepEqual(await drawn(), want, 'finished: ' + text);
+    for (const cut of [{ stopped: true }, { error: 'The connection to Anthropic dropped while the reply was being written.' }, { stopReason: 'max_tokens' }, { stopReason: 'refusal' }, { unfinished: true }]) {
+      await ui.sl(([id, text, cut]) => {
+        const sl = window.__sl, at = Date.now();
+        sl.chats.push({ id, title: 'Cut ' + id, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'question' }] },
+          { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5', ...cut }] });
+        sl.saveChats(); sl.openChat(id);
+      }, ['mc' + (++n) + Date.now().toString(36), text, cut]);
+      assert.deepEqual(await drawn(), want, JSON.stringify(cut) + ': ' + text);
+    }
+  }
+});
+
 // Found by a checker: KaTeX draws a command it may not run (\href, \url, \includegraphics, \html...) as its source in
 // red, #cc0000, which is 2.95:1 against a reply on the dark theme: too faint to read. It has the page's own colour of
 // an error now, which reads on both themes.

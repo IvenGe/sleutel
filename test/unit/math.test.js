@@ -137,6 +137,23 @@ test('while a reply is written, nothing after a code span that is not closed yet
   assert.deepEqual(mathOut('a lone ` then $$x$$', T), { text: 'a lone ` then @0@', items: [item('x', true, '$$x$$')] }, 'in a finished reply a lone backtick is text');
 });
 
+// Found by a checker: a reply that was cut off (stopped, broken off by an error, at the length limit) was read as one
+// still being written, also by the two rules that wait for more: a $ that ended it closed nothing, and nothing after a
+// lone backtick in its prose was a formula. No more of it comes, so those formulas went through Markdown, which ate
+// their backslashes ('The set is ${x}$'). With open: 'cut' only a formula it had begun shows as written so far.
+test('a text that was cut off reads as a finished one, but for a formula it had begun', async () => {
+  const { mathOut } = await load();
+  const cut = text => mathOut(text, T, { open: 'cut' });
+  assert.deepEqual(cut('The set is $\\{x\\}$'), { text: 'The set is @0@', items: [item('\\{x\\}', false, '$\\{x\\}$')] }, 'a $ that ends it closes its formula');
+  assert.deepEqual(cut('Press the ` key, then $\\{x\\}$ and $\\|v\\|$ more.'), { text: 'Press the ` key, then @0@ and @1@ more.',
+    items: [item('\\{x\\}', false, '$\\{x\\}$'), item('\\|v\\|', false, '$\\|v\\|$')] }, 'a lone backtick is text');
+  for (const text of ['so $x$', 'price $5 and', 'It costs $5 and $10', 'run `echo $x$` and $y$', 'a lone ` then $$x$$', 'so $$a\n\nb'])
+    assert.deepEqual(cut(text), mathOut(text, T), text);
+  assert.deepEqual(cut('the area is $$\\int_0^'), { text: 'the area is @0@', items: [{ tex: '\\int_0^', display: true, source: '$$\\int_0^', partial: true }] }, 'a half formula as written so far');
+  assert.deepEqual(cut('so \\[a +'), { text: 'so @0@', items: [{ tex: 'a +', display: true, source: '\\[a +', partial: true }] });
+  assert.deepEqual(cut('so \\(a'), { text: 'so @0@', items: [{ tex: 'a', display: false, source: '\\(a', partial: true }] });
+});
+
 test('a formula of more than 10,000 characters is marked long', async () => {
   const { mathOut } = await load();
   const x = n => 'x'.repeat(n);
