@@ -396,7 +396,9 @@ it('a private chat keeps no formula, and a delete and a lock leave none', { time
   const opened = id => ui.sl(id => window.__sl.openChat(id), id);
   const remove = async id => {
     await ui.sl(async id => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.chats.find(c => c.id === id)).run(); }, id);
-    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    // Since UX-FEATURES a chat goes at once, with Undo in the toast in place of the question; Close makes the delete,
+    // which is when what was drawn of the chat is forgotten.
+    await page.waitForSelector('#toast.is-on .toast-undo'); await page.click('#toast .toast-x');
     await page.waitForFunction(id => !window.__sl.chats.some(c => c.id === id), id);
   };
 

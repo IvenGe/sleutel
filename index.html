@@ -1389,6 +1389,18 @@ p.vm-key{line-height:1.45}
 .prose .math.is-display{display:block;overflow-x:auto;overflow-y:hidden;margin:.6em 0}
 .prose .math .katex-display{margin:0}
 .prose code.math-src.is-display{display:block;white-space:pre-wrap}
+/* ==== ux-features ==== */
+/* The toast after a delete (ui/toast.js undoable): its words, Undo and Close message in a row, as a toast that stays.
+   While it offers Undo the whole toast takes the pointer, so that resting on it holds the Undo. Undo is a word in the
+   toast's own colours, with the ring of its focus inside it, as the close button has it; on a touch screen Undo and
+   Close are 40 px at least. */
+.toast.is-on.is-undo{pointer-events:auto}
+.toast .toast-undo{flex:none;height:28px;padding:0 10px;border:0;border-radius:8px;background:rgba(127,127,127,.24);color:inherit;font:600 13.5px/1 var(--sans);cursor:pointer}
+.toast .toast-undo:hover{background:rgba(127,127,127,.36)}
+.toast .toast-undo:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+.toast.is-on .toast-undo{pointer-events:auto}
+.toast:not(.is-on) .toast-undo{visibility:hidden}
+@media (pointer:coarse){.toast .toast-undo,.toast .toast-x{min-height:40px;min-width:40px}}
 
 </style>
 </head>

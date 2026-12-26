@@ -1,12 +1,11 @@
 // Skills: sets of instructions that can be switched on when they are needed.
 import { I } from '../core/icons.js';
 import { $, uid } from '../core/dom.js';
-import { ACCT } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
 import { forgetSeen } from './mask.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { toast, undoable } from '../ui/toast.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -22,13 +21,13 @@ const GONE = 'This skill was deleted meanwhile.';
 const BOX = 'setSkills';
 // What a skill shows in a row of Settings: the first line of what it tells the model, cut to one line.
 const firstLine = text => { const t = (String(text || '').split('\n').find(l => l.trim()) || '').replace(/\s+/g, ' ').trim(); return t.length > 90 ? t.slice(0, 89).trimEnd() + '…' : t; };
-const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
 // A skill as it goes along with a message, one of your own texts (chat/system.js ownTexts). When it changes or goes, the
 // names the privacy mask found in it go too (features/mask.js forgetSeen); changed() saves the settings that keep them.
 const skillText = k => `${k.name}\n${k.instructions}`;
 
-// After a skill was made, changed or deleted. In Settings, as in every list there, that is saved as it is, without Undo,
-// and an Undo still offered for an earlier change goes (it may be about this skill); the list is drawn anew.
+// After a skill was made, changed or deleted, or put back by the Undo of its delete. In Settings, as in every list there,
+// that is saved as it is, and the Undo the foot still offers for an earlier change goes (it may be about this skill); a
+// delete has its own Undo, in the toast. The list is drawn anew.
 function changed() {
   renderModes();
   if (!$('settings').open) { saveSettings(); return Promise.resolve(); }
@@ -47,15 +46,28 @@ function editSkill(k) {
       changed(); toast('Skill saved');
     } });
 }
-// Delete asks first. No keeps the skill, and the editor it was asked from stays open with what was typed in it. In
-// Settings the focus then goes to the skill that takes its place in the list, or the one before, or else to New skill.
-async function deleteSkill(k) {
+// Delete takes the skill out at once, with Undo in the toast (ui/toast.js); the editor it came from closes. Undo puts it
+// back in its place. Until the delete is made (its Undo is over) the settings that go to the server keep it
+// (SYNC.holdDoc), and the names the privacy mask found in it stay; then they go. In Settings the focus goes to the skill
+// that takes its place in the list, or the one before, or else to New skill; after Undo to the skill's own ⋯.
+function deleteSkill(k) {
   const x = find(k); if (!x) { refreshPart(BOX); return GONE; }
-  if (!(await confirmDialog('Delete this skill?', `“${x.name}” and its instructions are deleted${everywhere()}.`, 'Delete skill'))) return false;
-  const at = S.skills.findIndex(same(k)); if (at < 0) return GONE;
-  S.skills.splice(at, 1); forgetSeen([skillText(x)]);
-  if ($('settings').open) keepFocus(homeOf(S.skills[at] || S.skills[at - 1]));
-  changed(); toast('Skill deleted');
+  let at = -1, release = () => {};
+  undoable('Skill deleted', () => {
+    at = S.skills.indexOf(x);
+    release = SYNC.holdDoc('settings', { path: ['skills'], at, item: x });
+    S.skills.splice(at, 1);
+    if ($('settings').open) keepFocus(homeOf(S.skills[at] || S.skills[at - 1]));
+    changed();
+  }, () => {
+    if (!S.skills.some(same(x))) S.skills.splice(Math.min(at, S.skills.length), 0, x);
+    if ($('settings').open) keepFocus(homeOf(x));
+    const drawn = changed(); release();
+    return drawn;
+  }, () => {
+    if (forgetSeen([skillText(x)])) saveSettings();
+    release();
+  });
 }
 // The line of the + menu that opens the list of skills. It says how many are on.
 export const skillsEntry = () => { const n = S.skills.filter(k => k.on).length; return { label: 'Skills', icon: I.skill, right: n ? `${n} on` : '', menu: true, run: openSkillsMenu }; };

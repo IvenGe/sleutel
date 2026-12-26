@@ -197,7 +197,7 @@ export function menuOnRow(row, more, items) {
     if (isMenuKey(e)) { open(e); return; }                          // preventDefault: and so no menu of the browser
     if (mods(e)) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') stepRow(e);
-    // Delete does what Delete in the menu does, which asks first. So does Backspace: the key of a Mac laptop that is called
+    // Delete does what Delete in the menu does, with Undo. So does Backspace: the key of a Mac laptop that is called
     // delete is that one. The box for a new name is no row of this kind: there both keys take away a letter.
     else if (e.key === 'Delete' || e.key === 'Backspace') { const del = btn._row.items(btn).find(l => l.danger); if (del) { e.preventDefault(); del.run(); } }
   });

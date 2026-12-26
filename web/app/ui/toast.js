@@ -1,4 +1,5 @@
-// A short message at the edge of the screen (the toast), and the question asked before a step that cannot be undone.
+// A short message at the edge of the screen (the toast), the Undo it offers after a delete, and the question asked before
+// a step that cannot be undone.
 import { $, el, isSmall } from '../core/dom.js';
 import { I } from '../core/icons.js';
 import { S } from '../core/settings.js';
@@ -18,12 +19,16 @@ function place() {
 }
 // A dialog that opens or closes moves the toast before the page is drawn again: a toast shown just before Settings
 // closes stays in sight, one that is showing when a dialog opens is not left under it, and the next one is read out
-// from where it already stands. A dialog taken out of the page while the toast is in it gives the toast back.
+// from where it already stands. A dialog taken out of the page while the toast is in it gives the toast back. The
+// passphrase asked (#unlock: Sleutel locked, here or by another device) makes a delete that waits for its Undo: Lock now
+// and the lock when idle made it before they sealed anything (ui/lock.js); a lock from elsewhere has put the secrets
+// away by now, so the names of the mask found in the deleted text stay (it hides more, never less).
 new MutationObserver(records => {
   for (const r of records) {
     const d = r.target; if (d.tagName !== 'DIALOG') continue;
     const at = opened.indexOf(d); if (at >= 0) opened.splice(at, 1);
     if (d.open) opened.push(d);
+    if (d.open && d.id === 'unlock') endUndo();
   }
   place();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
@@ -62,11 +67,19 @@ function position(t) {
   if (top) t.style.setProperty('--toast-top', top + 'px');
 }
 let toastT = 0, focusBefore = null;
-// One toast at a time: a new one takes the place of the one showing. It goes away by itself after 3.2 s, or 4.5 s for a
-// longer text; with Popups 'Stay until closed' (Settings › Appearance) it stays until it is closed or replaced.
+const stays = () => !!(S.look && S.look.popups === 'stay');
+const closeButton = () => {
+  const x = el('button', 'icon-btn toast-x', I.x);
+  x.type = 'button'; x.setAttribute('aria-label', 'Close message'); x.title = 'Close message';
+  return x;
+};
+// One toast at a time: a new one takes the place of the one showing (and ends the Undo it offered: the delete is made).
+// It goes away by itself after 3.2 s, or 4.5 s for a longer text; with Popups 'Stay until closed' (Settings › Appearance)
+// it stays until it is closed or replaced.
 export function toast(msg) {
-  const t = T, text = String(msg), stay = !!(S.look && S.look.popups === 'stay');
+  const t = T, text = String(msg), stay = stays();
   if (!t) return;
+  endUndo();
   place();
   clearTimeout(toastT);
   // The close button of the toast before goes with it: when it had the focus, the new close button takes it, or the
@@ -74,26 +87,130 @@ export function toast(msg) {
   const had = t.contains(document.activeElement);
   if (!had) focusBefore = document.activeElement;
   if (stay) {
-    const words = el('span', 'toast-text'), x = el('button', 'icon-btn toast-x', I.x);
-    words.textContent = text; x.type = 'button'; x.setAttribute('aria-label', 'Close message'); x.title = 'Close message';
+    const words = el('span', 'toast-text'), x = closeButton();
+    words.textContent = text;
     x.addEventListener('click', closeToast);
     t.replaceChildren(words, x);
     if (had) x.focus({ preventScroll: true });
   } else t.textContent = text;
-  t.classList.toggle('is-stay', stay);
+  t.classList.toggle('is-stay', stay); t.classList.remove('is-undo');
   position(t);
   t.classList.add('is-on');
   if (!stay) toastT = setTimeout(() => t.classList.remove('is-on'), text.length > 60 ? 4500 : 3200);
 }
-// Closed with its button: the focus goes back to where it was when the toast came, else to the message box on a computer.
+// Closed with its button: the focus goes back to where it was when the toast came, or else to where it was when it came
+// to the toast (that first place can be gone: the row of a delete, the editor it was made in), else to the message box
+// on a computer.
+let cameFrom = null;
+if (T) T.addEventListener('focusin', e => { if (!T.contains(e.relatedTarget)) cameFrom = e.relatedTarget; });
 function closeToast() {
   const t = T, had = t.contains(document.activeElement);
   clearTimeout(toastT); t.classList.remove('is-on');
   if (!had) return;
   const back = focusBefore;
-  if (back && back !== document.body && back.isConnected && back.getClientRects().length && !back.closest('[inert], dialog:not([open])')) back.focus();
+  if (usable(back)) back.focus();
+  else if (usable(cameFrom)) cameFrom.focus();
   else if (!isSmall() && !topDialog()) $('input').focus();
 }
+const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])');
+
+/* ---- Undo of a delete ---- */
+// A delete that can be undone (a skill, a prompt, a connector, a remembered fact): the item goes at once (remove), and
+// the toast says so with Undo and Close message. Exactly one of restore (Undo) and commit (the delete is made: what it
+// takes along, the item's place in what goes to the server) runs, once. One Undo at a time: a new one ends the one
+// before. It lasts 8 s, not while the pointer rests on the toast or the focus is in it, and 3 s at least once they leave;
+// with Popups 'Stay until closed' until the toast is closed or replaced; never more than 2 minutes, after which the delete
+// is made and the toast keeps its words without Undo. Ctrl+Z outside a text field is its Undo (ui/shortcuts.js). The
+// toast never takes the focus; after Undo the focus goes back to what had it when the delete was asked for, once that is
+// there again, else from the toast to the message box on a computer.
+// UNDO_MOST: by then a delete is made or undone at the latest, in a page that still runs (features/projects.js counts on
+// it for the files of a project whose page stopped before it made the delete).
+const UNDO_MS = 8000, UNDO_REST = 3000;
+export const UNDO_MOST = 120000;
+// The key of Undo as this computer writes it (as ui/shortcuts.js writes the keys, which imports this file).
+const UNDO_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z';
+let pending = null;            // { restore, commit, focusId, left, until, timer, most }
+const tryRun = f => { try { return f(); } catch (e) { console.error(e); return undefined; } };
+// Says whether u is the Undo that shows, and if so forgets it: what runs next for it runs once.
+function settle(u) {
+  if (!u || pending !== u) return false;
+  pending = null; clearTimeout(u.timer); clearTimeout(u.most);
+  return true;
+}
+export function undoable(label, remove, restore, commit = () => {}) {
+  endUndo();
+  const a = document.activeElement, focusId = a && a !== document.body && !(T && T.contains(a)) ? a.id || '' : '';
+  remove();
+  // Set only now: a toast that remove() itself caused (a full storage) is replaced by this one and ends nothing.
+  const u = { restore, commit, focusId, left: UNDO_MS, until: 0, timer: 0, most: 0 };
+  pending = u;
+  const t = T; if (!t) { endUndo(); return; }
+  place(); clearTimeout(toastT);
+  const had = t.contains(document.activeElement);
+  if (!had) focusBefore = document.activeElement;
+  const words = el('span', 'toast-text'), back = el('button', 'toast-undo'), x = closeButton();
+  words.textContent = label;
+  back.type = 'button'; back.textContent = 'Undo'; back.title = `Undo (${UNDO_KEY})`;
+  back.addEventListener('click', () => { if (pending === u) undoNow(); });
+  x.addEventListener('click', () => { if (pending === u) endUndo(); closeToast(); });
+  t.replaceChildren(words, back, x);
+  if (had) x.focus({ preventScroll: true });
+  t.classList.add('is-stay', 'is-undo');
+  position(t);
+  t.classList.add('is-on');
+  u.most = setTimeout(() => overdue(u), UNDO_MOST);
+  if (!stays()) run(u);
+}
+// The time of an Undo runs while the pointer and the focus are elsewhere.
+function run(u) {
+  if (pending !== u || u.timer || T.matches(':hover') || T.contains(document.activeElement)) return;
+  u.until = Date.now() + u.left; u.timer = setTimeout(() => { if (settle(u)) { T.classList.remove('is-on', 'is-undo'); tryRun(u.commit); } }, u.left);
+}
+function hold(u) {
+  if (!u || pending !== u || !u.timer) return;
+  clearTimeout(u.timer); u.timer = 0; u.left = Math.max(u.until - Date.now(), UNDO_REST);
+}
+if (T) {
+  T.addEventListener('pointerenter', () => hold(pending));
+  T.addEventListener('focusin', () => hold(pending));
+  T.addEventListener('pointerleave', () => { if (pending && !stays()) run(pending); });
+  T.addEventListener('focusout', e => { if (pending && !stays() && !T.contains(e.relatedTarget)) setTimeout(() => run(pending)); });
+}
+// Two minutes on: the delete is made. The toast keeps its words and Close message, as a toast that stays does; one that
+// goes by itself goes a moment later.
+function overdue(u) {
+  if (!settle(u)) return;
+  T.classList.remove('is-undo');
+  const b = T.querySelector('.toast-undo'); if (b) b.remove();
+  if (!stays()) toastT = setTimeout(() => T.classList.remove('is-on'), 3200);
+  tryRun(u.commit);
+}
+// The delete that shows with Undo is made: its time is over, Close, another toast or Undo, a question, the page left or
+// hidden, Sleutel locked. The toast goes first.
+export function endUndo() {
+  const u = pending;
+  if (!settle(u)) return;
+  if (T) T.classList.remove('is-on', 'is-undo');
+  tryRun(u.commit);
+}
+// Undo of the delete that shows: false when none does. The toast goes first, so that a toast restore() gives is seen.
+export function undoNow() {
+  const u = pending;
+  if (!settle(u)) return false;
+  T.classList.remove('is-on', 'is-undo'); clearTimeout(toastT);
+  // The focus leaves the toast that went, so that what restore() draws again can take it.
+  if (T.contains(document.activeElement)) document.activeElement.blur();
+  Promise.resolve(tryRun(u.restore)).catch(e => console.error(e)).then(() => {
+    const n = u.focusId && document.getElementById(u.focusId), a = document.activeElement;
+    if (usable(n)) n.focus();
+    else if ((!a || a === document.body || T.contains(a)) && !isSmall() && !topDialog()) $('input').focus();
+  });
+  return true;
+}
+// A page that is left (a reload, another address) or hidden (another tab, the phone's home screen) makes the delete: the
+// Undo would otherwise be lost with the page, and with it the delete's place in what goes to the server.
+addEventListener('pagehide', () => endUndo());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') endUndo(); });
 
 // The first verb of a step that cannot be undone, which makes its button red: Delete, Remove, Forget, Reset, Sign out,
 // Stop, Clear, Turn … off, Discard.
@@ -108,8 +225,10 @@ addEventListener('close', e => { if (e.isTrusted && echoes > 0 && e.target.id ==
 // Asks before a step: title, a line of text and the button that does it (action). Gives true (that button), false
 // (Cancel or Esc) or 'alt' (a second way, given as alt), the moment it is chosen. danger: a red button, which the first
 // verb of action decides when it is not given; cancel: another name for Cancel. The focus starts on Cancel, so that
-// Enter by accident does nothing.
+// Enter by accident does nothing. A delete that waits for its Undo is made first: what is asked (Sign out?, Delete all
+// chats?) goes on from the delete, not from a toast it would hide.
 export function confirmDialog(title, text, action, { danger, alt, cancel } = {}) {
+  endUndo();
   if (asking) asking();
   const d = $('confirm'), yes = $('cfYes'), no = $('cfNo'), other = $('cfAlt');
   return new Promise(resolve => {

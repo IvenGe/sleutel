@@ -1,8 +1,8 @@
 'use strict';
 // Settings › Tools and Settings › Prompts & commands, and what they share with the + menu, the / list and the keys. The
 // switches of Web, Skills and Connectors are the settings of the lines in the + menu; skills, connectors and prompts are
-// made, changed and deleted or removed there, and Delete and Remove ask first; a prompt is used and a command runs from its
-// row; the keyboard shortcuts are listed, Ctrl+, among them, which opens Settings. Menus and editors that stay open across
+// made, changed and deleted or removed there, and Delete and Remove go at once, with Undo in the toast (test/ui/undo.test.js
+// has the rest of the Undo); a prompt is used and a command runs from its row; the keyboard shortcuts are listed, Ctrl+, among them, which opens Settings. Menus and editors that stay open across
 // a sync pull act on the settings as they are after it. The / list: where it opens, what the arrows choose, and the keys
 // that do not pick a line. The pictures of a reply: a preview loads nothing from elsewhere and keeps its height once
 // drawn, and a picture of the image service is made once.
@@ -45,19 +45,23 @@ const kinds = () => page.evaluate(() => [...document.querySelectorAll('.menu [ro
   .map(b => `${b.querySelector('span').firstChild.textContent} ${b.getAttribute('aria-haspopup') || ''}`.trim()));
 // The pills above the message box, as 'text — title'.
 const pills = () => page.evaluate(() => [...document.querySelectorAll('#modes .pill')].map(p => `${p.querySelector('.pill-text').textContent} — ${p.title}`));
-// Does act and waits for the toast that says text. The toast is emptied first: the same words may still stand there.
+// Does act and waits for the toast that says text. The toast is emptied first: the same words may still stand there. The
+// toast of a delete holds Undo and Close message as well: its words are those of .toast-text.
 async function toastAfter(text, act) {
   await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
   await act();
-  await page.waitForFunction(t => document.getElementById('toast').textContent === t, text, { timeout: 10000 });
+  await page.waitForFunction(t => { const b = document.getElementById('toast'), w = b.querySelector('.toast-text'); return (w || b).textContent === t; }, text, { timeout: 10000 });
 }
+// The toast of a delete: its words and its buttons. Undo and Close message (which makes the delete) are clicked.
+const undoToast = () => page.evaluate(() => { const b = document.getElementById('toast'); return [b.querySelector('.toast-text').textContent, ...[...b.querySelectorAll('button')].map(x => x.getAttribute('aria-label') || x.textContent)]; });
+const undo = () => page.click('#toast .toast-undo');
+const closeToast = () => page.click('#toast .toast-x');
 // The question the page asks before it goes ahead: [title, text, the button that goes ahead, whether that one is red].
 async function question() {
   await page.waitForSelector('#confirm[open]');
   return page.evaluate(() => { const y = document.getElementById('cfYes');
     return [document.getElementById('cfTitle').textContent, document.getElementById('cfText').textContent, y.textContent, y.classList.contains('btn-danger-solid')]; });
 }
-const answered = () => page.waitForFunction(() => !document.getElementById('confirm').open);
 const editorOpen = () => page.evaluate(() => document.getElementById('editor').open);
 const editorClosed = () => page.waitForFunction(() => !document.getElementById('editor').open);
 // Closes the editor without saving; one with a change asks first: Discard.
@@ -246,24 +250,32 @@ test('Skills: add, switch, edit and delete (it asks)', async () => {
     await page.waitForFunction(() => [...document.querySelectorAll('#setSkills .pn-main b')].some(b => b.textContent === 'Minutes'));
     assert.deepEqual((await rows('setSkills')).map(r => r[0]), ['Plain language', 'Code reviewer', 'Study coach', 'Minutes']);
 
-    // Delete asks; Cancel keeps the skill, and the focus goes back to the ⋯ it came from.
-    await fromMenu('Minutes', 'Delete');
-    assert.deepEqual(await question(), ['Delete this skill?', '“Minutes” and its instructions are deleted, on all your devices.', 'Delete skill', true]);
-    await page.click('#cfNo'); await answered();
-    assert.equal(await heading('setSkills'), 'Skills (4)');
-    await fromMenu('Minutes', 'Delete'); await question();
-    await toastAfter('Skill deleted', () => page.click('#cfYes'));
+    // Delete goes at once, without a question (the question is gone: the toast offers Undo instead); Undo keeps the
+    // skill, and the focus goes back to the ⋯ it came from.
+    await toastAfter('Skill deleted', () => fromMenu('Minutes', 'Delete'));
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+    assert.deepEqual(await undoToast(), ['Skill deleted', 'Undo', 'Close message']);
+    await page.waitForFunction(() => document.getElementById('ss-setSkills').textContent === 'Skills (3)');
+    await undo();
+    await page.waitForFunction(() => document.getElementById('ss-setSkills').textContent === 'Skills (4)');
+    await focusIs('Options for Minutes', 'the focus is back on the ⋯ it came from');
+    await toastAfter('Skill deleted', () => fromMenu('Minutes', 'Delete'));
     await page.waitForFunction(() => document.getElementById('ss-setSkills').textContent === 'Skills (3)');
     assert.equal(await S(i => window.__sl.S.skills.some(k => k.id === i), id), false);
     await focusIs('Options for Study coach', 'the focus is on the row before it');
+    await closeToast();
 
-    // Delete in the editor asks as well: No keeps the editor open with what was typed in it.
+    // Delete in the editor goes at once as well, and the editor closes (it no longer asks, so it no longer stays open
+    // with what was typed in it: Undo brings the skill back as it was saved).
     await fromMenu('Code reviewer', 'Edit'); await page.waitForSelector('#editor[open]');
     await page.fill('#ed-name', 'Reviewer');
-    await page.click('#edDelete'); assert.equal((await question())[0], 'Delete this skill?');
-    await page.click('#cfNo'); await answered();
-    assert.equal(await editorOpen(), true); assert.equal(await page.inputValue('#ed-name'), 'Reviewer');
-    await page.click('#edDelete'); await question(); await page.click('#cfYes'); await editorClosed();
+    await toastAfter('Skill deleted', () => page.click('#edDelete')); await editorClosed();
+    assert.deepEqual(await S(() => window.__sl.S.skills.map(k => k.name)), ['Plain language', 'Study coach']);
+    await undo();
+    assert.deepEqual(await S(() => window.__sl.S.skills.map(k => k.name)), ['Plain language', 'Code reviewer', 'Study coach']);
+    await fromMenu('Code reviewer', 'Edit'); await page.waitForSelector('#editor[open]');
+    await toastAfter('Skill deleted', () => page.click('#edDelete')); await editorClosed();
+    await closeToast();
     assert.deepEqual(await S(() => window.__sl.S.skills.map(k => k.name)), ['Plain language', 'Study coach']);
     await page.waitForFunction(() => document.getElementById('ss-setSkills').textContent === 'Skills (2)');
     await focusIs('Options for Study coach', 'the focus is on the row that took its place');
@@ -279,8 +291,9 @@ test('Skills: add, switch, edit and delete (it asks)', async () => {
 });
 
 // Connectors: the line under the heading says which models use them, the empty list says how to add one; Add connector,
-// and Edit and Remove in the ⋯ of a row, where Remove asks first, as it does in the editor (its red button says Remove).
-test('Connectors: add, edit and remove (it asks); the note names Anthropic and OpenAI', async () => {
+// and Edit and Remove in the ⋯ of a row, where Remove goes at once with Undo, as it does in the editor (its red button
+// says Remove).
+test('Connectors: add, edit and remove (with Undo); the note names Anthropic and OpenAI', async () => {
   const had = await keep();
   try {
     await S(() => { const sl = window.__sl; sl.S.connectors = []; sl.saveSettings(); sl.renderModes(); });
@@ -324,20 +337,23 @@ test('Connectors: add, edit and remove (it asks); the note names Anthropic and O
     await page.waitForFunction(() => [...document.querySelectorAll('#setConnectors .pn-main > span')].some(s => s.textContent === 'https://tickets2.example.com/mcp'));
     assert.deepEqual(await S(() => window.__sl.S.connectors.map(c => [c.name, c.url, c.token])), [['tickets', 'https://tickets2.example.com/mcp', 'tok-made-up-111']]);
 
-    // Remove asks; Cancel keeps it.
-    await fromMenu('tickets', 'Remove');
-    assert.deepEqual(await question(), ['Remove connector “tickets”?', 'It is removed with its access token, on all your devices. Chats can no longer use its tools.', 'Remove connector', true]);
-    await page.click('#cfNo'); await answered();
+    // Remove goes at once, without a question (the question is gone: the toast offers Undo instead); Undo keeps it.
+    await toastAfter('Connector removed', () => fromMenu('tickets', 'Remove'));
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+    assert.deepEqual(await undoToast(), ['Connector removed', 'Undo', 'Close message']);
+    assert.equal(await S(() => window.__sl.S.connectors.length), 0);
+    await undo();
     assert.equal(await S(() => window.__sl.S.connectors.length), 1);
-    // In the editor too: No keeps the editor open, the connector and its token; Yes removes them.
+    // In the editor too: Undo brings back the connector and its token; Close message makes the removal.
     await fromMenu('tickets', 'Edit'); await page.waitForSelector('#editor[open]');
-    await page.click('#edDelete'); assert.equal((await question())[0], 'Remove connector “tickets”?');
-    await page.click('#cfNo'); await answered();
-    assert.equal(await editorOpen(), true);
-    assert.deepEqual(await S(() => window.__sl.S.connectors.map(c => c.token)), ['tok-made-up-111']);
-    await page.click('#edDelete'); await question();
-    await toastAfter('Connector removed', () => page.click('#cfYes'));
+    await toastAfter('Connector removed', () => page.click('#edDelete'));
     await editorClosed();
+    await undo();
+    assert.deepEqual(await S(() => window.__sl.S.connectors.map(c => c.token)), ['tok-made-up-111']);
+    await fromMenu('tickets', 'Edit'); await page.waitForSelector('#editor[open]');
+    await toastAfter('Connector removed', () => page.click('#edDelete'));
+    await editorClosed();
+    await closeToast();
     assert.deepEqual(await S(() => window.__sl.S.connectors), []);
     await page.waitForSelector('#setConnectors .list-empty');
     assert.equal(await heading('setConnectors'), 'Connectors (0)');
@@ -347,8 +363,8 @@ test('Connectors: add, edit and remove (it asks); the note names Anthropic and O
 });
 
 // Replace of a token in Passwords & keys opens the editor of the connector (features/vault.js): its Remove takes the
-// token with it, so it asks first, and No keeps the connector, its token and the editor.
-test('Passwords & keys › Replace of a connector token: Remove in its editor asks first', async () => {
+// token with it at once, and Undo (in place of the question it asked before) keeps the connector and its token.
+test('Passwords & keys › Replace of a connector token: Remove in its editor goes with Undo', async () => {
   const had = await keep();
   try {
     await S(() => { const sl = window.__sl; sl.S.connectors = [{ id: 'gh1', on: true, name: 'github', url: 'https://mcp.example.com/mcp', token: 'tok-made-up-1234567890' }]; sl.saveSettings(); sl.renderModes(); });
@@ -356,13 +372,15 @@ test('Passwords & keys › Replace of a connector token: Remove in its editor as
     await fromMenu('github connector', 'Replace');
     await page.waitForSelector('#editor[open]');
     assert.equal(await page.textContent('#edDelete'), 'Remove');
-    await page.click('#edDelete');
-    assert.deepEqual(await question(), ['Remove connector “github”?', 'It is removed with its access token, on all your devices. Chats can no longer use its tools.', 'Remove connector', true]);
-    await page.click('#cfNo'); await answered();
-    assert.equal(await editorOpen(), true, 'the editor stays open');
+    await toastAfter('Connector removed', () => page.click('#edDelete'));
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+    await editorClosed();
+    await undo();
     assert.deepEqual(await S(() => window.__sl.S.connectors.map(c => [c.id, c.token])), [['gh1', 'tok-made-up-1234567890']]);
-    await page.click('#edDelete'); await question();
-    await toastAfter('Connector removed', () => page.click('#cfYes'));
+    await fromMenu('github connector', 'Replace');
+    await page.waitForSelector('#editor[open]');
+    await toastAfter('Connector removed', () => page.click('#edDelete'));
+    await closeToast();
     await page.waitForFunction(() => !document.getElementById('editor').open && !document.getElementById('vault-key-connector-gh1'));
     assert.deepEqual(await S(() => window.__sl.S.connectors), []);
   } finally { await closeAll(); await closeSettings(); await put(had); }
@@ -370,9 +388,9 @@ test('Passwords & keys › Replace of a connector token: Remove in its editor as
 
 /* ================= Settings › Prompts & commands ================= */
 
-// The prompts with Use and their ⋯ (Edit, Delete that asks), a search from 8 prompts on; the commands of the / list in its
+// The prompts with Use and their ⋯ (Edit, Delete with Undo), a search from 8 prompts on; the commands of the / list in its
 // order, each with Run. Use and Run close Settings first: a prompt goes into the message box, a command runs.
-test('Prompts & commands: a prompt is used, a command runs, a prompt is deleted after a question', async () => {
+test('Prompts & commands: a prompt is used, a command runs, a prompt is deleted with Undo', async () => {
   const had = await keep();
   try {
     await settingsPage('prompts', '#setPrompts .pn-row');
@@ -425,25 +443,25 @@ test('Prompts & commands: a prompt is used, a command runs, a prompt is deleted 
     assert.equal(await page.textContent('#pnTitle'), 'Keyboard shortcuts');
     await page.click('#pnClose');
 
-    // Delete asks; No keeps the prompt, Yes deletes it.
+    // Delete goes at once (the question is gone: the toast offers Undo instead); Undo keeps the prompt, Close message
+    // makes the delete.
     await settingsPage('prompts', '#setPrompts .pn-row');
-    await fromMenu('/standup', 'Delete');
-    assert.deepEqual(await question(), ['Delete this prompt?', '“/standup” is deleted, on all your devices.', 'Delete prompt', true]);
-    await page.click('#cfNo'); await answered();
-    assert.equal(await heading('setPrompts'), 'Your prompts (8)');
-    await fromMenu('/standup', 'Delete'); await question();
-    await toastAfter('Prompt deleted', () => page.click('#cfYes'));
+    await toastAfter('Prompt deleted', () => fromMenu('/standup', 'Delete'));
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'nothing is asked');
+    assert.deepEqual(await undoToast(), ['Prompt deleted', 'Undo', 'Close message']);
+    await page.waitForFunction(() => document.getElementById('ss-setPrompts').textContent === 'Your prompts (7)');
+    await undo();
+    await page.waitForFunction(() => document.getElementById('ss-setPrompts').textContent === 'Your prompts (8)');
+    await toastAfter('Prompt deleted', () => fromMenu('/standup', 'Delete'));
+    await closeToast();
     await page.waitForFunction(() => document.getElementById('ss-setPrompts').textContent === 'Your prompts (7)');
     assert.equal(await S(() => window.__sl.S.prompts.some(p => p.name === 'standup')), false);
     await focusIs('Options for /minutes', 'the focus is on the row before it');
-    // Edit, from the ⋯ of a row; its Delete asks as well.
+    // Edit, from the ⋯ of a row; its Delete goes at once as well, and the editor closes.
     await fromMenu('/minutes', 'Edit'); await page.waitForSelector('#editor[open]');
     assert.deepEqual(await form(), { title: 'Edit prompt', save: 'Save prompt', delete: 'Delete', fields: ['Command: text', 'Text: textarea'] });
-    await page.click('#edDelete'); assert.equal((await question())[0], 'Delete this prompt?');
-    await page.click('#cfNo'); await answered();
-    assert.equal(await editorOpen(), true);
-    await page.click('#edDelete'); await question();
-    await toastAfter('Prompt deleted', () => page.click('#cfYes')); await editorClosed();
+    await toastAfter('Prompt deleted', () => page.click('#edDelete')); await editorClosed();
+    await closeToast();
     await page.waitForFunction(() => document.getElementById('ss-setPrompts').textContent === 'Your prompts (6)');
     await focusIs('Options for /review', 'the focus is on the row before it');
   } finally { await closeAll(); await closeSettings(); await page.fill('#input', ''); await put(had); }
@@ -498,18 +516,19 @@ test('Use and Run after Settings asked about a key typed and not saved: the focu
 // has Ctrl+, on a first visit, which opens the key field). Behind an open dialog it does nothing.
 test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
   const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats', 'Ctrl+K'], ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
-    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Jump to the latest message', 'Ctrl+End'],
+    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Undo a delete', 'Ctrl+Z while it says Undo'], ['Jump to the latest message', 'Ctrl+End'],
     ['Stop the reply that is being written', 'Esc (in the message box)'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands', '/ at the start of the message box'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
     ['Open the menu of a chat or project', 'Shift+F10 or the Menu key'], ['Go to the chat or project above or below', '↑ or ↓ in the list of chats'],
-    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project (asks first)', 'Delete in the list of chats']];
+    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project', 'Delete in the list of chats']];      // with Undo, no longer asks first (UX-FEATURES)
   const NOTE = 'The buttons under a message copy, edit, branch into a new chat, save as a / prompt, read aloud and download. Point at a message to see them.';
   const shown = () => page.evaluate(() => ({ open: document.getElementById('settings').open, list: document.getElementById('settings').classList.contains('is-index'),
     page: (document.querySelector('#setTabs .set-tab[aria-current="page"]') || {}).id || null }));
   try {
     await settingsPage('prompts', '#setKeys .set-row');
     assert.deepEqual(await page.$$eval('#setKeys .set-row', rs => rs.map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-ctl').textContent])), ROWS);
-    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(11)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu', '↑', '↓', 'F2', 'Delete']);
+    // Ctrl+Z (Undo a delete) is one key more before these.
+    assert.deepEqual(await page.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)).then(k => k.slice(12)), ['Ctrl+/', '?', 'Ctrl+,', 'Shift+F10', 'Menu', '↑', '↓', 'F2', 'Delete']);
     assert.equal(await page.textContent('#setKeys .kbd-note'), NOTE);
     await closeSettings();
 
@@ -582,7 +601,8 @@ async function macPage(ctx) {
 // On a Mac the keys are written as a Mac writes them, in its order (⌥ before ⇧ before ⌘): in the panel, in Settings and
 // in the hint of the start screen. ⌘, opens Settings.
 test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,', async () => {
-  const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
+  // ⌘Z: the row of Undo a delete, after Edit your last message.
+  const MAC = ['⇧⌘O', '⌘K', '⌘B', '⌘U', '⇧⌘;', '⇧⌘E', '⌘Z', '⌘End', 'Esc', 'Enter', '⇧Enter', '/', '⌘/', '?', '⌘,', '⇧F10', 'Menu', '↑', '↓', 'F2', 'Delete'];
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
     const mac = await macPage(ctx);
@@ -596,32 +616,36 @@ test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,',
     assert.deepEqual(await mac.$$eval('#setKeys .set-row-ctl kbd', ks => ks.map(k => k.textContent)), MAC);
     assert.deepEqual(await mac.$$eval('#setKeys .set-row', rs => rs.filter(r => /^(New chat|Open Settings|Copy the last reply)$/.test(r.querySelector('.set-row-name').textContent))
       .map(r => `${r.querySelector('.set-row-name').textContent}: ${r.querySelector('.set-row-ctl').textContent}`)), ['New chat: ⇧⌘O', 'Copy the last reply: ⇧⌘;', 'Open Settings: ⌘,']);
+    // The Undo of a delete says its key as a Mac writes it.
+    assert.equal(await mac.evaluate(async () => { const t = await import('/app/ui/toast.js'); t.undoable('Skill deleted', () => {}, () => {}); const u = document.querySelector('#toast .toast-undo').title; t.endUndo(); return u; }), 'Undo (⌘Z)');
   } finally { await ctx.close(); }
 });
 
 // The list of shortcuts says Delete in the list of chats. The key of a Mac laptop that is called delete is the one that
-// goes back a letter (Backspace): on a chat, and on its ⋯, it asks to delete that chat as Delete does. In the box for a
-// new name it still takes away a letter.
-test('on a Mac the delete key on a chat in the list asks to delete that chat', async () => {
+// goes back a letter (Backspace): on a chat, and on its ⋯, it deletes that chat as Delete does, with Undo (it asked
+// first before UX-FEATURES; Undo keeps the chat as Cancel did). In the box for a new name it still takes away a letter.
+test('on a Mac the delete key on a chat in the list deletes that chat, with Undo', async () => {
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
     const mac = await macPage(ctx);
     await mac.evaluate(() => { const sl = window.__sl, now = Date.now();
       sl.app.chats.push({ id: 'mac-chat', title: 'Test chat', pinned: false, createdAt: now, updatedAt: now, messages: [] }); sl.saveChats(); sl.renderAll(); });
-    const asked = async () => { await mac.waitForSelector('#confirm[open]', { timeout: 3000 }).catch(() => {});
-      const q = await mac.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent);
-      if (q) { await mac.click('#cfNo'); await mac.waitForFunction(() => !document.getElementById('confirm').open); }
-      return q;
+    const deleted = async () => { await mac.waitForSelector('#toast.is-on .toast-undo', { timeout: 3000 }).catch(() => {});
+      const said = await mac.evaluate(() => { const t = document.querySelector('#toast.is-on .toast-text'); return t && t.textContent; });
+      const gone = await mac.evaluate(() => !window.__sl.app.chats.some(c => c.id === 'mac-chat'));
+      if (said) await mac.click('#toast .toast-undo');
+      return said && gone && 'deleted';
     };
     for (const at of ['[data-key="chat:mac-chat"]', '[data-key="chat-more:mac-chat"]']) {
       await mac.focus(at); await mac.keyboard.press('Backspace');
-      assert.equal(await asked(), 'Delete this chat?', at);
+      assert.equal(await deleted(), 'deleted', at);
+      assert.equal(await mac.evaluate(() => document.getElementById('confirm').open), false, 'no question');
     }
-    assert.equal(await mac.evaluate(() => window.__sl.app.chats.some(c => c.id === 'mac-chat')), true);       // Cancel keeps it
+    assert.equal(await mac.evaluate(() => window.__sl.app.chats.some(c => c.id === 'mac-chat')), true);       // Undo keeps it
     await mac.focus('[data-key="chat:mac-chat"]'); await mac.keyboard.press('F2'); await mac.waitForSelector('.chat-rename');
     await mac.focus('.chat-rename'); await mac.keyboard.press('End'); await mac.keyboard.press('Backspace');
     assert.equal(await mac.inputValue('.chat-rename'), 'Test cha');
-    assert.equal(await mac.evaluate(() => document.getElementById('confirm').open), false);
+    assert.equal(await mac.evaluate(() => document.getElementById('confirm').open || document.getElementById('toast').classList.contains('is-undo')), false);
     await mac.keyboard.press('Escape');
   } finally { await ctx.close(); }
 });
@@ -712,7 +736,9 @@ test('the editors of a skill, a prompt and a connector save and delete it as the
     assert.deepEqual(await S(() => window.__sl.S.skills.map(k => `${k.name}: ${k.instructions}`)), ['Alpha: Say A.', 'Beta: Say B, and nothing else.']);
     await edit('Skills', 'Edit a skill', 'Beta');
     assert.equal(await pullBack('skills'), true);
-    await page.click('#edDelete'); await question(); await page.click('#cfYes'); await editorClosed();
+    // Delete no longer asks; Close message makes the delete, so that no Undo waits through the rest of the test.
+    await toastAfter('Skill deleted', () => page.click('#edDelete')); await editorClosed();
+    await closeToast();
     assert.deepEqual(await S(() => window.__sl.S.skills.map(k => k.name)), ['Alpha']);
 
     await edit('Prompts and commands', 'Edit a prompt', '/email');

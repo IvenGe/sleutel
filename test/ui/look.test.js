@@ -592,16 +592,17 @@ test('confirmDialog: danger makes the button red, alt resolves alt, Esc resolves
   await page.click('#cfYes');
   await page.waitForFunction(() => window.__second === true);
 
-  // The chat menu's Delete asks with a red button, and Cancel keeps the chat.
+  // The chat menu's Delete is red, and since UX-FEATURES it asks nothing: the chat goes at once, and Undo in the toast
+  // keeps it, as Cancel of the question did.
   await chatOpen(ui);
   const title = await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent);
   await page.locator('#chatList .chat-item.is-active .chat-more').click();
-  await page.getByRole('menuitem', { name: /^Delete/ }).click();
-  await asked();
-  s = await state();
-  assert.deepEqual([s.yes, s.red, s.focus], ['Delete chat', true, 'cfNo']);
-  await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.getElementById('confirm').open);
+  const del = page.getByRole('menuitem', { name: /^Delete/ });
+  assert.equal(await del.evaluate(b => b.classList.contains('is-danger')), true);
+  await del.click();
+  await page.waitForSelector('#toast.is-on .toast-undo');
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+  await page.click('#toast .toast-undo');
   assert.equal(await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent), title);
 });
 

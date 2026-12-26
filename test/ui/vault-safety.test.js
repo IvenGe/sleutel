@@ -870,10 +870,11 @@ test('what the pages of Settings showed, and how many there were, is in no eleme
   assert.deepEqual({ countedAfterLockNow, countedAfterRelock }, { countedAfterLockNow: [], countedAfterRelock: [] }, 'locked, no heading says how many');
 });
 
-// A question and an editor that were closed keep what they showed last, out of sight: the fact of Delete this memory?,
-// the name of Remove connector, the text of a memory and the name and address of a connector in their fields. While
-// Sleutel is locked none of it is in the page.
-test('a question and an editor that were cancelled leave nothing of a memory or a connector in the page while Sleutel is locked', async () => {
+// An editor that was closed keeps what it showed last, out of sight: the text of a memory and the name and address of a
+// connector in their fields; so did the question that Delete and Remove asked before (they go at once now, with Undo in
+// the toast, which is undone here in place of the Cancel of that question). While Sleutel is locked none of it is in the
+// page.
+test('an editor that was cancelled and a delete that was undone leave nothing of a memory or a connector in the page while Sleutel is locked', async () => {
   const id = 'zq-asked', W = { fact: id + '-remembered-fact', connector: 'zqaskedconnector', address: id + '-secret-path' }, marks = Object.values(W);
   const memoryWas = await b.sl(() => window.__sl.S.memory.on);
   await b.sl(([w, id]) => {
@@ -883,24 +884,27 @@ test('a question and an editor that were cancelled leave nothing of a memory or 
     window.__sl.saveSettings();
   }, [W, id]);
   const p = b.page, cancelled = async (dialog, button) => { await p.waitForSelector(`#${dialog}[open]`); await p.click(button); await p.waitForFunction(d => !document.getElementById(d).open, dialog); };
+  const undone = async () => { await p.waitForSelector('#toast.is-on .toast-undo'); await p.click('#toast .toast-undo'); await p.waitForFunction(() => !document.getElementById('toast').classList.contains('is-on')); };
   const steps = {
-    // Settings › Personalization: Edit of the fact, then Cancel; Delete, then Cancel.
+    // Settings › Personalization: Edit of the fact, then Cancel; Delete, then Undo.
     async memory() {
       await b.sl(() => window.__sl.openSettingsTab('personal'));
       const fact = p.locator('#setMemory .mem-row', { hasText: W.fact });
       await fact.getByRole('button', { name: 'Edit ' + W.fact, exact: true }).click();
       await cancelled('editor', '#edCancel');
       await fact.getByRole('button', { name: 'Delete ' + W.fact, exact: true }).click();
-      await cancelled('confirm', '#cfNo');
+      await undone();
+      await fact.waitFor();
     },
-    // Settings › Tools: Edit of the connector, then Cancel; Remove, then Cancel.
+    // Settings › Tools: Edit of the connector, then Cancel; Remove, then Undo.
     async connector() {
       await b.sl(() => window.__sl.openSettingsTab('tools'));
       const options = () => p.getByRole('button', { name: 'Options for ' + W.connector, exact: true }).click();
       await options(); await p.getByRole('menuitem', { name: 'Edit', exact: true }).click();
       await cancelled('editor', '#edCancel');
       await options(); await p.getByRole('menuitem', { name: 'Remove', exact: true }).click();
-      await cancelled('confirm', '#cfNo');
+      await undone();
+      await p.getByRole('button', { name: 'Options for ' + W.connector, exact: true }).waitFor();
     },
   };
   // What of them stands anywhere in the page: in an element, its text or an attribute, or in the value of a field.

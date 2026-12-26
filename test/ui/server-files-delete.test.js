@@ -79,9 +79,10 @@ async function chatWithPicture(p, u, say) {
   await until('the reference on the server', async () => JSON.stringify((await onServer(id)) || '').includes(s.fid), 30000);
   return { id, s };
 }
-// Delete in the menu of the open chat (its title above the conversation), and Delete chat in the question.
+// Delete in the menu of the open chat (its title above the conversation), and Close of the toast that offers Undo, which
+// makes the delete (since UX-FEATURES there is no question: Close takes the place of Delete chat in it).
 async function deleteOpen(p) {
-  await p.click('#topTitleBtn'); await p.click('.menu button:has-text("Delete")'); await p.click('#cfYes');
+  await p.click('#topTitleBtn'); await p.click('.menu button:has-text("Delete")'); await p.click('#toast .toast-x');
   await p.waitForFunction(() => !document.getElementById('confirm').open);
 }
 

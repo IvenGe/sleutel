@@ -15,7 +15,7 @@ import { closeTo } from '../ui/dialog.js';
 import { openChat } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
 import { kbHeld } from './kb.js';
-import { chatsDeleted, dayOf, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
+import { dayOf, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown, which draws its own sections.
 export const storageSettings = { box: 'setStorage', fill: fillStorage };
@@ -195,7 +195,6 @@ async function remove(id, box) {
   const at = placeIn(box, id);
   await deleteEntry(c, linksNote(id)).run();
   if (byId(id)) return;
-  chatsDeleted([id]);
   await again(box, at);
 }
 

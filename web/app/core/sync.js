@@ -216,7 +216,10 @@ const busy = id => chatBusy(id);
 // refusedNow: the chats whose fetch by ids= the server refused in this round (an error of its own: a record it cannot read
 // fails the request). They stay on the fetch list, and are asked for again in the next round.
 const refusedNow = new Set();
-const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id);
+// So is a chat that a delete waiting for its Undo changed (core/app.js holdChat, why 'undo': the chats of a deleted
+// project, features/projects.js): until the delete is made or undone, nothing of it goes up.
+const undoHeld = id => [...app.busy].some(b => b.id === id && b.why === 'undo');
+const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id) || undoHeld(id);
 // The chats on the fetch list that can be taken now: a busy one stays on it until it is free, and one whose fetch the
 // server refused until the next round.
 const fetchable = () => [...wanted].filter(id => !busy(id) && !refusedNow.has(id));
@@ -1104,6 +1107,53 @@ const lockWord = (seen, tag) => (seen === tag ? '' : !seen ? 'on' : !tag ? 'off'
 const carriedOf = kind => [...carried.values()].filter(x => x.kind === kind);
 const forgetCarried = () => { for (const pid of Array.isArray(meta.legacyDone) ? meta.legacyDone : []) carried.delete(pid); };
 const accept = pid => { meta.legacyDone = [...new Set([...(Array.isArray(meta.legacyDone) ? meta.legacyDone : []), pid])]; };
+// A delete of an item of the settings or the projects that waits for its Undo (ui/toast.js undoable: a skill, a prompt, a
+// connector, a remembered fact, a project): nothing of it reaches the server until it is made, and an Undo sends nothing,
+// as the settings sign again as the server has them. It holds nothing else back: a push meanwhile sends what else
+// changed, with the item still in its place. where: where the item was, { path, at, item }: path the keys of its list in
+// the settings ('skills', or 'memory' then 'items'; for the projects none, the list itself), at its index there. Gives
+// the release, which works once; when the last hold of a kind goes (the Undo, or the delete made) a round is asked for.
+// Without where nothing of that kind goes until the release.
+const docsHeld = new Map();          // 'settings' | 'projects' -> [{ where }]
+function holdDoc(kind, where = null) {
+  if (kind !== 'settings' && kind !== 'projects') return () => {};
+  const h = { where: isObj(where) && (kind === 'projects' || (Array.isArray(where.path) && where.path.length)) ? where : null };
+  docsHeld.set(kind, [...(docsHeld.get(kind) || []), h]);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const left = (docsHeld.get(kind) || []).filter(x => x !== h);
+    if (left.length) docsHeld.set(kind, left);
+    else { docsHeld.delete(kind); schedule(); }
+  };
+}
+// While a delete waits for its Undo (holdDoc), the settings or projects that go up are made with the item still in its
+// place: the holder's fields (S for the settings, app for the projects) are put as they were before the delete for the
+// moment the doc is signed and read for the wire (wire.js reads them before it waits for anything), and given back
+// before any other code runs. A field is put back as a new object, so that what was read keeps the item.
+function asHeld(kind, read) {
+  const holds = docsHeld.get(kind);
+  if (!holds) return read();
+  const holder = kind === 'settings' ? S : app, was = {};
+  try {
+    for (const h of holds) {
+      const [top, ...path] = kind === 'settings' ? h.where.path : ['projects', ...(h.where.path || [])];
+      if (!own(was, top)) put(was, top, holder[top]);
+      holder[top] = backAt(holder[top], path, h.where);
+    }
+    return read();
+  } finally { for (const k of Object.keys(was)) holder[k] = was[k]; }
+}
+// The list at path in v, with item back at its index (or at the end of a list that got shorter), unless an item with its
+// id is there already (another device's copy brought it back, or it never went).
+function backAt(v, path, { at: i, item }) {
+  if (path.length) return { ...(isObj(v) ? v : {}), [path[0]]: backAt(isObj(v) ? v[path[0]] : undefined, path.slice(1), { at: i, item }) };
+  const list = Array.isArray(v) ? v : [];
+  if (list.some(x => isObj(x) && isObj(item) && x.id === item.id)) return list;
+  const n = Math.max(0, Math.min(Number.isInteger(i) ? i : list.length, list.length));
+  return [...list.slice(0, n), item, ...list.slice(n)];
+}
 // The steps of push for the settings and the projects (3.3, 5.12): each goes up labelled when its signature is not the
 // one the notes keep, on the revision this device last had of it (setRev, projRev; 0 for the first save), and through
 // p1AfterPush with the answer. A conflict (another device saved in between) is fetched, merged and sent again on the
@@ -1113,12 +1163,19 @@ const accept = pid => { meta.legacyDone = [...new Set([...(Array.isArray(meta.le
 async function sendDoc(kind) {
   const settings = kind === 'settings';
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), view = settings ? syncedSettings(S) : app.projects, sig = signature(tag, view);
+    // A hold that cannot say where its item was keeps the whole doc here until its release.
+    if ((docsHeld.get(kind) || []).some(h => !h.where)) return true;
+    let tag, view, sig, ids, sent, wired;
+    asHeld(kind, () => {
+      tag = lockTag(S); view = settings ? syncedSettings(S) : app.projects; sig = signature(tag, view);
+      if (sig === (settings ? meta.set : meta.proj)) return;
+      ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
+      sent = settings ? (({ passwords: _p, ...v }) => copyOf(v))(view) : copyOf(view);      // what goes up, as it was signed
+      wired = settings ? wireSettings() : wireProjects();       // made from the settings as they were signed above
+    });
     if (sig === (settings ? meta.set : meta.proj)) return true;
     const base = Number.isFinite(meta[settings ? 'setRev' : 'projRev']) ? meta[settings ? 'setRev' : 'projRev'] : 0, word = settings ? lockWord(meta.lockSeen, tag) : '';
-    const ids = settings ? listIds(view, SETTINGS_SCHEMA) : listIds({ projects: view }, PROJECTS_SCHEMA);
-    const sent = settings ? (({ passwords: _p, ...v }) => copyOf(v))(view) : copyOf(view);      // what goes up, as it was signed
-    const data = await (settings ? wireSettings() : wireProjects());     // made from the settings as they were signed above
+    const data = await wired;
     if (paused() || lockTag(S) !== tag) return false;                        // locked, or the lock changed, while sealing: nothing goes
     const answer = await answerOf('PUT', '/' + kind, { pv: 1, tab: TAB, base, data, ...(word ? { lock: word } : {}) });
     const a = p1AfterPush(meta, { kind, base, sig, ...(settings ? { fp: tag } : {}), carried: carriedOf(kind) }, answer, Date.now());
@@ -1161,7 +1218,7 @@ async function pushChats() {
   // be read here) stays out of the puts (p1Push), and the other chats and the deletes still go.
   const askedFor = new Set();
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
+    const tag = lockTag(S), p = p1Push(app.chats, notesToPush(), limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     const need = p.needIds.filter(id => !askedFor.has(id));
     if (need.length) { for (const id of need) { wanted.add(id); askedFor.add(id); } if (!(await fetchAll())) return false; continue; }
@@ -1294,6 +1351,8 @@ async function resume() { keptHere(); if (on) await pull(); emit('unlocked'); }
 // (ui/events.js): count is null when it cannot be made (locked: the chats cannot be read). remove: the person chose to
 // sign out all the same, which forgets what was not sent with the rest (local-copy-dropped-unsynced).
 async function signOut({ remove = false } = {}) {
+  // A delete that waits for its Undo is made by now (the question before Sign out ended it): none holds the push back.
+  docsHeld.clear(); delHeld.clear();
   if (!remove && ACCT) {
     if (on && !paused()) await Promise.race([push().catch(() => {}), new Promise(r => setTimeout(r, 20000))]);
     const ask = unsentHere();
@@ -1340,6 +1399,47 @@ function deleted(ids) {
   }
   app.chats = app.chats.filter(c => !gone.has(c.id));
   emit('sync-counts-changed');
+}
+// A chat delete that waits for its Undo (ui/chat-menu.js, ui/toast.js undoable): deleted() made it here at once, and its
+// note in meta.del is written, so that a page closed or killed meanwhile makes it at the next load; but the push leaves it
+// out (notesToPush) until the release that holdDelete gives (once; it asks for a round). noted: the notes hold a delete
+// for it to send (a chat the server has); a chat without an account, a private one or one that never reached the server
+// has none.
+const delHeld = new Map();           // id -> { noted }
+function holdDelete(id) {
+  const h = { noted: own(meta.del, id) };
+  delHeld.set(id, h);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    if (delHeld.get(id) === h) delHeld.delete(id);
+    schedule();
+  };
+}
+// The notes as the push reads them: the deletes that wait for their Undo are not among them. The ids are data (put).
+function notesToPush() {
+  if (!delHeld.size) return meta;
+  const del = {};
+  for (const id of Object.keys(meta.del)) if (!delHeld.has(id)) put(del, id, meta.del[id]);
+  return { ...meta, del };
+}
+// The Undo of a chat delete that waited (holdDelete): the delete is not made. False when it was made elsewhere meanwhile:
+// a tombstone of another device's delete was taken (takeTomb), which took the note out of meta.del; the chat then stays
+// deleted. Otherwise the note goes and the chat is fetched again (wanted), so that what another device wrote into it
+// meanwhile, which the pulls passed over while it was deleted here, is merged in; gives true. That fetch is kept in the
+// notes as well (meta.back, until the server's answer for it is taken), as for a chat that comes back changed after its
+// delete: an Undo made offline, or a page closed before the fetch was answered, asks for it again at the next load, as
+// the pulls are past that copy by then.
+function undelete(id) {
+  const h = delHeld.get(id);
+  if (h && h.noted && !own(meta.del, id)) return false;
+  removed.delete(id);
+  if (!own(meta.del, id)) return true;
+  delete meta.del[id];
+  if (on) { wanted.add(id); put(meta.back, id, Number.isFinite(at(meta.rev, id)) ? meta.rev[id] : 0); }
+  saveMeta(); emit('sync-counts-changed'); schedule();
+  return true;
 }
 
 // What the status line is made of (5.11 with P1's counts, 5.12; core/sync-status.js statusOf makes the line of it). What is
@@ -1581,7 +1681,10 @@ function labelled(method, path, body, signal) {
 // confirmAddresses: the person confirmed the addresses this device took without the passphrase vouching for them.
 // signOut: a round, then this device forgets the account, or says what is not on the server yet ({count, reason});
 // unsent: that, without the round (null when nothing); signIn: the start once more, after a sign-in that could not finish.
-export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on,
+// holdDoc: a delete of an item of the settings or the projects waits for its Undo: what goes up keeps the item in its
+// place until the release it gives (ui/toast.js undoable). holdDelete and undelete: the same for a chat that deleted()
+// took out, whose delete goes up only once its release comes, and undelete is its Undo (false: deleted elsewhere too).
+export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc, holdDelete, undelete,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.

@@ -21,8 +21,10 @@ export const app = {
 
 // A chat is busy (SYNC-DESIGN 5.7) while a reply streams into it (app.streaming) and while one of these holds it: 'edit'
 // a question of it is being edited (ui/versions.js), 'plan' its plan editor is open (features/plan.js), 'compare' a
-// compared answer is on its way (features/compare.js), 'title' its title is being made (chat/send.js). What another
-// device wrote of a busy chat waits (core/sync.js), so that nothing takes the place of the chat that is being worked on.
+// compared answer is on its way (features/compare.js), 'title' its title is being made (chat/send.js), 'undo' a delete
+// that can still be undone changed it (features/projects.js: the chats of a deleted project), which also keeps it from
+// going up until the delete is made or undone (core/sync.js holdsBack). What another device wrote of a busy chat waits
+// (core/sync.js), so that nothing takes the place of the chat that is being worked on.
 export const chatBusy = id => (!!app.streaming && app.streaming.chatId === id) || [...app.busy].some(b => b.id === id);
 // Holds the chat with this id for one reason, and gives the function that lets it go (once; again does nothing). When the
 // last reason of the chat ends, 'chat-idle' is told with its id: what waited for it is taken in then (core/sync.js). The

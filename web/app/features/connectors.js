@@ -1,17 +1,16 @@
 // Connectors: remote MCP servers that give the model tools.
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
-import { ACCT } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { saveSettings } from '../core/save.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { toast, undoable } from '../ui/toast.js';
 import { hostOf } from '../ui/steps.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
 import { sectionHead, settingList, switchEl } from '../ui/controls.js';
-import { refreshPart } from '../ui/settings-pages.js';
+import { pageWith, refreshPart, refreshTab, setTab } from '../ui/settings-pages.js';
 import { dropUndo, noteKept, saveSetting } from '../ui/settings-save.js';
 import { toolsWhy } from './web.js';
 
@@ -22,10 +21,10 @@ const find = c => S.connectors.find(same(c));
 const GONE = 'This connector was removed meanwhile.';
 const BOX = 'setConnectors';
 const WORKS = 'Work with Anthropic and OpenAI models.';
-const everywhere = () => SYNC.on() || ACCT ? ', on all your devices' : '';
 
-// After a connector was added, changed or removed. In Settings, as in every list there, that is saved as it is, without
-// Undo, and an Undo still offered for an earlier change goes (it may be about this connector); the list is drawn anew.
+// After a connector was added, changed or removed, or put back by the Undo of its removal. In Settings, as in every list
+// there, that is saved as it is, and the Undo the foot still offers for an earlier change goes (it may be about this
+// connector); a removal has its own Undo, in the toast. The list is drawn anew.
 function changed() {
   renderModes();
   if (!$('settings').open) { saveSettings(); return Promise.resolve(); }
@@ -49,16 +48,26 @@ export function editConnector(c) {
       changed(); toast('Connector saved');
     } });
 }
-// Remove asks first, as its access token goes with it. No keeps the connector, and the editor it was asked from stays
-// open with what was typed in it. In Settings the focus then goes to the connector that takes its place in the list, or
-// the one before, or else to Add connector.
-async function removeConnector(c) {
+// Remove takes the connector out at once, its access token with it, and the toast offers Undo (ui/toast.js), which puts
+// it back in its place, token and all; the editor it came from closes. Until the removal is made (its Undo is over) the
+// settings that go to the server keep it (SYNC.holdDoc). In Settings the focus goes to the connector that takes its
+// place in the list, or the one before, or else to Add connector; after Undo to the connector's own ⋯.
+function removeConnector(c) {
   const x = find(c); if (!x) { refreshPart(BOX); return GONE; }
-  if (!(await confirmDialog(`Remove connector “${x.name}”?`, `It is removed${x.token ? ' with its access token' : ''}${everywhere()}. Chats can no longer use its tools.`, 'Remove connector'))) return false;
-  const at = S.connectors.findIndex(same(c)); if (at < 0) return GONE;
-  S.connectors.splice(at, 1);
-  if ($('settings').open) keepFocus(homeOf(S.connectors[at] || S.connectors[at - 1]));
-  changed(); toast('Connector removed');
+  let at = -1, release = () => {};
+  undoable('Connector removed', () => {
+    at = S.connectors.indexOf(x);
+    release = SYNC.holdDoc('settings', { path: ['connectors'], at, item: x });
+    S.connectors.splice(at, 1);
+    if ($('settings').open) keepFocus(homeOf(S.connectors[at] || S.connectors[at - 1]));
+    changed();
+  }, () => {
+    if (!S.connectors.some(same(x))) S.connectors.splice(Math.min(at, S.connectors.length), 0, x);
+    if ($('settings').open) keepFocus(homeOf(x));
+    const drawn = changed(); release();
+    // Undo can come after a Remove in Passwords & keys, whose Replace opens this editor too: that page shows it again.
+    return $('settings').open && setTab !== pageWith(BOX) ? refreshTab() : drawn;
+  }, () => release());
 }
 // The line of the + menu that opens the list of connectors. It says how many are on.
 export const connectorsEntry = () => { const n = S.connectors.filter(k => k.on).length; return { label: 'Connectors', icon: I.plug, right: n ? `${n} on` : '', menu: true, run: openConnectorsMenu }; };

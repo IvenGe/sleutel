@@ -13,7 +13,7 @@ import { dropAllPasswords, itemCount } from '../core/passwords.js';
 import { writeChatsLocal, writeProjectsLocal } from '../core/local.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { confirmDialog, toast } from './toast.js';
+import { confirmDialog, endUndo, toast } from './toast.js';
 import { afterOpenQuestion } from './syncstate.js';
 import { paintUser } from './theme.js';
 import { ensureModel, refreshModels } from '../chat/models.js';
@@ -312,6 +312,9 @@ async function lockNow() {
   // that comes after the lock changes nothing here (core/sync.js routeJob).
   if (routing) await Promise.race([routing.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   if (lockState() !== 'on') { paintLock(); return; }
+  // A delete that waits for its Undo is made first, while unlocked: what it takes along (the names the mask found in the
+  // deleted text) goes from the settings before they are sealed (ui/toast.js).
+  endUndo();
   stopIdle();
   const stored = await lockVault();
   // Not stored, and the key back (core/vault.js): Sleutel stays unlocked, and a round that met the key gone goes on. A

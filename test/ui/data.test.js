@@ -19,7 +19,12 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 /* ================= what the tests share ================= */
 
 const seen = (what, fn, arg, ms = 15000) => page.waitForFunction(fn, arg, { timeout: ms }).catch(() => { throw new Error(`waited ${ms / 1000} s for ${what}`); });
-const toast = re => seen(`the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test(t.textContent); }, [re.source, re.flags]);
+// A toast with buttons (Undo and Close message after a delete) has its words in .toast-text.
+const toast = re => seen(`the message ${re}`, ([s, f]) => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && new RegExp(s, f).test((t.querySelector('.toast-text') || t).textContent); }, [re.source, re.flags]);
+const toastText = () => page.evaluate(() => { const t = document.getElementById('toast'); return (t.querySelector('.toast-text') || t).textContent; });
+// The buttons of the toast after a delete: Undo puts the chat back, Close message makes the delete.
+const undo = () => page.click('#toast .toast-undo');
+const closeToast = () => page.click('#toast .toast-x');
 // The question the page asks before it goes ahead: title, text and the button that goes ahead.
 async function question() {
   await page.waitForSelector('#confirm[open]');
@@ -101,7 +106,7 @@ async function gone(link) {
 
 /* ================= archived chats ================= */
 
-test('Archived chats: open one, move it out, delete one after a question', async () => {
+test('Archived chats: open one, move it out, delete one with Undo', async () => {
   await chats([chat('c-trip', 'Trip plan', { archived: true, archivedAt: MARCH_3 }), chat('c-notes', 'Old notes', { archived: true, updatedAt: MARCH_3 - 864e5 }), chat('c-live', 'Kept going')]);
   await settings('data');
   assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
@@ -128,13 +133,16 @@ test('Archived chats: open one, move it out, delete one after a question', async
   assert.deepEqual(await kept(), [{ title: 'Trip plan', archived: false, pinned: false }, { title: 'Old notes', archived: true, pinned: false }, { title: 'Kept going', archived: false, pinned: false }]);
   assert.equal(await page.locator('#chatList .chat-more[aria-label="Options for Trip plan"]').count(), 1);
 
-  // Delete asks first, as in the menu of the chat; Cancel keeps it.
-  await options('setArchived', 'Old notes', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Old notes” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
-  await answer(false);
+  // Changed on purpose (UX-FEATURES): Delete goes at once, as in the menu of the chat, and the toast offers Undo, which
+  // keeps it as the question's Cancel did; the list follows. Close makes the delete.
+  await options('setArchived', 'Old notes', 'Delete'); await toast(/^Chat deleted$/);
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'no question');
+  await undo();
+  await seen('the chat back in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
   assert.deepEqual(await rows('setArchived'), [['Old notes', 'last used on 2 March']]);
-  await options('setArchived', 'Old notes', 'Delete'); await question(); await answer(true);
-  await toast(/^Chat deleted$/);
+  await options('setArchived', 'Old notes', 'Delete'); await toast(/^Chat deleted$/);
+  await seen('the empty list', () => !document.querySelector('#setArchived .pn-row'));
+  await closeToast();
   await seen('the empty list', () => !document.querySelector('#setArchived .pn-row'));
   assert.equal(await page.textContent('#setArchived .list-empty'), 'No archived chats. Archive one from its menu in the sidebar (⋯ › Archive).');
   assert.equal(await heading('ss-setArchived'), 'Archived chats');
@@ -159,8 +167,9 @@ test('Archived chats: after a row leaves, the focus goes at once to the row in i
     assert.deepEqual(await focusIn('setArchived'), ['Plum three', 'Open']);
     assert.equal(await page.inputValue('#setArchived .list-search input'), 'plum');
     assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Plum one', 'Plum three']);
-    // The last row that matches leaves: the focus goes to the row before it.
-    await options('setArchived', 'Plum three', 'Delete'); await question(); await answer(true);
+    // The last row that matches leaves: the focus goes to the row before it. (No question since UX-FEATURES: the delete
+    // is made when the next toast, Chat back in the list, takes the place of its Undo.)
+    await options('setArchived', 'Plum three', 'Delete'); await toast(/^Chat deleted$/);
     await seen('the focus on the row before', () => !!document.activeElement.closest('#setArchived .pn-row[data-key="c-arc-0"]'));
     assert.deepEqual(await focusIn('setArchived'), ['Plum one', 'Open']);
     assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Plum one']);
@@ -443,14 +452,15 @@ test('A shared chat deleted from Archived chats or Storage takes its links along
   const [archLink, bigLink1, bigLink2, keepLink] = [await share('c-del-arch', 'Archived and shared'), await share('c-del-big', 'Big and shared'), await share('c-del-big', 'Big and shared'), await share('c-del-keep', 'Kept and shared')];
   await settings('data');
   assert.equal(await heading('ss-setShares'), 'Shared links (4)');
-  // The link leaves the list of links at once. The server takes it back once the delete reaches it, with the push
-  // that follows the delete, which waits here: a list of links drawn anew meanwhile, from the server's list that
-  // still has the link, leaves it out all the same.
+  // The link leaves the list of links once the delete is made (since UX-FEATURES: the toast offers Undo, and is closed
+  // here). The server takes it back once the delete reaches it, with the push that follows the delete, which waits here:
+  // a list of links drawn anew meanwhile, from the server's list that still has the link, leaves it out all the same.
   const pushes = []; await page.route(/\/api\/batch$/, r => { pushes.push(r); });
   try {
     await options('setArchived', 'Archived and shared', 'Delete');
-    assert.equal((await question()).title, 'Delete this chat?');
-    await answer(true); await toast(/^Chat deleted$/);
+    await toast(/^Chat deleted\. Its shared link stops working too\.$/);
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'no question');
+    await closeToast();
     await seen('the link to leave the list', () => document.querySelectorAll('#setShares .pn-row').length === 3);
     assert.equal(await heading('ss-setShares'), 'Shared links (3)');
     assert.deepEqual((await rows('setShares')).map(([name]) => name), ['Kept and shared', 'Big and shared', 'Big and shared']);
@@ -464,7 +474,7 @@ test('A shared chat deleted from Archived chats or Storage takes its links along
   await gone(archLink);
 
   await settings('storage');
-  await options('setStorage', 'Big and shared', 'Delete'); await question(); await answer(true); await toast(/^Chat deleted$/);
+  await options('setStorage', 'Big and shared', 'Delete'); await toast(/^Chat deleted\. Its 2 shared links stop working too\.$/); await closeToast();
   await gone(bigLink1); await gone(bigLink2);
   assert.equal(await opens(keepLink), true, 'the link of another chat stays');
   await settings('data');
@@ -472,34 +482,36 @@ test('A shared chat deleted from Archived chats or Storage takes its links along
   await page.keyboard.press('Escape'); await closed();
 });
 
-test('The question of a delete from Archived chats or Storage says that the chat\'s links stop working', async () => {
+// Changed on purpose (UX-FEATURES): the question is gone; what it said of the links the toast of the delete says now, and
+// Undo keeps the chat as Cancel did.
+test('The toast of a delete from Archived chats or Storage says that the chat\'s links stop working', async () => {
   await chats([chat('c-ask-arch', 'Archived with a link', { archived: true, archivedAt: MARCH_3 }), chat('c-ask-big', 'Two links'), chat('c-ask-none', 'No link')]);
   await share('c-ask-arch', 'Archived with a link'); await share('c-ask-big', 'Two links'); await share('c-ask-big', 'Two links');
   await settings('data');
   await options('setArchived', 'Archived with a link', 'Delete');
-  const one = await question(); await answer(false);
+  await toast(/^Chat deleted/); const one = await toastText(); await undo();
   await settings('storage');
   await options('setStorage', 'Two links', 'Delete');
-  const two = await question(); await answer(false);
+  await toast(/^Chat deleted/); const two = await toastText(); await undo();
   await options('setStorage', 'No link', 'Delete');
-  const none = await question(); await answer(false);
+  await toast(/^Chat deleted/); const none = await toastText(); await undo();
   await page.keyboard.press('Escape'); await closed();
-  assert.deepEqual([one.text, two.text, none.text], [
-    '“Archived with a link” will be removed from all your devices. Its shared link stops working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
-    '“Two links” will be removed from all your devices. Its 2 shared links stop working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
-    '“No link” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.',
-  ]);
+  assert.deepEqual([one, two, none], ['Chat deleted. Its shared link stops working too.', 'Chat deleted. Its 2 shared links stop working too.', 'Chat deleted']);
+  assert.deepEqual((await kept()).map(c => c.title).sort(), ['Archived with a link', 'No link', 'Two links'], 'Undo kept every one');
 });
-test('The question of a delete from the menu of a chat in the sidebar says that its link stops working', async () => {
+// Changed on purpose (UX-FEATURES): the toast says it, in place of the question, and Undo keeps the chat as Cancel did.
+test('The toast of a delete from the menu of a chat in the sidebar says that its link stops working', async () => {
   await chats([chat('c-ask-side', 'Shared in the sidebar')]);
   await share('c-ask-side', 'Shared in the sidebar');
   await settings('data'); await page.keyboard.press('Escape'); await closed();          // the page learns of the link
   await page.locator('#chatList .chat-item').filter({ has: page.locator('[aria-label="Options for Shared in the sidebar"]') }).hover();
   await options('chatList', 'Shared in the sidebar', 'Delete');
-  const asked = await question(); await answer(false);
-  assert.equal(asked.text, '“Shared in the sidebar” will be removed from all your devices. Its shared link stops working too. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.');
+  await toast(/^Chat deleted/); const said = await toastText(); await undo();
+  assert.equal(said, 'Chat deleted. Its shared link stops working too.');
+  assert.deepEqual((await kept()).map(c => c.title), ['Shared in the sidebar']);
 });
-test('A shared chat deleted from its menu in the sidebar leaves the list of links at once, as the question said', async () => {
+// Changed on purpose (UX-FEATURES): the link leaves the list once the delete is made, here when the toast is closed.
+test('A shared chat deleted from its menu in the sidebar leaves the list of links once the delete is made, as its toast said', async () => {
   await chats([chat('c-side-del', 'Deleted in the sidebar'), chat('c-side-keep', 'Kept in the sidebar')]);
   const link = await share('c-side-del', 'Deleted in the sidebar');
   await settings('data'); assert.equal(await heading('ss-setShares'), 'Shared links (1)');
@@ -508,8 +520,8 @@ test('A shared chat deleted from its menu in the sidebar leaves the list of link
   const pushes = []; await page.route(/\/api\/batch$/, r => { pushes.push(r); });
   try {
     await page.locator('#chatList .chat-item').filter({ has: page.locator('[aria-label="Options for Deleted in the sidebar"]') }).hover();
-    await options('chatList', 'Deleted in the sidebar', 'Delete'); await question(); await answer(true);
-    await toast(/^Chat deleted$/);
+    await options('chatList', 'Deleted in the sidebar', 'Delete');
+    await toast(/^Chat deleted\. Its shared link stops working too\.$/); await closeToast();
     await settings('data');
     assert.equal(await opens(link), true, 'the server has not heard of the delete yet');
     assert.equal(await heading('ss-setShares'), 'Shared links');
@@ -656,9 +668,9 @@ test('Storage shows what this browser keeps, and Ask the browser', async () => {
   await options('setStorage', 'Trip plan', 'Download as Markdown'); await toast(/^Chat downloaded$/);
   const md = await got;
   assert.equal(md.suggestedFilename(), 'trip-plan.md'); assert.match(fs.readFileSync(await md.path(), 'utf8'), /All about Trip plan/);
+  // No question since UX-FEATURES: the toast with Undo, and Close makes the delete.
   await options('setStorage', 'Small talk', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Small talk” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
-  await answer(true); await toast(/^Chat deleted$/);
+  await toast(/^Chat deleted$/); await closeToast();
   await seen('the list without the chat', () => document.querySelectorAll('#setStorage .pn-row').length === 2);
   assert.match((await setRows('section:has(> .set-section-head #ss-storParts)'))[0][1], /^\d+ KB · 2 chats$/);
 

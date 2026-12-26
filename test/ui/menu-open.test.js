@@ -445,12 +445,13 @@ test('after a pick the focus goes back to the button of the menu, or on to what 
   assert.equal(await page.evaluate(async () => (await import('/app/ui/menu.js')).lastAnchor().id), 'attach');
   await page.click('#setClose'); await page.waitForFunction(() => !document.querySelector('#settings').open);
   await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'attach');
-  // The question before a chat is deleted: Cancel gives the focus back to the ⋯ of that chat.
+  // A chat deleted from its ⋯ goes at once since UX-FEATURES, with Undo in the toast in place of the question: Undo gives
+  // the focus back to the ⋯ of that chat, as Cancel of the question did.
   await chat('Hazelnuts');
   const more = page.locator('#chatList .chat-more[aria-label="Options for Hazelnuts"]');
-  await more.hover(); await more.click(); await pick('Delete'); await page.waitForSelector('#confirm[open]');
-  assert.equal(await focused(), 'cfNo');
-  await page.click('#cfNo'); await page.waitForFunction(() => !document.getElementById('confirm').open);
+  await more.hover(); await more.click(); await pick('Delete'); await page.waitForSelector('#toast.is-on .toast-undo');
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+  await page.click('#toast .toast-undo');
   await page.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Options for Hazelnuts');
   // A line that puts the focus somewhere itself keeps it there: Rename, in the name of the chat.
   await more.hover(); await more.click(); await pick('Rename');
