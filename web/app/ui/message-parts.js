@@ -141,7 +141,15 @@ export const downloadReply = ({ chat, i, text }) => {
 };
 export const branchFrom = ({ chat, i, text }) => text
   && actButton({ icon: I.branch, title: 'Branch: continue from this reply in a new chat', label: 'Branch from here', run: () => branchChat(chat, i) });
-export const retryReply = ({ chat, isLast }) => isLast && actButton({ icon: I.retry, text: 'Retry', run: () => retry(chat) });
+// Retry writes the reply again from the start (chat/send.js retry), and the commands it asks for run again: no retry of
+// Sleutel's own does that (a round is asked again only before its commands ran). Under a reply that ran a command, on
+// any computer or paired device, the title and the name for a screen reader say so. A command ran when its step came
+// back with what it printed, or was stopped while it ran (it may have run in part); one that was skipped, refused or
+// never reached its computer did not, nor did a setup that failed before it.
+const ranCommand = st => !!st && st.t === 'cmd' && ((typeof st.output === 'string' && !st.error) || !!st.stopped);
+const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
+export const retryReply = ({ chat, m, isLast }) => isLast && actButton({ icon: I.retry, text: 'Retry', run: () => retry(chat),
+  ...((m.steps || []).some(ranCommand) ? { title: RETRY_AGAIN, label: RETRY_AGAIN } : {}) });
 // What core/providers.js knows of the service that wrote reply m; a reply that does not say which one is Anthropic's.
 const serviceOf = m => PROVIDERS[m.provider || 'anthropic'] || {};
 // Which model answered, and what it took. A model on the user's own computer is free, so its note is shown even when

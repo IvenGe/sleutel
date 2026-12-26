@@ -203,6 +203,47 @@ test('a round that ran a tool of a connector is not asked again', async () => {
   assert.match(r.error, /^The connection to Anthropic dropped while the reply was being written \(after \d+ s\)\. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\./);
 });
 
+// Retry is the one way a command runs a second time: it writes the reply again from the start, as the person asks, and
+// its commands run again. Under a reply that ran one, its title and its name for a screen reader say so; under a reply
+// whose commands did not run (skipped) and under one without commands it is the plain Retry.
+test('Retry under a reply that ran commands says that they run again, and they do', async () => {
+  const WARN = 'Retry: write this reply again from the start; its commands run again';
+  const tool = id => [A.start(), A.block(0, { type: 'tool_use', id, name: 'run_command', input: {} }, A.json('{"command":"echo one"}')), A.end('tool_use', 3)];
+  const retryOf = async () => { const reply = shown().last(); await reply.hover(); const b = reply.locator('.msg-actions button', { hasText: 'Retry' });
+    assert.equal(await b.count(), 1);
+    return { b, said: { title: await b.getAttribute('title'), label: await b.getAttribute('aria-label'), text: (await b.innerText()).trim() } }; };
+  waiting.push(tool('toolu_1'), A.said('Done.'));
+  const n = await go(ANTHROPIC, COMPUTER);
+  await ended(n);
+  assert.deepEqual(ran, ['echo one']);
+  const { b, said } = await retryOf();
+  assert.deepEqual(said, { title: WARN, label: WARN, text: 'Retry' });
+  assert.equal(await shown().last().getByRole('button', { name: WARN, exact: true }).count(), 1);
+  // As it says: the new version runs the command again.
+  waiting.push(tool('toolu_2'), A.said('Done again.'));
+  await b.click();
+  await ended(n);
+  assert.deepEqual(ran, ['echo one', 'echo one']);
+  assert.equal(await shown().last().locator('.ver span').innerText(), '2/2');
+  assert.deepEqual((await retryOf()).said, { title: WARN, label: WARN, text: 'Retry' });
+  // A command that was skipped did not run: the plain Retry.
+  waiting.length = 0; ran.length = 0;
+  await set({ sandbox: { on: true, approve: 'always' } });
+  waiting.push(tool('toolu_3'), A.said('Skipped it.'));
+  const k = await go(ANTHROPIC);
+  const ask = page.locator('#thread .cmd-ask');
+  await ask.waitFor({ timeout: 10000 });
+  await ask.getByRole('button', { name: 'Skip', exact: true }).click();
+  await ended(k);
+  assert.deepEqual(ran, []);
+  assert.deepEqual((await retryOf()).said, { title: null, label: null, text: 'Retry' });
+  // A reply without commands: the plain Retry.
+  await set({ sandbox: { on: false, approve: 'never' } });
+  waiting.push(A.said('Just words.'));
+  await ended(await go(ANTHROPIC));
+  assert.deepEqual((await retryOf()).said, { title: null, label: null, text: 'Retry' });
+});
+
 /* ---- a reply that was cut off goes on with Continue ---- */
 // Continue asks the model in a question of its own (Sleutel's words, shown dashed as a step of a plan) to go on where
 // the reply stopped: the reply so far goes as the model's turn, the question after it, and the turns alternate. The
