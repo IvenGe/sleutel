@@ -1,10 +1,11 @@
 // Projects: chats that share instructions and files.
 import { I } from '../core/icons.js';
-import { el, uid } from '../core/dom.js';
-import { app } from '../core/app.js';
+import { $, el, uid } from '../core/dom.js';
+import { app, holdChat } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveProjects, saveSettings } from '../core/save.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { SYNC } from '../core/sync.js';
+import { toast, undoable } from '../ui/toast.js';
 import { renderAll } from '../ui/navigation.js';
 import { menuOnRow } from '../ui/sidebar.js';
 import { kbForget, openKnowledge } from './kb.js';
@@ -52,12 +53,48 @@ export function editProject(pr, then) {
     values: pr || {}, onDelete: pr ? () => deleteProject(pr) : null,
     onSave: v => { if (!v.name) return 'Give the project a name.'; if (pr) { const was = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== was) forgetProject(was); } else { pr = { id: uid(), ...v }; app.projects.push(pr); } saveProjects(); renderAll(); toast(then ? `Added to ${pr.name}` : 'Project saved'); then && then(pr); } });
 }
-async function deleteProject(pr) {
-  if (!(await confirmDialog('Delete this project?', `“${pr.name}” and its instructions will be removed. The chats in it are kept and move back to your general list.`, 'Delete project'))) return false;
-  (pr.kb || []).forEach(d => kbForget(d.id));
-  forgetProject(projectText(pr));
-  app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
-  saveProjects(); saveChats(); renderAll(); toast('Project deleted'); return true;
+// Delete project takes it out at once, with Undo in the toast (ui/toast.js undoable); the chats in it are kept and move to
+// the general list, and the editor it came from closes. Until the delete is made (its Undo is over) nothing of it reaches
+// the server: the projects that go up keep it in its place (SYNC.holdDoc), and its chats wait here as they are
+// (holdChat 'undo': they would go up without it); and what it takes along waits as well: its files (kbForget) and the
+// names the privacy mask found in it. Undo puts it back in its place, with its chats in it again (one put in another
+// project meanwhile stays there). From the list at the side the focus goes to the project that took its place, or the one
+// before, or New project, and after Undo back to its row.
+function deleteProject(pr) {
+  let item = pr, at = -1, ids = [], holds = [], from = null;
+  const releaseAll = () => holds.splice(0).forEach(r => r());
+  undoable('Project deleted', () => {
+    at = app.projects.findIndex(x => x.id === pr.id);
+    if (at >= 0) item = app.projects[at];         // a sync may have put a newer copy in place since the menu was made
+    ids = app.chats.filter(c => c.projectId === pr.id).map(c => c.id);
+    from = rowFocus(pr.id);
+    holds = [...(at >= 0 ? [SYNC.holdDoc('projects', { at, item })] : []), ...ids.map(id => holdChat(id, 'undo'))];
+    app.projects = app.projects.filter(x => x.id !== pr.id); app.chats.forEach(c => { if (c.projectId === pr.id) delete c.projectId; });
+    saveProjects(); saveChats(ids); renderAll();
+    if (from) { const to = keyed(from.next); (to || keyed('new-project') || $('newChat')).focus(); }
+  }, () => {
+    if (at >= 0 && !app.projects.some(x => x.id === pr.id)) { const list = app.projects.slice(); list.splice(Math.min(at, list.length), 0, item); app.projects = list; }
+    for (const id of ids) { const c = app.chats.find(x => x.id === id); if (c && !c.projectId) c.projectId = pr.id; }
+    saveProjects(); saveChats(ids); releaseAll(); renderAll();
+    const a = document.activeElement, back = from && keyed(from.key);
+    if (back && (!a || a === document.body || $('chatList').contains(a) || $('toast').contains(a))) back.focus();
+  }, () => {
+    (item.kb || []).forEach(d => kbForget(d.id));
+    forgetProject(projectText(item));
+    releaseAll();
+  });
+  return true;
+}
+// The control of a row in the list at the side, by its data-key (the list is drawn anew for every change).
+const keyed = key => (key ? [...$('chatList').querySelectorAll('[data-key]')].find(n => n.dataset.key === key) || null : null);
+// When the focus is on the row of this project in the list at the side (its name, or its ⋯): its key, and the key of the
+// same control in the project that will take its place (the one below, or else the one above; '' when none is left).
+function rowFocus(id) {
+  const a = document.activeElement, key = a && $('chatList').contains(a) ? a.dataset.key : '';
+  if (key !== 'project:' + id && key !== 'project-more:' + id) return null;
+  const links = [...$('chatList').querySelectorAll('.chat-link[data-key^="project:"]')], i = links.findIndex(l => l.dataset.key === 'project:' + id);
+  const to = links[i + 1] || links[i - 1];
+  return { key, next: to ? (key.startsWith('project-more:') ? to.dataset.key.replace(/^project:/, 'project-more:') : to.dataset.key) : '' };
 }
 // The line of the + menu that opens the list of projects. It names the project the open chat is in.
 export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I.folder, right: project ? project.name : '', menu: true, run: openProjectMenu });

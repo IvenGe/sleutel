@@ -107,9 +107,11 @@ test('deleting a project takes the names found in it along, here and on the serv
   assert.deepEqual(leaks(away(), /Vermeulen/), []);
   assert.deepEqual(await seen(), ['Jan Vermeulen'], 'the local model found the name in the project');
   await onServer(/Jan Vermeulen/, true);
-  // deleted the way a person does: ⋯ of the project in the list at the side › Delete project › Delete project
-  await sideMenu('Divorce file', 'Delete project');
-  await ui.page.waitForSelector('#confirm[open]'); await noToast(); await ui.page.click('#cfYes'); await toast('Project deleted');
+  // deleted the way a person does: ⋯ of the project in the list at the side › Delete project; since UX-FEATURES there is
+  // no question, and the names go once the delete is made: Close of its toast
+  await noToast(); await sideMenu('Divorce file', 'Delete project'); await toast('Project deleted');
+  assert.deepEqual(await seen(), ['Jan Vermeulen'], 'kept while the delete can be undone');
+  await madeNow();
   assert.equal(await ui.sl(() => window.__sl.projects.some(p => p.id === 'pv')), false);
   assert.deepEqual(await seen(), []);
   assert.doesNotMatch(await here(), /Jan Vermeulen/, 'the name found in a deleted project stays in the settings');
@@ -222,8 +224,8 @@ test('a project deleted while the local model reads it leaves no names in the se
     await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'pd', name: 'Divorce file', instructions: 'Write every letter on behalf of Jan Vermeulen.' }); sl.saveProjects(); sl.app.draftProject = 'pd'; sl.renderAll(); });
     await ui.say('say: Hello there.');
     await until(() => held.length > 0, 'the local model to read the project', 20000);
-    await sideMenu('Divorce file', 'Delete project');
-    await ui.page.waitForSelector('#confirm[open]'); await noToast(); await ui.page.click('#cfYes'); await toast('Project deleted');
+    // No question since UX-FEATURES: the delete is made with Close of its toast, while the local model still reads.
+    await noToast(); await sideMenu('Divorce file', 'Delete project'); await toast('Project deleted'); await madeNow();
     hold = false; held.forEach(r => r.fallback());
     await ui.reply();
     assert.deepEqual(leaks(away(), /Vermeulen/), []);

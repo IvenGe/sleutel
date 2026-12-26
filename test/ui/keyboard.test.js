@@ -157,14 +157,15 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
 });
 
 // A line picked in a menu opened on the name of a row gives the focus back to that name, and so does what the line
-// opened when it closes (here the Delete question, answered with Esc); opened from the ⋯, it all comes back to the ⋯.
+// opened when it closes (here the dialog of Labels, closed with Esc; it was the Delete question, which is gone since
+// UX-FEATURES: Delete goes at once, with Undo); opened from the ⋯, it all comes back to the ⋯.
 test('a line picked from the menu of a row gives the focus back to where that menu was opened', async () => {
   const id = await chat('Rowan');
   const asked = async () => {
-    for (const key of ['ArrowUp', 'Enter']) await page.keyboard.press(key);          // from Pin up to the last line, Delete
-    await page.waitForFunction(() => document.getElementById('confirm').open);
+    for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);          // from Pin down to Labels
+    await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Labels');
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => !document.getElementById('confirm').open);
+    await page.waitForFunction(() => !document.getElementById('editor').open);
   };
   await link('Rowan').focus(); await page.keyboard.press('Shift+F10'); assert.equal(await focused(), 'menu: Pin');
   await asked();

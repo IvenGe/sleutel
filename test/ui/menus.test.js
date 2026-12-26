@@ -1255,7 +1255,8 @@ test('the start screen says how to open the / list and the shortcuts', async () 
 });
 
 // The list at the side with the keyboard and the mouse (ui/sidebar.js): the arrow keys go from row to row, F2 renames
-// the chat, Delete is the Delete of the menu of the row, which asks first, and a right click opens that menu.
+// the chat, Delete is the Delete of the menu of the row, with Undo (since UX-FEATURES; it asked first before), and a right
+// click opens that menu.
 const listFocus = () => page.evaluate(() => { const a = document.activeElement; return a && a.closest('#chatList') ? a.dataset.key || a.getAttribute('aria-label') : null; });
 const listKeys = () => page.evaluate(() => [...document.querySelectorAll('#chatList .chat-link')].map(l => l.dataset.key));
 async function listChat(name) {
@@ -1264,9 +1265,9 @@ async function listChat(name) {
   await ui.say(question); await ui.reply(new RegExp(`${name} grow on trees`)); await named(question);
   return S(n => { const sl = window.__sl, c = sl.current(); c.title = n; sl.saveChats(); sl.renderAll(); return c.id; }, name);
 }
-const dialogTitle = () => page.textContent('#cfTitle');
 let apples, pears;
-test('the list with the keyboard: the arrow keys go from row to row, F2 renames a chat, Delete asks first', async () => {
+const undoToast = () => page.waitForFunction(() => { const t = document.querySelector('#toast.is-on .toast-text'); return t ? t.textContent : false; }).then(h => h.jsonValue());
+test('the list with the keyboard: the arrow keys go from row to row, F2 renames a chat, Delete deletes with Undo', async () => {
   apples = await listChat('Apples'); pears = await listChat('Pears');
   const keys = await listKeys(), at = keys.indexOf('chat:' + pears);
   assert.equal(keys[at + 1], 'chat:' + apples, 'the newer chat stands above the older one');
@@ -1286,22 +1287,25 @@ test('the list with the keyboard: the arrow keys go from row to row, F2 renames 
   await page.keyboard.press('Control+a'); await page.keyboard.type('Pears and plums'); await page.keyboard.press('Enter');
   assert.equal(await S(id => window.__sl.app.chats.find(c => c.id === id).title, pears), 'Pears and plums');
   assert.equal(await listFocus(), 'chat:' + pears);
-  // Delete asks first, as Delete in the menu does: Cancel keeps the chat and gives the focus back.
+  // Delete does what Delete in the menu does: the chat goes at once, with Undo in the toast (no question since UX-FEATURES),
+  // and the focus goes to the row that took its place. Ctrl+Z keeps the chat, as Cancel did, and gives the focus back.
   await page.keyboard.press('Delete');
-  await page.waitForSelector('dialog[open]');
-  assert.equal(await dialogTitle(), 'Delete this chat?');
-  await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' });
+  assert.equal(await undoToast(), 'Chat deleted');
+  assert.equal(await page.evaluate(() => !!document.querySelector('dialog[open]')), false, 'no question');
+  assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), pears), false);
+  assert.equal(await listFocus(), 'chat:' + apples);
+  await page.keyboard.press('Control+z');
   assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), pears), true);
   assert.equal(await listFocus(), 'chat:' + pears);
-  // On the row of a project, Delete asks about the project.
+  // On the row of a project, Delete deletes the project, with Undo; Ctrl+Z keeps it (the tests below use it).
   await page.focus('#chatList [data-key="project:garden"]'); await page.keyboard.press('Delete');
-  await page.waitForSelector('dialog[open]');
-  assert.equal(await dialogTitle(), 'Delete this project?');
-  await page.keyboard.press('Escape'); await page.waitForSelector('dialog[open]', { state: 'detached' });
-  // With the answer yes, the chat is gone.
+  assert.equal(await undoToast(), 'Project deleted');
+  await page.keyboard.press('Control+z');
+  assert.equal(await S(() => window.__sl.projects.some(p => p.id === 'garden')), true);
+  // Closed, the delete is made: the chat is gone.
   await page.focus(`#chatList [data-key="chat:${apples}"]`); await page.keyboard.press('Delete');
-  await page.waitForSelector('dialog[open]');
-  await page.getByRole('button', { name: 'Delete chat' }).click(); await page.waitForSelector('dialog[open]', { state: 'detached' });
+  assert.equal(await undoToast(), 'Chat deleted');
+  await page.click('#toast .toast-x');
   assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), apples), false);
 });
 

@@ -1,8 +1,9 @@
 'use strict';
-// Delete with Undo (ui/toast.js undoable): a skill, a prompt, a connector and a remembered fact go the moment Delete or
-// Remove is pressed, without a question, and the toast offers Undo, which puts the item back in its place. Nothing of
-// such a delete reaches the server before its Undo is over (core/sync.js holdDoc), and what it takes along (the names
-// the privacy mask found in the text) goes only then. Its end: 8 seconds, longer while the pointer rests on the toast,
+// Delete with Undo (ui/toast.js undoable): a skill, a prompt, a connector, a remembered fact, a chat and a project go the
+// moment Delete or Remove is pressed, without a question, and the toast offers Undo, which puts the item back in its
+// place. Nothing of such a delete reaches the server before its Undo is over (core/sync.js holdDoc, holdDelete and the
+// chats held for it), and what it takes along (the names the privacy mask found in the text, a chat's shared links and
+// files, a project's files) goes only then. Its end: 8 seconds, longer while the pointer rests on the toast,
 // until it is closed with Popups 'Stay until closed' (at most 2 minutes); Close, another toast, a question, a reload,
 // and Lock now end it at once, and the delete is made. Ctrl+Z outside a text field is its Undo.
 // With a Sleutel of its own (see lib.js), on the shared runner as the other browser tests:
@@ -16,10 +17,19 @@ const PASS = 'a made-up passphrase for undo';
 let app, ui, page;
 // Every save of the settings that leaves the page for the server (core/sync.js sendDoc), with what it sent.
 const puts = [];
+// The body of every POST /api/batch the page sends (encryption is off until the last test), and the saves of the projects
+// and the deletes of project files.
+const batches = [], asks = [];
 before(async () => {
   app = await stack(); ui = await open(app, { viewport: { width: 1280, height: 860 } }); page = ui.page;
   await page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));     // nothing on this computer is asked
   ui.ctx.on('request', r => { if (r.method() === 'PUT' && new URL(r.url()).pathname === '/api/settings') puts.push(r.postData() || ''); });
+  // What goes up of chats (every batch, read as it left), of the projects and of their files.
+  ui.ctx.on('request', r => {
+    const u = new URL(r.url());
+    if (r.method() === 'POST' && u.pathname === '/api/batch') { try { batches.push(r.postDataJSON() || {}); } catch { batches.push({}); } }
+    if ((r.method() === 'PUT' && u.pathname === '/api/projects') || (r.method() === 'DELETE' && u.pathname.startsWith('/api/kb/'))) asks.push(`${r.method()} ${u.pathname}`);
+  });
   // The page gets a clock that the tests move on where they wait for the Undo to end (time also runs by itself).
   await page.clock.install();
   await ui.reload();
@@ -336,6 +346,244 @@ test('Undo lasts 8 s, longer while the pointer rests on it, until Close with Pop
   } finally { await S(l => { window.__sl.S.look = JSON.parse(l) || undefined; window.__sl.saveSettings(); }, look); await closeSettings(); }
 });
 
+/* ================= a chat and a project ================= */
+
+// Chats of these tests ([id, title]), made in the page at the top of the list, in this order (the list shows the chats as
+// they are kept), each a moment older than the one before it; the test goes on once the server has them.
+async function chatsHere(list) {
+  await S(l => {
+    const sl = window.__sl, now = Date.now();
+    l.map((x, i) => [...x, i]).reverse().forEach(([id, title, i]) => { if (!sl.app.chats.some(c => c.id === id)) sl.app.chats.unshift({ id, title, titled: true, pinned: false, createdAt: now - i * 1000, updatedAt: now - i * 1000,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'About ' + title }] }, { role: 'assistant', content: [{ type: 'text', text: 'All about ' + title }], provider: 'anthropic', model: 'claude-sonnet-5' }] }); });
+    sl.saveChats(); sl.renderAll();
+  }, list);
+  await until(async () => { await S(() => window.__sl.sync.push()); for (const [id] of list) if (!(await probe.chatOnServer(app, id))) return false; return true; }, 'the chats on the server');
+}
+const named = (id, batch) => Array.isArray(batch.del) && batch.del.includes(id);
+const delsOf = id => batches.filter(b => named(id, b)).length;
+// A round, and a second one a moment later: no delete of the chat has left the page.
+async function noDeleteGoes(id, why) {
+  await S(() => window.__sl.sync.push()); await sleep(300); await S(() => window.__sl.sync.push());
+  assert.equal(delsOf(id), 0, why);
+}
+const deletedOnServer = async id => (await probe.serverCopy(app)).deleted.some(([x]) => x === id);
+// The ⋯ of a row in the list at the side (a chat or a project), and a line of its menu.
+async function rowMenu(name, line, p = page) {
+  const row = p.locator('#chatList .chat-item').filter({ has: p.locator(`.chat-more[aria-label="Options for ${name}"]`) });
+  await row.hover(); await row.locator('.chat-more').click();
+  await p.getByRole('menuitem', { name: line, exact: true }).click();
+}
+// The rows of the chats in the list at the side, from the top, and the control of the list that has the focus.
+const rows = () => page.evaluate(() => [...document.querySelectorAll('#chatList .chat-link[data-key^="chat:"]')].map(l => l.dataset.key));
+const keyFocused = () => page.evaluate(() => { const a = document.activeElement; return a && a !== document.body ? a.dataset.key || a.id || null : null; });
+async function keyIs(key, why) {
+  await page.waitForFunction(k => { const a = document.activeElement; return !!a && (a.dataset.key || a.id) === k; }, key, { timeout: 5000 }).catch(() => {});
+  assert.equal(await keyFocused(), key, why);
+}
+const isHome = () => page.evaluate(() => document.getElementById('main').classList.contains('is-home'));
+const openId = () => S(() => window.__sl.app.currentId);
+const holds = id => S(i => window.__sl.app.chats.some(c => c.id === i), id);
+
+test('a chat deleted from its menu goes at once, without a question; Undo puts it back where it was, open again, and nothing of it reaches the server before Close', async () => {
+  await chatsHere([['ux-apricot', 'Apricot'], ['ux-bilberry', 'Bilberry'], ['ux-cherry', 'Cherry']]);
+  await S(() => window.__sl.openChat('ux-bilberry'));
+  const before = await rows();
+  batches.length = 0;
+  // The ⋯ of its row › Delete: it leaves the list, the start screen is back, and the toast offers Undo.
+  await deletedWith('Chat deleted', () => rowMenu('Bilberry', 'Delete'));
+  assert.deepEqual(await rows(), before.filter(k => k !== 'chat:ux-bilberry'));
+  assert.equal(await openId(), null); assert.equal(await isHome(), true);
+  await keyIs('chat-more:ux-cherry', 'the focus is on the row that took its place');
+  await noDeleteGoes('ux-bilberry', 'nothing of the delete goes to the server while it can be undone');
+  assert.ok(await probe.chatOnServer(app, 'ux-bilberry'), 'the server still has it');
+  // Undo: back in its place, open again.
+  await undo();
+  await page.waitForFunction(() => document.querySelector('#chatList [data-key="chat:ux-bilberry"]'));
+  assert.deepEqual(await rows(), before);
+  assert.equal(await openId(), 'ux-bilberry');
+  assert.equal(await page.textContent('#topTitle'), 'Bilberry');
+  await keyIs('chat-more:ux-bilberry', 'the focus is back on its row');
+  await noDeleteGoes('ux-bilberry', 'nor after Undo');
+
+  // From the title above the conversation: the focus goes to the message box, as before.
+  await deletedWith('Chat deleted', async () => { await page.click('#topTitleBtn'); await page.click('.menu button:has-text("Delete")'); });
+  assert.equal(await holds('ux-bilberry'), false);
+  await keyIs('input', 'the focus is in the message box');
+  await noDeleteGoes('ux-bilberry', 'nothing goes before Close');
+  // Close makes the delete: the server takes it, once.
+  await closeIt();
+  await until(async () => { await S(() => window.__sl.sync.push()); return deletedOnServer('ux-bilberry'); }, 'the delete on the server');
+  assert.equal(await probe.chatOnServer(app, 'ux-bilberry'), null);
+  await S(() => window.__sl.sync.push()); await sleep(300);
+  assert.equal(delsOf('ux-bilberry'), 1, 'exactly one batch named it');
+  assert.equal(await holds('ux-bilberry'), false);
+});
+
+test('a shared chat says so when it is deleted, and its links stay listed until the delete is made', async () => {
+  await chatsHere([['ux-damson', 'Damson']]);
+  const link = await S(async () => (await window.__sl.sync.api('POST', '/share', { chat: { id: 'ux-damson', title: 'Damson', messages: [{ role: 'user', text: 'About Damson' }] } })).id);
+  const opens = async () => (await fetch(app.url + 'share/' + link)).status === 200;
+  await settingsPage('data', '#setShares .pn-row');
+  assert.ok((await names('setShares')).includes('Damson'));
+  await closeSettings();
+  await deletedWith('Chat deleted. Its shared link stops working too.', () => rowMenu('Damson', 'Delete'));
+  // While it can be undone the link still works, and Shared links still lists it.
+  await settingsPage('data', '#setShares .pn-row');
+  assert.ok((await names('setShares')).includes('Damson'), 'listed while the delete can be undone');
+  assert.equal(await opens(), true);
+  await undo();
+  assert.equal(await holds('ux-damson'), true);
+  await settingsPage('data', '#setShares .pn-row');
+  assert.ok((await names('setShares')).includes('Damson'), 'listed after Undo');
+  assert.ok(await S(() => window.__sl.shares.some(x => x.chatId === 'ux-damson')));
+  await closeSettings();
+  // Closed: the link leaves the list at once, and stops working once the server has the delete.
+  await deletedWith('Chat deleted. Its shared link stops working too.', () => rowMenu('Damson', 'Delete'));
+  await closeIt();
+  assert.equal(await S(() => window.__sl.shares.some(x => x.chatId === 'ux-damson')), false, 'the link left the list with the delete');
+  await settingsPage('data');
+  await page.waitForFunction(() => document.getElementById('setShares') && ![...document.querySelectorAll('#setShares .pn-main b')].some(b => b.textContent === 'Damson'));
+  await until(async () => { await S(() => window.__sl.sync.push()); return !(await opens()); }, 'the link to stop working');
+  await closeSettings();
+});
+
+test('a reload while a chat delete can be undone leaves the chat deleted, here and on the server', async () => {
+  await chatsHere([['ux-elder', 'Elder']]);
+  await deletedWith('Chat deleted', () => rowMenu('Elder', 'Delete'));
+  await ui.reload();
+  assert.equal(await holds('ux-elder'), false, 'not back after the reload');
+  assert.ok(!(await rows()).includes('chat:ux-elder'));
+  await until(async () => { await S(() => window.__sl.sync.push()); return deletedOnServer('ux-elder'); }, 'the delete on the server');
+  assert.equal(await holds('ux-elder'), false);
+});
+
+test('Undo after another device changed the chat meanwhile keeps that change; after another device deleted it too, it says so and the chat stays away', async () => {
+  const B = await open(app);
+  try {
+    await chatsHere([['ux-fig', 'Fig'], ['ux-gooseberry', 'Gooseberry']]);
+    await until(async () => { await B.sl(() => window.__sl.sync.pull()); return B.sl(() => ['ux-fig', 'ux-gooseberry'].every(id => window.__sl.app.chats.some(c => c.id === id))); }, 'the chats on the other device');
+    batches.length = 0;
+    // B renames Fig while A's delete of it can be undone; A pulls meanwhile (its copy is deleted here: it takes nothing).
+    await deletedWith('Chat deleted', () => rowMenu('Fig', 'Delete'));
+    await B.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'ux-fig'); c.title = 'Fig, renamed on the phone'; c.updatedAt = Date.now(); sl.saveChats(); });
+    await until(async () => { await B.sl(() => window.__sl.sync.push()); return ((await probe.chatOnServer(app, 'ux-fig')) || {}).title === 'Fig, renamed on the phone'; }, 'the rename on the server');
+    await S(() => window.__sl.sync.pull());
+    await undo();
+    await until(async () => { await S(() => window.__sl.sync.pull()); return S(() => (window.__sl.app.chats.find(c => c.id === 'ux-fig') || {}).title === 'Fig, renamed on the phone'); }, 'the rename of the other device here');
+    assert.equal(delsOf('ux-fig'), 0, 'no delete of it went up');
+    assert.ok(await probe.chatOnServer(app, 'ux-fig'));
+
+    // B deletes Gooseberry too while A's delete of it can be undone: A's Undo says so, and it stays deleted.
+    await deletedWith('Chat deleted', () => rowMenu('Gooseberry', 'Delete'));
+    await rowMenu('Gooseberry', 'Delete', B.page);
+    await B.page.click('#toast .toast-x');
+    await until(async () => { await B.sl(() => window.__sl.sync.push()); return deletedOnServer('ux-gooseberry'); }, 'the delete of the other device on the server');
+    await S(() => window.__sl.sync.pull());
+    await undo();
+    await page.waitForFunction(() => /deleted on another device/.test(document.getElementById('toast').textContent));
+    assert.equal((await toastNow()).text, 'It was deleted on another device as well. It is in Settings › Data controls › Deleted chats.');
+    assert.equal(await holds('ux-gooseberry'), false);
+    await S(() => window.__sl.sync.pull()); await S(() => window.__sl.sync.push());
+    assert.equal(await holds('ux-gooseberry'), false, 'it does not come back');
+    assert.equal(delsOf('ux-gooseberry'), 0, 'this device sent no delete of it');
+  } finally { await B.close(); }
+});
+
+test('the chat whose reply is being written: Delete stops the reply, Undo brings the chat back with what came, and Send sends again', async () => {
+  await page.click('#newChat');
+  await ui.say('slow: Answer for Hawthorn ' + Array.from({ length: 40 }, (_, i) => 'word' + i).join(' '));
+  await page.waitForFunction(() => /Answer for Hawthorn/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
+  const id = await openId();
+  await deletedWith('Chat deleted', async () => { await page.click('#topTitleBtn'); await page.click('.menu button:has-text("Delete")'); });
+  await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 5000 });
+  assert.equal(await isHome(), true);
+  assert.equal(await holds(id), false);
+  await undo();
+  assert.equal(await openId(), id);
+  const kept = await S(i => { const c = window.__sl.app.chats.find(x => x.id === i), m = c.messages[c.messages.length - 1]; return { stopped: !!m.stopped, pending: !!m.pending, text: m.content.map(b => b.text || '').join('') }; }, id);
+  assert.equal(kept.stopped, true, 'the reply was stopped'); assert.equal(kept.pending, false);
+  assert.match(kept.text, /^Answer for Hawthorn/);
+  assert.match(await page.innerText('#thread'), /Answer for Hawthorn/);
+  await ui.say('say: Still here after the Undo.');
+  assert.match(await ui.reply(/Still here after the Undo/), /Still here after the Undo/);
+  assert.equal(await openId(), id);
+});
+
+test('Delete or Backspace on a row of the list deletes the chat at once, with Undo; the focus goes to the row that took its place', async () => {
+  await chatsHere([['ux-walnut-1', 'Walnut one'], ['ux-walnut-2', 'Walnut two'], ['ux-walnut-3', 'Walnut three']]);
+  await page.fill('#search', 'Walnut');
+  await page.waitForFunction(() => document.querySelectorAll('#chatList .chat-link[data-key^="chat:"]').length === 3);
+  const [a, b, c] = await rows();
+  // In the middle: the focus goes to the row below, which took its place; Ctrl+Z brings it back, with the focus on it.
+  await page.focus(`#chatList [data-key="${b}"]`);
+  await deletedWith('Chat deleted', () => page.keyboard.press('Delete'));
+  assert.deepEqual(await rows(), [a, c]);
+  await keyIs(c, 'the row that took its place');
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await rows(), [a, b, c]);
+  await keyIs(b, 'back on the row of the chat');
+  // The last one, on its ⋯ with Backspace (the delete key of a Mac): the row before.
+  await page.focus(`#chatList [data-key="${c.replace('chat:', 'chat-more:')}"]`);
+  await deletedWith('Chat deleted', () => page.keyboard.press('Backspace'));
+  await keyIs(b.replace('chat:', 'chat-more:'), 'the ⋯ of the row before');
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await rows(), [a, b, c]);
+  // The only one the list shows: New chat.
+  await page.fill('#search', 'Walnut one');
+  await page.waitForFunction(() => document.querySelectorAll('#chatList .chat-link[data-key^="chat:"]').length === 1);
+  await page.focus('#chatList [data-key="chat:ux-walnut-1"]');
+  await deletedWith('Chat deleted', () => page.keyboard.press('Delete'));
+  await keyIs('newChat', 'no row is left: New chat');
+  await closeIt();
+  await page.fill('#search', '');
+  await until(async () => { await S(() => window.__sl.sync.push()); return deletedOnServer('ux-walnut-1'); }, 'the delete on the server');
+  assert.equal(await holds('ux-walnut-2'), true); assert.equal(await holds('ux-walnut-3'), true);
+});
+
+test('a project deleted from its menu or its editor goes at once with Undo; its chats and files stay as they are until the delete is made', async () => {
+  const TEXT = 'Garden plans\nWrite every letter for Piet Janssens.', PIET = markOf(TEXT);
+  await S(() => { const sl = window.__sl; sl.projects.push({ id: 'ux-garden', name: 'Garden plans', instructions: 'Write every letter for Piet Janssens.' }, { id: 'ux-kitchen', name: 'Kitchen' }); sl.saveProjects(); sl.renderAll(); });
+  await S(async () => { const pr = window.__sl.projects.find(p => p.id === 'ux-garden'); await window.__sl.kbAdd(pr, [new File(['Where the roses go, and the beans.'], 'beds.txt', { type: 'text/plain' })]); });
+  const kb = await S(() => window.__sl.projects.find(p => p.id === 'ux-garden').kb.map(d => d.id));
+  assert.equal(kb.length, 1);
+  await chatsHere([['ux-bed-1', 'Rose bed'], ['ux-bed-2', 'Bean bed']]);
+  await S(m => { const sl = window.__sl; for (const c of sl.app.chats) if (c.id === 'ux-bed-1' || c.id === 'ux-bed-2') c.projectId = 'ux-garden'; sl.S.maskSeen = { ...(sl.S.maskSeen || {}), [m]: ['Piet Janssens'] }; sl.saveChats(); sl.saveSettings(); sl.renderAll(); }, PIET);
+  await until(async () => { await S(() => window.__sl.sync.push()); const s = await probe.serverCopy(app);
+    return ((s.projects || {}).data || []).some(p => p.id === 'ux-garden') && ['ux-bed-1', 'ux-bed-2'].every(id => (s.chats.find(c => c.id === id) || {}).data?.projectId === 'ux-garden'); }, 'the project and its chats on the server');
+  const projects = () => S(() => window.__sl.projects.map(p => p.id));
+  const inIt = () => S(() => window.__sl.app.chats.filter(c => c.projectId === 'ux-garden').map(c => c.id).sort());
+  const order = await projects();
+  batches.length = 0; asks.length = 0;
+  const putsOf = ids => batches.filter(b => (b.put || []).some(c => ids.includes(c.id))).length;
+  // The ⋯ of the project › Delete project: it goes at once, its chats move to the general list.
+  await deletedWith('Project deleted', () => rowMenu('Garden plans', 'Delete project'));
+  assert.deepEqual(await projects(), order.filter(id => id !== 'ux-garden'));
+  assert.deepEqual(await inIt(), []);
+  await keyIs('project-more:ux-kitchen', 'the focus is on the project that took its place');
+  await S(() => window.__sl.sync.push()); await sleep(300); await S(() => window.__sl.sync.push());
+  assert.deepEqual(asks, [], 'no save of the projects and no delete of its files while it can be undone');
+  assert.equal(putsOf(['ux-bed-1', 'ux-bed-2']), 0, 'its chats do not go up without it');
+  assert.deepEqual(await seenUnder(PIET), ['Piet Janssens'], 'the names found in it stay');
+  // Undo: the project back in its place, with its chats in it; nothing went.
+  await undo();
+  assert.deepEqual(await projects(), order);
+  assert.deepEqual(await inIt(), ['ux-bed-1', 'ux-bed-2']);
+  await keyIs('project-more:ux-garden', 'the focus is back on its ⋯');
+  await S(() => window.__sl.sync.push()); await sleep(300); await S(() => window.__sl.sync.push());
+  assert.deepEqual(asks, []); assert.equal(putsOf(['ux-bed-1', 'ux-bed-2']), 0);
+  // From its editor: the editor closes; Close makes the delete, and only then do its files and its names go.
+  await rowMenu('Garden plans', 'Edit name and instructions'); await page.waitForSelector('#editor[open]');
+  await deletedWith('Project deleted', () => page.click('#edDelete'));
+  await page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.deepEqual(asks, []);
+  await closeIt();
+  assert.equal(await seenUnder(PIET), null, 'the names found in it went with the delete');
+  await until(async () => { await S(() => window.__sl.sync.push()); const s = await probe.serverCopy(app);
+    return !((s.projects || {}).data || []).some(p => p.id === 'ux-garden') && ['ux-bed-1', 'ux-bed-2'].every(id => !(s.chats.find(c => c.id === id) || {}).data?.projectId); }, 'the delete of the project on the server');
+  await until(() => asks.includes('DELETE /api/kb/' + kb[0]), 'the delete of its file');
+  assert.deepEqual(await inIt(), []);
+});
+
 test('on a phone Undo and Close are at least 40 px high', async () => {
   const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
   try {
@@ -357,6 +605,9 @@ test('Lock now while a delete can be undone makes the delete first: once unlocke
   await page.click('#lockRow button.btn-primary');
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
   await page.click('#edSave');
+  // The chats deleted by the tests above are in the server's trash, not encrypted: turning encryption on asks first.
+  await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on' || (document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Turn encryption on?'), null, { timeout: 20000 });
+  if (await asked()) await page.click('#cfYes');
   await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
   await closeSettings();
   await S(m => { window.__sl.S.maskSeen = { [m]: ['Jan Vermeulen'] }; window.__sl.saveSettings(); }, BETA);

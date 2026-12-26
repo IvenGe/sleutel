@@ -46,10 +46,11 @@ const redrawCalls = () => ui.sl(() => {
   return c;
 });
 const NONE = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 };
-// A chat deleted as a person does it from the menu of the chat.
+// A chat deleted as a person does it from the menu of the chat, and the toast closed, which makes the delete (since
+// UX-FEATURES there is no question: Close takes the place of its Delete chat).
 const remove = async id => {
   await ui.sl(async id => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.chats.find(c => c.id === id)).run(); }, id);
-  await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+  await page.waitForSelector('#toast.is-on .toast-x'); await page.click('#toast .toast-x');
   await page.waitForFunction(id => !window.__sl.chats.some(c => c.id === id), id);
 };
 

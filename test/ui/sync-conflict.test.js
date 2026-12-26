@@ -62,10 +62,11 @@ async function chatOn(u, say, answer) {
   await until('the chat on the server', async () => { await round(u); return !!await probe.chatOnServer(app, id); });
   return id;
 }
-// Delete in the menu of the open chat (its title above the conversation), and Delete chat in the question.
+// Delete in the menu of the open chat (its title above the conversation), and Close of the toast that offers Undo, which
+// makes the delete (since UX-FEATURES there is no question: Close takes the place of Delete chat in it).
 async function deleteOpen(u, id) {
   await u.sl(id => window.__sl.openChat(id), id);
-  await u.page.click('#topTitleBtn'); await u.page.click('.menu button:has-text("Delete")'); await u.page.click('#cfYes');
+  await u.page.click('#topTitleBtn'); await u.page.click('.menu button:has-text("Delete")'); await u.page.click('#toast .toast-x');
   await u.page.waitForFunction(() => !document.getElementById('confirm').open);
 }
 
@@ -441,25 +442,27 @@ test('the last upload of the page before in this browser, kept aside by the serv
 // Repair, no-function-lost lens (probe 'oldq'). Seen failing on the branch before the repair: a question sync asks by
 // itself (an older page deleted a chat: "Delete this chat here too?") took the place of the question the person had open
 // ("Delete this chat?" for chat X), which silently ended as Cancel, and the person's click on the red button then deleted
-// chat Y instead of X. Sync's questions now wait until the person's is answered.
-test('a question of sync waits while the person answers Delete chat: the click deletes the chat the person chose, and the question about the other comes after', async () => {
+// chat Y instead of X. Sync's questions now wait until the person's is answered. Changed on purpose (UX-FEATURES): Delete
+// of a chat no longer asks, so the person's question is another one, Sign out? of Settings › Account, answered with
+// Cancel; sync's question about chat Y still waits until it is answered.
+test('a question of sync waits while the person answers a question of their own, and comes after it', async () => {
   const mk = (id, title) => ({ id, title, createdAt: Date.now(), updatedAt: Date.now(), titled: true, messages: [{ role: 'user', content: [{ type: 'text', text: 'About ' + title }] }] });
-  await A.sl(l => { const sl = window.__sl; sl.app.chats.unshift(...l); sl.saveChats(); sl.renderAll(); sl.openChat('oq-x'); }, [mk('oq-x', 'Chat X the person deletes'), mk('oq-y', 'Chat Y an older page deleted')]);
+  await A.sl(l => { const sl = window.__sl; sl.app.chats.unshift(...l); sl.saveChats(); sl.renderAll(); sl.openChat('oq-x'); }, [mk('oq-x', 'Chat X the person keeps'), mk('oq-y', 'Chat Y an older page deleted')]);
   await until('both on the server', async () => { await round(A); return !!(await probe.chatOnServer(app, 'oq-x')) && !!(await probe.chatOnServer(app, 'oq-y')); });
-  await A.page.click('#topTitleBtn'); await A.page.waitForSelector('.menu');
-  await A.page.locator('.menu button', { hasText: 'Delete' }).first().click();
+  await A.sl(() => window.__sl.openSettingsTab('account'));
+  await A.page.click('#signOut');
   await A.page.waitForSelector('#confirm[open]');
   const ask = () => A.page.evaluate(() => [document.getElementById('cfTitle').textContent, document.getElementById('cfText').textContent]);
   const mine = await ask();
-  assert.equal(mine[0], 'Delete this chat?');
+  assert.equal(mine[0], 'Sign out?');
   // An older page (unlabelled requests, plain node http) pulls and deletes Y; this page's rounds run meanwhile.
   const old = (route, init) => fetch(`http://127.0.0.1:${app.apiPort}/api/${route}`, init).then(r => r.status);
   await old('sync?since=0');
   assert.equal(await old('batch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ put: [], del: ['oq-y'] }) }), 200);
   for (let i = 0; i < 6; i++) { await A.sl(() => window.__sl.sync.pull().catch(() => {})); await sleep(400); }
   assert.deepEqual(await ask(), mine, 'the person\'s question stays until they answer it');
-  await A.page.click('#cfYes');
-  await until('chat X gone here', async () => !(await A.sl(() => window.__sl.app.chats.some(c => c.id === 'oq-x'))));
+  await A.page.click('#cfNo');                                     // Cancel: still signed in
+  assert.ok(await A.sl(() => window.__sl.app.chats.some(c => c.id === 'oq-x')), 'chat X is still here');
   assert.ok(await A.sl(() => window.__sl.app.chats.some(c => c.id === 'oq-y')), 'chat Y is still here');
   await until('the question about chat Y', async () => (await A.sl(() => document.getElementById('confirm').open)) && /Delete this chat here too|older Sleutel page/.test((await ask()).join(' ')));
   await A.page.click('#cfNo');

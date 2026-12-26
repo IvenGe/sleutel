@@ -8,7 +8,7 @@ import { sectionHead, settingList, settingRow } from '../ui/controls.js';
 import { deleteEntry } from '../ui/chat-menu.js';
 import { closeTo } from '../ui/dialog.js';
 import { openChat, renderAll } from '../ui/navigation.js';
-import { chatsDeleted, dayOf, drawAgain, linksNote, placeIn } from './shares.js';
+import { dayOf, drawAgain, linksNote, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown.
 export const archivedSettings = { box: 'setArchived', fill: fillArchived };
@@ -72,14 +72,14 @@ function moveOut(id, box) {
   c.archived = false; delete c.archivedAt; saveChats(); renderAll(); toast('Chat back in the list');
   again(box, at);
 }
-// The question is the one of the chat's own menu (ui/chat-menu.js), with what the delete does to the chat's shared
-// links; the list changes only when the chat is gone.
+// The delete is the one of the chat's own menu (ui/chat-menu.js), with Undo, and its toast says what it does to the
+// chat's shared links, which leave their list once the delete is made; the list changes only when the chat is gone.
 async function remove(id, box) {
   const c = byId(id);
   if (!c) return gone(id, box);
   const at = placeIn(box, id);
   await deleteEntry(c, linksNote(id)).run();
-  if (!byId(id)) { chatsDeleted([id]); again(box, at); }
+  if (!byId(id)) again(box, at);
 }
 // The list drawn anew without the chat: the focus goes to the row that took its place, or else to Archive all.
 const again = (box, at) => drawAgain(box, fillArchived, at, () => $('archiveAll'));

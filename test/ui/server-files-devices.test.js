@@ -62,10 +62,11 @@ const has = (u, id) => u.sl(id => window.__sl.chats.some(c => c.id === id), id);
 const refIn = (u, id) => u.sl(id => { const c = window.__sl.chats.find(x => x.id === id); const b = c && c.messages.flatMap(m => m.content || []).find(x => x && x.stored); return b ? b.stored : null; }, id);
 // What each attachment of a chat on the device is now: the fid of its file on the server, or null while it is in the chat.
 const refsIn = (u, id) => u.sl(id => { const c = window.__sl.chats.find(x => x.id === id); return c ? c.messages.flatMap(m => m.content || []).filter(b => b.fileName).map(b => b.stored ? b.stored.fid : null) : null; }, id);
-// Delete in the menu of the open chat, and Delete chat in the question.
+// Delete in the menu of the open chat, and Close of the toast that offers Undo, which makes the delete (since UX-FEATURES
+// there is no question: Close takes the place of Delete chat in it).
 async function deleteOpen(u, id) {
   await u.sl(id => window.__sl.openChat(id), id);
-  await u.page.click('#topTitleBtn'); await u.page.click('.menu button:has-text("Delete")'); await u.page.click('#cfYes');
+  await u.page.click('#topTitleBtn'); await u.page.click('.menu button:has-text("Delete")'); await u.page.click('#toast .toast-x');
   await u.page.waitForFunction(() => !document.getElementById('confirm').open);
 }
 // The API, asked straight (the test stack signs everybody in as the account of the test).

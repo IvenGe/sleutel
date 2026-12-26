@@ -520,7 +520,7 @@ test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
     ['Stop the reply that is being written', 'Esc (in the message box)'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands', '/ at the start of the message box'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
     ['Open the menu of a chat or project', 'Shift+F10 or the Menu key'], ['Go to the chat or project above or below', '↑ or ↓ in the list of chats'],
-    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project (asks first)', 'Delete in the list of chats']];
+    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project', 'Delete in the list of chats']];      // with Undo, no longer asks first (UX-FEATURES)
   const NOTE = 'The buttons under a message copy, edit, branch into a new chat, save as a / prompt, read aloud and download. Point at a message to see them.';
   const shown = () => page.evaluate(() => ({ open: document.getElementById('settings').open, list: document.getElementById('settings').classList.contains('is-index'),
     page: (document.querySelector('#setTabs .set-tab[aria-current="page"]') || {}).id || null }));
@@ -622,28 +622,30 @@ test('on a Mac the shortcuts are written with ⇧ and ⌘, as ⇧⌘O and ⌘,',
 });
 
 // The list of shortcuts says Delete in the list of chats. The key of a Mac laptop that is called delete is the one that
-// goes back a letter (Backspace): on a chat, and on its ⋯, it asks to delete that chat as Delete does. In the box for a
-// new name it still takes away a letter.
-test('on a Mac the delete key on a chat in the list asks to delete that chat', async () => {
+// goes back a letter (Backspace): on a chat, and on its ⋯, it deletes that chat as Delete does, with Undo (it asked
+// first before UX-FEATURES; Undo keeps the chat as Cancel did). In the box for a new name it still takes away a letter.
+test('on a Mac the delete key on a chat in the list deletes that chat, with Undo', async () => {
   const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 860 } });
   try {
     const mac = await macPage(ctx);
     await mac.evaluate(() => { const sl = window.__sl, now = Date.now();
       sl.app.chats.push({ id: 'mac-chat', title: 'Test chat', pinned: false, createdAt: now, updatedAt: now, messages: [] }); sl.saveChats(); sl.renderAll(); });
-    const asked = async () => { await mac.waitForSelector('#confirm[open]', { timeout: 3000 }).catch(() => {});
-      const q = await mac.evaluate(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent);
-      if (q) { await mac.click('#cfNo'); await mac.waitForFunction(() => !document.getElementById('confirm').open); }
-      return q;
+    const deleted = async () => { await mac.waitForSelector('#toast.is-on .toast-undo', { timeout: 3000 }).catch(() => {});
+      const said = await mac.evaluate(() => { const t = document.querySelector('#toast.is-on .toast-text'); return t && t.textContent; });
+      const gone = await mac.evaluate(() => !window.__sl.app.chats.some(c => c.id === 'mac-chat'));
+      if (said) await mac.click('#toast .toast-undo');
+      return said && gone && 'deleted';
     };
     for (const at of ['[data-key="chat:mac-chat"]', '[data-key="chat-more:mac-chat"]']) {
       await mac.focus(at); await mac.keyboard.press('Backspace');
-      assert.equal(await asked(), 'Delete this chat?', at);
+      assert.equal(await deleted(), 'deleted', at);
+      assert.equal(await mac.evaluate(() => document.getElementById('confirm').open), false, 'no question');
     }
-    assert.equal(await mac.evaluate(() => window.__sl.app.chats.some(c => c.id === 'mac-chat')), true);       // Cancel keeps it
+    assert.equal(await mac.evaluate(() => window.__sl.app.chats.some(c => c.id === 'mac-chat')), true);       // Undo keeps it
     await mac.focus('[data-key="chat:mac-chat"]'); await mac.keyboard.press('F2'); await mac.waitForSelector('.chat-rename');
     await mac.focus('.chat-rename'); await mac.keyboard.press('End'); await mac.keyboard.press('Backspace');
     assert.equal(await mac.inputValue('.chat-rename'), 'Test cha');
-    assert.equal(await mac.evaluate(() => document.getElementById('confirm').open), false);
+    assert.equal(await mac.evaluate(() => document.getElementById('confirm').open || document.getElementById('toast').classList.contains('is-undo')), false);
     await mac.keyboard.press('Escape');
   } finally { await ctx.close(); }
 });

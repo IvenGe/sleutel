@@ -175,12 +175,13 @@ test('Archive and Delete from the title give the focus to the message box', asyn
   assert.equal(await S(() => window.__sl.app.currentId), null);
   assert.equal(await focused(), 'input');
   const irises = await chat('Irises');
-  await pickByKeys('Delete'); await page.waitForSelector('#confirm[open]');
-  assert.equal(await page.textContent('#cfTitle'), 'Delete this chat?');
-  await page.keyboard.press('Tab'); assert.equal(await focused(), 'cfYes');                  // Delete chat, after Cancel
-  await page.keyboard.press('Enter');
+  // No question since UX-FEATURES: the chat goes at once, with Undo in the toast, which never takes the focus.
+  await pickByKeys('Delete');
+  await page.waitForFunction(() => { const t = document.querySelector('#toast.is-on .toast-text'); return !!t && t.textContent === 'Chat deleted'; });
+  assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'no question');
   assert.equal(await S(id => window.__sl.app.chats.some(c => c.id === id), irises), false);
   assert.equal(await focused(), 'input');
+  await page.evaluate(async () => (await import('/app/ui/toast.js')).endUndo());       // the delete is made
   // On a phone the focus stays out of the message box, so that its keyboard stays down.
   phone = phone || await open(app, { viewport: PHONE });
   const p = phone.page, poppies = await chat('Poppies', phone);

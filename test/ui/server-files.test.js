@@ -459,7 +459,8 @@ test('a branch keeps copies of the files of its chat on the server: they stay wh
   await until('the branch on the server', async () => serverChat(branch).includes(copy.stored.fid));
   // The first chat is deleted; the server removes its files at once (FILES_GRACE_DAYS=0).
   await openChat(page, picChat);
-  await page.click('#topTitleBtn'); await page.click('.menu button:has-text("Delete")'); await page.click('#cfYes');
+  // Close of the toast makes the delete (since UX-FEATURES there is no question: it takes the place of Delete chat).
+  await page.click('#topTitleBtn'); await page.click('.menu button:has-text("Delete")'); await page.click('#toast .toast-x');
   await until('the file of the first chat gone from the server', () => page.evaluate(async p => (await fetch(p)).status === 404, `/api/files/${picChat}/${picRef.stored.fid}`), 30000);
   await ui.reload();
   await openChat(page, branch);

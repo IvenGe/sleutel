@@ -40,12 +40,13 @@ const background = () => {
 };
 // Every toast the page shows, in order, also the same words twice: each one puts its words into #toast anew. toast()
 // below takes only one shown after the toast it took last, so that a step which does the same thing twice (Delete,
-// then Delete) waits for its own toast, not for the one still showing from the step before.
+// then Delete) waits for its own toast, not for the one still showing from the step before. A toast with buttons (Undo
+// and Close message after a delete) has its words in .toast-text; those are what is kept.
 const watchToasts = () => {
   const start = () => {
     const t = document.getElementById('toast'); if (!t || window.__toasts) return;
     window.__toasts = []; window.__toastsTaken = 0;
-    new MutationObserver(rs => { if (rs.some(r => r.type === 'childList')) window.__toasts.push(t.textContent); }).observe(t, { childList: true });
+    new MutationObserver(rs => { if (rs.some(r => r.type === 'childList')) window.__toasts.push((t.querySelector('.toast-text') || t).textContent); }).observe(t, { childList: true });
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 };
@@ -137,6 +138,9 @@ const toast = (re, u = ui) => seen(u, `the message ${re}`, ([s, f]) => {
   if (at < 0) return false;
   window.__toastsTaken = at + 1; return true;
 }, [re.source, re.flags]);
+// The buttons of the toast after a delete: Undo puts back what was deleted, Close message makes the delete.
+const undo = (u = ui) => u.page.click('#toast .toast-undo');
+const closeToast = (u = ui) => u.page.click('#toast .toast-x');
 // The question the page asks before it throws something away: title, text and the button that goes ahead.
 async function question(u = ui) {
   await u.page.waitForSelector('#confirm[open]');
@@ -406,15 +410,19 @@ test('a pinned chat stays on top under Pinned, whatever is used after it', async
 
 /* ================= deleting a chat ================= */
 
-test('deleting a chat asks first; Cancel and Escape keep the chat', async () => {
+// Changed on purpose (UX-FEATURES): Delete no longer asks first. The chat goes at once and the toast offers Undo, in place
+// of the question's Cancel (and Ctrl+Z in place of its Escape); the toast never takes the focus, so that Enter by accident
+// does nothing there either. Undo keeps the chat, open again.
+test('deleting a chat goes at once with Undo; Undo and Ctrl+Z keep the chat', async () => {
   await chat('Grapes');
-  await menu('Grapes', 'Delete');
-  assert.deepEqual(await question(), { title: 'Delete this chat?', text: '“Grapes” will be removed from all your devices. It stays in Settings › Data controls › Deleted chats for up to 60 days; its attached files are removed now.', yes: 'Delete chat' });
-  assert.equal(await focused(), 'cfNo');                            // Enter by accident does not delete
-  await ui.page.click('#cfNo');
-  assert.equal(await ui.page.locator('#confirm[open]').count(), 0);
-  await menu('Grapes', 'Delete'); await question(); await ui.page.keyboard.press('Escape');
-  assert.equal(await ui.page.locator('#confirm[open]').count(), 0);
+  await menu('Grapes', 'Delete'); await toast(/^Chat deleted$/);
+  assert.equal(await ui.page.locator('#confirm[open]').count(), 0, 'no question');
+  assert.ok(!(await listed()).includes('Grapes'));
+  assert.equal(await ui.page.evaluate(() => document.getElementById('toast').contains(document.activeElement)), false);
+  await undo();
+  assert.ok((await listed()).includes('Grapes')); assert.match(await thread(), /Answer for Grapes/);
+  await menu('Grapes', 'Delete'); await toast(/^Chat deleted$/);
+  await ui.page.keyboard.press('Control+z');
   assert.ok((await listed()).includes('Grapes')); assert.match(await thread(), /Answer for Grapes/);
 });
 
@@ -422,7 +430,7 @@ test('a deleted chat is gone from the list and from the server, and the start sc
   await chat('Guavas');
   const id = await ui.sl(() => window.__sl.current().id);
   await stored(s => s.chats.some(c => c.id === id), 'the chat');
-  await menu('Guavas', 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  await menu('Guavas', 'Delete'); await toast(/^Chat deleted$/); await closeToast();            // Close makes the delete (it asked before)
   assert.ok(!(await listed()).includes('Guavas'));
   assert.ok(await home()); assert.equal(await ui.page.locator('#thread > *').count(), 0);
   assert.equal(await top(), ''); assert.equal(await ui.page.title(), 'Sleutel');
@@ -432,7 +440,7 @@ test('a deleted chat is gone from the list and from the server, and the start sc
 
 test('deleting a chat that is not open leaves the open chat as it is', async () => {
   await chat('Hazel'); await chat('Holly');
-  await menu('Hazel', 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  await menu('Hazel', 'Delete'); await toast(/^Chat deleted$/); await closeToast();             // no question: the toast with Undo
   assert.ok(!(await listed()).includes('Hazel'));
   assert.equal(await top(), 'Holly'); assert.match(await thread(), /Answer for Holly/);
   assert.deepEqual(await ui.page.locator('#chatList .chat-item.is-active').allInnerTexts(), ['Holly']);
@@ -442,7 +450,7 @@ test('a chat that is deleted while its reply is being written does not come back
   const first = 'slow: Answer for Icebergs ' + words(40);
   await say(first);
   await seen(ui, 'the first words of the reply', () => /Answer for Icebergs/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
-  await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  await menu(first.slice(0, 48), 'Delete'); await toast(/^Chat deleted$/); await closeToast();  // no question: Close makes the delete
   assert.ok(await home());
   await chat('Jasmine');                                            // time enough for what was left of the reply to arrive
   assert.ok(!(await listed()).some(n => /Icebergs/.test(n)));
@@ -454,7 +462,7 @@ test('after a chat was deleted while its reply was being written, the send butto
   const first = 'slow: Answer for Kelp ' + words(40);
   await say(first);
   await seen(ui, 'the first words of the reply', () => /Answer for Kelp/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));
-  await menu(first.slice(0, 48), 'Delete'); await question(); await ui.page.click('#cfYes'); await toast(/^Chat deleted$/);
+  await menu(first.slice(0, 48), 'Delete'); await toast(/^Chat deleted$/); await closeToast();  // no question: Close makes the delete
   await seen(ui, 'the send button to be a send button again', () => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, 500);
 });
 
@@ -464,7 +472,7 @@ test('a chat deleted on one device disappears from the other, also when it was o
   await stored(s => s.chats.some(c => c.id === id), 'the chat');
   await news(o); await link('Lotus', o).click();
   assert.match(await thread(o), /Answer for Lotus/);
-  await menu('Lotus', 'Delete'); await question(); await ui.page.click('#cfYes');
+  await menu('Lotus', 'Delete'); await toast(/^Chat deleted$/); await closeToast();           // no question: Close makes the delete
   await stored(s => s.deleted.includes(id), 'the deletion');
   await news(o);
   assert.ok(!(await listed(o)).includes('Lotus')); assert.ok(await home(o));
@@ -741,13 +749,15 @@ test('the name and the instructions of a project can be changed', async () => {
   assert.ok(told(asked().pop()).includes('# Project: Meadow\nTalk about wild flowers.'));
 });
 
-test('deleting a project asks first; its chats stay, in the general list', async () => {
+// Changed on purpose (UX-FEATURES): Delete project no longer asks first; Undo in the toast keeps the project, as the
+// question's Cancel did, and Close makes the delete.
+test('deleting a project goes at once with Undo; its chats stay, in the general list', async () => {
   await project('Compost', 'Talk about worms.'); await link('Compost').click(); await chat('Peelings');
-  await menu('Compost', 'Delete project');
-  assert.deepEqual(await question(), { title: 'Delete this project?', text: '“Compost” and its instructions will be removed. The chats in it are kept and move back to your general list.', yes: 'Delete project' });
-  await ui.page.click('#cfNo');
+  await menu('Compost', 'Delete project'); await toast(/^Project deleted$/);
+  assert.equal(await ui.page.locator('#confirm[open]').count(), 0, 'no question');
+  await undo();
   assert.ok((await sidebar()).Projects.includes('Compost'));
-  await menu('Compost', 'Delete project'); await question(); await ui.page.click('#cfYes'); await toast(/^Project deleted$/);
+  await menu('Compost', 'Delete project'); await toast(/^Project deleted$/); await closeToast();
   const s = await sidebar();
   assert.ok(!s.Projects.includes('Compost')); assert.ok(s.Chats.includes('Peelings'));      // "Chats": the general list again
   assert.equal(await top(), 'Peelings'); assert.deepEqual(await pills(), []);
@@ -758,9 +768,9 @@ test('deleting a project asks first; its chats stay, in the general list', async
 
 test('a project can be deleted from the dialog that edits it as well', async () => {
   await project('Rockery');
+  // No question (UX-FEATURES): the toast with Undo, and Close makes the delete.
   await menu('Rockery', 'Edit name and instructions'); await ui.page.click('#edDelete');
-  assert.equal((await question()).title, 'Delete this project?');
-  await ui.page.click('#cfYes'); await toast(/^Project deleted$/);
+  await toast(/^Project deleted$/); await closeToast();
   assert.ok(!(await sidebar()).Projects.includes('Rockery'));
 });
 

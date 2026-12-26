@@ -38,7 +38,7 @@ const SHORTCUTS = [
   // The keys of the list of chats (ui/sidebar.js), which nothing else on the screen names.
   ['Go to the chat or project above or below', '[↑] or [↓] in the list of chats'],
   ['Rename a chat', '[F2] in the list of chats'],
-  ['Delete a chat or project (asks first)', '[Delete] in the list of chats'],
+  ['Delete a chat or project', '[Delete] in the list of chats'],
 ];
 function keysEl(keys) {
   const s = el('span', 'kbd-keys');

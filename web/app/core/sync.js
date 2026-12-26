@@ -216,7 +216,10 @@ const busy = id => chatBusy(id);
 // refusedNow: the chats whose fetch by ids= the server refused in this round (an error of its own: a record it cannot read
 // fails the request). They stay on the fetch list, and are asked for again in the next round.
 const refusedNow = new Set();
-const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id);
+// So is a chat that a delete waiting for its Undo changed (core/app.js holdChat, why 'undo': the chats of a deleted
+// project, features/projects.js): until the delete is made or undone, nothing of it goes up.
+const undoHeld = id => [...app.busy].some(b => b.id === id && b.why === 'undo');
+const holdsBack = id => streamingHere(id) || waiting.has(id) || refusedNow.has(id) || undoHeld(id);
 // The chats on the fetch list that can be taken now: a busy one stays on it until it is free, and one whose fetch the
 // server refused until the next round.
 const fetchable = () => [...wanted].filter(id => !busy(id) && !refusedNow.has(id));
@@ -1215,7 +1218,7 @@ async function pushChats() {
   // be read here) stays out of the puts (p1Push), and the other chats and the deletes still go.
   const askedFor = new Set();
   for (let pass = 0; pass < 4; pass++) {
-    const tag = lockTag(S), p = p1Push(app.chats, meta, limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
+    const tag = lockTag(S), p = p1Push(app.chats, notesToPush(), limits, holdsBack, { lockTag: tag, now: Date.now(), memo });
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     const need = p.needIds.filter(id => !askedFor.has(id));
     if (need.length) { for (const id of need) { wanted.add(id); askedFor.add(id); } if (!(await fetchAll())) return false; continue; }
@@ -1349,7 +1352,7 @@ async function resume() { keptHere(); if (on) await pull(); emit('unlocked'); }
 // sign out all the same, which forgets what was not sent with the rest (local-copy-dropped-unsynced).
 async function signOut({ remove = false } = {}) {
   // A delete that waits for its Undo is made by now (the question before Sign out ended it): none holds the push back.
-  docsHeld.clear();
+  docsHeld.clear(); delHeld.clear();
   if (!remove && ACCT) {
     if (on && !paused()) await Promise.race([push().catch(() => {}), new Promise(r => setTimeout(r, 20000))]);
     const ask = unsentHere();
@@ -1396,6 +1399,44 @@ function deleted(ids) {
   }
   app.chats = app.chats.filter(c => !gone.has(c.id));
   emit('sync-counts-changed');
+}
+// A chat delete that waits for its Undo (ui/chat-menu.js, ui/toast.js undoable): deleted() made it here at once, and its
+// note in meta.del is written, so that a page closed or killed meanwhile makes it at the next load; but the push leaves it
+// out (notesToPush) until the release that holdDelete gives (once; it asks for a round). noted: the notes hold a delete
+// for it to send (a chat the server has); a chat without an account, a private one or one that never reached the server
+// has none.
+const delHeld = new Map();           // id -> { noted }
+function holdDelete(id) {
+  const h = { noted: own(meta.del, id) };
+  delHeld.set(id, h);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    if (delHeld.get(id) === h) delHeld.delete(id);
+    schedule();
+  };
+}
+// The notes as the push reads them: the deletes that wait for their Undo are not among them. The ids are data (put).
+function notesToPush() {
+  if (!delHeld.size) return meta;
+  const del = {};
+  for (const id of Object.keys(meta.del)) if (!delHeld.has(id)) put(del, id, meta.del[id]);
+  return { ...meta, del };
+}
+// The Undo of a chat delete that waited (holdDelete): the delete is not made. False when it was made elsewhere meanwhile:
+// a tombstone of another device's delete was taken (takeTomb), which took the note out of meta.del; the chat then stays
+// deleted. Otherwise the note goes and the chat is fetched again (wanted), so that what another device wrote into it
+// meanwhile, which the pulls passed over while it was deleted here, is merged in; gives true.
+function undelete(id) {
+  const h = delHeld.get(id);
+  if (h && h.noted && !own(meta.del, id)) return false;
+  removed.delete(id);
+  if (!own(meta.del, id)) return true;
+  delete meta.del[id];
+  if (on) wanted.add(id);
+  saveMeta(); emit('sync-counts-changed'); schedule();
+  return true;
 }
 
 // What the status line is made of (5.11 with P1's counts, 5.12; core/sync-status.js statusOf makes the line of it). What is
@@ -1638,8 +1679,9 @@ function labelled(method, path, body, signal) {
 // signOut: a round, then this device forgets the account, or says what is not on the server yet ({count, reason});
 // unsent: that, without the round (null when nothing); signIn: the start once more, after a sign-in that could not finish.
 // holdDoc: a delete of an item of the settings or the projects waits for its Undo: what goes up keeps the item in its
-// place until the release it gives (ui/toast.js undoable).
-export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc,
+// place until the release it gives (ui/toast.js undoable). holdDelete and undelete: the same for a chat that deleted()
+// took out, whose delete goes up only once its release comes, and undelete is its Undo (false: deleted elsewhere too).
+export const SYNC = { init, pull, push, schedule, resume, signOut, unsent: unsentHere, signIn: init, forgetDevice, changed: chatsChanged, on: () => on, holdDoc, holdDelete, undelete,
   state: () => state, account: () => ACCT,
   api: labelled, open, wrap, paused, fresh: () => pulled, deleted, problem: () => problem, answerOldDeletes, storeBehind: () => behind.size > 0,
   // The chats here that would be too large for the server sealed under the lock tag tag, and the server's limit in MB.

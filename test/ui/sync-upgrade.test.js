@@ -369,10 +369,14 @@ test('U1, with a vault: today\'s page, encrypted, could no longer write its encr
   });
 });
 
-// Delete in the menu of the chat (its title above the conversation), and Delete chat in the question: as a person deletes it.
+// Delete in the menu of the chat (its title above the conversation), as a person deletes it: today's page (SYNC_TODAY_REPO)
+// asks, and Delete chat answers its question; this page (since UX-FEATURES) asks nothing, and Close of the toast that
+// offers Undo makes the delete.
 async function deleteOpen(d, id) {
   await d.sl(id => window.__sl.openChat(id), id);
-  await d.page.click('#topTitleBtn'); await d.page.click('.menu button:has-text("Delete")'); await d.page.click('#cfYes');
+  await d.page.click('#topTitleBtn'); await d.page.click('.menu button:has-text("Delete")');
+  await d.page.waitForSelector('#confirm[open], #toast.is-on .toast-x');
+  if (await d.page.evaluate(() => document.getElementById('confirm').open)) await d.page.click('#cfYes'); else await d.page.click('#toast .toast-x');
   await d.page.waitForFunction(() => !document.getElementById('confirm').open);
 }
 const DAY = 86400e3;

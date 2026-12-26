@@ -686,7 +686,8 @@ test('a chat deleted while the storage is full stays deleted after a reload, her
     await d.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'chat-y'); c.messages.push({ role: 'user', content: [{ type: 'text', text: 'Day two. '.repeat(3000) }] }); sl.saveChats(); });
     await until('the diary on the server', async () => { await roundOf(d); const r = await probe.chatOnServer(a, 'chat-y'); return r && r.messages.length === 3; });
     await d.sl(() => window.__sl.openChat('chat-x'));
-    await d.page.click('#topTitleBtn'); await d.page.click('.menu button:has-text("Delete")'); await d.page.click('#cfYes');
+    // Close of the toast makes the delete (since UX-FEATURES there is no question: it takes the place of Delete chat).
+    await d.page.click('#topTitleBtn'); await d.page.click('.menu button:has-text("Delete")'); await d.page.click('#toast .toast-x');
     await until('the delete on the server', async () => { await roundOf(d); return (await deletedOn(a)).includes('chat-x'); });
     for (let i = 0; i < 2; i++) await roundOf(d);
     assert.deepEqual((await storedOn(d)).map(c => c.id).sort(), ['chat-x', 'chat-y'], 'the list this browser keeps still holds it');

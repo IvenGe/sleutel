@@ -53,14 +53,15 @@ async function made(u, c) {
   await u.sl(c => { const sl = window.__sl; sl.app.chats.push(c); sl.saveChats(); sl.renderAll(); }, c);
   await until(`${c.id} on the server`, async () => { await round(u); return !!await probe.chatOnServer(app, c.id); });
 }
-// Deleted as a person deletes it: the ⋯ of its row in the sidebar, Delete, and Delete chat in the question. Then until
-// the server has the delete.
+// Deleted as a person deletes it: the ⋯ of its row in the sidebar, Delete, and Close of the toast that offers Undo, which
+// makes the delete (since UX-FEATURES there is no question: Close takes the place of its Delete chat). Then until the
+// server has the delete.
 async function deleted(u, id, title) {
   await closeAll(u);
   const row = u.page.locator('#chatList .chat-item').filter({ has: u.page.locator(`.chat-more[aria-label="Options for ${title}"]`) });
   await row.hover(); await row.locator('.chat-more').click();
   await u.page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-  await u.page.waitForSelector('#confirm[open]'); await u.page.click('#cfYes');
+  await u.page.waitForSelector('#toast.is-on .toast-x'); await u.page.click('#toast .toast-x');
   await until(`the delete of ${id} on the server`, async () => { await round(u); return deletedOnServer(id); });
 }
 const toastIs = (u, re, ms = 20000) => u.page.waitForFunction(src => new RegExp(src).test(document.getElementById('toast').textContent), re.source, { timeout: ms });
