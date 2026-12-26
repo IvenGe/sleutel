@@ -84,6 +84,24 @@ test('an account without chats is welcomed under the greeting: where its chats a
   } finally { await ui.close(); }
 });
 
+test('a starter that opens a menu says so, and Esc in its menu gives the focus back to that starter', async () => {
+  const ui = await open(app, { welcome: true }), p = ui.page;
+  try {
+    await p.waitForSelector('#welcome');
+    const popups = await p.$$eval('#welcome .welcome-btn', bs => bs.map(b => [b.textContent.trim(), b.getAttribute('aria-haspopup')]));
+    assert.deepEqual(popups.find(([t]) => t === 'Add to project'), ['Add to project', 'menu']);
+    assert.deepEqual(popups.find(([t]) => t === 'Add files or photos'), ['Add files or photos', null]);
+    assert.deepEqual(popups.find(([t]) => t === 'Install as an app'), ['Install as an app', null]);
+    const starter = p.locator('#welcome .welcome-btn', { hasText: 'Add to project' });
+    await starter.focus(); await p.keyboard.press('Enter');
+    await p.waitForSelector('.menu');
+    await p.waitForFunction(() => document.activeElement && !!document.activeElement.closest('.menu'));
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => !document.querySelector('.menu'));
+    assert.equal(await p.evaluate(() => { const a = document.activeElement; return a && a.closest('#welcome') ? a.textContent.trim() : a && (a.id || a.tagName); }), 'Add to project');
+  } finally { await ui.close(); }
+});
+
 test('Hide takes the welcome away, the focus goes to the message box, and a reload keeps it away', async () => {
   const ui = await open(app, { welcome: true }), p = ui.page;
   try {

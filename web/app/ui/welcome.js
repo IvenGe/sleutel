@@ -8,6 +8,7 @@ import { LSK } from '../core/storage.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { installApp, isStandalone } from './install.js';
+import { menuEl } from './menu.js';
 import { nowOpen } from './navigation.js';
 
 // The plain word 'hidden', written and read as it is (core/storage.js read() would parse it as JSON).
@@ -63,7 +64,10 @@ function paint() {
     const b = el('button', 'welcome-btn'); b.type = 'button';
     if (x.icon) b.insertAdjacentHTML('beforeend', x.icon);
     const t = el('span'); t.textContent = x.label; b.appendChild(t);
-    b.addEventListener('click', () => x.run());
+    // A line that opens a menu (Add to project, Computer) says so, as in the + menu. That menu opens at the + button: Esc,
+    // and a dialog that one of its lines opens, give the focus back to this starter instead.
+    if (x.menu) b.setAttribute('aria-haspopup', 'menu');
+    b.addEventListener('click', () => { x.run(); if (x.menu && menuEl && menuEl._anchor === $('attach')) menuEl._returnTo = b; });
     row.appendChild(b);
   }
   const hide = el('button', 'welcome-hide'); hide.type = 'button'; hide.textContent = 'Hide'; hide.setAttribute('aria-label', 'Hide the welcome');

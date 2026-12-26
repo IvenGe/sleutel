@@ -104,7 +104,8 @@ function make() {
   field = el('input', 'palette-field'); field.type = 'text'; field.id = 'paletteField'; field.autocomplete = 'off'; field.spellcheck = false; field.placeholder = LABEL;
   field.setAttribute('enterkeyhint', 'go');
   for (const [k, v] of [['role', 'combobox'], ['aria-label', LABEL], ['aria-expanded', 'true'], ['aria-controls', 'paletteList'], ['aria-autocomplete', 'list']]) field.setAttribute(k, v);
-  list = el('div', 'palette-list'); list.id = 'paletteList'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Results');
+  // The list is no stop for Tab of its own (a box that scrolls would be one): the field names its chosen line.
+  list = el('div', 'palette-list'); list.id = 'paletteList'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Results'); list.tabIndex = -1;
   status = el('div', 'sr'); status.setAttribute('role', 'status');
   d.append(field, list, status);
   document.body.appendChild(d);
@@ -153,10 +154,19 @@ function mark() {
   else if (o.offsetTop + o.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = o.offsetTop + o.offsetHeight - list.clientHeight;
 }
 // The arrows go round the lines; Enter runs the chosen one; Ctrl+K closes the palette (and goes no further, where it
-// would open it again); Esc closes it as it closes any dialog.
+// would open it again); Esc closes it as it closes any dialog. Tab goes round what can have the focus in the palette: the
+// field, and the Undo and Close of a toast that stands in it (ui/toast.js), never out of it. The arrows and Enter are
+// the field's: a key on a button of that toast does what the button does.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); e.stopPropagation(); d.close(); return; }
+  if (e.key === 'Tab' && !mod && !e.altKey) {
+    e.preventDefault();
+    const stops = [field, ...d.querySelectorAll('#toast.is-on button')].filter(n => n.getClientRects().length), at = stops.indexOf(document.activeElement);
+    stops[at < 0 ? 0 : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+    return;
+  }
+  if (e.target !== field) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; mark(); return;
   }

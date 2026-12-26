@@ -123,7 +123,8 @@ const usable = n => !!n && n !== document.body && n.isConnected && n.getClientRe
 // with Popups 'Stay until closed' until the toast is closed or replaced; never more than 2 minutes, after which the delete
 // is made and the toast keeps its words without Undo. Ctrl+Z outside a text field is its Undo (ui/shortcuts.js). The
 // toast never takes the focus; after Undo the focus goes back to what had it when the delete was asked for, once that is
-// there again, else from the toast to the message box on a computer.
+// there again and no dialog opened since stands over it, else from the toast to where it came to the toast from in that
+// dialog, or to the message box on a computer.
 // UNDO_MOST: by then a delete is made or undone at the latest, in a page that still runs (features/projects.js counts on
 // it for the files of a project whose page stopped before it made the delete).
 const UNDO_MS = 8000, UNDO_REST = 3000;
@@ -216,9 +217,13 @@ export function undoNow() {
   // The focus leaves the toast that went, so that what restore() draws again can take it.
   if (T.contains(document.activeElement)) document.activeElement.blur();
   Promise.resolve(tryRun(u.restore)).catch(e => console.error(e)).then(() => {
-    const n = u.focusId && document.getElementById(u.focusId), a = document.activeElement;
-    if (usable(n)) n.focus();
-    else if ((!a || a === document.body || T.contains(a)) && !isSmall() && !topDialog()) $('input').focus();
+    const n = u.focusId && document.getElementById(u.focusId), a = document.activeElement, d = topDialog();
+    // What had the focus at the delete gets it again, unless a dialog opened since stands over it (the palette, Settings):
+    // then it goes back where it came to the toast from in that dialog. Without a dialog, the message box on a computer.
+    if (usable(n) && (!d || d.contains(n))) n.focus();
+    else if (a && a !== document.body && !T.contains(a)) return;
+    else if (d) { if (usable(cameFrom) && d.contains(cameFrom)) cameFrom.focus(); }
+    else if (!isSmall()) $('input').focus();
   });
   return true;
 }

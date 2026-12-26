@@ -564,6 +564,23 @@ test('Delete or Backspace on a row of the list deletes the chat at once, with Un
   assert.equal(await holds('ux-walnut-2'), true); assert.equal(await holds('ux-walnut-3'), true);
 });
 
+test('Undo pressed in Settings, for a chat deleted from its row before, gives the focus back to where it came from in Settings', async () => {
+  await chatsHere([['ux-sorrel', 'Sorrel soup']]);
+  await page.fill('#search', 'Sorrel');
+  await page.waitForFunction(() => document.querySelectorAll('#chatList .chat-link[data-key^="chat:"]').length === 1);
+  await page.focus('#chatList [data-key="chat:ux-sorrel"]');
+  await deletedWith('Chat deleted', () => page.keyboard.press('Delete'));
+  try {
+    // Settings opens over the row, which is out of reach behind it; Tab in Settings comes to the toast that stands in it.
+    await settingsPage('look', '#tab-look');
+    await page.focus('#tab-look');
+    await page.focus('#toast .toast-undo');
+    await page.keyboard.press('Enter');
+    await until(() => S(() => window.__sl.app.chats.some(c => c.id === 'ux-sorrel')), 'the chat back');
+    await keyIs('tab-look', 'the focus is where it came to the toast from');
+  } finally { await closeSettings(); await page.fill('#search', ''); }
+});
+
 test('a project deleted from its menu or its editor goes at once with Undo; its chats and files stay as they are until the delete is made', async () => {
   const TEXT = 'Garden plans\nWrite every letter for Piet Janssens.', PIET = markOf(TEXT);
   await S(() => { const sl = window.__sl; sl.projects.push({ id: 'ux-garden', name: 'Garden plans', instructions: 'Write every letter for Piet Janssens.' }, { id: 'ux-kitchen', name: 'Kitchen' }); sl.saveProjects(); sl.renderAll(); });
@@ -798,6 +815,26 @@ test('on a phone Undo and Close are at least 40 px high', async () => {
     for (const [name, h, w] of sizes) assert.ok(h >= 40 && w >= 40, `${name} is ${w}x${h}`);
     assert.equal(await phone.page.evaluate(() => document.getElementById('toast').getAttribute('role')), 'status');
     await phone.sl(async () => (await import('/app/ui/toast.js')).endUndo());
+  } finally { await phone.close(); }
+});
+
+test('on a phone the toast that offers Undo lets a tap through to the button of the chat menu under it; Undo and Close take theirs', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    // A chat is open, so that the top bar shows its title, the button of its menu.
+    await phone.sl(() => { const sl = window.__sl, now = Date.now(); sl.app.chats.unshift({ id: 'ux-phone-top', title: 'Rhubarb', titled: true, pinned: false, createdAt: now, updatedAt: now,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'About rhubarb' }] }] }); sl.saveChats(); sl.openChat('ux-phone-top'); });
+    await phone.page.waitForFunction(() => document.getElementById('topTitleBtn').getClientRects().length > 0);
+    await phone.sl(async () => { (await import('/app/ui/toast.js')).undoable('Skill deleted', () => {}, () => {}, () => {}); });
+    await phone.page.waitForFunction(() => document.getElementById('toast').getAnimations().length === 0);
+    const hit = await phone.page.evaluate(() => {
+      const at = n => { const r = n.getBoundingClientRect(); const x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return x && (x.closest('#toast button') ? 'toast ' + x.closest('button').textContent.trim() || 'toast button' : x.closest('#toast') ? 'toast' : x.closest('#topTitleBtn') ? 'topTitleBtn' : x.id || x.tagName); };
+      const t = document.getElementById('toast').getBoundingClientRect(), b = document.getElementById('topTitleBtn').getBoundingClientRect();
+      return { overlaps: t.bottom > b.top && t.top < b.bottom && t.right > b.left && t.left < b.right, title: at(document.getElementById('topTitleBtn')),
+        undo: at(document.querySelector('#toast .toast-undo')), close: !!document.elementFromPoint(...(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector('#toast .toast-x').getBoundingClientRect())).closest('.toast-x') };
+    });
+    assert.deepEqual(hit, { overlaps: true, title: 'topTitleBtn', undo: 'toast Undo', close: true });
+    await phone.sl(async () => { (await import('/app/ui/toast.js')).endUndo(); const sl = window.__sl; sl.app.chats = sl.app.chats.filter(c => c.id !== 'ux-phone-top'); sl.saveChats(); });
   } finally { await phone.close(); }
 });
 

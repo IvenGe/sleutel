@@ -212,6 +212,99 @@ test('on a phone the palette fits the screen, its lines are 44 px high at least,
   } finally { await phone.close(); }
 });
 
+// What has the focus: the field, the list, a button of the toast by its name, or another element's id.
+const where = (p = page) => p.evaluate(() => {
+  const a = document.activeElement;
+  if (!a || a === document.body) return 'body';
+  if (a.closest('#toast')) return 'toast ' + (a.getAttribute('aria-label') || a.textContent.trim());
+  return a.id || a.tagName.toLowerCase();
+});
+const stay = on => ui.sl(v => { const S = window.__sl.S; S.look = { ...(S.look || {}), popups: v ? 'stay' : 'go' }; }, on);
+
+test('Tab keeps the focus in the palette: on its field, or on the Undo and Close of a delete that shows; Enter on Undo undoes it, and the focus goes back to the field', async () => {
+  await addChat('pal-tab', 'Juniper berries', [['user', 'Are juniper berries edible?'], ['assistant', 'Some are.']]);
+  await page.focus('#input'); await palette();
+  assert.equal(await page.$eval('#paletteList', l => l.tabIndex), -1, 'the list is no stop of its own');
+  await page.keyboard.press('Tab');
+  assert.equal(await where(), 'paletteField');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await where(), 'paletteField');
+  await page.keyboard.type('appear');
+  assert.deepEqual((await lines())[0], ['Appearance', 'Settings'], 'what is typed after Tab goes in the field');
+  await page.keyboard.press('Escape'); await closed();
+  // A chat deleted from its row: its Undo shows, and moves into the palette with it.
+  await stay(true);
+  try {
+    // The row has the focus before Delete (a list drawn anew just then, by the first pull of the page, takes it away).
+    const row = '#chatList .chat-link[data-key="chat:pal-tab"]';
+    for (let k = 0; k < 20 && !(await page.evaluate(r => document.activeElement === document.querySelector(r), row)); k++) { await page.focus(row); await sleep(100); }
+    await page.keyboard.press('Delete');
+    await page.waitForSelector('#toast.is-on .toast-undo');
+    await palette();
+    const path = [];
+    for (let k = 0; k < 3; k++) { await page.keyboard.press('Tab'); path.push(await where()); }
+    await page.keyboard.press('Shift+Tab'); path.push(await where());
+    assert.deepEqual(path, ['toast Undo', 'toast Close message', 'paletteField', 'toast Close message']);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await where(), 'toast Undo');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__sl.chats.some(c => c.id === 'pal-tab'));
+    assert.equal(await isOpen(), true, 'Enter on Undo runs no line of the palette');
+    await focusIs('paletteField');
+    await page.keyboard.press('Escape'); await closed();
+  } finally {
+    await stay(false);
+    await page.evaluate(async () => { (await import('/app/ui/toast.js')).endUndo(); const d = document.getElementById('palette'); if (d.open) d.close(); });
+  }
+});
+
+test('the chosen line has a ring of the accent, in either theme and with forced colours; the small texts of a line can be read on it and beside it', async () => {
+  await page.evaluate(() => { const d = document.getElementById('palette'); if (d && d.open) d.close(); });
+  const theme = await ui.sl(() => window.__sl.S.theme);
+  const contrast = (a, b) => {
+    const lin = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    const lum = s => { const [r, g, bl] = /rgba?\(([^)]+)\)/.exec(s)[1].split(/[ ,/]+/).filter(Boolean).map(Number); return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl); };
+    const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  };
+  const look = () => page.evaluate(() => {
+    const d = document.getElementById('palette'), opts = [...d.querySelectorAll('[role=option]')], sel = d.querySelector('.pal-line.is-sel');
+    const st = n => getComputedStyle(n);
+    const other = opts.find(o => o !== sel && !o.matches('.pal-last'));
+    const small = [...d.querySelectorAll('.pal-where, .pal-state')].map(n => [n.className, st(n).color, n.closest('.is-sel') ? 'chosen' : 'other']);
+    return { ring: [st(sel).outlineStyle, st(sel).outlineWidth, st(sel).outlineColor], otherRing: st(other).outlineStyle,
+      accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--accent)'; d.appendChild(i); const c = st(i).color; i.remove(); return c; })(),
+      bg: st(d).backgroundColor, chosenBg: st(sel).backgroundColor, small };
+  });
+  try {
+    for (const t of ['dark', 'light']) {
+      await ui.sl(async v => { window.__sl.S.theme = v; (await import('/app/ui/theme.js')).applyTheme(); }, t);
+      await page.focus('#input'); await palette();
+      // the first line is a switch of the + menu, chosen, with lines after it that are no switch
+      await page.keyboard.type('web');
+      const x = await look();
+      assert.deepEqual(x.ring, ['solid', '2px', x.accent], `${t}: the chosen line has a ring`);
+      assert.equal(x.otherRing, 'none', `${t}: another line has none`);
+      assert.ok(x.small.some(s => s[2] === 'chosen') && x.small.some(s => s[2] === 'other'), `${t}: small texts on and beside the chosen line`);
+      for (const [cls, colour, on] of x.small) {
+        const c = contrast(colour, on === 'chosen' && !/rgba\(0, 0, 0, 0\)/.test(x.chosenBg) ? x.chosenBg : x.bg);
+        assert.ok(c >= 4.5, `${t}: ${cls} on the ${on} line has ${c.toFixed(2)}:1`);
+      }
+      await page.keyboard.press('Control+a'); await page.keyboard.type('zzqqxxw');
+      const note = await page.$eval('.pal-note', n => getComputedStyle(n).color);
+      assert.ok(contrast(note, x.bg) >= 4.5, `${t}: the note line has ${contrast(note, x.bg).toFixed(2)}:1`);
+      await page.keyboard.press('Escape'); await closed();
+    }
+    await page.emulateMedia({ forcedColors: 'active' });
+    await page.focus('#input'); await palette();
+    const forced = await page.evaluate(() => { const sel = document.querySelector('#palette .pal-line.is-sel'), s = getComputedStyle(sel); return [s.outlineStyle, s.outlineWidth]; });
+    assert.deepEqual(forced, ['solid', '2px'], 'with forced colours the chosen line keeps its ring');
+    await page.keyboard.press('Escape'); await closed();
+  } finally {
+    await page.emulateMedia({ forcedColors: 'none' });
+    await ui.sl(async v => { window.__sl.S.theme = v; (await import('/app/ui/theme.js')).applyTheme(); }, theme);
+  }
+});
+
 test('the pages logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

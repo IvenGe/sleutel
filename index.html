@@ -1401,12 +1401,17 @@ p.vm-key{line-height:1.45}
 .toast.is-on .toast-undo{pointer-events:auto}
 .toast:not(.is-on) .toast-undo{visibility:hidden}
 @media (pointer:coarse){.toast .toast-undo,.toast .toast-x{min-height:40px;min-width:40px}}
+/* On a phone the toast stands at the top, over the title of the chat (its menu): there it takes no taps beside Undo
+   and Close, as any other toast, and a phone has no pointer to rest on it. */
+@media (max-width:820px){.toast.is-on.is-undo{pointer-events:none}}
 /* Delete message and Delete reply in the row under a message (ui/message-delete.js): on a touch screen 40 px at least,
    so that it is not tapped instead of Copy or Branch next to it. */
 @media (pointer:coarse){.msg-actions .act.msg-del{min-height:40px;min-width:40px;justify-content:center}}
 /* The palette of Ctrl+K (ui/palette.js): a field with its lines under it, in the top third of the screen; on a phone as
    wide as the screen, at its top, where the keyboard does not cover it. A line shows what it is, a few words more, and
-   where it is at the right; the chosen one is marked as in the / list. On a touch screen a line is 44 px high at least. */
+   where it is at the right, its small texts in --muted (no text is drawn in --faint); the chosen one has the ring of the
+   accent that the menus give the line in focus, which forced colours keep. On a touch screen a line is 44 px high at
+   least. */
 dialog.palette{width:min(640px,calc(100vw - 16px));max-width:none;margin:12vh auto auto;max-height:min(560px,calc(100dvh - 24vh));overflow:hidden}
 dialog.palette[open]{display:flex;flex-direction:column}
 .palette-field{flex:none;width:100%;height:52px;padding:0 18px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:400 16px var(--sans)}
@@ -1414,14 +1419,15 @@ dialog.palette[open]{display:flex;flex-direction:column}
 .palette-list{flex:1;min-height:0;overflow-y:auto;padding:6px}
 .pal-line{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer}
 .pal-line.is-sel,.pal-line:hover{background:var(--surface-2)}
+.pal-line.is-sel{outline:2px solid var(--accent);outline-offset:-2px}
 .pal-text{flex:1;min-width:0;display:flex;flex-direction:column}
 .pal-label,.pal-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pal-sub{color:var(--muted);font-size:12.5px}
-.pal-state,.pal-where{flex:none;color:var(--faint);font-size:12px;white-space:nowrap}
+.pal-state,.pal-where{flex:none;color:var(--muted);font-size:12px;white-space:nowrap}
 .pal-where{max-width:45%;overflow:hidden;text-overflow:ellipsis}
-.pal-note{cursor:default;color:var(--faint);font-size:13px}
+.pal-note{cursor:default;color:var(--muted);font-size:13px}
 .pal-note:hover{background:none}
-.pal-note.is-sel{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.pal-note.is-sel{background:none;outline-color:var(--line)}
 .pal-last{margin-top:4px;color:var(--accent)}
 .pal-line.is-danger .pal-label{color:var(--danger)}
 @media (max-width:820px){dialog.palette{width:100vw;margin:0 auto auto;max-height:calc(100dvh - 8px);border-top:0;border-radius:0 0 16px 16px;padding-top:env(safe-area-inset-top)}}
