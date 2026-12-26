@@ -1,0 +1,809 @@
+'use strict';
+// The rules of a backup of everything (web/app/core/backup-file.js), checked without a browser: the names and paths in
+// its zip, what of a chat goes in it and how its files are laid out, what of the settings goes in it and what never
+// does, which attached files stay out of a backup that would be too large, the manifest and the words it is said in.
+//   node --test test/unit/backup-file.test.js
+const test = require('node:test'), assert = require('node:assert');
+const crypto = require('crypto'), fs = require('fs'), path = require('path'), { pathToFileURL } = require('url');
+
+const FILE = path.join(__dirname, '..', '..', 'web', 'app', 'core', 'backup-file.js');
+const load = () => import(pathToFileURL(FILE));
+const KiB = 1024, MiB = 1024 * KiB;
+const copy = v => JSON.parse(JSON.stringify(v));
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+const STAND_IN = /^<file [^>]*>\[This is a binary file\. /;           // web/app/core/stored-rules.js
+const b64 = (n, fill = 7) => Buffer.alloc(n, fill).toString('base64');
+
+test('the module needs no page: it reads neither the screen nor the storage, and imports only core rules', async () => {
+  const src = fs.readFileSync(FILE, 'utf8');
+  assert.doesNotMatch(src, /(?<!['"])\b(document|window|localStorage)\b(?!['"])/);          // 'document' is also a kind of block
+  const imports = [...src.matchAll(/^import\s[^'"]*['"]([^'"]+)['"]/gm)].map(m => m[1]);
+  assert.ok(imports.length > 0);
+  for (const f of imports) assert.ok(['./stored-rules.js', './providers.js', './secrets.js', './seal.js'].includes(f), `imports ${f}`);
+  await load();
+});
+
+/* ---- names and paths (note 3) ---- */
+
+test('folders are plain ASCII of a-z, 0-9 and dashes, whatever the title, and a folder that is taken gets -2 and -3', async () => {
+  const { folderOf, projectFolderOf } = await load();
+  const taken = new Set();
+  const titles = ['Ünïcödé Café notes', 'v1.2_Notes..final', '...', '', '../../etc/passwd', 'C:\\Windows\\System32', '日本語', 'A'.repeat(200), '_hidden', '-dash-', 'a/b\\c:d'];
+  for (const title of titles) {
+    const f = folderOf({ id: 'Ab_Cd.ef/gh-12345', title }, taken);
+    assert.match(f, /^[a-z0-9][a-z0-9-]{0,79}$/, `${JSON.stringify(title)} gave ${f}`);
+    assert.ok(!f.includes('..') && !/[/\\:._]/.test(f), f);
+  }
+  assert.strictEqual(folderOf({ id: 'chat-1234', title: 'Ünïcödé Café' }, new Set()), 'unicode-cafe-chat-123');
+  assert.strictEqual(folderOf({ id: 'chat-1234', title: '日本語' }, new Set()), 'chat-chat-123');
+  assert.strictEqual(folderOf({ id: '', title: '' }, new Set()), 'chat-x');
+  assert.strictEqual(folderOf({ id: 'k1', title: 'v1.2_Notes' }, new Set()), 'v1-2-notes-k1');
+  const twice = new Set(), same = { id: 'abc12345xyz', title: 'Garden' };
+  assert.deepStrictEqual([folderOf(same, twice), folderOf(same, twice), folderOf(same, twice)], ['garden-abc12345', 'garden-abc12345-2', 'garden-abc12345-3']);
+  assert.strictEqual(projectFolderOf({ id: 'p-1', name: '' }, new Set()), 'project-p-1');
+  assert.strictEqual(projectFolderOf({ id: 'p-1', name: 'My Garden!' }, new Set()), 'my-garden-p-1');
+});
+
+test('file names keep their extension, lose every separator, and never start with a dot, a dash or an underscore', async () => {
+  const { fileNameOf, isPath } = await load();
+  const cases = [
+    [1, 'Photo.PNG', '1-photo.png'], [2, '../../x.pdf', '2-x.pdf'], [3, 'résumé final.docx', '3-resume-final.docx'], [4, '', '4-file'],
+    [5, '.....', '5-file'], [6, '_secret.txt', '6-secret.txt'], [7, 'a:b.csv', '7-a-b.csv'], [8, 'archive.tar.gz', '8-archive.tar.gz'],
+    [9, 'name.abcdefghijkl', '9-name'], [10, 'C:\\Users\\me\\notes.md', '10-notes.md'], [11, '日本語.txt', '11-file.txt'], [12, '-x-.y-', '12-x.y'], [13, 'x.tar-gz', '13-x'],
+  ];
+  for (const [n, name, want] of cases) {
+    const got = fileNameOf(n, name);
+    assert.strictEqual(got, want, name);
+    assert.ok(isPath(`files/chat-x/${got}`), got);
+  }
+  // The text of a project file goes in as a .txt, unless it is one already.
+  assert.strictEqual(fileNameOf(1, 'notes', { text: true }), '1-notes.txt');
+  assert.strictEqual(fileNameOf(2, 'report.pdf', { text: true }), '2-report.pdf.txt');
+  assert.strictEqual(fileNameOf(3, 'a.TXT', { text: true }), '3-a.txt');
+  for (let n = 1; n < 30; n++) {
+    const name = fileNameOf(n, String.fromCharCode(32 + n).repeat(n) + '.' + 'é'.repeat(n % 12) + '..' + '_'.repeat(n));
+    assert.match(name, /^[1-9][0-9]{0,4}-[a-z0-9][a-z0-9._-]{0,99}$/, name);
+    assert.ok(!name.includes('..'), name);
+  }
+});
+
+test('isPath takes only the paths a backup makes', async () => {
+  const { isPath, PATH } = await load();
+  assert.ok(PATH instanceof RegExp);
+  for (const p of ['files/chat-x/1-a.png', 'projects/garden-p1/2-notes.txt', 'files/a/99999-z']) assert.ok(isPath(p), p);
+  for (const p of ['../x', 'files/../1-a', 'files/a/1-..', 'files/a/1-a..b', 'files/A/1-a', 'files/a/0-a', 'files/a/1-.a', 'files/-a/1-a', 'chats/a.md', 'files/a/b/1-a',
+    'files/a/123456-a', 'manifest.json', '/files/a/1-a', 'files/a/1-a\n', 'files/' + 'a'.repeat(81) + '/1-a', 'files/a/1-' + 'a'.repeat(101), 1, null, undefined]) assert.ok(!isPath(p), String(p));
+  assert.ok(!isPath('files/' + 'a'.repeat(80) + '/1-' + 'a'.repeat(100) + 'x'.repeat(30)));
+});
+
+/* ---- a chat as it goes into a backup (note 5) ---- */
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), PDF = Buffer.from('%PDF-1.4 a tiny pdf'), CHART = Buffer.alloc(300, 9);
+const MEMO_HEAD = '<file name="memo.docx" note="text extracted from the original file">';
+const blocks = () => ({
+  photo: { type: 'image', fileName: 'photo.png', upId: 'u-photo', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } },
+  pdf: { type: 'document', fileName: 'report.pdf', fileRef: 'r1', upId: 'u-pdf', localText: 'The text of the PDF', namesRead: true, source: { type: 'base64', media_type: 'application/pdf', data: PDF.toString('base64') } },
+  memo: { type: 'text', fileName: 'memo.docx', text: `${MEMO_HEAD}\nHello memo, with ümlauts\n</file>` },
+  plain: { type: 'text', fileName: 'notes.md', text: '# Notes without a line that names them' },
+  binary: { type: 'text', fileName: 'tool.exe', text: '<file name="tool.exe" type="application/x-msdownload" size="1 kB">[This is a binary file. Its contents cannot be shown to you; only its name, type and size are known.]</file>' },
+  stored: { type: 'text', fileName: 'big.png', text: '<file name="big.png" type="image/png" size="293 kB">[This is a binary file. It is kept on the Sleutel server; reload the page to use it.]</file>',
+    stored: { v: 1, chat: 'chat-abc1', fid: 'F'.repeat(22), kind: 'image', media_type: 'image/png', size: 300000, part: 65536, key: 'k'.repeat(43), sha: '0'.repeat(64) } },
+  web: { type: 'text', fileName: 'https://example.com/', web: true, text: '<web_page url="https://example.com/">\nA page\n</web_page>' },
+  dropped: { type: 'text', text: '[Attachment "old.png" was not kept in storage]', fileName: 'old.png', dropped: true },
+  inline: { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } },
+  chart: { type: 'image', fileName: 'chart.png', source: { type: 'base64', media_type: 'image/png', data: CHART.toString('base64') } },
+});
+const sampleChat = () => {
+  const b = blocks();
+  return { id: 'chat-abc1', title: 'Garden plans', createdAt: 1, updatedAt: 2, labels: ['home'], projectId: 'p1', maskWords: ['Peeters'],
+    messages: [
+      { role: 'user', content: [b.photo, { type: 'text', text: 'Look at this' }] },
+      { role: 'user', content: [b.pdf, b.memo, b.plain] },
+      { role: 'user', content: [b.binary, b.stored, b.web, b.dropped, { type: 'text', text: 'And these' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'A reply' }, b.inline], provider: 'anthropic', model: 'claude-haiku-5-5',
+        versions: [[{ role: 'assistant', content: [{ type: 'text', text: 'An earlier reply' }, b.chart] }]], vi: 0 },
+    ] };
+};
+
+test('toBackupChat: each attached picture, PDF and text goes into the zip, and its block becomes a line that names it there', async () => {
+  const { toBackupChat, isPath } = await load();
+  const chat = sampleChat(), before = copy(chat);
+  const { chat: out, files } = await toBackupChat(chat, 'garden-plans-chat-abc');
+  assert.deepStrictEqual(chat, before, 'the chat given is not changed');
+  const m = out.messages;
+  const lines = { photo: m[0].content[0], pdf: m[1].content[0], memo: m[1].content[1], plain: m[1].content[2], chart: m[3].versions[0][0].content[1] };
+  for (const [what, l] of Object.entries(lines)) {
+    assert.strictEqual(l.type, 'text', what);
+    assert.match(l.text, STAND_IN, what);
+    assert.ok(l.text.includes(`as ${l.inBackup.path}.]`), `${what}: the line names its place: ${l.text}`);
+    assert.ok(!('source' in l) && !('localText' in l) && !('namesRead' in l), what);
+    assert.ok(isPath(l.inBackup.path) && l.inBackup.path.startsWith('files/garden-plans-chat-abc/'), l.inBackup.path);
+    const f = files.find(x => x.path === l.inBackup.path);
+    assert.ok(f, `${what}: its file is in the list`);
+    assert.strictEqual(l.inBackup.size, f.bytes.length, what);
+    assert.strictEqual(l.inBackup.sha, sha(f.bytes), what);
+    assert.strictEqual(l.inBackup.kind, f.kind, what);
+    assert.strictEqual(l.inBackup.media_type, f.media_type, what);
+  }
+  assert.strictEqual(lines.photo.text, `<file name="photo.png" type="image/png" size="1 kB">[This is a binary file. It is in the Sleutel backup it came from, as ${lines.photo.inBackup.path}.]</file>`);
+  assert.deepStrictEqual(files.map(f => [f.kind, f.media_type, f.bytes.length]), [
+    ['image', 'image/png', PNG.length], ['document', 'application/pdf', PDF.length], ['text', 'text/plain', Buffer.byteLength('Hello memo, with ümlauts')],
+    ['text', 'text/plain', Buffer.byteLength('# Notes without a line that names them')], ['image', 'image/png', CHART.length]]);
+  assert.deepStrictEqual(Buffer.from(files[0].bytes), PNG);
+  assert.deepStrictEqual(Buffer.from(files[1].bytes), PDF);
+  assert.strictEqual(Buffer.from(files[2].bytes).toString('utf8'), 'Hello memo, with ümlauts', 'a text holds what is between its first line and its end');
+  assert.deepStrictEqual(Buffer.from(files[4].bytes), CHART);
+  assert.strictEqual(new Set(files.map(f => f.path)).size, files.length, 'each file has a path of its own');
+  // What the block had besides its file stays on its line; the text of a PDF read here and the mark of the mask go along.
+  assert.deepStrictEqual([lines.photo.upId, lines.pdf.fileRef, lines.pdf.upId], ['u-photo', 'r1', 'u-pdf']);
+  assert.deepStrictEqual([lines.pdf.inBackup.localText, lines.pdf.inBackup.namesRead], ['The text of the PDF', true]);
+  assert.strictEqual(lines.memo.inBackup.head, MEMO_HEAD);
+  assert.ok(!('head' in lines.plain.inBackup), 'a text without the line that names it has no head');
+  assert.ok(!('head' in lines.photo.inBackup) && !('localText' in lines.photo.inBackup) && !('namesRead' in lines.photo.inBackup));
+  // A file the services cannot read, a reference to the server, a page read from the web, the line of a file this browser
+  // could not keep and a picture of a reply stay as they were.
+  const b = blocks();
+  assert.deepStrictEqual([m[2].content[0], m[2].content[1], m[2].content[2], m[2].content[3], m[3].content[1]], [b.binary, b.stored, b.web, b.dropped, b.inline]);
+  // Nothing else of the chat changed.
+  const put = copy(out);
+  put.messages[0].content[0] = before.messages[0].content[0];
+  put.messages[1].content = before.messages[1].content;
+  put.messages[3].versions[0][0].content[1] = before.messages[3].versions[0][0].content[1];
+  assert.deepStrictEqual(put, before);
+});
+
+test('toBackupChat: a chat without attached files comes back as it is, with no files', async () => {
+  const { toBackupChat } = await load();
+  const chat = { id: 'c1', title: 'Plain', messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }, { role: 'user', content: 'old text' }, null] };
+  const { chat: out, files } = await toBackupChat(chat, 'plain-c1');
+  assert.deepStrictEqual(out, chat);
+  assert.deepStrictEqual(files, []);
+});
+
+test('toBackupChat: a name with quotes and brackets is written in the line as the reference of a stored file writes it', async () => {
+  const { toBackupChat } = await load();
+  const chat = { id: 'c1', title: 'x', messages: [{ role: 'user', content: [{ type: 'image', fileName: 'a "b" <c>&.png', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } }] }] };
+  const { chat: out } = await toBackupChat(chat, 'x-c1');
+  const l = out.messages[0].content[0];
+  assert.ok(l.text.startsWith('<file name="a &quot;b&quot; &lt;c&gt;&amp;.png" type="image/png" size="1 kB">'), l.text);
+  assert.match(l.text, STAND_IN);
+  assert.strictEqual(l.fileName, 'a "b" <c>&.png');
+});
+
+/* ---- the settings (note 7) ---- */
+
+test('settingsPart: the settings without a key, a token, a password or anything this device keeps for itself', async () => {
+  const { settingsPart } = await load();
+  const S = {
+    keys: { openai: 'KEY-MARKER-1', own_box: 'KEY-MARKER-2' }, localKey: 'LOCALKEY-MARKER', name: 'Ada', system: 'Be brief', prices: 'gpt: 1', localUrl: 'http://localhost:11434/v1',
+    theme: 'light', look: { font: 'serif', size: 17 }, memory: { on: true, items: [{ id: 'm1', text: 'Likes ferns', at: 1 }] },
+    prompts: [{ id: 'p1', name: 'summary', text: 'Sum it up' }], skills: [{ id: 's1', name: 'Reviewer', instructions: 'Review', on: true }],
+    connectors: [{ id: 'k1', name: 'Calendar', url: 'https://mcp.example.com/mcp', token: 'TOKEN-MARKER', on: true }],
+    council: { on: false, rounds: 2, agents: [{ id: 'a1', name: 'Critic', role: 'Finds faults', model: '' }] },
+    sandbox: { on: true, internet: true, envs: [{ id: 'e1', name: 'Build box', packages: [] }] },
+    services: [{ id: 'own-box', name: 'Box', base: 'https://box.example.com/v1' }], mask: { on: true, words: ['Peeters'], detect: true },
+    passwords: { items: [{ id: 'w1', name: 'Bank', pass: 'PASSWORD-MARKER' }], gone: [] }, maskSeen: { t1: ['SEEN-MARKER'] }, asides: [{ id: 'x1', value: 'ASIDE-MARKER' }],
+    lock: { salt: 'LOCK-MARKER' }, lockEnd: 'LOCKEND-MARKER', models: { openai: ['MODELS-MARKER'] }, spend: { days: { 'MARKER-day': 1 } }, provider: 'openai', model: 'gpt-6',
+  };
+  const before = copy(S), part = settingsPart(S), json = JSON.stringify(part);
+  assert.deepStrictEqual(S, before, 'the settings themselves are not changed');
+  assert.doesNotMatch(json, /MARKER/, json);
+  assert.deepStrictEqual(part, {
+    version: 1, name: 'Ada', system: 'Be brief', prices: 'gpt: 1', localUrl: 'http://localhost:11434/v1', theme: 'light', look: { font: 'serif', size: 17 },
+    memory: [{ id: 'm1', text: 'Likes ferns', at: 1 }], prompts: [{ id: 'p1', name: 'summary', text: 'Sum it up' }],
+    skills: [{ id: 's1', name: 'Reviewer', instructions: 'Review', on: true }], connectors: [{ id: 'k1', name: 'Calendar', url: 'https://mcp.example.com/mcp', on: true }],
+    agents: [{ id: 'a1', name: 'Critic', role: 'Finds faults', model: '' }], environments: [{ id: 'e1', name: 'Build box', packages: [] }],
+    services: [{ id: 'own-box', name: 'Box', base: 'https://box.example.com/v1' }], hide: ['Peeters'],
+  });
+  part.memory[0].text = 'changed'; part.connectors[0].name = 'changed';
+  assert.deepStrictEqual(S, before, 'the part is a copy');
+  // What is not there stays out.
+  assert.deepStrictEqual(settingsPart({ keys: { openai: 'KEY-MARKER' }, theme: 'dark', name: '' }), { version: 1, theme: 'dark' });
+});
+
+/* ---- which attached files go in (note 10) ---- */
+
+const ref = (chat, fid, size, name) => ({ type: 'text', fileName: name, text: `<file name="${name}" type="image/png" size="1 MB">[This is a binary file. It is kept on the Sleutel server; reload the page to use it.]</file>`,
+  stored: { v: 1, chat, fid: fid.padEnd(22, 'x'), kind: 'image', media_type: 'image/png', size, part: 8 * MiB, key: 'k'.repeat(43) } });
+
+test('pickFiles: while the files are over the limit the largest references stay out; an inline file always goes in', async () => {
+  const { pickFiles, FILES_MAX, FILE_MAX } = await load();
+  assert.strictEqual(FILES_MAX, 500 * MiB);
+  assert.strictEqual(FILE_MAX, 200 * MiB);
+  const big = ref('chat-big1', 'b190', 190 * MiB, 'big.png'), small = ref('chat-big1', 'b300k', 300 * KiB, 'small.png');
+  const inline = { type: 'image', fileName: 'here.png', source: { type: 'base64', media_type: 'image/png', data: b64(1000) } };
+  const chats = [
+    { id: 'chat-big1', title: 'Big files', messages: [{ role: 'user', content: [big, ref('chat-big1', 'b150', 150 * MiB, 'mid.png'), small] },
+      { role: 'assistant', content: [{ type: 'text', text: 'x' }], versions: [[{ role: 'assistant', content: [small] }]], vi: 0 }] },
+    { id: 'chat-two2', title: 'Two', messages: [{ role: 'user', content: [ref('chat-two2', 'b100', 100 * MiB, 'a.png'), ref('chat-two2', 'b80', 80 * MiB, 'b.png'), inline] }] },
+  ];
+  const before = copy(chats), p = pickFiles(chats);
+  assert.deepStrictEqual(chats, before);
+  assert.strictEqual(p.total, 520 * MiB + 300 * KiB + 1000, 'a file referred to twice counts once');
+  assert.deepStrictEqual(p.out.map(x => [x.chat, x.file, x.size]), [['Big files', 'big.png', 190 * MiB]]);
+  assert.strictEqual(p.outSize, 190 * MiB);
+  assert.ok(p.skip(big) && !p.skip(small) && !p.skip(inline) && !p.skip(chats[1].messages[0].content[0]));
+  // Under the limit nothing stays out; with a small limit every reference does, and the inline file still goes in.
+  assert.deepStrictEqual(pickFiles(chats, 600 * MiB).out, []);
+  const tight = pickFiles(chats, 500);
+  assert.deepStrictEqual(tight.out.map(x => x.file), ['big.png', 'mid.png', 'a.png', 'b.png', 'small.png']);
+  assert.ok(!tight.skip(inline));
+  assert.strictEqual(tight.outSize, 520 * MiB + 300 * KiB);
+});
+
+test('the line of the Download dialog says how much stays out, and the toast at the end which files could not be fetched', async () => {
+  const { overLine, doneLine, sizeWords } = await load();
+  assert.deepStrictEqual([sizeWords(500 * MiB), sizeWords(1.3 * 1024 * MiB), sizeWords(830 * MiB), sizeWords(300 * KiB)], ['500 MB', '1.3 GB', '830 MB', '300 kB']);
+  assert.strictEqual(overLine({ total: 1.3 * 1024 * MiB, out: Array(12).fill({}), outSize: 830 * MiB }),
+    'Your attached files take 1.3 GB. A backup holds at most 500 MB of them: the 12 largest (830 MB) stay out, and the backup names them.');
+  assert.strictEqual(overLine({ total: 570 * MiB, out: [{}], outSize: 190 * MiB }),
+    'Your attached files take 570 MB. A backup holds at most 500 MB of them: the largest (190 MB) stays out, and the backup names it.');
+  assert.strictEqual(overLine({ total: 400 * MiB, out: [], outSize: 0 }), '');
+  assert.strictEqual(doneLine([]), 'Backup downloaded');
+  assert.strictEqual(doneLine(['a.pdf']), 'Backup downloaded. 1 file could not be fetched from the Sleutel server, so the backup names it as missing: a.pdf.');
+  assert.strictEqual(doneLine(['a.pdf', 'b.png']), 'Backup downloaded. 2 files could not be fetched from the Sleutel server, so the backup names them as missing: a.pdf and b.png.');
+  assert.strictEqual(doneLine([], { tasks: false }), 'Backup downloaded. Your scheduled tasks could not be read from the server, so they are not in the backup.');
+  assert.strictEqual(doneLine(['a.pdf'], { tasks: false }), 'Backup downloaded. 1 file could not be fetched from the Sleutel server, so the backup names it as missing: a.pdf. ' +
+    'Your scheduled tasks could not be read from the server, so they are not in the backup.');
+});
+
+test('namesOf joins names as a sentence does', async () => {
+  const { namesOf } = await load();
+  assert.deepStrictEqual([namesOf([]), namesOf(['a']), namesOf(['a', 'b']), namesOf(['a', 'b', 'c']), namesOf(['a', 'b', 'c', 'd']), namesOf(['a', 'b', 'c', 'd', 'e'])],
+    ['', 'a', 'a and b', 'a, b and c', 'a, b, c and 1 more', 'a, b, c and 2 more']);
+});
+
+/* ---- the manifest and the README (note 4) ---- */
+
+test('manifestOf: the size and sha-256 of every part, the files left out, and a fingerprint of the account, never its address', async () => {
+  const { manifestOf } = await load();
+  const enc = s => new TextEncoder().encode(s);
+  const parts = { 'chats.json': enc('{"chats":[]}'), 'settings.json': enc('{"version":1,"name":"Ädä"}') };
+  const missing = [{ chat: 'T'.repeat(300), file: 'f'.repeat(300), size: 5, why: 'over-limit' }, { chat: 'Two', file: 'b.png', size: 7, why: 'not-fetched' }];
+  const counts = { chats: 2, attachments: 3, projects: 1, projectFiles: 1, tasks: 0 };
+  const m = await manifestOf({ madeAt: 1766757900000, acct: '', counts, parts, missing });
+  assert.deepStrictEqual(m, { app: 'sleutel', kind: 'backup', version: 1, madeAt: 1766757900000, account: '', counts, sealed: false,
+    parts: { 'chats.json': { size: 12, sha: sha(parts['chats.json']) }, 'settings.json': { size: parts['settings.json'].length, sha: sha(parts['settings.json']) } },
+    missing: [{ chat: 'T'.repeat(200), file: 'f'.repeat(255), size: 5, why: 'over-limit' }, { chat: 'Two', file: 'b.png', size: 7, why: 'not-fetched' }] });
+  const mine = await manifestOf({ madeAt: 1, acct: ' Ada@Example.com ', counts, parts: {}, missing: [] });
+  assert.strictEqual(mine.account, sha(Buffer.from('sleutel-account:ada@example.com')).slice(0, 16));
+  assert.doesNotMatch(JSON.stringify(mine), /@|example/i);
+});
+
+test('README says what each part holds, that the file is readable, and how to restore it', async () => {
+  const { README } = await load();
+  assert.strictEqual(README('26 December 2026'), [
+    'A backup of Sleutel, made on 26 December 2026.',
+    'chats.json: your chats; chats/: each chat as Markdown; files/: the files attached to them.',
+    'projects.json and projects/: your projects and the text of their files.',
+    'settings.json: your settings, without keys or passwords. tasks.json: your scheduled tasks.',
+    'secrets.sealed.json, when it is here: your keys and passwords, encrypted with the passphrase you chose.',
+    'Everything else in this file is readable: keep it somewhere safe.',
+    'To restore it: Settings › Data controls › Restore from backup.',
+    ''].join('\n'));
+});
+
+/* ================= Restore from backup (step 2) ================= */
+// Seen failing before the restore was built (on the commit of step 1): every test below stopped at an export of
+// core/backup-file.js that was not there yet (zipCount, readManifest, leftOutLine, fromBackupBlock, readProjects,
+// planRestore, summaryOf); isPath was there, and its new cases held already.
+
+/* ---- the end of a zip (note 12) ---- */
+
+// The end record of a zip as a zip writes it: its signature, the disks, the entries on this disk and in all, the size and
+// the place of the list of entries, and the length of the comment after it.
+function endRecord(entries, { comment = '', total = entries, size = 0, offset = 0 } = {}) {
+  const c = Buffer.from(comment, 'latin1'), b = Buffer.alloc(22);
+  b.writeUInt32LE(0x06054b50, 0); b.writeUInt16LE(0, 4); b.writeUInt16LE(0, 6);
+  b.writeUInt16LE(entries, 8); b.writeUInt16LE(total, 10); b.writeUInt32LE(size, 12); b.writeUInt32LE(offset, 16); b.writeUInt16LE(c.length, 20);
+  return Buffer.concat([b, c]);
+}
+
+test('zipCount reads the number of entries from the end record of a zip, also behind a comment; null without one, Infinity for a zip64 one', async () => {
+  const { zipCount, ENTRIES_MAX } = await load();
+  assert.strictEqual(ENTRIES_MAX, 50000);
+  const body = Buffer.alloc(300, 0x41);
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(7)]))), 7);
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(60000)]))), 60000);
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(3, { comment: 'made by hand '.repeat(20) })]))), 3, 'behind a comment');
+  assert.strictEqual(zipCount(new Uint8Array(endRecord(0))), 0, 'an empty zip');
+  assert.strictEqual(zipCount(new Uint8Array(body)), null, 'no end record');
+  assert.strictEqual(zipCount(new Uint8Array(0)), null);
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(7)]).subarray(0, 320))), null, 'cut off');
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(0xffff)]))), Infinity, 'zip64: the count is in another record');
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, endRecord(2, { offset: 0xffffffff })]))), Infinity);
+  const locator = Buffer.alloc(20); locator.writeUInt32LE(0x07064b50, 0);
+  assert.strictEqual(zipCount(new Uint8Array(Buffer.concat([body, locator, endRecord(2)]))), Infinity, 'a zip64 locator before the record');
+  assert.strictEqual(zipCount('not bytes'), null);
+});
+
+/* ---- the manifest (note 12) ---- */
+
+test('readManifest takes a manifest of a backup and refuses, in its words, what is not one or is of a newer Sleutel', async () => {
+  const { readManifest, manifestOf, WHY } = await load();
+  const enc = s => new TextEncoder().encode(s);
+  const made = await manifestOf({ madeAt: 1766757900000, acct: 'ada@example.com', counts: { chats: 1, attachments: 0, projects: 0, projectFiles: 0, tasks: 0 },
+    parts: { 'chats.json': enc('{"chats":[]}') }, missing: [{ chat: 'Two', file: 'b.png', size: 7, why: 'not-fetched' }] });
+  const ok = readManifest(copy(made));
+  assert.ok(ok.manifest, JSON.stringify(ok));
+  assert.deepStrictEqual(ok.manifest, made, 'a manifest of step 1 is read as it is');
+  const NOT = 'This zip is not a Sleutel backup, so nothing was restored.';
+  assert.strictEqual(WHY.notBackup, NOT);
+  const bad = [null, 'text', [], 7, { ...made, app: 'other' }, { ...made, kind: 'backup-chats' }, { ...made, version: '1' }, { ...made, version: 1.5 }, { ...made, version: 0 },
+    { ...made, madeAt: NaN }, { ...made, madeAt: '2026-12-26' }, { ...made, parts: [] }, { ...made, parts: null }, { ...made, parts: { 'chats.json': { size: -1, sha: 'a'.repeat(64) } } },
+    { ...made, parts: { 'chats.json': { size: 1.5, sha: 'a'.repeat(64) } } }, { ...made, parts: { 'chats.json': { size: 5, sha: 'A'.repeat(64) } } },
+    { ...made, parts: { 'chats.json': { size: 5, sha: 'a'.repeat(63) } } }, { ...made, parts: { 'chats.json': 'x' } }];
+  for (const m of bad) assert.deepStrictEqual(readManifest(m), { why: NOT }, JSON.stringify(m));
+  for (const v of [2, 7]) assert.deepStrictEqual(readManifest({ ...made, version: v }), { why: `This backup was made by a newer Sleutel (version ${v}). Update Sleutel, then restore it.` });
+  // A newer Sleutel may write parts another way: the version is said first.
+  assert.match(readManifest({ ...made, version: 2, parts: 'later' }).why, /newer Sleutel \(version 2\)/);
+  // What it lists of the files left out is read as text, and an account that is no fingerprint is none.
+  const odd = readManifest({ ...made, account: 'ada@example.com', missing: [{ chat: 5, file: '<b>x</b>', size: 'big', why: 'odd' }, 'x', null] }).manifest;
+  assert.strictEqual(odd.account, '');
+  assert.deepStrictEqual(odd.missing, [{ chat: '', file: '<b>x</b>', size: 0, why: 'not-fetched' }]);
+});
+
+test('isPath refuses every path that leaves its folder or names another place, and takes those a backup makes', async () => {
+  const { isPath, folderOf, fileNameOf, projectFolderOf } = await load();
+  for (const p of ['../x', 'files/../../x', '/files/a/1-b', 'files\\a\\1-b', 'C:/x', 'files/%2e%2e/1-b', 'files/a/1-b\u0000', 'files/a/1-' + 'b'.repeat(101),
+    'files/a/1-b\uff0e\uff0ex', 'files/\uff0e\uff0e/1-b', 'files/a/1-b/../c', 'files//1-b', 'files/a/1-b ', ' files/a/1-b', 'FILES/a/1-b', 'projects/a/1-b\n']) assert.ok(!isPath(p), JSON.stringify(p));
+  const taken = new Set();
+  for (const [i, title] of ['Garden', 'Ünïcödé', '../../etc', ''].entries()) {
+    const dir = folderOf({ id: 'chat-' + i + 'abcdef', title }, taken);
+    for (const name of ['photo.png', '../x.pdf', 'C:\\a\\b.docx', '', '日本.txt']) assert.ok(isPath(`files/${dir}/${fileNameOf(i + 1, name)}`), `${dir} ${name}`);
+  }
+  assert.ok(isPath(`projects/${projectFolderOf({ id: 'p-1', name: 'My Garden!' }, new Set())}/${fileNameOf(1, 'notes.pdf', { text: true })}`));
+});
+
+test('leftOutLine says what readChatsFile left out as Import says it', async () => {
+  const { leftOutLine } = await load();
+  assert.strictEqual(leftOutLine({ chats: 1, messages: 2 }), '2 messages and 1 chat Sleutel could not read were left out');
+  assert.strictEqual(leftOutLine({ chats: 0, messages: 1 }), '1 message Sleutel could not read was left out');
+  assert.strictEqual(leftOutLine({ chats: 3, messages: 0 }), '3 chats Sleutel could not read were left out');
+  assert.strictEqual(leftOutLine({ chats: 0, messages: 0 }), '');
+  assert.strictEqual(leftOutLine(undefined), '');
+});
+
+/* ---- a file put back in its place (notes 12, 16, 17) ---- */
+
+const MISSING = /^<file name="[^"]*" type="[^"]*" size="[^"]*">\[This is a binary file\. It was not in the backup this chat was restored from\.\]<\/file>$/;
+
+test('fromBackupBlock gives back the picture, the PDF and the texts that toBackupChat took, and the line of a missing file for bytes that are not theirs', async () => {
+  const { toBackupChat, fromBackupBlock, fromBackupChat } = await load();
+  const chat = sampleChat(), { chat: out, files } = await toBackupChat(chat, 'garden-plans-chat-abc');
+  const byPath = new Map(files.map(f => [f.path, f.bytes]));
+  const m = out.messages, b = blocks();
+  const pairs = [[m[0].content[0], b.photo], [m[1].content[0], b.pdf], [m[1].content[1], b.memo], [m[1].content[2], b.plain], [m[3].versions[0][0].content[1], b.chart]];
+  for (const [line, was] of pairs) {
+    const back = await fromBackupBlock(copy(line), byPath.get(line.inBackup.path));
+    assert.deepStrictEqual(back, was, was.fileName);
+  }
+  // The whole chat, its versions too, as it was attached.
+  const read = async (p, size) => { const x = byPath.get(p); assert.ok(size === x.length, p); return x; };
+  const whole = await fromBackupChat(copy(out), read);
+  assert.deepStrictEqual(whole.chat, sampleChat());
+  assert.deepStrictEqual(whole.lost, []);
+  // No bytes, bytes of another length, bytes of another sha: the line of a missing file, with what else the block had.
+  const photo = m[0].content[0], bytes = byPath.get(photo.inBackup.path);
+  const other = Uint8Array.from(bytes); other[3] ^= 1;
+  for (const given of [null, undefined, bytes.subarray(0, bytes.length - 1), new Uint8Array([...bytes, 0]), other]) {
+    const x = await fromBackupBlock(copy(photo), given);
+    assert.match(x.text, MISSING);
+    assert.match(x.text, STAND_IN);
+    assert.deepStrictEqual([x.type, x.fileName, x.upId, 'inBackup' in x, 'source' in x], ['text', 'photo.png', 'u-photo', false, false]);
+    assert.ok(x.text.startsWith('<file name="photo.png" type="image/png" size="1 kB">'), x.text);
+  }
+  // A chat whose files are not all there: the others come back, and lost names those that did not.
+  const some = await fromBackupChat(copy(out), async p => (p === photo.inBackup.path ? null : byPath.get(p)));
+  assert.match(some.chat.messages[0].content[0].text, MISSING);
+  assert.deepStrictEqual(some.chat.messages[1].content[0], b.pdf);
+  assert.deepStrictEqual(some.lost, ['photo.png']);
+  // From a message on: those before it stay as they are in the backup (a chat brought up to date).
+  const later = await fromBackupChat(copy(out), read, { from: 1 });
+  assert.deepStrictEqual(later.chat.messages[0], copy(out.messages[0]));
+  assert.deepStrictEqual(later.chat.messages[1].content[0], b.pdf);
+});
+
+// Seen failing before the cure (ad90cc0): the text came back without its first character, U+FEFF (a plain TextDecoder
+// takes a BOM away), the text of the project file too.
+test('a text that begins with U+FEFF keeps it through a backup and its restore, with and without the line that names it', async () => {
+  const { toBackupChat, fromBackupChat, projectTextOf } = await load();
+  const chat = { id: 'chat-bom1', title: 'BOM', messages: [{ role: 'user', content: [
+    { type: 'text', fileName: 'bom.txt', text: '\uFEFFstarts with a BOM' },
+    { type: 'text', fileName: 'head.txt', text: '<file name="head.txt">\n\uFEFFa BOM after the line\n</file>' }] }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'bom-chat-bom1');
+  assert.deepStrictEqual(files.map(f => [...f.bytes.subarray(0, 3)]), [[0xef, 0xbb, 0xbf], [0xef, 0xbb, 0xbf]], 'the zip holds it as UTF-8');
+  const byPath = new Map(files.map(f => [f.path, f.bytes]));
+  const back = await fromBackupChat(copy(out), async p => byPath.get(p));
+  assert.deepStrictEqual(back.chat, chat);
+  const bytes = new TextEncoder().encode('\uFEFFthe text of a project file');
+  assert.strictEqual(await projectTextOf({ sha: sha(bytes) }, bytes), '\uFEFFthe text of a project file');
+});
+
+// Seen failing before the cure (ad90cc0): fromBackupChat took no put, so every file came back as base64 in the chat
+// (all of them in memory at once, and in this browser's storage, until the queue had moved each to the server).
+test('fromBackupChat with put: a file over 256 kB goes to the server from its bytes and its block becomes the reference put gives; a smaller one, or one put does not take, comes back attached', async () => {
+  const { toBackupChat, fromBackupChat } = await load();
+  const BIG = Buffer.alloc(300 * KiB, 9).toString('base64'), OTHER = Buffer.alloc(300 * KiB, 3).toString('base64');
+  const pic = { type: 'image', fileName: 'big.png', upId: 'u-big', fileRef: 'r-big', namesRead: true, source: { type: 'base64', media_type: 'image/png', data: BIG } };
+  const chat = { id: 'chat-big1', title: 'Big', messages: [
+    { role: 'user', content: [pic,
+      { type: 'document', fileName: 'big.pdf', localText: 'Read on this device', source: { type: 'base64', media_type: 'application/pdf', data: BIG } },
+      { type: 'text', fileName: 'big.docx', text: `${MEMO_HEAD}\n${'w'.repeat(300 * KiB)}\n</file>` },
+      { type: 'image', fileName: 'small.png', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } },
+      { type: 'image', fileName: 'refused.png', source: { type: 'base64', media_type: 'image/png', data: OTHER } }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Seen' }], versions: [[{ role: 'assistant', content: [{ type: 'text', text: 'Again' }, { ...pic, upId: 'u-again' }] }]], vi: 0 }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'big-chat-big1');
+  const byPath = new Map(files.map(f => [f.path, f.bytes])), offered = [];
+  let n = 0;
+  const put = async (bytes, f) => {
+    offered.push([f.kind, f.media_type, bytes.length, f.size, f.sha === sha(bytes)]);
+    if (bytes[0] === 3) return null;                          // the server took it not
+    return { v: 1, chat: 'chat-big1', fid: 'F'.repeat(21) + (++n), kind: f.kind, media_type: f.media_type, size: bytes.length, part: 65536, key: 'k'.repeat(43), sha: f.sha };
+  };
+  const { chat: back, lost } = await fromBackupChat(copy(out), async p => byPath.get(p), { put });
+  assert.deepStrictEqual(lost, []);
+  // Offered: the four over 256 kB, each with the size and sha of its bytes (a text with the line that names it and its
+  // end, as it was attached); the same picture in a version of the answer once.
+  const docxSize = Buffer.byteLength(chat.messages[0].content[2].text);
+  assert.deepStrictEqual(offered, [['image', 'image/png', 300 * KiB, 300 * KiB, true], ['document', 'application/pdf', 300 * KiB, 300 * KiB, true],
+    ['text', 'text/plain', docxSize, docxSize, true], ['image', 'image/png', 300 * KiB, 300 * KiB, true]]);
+  const [img, pdf, docx, small, refused] = back.messages[0].content, again = back.messages[1].versions[0][0].content[1];
+  // A reference as the queue of attached files makes one: the mark of the mask and the attach id in stored, the text of
+  // the PDF and the note of the office file kept, nothing of the bytes or of the backup left on it.
+  assert.deepStrictEqual(img.stored, { v: 1, chat: 'chat-big1', fid: 'F'.repeat(21) + '1', kind: 'image', media_type: 'image/png', size: 300 * KiB, part: 65536, key: 'k'.repeat(43), sha: sha(Buffer.from(BIG, 'base64')), namesRead: true, up: 'u-big' });
+  assert.deepStrictEqual([img.type, img.fileName, img.fileRef, 'source' in img, 'inBackup' in img, 'upId' in img], ['text', 'big.png', 'r-big', false, false, false]);
+  assert.match(img.text, /^<file name="big\.png" type="image\/png" size="300 kB">\[This is a binary file\. It is kept on the Sleutel server; reload the page to use it\.\]<\/file>$/);
+  assert.deepStrictEqual([pdf.stored.kind, pdf.localText, 'source' in pdf], ['document', 'Read on this device', false]);
+  assert.deepStrictEqual([docx.stored.kind, docx.stored.how], ['text', 'text extracted from the original file']);
+  assert.strictEqual(again.stored.fid, img.stored.fid, 'one file on the server for the same bytes');
+  assert.strictEqual(again.stored.up, 'u-again');
+  // Not offered or not taken: attached, as without put.
+  assert.deepStrictEqual(small, chat.messages[0].content[3]);
+  assert.deepStrictEqual(refused, chat.messages[0].content[4]);
+});
+
+// Seen failing before the cure (b427eb5): put was given the bytes of the zip, which of a text are only what is between
+// its first line and its end, so the reference gave back the text without the line that names the file (and its note)
+// nor its end; two texts of the same words under other names went up as one file.
+test('a text over 256 kB goes to the server as an attached one does, with the line that names it and its end: its reference gives back the text as it was', async () => {
+  const { toBackupChat, fromBackupChat, backupFileOf, upKeyOf } = await load();
+  const { blockFrom, fileBody } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'stored-rules.js')));
+  const words = 'The memo says: water the ferns. '.repeat(10000), plainHead = '<file name="notes.txt">';
+  const texts = [
+    { type: 'text', fileName: 'memo.docx', upId: 'u-memo', text: `${MEMO_HEAD}\n${words}\n</file>` },
+    { type: 'text', fileName: 'notes.txt', text: `${plainHead}\n${words}\n</file>` },
+    { type: 'text', fileName: 'loose.txt', text: 'Ünïcödé '.repeat(40000) },
+  ];
+  const chat = { id: 'chat-text1', title: 'Texts', messages: [{ role: 'user', content: [...copy(texts), { type: 'text', text: 'Read them' }] }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'texts-chat-text1');
+  assert.strictEqual(files[0].size, Buffer.byteLength(words), 'the zip holds what is between the first line and the end');
+  const byPath = new Map(files.map(f => [f.path, f.bytes])), server = new Map(), offered = [];
+  const put = async (bytes, f) => {
+    offered.push([f.size === bytes.length, f.sha === sha(bytes)]);
+    const fid = 'F'.repeat(21) + (server.size + 1);
+    server.set(fid, Buffer.from(bytes));
+    return { v: 1, chat: 'chat-text1', fid, kind: f.kind, media_type: f.media_type, size: bytes.length, part: 65536, key: 'k'.repeat(43), sha: sha(bytes) };
+  };
+  const { chat: back, lost } = await fromBackupChat(copy(out), async p => byPath.get(p), { put });
+  assert.deepStrictEqual(lost, []);
+  assert.deepStrictEqual(offered, [[true, true], [true, true], [true, true]], 'each with the size and sha of the bytes that go');
+  const refs = back.messages[0].content.slice(0, 3);
+  assert.deepStrictEqual(new Set(refs.map(r => r.stored.fid)).size, 3, 'the memo and the notes, of the same words, are two files');
+  refs.forEach((ref, i) => {
+    assert.ok(ref.stored && !('inBackup' in ref), texts[i].fileName);
+    // What the server holds is the text of the block as it was attached (core/stored.js bytesFor), and what a page fetches
+    // of it is that block again.
+    assert.strictEqual(server.get(ref.stored.fid).toString('utf8'), texts[i].text, texts[i].fileName);
+    assert.deepStrictEqual(blockFrom(ref, server.get(ref.stored.fid)), { type: 'text', fileName: texts[i].fileName, text: texts[i].text });
+    assert.strictEqual(fileBody(blockFrom(ref, server.get(ref.stored.fid)).text), fileBody(texts[i].text));
+  });
+  assert.deepStrictEqual([refs[0].stored.how, refs[0].stored.up, 'how' in refs[1].stored], ['text extracted from the original file', 'u-memo', false]);
+  assert.match(refs[0].text, new RegExp(`^<file name="memo\\.docx" type="text/plain" size="${Math.round(Buffer.byteLength(texts[0].text) / 1024)} kB">`));
+  // How far a restore is counts what goes up: each of the three once, and a text whose words alone are just under 256 kB
+  // but which is over it as it was attached.
+  const keys = out.messages[0].content.slice(0, 3).map(b => upKeyOf(backupFileOf(b)));
+  assert.strictEqual(new Set(keys.filter(Boolean)).size, 3);
+  const edge = await toBackupChat({ id: 'chat-text2', title: 'Edge', messages: [{ role: 'user', content: [
+    { type: 'text', fileName: 'edge.txt', text: `${plainHead}\n${'e'.repeat(256 * KiB - 4)}\n</file>` },
+    { type: 'text', fileName: 'small.txt', text: `${plainHead}\n${'s'.repeat(256 * KiB - 40)}\n</file>` }] }] }, 'edge-chat-text2');
+  assert.deepStrictEqual(edge.chat.messages[0].content.map(b => upKeyOf(backupFileOf(b)) !== null), [true, false]);
+});
+
+test('a file of a backup is used only as the page would have attached it: a picture of another type, a document that is no PDF, a head of two lines, a path that leaves its folder are missing', async () => {
+  const { toBackupChat, fromBackupBlock, backupFileOf, FILE_MAX } = await load();
+  const { chat: out, files } = await toBackupChat(sampleChat(), 'garden-plans-chat-abc');
+  const photo = out.messages[0].content[0], pdf = out.messages[1].content[0], memo = out.messages[1].content[1];
+  const bytesOf = l => files.find(f => f.path === l.inBackup.path).bytes;
+  const changed = (l, k, v) => ({ ...copy(l), inBackup: { ...copy(l.inBackup), [k]: v } });
+  for (const t of ['image/png', 'image/jpeg', 'image/gif', 'image/webp']) assert.ok(backupFileOf(changed(photo, 'media_type', t)), t);
+  const bad = [changed(photo, 'media_type', 'image/svg+xml'), changed(photo, 'media_type', 'text/html'), changed(pdf, 'media_type', 'text/html'), changed(pdf, 'media_type', 'image/png'),
+    changed(memo, 'head', '<file name="a">\n<file name="b">'), changed(memo, 'head', 'file name="a">'), changed(memo, 'head', '<file ' + 'x'.repeat(1000) + '>'), changed(memo, 'media_type', 'text/plain; x'),
+    changed(photo, 'path', 'files/../../x'), changed(photo, 'path', '/etc/passwd'), changed(photo, 'path', 'chats/x.md'), changed(photo, 'size', FILE_MAX + 1), changed(photo, 'size', -1),
+    changed(photo, 'size', '16'), changed(photo, 'sha', 'z'.repeat(64)), changed(photo, 'kind', 'binary'), changed(photo, 'kind', 'video'),
+    { ...copy(photo), inBackup: 'files/a/1-b' }, { ...copy(photo), fileName: 7 }, { ...copy(photo), fileName: '' }];
+  for (const l of bad) {
+    assert.strictEqual(backupFileOf(l), null, JSON.stringify(l.inBackup));
+    const x = await fromBackupBlock(l, bytesOf(photo.inBackup.path === l.inBackup?.path ? photo : (l.inBackup && l.inBackup.path === memo.inBackup.path ? memo : l.inBackup && l.inBackup.path === pdf.inBackup.path ? pdf : photo)));
+    assert.match(x.text, MISSING, JSON.stringify(l.inBackup));
+    assert.ok(!('inBackup' in x) && !('source' in x));
+  }
+  // A text of the line a missing file gets keeps its name as text, and its type and size when they can be read.
+  const odd = await fromBackupBlock({ type: 'text', fileName: 'a "b" <c>.png', text: 'x', inBackup: { path: 'files/../x', kind: 'image', media_type: '"><img src=x>', size: 'big' } }, null);
+  assert.strictEqual(odd.text, '<file name="a &quot;b&quot; &lt;c&gt;.png" type="application/octet-stream" size="1 kB">[This is a binary file. It was not in the backup this chat was restored from.]</file>');
+});
+
+/* ---- projects.json (note 13) ---- */
+
+test('readProjects takes projects and their files of the shapes the page writes, and counts what it leaves out', async () => {
+  const { readProjects, projectTextOf } = await load();
+  const good = 'a'.repeat(64);
+  const j = {
+    projects: [
+      { id: 'p-garden', name: 'Garden', instructions: 'Be green', color: 'green', icon: 'leaf', envId: 'e1', kb: [{ id: 'x' }], extra: { a: 1 } },
+      { id: 'p-big', name: 'Big', instructions: 'i'.repeat(100001), color: 'c'.repeat(65) },
+      { id: 'p-garden', name: 'Twice' }, { id: 'bad id!', name: 'Bad' }, { id: 'p-x'.padEnd(65, 'x'), name: 'Long' }, { id: 'p-noname', name: '' }, { id: 'p-n2', name: 'n'.repeat(201) }, null, 'p',
+    ],
+    files: [
+      { id: 'kb-one1', projectId: 'p-garden', name: 'notes.txt', size: 3, at: 5, path: 'projects/garden-p-garden/1-notes.txt', sha: good, more: 'x' },
+      { id: 'kb-two2', projectId: 'p-big', name: 'big.pdf', at: 'yesterday', path: 'projects/big-p-big/2-big.pdf.txt', sha: good },
+      { id: 'abc', projectId: 'p-garden', name: 'short id', path: 'projects/garden-p-garden/3-short-id', sha: good },
+      { id: 'kb-one1', projectId: 'p-garden', name: 'again', path: 'projects/garden-p-garden/4-again', sha: good },
+      { id: 'kb-3333', projectId: 'p-none', name: 'no project', path: 'projects/x-p/5-no-project', sha: good },
+      { id: 'kb-4444', projectId: 'p-garden', name: '', path: 'projects/garden-p-garden/6-x', sha: good },
+      { id: 'kb-5555', projectId: 'p-garden', name: 'n.txt', path: 'files/garden-p-garden/7-n.txt', sha: good },
+      { id: 'kb-6666', projectId: 'p-garden', name: 'n.txt', path: 'projects/../8-n.txt', sha: good },
+      { id: 'kb-7777', projectId: 'p-garden', name: 'n.txt', path: 'projects/garden-p-garden/9-n.txt', sha: 'nope' },
+      { id: 'kb-8888', projectId: 'p-garden', name: 'n'.repeat(256), path: 'projects/garden-p-garden/10-n.txt', sha: good },
+    ],
+  };
+  const before = copy(j), r = readProjects(j, 1000);
+  assert.deepStrictEqual(j, before, 'the file given is not changed');
+  assert.deepStrictEqual(r.projects, [{ id: 'p-garden', name: 'Garden', instructions: 'Be green', color: 'green', icon: 'leaf', envId: 'e1', kb: [] }, { id: 'p-big', name: 'Big', kb: [] }]);
+  assert.deepStrictEqual(r.files, [{ id: 'kb-one1', projectId: 'p-garden', name: 'notes.txt', at: 5, path: 'projects/garden-p-garden/1-notes.txt', sha: good },
+    { id: 'kb-two2', projectId: 'p-big', name: 'big.pdf', at: 1000, path: 'projects/big-p-big/2-big.pdf.txt', sha: good }]);
+  assert.deepStrictEqual(r.left, { projects: 7, files: 8 });
+  for (const x of [null, [], 'x', { projects: 'x', files: {} }]) assert.deepStrictEqual(readProjects(x, 1), { projects: [], files: [], left: { projects: 0, files: 0 } }, JSON.stringify(x));
+  // The text of a file: its bytes as UTF-8 when they are the ones the backup names, cut to what the page keeps of a file.
+  const bytes = new TextEncoder().encode('Roses need sun. Ünïcödé.'), file = { sha: sha(bytes) };
+  assert.strictEqual(await projectTextOf(file, bytes), 'Roses need sun. Ünïcödé.');
+  const changed = Uint8Array.from(bytes); changed[0] ^= 1;
+  assert.strictEqual(await projectTextOf(file, changed), null);
+  assert.strictEqual(await projectTextOf(file, null), null);
+  const long = new TextEncoder().encode('x'.repeat(3e6 + 5));
+  assert.strictEqual((await projectTextOf({ sha: sha(long) }, long)).length, 3e6);
+});
+
+/* ---- the plan of a restore (note 14) ---- */
+
+const said = t => ({ role: 'user', content: [{ type: 'text', text: t }] });
+const answer = t => ({ role: 'assistant', content: [{ type: 'text', text: t }], provider: 'anthropic', model: 'claude-haiku-5-5' });
+const lineOf = name => ({ type: 'text', fileName: name, text: `<file name="${name}" type="image/png" size="1 kB">[This is a binary file. It is in the Sleutel backup it came from, as files/x-c/1-${name}.]</file>`,
+  inBackup: { path: `files/x-c/1-${name}`, kind: 'image', media_type: 'image/png', size: 16, sha: 'a'.repeat(64) } });
+const imageOf = name => ({ type: 'image', fileName: name, source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } });
+const hereOf = (chats, { projects = [], deleting = [], busy = [] } = {}) => {
+  let n = 0;
+  return { chats, projects, kbIds: new Set(projects.flatMap(p => (p.kb || []).map(d => d.id))), deleting: id => deleting.includes(id), busy: id => busy.includes(id), newId: () => 'new-' + (++n) };
+};
+
+test('seenOf: what a message says, by the names of its files, whether a file is in the chat, on the server or in a backup', async () => {
+  const { seenOf } = await load();
+  const stored = blocks().stored;
+  assert.strictEqual(seenOf({ role: 'user', content: [imageOf('a.png'), { type: 'text', text: 'Hi' }] }), seenOf({ role: 'user', content: [lineOf('a.png'), { type: 'text', text: 'Hi' }] }));
+  assert.strictEqual(seenOf({ role: 'user', content: [{ ...stored, fileName: 'a.png' }] }), seenOf({ role: 'user', content: [lineOf('a.png')] }));
+  assert.notStrictEqual(seenOf(said('Hi')), seenOf(said('Hi there')));
+  assert.notStrictEqual(seenOf(said('Hi')), seenOf({ ...said('Hi'), role: 'assistant' }));
+  assert.strictEqual(seenOf({ role: 'user', content: 'Hi' }), seenOf(said('Hi')), 'text in the place of blocks');
+  assert.strictEqual(seenOf({ ...answer('A'), reasoning: 'thought', model: 'other', steps: [{}] }), seenOf(answer('A')), 'what is said, not how');
+  assert.strictEqual(typeof seenOf(null), 'string');
+});
+
+test('planRestore: a chat not here is added, one here that says the same stays, one with fewer messages is brought up to date, and one that went apart comes back as a copy', async () => {
+  const { planRestore } = await load();
+  const one = { id: 'chat-one1', title: 'One', updatedAt: 5, messages: [{ role: 'user', content: [lineOf('a.png'), { type: 'text', text: 'Look' }] }, answer('Nice')] };
+  const backup = { chats: [
+    { id: 'chat-new1', title: 'New', updatedAt: 1, messages: [said('Hello'), answer('Hi')] },
+    one,
+    { id: 'chat-few1', title: 'Few', updatedAt: 9, maskWords: ['Els', 'Peeters'], maskKeep: ['Gent'], maskMap: { '[PERSON_1]': 'Els', '[PERSON_2]': 'Peeters' },
+      messages: [said('Q1'), answer('A1'), said('Q2'), { ...answer('A2'), versions: [[answer('A2')], [answer('A2b')]], vi: 0 }] },
+    { id: 'chat-apart', title: 'Apart', messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-more1', title: 'More', messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-del1', title: 'Deleted here', messages: [said('Gone')] },
+    { id: 'ab', title: 'Short id', messages: [said('x')] }, { id: '../x', title: 'Path id', messages: [said('y')] },
+    { id: 'chat-priv', title: 'Private', messages: [said('p')] },
+    { id: 'chat-cut1', title: 'Cut here', messages: [said('Q1'), answer('A1'), said('Q2'), answer('A2')] },
+    { id: 'chat-slim', title: 'Slim', messages: [said('Q1'), answer('A1'), said('Q2')] },
+    { id: 'chat-busy', title: 'Busy', messages: [said('Q1'), answer('A1'), said('Q2')] },
+  ], projects: [], files: [] };
+  const here = hereOf([
+    { id: 'chat-one1', title: 'One here', updatedAt: 7, messages: [{ role: 'user', content: [imageOf('a.png'), { type: 'text', text: 'Look' }] }, answer('Nice')] },
+    { id: 'chat-few1', title: 'Few', updatedAt: 3, maskWords: ['Els'], maskMap: { '[PERSON_1]': 'Els' }, messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-apart', title: 'Apart', messages: [said('Q1'), answer('A1 changed')] },
+    { id: 'chat-more1', title: 'More', messages: [said('Q1'), answer('A1'), said('Q2'), answer('A2')] },
+    { id: 'chat-priv', title: 'Private here', private: true, messages: [said('p')] },
+    { id: 'chat-cut1', title: 'Cut here', cut: ['mark'], messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-slim', title: 'Slim', _slim: true, messages: [said('Q1'), answer('[Attachment "x.png" was not kept in storage]')] },
+    { id: 'chat-busy', title: 'Busy', messages: [said('Q1')] },
+  ], { deleting: ['chat-del1'], busy: ['chat-busy'] });
+  const before = copy({ backup, chats: here.chats });
+  const p = planRestore(backup, here);
+  assert.deepStrictEqual(copy({ backup, chats: here.chats }), before, 'nothing given is changed');
+  const by = Object.fromEntries(p.chats.map(x => [x.id, x]));
+  assert.deepStrictEqual(Object.fromEntries(p.chats.map(x => [x.id, [x.action, x.why || '']])), {
+    'chat-new1': ['add', ''], 'chat-one1': ['same', ''], 'chat-few1': ['update', ''], 'chat-apart': ['copy', 'apart'], 'chat-more1': ['same', ''],
+    'chat-del1': ['copy', 'deleting'], ab: ['copy', 'id'], '../x': ['copy', 'id'], 'chat-priv': ['copy', 'private'], 'chat-cut1': ['copy', 'apart'], 'chat-slim': ['same', ''], 'chat-busy': ['busy', ''] });
+  // An add keeps its id and everything the backup has of it.
+  assert.deepStrictEqual(by['chat-new1'].chat, backup.chats[0]);
+  // A copy gets an id of its own and says where it came from in its title; the rest as the backup has it.
+  assert.deepStrictEqual(by['chat-apart'].chat, { ...backup.chats[3], id: by['chat-apart'].chat.id, title: 'Apart (from backup)' });
+  assert.match(by['chat-apart'].chat.id, /^new-\d$/);
+  assert.strictEqual(new Set(p.chats.filter(x => x.action === 'copy').map(x => x.chat.id)).size, 6, 'each copy an id of its own');
+  assert.strictEqual(by['chat-del1'].chat.title, 'Deleted here (from backup)');
+  // Brought up to date: the further messages (with their versions), the larger updatedAt, the hidden names it lacks.
+  const few = by['chat-few1'];
+  assert.strictEqual(few.from, 2);
+  assert.deepStrictEqual(few.more, backup.chats[2].messages.slice(2));
+  assert.deepStrictEqual(few.fields, { updatedAt: 9, maskWords: ['Els', 'Peeters'], maskKeep: ['Gent'], maskMap: { '[PERSON_1]': 'Els', '[PERSON_2]': 'Peeters' } });
+  // Nothing newer in the backup: no field to change.
+  const older = planRestore({ chats: [{ id: 'chat-x1', updatedAt: 1, maskWords: ['A'], messages: [said('Q1'), answer('A1')] }], projects: [], files: [] },
+    hereOf([{ id: 'chat-x1', updatedAt: 5, maskWords: ['A', 'B'], messages: [said('Q1')] }])).chats[0];
+  assert.deepStrictEqual([older.action, older.fields], ['update', {}]);
+});
+
+// Seen failing before the cure (ad90cc0): the second restore planned [copy, add, copy] again, so every chat that came back
+// as a copy came back a second time, and a chat whose delete waited came back on its own id next to its copy.
+test('planRestore: a backup restored again brings no second copy of a chat it brought back as a copy, renamed or added to since', async () => {
+  const { planRestore } = await load();
+  const apart = { id: 'chat-apart', title: 'Apart', createdAt: 100, messages: [said('Q1'), answer('A1')] };
+  const del = { id: 'chat-del1', title: 'Deleted', createdAt: 200, messages: [said('Gone')] };
+  const priv = { id: 'chat-priv', title: 'Private', createdAt: 300, messages: [said('p')] };
+  const backup = { chats: [apart, del, priv], projects: [], files: [] };
+  const apartHere = { ...apart, messages: [said('Q1'), answer('A1 changed')] }, privHere = { ...priv, private: true };
+  const first = planRestore(backup, hereOf([apartHere, privHere], { deleting: ['chat-del1'] }));
+  assert.deepStrictEqual(first.chats.map(x => [x.action, x.why]), [['copy', 'apart'], ['copy', 'deleting'], ['copy', 'private']]);
+  // Here after it: the copies, one renamed and one that went on; the delete has reached the server.
+  const copies = first.chats.map(x => copy(x.chat));
+  copies[0].title = 'Renamed'; copies[1].messages.push(answer('More'));
+  assert.deepStrictEqual(planRestore(backup, hereOf([apartHere, privHere, ...copies])).chats.map(x => x.action), ['same', 'same', 'same']);
+  // A chat made at another moment, or one that does not say what the backup's says, is no copy of it; nor a private one.
+  const others = [{ ...copies[0], createdAt: 101 }, { ...copies[1], messages: [said('Other')] }, { ...copies[2], private: true }];
+  assert.deepStrictEqual(planRestore(backup, hereOf([apartHere, privHere, ...others])).chats.map(x => [x.action, x.why || '']), [['copy', 'apart'], ['add', ''], ['copy', 'private']]);
+});
+
+// Seen failing before the cure (ad90cc0): every one of these was 'same' or an update without a project, so a project
+// deleted before the restore came back with none of its chats in it.
+test('planRestore: a chat here in no project goes back into the project of the backup that the restore adds; not into one that is here, nor out of another', async () => {
+  const { planRestore } = await load();
+  const backup = { chats: [
+    { id: 'chat-in-p1', projectId: 'p-back', messages: [said('Q1'), answer('A1')] },
+    { id: 'chat-in-p2', projectId: 'p-back', messages: [said('Q1'), answer('A1'), said('Q2')] },
+    { id: 'chat-moved', projectId: 'p-back', messages: [said('Q')] },
+    { id: 'chat-took1', projectId: 'p-here', messages: [said('Q')] },
+    { id: 'chat-never', messages: [said('Q')] },
+  ], projects: [{ id: 'p-back', name: 'Back', kb: [] }, { id: 'p-here', name: 'Here', kb: [] }], files: [] };
+  const here = hereOf([
+    { id: 'chat-in-p1', messages: [said('Q1'), answer('A1')] },              // says the same, in no project
+    { id: 'chat-in-p2', messages: [said('Q1'), answer('A1')] },              // says less, in no project
+    { id: 'chat-moved', projectId: 'p-other', messages: [said('Q')] },       // in another project here
+    { id: 'chat-took1', messages: [said('Q')] },                             // its project is here: the person took it out
+    { id: 'chat-never', messages: [said('Q')] },
+  ], { projects: [{ id: 'p-here', name: 'Here', kb: [] }, { id: 'p-other', name: 'Other', kb: [] }] });
+  const p = planRestore(backup, here), by = Object.fromEntries(p.chats.map(x => [x.id, x]));
+  assert.deepStrictEqual([by['chat-in-p1'].action, by['chat-in-p1'].from, by['chat-in-p1'].more, by['chat-in-p1'].fields], ['update', 2, [], { projectId: 'p-back' }]);
+  assert.deepStrictEqual([by['chat-in-p2'].action, by['chat-in-p2'].from, by['chat-in-p2'].fields], ['update', 2, { projectId: 'p-back' }]);
+  assert.deepStrictEqual(['chat-moved', 'chat-took1', 'chat-never'].map(id => by[id].action), ['same', 'same', 'same']);
+  // Without the projects (Projects not ticked) no chat goes into one.
+  const without = planRestore({ ...backup, projects: [] }, here);
+  assert.deepStrictEqual(without.chats.map(x => [x.action, x.fields || null]), [['same', null], ['update', {}], ['same', null], ['same', null], ['same', null]]);
+});
+
+test('planRestore: a project not here is added with its files, one here gets the files it lacks, and a file of another project here is left out', async () => {
+  const { planRestore } = await load();
+  const file = (id, projectId) => ({ id, projectId, name: id + '.txt', at: 1, path: `projects/p-${projectId}/1-${id}.txt`, sha: 'a'.repeat(64) });
+  const backup = { chats: [], projects: [{ id: 'p-new', name: 'New', kb: [] }, { id: 'p-here', name: 'Here in the backup', kb: [] }, { id: 'p-same', name: 'Same', kb: [] }],
+    files: [file('kb-new1', 'p-new'), file('kb-new2', 'p-new'), file('kb-hold', 'p-new'), file('kb-have', 'p-here'), file('kb-lack', 'p-here'), file('kb-same', 'p-same')] };
+  const here = hereOf([], { projects: [{ id: 'p-here', name: 'Here', kb: [{ id: 'kb-have', name: 'have.txt' }] }, { id: 'p-other', name: 'Other', kb: [{ id: 'kb-hold', name: 'hold.txt' }] },
+    { id: 'p-same', name: 'Same', kb: [{ id: 'kb-same', name: 'same.txt' }] }] });
+  const before = copy({ backup, projects: here.projects });
+  const p = planRestore(backup, here);
+  assert.deepStrictEqual(copy({ backup, projects: here.projects }), before, 'nothing given is changed');
+  assert.deepStrictEqual(p.projects.map(x => [x.action, x.id, x.files.map(f => f.id)]), [['add', 'p-new', ['kb-new1', 'kb-new2']], ['files', 'p-here', ['kb-lack']], ['same', 'p-same', []]]);
+  assert.deepStrictEqual(p.projects[0].project, { id: 'p-new', name: 'New', kb: [] });
+  assert.ok(p.projects[0].project !== backup.projects[0], 'a project of its own');
+});
+
+/* ---- what the summary and the result say (note 16) ---- */
+
+// Seen failing before the cure (1e2e748): there was no such rule, and the entries a delete left in the server's trash
+// stayed next to the chats a restore put back on their ids (Deleted chats listed both, and its Restore made a second chat).
+// The cases of work typed after the backup (a canvas, a Compare answer, a run, a plan, another picture) were seen failing
+// at b028799: the rule compared only what the messages say, and the entry that was the only copy of that work went.
+test('saysNoMore: the version a delete left in the trash holds nothing the chat put back here does not, or it is a way back to more', async () => {
+  const { saysNoMore } = await load();
+  const said = t => ({ role: 'user', content: [{ type: 'text', text: t }] });
+  const answer = (t, versions, extra = {}) => ({ role: 'assistant', content: [{ type: 'text', text: t }], ...(versions ? { versions, vi: 0 } : {}), ...extra });
+  const file = (name, how) => ({ role: 'user', content: [how === 'stored' ? { type: 'text', fileName: name, text: '<file …>', stored: { fid: 'F'.repeat(22) } } : { type: 'image', fileName: name, source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] });
+  const here = { id: 'c-roses-0001', title: 'Roses', updatedAt: 5, messages: [file('rose.png', 'inline'), said('Roses?'), answer('Sun.', [[answer('Shade.')]])] };
+  // The same, its picture on the server there and in the chat here, another updatedAt: nothing more.
+  assert.strictEqual(saysNoMore({ ...copy(here), updatedAt: 9, messages: [file('rose.png', 'stored'), said('Roses?'), answer('Sun.', [[answer('Shade.')]])] }, here), true);
+  // Fewer messages: nothing more either.
+  assert.strictEqual(saysNoMore({ id: here.id, title: 'Roses', messages: [file('rose.png'), said('Roses?')] }, here), true);
+  // More: a message after, another answer, a version the chat here lacks, a file of another name.
+  assert.strictEqual(saysNoMore({ ...copy(here), messages: [...copy(here.messages), said('And tulips?')] }, here), false);
+  assert.strictEqual(saysNoMore({ ...copy(here), messages: [file('rose.png'), said('Roses?'), answer('Rain.')] }, here), false);
+  assert.strictEqual(saysNoMore({ ...copy(here), messages: [file('rose.png'), said('Roses?'), answer('Sun.', [[answer('Shade.')], [answer('Wind.')]])] }, here), false);
+  assert.strictEqual(saysNoMore({ ...copy(here), messages: [file('tulip.png'), said('Roses?')] }, here), false);
+  // Anything else that differs is kept as the way back, on the safe side: a title, fewer versions of an answer.
+  assert.strictEqual(saysNoMore({ ...copy(here), title: 'Old title' }, here), false);
+  assert.strictEqual(saysNoMore({ ...copy(here), messages: [file('rose.png'), said('Roses?'), answer('Sun.')] }, here), false);
+  // Work typed after the backup, outside what the messages say: all of it is more.
+  const canvas = { title: 'Plan', kind: 'doc', versions: [{ text: 'v1 from the backup', at: 1 }], vi: 0 };
+  const plan = { ...copy(here), canvas, messages: [said('Write the plan'), answer('Here it is.')] };
+  const picture = data => ({ role: 'assistant', content: [{ type: 'text', text: 'Here it is.' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data } }] });
+  const more = {
+    'a canvas typed in': { ...copy(plan), canvas: { ...canvas, versions: [...canvas.versions, { text: 'MY OWN WRITING', at: 2, note: 'Your edit' }], vi: 1 } },
+    'a Compare answer': { ...copy(plan), messages: [said('Write the plan'), answer('Here it is.', null, { compare: [{ provider: 'openai', model: 'm', text: 'THE OTHER AI' }] })] },
+    'the output of a run': { ...copy(plan), messages: [said('Write the plan'), answer('Here it is.', null, { runs: { r1: { out: 'RESULT 42', err: '', ms: 3, at: 4 } } })] },
+    'plan steps ticked': { ...copy(plan), plan: { steps: [{ text: 'a', done: true }], open: false } },
+  };
+  for (const [name, was] of Object.entries(more)) assert.strictEqual(saysNoMore(was, plan), false, name);
+  assert.strictEqual(saysNoMore({ ...copy(plan), messages: [said('Write the plan'), picture('OTHERPICTURE')] }, { ...copy(plan), messages: [said('Write the plan'), picture('MYPICTURE')] }), false, 'another picture without a file name');
+  assert.strictEqual(saysNoMore(copy(plan), plan), true, 'the plan chat itself says nothing more');
+  // Not the same chat, or not a chat.
+  assert.strictEqual(saysNoMore({ ...copy(here), id: 'c-other-0001' }, here), false);
+  for (const was of [null, 'x', [], {}, { id: here.id }, { id: here.id, messages: 'x' }]) assert.strictEqual(saysNoMore(was, here), false, JSON.stringify(was));
+  assert.strictEqual(saysNoMore(copy(here), { id: here.id }), false);
+});
+
+test('summaryOf says what a restore will do, group by group, and that nothing changes before Restore', async () => {
+  const { summaryOf, madeWords } = await load();
+  const at = new Date(2026, 11, 26, 14, 5).getTime();
+  assert.strictEqual(madeWords(at), '26 December 2026 at 14:05');
+  const item = (action, why) => ({ action, id: 'x', why });
+  const plan = { chats: [...Array(10).fill(item('add')), item('copy', 'deleting'), item('copy', 'deleting'), item('copy', 'apart'), ...Array(3).fill(item('update')), ...Array(40).fill(item('same')), item('busy')],
+    projects: [{ action: 'add', files: [{}, {}, {}] }, { action: 'add', files: [{}, {}] }, { action: 'files', files: [{}, {}] }, { action: 'same', files: [] }] };
+  const s = summaryOf(plan, { madeAt: at, mine: true, skipped: { chats: 1, messages: 2 }, missing: ['a.pdf', 'b.png', 'c.zip'], later: true });
+  assert.strictEqual(s.head, 'Backup made on 26 December 2026 at 14:05 with this account.');
+  assert.deepStrictEqual(s.groups, [
+    { id: 'rsChats', label: 'Chats', todo: true, lines: ['13 to add, 3 to bring up to date, 40 already here.', '2 come back as copies, as their delete has not reached the server yet.',
+      '1 comes back as a copy, as it went apart from the chat here.', '1 is being answered now and stays as it is.', '2 messages and 1 chat Sleutel could not read were left out.'] },
+    { id: 'rsProjects', label: 'Projects', todo: true, lines: ['2 to add, with 5 files. 1 project here gets 2 files. 1 already here.'] }]);
+  assert.deepStrictEqual(s.notes, ['This version restores chats and projects; the settings and scheduled tasks of this backup stay out.',
+    '3 attached files are not in this backup: a.pdf, b.png and c.zip. Their chats keep their names.', 'Nothing changes until you choose Restore.']);
+  assert.strictEqual(s.todo, true);
+  // Another account, a group with nothing to do, one copy, one file missing, little room.
+  const t = summaryOf({ chats: [item('copy', 'deleting'), item('same')], projects: [{ action: 'same', files: [] }, { action: 'same', files: [] }] },
+    { madeAt: at, mine: false, missing: ['a.pdf'], room: true });
+  assert.strictEqual(t.head, 'Backup made on 26 December 2026 at 14:05 with another account, or without one.');
+  assert.deepStrictEqual(t.groups, [{ id: 'rsChats', label: 'Chats', todo: true, lines: ['1 to add, 1 already here.', '1 comes back as a copy, as its delete has not reached the server yet.'] },
+    { id: 'rsProjects', label: 'Projects', todo: false, lines: ['Projects: 2 are here already.'] }]);
+  assert.deepStrictEqual(t.notes, ['1 attached file is not in this backup: a.pdf. Its chat keeps its name.',
+    'Without an account on a Sleutel server this browser keeps the attached files itself, and a large backup may not fit.', 'Nothing changes until you choose Restore.']);
+  // Nothing to do at all.
+  const none = summaryOf({ chats: [item('same'), item('busy')], projects: [] }, { madeAt: at, mine: true });
+  assert.deepStrictEqual(none.groups, [{ id: 'rsChats', label: 'Chats', todo: false, lines: ['Chats: 1 is here already.', '1 is being answered now and stays as it is.'] }]);
+  assert.strictEqual(none.todo, false);
+  assert.deepStrictEqual(summaryOf({ chats: [], projects: [] }, { madeAt: at, mine: true }).groups, []);
+  const other = summaryOf({ chats: [item('copy', 'id'), item('copy', 'private')], projects: [] }, { madeAt: at, mine: true });
+  assert.deepStrictEqual(other.groups[0].lines, ['2 to add.', '2 come back as copies under ids of their own.']);
+});
+
+test('resultLine says what was restored, the files that were not in the backup and those the server could not copy', async () => {
+  const { resultLine, WHY } = await load();
+  assert.strictEqual(resultLine({ added: 12, updated: 3, projects: 2 }), 'Restored: 12 chats added, 3 brought up to date, 2 projects.');
+  assert.strictEqual(resultLine({ added: 1 }), 'Restored: 1 chat added.');
+  assert.strictEqual(resultLine({ projects: 1, projectFiles: 2 }), 'Restored: 1 project, 2 project files.');
+  assert.strictEqual(resultLine({ added: 2, lost: ['a.pdf', 'b.png'], notCopied: ['c.zip'] }),
+    'Restored: 2 chats added. 2 files were not in the backup: a.pdf and b.png. c.zip could not be copied on the Sleutel server, so it may not open.');
+  assert.strictEqual(resultLine({ updated: 1, lost: ['a.pdf'], notCopied: ['b.png', 'c.zip'], kbHere: 2 }),
+    'Restored: 1 brought up to date. 1 file was not in the backup: a.pdf. b.png and c.zip could not be copied on the Sleutel server, so they may not open. ' +
+    '2 project files are only on this device for now: Sleutel sends them to the server later.');
+  assert.strictEqual(resultLine({}), 'Everything in this backup is here already.');
+  assert.strictEqual(WHY.locked, 'Unlock Sleutel first: a restore needs your chats open.');
+  assert.strictEqual(WHY.lockedApply, 'Sleutel was locked, so nothing was restored. Unlock it, then restore again.');
+  assert.strictEqual(WHY.lockedStop, 'Sleutel was locked, so the restore stopped. Restore again once it is unlocked to add the rest.');
+  assert.strictEqual(WHY.damaged('chats.json'), 'This backup is damaged (chats.json), so nothing was restored.');
+  assert.strictEqual(WHY.partTooLarge('chats.json'), 'chats.json in this backup is larger than Sleutel reads (300 MB), so nothing was restored.');
+  assert.strictEqual(WHY.tooLarge, 'This backup is larger than Sleutel can read (1 GB), so nothing was restored.');
+  for (const w of Object.values(WHY)) if (typeof w === 'string') assert.doesNotMatch(w, /!/);
+});
