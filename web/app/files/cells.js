@@ -71,18 +71,42 @@ export function cellXml(v, ref, head) {
   return `<c r="${ref}" t="inlineStr"${head ? ' s="1"' : ''}><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
 }
 
+// A paste is read in the language of the spreadsheet it goes into, where the outside has names of its own (a German
+// Excel takes WEBDIENST for WEBSERVICE, a Dutch one AFBEELDING for IMAGE) that OUTSIDE cannot list. So a formula goes
+// into a paste as one only when each function it calls is one of these common ones, which reach nothing outside, and
+// each other word is a cell (B2, $B$2, B:B) or a truth value. The Excel file keeps the English names, where the others
+// show #NAME?.
+const PASTES = new Set(('SUM AVERAGE MIN MAX COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS SUMIF SUMIFS SUMPRODUCT AVERAGEIF AVERAGEIFS PRODUCT '
+  + 'ROUND ROUNDUP ROUNDDOWN INT ABS SQRT POWER MOD EXP LN LOG LOG10 PI MEDIAN MODE STDEV STDEV.S STDEV.P VAR VAR.S VAR.P IF IFS IFERROR '
+  + 'AND OR NOT XOR TRUE FALSE LEFT RIGHT MID LEN UPPER LOWER PROPER TRIM CONCAT CONCATENATE TEXTJOIN TEXT VALUE DATE TODAY NOW YEAR MONTH '
+  + 'DAY VLOOKUP HLOOKUP XLOOKUP INDEX MATCH RANK LARGE SMALL CEILING FLOOR SIGN').split(' '));
+function pastes(v) {
+  if (!isFormula(v)) return false;
+  for (const m of v.slice(1).replace(QUOTED, ' ').matchAll(/[A-Za-z_][\w.]*(\s*\()?/g)) {
+    const w = m[0].replace(/\s*\($/, '').toUpperCase();
+    if (m[1] ? !PASTES.has(w) : !/^[A-Z]{1,3}\d*$/.test(w) && w !== 'TRUE' && w !== 'FALSE') return false;
+  }
+  return true;
+}
+// What a spreadsheet reads as something other than the text when it is typed or pasted: a formula (=, +, - or @ first,
+// or their full-width forms, which Excel in some languages takes for them), an apostrophe of its own (taken for the
+// mark of a text, and not shown), and a number, a date, a time, a truth value or an error in the ways it reads them
+// (007, .5, 1e5, $5, €5, (5), 1/2, 3-4, 2024-01-05, 10:30, Jan 5, TRUE, #N/A). Any cell that starts with a digit counts:
+// what is read as a number or a date differs from one language to another (5. Januar, 1,5), and an apostrophe that
+// was not needed does not show either.
+const PASTED_AS_OTHER = /^\s*(?:[=+\-@\uff1d\uff0b\uff0d\uff20'.\d]|[$\u20ac\u00a3\u00a5]\s*[.\d]|\(\s*[$\u20ac\u00a3\u00a5]?\s*[.\d]|(?:true|false)\s*$|#(?:n\/a|null!|div\/0!|value!|ref!|name\?|num!|spill!|calc!|getting_data|field!|blocked!|connect!|busy!|unknown!|python!)\s*$|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)/i;
 // The rows of a table as tab-separated text, as a spreadsheet takes it in from the clipboard (the table bar of a reply,
 // ui/markdown.js). A cell with a tab, a line break or a double quote goes in double quotes, each " doubled, so that it
-// stays one cell. A cell that a spreadsheet would read as a formula when it is pasted (it starts with =, +, - or @, or
-// with their full-width forms, which Excel in some languages takes for them) but that the Excel file of the same table
-// writes as text (in the header row, or as no formula of isFormula and no number) starts with an apostrophe, which keeps
-// it text there too and is not shown: =WEBSERVICE(...) is not run on a paste any more than when the file is opened. The
-// apostrophe comes first, then the quotes.
+// stays one cell. A paste is read as if each cell were typed, so a cell that the Excel file of the same table writes as
+// text (in the header row, or as no number and no formula that pastes as one) but that a spreadsheet would read as
+// something else starts with an apostrophe, which keeps it text there too and is not shown: =WEBSERVICE(...) is not
+// run on a paste any more than when the file is opened, and 007 keeps its zeros. The apostrophe comes first, then the
+// quotes.
 export function tsvOf(rows) {
   return rows.map((r, ri) => r.map(v => {
     v = v == null ? '' : String(v);
     const head = ri === 0 && rows.length > 1;
-    if (/^\s*[=+\-@\uff1d\uff0b\uff0d\uff20]/.test(v) && (head || (!isFormula(v) && numberXml(v, 'A1') === null))) v = "'" + v;
+    if (PASTED_AS_OTHER.test(v) && (head || (!pastes(v) && numberXml(v, 'A1') === null))) v = "'" + v;
     return /[\t\n\r"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }).join('\t')).join('\n');
 }
