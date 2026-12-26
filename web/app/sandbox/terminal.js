@@ -3,6 +3,7 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { app } from '../core/app.js';
 import { usedIn } from '../core/computers.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
 import { actOnDevice, tainted, terminalOf } from '../paired/run.js';
@@ -18,7 +19,10 @@ import { hideRun, sandboxFilesEl, sbxPause } from './tool.js';
 /* ---- a terminal of your own ---- */
 // The user runs commands in a sandbox themselves: to try an environment out, or to look at what the model made.
 // With a chat it is the sandbox of that chat; without one, a sandbox for trying things (or the shared workspace).
-const termHistory = [];
+// The commands typed, by place: the sandboxes share theirs, and each paired device has its own, so that a line typed in
+// a sandbox (rm -rf ./build) is never one ArrowUp and Enter away on the person's own computer. Until the page is loaded again.
+const HISTORIES = new Map();
+const historyOf = place => { if (!HISTORIES.has(place)) HISTORIES.set(place, []); return HISTORIES.get(place); };
 // The sandboxes the terminal ran in without a chat, so that Settings › Computer can name them: the server only knows
 // them by a name made from the account, the environment and the session. Until the page is loaded again.
 export const termBoxes = new Set();
@@ -44,9 +48,11 @@ export function terminalName(chat, k) {
 export function chatTerminal(chat, back) {
   const keys = chatTerminals(chat), main = chat ? chatComputers(chat).slice(-1)[0] : undefined;
   if (SYNC.on() && keys.length > 1) { terminalMenu(chat, back); return; }
+  // Its one computer with a terminal is a paired device, switched on or (with none switched on now) used earlier in the
+  // chat: the terminal of that device, as the line of + › Computer says, never the default sandbox.
+  if (keys.length === 1 && isDeviceKey(keys[0])) { openDeviceTerminal(keys[0], chat); return; }
   if (isDeviceKey(main)) {
     if (!keys.length) { toast(deviceState(main) === 'cloned' ? clonedLine(terminalName(chat, main)) : UNPAIRED_ONLY); return; }
-    if (isDeviceKey(keys[0])) { openDeviceTerminal(keys[0], chat); return; }
     if (SYNC.on() && computerGone(keys[0])) { toast(GONE); return; }
     openTerminal(computerEnv(keys[0]), chat); return;
   }
@@ -54,10 +60,13 @@ export function chatTerminal(chat, back) {
   openTerminal(envOfChat(chat), chat);
 }
 // The choice: a line per computer of the chat whose environment exists (a paired device by its name), which says
-// whether it is switched on.
+// whether it is switched on. A paired device says that it is one: an environment can have its name, and only that line
+// goes to the person's own computer.
 function terminalMenu(chat, back) {
-  const on = chatComputers(chat), lines = chatTerminals(chat).filter(k => !computerGone(k)).map(k => ({ label: isDeviceKey(k) ? terminalName(chat, k) : envName(computerEnv(k)),
-    sub: on.includes(k) ? 'Switched on' : 'Used earlier in this chat', icon: I.terminal, dialog: true, run: () => isDeviceKey(k) ? openDeviceTerminal(k, chat) : openTerminal(computerEnv(k), chat) }));
+  const on = chatComputers(chat), when = k => on.includes(k) ? 'switched on' : 'used earlier in this chat';
+  const lines = chatTerminals(chat).filter(k => !computerGone(k)).map(k => ({ label: isDeviceKey(k) ? terminalName(chat, k) : envName(computerEnv(k)),
+    sub: isDeviceKey(k) ? `Your paired device · ${when(k)}` : when(k).replace(/^./, c => c.toUpperCase()), icon: I.terminal, dialog: true,
+    run: () => isDeviceKey(k) ? openDeviceTerminal(k, chat) : openTerminal(computerEnv(k), chat) }));
   if (!lines.length) { toast(GONE); return; }
   subMenu(lines, {}, back);
 }
@@ -84,7 +93,7 @@ export function openTerminal(e, chat) {
     return `${where} What you run is in the activity log, like the commands of the model. `
       + 'A command may take 90 seconds; start longer work with “job start NAME COMMAND”.';
   };
-  terminalPanel(`Terminal · ${envName(e)}`, note => {
+  terminalPanel('sandbox', `Terminal · ${envName(e)}`, note => {
     note.textContent = says();
     if (!shared && !chat) sbxLoad().then(() => { if (note.isConnected) note.textContent = says(); });
   }, async (command, io, signal) => {
@@ -140,15 +149,19 @@ function openDeviceTerminal(key, chat) {
     return `You are on “${terminalName(chat, key)}”, your own ${phone ? 'phone' : 'computer'}. Each command goes to the Sleutel client there, which asks or runs it as its terms say `
       + `and shows it as typed in Sleutel's terminal, not by the AI.${where} What you run is in the activity log, like the commands of the model. A command may take 90 seconds.`;
   };
-  terminalPanel(`Terminal · ${terminalName(chat, key)}`, note => {
+  // A terminal opened before the list of devices came names the device as the steps kept it, or "Device": once the list
+  // is there, its title and its note name it as listed.
+  terminalPanel(key, `Terminal · ${terminalName(chat, key)}`, note => {
     note.textContent = says();
-    if (!deviceById(key)) ensureDevices().then(() => { if (note.isConnected) note.textContent = says(); });
+    if (!deviceById(key)) ensureDevices().then(() => { if (note.isConnected) { note.textContent = says(); $('pnTitle').textContent = `Terminal · ${terminalName(chat, key)}`; } });
   }, async (command, io, signal) => {
-    const name = terminalName(chat, key);
+    // The chat as it is stored now: a sync gives it a new object while the terminal is open, and what another browser
+    // read in it since counts too, so that a standing grant on the device asks then.
+    const now = app.chats.find(c => c && c.id === chat.id) || chat, name = terminalName(now, key);
     io.secrets = allSecrets(); io.print(`$ ${command}\n`);
     io.state.textContent = `Sending to “${name}”…`;
     try {
-      const r = await actOnDevice({ id: key }, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'terminal', to: '', tainted: tainted(chat, key),
+      const r = await actOnDevice({ id: key }, { chat: { id: now.id, title: now.private ? '' : now.title || '', private: !!now.private }, from: 'terminal', to: '', tainted: tainted(now, key),
         job: { do: 'run', command, timeout: 90 } }, signal, st => { io.state.textContent = st === 'asking' ? `Asking on “${name}”…` : 'Running…'; });
       const out = terminalOf(r, { shown: name, at: atText });
       if (out.text) io.print(out.text);
@@ -161,12 +174,17 @@ function openDeviceTerminal(key, chat) {
 // The panel of a terminal: a note (fill(note) writes it), what was printed, the field with the history of the commands
 // typed, and Run, which is Stop while a command runs. run(command, io, signal) runs one command and ends when it did:
 // io.print(text) and io.line(words) write what came, with every value of io.secrets hidden; io.state says how far it is;
-// io.files holds the files it left. Closing the panel stops what still runs.
-function terminalPanel(title, fill, run) {
+// io.files holds the files it left. Closing the panel stops what still runs. place: 'sandbox', or the key of the paired
+// device, whose history of commands is its own.
+function terminalPanel(place, title, fill, run) {
+  const termHistory = historyOf(place);
   let busy = null, at = termHistory.length, draft = '';
   openPanel(title, b => {
     const note = el('p', 'pn-note'), out = el('pre', 'pn-log term-out'), form = el('form', 'term-in'), sign = el('span'), inp = el('input', 'input'), go = pbtn('Run', ev => { if (busy) { ev.preventDefault(); busy.abort(); } }, 'btn btn-primary'), state = el('p', 'pn-note term-state'), files = el('div');
     fill(note);
+    // The note says where the commands go (the person's own computer, or a sandbox, which can have the same name): a
+    // screen reader says it with the field, which has the focus.
+    note.id = 'termNote'; inp.setAttribute('aria-describedby', note.id);
     out.tabIndex = 0; out.setAttribute('role', 'log'); out.setAttribute('aria-label', 'Output of your commands');
     sign.textContent = '$'; sign.setAttribute('aria-hidden', 'true'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off'); inp.setAttribute('aria-label', 'Command'); inp.placeholder = 'A command, for example: ls -la';
     state.setAttribute('role', 'status');
@@ -187,7 +205,12 @@ function terminalPanel(title, fill, run) {
     go.type = 'submit';
     form.addEventListener('submit', ev => {
       ev.preventDefault(); const command = inp.value.trim();
-      if (busy) { state.textContent = 'Wait for the command to end, or press Stop.'; return; }
+      // On a paired device what the terminal says of the command stays (Asking on “Laptop”…: the answer is wanted there),
+      // and this comes after it; a sandbox's terminal says this alone.
+      if (busy) {
+        const was = place === 'sandbox' ? '' : state.textContent.replace(/\s*Wait for the command to end, or press Stop\.$/, '');
+        state.textContent = (was ? was + ' ' : '') + 'Wait for the command to end, or press Stop.'; return;
+      }
       if (!command) return;
       if (termHistory[termHistory.length - 1] !== command) termHistory.push(command); if (termHistory.length > 100) termHistory.shift();
       at = termHistory.length; draft = ''; inp.value = ''; runIt(command);

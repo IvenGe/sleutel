@@ -855,7 +855,9 @@ to another, so the page asks first where that could do harm, whatever the page a
   and the model is not told it is on a computer.
 
 **The terminal** (+ › Computer › Terminal, or `/terminal`) opens on a device too: a chat whose one computer is a device
-opens its terminal at once, and a chat with more computers offers the device in its choice next to the sandboxes. Each
+(switched on, or used earlier in the chat) opens its terminal at once, and a chat with more computers offers the device
+in its choice next to the sandboxes, as `Your paired device · switched on`, so that an environment of the same name is
+not taken for it. Each device keeps its own history of the lines typed (the up arrow), apart from the sandboxes'. Each
 line typed there goes to the device as a job `from: terminal`, and the device asks (or runs it) as its terms say; its
 question says `Sleutel says this was typed in its terminal, not by the AI.` where a command of the model names the chat.
 The page asks nothing of its own, as for a sandbox's terminal, and while the device asks the terminal says
