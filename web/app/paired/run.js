@@ -140,7 +140,7 @@ export function refusalOf(r, { name, shown = name, act = 'run', at = t => String
   return said(`Command not run on “${shown}”`, `The device did not run it${why}`, `Not done: the device “${name}” did not run this${why}. Tell the user.`);
 }
 // A command that ran (status done): what the step shows and what the model gets, before the privacy mask. output: what
-// the device posted ({ text, exit, ms, timedOut, clipped, hidden, left, binary }).
+// the device posted ({ text, exit, ms, timedOut, clipped, hidden, left, binary }). notes: the step's note, line by line.
 export function outputOf(r, { name, shown = name } = {}) {
   const o = r && r.output && typeof r.output === 'object' ? r.output : {}, text = typeof o.text === 'string' ? o.text : '';
   const left = Number.isSafeInteger(o.left) && o.left > 0 ? o.left : 0, hidden = Number.isSafeInteger(o.hidden) && o.hidden > 0 ? o.hidden : 0;
@@ -150,7 +150,19 @@ export function outputOf(r, { name, shown = name } = {}) {
     '--- output (stdout and stderr) ---', cut(text, 16000) + (o.clipped ? '\n[output was cut off on the device]' : ''),
     hidden ? `(${plural(hidden, 'value that looked like a key or a token was', 'values that looked like keys or tokens were')} hidden on the device.)` : '',
     left ? `(${plural(left, 'program it started is', 'programs it started are')} still running on “${name}”.)` : ''].filter(Boolean).join('\n');
-  return { text, model, exit: Number.isSafeInteger(o.exit) ? o.exit : null, ms: Number.isSafeInteger(o.ms) ? o.ms : null, timedOut: !!o.timedOut, binary: !!o.binary, note: notes.join(' · ') };
+  return { text, model, exit: Number.isSafeInteger(o.exit) ? o.exit : null, ms: Number.isSafeInteger(o.ms) ? o.ms : null, timedOut: !!o.timedOut, binary: !!o.binary, clipped: !!o.clipped,
+    note: notes.join(' · '), notes };
+}
+// A line typed in Sleutel's terminal on the device (design device-control P3c): what the terminal shows of the answer.
+// text: what it printed, ending on a new line; lines: what else the person should know, each a line of its own in the
+// terminal (as sandbox/terminal.js writes them for a sandbox). A refusal is said as under the step of a model's command:
+// the terminal names the device in its title. Nothing of it goes to a service, so nothing is masked here.
+export function terminalOf(r, { shown = 'the device', at } = {}) {
+  const no = refusalOf(r, { name: shown, shown, at });
+  if (no) return { text: '', lines: [no.error] };
+  const out = outputOf(r, { name: shown, shown }), text = out.text && !out.text.endsWith('\n') ? out.text + '\n' : out.text;
+  return { text, lines: [out.clipped ? 'the output was cut off on the device' : '',
+    out.timedOut ? 'stopped: it took longer than 90 seconds' : out.exit ? `exit code ${out.exit}` : '', ...out.notes].filter(Boolean) };
 }
 
 // The question under a step whose output waits for an OK under the privacy mask (§5.2), and what the model gets when the

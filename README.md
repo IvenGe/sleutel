@@ -851,6 +851,20 @@ to another, so the page asks first where that could do harm, whatever the page a
 - The attached files go to the sandboxes only: with only devices switched on, a file too large to send goes in part,
   and the model is not told it is on a computer.
 
+**The terminal** (+ › Computer › Terminal, or `/terminal`) opens on a device too: a chat whose one computer is a device
+opens its terminal at once, and a chat with more computers offers the device in its choice next to the sandboxes. Each
+line typed there goes to the device as a job `from: terminal`, and the device asks (or runs it) as its terms say; its
+question says `Sleutel says this was typed in its terminal, not by the AI.` where a command of the model names the chat.
+The page asks nothing of its own, as for a sandbox's terminal, and while the device asks the terminal says
+`Asking on “Laptop”…`. What comes back shows in the terminal only (it goes to no model, so the privacy mask has nothing
+to do), with saved secrets hidden; a refusal shows there in the words the step of a model's command uses (`[You did not
+allow it on the device]`). Stop, or closing the terminal, stops the command on the device. The job says what the chat
+read from outside the device, as the model's do, so a standing grant there asks first.
+
+The **activity log** of Settings › Computer shows what each device did next to what ran in the sandboxes: the command
+(or `Screenshot 1456×819`, `Typed 11 characters`, `Paired`, …) and then the device, how it went (`allowed once`, `chat
+grant`, `not allowed`, `no answer`, `turned off on the device`, …) and its exit code.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for
