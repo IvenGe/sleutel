@@ -79,6 +79,11 @@ export function menuLine(d, { pausedAll = false, at = t => String(t), until } = 
   return [what, state, state === 'online' ? menuTerms(d.report, { phone, until }) : ''].filter(Boolean).join(' · ');
 }
 
+// What the privacy mask cannot promise on a paired device (design 5.2), in its note for a chat with a device: the
+// command reaches the device with the real values, and what comes back is masked only where it is plain text.
+export const MASK_DEVICE_NOTE = 'On your own device a command can read your files. The privacy mask hides the names it knows in what comes back as plain text; '
+  + 'it cannot hide them in pictures or in text that a command scrambles. Keep commands on Ask every time when you use the mask.';
+
 // The check code as both sides show it: '482 913'.
 export const checkText = check => String(check ?? '').replace(/^(\d{3})(\d{3})$/, '$1 $2');
 // The time a pairing code has left, in minutes and seconds: '9:41 left'.

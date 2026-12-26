@@ -2,6 +2,7 @@
 // through the server's relay (/api/paired/act and /wait, Stop with /stop), how far it is while it waits, and what the
 // result says to the model and in the step. The device decides whether anything runs; the page only asks it and shows
 // what it answered. sandbox/tool.js runs the call (the page's own question, the steps, the privacy mask) with these.
+import { kindOf, seenBefore } from '../core/computers.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 async function post(route, body, signal) {
@@ -33,6 +34,28 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
     if (e.name === 'AbortError') e.started = state !== 'queued';
     throw e;
   }
+}
+
+// What a job for the device key says the chat has read from outside it (design device-control 2.6), from the chat as it
+// is stored, this reply included: 'sandbox' (the output of a sandbox), 'device' (the output or screen of another paired
+// device), 'web' (a web search or a tool the service ran itself, the pages it cited, a page Sleutel read for a link in a
+// message) and 'files' (a file or picture attached to the chat), in that order. The device then never runs the job under
+// a standing grant: such text can carry instructions that are not the person's. Its own output does not count: a
+// standing grant there already accepts what is on that device.
+export const TAINTS = ['sandbox', 'device', 'web', 'files'];
+export function tainted(chat, key) {
+  const got = new Set(), list = chat && Array.isArray(chat.messages) ? chat.messages : [];
+  for (const k of seenBefore(chat)) if (k !== key) got.add(kindOf(k) === 'device' ? 'device' : 'sandbox');
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    if ((Array.isArray(m.steps) && m.steps.some(st => st && (st.t === 'search' || st.t === 'tool'))) || (Array.isArray(m.sources) && m.sources.length)) got.add('web');
+    for (const b of Array.isArray(m.content) ? m.content : []) {
+      if (!b || typeof b !== 'object') continue;
+      if (b.web) got.add('web');
+      else if (b.fileName || b.stored || b.type === 'image' || b.type === 'document') got.add('files');
+    }
+  }
+  return TAINTS.filter(t => got.has(t));
 }
 
 // What looks encoded to the privacy mask, which then cannot vouch for it (§5.2): a run of 64 or more characters of hex,

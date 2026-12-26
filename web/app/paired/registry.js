@@ -2,7 +2,8 @@
 // release of the Sleutel client (until it does, nothing of paired devices shows and nothing asks for them, design 1.2),
 // and the devices as the server last listed them (paired/api.js keeps the list).
 import { SYNC } from '../core/sync.js';
-import { kindOf } from '../core/computers.js';
+import { app } from '../core/app.js';
+import { computersOf, kindOf } from '../core/computers.js';
 import { renderModes } from '../ui/modes.js';
 import { clientVersion, listFresh, listNow, pairedList } from './api.js';
 import { RELEASE } from './release.js';
@@ -21,6 +22,9 @@ export const releaseNow = () => release;
 // gone (refused, and switched off in + › Computer): nothing of paired devices shows and no model hears of one, also in a
 // chat that holds a device key (synced from a browser of before, or imported).
 export const isDeviceKey = k => kindOf(k) === 'device' && release !== '';
+// Whether a chat (none: the new chat about to start) has a paired device switched on: the privacy mask then says what
+// it cannot promise there (design device-control 5.2, paired/words.js MASK_DEVICE_NOTE).
+export const chatHasDevice = chat => computersOf(chat || app.draftComputers).some(isDeviceKey);
 export function learnRelease() {
   if (release !== null) return Promise.resolve(release);
   if (!SYNC.on() || Date.now() - failedAt < AGAIN_MS) return Promise.resolve(null);

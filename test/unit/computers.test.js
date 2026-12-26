@@ -25,7 +25,7 @@ test('the module needs no page: it imports nothing and gives exactly the rules o
   assert.doesNotMatch(src, /\bimport\(/, 'the rules load nothing');
   assert.doesNotMatch(src, /\b(document|window|localStorage|sessionStorage|fetch|setTimeout)\b/, 'the rules touch no page, storage or network');
   const m = await load();
-  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'computersOf', 'envKey', 'kindOf', 'mainOf', 'mergeStamps', 'mergeSwitches', 'offerOf', 'pinOf', 'reachesMore', 'stampsOf', 'switched', 'usedIn']);
+  assert.deepStrictEqual(Object.keys(m).sort(), ['MAX_COMPUTERS', 'UNNAMED', 'carriesOut', 'computersOf', 'envKey', 'factsOf', 'kindOf', 'mainOf', 'mergeStamps', 'mergeSwitches', 'offerOf', 'pinOf', 'reachesMore', 'screenOf', 'seenBefore', 'stampsOf', 'switched', 'usedIn']);
   assert.strictEqual(m.MAX_COMPUTERS, 12);
 });
 
@@ -426,4 +426,106 @@ test('the offer counts sandboxes against the server\'s limit and devices against
   // Sandboxes alone are offered exactly as before.
   assert.deepStrictEqual(offerOf(['', 'ea', 'eb', 'ec'], all, 3), ['ea', 'eb', 'ec']);
   assert.deepStrictEqual(offerOf(['', 'ea', 'eb', 'ec'], all), ['ea', 'eb', 'ec']);
+});
+
+/* ---- reach with a paired device (design device-control §2.6, build step P3b) ---- */
+// A device is the person's own computer or phone: their files, their programs and their network. So it ranks above an
+// open sandbox in the reach rule, and what was read from it must not go out through a computer that has a network.
+
+test('a device reaches more than open', async () => {
+  const { reachesMore, factsOf } = await load();
+  const device = { net: 'device' }, none = { net: 'none' }, limited = { net: 'limited', hosts: ['api.example.com'], registries: true }, open = { net: 'open' };
+  for (const a of [none, limited, open, {}, null]) {
+    assert.strictEqual(reachesMore(device, a), true, `a device reaches more than ${JSON.stringify(a)}`);
+    assert.strictEqual(reachesMore(a || {}, device), false, `${JSON.stringify(a)} does not reach more than a device`);
+  }
+  assert.strictEqual(reachesMore(device, device), false, 'one device does not reach more than another: carriesOut asks there');
+  // The facts of a device key are those of a device, and what an open sandbox is stays what it was.
+  assert.deepStrictEqual(factsOf(DEV, () => null, 'open'), { net: 'device' });
+  assert.strictEqual(reachesMore(factsOf(DEV, () => null, 'open'), factsOf('', () => null, 'open')), true);
+  assert.strictEqual(reachesMore(open, none), true);
+  assert.strictEqual(reachesMore(open, limited), true);
+});
+
+test('carriesOut: after a device, a networked sandbox or another device asks; a sandbox without network does not', async () => {
+  const { carriesOut } = await load();
+  const device = { net: 'device' }, none = { net: 'none' }, limited = { net: 'limited', hosts: [], registries: false }, open = { net: 'open' };
+  assert.strictEqual(carriesOut(open, device), true, 'an open sandbox could send it out');
+  assert.strictEqual(carriesOut(limited, device), true, 'a limited network reaches something, so it could too');
+  assert.strictEqual(carriesOut(device, device), true, 'another device has the person\'s network');
+  assert.strictEqual(carriesOut(none, device), false, 'a sandbox without network cannot send it anywhere');
+  assert.strictEqual(carriesOut({}, device), false, 'without a net it is none, as the page and the server read it');
+  // Only what was read from a device is carried out: the output of a sandbox is the reach rule's (reachesMore).
+  for (const a of [none, limited, open, {}, null]) for (const b of [none, limited, open, device]) assert.strictEqual(carriesOut(b, a), false, `${JSON.stringify(b)} after ${JSON.stringify(a)}`);
+  assert.strictEqual(carriesOut(null, device), false, 'a computer that is gone runs nothing');
+});
+
+test('seenBefore: the computers whose output earlier replies read, from the stored steps', async () => {
+  const { seenBefore, UNNAMED } = await load();
+  const out = (computer, extra) => cmd(computer, { output: 'it printed this\n', ...extra });
+  const one = reply([out('equiet'), { t: 'route', label: 'Masking private values', reason: '' }, out(DEV, { computerName: 'Laptop' })]);
+  const two = reply([cmd(''), out('', { error: 'The setup script of this environment stopped with exit code 2' }), out(DEV2, { exit: null })]);
+  const now = reply([out('artex')], { pending: true });
+  const chat = { id: 's', messages: [user('one'), one, user('two'), two, user('three'), now] };
+  // The replies before this one, in the order of first use; a step that came back is one with an output (a setup that
+  // failed gave its log), which a refusal, a skip or a stop never has.
+  assert.deepStrictEqual(seenBefore(chat, now), ['equiet', DEV, '', DEV2]);
+  assert.deepStrictEqual(seenBefore(chat, two), ['equiet', DEV]);
+  assert.deepStrictEqual(seenBefore(chat, one), []);
+  assert.deepStrictEqual(seenBefore(chat), ['equiet', DEV, '', DEV2, 'artex'], 'without a reply: every reply of the chat');
+  assert.deepStrictEqual(seenBefore(chat, { role: 'assistant' }), ['equiet', DEV, '', DEV2, 'artex'], 'a reply not in the chat: all of it');
+  const gone = reply([cmd(DEV, { error: 'You did not allow it on the device', label: 'Not allowed on “Laptop”' }), cmd('equiet', { skipped: true }), cmd('', { stopped: true, done: true })]);
+  assert.deepStrictEqual(seenBefore({ messages: [user('x'), gone, user('y'), now] }, now), [], 'nothing came back');
+  // A reply with one computer named none on its steps (and an older page named none at all): a sandbox that cannot be
+  // named, as no device ever runs a command without its name on the step.
+  assert.ok(UNNAMED && !UNNAMED.startsWith('pd-'));
+  assert.deepStrictEqual(seenBefore({ messages: [user('x'), reply([out(undefined), out(undefined)]), user('y'), now] }, now), [UNNAMED]);
+  assert.deepStrictEqual(seenBefore(copy(OLD)), [], 'an older page kept no output');
+  assert.deepStrictEqual(seenBefore({ messages: [reply([{ t: 'screen', computer: DEV, done: true }, { t: 'screen', computer: DEV2, error: 'Not allowed', done: true }])] }), [DEV], 'what a screenshot showed');
+  for (const junk of [null, {}, { messages: 'x' }, { messages: [null, { role: 'assistant', steps: 'x' }, { steps: [null, 5] }] }]) assert.deepStrictEqual(seenBefore(junk), []);
+});
+
+test('a device key never reads as the Default sandbox in askReach or riskOf', async () => {
+  const { factsOf, reachesMore, carriesOut } = await load();
+  // askReach reads what a computer reaches with factsOf: the device branch comes first, so a device key, which is no
+  // environment (envOf finds none), never falls back to the network of Default.
+  const envs = { equiet: { id: 'equiet', net: 'none' } }, envOf = k => envs[k] || null;
+  for (const net of ['open', 'none']) assert.deepStrictEqual(factsOf(DEV, envOf, net), { net: 'device' }, `with Default ${net}`);
+  assert.deepStrictEqual(factsOf('', envOf, 'open'), { net: 'open' });
+  assert.deepStrictEqual(factsOf('#2', envOf, 'none'), { net: 'none' }, 'a second Default has Default\'s network');
+  assert.deepStrictEqual(factsOf('equiet', envOf, 'open'), envs.equiet);
+  assert.strictEqual(factsOf('egone', envOf, 'open'), null, 'an environment that is gone reads as nothing, not as Default');
+  // A page that names no release of the client reads a device key as an environment that is gone, never as Default.
+  assert.strictEqual(factsOf(DEV, envOf, 'open', false), null);
+  // So a command on Default after a device's output asks (it could send it out), and one on the device after Default's
+  // asks too (what came from there could act there); Default does not reach "as far" as a device it would be read as.
+  assert.strictEqual(carriesOut(factsOf('', envOf, 'open'), factsOf(DEV, envOf, 'open')), true);
+  assert.strictEqual(reachesMore(factsOf(DEV, envOf, 'none'), factsOf('', envOf, 'open')), true);
+  assert.strictEqual(reachesMore(factsOf('', envOf, 'open'), factsOf(DEV, envOf, 'open')), false);
+  // The page itself (sandbox/tool.js): askReach takes its facts from factsOf, with no Default to fall back on, and a
+  // command on a device is read by the device risk list (paired/risk.js), never by riskOf, which reads a sandbox's network
+  // and takes a key that is no environment for Default.
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'app', 'sandbox', 'tool.js'), 'utf8');
+  const body = name => { const at = src.indexOf(`function ${name}(`); assert.ok(at >= 0, name); const end = src.indexOf('\n}\n', at); return src.slice(at, end); };
+  assert.match(body('askReach'), /\bfactsOf\(/);
+  assert.doesNotMatch(body('askReach'), /envNet\(null\)\s*}/, 'no fall back on Default');
+  assert.doesNotMatch(body('onDevice'), /\briskOf\(/);
+  assert.match(body('onDevice'), /\bdeviceRiskOf\(/);
+});
+
+test('screenOf picks the main computer when it is a device with a screen, else the last device switched on', async () => {
+  const { screenOf } = await load();
+  const seeing = new Set([DEV, DEV2]), facts = k => (k.startsWith('pd-') ? { net: 'device', screen: seeing.has(k) } : { net: 'open' });
+  // The main computer is the last one switched on: a device with a screen there is the one.
+  assert.strictEqual(screenOf(['', DEV, DEV2], facts), DEV2);
+  assert.strictEqual(screenOf([DEV2, '', DEV], facts), DEV);
+  // The main one is a sandbox, or a device whose screen and input are off: the last device switched on that has a screen.
+  assert.strictEqual(screenOf([DEV, DEV2, ''], facts), DEV2);
+  assert.strictEqual(screenOf([DEV, DEV3], facts), DEV, 'DEV3 reports neither screen nor input');
+  assert.strictEqual(screenOf([DEV3, ''], facts), null, 'no device shows its screen');
+  assert.strictEqual(screenOf(['', 'equiet'], facts), null, 'sandboxes have no screen to offer');
+  assert.strictEqual(screenOf([], facts), null);
+  assert.strictEqual(screenOf(null, facts), null);
+  // Facts that say a sandbox has a screen do not make it one: only a device is offered.
+  assert.strictEqual(screenOf(['equiet'], () => ({ net: 'open', screen: true })), null);
 });

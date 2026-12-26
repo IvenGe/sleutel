@@ -829,6 +829,28 @@ A paired device is then one more computer of a chat, next to the sandboxes:
   chat too (the account has the same paired devices); anywhere else (another account, a page of before) it reads as a
   computer the chat no longer has, and nothing is sent to it.
 
+What a command prints can carry text written to steer the model, and the model is what carries data from one computer
+to another, so the page asks first where that could do harm, whatever the page asks otherwise and also after Run all
+(sandbox/tool.js `askReach`, `core/computers.js`):
+- **A command on a device after the chat read the output of a sandbox or of another device** asks in the page: `Sleutel
+  asks first, because this command runs on “Laptop” (your own computer) after this chat read the output of “Quiet
+  room” (no network), so what came from there could act on your computer.`
+- **A command on a sandbox with a network, or on another device, after the chat read from a device** asks too: `…runs
+  on “Default” (open internet) after this chat read from your own device “Laptop”, so it could send what it read there
+  out.` A sandbox without network does not ask: it can send nothing anywhere.
+- Both count what the whole chat read, earlier replies too, from the steps the chat keeps (so also after a reload);
+  **Run** covers that computer for the rest of the reply. Between two sandboxes the rule stays as it was: within one
+  reply.
+- **A reply that can use a device sends neither web search nor connectors**, as both run at the service where no
+  question of Sleutel's can stop them; a step says so (`Web search and connectors are off in this reply, because it
+  can use your device “Laptop”`). Research mode searches nothing then, and the token-saving router's choice of web
+  search is dropped the same way.
+- **Each job says what the chat has read from outside that device** (`tainted`: the output of a sandbox or of another
+  device, the web, an attached file; `paired/run.js`), and the device never runs such a job under a standing grant: it
+  asks. Its own output does not count.
+- The attached files go to the sandboxes only: with only devices switched on, a file too large to send goes in part,
+  and the model is not told it is on a computer.
+
 ### Cloudflare: what you add by hand, once
 
 The client is a program, not a browser: it cannot sign in through Cloudflare Access, and Cloudflare's checks for

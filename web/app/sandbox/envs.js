@@ -55,7 +55,8 @@ export function switchComputer(chat, key, on) {
   return now.computers;
 }
 export const envNet = e => e ? e.net || 'none' : S.sandbox.internet ? 'open' : 'none';
-export const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet' };
+// A paired device is in the reach questions too (sandbox/tool.js askReach): it has the person's own network and files.
+export const NET_TEXT = { none: 'no network', limited: 'limited network', open: 'open internet', device: 'your own computer' };
 // Extra packages of an environment, per kind of package (in sandbox/hint.js, which tells the model of them). The server
 // checks the names again, by the same rules (runner/runner.js).
 export { PKG_KINDS };
