@@ -24,13 +24,18 @@ async function palette(p = page) { await p.keyboard.press('Control+k'); await p.
 const closed = (p = page) => p.waitForFunction(() => !document.querySelector('#palette[open]'));
 const focusIs = (id, p = page) => p.waitForFunction(id => document.activeElement && document.activeElement.id === id, id, { timeout: 5000 });
 const side = state => page.waitForFunction(s => { const r = document.getElementById('side').getBoundingClientRect(); return s === 'open' ? r.left >= -0.5 : r.right <= 0.5; }, state);
-// Puts a chat in the list as if it had been saved: [role, text] pairs are its messages.
+// Puts a chat in the list as if it had been saved ([role, text] pairs are its messages), and waits for the round of sync
+// that takes it up, which draws the list anew.
 const addChat = (id, title, msgs) => ui.sl(([id, title, msgs]) => {
   const sl = window.__sl, at = Date.now();
   sl.chats.push({ id, title, titled: true, pinned: false, createdAt: at, updatedAt: at,
     messages: msgs.map(([role, text]) => role === 'user' ? { role, content: [{ type: 'text', text }] } : { role, content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }) });
   sl.saveChats(); sl.renderAll();
-}, [id, title, msgs]);
+}, [id, title, msgs]).then(() => ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); }));
+// A row of the list with the focus: a list drawn anew just then (by a round of sync) would take it away.
+async function focusRow(sel) {
+  for (let k = 0; k < 20 && !(await page.evaluate(r => document.activeElement === document.querySelector(r), sel)); k++) { await page.focus(sel); await sleep(100); }
+}
 const startScreen = async () => { await page.click('#newChat'); await page.waitForFunction(() => document.getElementById('main').classList.contains('is-home')); };
 
 test('Ctrl+K opens the palette with the focus in its field, and Enter on a page of Settings opens that page', async () => {
@@ -64,7 +69,7 @@ test('Esc closes the palette and the focus goes back where it was: the message b
   await page.keyboard.press('Escape'); await closed();
   await focusIs('input');
   const link = '#chatList .chat-link[data-key="chat:pal-esc"]';
-  await page.focus(link); await palette();
+  await focusRow(link); await palette();
   await page.keyboard.press('Escape'); await closed();
   await page.waitForFunction(() => document.activeElement && document.activeElement.dataset.key === 'chat:pal-esc');
 });
@@ -235,9 +240,7 @@ test('Tab keeps the focus in the palette: on its field, or on the Undo and Close
   // A chat deleted from its row: its Undo shows, and moves into the palette with it.
   await stay(true);
   try {
-    // The row has the focus before Delete (a list drawn anew just then, by the first pull of the page, takes it away).
-    const row = '#chatList .chat-link[data-key="chat:pal-tab"]';
-    for (let k = 0; k < 20 && !(await page.evaluate(r => document.activeElement === document.querySelector(r), row)); k++) { await page.focus(row); await sleep(100); }
+    await focusRow('#chatList .chat-link[data-key="chat:pal-tab"]');
     await page.keyboard.press('Delete');
     await page.waitForSelector('#toast.is-on .toast-undo');
     await palette();
@@ -303,6 +306,49 @@ test('the chosen line has a ring of the accent, in either theme and with forced 
     await page.emulateMedia({ forcedColors: 'none' });
     await ui.sl(async v => { window.__sl.S.theme = v; (await import('/app/ui/theme.js')).applyTheme(); }, theme);
   }
+});
+
+// Every page of Settings shown once: the headings of its sections that show, as [title, page]. The title is the text of
+// the heading itself (a count stands after it).
+async function drawnSections(p) {
+  const ids = await p.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].filter(b => !b.hidden || b.id === 'tab-account').map(b => b.id.slice(4)));
+  const out = [];
+  for (const id of ids) {
+    await p.evaluate(t => window.__sl.openSettingsTab(t), id);
+    if (!(await p.evaluate(t => document.getElementById('tab-' + t) && !document.getElementById('tab-' + t).hidden, id))) continue;
+    await sleep(300);
+    out.push(...await p.evaluate(t => [...document.querySelectorAll(`#sec-${t} h4.set-section-title[id]`)].filter(h => !h.closest('[hidden]') && h.getClientRects().length)
+      .map(h => [[...h.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim(), 'Settings › ' + document.getElementById('tab-' + t).getAttribute('aria-label'), h.id]), id));
+  }
+  await p.keyboard.press('Escape'); await p.waitForFunction(() => !document.getElementById('settings').open);
+  return out;
+}
+
+// A todo until the lines for the merge are in: the sections a box draws itself, and whether a section shows, are known
+// to ui/settings-pages.js (SMALL-SERVER's) only from main.js (SEND's), which this package does not change (settingsIndex).
+test('every section of Settings is found by its title before its page was ever shown, none that its page leaves out, and its line goes to its heading', { todo: 'needs the lines for the merge in ui/settings-pages.js and main.js (settingsIndex, titles)' }, async () => {
+  const want = await drawnSections(page);
+  assert.ok(want.some(([t]) => t === 'Saved passwords') && want.some(([t]) => t === 'Speech to text'), 'headings that boxes draw are among them');
+  assert.equal(want.some(([t]) => t === 'Locking'), false, 'Locking shows only with encryption on');
+  const fresh = await open(app), p = fresh.page;
+  try {
+    const missing = [];
+    for (const [title, where] of want) {
+      await p.focus('#input'); await palette(p);
+      await p.keyboard.type(title);
+      if (!(await lines(p)).some(([l, w]) => l === title && w === where)) missing.push(`${title} | ${where}`);
+      await p.keyboard.press('Escape'); await closed(p);
+    }
+    assert.deepEqual(missing, [], 'found on a page load that has shown no page of Settings yet');
+    await p.focus('#input'); await palette(p); await p.keyboard.type('locking');
+    assert.deepEqual((await lines(p)).filter(([l]) => l === 'Locking'), [], 'a section its page leaves out is not offered');
+    await p.keyboard.press('Control+a'); await p.keyboard.type('saved passwords');
+    const at = (await lines(p)).findIndex(([l, w]) => l === 'Saved passwords' && w === 'Settings › Passwords & keys');
+    for (let k = 0; k < at; k++) await p.keyboard.press('ArrowDown');
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => document.activeElement && document.activeElement.id === 'ss-vaultItems', null, { timeout: 10000 });
+    await p.keyboard.press('Escape');
+  } finally { await fresh.close(); }
 });
 
 test('the pages logged no errors', () => {
