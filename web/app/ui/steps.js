@@ -176,7 +176,9 @@ function stepEl(st, shown, isLive) {
   if (sub) { const sp = el('span', 'step-sub'); sp.textContent = sub; row.appendChild(sp); }
   if (says) { const s = el('span', 'step-state'); if (isLive) s.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>'); s.append(says); row.appendChild(s); }
   if (body) row.insertAdjacentHTML('beforeend', I.chev.replace('<svg', '<svg class="chev"'));
-  if (body) { const su = uiOf(st); keepOpen(wrap, su, false); keepScroll(body, su, isLive); if (asks) wrap.open = true; }   // a question to the user is never folded away
+  // A question to the user is never folded away, and shows from its top: the start of a long command stands next to Run,
+  // not its end, so the body is neither cut short nor scrolled to its end while it asks (index.html .is-asking).
+  if (body) { const su = uiOf(st); keepOpen(wrap, su, false); keepScroll(body, su, isLive && !asks); if (asks) { wrap.open = true; body.classList.add('is-asking'); } }
   wrap.appendChild(row); if (body) wrap.appendChild(body);
   return wrap;
 }

@@ -1,7 +1,7 @@
 // The run_command tool: what the model is told about the computer, asking the person first when they want that,
 // running the command, and showing what came out.
 import { I } from '../core/icons.js';
-import { $, el } from '../core/dom.js';
+import { $, el, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { toast } from '../ui/toast.js';
@@ -21,8 +21,9 @@ import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from 
 import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, tainted } from '../paired/run.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
-import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
+import { placeLine, replacedLine } from './words.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
 
 export const SANDBOX_MAX_ROUNDS = 30;
@@ -54,9 +55,13 @@ function usedName(chat, k) {
 // ran commands on another computer before).
 // A paired device among them (core/computers.js kindOf) is offered while this account lists it, at most 3 in one
 // message, and is told of as the user's own (paired/hint.js); its facts are what it last reported.
-function offerNow(chat, prov, masking) {
+// While the server has no sandbox, or its sandbox does not answer (down: sandbox/api.js sbxDown, unless sandboxOffer
+// knows better), no sandbox is offered: the model would only try commands that cannot run. offerOf keeps Default and
+// falls back to the last computer whatever it is told, so they are left out after it; a paired device still works.
+function offerNow(chat, prov, masking, down = sbxDown) {
   const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
-  const keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  let keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
+  if (down) keys = keys.filter(isDevice);
   if (!keys.length) return null;
   const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
@@ -69,7 +74,9 @@ function offerNow(chat, prov, masking) {
 // Whether the attached files of a chat are on a computer of its next reply: they go to its sandboxes (/workspace/data),
 // never to a paired device (design device-control 4.2), so with only devices switched on they are on none
 // (chat/send.js tells sandbox/fit.js so, which then sends a file that is too large in part, and says it is nowhere else).
-export const filesGoTo = chat => chatComputers(chat).some(k => !isDevice(k));
+// A server that last said it has no sandbox has none for them either: the reply that asks it again a minute later
+// (sandbox/api.js sandboxReady) is fitted before that answer comes, and gets no command when it is the same.
+export const filesGoTo = chat => sbxDown !== 'none' && chatComputers(chat).some(k => !isDevice(k));
 // The paired devices whose output (or screen) the replies before reply msg read (core/computers.js seenBefore), by their
 // names: what they gave is in the chat, also once they are switched off, so a reply after them sends no web search and
 // no connectors either (chat/send.js; design device-control 2.6 counts what the chat has read).
@@ -82,12 +89,21 @@ export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false);
 // The offer of a reply that is about to start (chat/send.js): the hint names what the server offers, so this waits for
 // that the first time, but never long. Under the privacy mask the names in the tool and the text are masked alike.
 // A chat with a paired device waits for the list of devices the same way, asked anew once per reply: Ask in Sleutel too,
-// and how a device stands, may have been changed in another browser since this page last listed them.
+// and how a device stands, may have been changed in another browser since this page last listed them. A sandbox that did
+// not answer last time (sbxDown) is asked anew the same way, so that one that is back is offered at once. Only an answer
+// that fails again leaves it out: one slower than the wait says nothing new, and a sandbox that did not answer once is
+// offered as before (a command that cannot run then says why). A server that said it has no sandbox at all is believed
+// until it says otherwise.
 export async function sandboxOffer(chat, prov) {
   const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices({ fresh: true }), new Promise(r => setTimeout(r, 2500))]) : null;
-  if (sbxInfo) sbxLoad(); else await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 2500))]);
+  let down = '';
+  if (sbxInfo && !sbxDown) sbxLoad();
+  else {
+    const answered = await Promise.race([sbxLoad(!!sbxDown).then(() => true), new Promise(r => setTimeout(() => r(false), 2500))]);
+    down = answered || sbxDown === 'none' ? sbxDown : '';
+  }
   if (devices) await devices;
-  return offerNow(chat, prov, maskOn(chat, prov));
+  return offerNow(chat, prov, maskOn(chat, prov), down);
 }
 // The computer a call names (input.computer), as a key of the offer: without one, the main one. A name is looked up as
 // it was sent, then with the private values of the mask put back, then without case; one that names no computer of
@@ -126,16 +142,25 @@ const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so
 // picked for the chat while the question waits. What that environment reaches can still change meanwhile (Settings turns
 // the internet of the default sandbox on, an environment is edited), so an answer reads the line again first: when it
 // no longer says what Run would do, it says it anew, and the person answers again.
+// A question is a group named by its first line (why it asks), so that a screen reader says what its buttons are about.
+// The id of that line is made once per step (uiOf(st).askId): the question is drawn anew for news from the server and
+// from Settings, and every drawing has the same.
 export function sandboxAskEl(st) {
   if (uiOf(st).hold) return holdEl(st);
   const u = uiOf(st), w = el('div', u.device ? 'cmd-ask cmd-device' : 'cmd-ask'), why = el('span');
+  if (!u.askId) u.askId = 'ask-' + uid();
+  why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
   why.textContent = st.ask === true ? 'Sleutel asks before it runs a command.' : `Sleutel asks first, because this command ${st.ask}.`;
   w.appendChild(why);
   const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => whereNow(u.env);
   if (where) where.textContent = now();
+  // A command of more lines than its box shows says how many it has: a harmful line far down is not taken for its end.
+  const { count, first, more } = linesOf(st.command), many = count > 1 ? w.appendChild(el('p', 'sbx-context')) : null;
+  if (many) many.textContent = `The command has ${count} lines. Scroll it to read them all.`;
   // The question shows the command with the real values, and Run sends it with the placeholders (commandOf): the person
   // approves what runs, so the question says so (a curl to a website gets the placeholder, not the address shown).
-  if (u.placeholders) w.appendChild(el('p', 'sbx-context')).textContent = 'It runs with placeholders for private values (privacy mask), not with the real values shown here.';
+  const masked = u.placeholders ? w.appendChild(el('p', 'sbx-context')) : null;
+  if (masked) masked.textContent = 'It runs with placeholders for private values (privacy mask), not with the real values shown here.';
   const go = v => () => {
     if (!u.answer) return;
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
@@ -163,7 +188,34 @@ export function sandboxAskEl(st) {
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
   w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
   keepFocus(w, u);
+  firstDrawn(u, [why, where, masked, many].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
+}
+// The lines of a command as its question counts them (trailing empty lines are no lines), and its first line that is not
+// blank, cut at 120 characters; more: there is more to it than that line.
+function linesOf(command) {
+  const lines = String(command || '').replace(/\n+$/, '').split('\n'), i = lines.findIndex(l => l.trim());
+  const first = i < 0 ? '' : lines[i].trim();
+  return { count: lines.length, first: first.slice(0, 120), more: first.length > 120 || (i >= 0 && lines.slice(i + 1).some(l => l.trim())) };
+}
+// The first drawing of a question that is in the page tells a screen reader of it, once per step (uiOf(st).announced), in
+// #replyNews, the status line outside the thread (index.html): the thread is drawn anew for every change and for news, and
+// an alert in it would be read again each time. The first drawing also gives Run the focus, when nothing has it (the
+// message was sent with a click, or the focus went with a drawing): a keyboard user is then at the question. A focus in
+// the message box, a dialog or anywhere else stays. That chance is used up at the first drawing whatever it did
+// (uiOf(st).firstFocus), so that a later drawing, after a click beside the buttons let go of them, never takes the focus,
+// where a Space or an Enter meant for the page would answer the question (keepFocus keeps a focus that is on it).
+function firstDrawn(u, said) {
+  const first = !u.firstFocus;
+  u.firstFocus = true;
+  queueMicrotask(() => {
+    const why = document.getElementById(u.askId), q = why && why.closest('#thread .cmd-ask');
+    if (!q) return;
+    const line = $('replyNews');
+    if (!u.announced && line) { u.announced = true; line.textContent = said; }
+    const a = document.activeElement, run = q.querySelector('button');
+    if (first && run && (!a || a === document.body)) run.focus({ preventScroll: true });
+  });
 }
 // The question under a command on a paired device whose output waits for an OK under the privacy mask (design
 // device-control 5.2): it shows the output above it, says why the mask cannot vouch for it, and sends it only on Send.
@@ -201,6 +253,61 @@ function keepFocus(w, u) {
 }
 /* ---- running a command ---- */
 export const sbxState = new Map();         // chat + environment -> { gen, up, sigs: the attachments that are in that sandbox, at }
+// The sandboxes of each private chat, by its id: the box of every answer runOn had for it in an environment whose
+// workspace is the chat's own. A shared workspace holds the work of every chat of its environment and is named apart
+// (runner/lib/sandbox.js boxName), so it is never among them. A private chat lives in this page only, so this page saw
+// every answer it had; the list of the server, asked before a command, would not hold the sandbox that command made.
+// The terminal of the chat notes the boxes of its answers here too (sandbox/terminal.js).
+const CHAT_BOXES = new Map();
+export function keepChatBox(chat, e, box) {
+  if (!chat || !chat.private || typeof box !== 'string' || !box || (e && e.scope === 'shared')) return;
+  if (!CHAT_BOXES.has(chat.id)) CHAT_BOXES.set(chat.id, new Set());
+  CHAT_BOXES.get(chat.id).add(box);
+}
+// A private chat that goes takes its sandboxes along, with their files (features/private.js): when it is left, and when
+// the page goes, with keepalive, as a request that outlives the page. Only a chat whose commands ran in a sandbox here:
+// for any other the stop would only add a line to the activity log. A server that stops by chat ('stop-chat') gets one
+// stop for the chat, which leaves the shared workspaces alone; another one stop per sandbox of the chat.
+// A stop that got no answer (the browser offline, the sandbox service not answering) is sent again when the browser is
+// online again, a minute later, or with the next stop of a private chat, for an hour at most: the server would keep the
+// sandbox with its files until its idle time. Any other answer is the last word. The page that goes sends a chat's stop
+// once (features/private.js leaves at beforeunload and again at pagehide): the second time nothing new of it is known.
+const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) })
+  .then(res => { if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status }); });
+const STOPS_LEFT = new Map();             // a stop that got no answer, as sent (JSON) -> how often it went
+const LEFT_WITH_PAGE = new Set();         // the chats whose stop went as the page goes
+let stopsTimer = 0;
+const STOP_TRIES = 60;                    // one a minute, for an hour
+const unanswered = err => !err || !err.status || err.status === 502 || err.status === 504;
+function sendStop(body, keepalive) {
+  const k = JSON.stringify(body);
+  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); }, err => {
+    const tries = (STOPS_LEFT.get(k) || 0) + 1;
+    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return; }
+    STOPS_LEFT.set(k, tries);
+    if (!stopsTimer) { stopsTimer = setTimeout(stopsAgain, 60000); addEventListener('online', stopsAgain); }
+  });
+}
+function stopsAgain(keepalive = false) {
+  clearTimeout(stopsTimer); stopsTimer = 0; removeEventListener('online', stopsAgain);
+  return [...STOPS_LEFT.keys()].map(k => sendStop(JSON.parse(k), keepalive === true));
+}
+export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
+  if (!chat || typeof chat.id !== 'string') return;
+  const boxes = [...(CHAT_BOXES.get(chat.id) || [])];
+  const ran = boxes.length > 0 || (chat.messages || []).some(m => m && Array.isArray(m.steps) && m.steps.some(st => st && st.t === 'cmd' && !isDevice(st.computer)));
+  const again = stopsAgain(keepalive);
+  if (keepalive && LEFT_WITH_PAGE.has(chat.id) && !boxes.length) { await Promise.all(again); return; }
+  // What this page knows of them goes too: a chat that comes back (the page shown again from the browser's history)
+  // sends its files again to the new sandbox its next command gets.
+  CHAT_BOXES.delete(chat.id);
+  for (const k of [...sbxState.keys()]) if (k.startsWith(chat.id + '|')) sbxState.delete(k);
+  if (!ran) { await Promise.all(again); return; }
+  if (keepalive) LEFT_WITH_PAGE.add(chat.id);
+  if (!sbxInfo && !keepalive) await sbxLoad();
+  const stops = sbxHas('stop-chat') ? [{ session: chat.id, wipe: true }] : boxes.map(box => ({ box, wipe: true }));
+  await Promise.all([...again, ...stops.map(b => sendStop(b, keepalive))]);
+}
 // What one request takes of the attached files, and the command of a request that only puts files in.
 const FILES_PER = 30, FILES_MAX = 20e6, FILES_ONLY = ': putting the attached files in /workspace/data';
 const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
@@ -219,6 +326,9 @@ function commandOf(chat, prov, asked) {
   return { run: maskOn(chat, prov) ? wrote : shown, shown };
 }
 const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mask). Turn the mask off for a command that needs the real values.';
+// The server keeps only so much of what a command prints (the model is told '[output was cut off]'): the step says so
+// where the person looks, as what it shows is then not all the command printed.
+const CUT_OFF = 'The server kept only the first part of the output';
 /* ---- the commands of a round ---- */
 export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
 // What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, per
@@ -439,7 +549,13 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // the files left out (gen 'none'), cannot: the server answers it before anything runs (runner/lib/run.js). Nor can one
   // that only puts files in. Any other can, also one that waits there for the setup or for another command of the
   // sandbox, as the command then starts within it: a Stop may come before that or while it runs.
-  let r, inFlight = false;
+  // replaced: why the server replaced the sandbox since this chat last heard from it (runner/lib/run.js told), from the
+  // answer that said so, which can be one that only put files in. The step says it first, and so does what the model
+  // gets (under several computers named by the name each knows), as the files and jobs of before may be gone.
+  let r, inFlight = false, replaced = null;
+  const whyReplaced = () => replacedLine(replaced, offer.multi ? named : '');
+  const replacedNote = () => { const t = replacedLine(replaced, offer.multi ? called : ''); return t ? `Note: ${t[0].toLowerCase()}${t.slice(1)}.` : ''; };
+  const replacedLead = () => replacedNote() ? replacedNote() + '\n' : '';
   try {
     if (masking) { all = await maskedFiles(chat, runFiles(chat, true), signal, unfetched, fetching); [tooBig, grown] = oversize(); }
     for (let again = 0, building = false; ; ) {
@@ -454,9 +570,12 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       }
       if (fetching) { if (was === undefined) delete st.wait; else st.wait = was; queue(); }
       inFlight = !(building && all.length) && !more;
+      // A private chat says so: the server's activity log then keeps neither its command nor the chat (api/lib/audit.js).
       r = hide(await sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}) }, signal));
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}) }, signal));
       inFlight = false;
+      keepChatBox(chat, e, r.box);
+      if (r.replaced) replaced = r.replaced;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
       building = r.step === 'image' && r.setup === 'running';
       // 'queue': another command of this sandbox was still running, so nothing of this request reached the sandbox.
@@ -472,9 +591,12 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       // Files in, nothing run: on to the next ones, and then the command.
       if (more && !r.setup && r.step !== 'queue') { st.wait = 'Putting the attached files in the sandbox.'; queue(); continue; }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
-      // The environment is still being prepared: the command has not run yet. Show how far that is and ask again.
+      // The environment is still being prepared: the command has not run yet. Show how far that is and ask again. Extra
+      // packages that wait while those of other environments are installed have a place in line (runner/lib/software.js),
+      // which says more than the log.
       st.wait = r.setup !== 'running' ? 'Setup finished.' : r.step === 'queue' ? 'Another command is still running in this sandbox. This one runs when it is done.'
-        : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
+        : building && Number.isInteger(r.place) && r.place > 0 ? placeLine(r.place, e ? envName(e) : '')
+          : `${building ? 'The extra packages' : 'The setup'} of ${e ? '“' + envName(e) + '”' : 'this environment'} ${building ? 'are being installed on the server' : 'is running'}. The end of the log:\n${String(r.log || '').trim().slice(-1500) || '(nothing yet)'}`; queue();
       if (Date.now() - t0 > 45 * 60000) throw new Error('the setup of this environment is taking too long');
       if (r.setup === 'running') await sbxPause(building ? 2500 : 1500, signal);
     }
@@ -483,8 +605,12 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // (ui/steps.js). Stopped before (a question, a pause between two requests, a request while the extra packages are
     // installed): it never ran, as the server does not start a command whose request was given up.
     if (err.name === 'AbortError') { delete st.wait; if (inFlight) st.stopped = true; throw err; }
-    delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; st.done = true; queue();
-    return `The sandbox could not run the command: ${err.message}`;
+    // The server stopped the sandbox for its disk limit while the command ran (runner/lib/run.js answers 507 with these
+    // words then; its other 507s come before a command starts): it started, so the line above the steps counts it as
+    // stopped (ui/step-lines.js).
+    if (err.status === 507 && /^The sandbox was stopped because\b/.test(err.message)) st.stopped = true;
+    delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
+    return `${replacedLead()}The sandbox could not run the command: ${err.message}`;
   }
   delete st.wait;
   at.round.got.add(key);               // what this computer printed goes back to the model: later rounds count it read
@@ -499,16 +625,17 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // The server tries a list again after an hour, or after two minutes when it only had no room for it: its log then
     // ends with what it said about that (runner/lib/software.js).
     const noRoom = /(^|\n)== (The server keeps at most|The disk of the server is nearly full)/.test(String(r.log || ''));
-    Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), done: true }); queue();
-    return masked(`The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. ${noRoom
+    Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), ...(whyReplaced() ? { note: whyReplaced() } : {}), done: true }); queue();
+    return masked(`${replacedLead()}The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. ${noRoom
       ? 'Tell the user what the log says: the server had no room for them, so the list itself may be fine. The server tries again with the first command that comes two minutes or more after this one.'
       : 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer, and a corrected list is installed with the next command. The server tries the same list again only after an hour.'}`);
   }
   if (r.setup === 'failed') {
-    Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: blockedNote, done: true }); queue();
-    return masked(`The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings › Computer, and restart the sandbox there to run the setup again.`);
+    Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: [whyReplaced(), blockedNote].filter(Boolean).join(' · '), done: true }); queue();
+    return masked(`${replacedLead()}The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings › Computer, and restart the sandbox there to run the setup again.`);
   }
   const d = r.disk || null, killed = d ? d.killed : '', notes = [];
+  if (replacedNote()) notes.push(replacedNote());
   if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
   // Only a workspace on disk keeps its files when its sandbox stops: one in memory comes back as a fresh sandbox (above).
   else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox had stopped since your last command, and was started again: a restart of the server stops it, and so does a command that stops every process in it. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
@@ -521,13 +648,13 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);
   const said = (Array.isArray(r.notes) ? r.notes : []).map(n => String(n).slice(0, 500));        // what the server says went otherwise than asked
   said.forEach(n => notes.push('Note: ' + n));
-  const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()], grown);
+  const about = fileNotes(all, known, sig, tooBig, [...unfetched.values()], grown, notedIn(chat, st));
   about.forEach(([toModel]) => notes.push(toModel));
   // The step shows what the command printed with the real values: under the mask it printed the placeholders it ran
   // with. A placeholder can stand for a sandbox secret that was written in the chat, so the secrets are hidden again.
   const shown = hideSecrets(unmaskText(chat, [r.stdout, r.stderr].filter(Boolean).join(r.stdout && r.stderr ? '\n' : '')), secrets);
   Object.assign(st, { output: clipText(shown, 8000), exit: r.exit, timedOut: r.timedOut, ms: r.ms, done: true,
-    note: [command !== asShown ? WITH_PLACEHOLDERS : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
+    note: [whyReplaced(), command !== asShown ? WITH_PLACEHOLDERS : '', r.cut ? CUT_OFF : '', killed ? `Stopped: ${killed === 'server' ? 'the disk of the server is nearly full' : `the workspace went over its limit of ${d.quotaMb} MB`}` : '', blockedNote, r.swept ? 'The sandbox was out of processes and was cleaned out' : '', ...said, ...about.map(([, shown]) => shown)].filter(Boolean).join(' · ') });
   keepFiles(msg, at, r);
   queue();
   return masked(`${notes.length ? notes.join('\n') + '\n' : ''}exit code: ${r.exit}${r.timedOut ? ' (stopped because it took too long)' : ''}\n--- stdout ---\n${clipText(r.stdout || '')}\n--- stderr ---\n${clipText(r.stderr || '', 8000)}${r.cut ? '\n[output was cut off]' : ''}${r.files && r.files.length ? `\n--- files in /workspace/out ---\n${r.files.map(f => `${f.path} (${f.size} bytes)`).join('\n')}` : ''}`);
@@ -629,6 +756,9 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   // real words: it is the person's own page.
   if (r.words) r = { ...r, words: hideSecrets(r.words, allSecrets()) };
   const no = refusalOf(r, words);
+  // Stopped on the device, or its client ended while it ran: it had started, so the line above the steps counts it as
+  // stopped (ui/step-lines.js), not as one that could not run.
+  if (no && (r.status === 'stopped' || r.reason === 'restarted')) st.stopped = true;
   if (no) { const text = said(no); return r.words && maskOn(chat, prov) ? maskOutput(chat, prov, msg, st, signal, queue)(text) : text; }
   // It ran: the step shows what it printed with the real values, and every saved secret hidden (hideRun does that for
   // a sandbox); the model gets it through the privacy mask.
@@ -690,14 +820,17 @@ function inTurn(chat, read) {
   return next;
 }
 // What the server answered to a command, with each sandbox secret (list: allSecrets()) hidden wherever a command can
-// put one: what it printed, the logs of the scripts, the notes of the server, the hosts the network list refused and the
-// names of the files it left in /workspace/out. Such a file is kept with its name as shown and hidden: true, and its
+// put one: what it printed, the logs of the scripts, the notes of the server, the hosts the network list refused, the jobs
+// that stopped when it replaced the sandbox and the names of the files it left in /workspace/out. Such a file is kept with its name as shown and hidden: true, and its
 // real path stays in the memory of this page only (realPath), so that it can be downloaded while the page is open.
 const realPath = new WeakMap();
 export function hideRun(r, list) {
   const hide = t => hideSecrets(String(t), list);
   for (const k of ['stdout', 'stderr', 'log']) if (typeof r[k] === 'string') r[k] = hide(r[k]);
   for (const k of ['notes', 'blocked']) if (Array.isArray(r[k])) r[k] = r[k].map(hide);
+  // The jobs that stopped when the server replaced the sandbox (runner/lib/boxes.js jobsIn) are named in the sandbox, so a
+  // name can hold a secret; it is hidden whole here, before sandbox/words.js shortens the names.
+  if (r.replaced && typeof r.replaced === 'object' && Array.isArray(r.replaced.jobs)) r.replaced = { ...r.replaced, jobs: r.replaced.jobs.map(hide) };
   if (Array.isArray(r.files)) r.files = r.files.map(f => {
     const real = String((f && f.path) || ''), shown = { ...f, path: hide(real) };
     if (shown.path !== real) { shown.hidden = true; realPath.set(shown, real); }
@@ -705,6 +838,10 @@ export function hideRun(r, list) {
   });
   return r;
 }
+// What the command steps of a chat said before step st (their notes), each part between ' · ', kept with the chat: on
+// every device and after a reload.
+const notedIn = (chat, st) => ' · ' + (chat.messages || []).flatMap(m => m && Array.isArray(m.steps) ? m.steps : [])
+  .filter(x => x && x !== st && x.t === 'cmd' && typeof x.note === 'string' && x.note).map(x => x.note).join(' · ') + ' · ';
 /* ---- the files under the privacy mask ---- */
 // The name a file gets in /workspace/data, by the sandbox's rule for names (runner/lib/files.js safeName): the page
 // knows it, so it can tell the model, and ⟦NAME-1⟧ becomes _NAME-1_ there.
@@ -779,15 +916,28 @@ async function maskedFiles(chat, files, signal, lost, fetching) {
 // step says], each said once for every change of it: files whose contents this browser does not have, and under the
 // privacy mask the files it keeps out, those that went to the sandbox before it was on (also a text file the mask
 // gives another name, whose copy from before stays under its own), the PDFs that are there as their text only, the
-// files the mask gives another name there, and those too large only once masked (grown). known: what the page knows
-// of the sandbox of the chat (its files by sig), and what it said last.
-function fileNotes(all, known, sig, big = [], lost = [], grown = []) {
+// files the mask gives another name there, those too large only once masked (grown), and the files whose names the
+// sandbox's rule for names changed (named). known: what the page knows of the sandbox of the chat (its files by sig), and
+// what it said last. noted: what the steps of the chat said before (notedIn).
+function fileNotes(all, known, sig, big = [], lost = [], grown = [], noted = '') {
   const one = a => a.length === 1, list = a => a.join(', '), is = a => one(a) ? 'is' : 'are', it = a => one(a) ? 'it' : 'them';
+  const and = a => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`;
   const held = all.held || [], renamed = all.renamed || [], out = held.filter(f => !known.sigs.has(sig(f))).map(f => f.name);
   const stays = [...held.filter(f => known.sigs.has(sig(f))), ...renamed.filter(f => known.sigs.has(f.sig))].map(f => f.name);
   const as = renamed.map(f => [f.name, f.as]);
+  // A file attached under a name the sandbox's rule changed (inSandbox: letters such as ü, & or @ become _) is there under
+  // another name than the model knows it by: [as attached, as in the sandbox]. Not one the privacy mask named (as, above),
+  // and only one that is in the sandbox: a file too large, or that could not be fetched, is not. Said once for the chat,
+  // by its steps (noted): the name stays the same in a new sandbox and after a reload, which make this page forget what
+  // it told (known.told), and the rest of what it says then stays as it was.
+  const maskNamed = new Set(renamed.map(f => f.as)), shownAs = ([n, a]) => `In the sandbox as ${a}: ${n}`;
+  const named = all.flatMap(f => { const was = f.own || f.raw, now = inSandbox(f.name);
+    return typeof was === 'string' && was && was !== now && !maskNamed.has(f.name) && known.sigs.has(sig(f)) ? [[was, now]] : []; })
+    .filter(x => !noted.includes(` · ${shownAs(x)} · `));
+  const renames = named.length ? [`Note: in /workspace/data, ${and(named.map(([n, a]) => `${n} is ${a}`))}: the sandbox keeps only the letters A to Z, digits, spaces and . _ - ( ) of a file name.`,
+    named.map(shownAs).join(' · ')] : null;
   const text = all.asText || [], missing = all.missing || [], told = JSON.stringify([missing, out, stays, text, big, lost, as, grown]);
-  if (told === known.told) return [];
+  if (told === known.told) return renames ? [renames] : [];
   known.told = told;
   return [
     missing.length && [`Note: this browser no longer has the contents of ${list(missing)}, so ${one(missing) ? 'it' : 'they'} did not come along to /workspace/data. If you need ${it(missing)} and ${one(missing) ? 'it is' : 'they are'} not there from before, ask the user to attach ${it(missing)} again.`,
@@ -805,6 +955,7 @@ function fileNotes(all, known, sig, big = [], lost = [], grown = []) {
     // The model gets this masked, as all it is told: the name it knows the file by is the placeholder.
     as.length && [`Note: because of the privacy mask, ${list(as.map(([n, a]) => `${n} is in /workspace/data as ${a}`))}.`,
       as.map(([n, a]) => `In the sandbox as ${a}: ${n}`).join(' · ')],
+    renames,
     lost.length && [`Note: ${list(lost)} could not be fetched from the Sleutel server, where ${one(lost) ? 'it is' : 'they are'} kept, so ${one(lost) ? 'it' : 'they'} did not come along to /workspace/data. If you need ${it(lost)}, try again in a moment, or ask the user to attach ${it(lost)} again.`,
       `Not sent along, as ${one(lost) ? 'it' : 'they'} could not be fetched from the Sleutel server: ${list(lost)}`],
   ].filter(Boolean);

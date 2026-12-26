@@ -9,15 +9,22 @@ const path = require('path');
 // What is written down for each kind of request, next to the time and the kind. A kind that is not here is not
 // logged. fwd: what was sent to the runner; status, buf: what the runner answered; locked(): does this user keep
 // their chats encrypted? Gives the fields of the line, or null when there is nothing to write down.
+// The two errors of a run that the API writes itself (sandbox.js): a command given up, and one without an answer in time.
+// They hold nothing of the command, so a private chat's run keeps them; any other error text can quote the command.
+const OWN_ERROR = /^(cancelled before it ended|no answer within \d+ seconds; it may have run in part)$/;
 const ENTRIES = {
   stop: fwd => ({ box: fwd.box, env: fwd.env, wipe: fwd.wipe || undefined }),
+  // A private chat (fwd.private, sandbox.js) leaves nothing of itself here: its runs are written with chat 'private',
+  // without the command, the hosts the network list refused it and the runner's error text, as its device jobs are
+  // (paired below). When, where and how it ended stay: the box is a hash of account, environment and chat.
   run(fwd, status, buf, locked) {
     let j = {}; try { j = JSON.parse(buf.toString('utf8')); } catch {}
     if (j.resend || j.setup === 'running' || j.setup === 'ready') return null;          // the command did not run yet
-    const e = { chat: fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: locked() ? undefined : fwd.command.slice(0, 2000) };
-    if (status !== 200) e.error = String(j.error || status).slice(0, 300);
+    const own = !!fwd.private;
+    const e = { chat: own ? 'private' : fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: own || locked() ? undefined : fwd.command.slice(0, 2000) };
+    if (status !== 200) e.error = !own ? String(j.error || status).slice(0, 300) : OWN_ERROR.test(String(j.error)) ? j.error : `failed (status ${status})`;
     else if (j.setup === 'failed') e.error = 'setup failed with exit code ' + j.code;
-    else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: j.blocked, killed: (j.disk && j.disk.killed) || undefined });
+    else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: own ? undefined : j.blocked, killed: (j.disk && j.disk.killed) || undefined });
     return e;
   },
   // Paired devices (paired.js): a line for each job when it ended, and for pairing, confirming, cancelling, renaming,
