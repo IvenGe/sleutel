@@ -22,6 +22,8 @@ export function setListTop(list) { listTop = list; }
 let chatMenu = [];
 export function setChatMenu(list) { chatMenu = list; }
 const chatLines = c => chatMenu.flatMap(make => make(c) || []);
+// The same lines, for the palette of Ctrl+K (ui/palette.js): its lines of This chat.
+export const chatMenuOf = c => chatLines(c);
 // The menu of a chat at another button than its ⋯ in the list: the title above the conversation (ui/thread.js).
 export function openChatMenu(chat, anchor) { openMenu(anchor, chatLines(chat)); }
 

@@ -110,8 +110,11 @@ async function cdn(route) {
 let browser = null;
 // A tab on the page of app. Options: viewport ({ width, height }), and context: more options for the browser
 // context (permissions, for example). The page speaks American English, as dates and numbers do on the machine of
-// whoever runs the tests otherwise; a test that wants another language asks for it with context.locale.
-async function open(app, { viewport = { width: 1280, height: 900 }, context = {} } = {}) {
+// whoever runs the tests otherwise; a test that wants another language asks for it with context.locale. welcome: true
+// lets the page show its welcome of an account without chats (ui/welcome.js); without it the welcome is put away in
+// this browser before every load, for the account the browser holds then (a test may sign in as another), so that the
+// tests meet the start screen as it was before the welcome.
+async function open(app, { viewport = { width: 1280, height: 900 }, context = {}, welcome = false } = {}) {
   if (!browser) browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'en-US', ...context });
   await ctx.route(/^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)\//, cdn);
@@ -130,6 +133,9 @@ async function open(app, { viewport = { width: 1280, height: 900 }, context = {}
     catch { await route.abort().catch(() => {}); }
   });
   await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+  if (!welcome) await ctx.addInitScript(() => {
+    try { localStorage.setItem('sleutel.welcome', 'hidden'); const a = localStorage.getItem('sleutel.account'); if (a) localStorage.setItem('sleutel.u.' + a + '.welcome', 'hidden'); } catch {}
+  });
   const page = await ctx.newPage(), errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push('PAGE ERROR ' + e.message));

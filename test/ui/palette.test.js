@@ -1,0 +1,217 @@
+'use strict';
+// The palette of Ctrl+K (ui/palette.js): one field that finds the lines of the open chat's menu, the chats, the + menu,
+// the / prompts and commands and the pages of Settings, and runs the one that is chosen. It took the place of the old
+// Ctrl+K, which put the cursor in the search box of the list of chats: its last line does that still. Used by keyboard
+// alone where it can be. With a Sleutel of its own (see lib.js):
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/palette.test.js
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done, sleep } = require('./lib');
+
+let app, ui, page;
+before(async () => { app = await stack(); ui = await open(app); page = ui.page; });
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+// The lines the palette shows, top to bottom: [label, where it is] ('' for a line without a place, such as the last).
+const lines = (p = page) => p.$$eval('#palette [role=option]', os => os.map(o => [o.querySelector('.pal-label').textContent, (o.querySelector('.pal-where') || { textContent: '' }).textContent]));
+// What the field says: the line it names as chosen (aria-activedescendant), and whether that line says it is chosen.
+const chosen = (p = page) => p.evaluate(() => {
+  const f = document.querySelector('#palette [role=combobox]'), id = f.getAttribute('aria-activedescendant'), o = id && document.getElementById(id);
+  return { id, selected: o ? o.getAttribute('aria-selected') : null, others: [...document.querySelectorAll('#palette [role=option][aria-selected="true"]')].length };
+});
+const isOpen = (p = page) => p.evaluate(() => !!document.querySelector('#palette[open]'));
+async function palette(p = page) { await p.keyboard.press('Control+k'); await p.waitForSelector('#palette[open]'); }
+const closed = (p = page) => p.waitForFunction(() => !document.querySelector('#palette[open]'));
+const focusIs = (id, p = page) => p.waitForFunction(id => document.activeElement && document.activeElement.id === id, id, { timeout: 5000 });
+const side = state => page.waitForFunction(s => { const r = document.getElementById('side').getBoundingClientRect(); return s === 'open' ? r.left >= -0.5 : r.right <= 0.5; }, state);
+// Puts a chat in the list as if it had been saved: [role, text] pairs are its messages.
+const addChat = (id, title, msgs) => ui.sl(([id, title, msgs]) => {
+  const sl = window.__sl, at = Date.now();
+  sl.chats.push({ id, title, titled: true, pinned: false, createdAt: at, updatedAt: at,
+    messages: msgs.map(([role, text]) => role === 'user' ? { role, content: [{ type: 'text', text }] } : { role, content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }) });
+  sl.saveChats(); sl.renderAll();
+}, [id, title, msgs]);
+const startScreen = async () => { await page.click('#newChat'); await page.waitForFunction(() => document.getElementById('main').classList.contains('is-home')); };
+
+test('Ctrl+K opens the palette with the focus in its field, and Enter on a page of Settings opens that page', async () => {
+  await page.focus('#input');
+  await palette();
+  const s = await page.evaluate(() => {
+    const f = document.activeElement, list = document.getElementById(f.getAttribute('aria-controls')), first = list && list.querySelector('[role=option]');
+    return { inPalette: !!f.closest('#palette'), role: f.getAttribute('role'), label: f.getAttribute('aria-label'), expanded: f.getAttribute('aria-expanded'),
+      list: list && list.getAttribute('role'), first: first && first.id, dialog: document.getElementById('palette').getAttribute('aria-label') };
+  });
+  assert.deepEqual(s, { inPalette: true, role: 'combobox', label: 'Search chats, actions and settings', expanded: 'true', list: 'listbox', first: 'palette-0', dialog: 'Go to or run' });
+  assert.deepEqual(await chosen(), { id: 'palette-0', selected: 'true', others: 1 });
+  await page.keyboard.type('appear');
+  assert.deepEqual((await lines())[0], ['Appearance', 'Settings']);
+  assert.deepEqual(await chosen(), { id: 'palette-0', selected: 'true', others: 1 });
+  // A status says how many lines were found (the last line, which is always there, does not count); a screen reader
+  // reads it out.
+  const n = (await lines()).length - 1, status = await page.$eval('#palette [role=status]', x => [x.textContent, x.classList.contains('sr')]);
+  assert.deepEqual(status, [`${n} result${n === 1 ? '' : 's'}`, true]);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#settings[open]');
+  assert.equal(await page.evaluate(() => document.querySelector('#setTabs .set-tab[aria-current="page"]').id), 'tab-look');
+  assert.equal(await isOpen(), false);
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('settings').open);
+});
+
+test('Esc closes the palette and the focus goes back where it was: the message box, a chat in the list', async () => {
+  await addChat('pal-esc', 'Hazelnut harvest', [['user', 'When are hazelnuts ripe?'], ['assistant', 'In early autumn.']]);
+  await page.focus('#input'); await palette();
+  await page.keyboard.type('hazel');
+  await page.keyboard.press('Escape'); await closed();
+  await focusIs('input');
+  const link = '#chatList .chat-link[data-key="chat:pal-esc"]';
+  await page.focus(link); await palette();
+  await page.keyboard.press('Escape'); await closed();
+  await page.waitForFunction(() => document.activeElement && document.activeElement.dataset.key === 'chat:pal-esc');
+});
+
+test('the arrows go round the lines, and the last line puts what was typed in the search box of the list, the list shown', async () => {
+  await page.focus('#input'); await palette();
+  const all = await lines(), last = 'palette-' + (all.length - 1);
+  assert.deepEqual(all[all.length - 1], ['Search in the list of chats', '']);
+  await page.keyboard.press('ArrowUp');
+  assert.deepEqual(await chosen(), { id: last, selected: 'true', others: 1 });
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await chosen(), { id: 'palette-0', selected: 'true', others: 1 });
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await chosen(), { id: 'palette-1', selected: 'true', others: 1 });
+  await page.keyboard.press('Escape'); await closed();
+  // What the old Ctrl+K did: the list of chats comes back with the cursor in its search box, here with what was typed.
+  await page.keyboard.press('Control+b'); await side('closed');
+  await palette(); await page.keyboard.type('hazelnut');
+  await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter');
+  await side('open'); await focusIs('search');
+  assert.equal(await page.inputValue('#search'), 'hazelnut');
+  assert.equal(await page.evaluate(() => [document.getElementById('search').selectionStart, document.getElementById('search').selectionEnd].join()), '0,8');
+  // The list shows what it found for it (the heading of its results, under the one of the projects).
+  await page.waitForFunction(() => [...document.querySelectorAll('#chatList .list-head')].some(h => h.textContent === '1 result'));
+  await page.fill('#search', '');
+});
+
+test('a chat found by a word of its messages alone opens, and a title with markup in it shows as text', async () => {
+  await addChat('pal-seeds', 'Seed packets', [['user', 'Which xylophonic tunes help seeds grow?'], ['assistant', 'None, but it is a kind thought.']]);
+  const title = '<img src=x onerror="window.__palPwned=1"><b>Bold</b> & <i>co</i>';
+  await addChat('pal-markup', title, [['user', 'A title with markup.'], ['assistant', 'Fine.']]);
+  await startScreen();
+  await page.focus('#input'); await palette(); await page.keyboard.type('xylophonic');
+  assert.deepEqual(await lines(), [['Seed packets', 'Chat'], ['Search in the list of chats', '']]);
+  await page.keyboard.press('Enter'); await closed();
+  await page.waitForFunction(() => window.__sl.current() && window.__sl.current().id === 'pal-seeds');
+  assert.equal(await page.textContent('#topTitle'), 'Seed packets');
+  await palette(); await page.keyboard.type('bold');
+  const shown = await page.$$eval('#palette [role=option]', (os, t) => os.filter(o => o.querySelector('.pal-label').textContent === t)
+    .map(o => ({ where: o.querySelector('.pal-where').textContent, markup: o.querySelectorAll('img, b, i').length })), title);
+  assert.deepEqual(shown, [{ where: 'Chat', markup: 0 }]);
+  assert.equal(await page.evaluate(() => window.__palPwned), undefined);
+  await page.keyboard.press('Escape'); await closed();
+});
+
+test('a switch of the + menu switches, a / command runs, and a prompt goes into the message box with what was typed', async () => {
+  await startScreen();
+  await ui.sl(() => { const sl = window.__sl; sl.S.webSearch = false; sl.S.research = false; sl.saveSettings(); sl.renderModes(); });
+  try {
+    await page.focus('#input'); await palette(); await page.keyboard.type('web search');
+    assert.deepEqual((await lines())[0], ['Web search', '+ menu › Web']);
+    await page.keyboard.press('Enter'); await closed();
+    await page.waitForFunction(() => window.__sl.S.webSearch === true);
+    // The switch is said, and the focus is back where the palette was opened: the + menu, which the line opens again to
+    // show its switch, does not stay open.
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Web search is on');
+    await focusIs('input');
+    assert.equal(await page.locator('.menu').count(), 0);
+    await palette(); await page.keyboard.type('web search'); await page.keyboard.press('Enter'); await closed();
+    await page.waitForFunction(() => window.__sl.S.webSearch === false);
+  } finally { await ui.sl(() => { const sl = window.__sl; sl.S.webSearch = false; sl.saveSettings(); sl.renderModes(); }); }
+
+  await palette(); await page.keyboard.type('shortcuts');
+  assert.deepEqual((await lines())[0], ['/shortcuts', 'Command']);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#panel[open]');
+  assert.equal(await page.textContent('#pnTitle'), 'Keyboard shortcuts');
+  await page.click('#pnClose'); await page.waitForFunction(() => !document.getElementById('panel').open);
+
+  await ui.sl(() => { const sl = window.__sl; sl.S.prompts.push({ id: 'pal-prompt', name: 'greeting', text: 'Say hello in three languages.' }); sl.saveSettings(); });
+  try {
+    await page.fill('#input', 'about the garden'); await page.focus('#input');
+    await palette(); await page.keyboard.type('greeting');
+    assert.deepEqual((await lines())[0], ['/greeting', 'Prompt']);
+    await page.keyboard.press('Enter'); await closed();
+    await page.waitForFunction(() => document.getElementById('input').value === 'Say hello in three languages.\n\nabout the garden');
+    await focusIs('input');
+  } finally {
+    await ui.sl(() => { const sl = window.__sl; sl.S.prompts = sl.S.prompts.filter(p => p.id !== 'pal-prompt'); sl.saveSettings(); });
+    await page.fill('#input', '');
+  }
+});
+
+test('This chat › Rename starts renaming the open chat; on the start screen there is no This chat', async () => {
+  await startScreen();
+  await page.focus('#input'); await palette();
+  assert.deepEqual((await lines()).filter(([, where]) => where === 'This chat'), []);
+  await page.keyboard.press('Escape'); await closed();
+  await ui.sl(() => window.__sl.openChat('pal-seeds'));
+  await page.focus('#input'); await palette(); await page.keyboard.type('rename');
+  assert.deepEqual((await lines())[0], ['Rename', 'This chat']);
+  await page.keyboard.press('Enter'); await closed();
+  await page.waitForFunction(() => document.activeElement && document.activeElement.matches('.chat-rename'));
+  assert.equal(await page.inputValue('.chat-rename'), 'Seed packets');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.chat-rename'));
+});
+
+test('nothing found gives one note line, and Enter on it does nothing', async () => {
+  await page.focus('#input'); await palette(); await page.keyboard.type('zzqqxxw');
+  assert.deepEqual(await lines(), [['Nothing found for “zzqqxxw”.', ''], ['Search in the list of chats', '']]);
+  const note = await page.$eval('#palette [role=option]', o => ({ id: o.id, disabled: o.getAttribute('aria-disabled') }));
+  assert.deepEqual(note, { id: 'palette-0', disabled: 'true' });
+  assert.equal((await chosen()).id, 'palette-0');
+  assert.equal(await page.textContent('#palette [role=status]'), '0 results');
+  await page.keyboard.press('Enter'); await sleep(300);
+  assert.equal(await isOpen(), true);
+  assert.equal(await page.evaluate(() => document.getElementById('settings').open || document.getElementById('panel').open), false);
+  await page.keyboard.press('Escape'); await closed();
+});
+
+test('behind an open dialog Ctrl+K does nothing; in the palette it closes it, so does a click beside it; a menu that is open closes first', async () => {
+  await page.focus('#input'); await page.keyboard.press('Control+Comma'); await page.waitForSelector('#settings[open]');
+  await page.keyboard.press('Control+k'); await sleep(200);
+  assert.deepEqual([await isOpen(), await page.evaluate(() => document.getElementById('settings').open)], [false, true]);
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('settings').open);
+
+  await page.focus('#input'); await palette();
+  await page.keyboard.press('Control+k'); await closed();
+  await focusIs('input');
+  await palette();
+  await page.mouse.click(4, 4); await closed();
+
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await palette();
+  assert.equal(await page.locator('.menu').count(), 0);
+  await page.keyboard.press('Escape'); await closed();
+  await focusIs('attach');
+});
+
+test('on a phone the palette fits the screen, its lines are 44 px high at least, and a tap runs one', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    assert.equal(await p.evaluate(() => matchMedia('(pointer:coarse)').matches), true);
+    await palette(p);
+    const box = await p.$eval('#palette', d => { const r = d.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); });
+    assert.ok(box[0] >= 0 && box[1] >= 0 && box[2] <= 390 && box[3] <= 844, `the palette stands at ${box}`);
+    assert.ok(box[2] - box[0] >= 388, 'the palette is as wide as the screen');
+    const heights = await p.$$eval('#palette [role=option]', os => os.map(o => o.getBoundingClientRect().height));
+    assert.ok(heights.length > 2 && heights.every(h => h >= 44), `the lines are ${heights.join(', ')} px high`);
+    await p.fill('#palette [role=combobox]', 'appear');
+    await p.tap('#palette [role=option] >> nth=0');
+    await p.waitForSelector('#settings[open]');
+    await p.waitForFunction(() => document.querySelector('#settings .set-sec:not([hidden])') && document.querySelector('#settings .set-sec:not([hidden])').dataset.tab === 'look');
+  } finally { await phone.close(); }
+});
+
+test('the pages logged no errors', () => {
+  assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+});

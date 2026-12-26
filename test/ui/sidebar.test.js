@@ -1096,9 +1096,14 @@ test('on a wide screen the sidebar can be hidden and shown again; another device
   assert.ok(await ui.page.isHidden('#openSide'));
 });
 
-test('Ctrl+B hides the sidebar; Ctrl+K brings it back with the cursor in the search box', async () => {
+// Since UX-FEATURES Ctrl+K opens the palette (ui/palette.js): its last line, which ArrowUp reaches from the first, does
+// what Ctrl+K did before.
+test('Ctrl+B hides the sidebar; Ctrl+K, ArrowUp and Enter bring it back with the cursor in the search box', async () => {
   await ui.page.keyboard.press('Control+b'); await side('closed');
-  await ui.page.keyboard.press('Control+k'); await side('open');
+  await ui.page.keyboard.press('Control+k'); await ui.page.waitForSelector('#palette[open]');
+  await ui.page.keyboard.press('ArrowUp'); await ui.page.keyboard.press('Enter');
+  await side('open');
+  await ui.page.waitForFunction(() => document.activeElement && document.activeElement.id === 'search');
   assert.equal(await focused(), 'search');
 });
 

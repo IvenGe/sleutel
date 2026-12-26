@@ -64,8 +64,13 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   const id = await chat('Juniper'); await chat('Hawthorn');
   const more = row('Juniper').locator('.chat-more');
   assert.equal(await more.getAttribute('aria-haspopup'), 'menu'); assert.equal(await more.getAttribute('aria-expanded'), 'false');
-  // From the search box, Tab goes down the list: each chat, then its ⋯, which shows while it has the focus.
-  await page.keyboard.press('Control+k'); assert.equal(await focused(), 'search');
+  // From the search box, Tab goes down the list: each chat, then its ⋯, which shows while it has the focus. Since
+  // UX-FEATURES Ctrl+K opens the palette (ui/palette.js): its last line, which ArrowUp reaches from the first, goes to
+  // the search box, as Ctrl+K did before.
+  await page.keyboard.press('Control+k'); await page.waitForSelector('#palette[open]');
+  await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'search');
+  assert.equal(await focused(), 'search');
   for (let i = 0; i < 30 && (await focused()) !== 'chat:' + id; i++) await page.keyboard.press('Tab');
   assert.equal(await focused(), 'chat:' + id);
   await page.keyboard.press('Shift+F10');

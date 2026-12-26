@@ -6,6 +6,7 @@ import { toast, undoNow } from './toast.js';
 import { closeMenu, menuEl } from './menu.js';
 import { openPanel } from './panel.js';
 import { setSide } from './theme.js';
+import { openPalette } from './palette.js';
 import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
 import { toBottom } from './thread.js';
@@ -21,7 +22,7 @@ export const kb = s => IS_MAC ? s.replace(/(?:(?:Ctrl|Shift|Alt)\+)+/g, m => MAC
 // What a shortcut does, and its keys: a key stands in brackets, the words around it say where or which other key.
 const SHORTCUTS = [
   ['New chat', '[Ctrl+Shift+O]'],
-  ['Search chats', '[Ctrl+K]'],
+  ['Search chats, actions and settings', '[Ctrl+K]'],
   ['Show or hide the sidebar', '[Ctrl+B]'],
   ['Attach files', '[Ctrl+U]'],
   ['Copy the last reply', '[Ctrl+Shift+;]'],
@@ -74,14 +75,15 @@ let listOpen = () => false;
 // (ui/events.js), and the focus would not come back to its button. Ctrl+, opens Settings where the gear does: at the
 // key field of Anthropic as long as no service is ready (openSettingsHome), so that a first visit starts there. Ctrl+Z
 // is the Undo of the toast after a delete (ui/toast.js), also in a dialog such as Settings, where the delete was made;
-// in a text field it stays the field's own.
+// in a text field it stays the field's own. Ctrl+K opens the palette (ui/palette.js), after a menu that is open has
+// closed, as Ctrl+, does; the palette's last line goes to the search box of the list, where Ctrl+K went before.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
   if (mod && !e.shiftKey && !e.altKey && k === 'z' && !editsText(e.target) && undoNow()) e.preventDefault();
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
   else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettingsHome(); } }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
-  else if (mod && !e.shiftKey && k === 'k' && !dlg) { e.preventDefault(); if ($('app').classList.contains('side-closed')) setSide(false); const s = $('search'); s.focus(); s.select(); }
+  else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openPalette(); } }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }
   else if (mod && e.shiftKey && (e.key === ';' || e.key === ':' || e.code === 'Semicolon') && !dlg) {
     e.preventDefault(); const c = current(), m = c && [...c.messages].reverse().find(x => x.role === 'assistant' && !x.pending && answerOf(x));
