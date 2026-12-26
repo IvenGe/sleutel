@@ -560,6 +560,26 @@ test('planRestore: a chat not here is added, one here that says the same stays, 
   assert.deepStrictEqual([older.action, older.fields], ['update', {}]);
 });
 
+// Seen failing before the cure (ad90cc0): the second restore planned [copy, add, copy] again, so every chat that came back
+// as a copy came back a second time, and a chat whose delete waited came back on its own id next to its copy.
+test('planRestore: a backup restored again brings no second copy of a chat it brought back as a copy, renamed or added to since', async () => {
+  const { planRestore } = await load();
+  const apart = { id: 'chat-apart', title: 'Apart', createdAt: 100, messages: [said('Q1'), answer('A1')] };
+  const del = { id: 'chat-del1', title: 'Deleted', createdAt: 200, messages: [said('Gone')] };
+  const priv = { id: 'chat-priv', title: 'Private', createdAt: 300, messages: [said('p')] };
+  const backup = { chats: [apart, del, priv], projects: [], files: [] };
+  const apartHere = { ...apart, messages: [said('Q1'), answer('A1 changed')] }, privHere = { ...priv, private: true };
+  const first = planRestore(backup, hereOf([apartHere, privHere], { deleting: ['chat-del1'] }));
+  assert.deepStrictEqual(first.chats.map(x => [x.action, x.why]), [['copy', 'apart'], ['copy', 'deleting'], ['copy', 'private']]);
+  // Here after it: the copies, one renamed and one that went on; the delete has reached the server.
+  const copies = first.chats.map(x => copy(x.chat));
+  copies[0].title = 'Renamed'; copies[1].messages.push(answer('More'));
+  assert.deepStrictEqual(planRestore(backup, hereOf([apartHere, privHere, ...copies])).chats.map(x => x.action), ['same', 'same', 'same']);
+  // A chat made at another moment, or one that does not say what the backup's says, is no copy of it; nor a private one.
+  const others = [{ ...copies[0], createdAt: 101 }, { ...copies[1], messages: [said('Other')] }, { ...copies[2], private: true }];
+  assert.deepStrictEqual(planRestore(backup, hereOf([apartHere, privHere, ...others])).chats.map(x => [x.action, x.why || '']), [['copy', 'apart'], ['add', ''], ['copy', 'private']]);
+});
+
 test('planRestore: a project not here is added with its files, one here gets the files it lacks, and a file of another project here is left out', async () => {
   const { planRestore } = await load();
   const file = (id, projectId) => ({ id, projectId, name: id + '.txt', at: 1, path: `projects/p-${projectId}/1-${id}.txt`, sha: 'a'.repeat(64) });

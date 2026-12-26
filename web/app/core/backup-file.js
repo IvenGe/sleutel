@@ -433,22 +433,39 @@ function joinedFields(here, b) {
 //            { action: 'update', id, from, more, fields }: the chat here says what the backup says up to from; the backup's
 //              further messages (more, with their versions) are appended, and fields (joinedFields) set
 //            { action: 'same', id }: the chat here says it all (or more); or it is still shortened in this browser, and
-//              what it lost is on the server
+//              what it lost is on the server; or a copy that an earlier restore of the backup made of it is here
 //            { action: 'busy', id }: being answered or worked on now, it stays as it is
 //   projects { action: 'add', id, project, files }, { action: 'files', id, files } (a project here gets the files it lacks),
 //            { action: 'same', id, files: [] }. A file whose id is a file of a project here is left out.
 export function planRestore(backup, here) {
   const chatsHere = new Map((here.chats || []).map(c => [c.id, c]));
   const copyOf = (b, why) => ({ action: 'copy', id: b.id, why, chat: { ...b, id: here.newId(), title: `${isText(b.title) && b.title ? b.title : 'Chat'} (from backup)` } });
+  // A copy an earlier restore of this backup made: a chat here of another id, made at the same moment (a copy keeps the
+  // createdAt of the chat it was made of, whatever it is called now), that says what the backup's chat says, or more. So
+  // the same backup restored again brings that chat in no second time, neither as another copy nor on its own id once its
+  // delete has reached the server. The chats here by createdAt, so that a large backup is not compared chat by chat.
+  const byMade = new Map();
+  for (const c of here.chats || []) {
+    if (!isObj(c) || c.private || !Number.isFinite(c.createdAt)) continue;
+    const list = byMade.get(c.createdAt);
+    if (list) list.push(c); else byMade.set(c.createdAt, [c]);
+  }
+  const copied = b => {
+    const like = Number.isFinite(b.createdAt) ? (byMade.get(b.createdAt) || []).filter(c => c.id !== b.id) : [];
+    if (!like.length) return false;
+    const theirs = (Array.isArray(b.messages) ? b.messages : []).map(seenOf);
+    return like.some(c => startsWith((Array.isArray(c.messages) ? c.messages : []).map(seenOf), theirs));
+  };
   const chats = (backup.chats || []).map(b => {
     const h = chatsHere.get(b.id);
+    if ((!h || h.private) && copied(b)) return { action: 'same', id: b.id };
     if (!h) return here.deleting(b.id) ? copyOf(b, 'deleting') : !isChatId(b.id) ? copyOf(b, 'id') : { action: 'add', id: b.id, chat: b };
     if (h.private) return copyOf(b, 'private');
     if (here.busy(b.id)) return { action: 'busy', id: b.id };
     if (h._slim) return { action: 'same', id: b.id };
     const theirs = (b.messages || []).map(seenOf), mine = (Array.isArray(h.messages) ? h.messages : []).map(seenOf);
     if (startsWith(mine, theirs)) return { action: 'same', id: b.id };
-    if (!startsWith(theirs, mine) || (Array.isArray(h.cut) && h.cut.length)) return copyOf(b, 'apart');
+    if (!startsWith(theirs, mine) || (Array.isArray(h.cut) && h.cut.length)) return copied(b) ? { action: 'same', id: b.id } : copyOf(b, 'apart');
     return { action: 'update', id: b.id, from: mine.length, more: b.messages.slice(mine.length), fields: joinedFields(h, b) };
   });
   const kbIds = here.kbIds instanceof Set ? here.kbIds : new Set(here.kbIds || []);

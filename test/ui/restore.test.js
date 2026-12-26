@@ -262,6 +262,12 @@ test('restore over newer data: a chat with a message more stays, one with fewer 
   assert.deepEqual(by(CHATS.memo), backed(CHATS.memo), 'the chat deleted here comes back');
   assert.deepEqual(await filesOf(CHATS.memo), files0[CHATS.memo]);
   await settled();
+  // The same backup restored again: its copy is here, so nothing comes in twice. Seen failing before the cure (ad90cc0):
+  // the summary offered Plain talk as a copy once more.
+  await choose(zip);
+  await toast(/^Everything in this backup is here already\.$/);
+  assert.equal(await page.evaluate(() => document.getElementById('editor').open), false, 'no summary');
+  assert.equal((await chatsSaid()).filter(c => c.title === 'Plain talk (from backup)').length, 1, 'one copy');
 });
 
 test('a chat whose delete still waits for its Undo comes back as a copy, and the deleted one stays deleted', async () => {
@@ -291,6 +297,11 @@ test('a chat whose delete still waits for its Undo comes back as a copy, and the
   assert.ok(server.deleted.some(([id]) => id === CHATS.memo), 'deleted on the server');
   assert.ok(!server.chats.some(c => c.id === CHATS.memo));
   assert.ok(await probe.chatOnServer(app, copy[0].id), 'the copy is on the server');
+  // Restored again once the server has the delete: the copy is here, so the deleted chat does not come back next to it.
+  // Seen failing before the cure (ad90cc0): the summary offered it to add, on its own id.
+  await choose(fresh);
+  await toast(/^Everything in this backup is here already\.$/);
+  assert.ok(!(await chatsSaid()).some(c => c.id === CHATS.memo), 'the deleted chat is not back');
 });
 
 // A backup made by hand in the page, as a person who wants to harm could make one: parts with the sizes and sha-256 the
@@ -402,8 +413,9 @@ test('a lock while the summary is open closes it, and nothing is restored', asyn
   if (await page.evaluate(() => document.getElementById('confirm').open)) await page.click('#cfYes');
   await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on');
   await settled();
-  // A chat to restore: deleted here, the server has the delete.
-  await ui.sl(id => { const sl = window.__sl; sl.sync.deleted([id]); sl.saveChats(); sl.renderAll(); }, CHATS.plain);
+  // A chat to restore: deleted here, the server has the delete. One that has no copy here (the copy of Plain talk, made
+  // by the restore over newer data, is that chat to a restore of the same backup).
+  await ui.sl(id => { const sl = window.__sl; sl.sync.deleted([id]); sl.saveChats(); sl.renderAll(); }, CHATS.dot);
   await settled();
   const before = await chatsSaid();
   await ui.sl(() => { window.__sl.openSettingsTab('security'); window.__lockBtn = document.getElementById('lockNow'); });
