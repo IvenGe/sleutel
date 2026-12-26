@@ -2,7 +2,7 @@
 // what of a chat, of the settings and of the scheduled tasks goes in it, how a restore reads it and what it does, and the
 // words it is all said in. Nothing here reads the settings or the page (what it needs is handed to it), so
 // test/unit/backup-file.test.js checks it without a browser.
-import { b64ToBytes, blockFrom, INLINE_MAX, isChatId, isStored, keyOf, kindOf, MAX_FILE, plainSize, sha256Hex, sizeTxt } from './stored-rules.js';
+import { b64ToBytes, blockFrom, INLINE_MAX, isChatId, isStored, keyOf, kindOf, MAX_FILE, plainSize, referenceOf, sha256Hex, sizeTxt } from './stored-rules.js';
 
 const KiB = 1024, MiB = 1024 * KiB, GiB = 1024 * MiB;
 // At most this much of attached files in one backup: the page holds the whole zip in memory while it makes it, and a
@@ -329,7 +329,11 @@ const decode = bytes => new TextDecoder('utf-8', { ignoreBOM: true }).decode(byt
 // mark of the privacy mask and the text of a PDF read on that device go along, and what else the block had stays. Bytes
 // that are not there, or not the ones the backup names (another length, another sha-256), give the line of a missing
 // file. Not a block of a backup's file: as it is. Gives { block, back }: back says whether the file came back.
-async function restoreBlock(b, bytes) {
+// put(bytes, file), for a file over INLINE_MAX (features/backup.js gives one with an account): the file goes to the
+// server from its bytes, and the block becomes the reference put gives, as the queue of attached files makes one
+// (stored-rules.js referenceOf: the attach id, the mark of the mask, the note of an office file and the text of a PDF read
+// on that device kept), never the base64 of the file. null from put: the block comes back attached, as without put.
+async function restoreBlock(b, bytes, put) {
   if (!isObj(b) || !('inBackup' in b)) return { block: b, back: false };
   const { type: _t, text: _x, inBackup, source: _s, stored: _r, localText: _l, namesRead: _n, ...rest } = b, f = backupFileOf(b);
   const name = isText(b.fileName) && b.fileName ? b.fileName : 'file';
@@ -338,20 +342,30 @@ async function restoreBlock(b, bytes) {
     const i = isObj(inBackup) ? inBackup : {};
     return { block: { ...rest, type: 'text', fileName: name, text: missingLine(name, isText(i.media_type) ? i.media_type : '', i.size) }, back: false };
   }
-  const out = blockFrom({ fileName: name, stored: { kind: f.kind, media_type: f.media_type, size: f.size, ...(f.namesRead ? { namesRead: true } : {}) }, ...(f.localText !== undefined ? { localText: f.localText } : {}) }, bytes);
+  const marks = { ...(f.namesRead ? { namesRead: true } : {}), ...(f.localText !== undefined ? { localText: f.localText } : {}) };
+  const stored = put && f.size > INLINE_MAX ? await put(bytes, f) : null;
+  if (stored) {
+    const { upId, ...kept } = rest;
+    return { block: { ...kept, ...referenceOf({ fileName: name, text: f.head || '', upId, fileRef: rest.fileRef, ...marks }, stored) }, back: true };
+  }
+  const out = blockFrom({ fileName: name, stored: { kind: f.kind, media_type: f.media_type, size: f.size, ...(f.namesRead ? { namesRead: true } : {}) }, ...marks }, bytes);
   if (f.kind === 'text') out.text = f.head ? `${f.head}\n${decode(bytes)}\n</file>` : decode(bytes);
   return { block: { ...rest, ...out }, back: true };
 }
 export const fromBackupBlock = async (b, bytes) => (await restoreBlock(b, bytes)).block;
 // A chat of a backup with its files put back from the zip (fromBackupBlock), from message from on (a chat brought up to
-// date takes only those). read(path, size) gives the bytes of a place in the zip, or null. Gives { chat, lost }: lost
-// names the files that came back as the line of a missing file. A block that stands in the chat twice is read once.
-export async function fromBackupChat(chat, read, { from = 0 } = {}) {
-  const lost = [], done = new Map();
+// date takes only those). read(path, size) gives the bytes of a place in the zip, or null. put: see restoreBlock; the
+// same bytes of one kind go to the server once for the chat (as the queue of attached files refers a block to the file of
+// the chat that has its sha-256), also where the chat holds them twice, in a version of an answer say. Gives { chat, lost
+// }: lost names the files that came back as the line of a missing file. A block that stands in the chat twice is read
+// once.
+export async function fromBackupChat(chat, read, { from = 0, put = null } = {}) {
+  const lost = [], done = new Map(), sent = new Map();
+  const once = put && (async (bytes, f) => { const k = f.kind + ':' + f.sha; if (!sent.has(k)) sent.set(k, await put(bytes, f)); return sent.get(k); });
   const out = await mapBlocks(chat, async b => {
     if (!isObj(b) || !('inBackup' in b)) return b;
     if (done.has(b)) return done.get(b);
-    const f = backupFileOf(b), x = await restoreBlock(b, f ? await read(f.path, f.size) : null);
+    const f = backupFileOf(b), x = await restoreBlock(b, f ? await read(f.path, f.size) : null, once);
     if (!x.back) lost.push(x.block.fileName);
     done.set(b, x.block);
     return x.block;

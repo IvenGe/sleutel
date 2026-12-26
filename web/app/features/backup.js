@@ -7,11 +7,12 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { projectById } from '../core/chats.js';
 import { saveChats, saveProjects } from '../core/save.js';
-import { isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
-import { copyRefs, keepAll, withFilesBack } from '../core/stored.js';
+import { bytesToB64, INLINE_MAX, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
+import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
 import { accountOf, allBlocks, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, projectFolderOf,
   projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, WHY, zipCount } from '../core/backup-file.js';
+import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
 import { endUndo, toast } from '../ui/toast.js';
@@ -336,6 +337,47 @@ async function restore(j, v) {
   catch (e) { console.error(e); toast('The restore could not be finished. What was restored stays: restore again to add the rest.'); }
   finally { applying = false; }
 }
+// With an account, the files over 256 kB of a chat that comes in go to the server straight from the zip, one at a time,
+// under the chat they come back to (core/stored.js upload), and the chat comes in with their references, as an attached
+// file ends up: only the file on its way is in memory. As base64 in the chats, every file of a backup was in memory at
+// once, saved in this browser and sent whole with its chat until the queue had moved each (keepAll): 2 GB more for 200 MB
+// of files. A picture gets its small picture, as an attached one does. Once the server could not take one (it cannot be
+// reached, it is full, Sleutel locked), the rest come in attached, and keepAll moves them as after an import. told(n)
+// after each file that went. Gives null without the file store, else a function of a chat id that gives { put, drop }:
+// put for core/backup-file.js fromBackupChat, and drop(kept) to take the files that went for that chat off the server
+// again but those kept (a chat-like { messages }) refers to, when the chat does not come in after all (locked, a sync
+// brought its id meanwhile) or takes fewer of its messages: no chat would refer to them.
+async function serverFiles(told) {
+  const limits = SYNC.account() ? await storeOf() : null;
+  if (!limits) return null;
+  let no = false, n = 0;
+  return chatId => {
+    const made = [];
+    const put = async (bytes, f) => {
+      if (no || locked()) return null;
+      let s;
+      try { s = await upload(chatId, bytes, { kind: f.kind, media_type: f.media_type }, { sha: f.sha }); }
+      catch (e) { if (['offline', 'nostore', 'signedout', 'full', 'locked'].includes(e && e.kind)) no = true; return null; }
+      made.push(s); told(++n);
+      if (f.kind === 'image') {
+        const t = await Promise.race([pictureThumb({ source: { media_type: f.media_type, data: bytesToB64(bytes) } }).catch(() => ''), new Promise(r => setTimeout(r, 15000, ''))]);
+        if (typeof t === 'string' && t && t.length <= 16384) s.thumb = t;
+      }
+      return s;
+    };
+    const drop = (kept = { messages: [] }) => {
+      const used = new Set(storedBlocks(kept).map(b => keyOf(b.stored)));
+      made.splice(0).filter(s => !used.has(keyOf(s))).forEach(s => remove(s.chat, s.fid).catch(() => {}));
+    };
+    return { put, drop };
+  };
+}
+// The files of the chats a plan changes that go to the server (over 256 kB, each of a chat once), for the line that says
+// how far a restore is.
+const toServer = plan => plan.chats.reduce((n, x) => {
+  const c = x.action === 'add' || x.action === 'copy' ? x.chat : x.action === 'update' ? { messages: x.more } : null;
+  return n + (c ? new Set([...allBlocks(c)].map(b => 'inBackup' in b && backupFileOf(b)).filter(f => f && f.size > INLINE_MAX).map(f => f.kind + ':' + f.sha)).size : 0);
+}, 0);
 // Shortened chats here are made whole first, then a delete that waits for its Undo is made, and with no wait in between
 // the plan is made again on what is here now (a sync may have brought chats meanwhile; a push in between would take that
 // delete and turn a copy into an add). Then chat by chat, each looked at again right before it changes, then the
@@ -346,10 +388,13 @@ async function applyRestore(j, v) {
   const ids = new Set(backup.chats.map(c => c.id));
   const slim = app.chats.filter(c => c._slim && !c.private && ids.has(c.id)).map(c => c.id);
   if (slim.length) await SYNC.whole(slim);
+  let total = 0;
+  const filesFor = await serverFiles(n => toast(`Restoring your backup: ${Math.min(n, total)} of ${total} files put on the Sleutel server…`));
   if (locked()) { toast(WHY.lockedApply); return; }
   endUndo();
   const projects = v.rsProjects ? backup.projects : [];
   const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects, files: backup.files }, hereNow());
+  if (filesFor) total = toServer(plan);
   const read = async (path, size) => { const f = entryOf(zip, path); try { return f ? await readEntry(f, size, budget) : null; } catch { return null; } };
   const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, lost: [], notCopied: [], kbHere: 0 }, changed = [], fresh = [], longer = [];
   let stopped = false;
@@ -357,11 +402,12 @@ async function applyRestore(j, v) {
   // to the files of another chat copied for it (as Import does), and only then among the chats, unless a sync brought
   // that id meanwhile.
   const addOne = async chat => {
-    const { chat: whole, lost } = await fromBackupChat(chat, read);
-    if (locked()) return false;
+    const up = filesFor && filesFor(chat.id);
+    const { chat: whole, lost } = await fromBackupChat(chat, read, { put: up && up.put });
+    if (locked()) { if (up) up.drop(); return false; }
     const { chat: out, failed } = await copyRefs(whole).catch(() => ({ chat: whole, failed: [] }));
-    if (locked()) return false;
-    if (app.chats.some(c => c.id === out.id)) return true;
+    if (locked()) { if (up) up.drop(); return false; }
+    if (app.chats.some(c => c.id === out.id)) { if (up) up.drop(); return true; }
     SYNC.restored([out.id]); app.chats.push(out); fresh.push(out); changed.push(out.id);
     done.added++; done.lost.push(...lost); done.notCopied.push(...failed.map(f => f.name));
     return true;
@@ -373,12 +419,14 @@ async function applyRestore(j, v) {
       continue;
     }
     if (item.action !== 'update') continue;
-    const b = backup.chats.find(c => c.id === item.id), { chat: whole, lost } = await fromBackupChat(b, read, { from: item.from });
-    if (locked()) { stopped = true; break; }
+    const up = filesFor && filesFor(item.id);
+    const b = backup.chats.find(c => c.id === item.id), { chat: whole, lost } = await fromBackupChat(b, read, { from: item.from, put: up && up.put });
+    if (locked()) { if (up) up.drop(); stopped = true; break; }
     const now = planRestore({ chats: [b], projects, files: [] }, hereNow()).chats[0], h = app.chats.find(c => c.id === item.id);
-    if (now.action === 'copy') { if (!(await addOne(now.chat))) { stopped = true; break; } continue; }
-    if (now.action !== 'update' || !h || now.from < item.from) continue;
+    if (now.action === 'copy') { if (up) up.drop(); if (!(await addOne(now.chat))) { stopped = true; break; } continue; }
+    if (now.action !== 'update' || !h || now.from < item.from) { if (up) up.drop(); continue; }
     const more = whole.messages.slice(now.from);
+    if (up) up.drop({ messages: more });
     h.messages.push(...more); Object.assign(h, now.fields);
     SYNC.restored([h.id]); changed.push(h.id); longer.push({ id: h.id, private: h.private, messages: more });
     done.updated++; done.lost.push(...lost);

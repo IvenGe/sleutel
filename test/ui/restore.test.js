@@ -185,7 +185,27 @@ test('a backup restored after Delete all chats and the delete of the project giv
   assert.deepEqual(s.checks, [['Chats', true], ['Projects', true]]);
   assert.deepEqual(s.notes.slice(1), ['4 to add.', '1 to add, with 1 file.', 'This version restores chats and projects; the settings and scheduled tasks of this backup stay out.',
     'Nothing changes until you choose Restore.']);
-  await restoreNow(/^Restored: 4 chats added, 1 project\.$/);
+  // The photo (over 256 kB) goes to the server from the zip as its chat comes in, and the chat holds its reference: its
+  // bytes are never in the chats, so neither in this browser's storage nor in what goes to the server (with the files of
+  // a large backup in the chats as base64, the tab held them all at once until the queue had moved each). Seen failing
+  // before the cure (ad90cc0): the photo came in attached, and this browser kept its bytes.
+  const snip = PHOTO.toString('base64').slice(40000, 40200);
+  let sentBytes = false;
+  const sends = r => { if (r.method() !== 'GET' && (r.postData() || '').includes(snip)) sentBytes = true; };
+  page.on('request', sends);
+  await ui.sl(s => {
+    window.__keptPhoto = false; window.__setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (String(v).includes(s)) window.__keptPhoto = true; return window.__setItem.call(this, k, v); };
+  }, snip);
+  try {
+    await restoreNow(/^Restored: 4 chats added, 1 project\.$/);
+    const ref = await blockOf(picChat, 'photo.png');
+    assert.ok(ref.stored && !ref.source, 'the photo comes in as its reference');
+    assert.ok((await serverFilesOf(picChat)).some(f => f.fid === ref.stored.fid), 'its file is on the server');
+    await settled();
+  } finally { await ui.sl(() => { Storage.prototype.setItem = window.__setItem; }); page.off('request', sends); }
+  assert.equal(await ui.sl(() => window.__keptPhoto), false, "this browser never kept the photo's bytes");
+  assert.equal(sentBytes, false, "the photo's bytes never went to the server in a chat");
   assert.deepEqual(await chatsSaid(), said0, 'every chat says what it said');
   for (const c of said0) assert.deepEqual(await filesOf(c.id), files0[c.id], `the files of ${c.title}`);
   assert.deepEqual(await ui.sl(() => window.__sl.projects.map(p => [p.id, p.name, p.instructions, p.kb.map(d => d.name)])), [['p-garden', 'Garden', 'Answer as a gardener.', ['garden notes.txt']]]);
@@ -197,6 +217,7 @@ test('a backup restored after Delete all chats and the delete of the project giv
   // The server kept their ids as deleted: they came back through their tombstones, which is no delete on another device.
   const told = await toastsOf();
   assert.ok(told.some(t => /^Restored: /.test(t)), told.join(' | '));
+  assert.ok(told.includes('Restoring your backup: 1 of 1 files put on the Sleutel server…'), 'how far it is, while files go to the server: ' + told.join(' | '));
   for (const t of told) assert.doesNotMatch(t, /deleted on another device/, t);
 
   // After a reload, and on another device of the account.

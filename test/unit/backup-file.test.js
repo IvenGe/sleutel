@@ -420,6 +420,47 @@ test('a text that begins with U+FEFF keeps it through a backup and its restore, 
   assert.strictEqual(await projectTextOf({ sha: sha(bytes) }, bytes), '\uFEFFthe text of a project file');
 });
 
+// Seen failing before the cure (ad90cc0): fromBackupChat took no put, so every file came back as base64 in the chat
+// (all of them in memory at once, and in this browser's storage, until the queue had moved each to the server).
+test('fromBackupChat with put: a file over 256 kB goes to the server from its bytes and its block becomes the reference put gives; a smaller one, or one put does not take, comes back attached', async () => {
+  const { toBackupChat, fromBackupChat } = await load();
+  const BIG = Buffer.alloc(300 * KiB, 9).toString('base64'), OTHER = Buffer.alloc(300 * KiB, 3).toString('base64');
+  const pic = { type: 'image', fileName: 'big.png', upId: 'u-big', fileRef: 'r-big', namesRead: true, source: { type: 'base64', media_type: 'image/png', data: BIG } };
+  const chat = { id: 'chat-big1', title: 'Big', messages: [
+    { role: 'user', content: [pic,
+      { type: 'document', fileName: 'big.pdf', localText: 'Read on this device', source: { type: 'base64', media_type: 'application/pdf', data: BIG } },
+      { type: 'text', fileName: 'big.docx', text: `${MEMO_HEAD}\n${'w'.repeat(300 * KiB)}\n</file>` },
+      { type: 'image', fileName: 'small.png', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } },
+      { type: 'image', fileName: 'refused.png', source: { type: 'base64', media_type: 'image/png', data: OTHER } }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Seen' }], versions: [[{ role: 'assistant', content: [{ type: 'text', text: 'Again' }, { ...pic, upId: 'u-again' }] }]], vi: 0 }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'big-chat-big1');
+  const byPath = new Map(files.map(f => [f.path, f.bytes])), offered = [];
+  let n = 0;
+  const put = async (bytes, f) => {
+    offered.push([f.kind, f.media_type, bytes.length, f.size, f.sha === sha(bytes)]);
+    if (bytes[0] === 3) return null;                          // the server took it not
+    return { v: 1, chat: 'chat-big1', fid: 'F'.repeat(21) + (++n), kind: f.kind, media_type: f.media_type, size: bytes.length, part: 65536, key: 'k'.repeat(43), sha: f.sha };
+  };
+  const { chat: back, lost } = await fromBackupChat(copy(out), async p => byPath.get(p), { put });
+  assert.deepStrictEqual(lost, []);
+  // Offered: the four over 256 kB, each with the sha of its bytes; the same picture in a version of the answer once.
+  assert.deepStrictEqual(offered, [['image', 'image/png', 300 * KiB, 300 * KiB, true], ['document', 'application/pdf', 300 * KiB, 300 * KiB, true],
+    ['text', 'text/plain', 300 * KiB, 300 * KiB, true], ['image', 'image/png', 300 * KiB, 300 * KiB, true]]);
+  const [img, pdf, docx, small, refused] = back.messages[0].content, again = back.messages[1].versions[0][0].content[1];
+  // A reference as the queue of attached files makes one: the mark of the mask and the attach id in stored, the text of
+  // the PDF and the note of the office file kept, nothing of the bytes or of the backup left on it.
+  assert.deepStrictEqual(img.stored, { v: 1, chat: 'chat-big1', fid: 'F'.repeat(21) + '1', kind: 'image', media_type: 'image/png', size: 300 * KiB, part: 65536, key: 'k'.repeat(43), sha: sha(Buffer.from(BIG, 'base64')), namesRead: true, up: 'u-big' });
+  assert.deepStrictEqual([img.type, img.fileName, img.fileRef, 'source' in img, 'inBackup' in img, 'upId' in img], ['text', 'big.png', 'r-big', false, false, false]);
+  assert.match(img.text, /^<file name="big\.png" type="image\/png" size="300 kB">\[This is a binary file\. It is kept on the Sleutel server; reload the page to use it\.\]<\/file>$/);
+  assert.deepStrictEqual([pdf.stored.kind, pdf.localText, 'source' in pdf], ['document', 'Read on this device', false]);
+  assert.deepStrictEqual([docx.stored.kind, docx.stored.how], ['text', 'text extracted from the original file']);
+  assert.strictEqual(again.stored.fid, img.stored.fid, 'one file on the server for the same bytes');
+  assert.strictEqual(again.stored.up, 'u-again');
+  // Not offered or not taken: attached, as without put.
+  assert.deepStrictEqual(small, chat.messages[0].content[3]);
+  assert.deepStrictEqual(refused, chat.messages[0].content[4]);
+});
+
 test('a file of a backup is used only as the page would have attached it: a picture of another type, a document that is no PDF, a head of two lines, a path that leaves its folder are missing', async () => {
   const { toBackupChat, fromBackupBlock, backupFileOf, FILE_MAX } = await load();
   const { chat: out, files } = await toBackupChat(sampleChat(), 'garden-plans-chat-abc');
