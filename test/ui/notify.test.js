@@ -335,4 +335,107 @@ test('a chat named in the address of a locked Sleutel opens once it is unlocked'
   }
 });
 
+/* ---- the tab tells which chats want to be looked at ---- */
+// A reply that ends while nobody looks at it (the tab is in the background, or another chat is open, or none) marks its
+// chat, as the result of a scheduled task does: the row says '(new result)' and the tab's title starts with the number of
+// such chats, '(1) '. Opening the chat, or coming back to the tab with it open, takes the mark away; the mark syncs.
+const row = id => page.locator(`#chatList .chat-link[data-key="chat:${id}"]`);
+const marked = async id => /\bis-unread\b/.test(await row(id).getAttribute('class'));
+const stored = id => ui.sl(i => !!window.__sl.chats.find(c => c.id === i).unread, id);
+const tabTitle = () => page.evaluate(() => document.title);
+const back = () => page.evaluate(() => { window.__away = false; document.dispatchEvent(new Event('visibilitychange')); });
+// What earlier tests left marked (their replies in the background, the results of their tasks) is read first.
+const unmarkAll = () => ui.sl(() => { const sl = window.__sl; sl.chats.forEach(c => { delete c.unread; }); sl.saveChats(); sl.renderAll(); });
+const slowWords = n => Array.from({ length: n }, (_, i) => 'word' + i).join(' ');
+const idle = () => page.waitForFunction(() => !window.__sl.app.streaming && document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000 });
+
+test('a reply done in a hidden tab marks its chat and counts in the title', async () => {
+  await unmarkAll();
+  const id = await replyIn('Done while the tab was hidden.', { away: true });
+  const name = await ui.sl(() => window.__sl.current().title);
+  await page.waitForFunction(() => document.title.startsWith('(1) '), null, { timeout: 5000 });
+  assert.equal(await tabTitle(), `(1) ${name} – Sleutel`);
+  assert.equal(await marked(id), true);
+  assert.equal(await row(id).getAttribute('title'), `${name} (new result)`);
+  assert.equal(await stored(id), true);
+  // Back in the tab, with that chat open: the mark goes, and so does the count.
+  await back();
+  await page.waitForFunction(() => !/^\(\d+\) /.test(document.title), null, { timeout: 5000 });
+  assert.equal(await tabTitle(), `${name} – Sleutel`);
+  assert.equal(await marked(id), false);
+  assert.equal(await stored(id), false);
+});
+
+test('a reply done while another chat is open marks that chat', async () => {
+  await unmarkAll();
+  const other = await replyIn('The other chat.');
+  await page.click('#newChat');
+  await ui.say('slow: Answer for the busy chat ' + slowWords(12));
+  await page.waitForFunction(() => /Answer for the busy chat/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  const busy = await chatId();
+  await row(other).click();
+  await idle();
+  await page.waitForFunction(() => document.title.startsWith('(1) '), null, { timeout: 5000 });
+  assert.equal(await tabTitle(), `(1) ${await ui.sl(() => window.__sl.current().title)} – Sleutel`);
+  assert.deepEqual([await marked(busy), await marked(other)], [true, false]);
+  // Opened: read.
+  await row(busy).click();
+  await page.waitForFunction(() => !/^\(\d+\) /.test(document.title), null, { timeout: 5000 });
+  assert.equal(await marked(busy), false);
+  assert.equal(await stored(busy), false);
+  // A reply that ends while no chat is open (the start screen) marks its chat too.
+  await ui.say('slow: Answer once more ' + slowWords(12));
+  await page.waitForFunction(() => /Answer once more/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  await page.click('#newChat');
+  await idle();
+  await page.waitForFunction(() => document.title === '(1) Sleutel', null, { timeout: 5000 });
+  assert.equal(await marked(busy), true);
+  await row(busy).click();
+  await page.waitForFunction(() => !/^\(\d+\) /.test(document.title), null, { timeout: 5000 });
+});
+
+test('a stopped reply marks nothing', async () => {
+  await unmarkAll();
+  await page.click('#newChat');
+  await page.evaluate(() => { window.__away = true; });
+  await ui.say('slow: A reply to stop ' + slowWords(30));
+  await page.waitForFunction(() => /A reply to stop/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  const id = await chatId();
+  await page.click('#send');
+  await ui.reply(/You stopped this reply\./);
+  await sleep(300);
+  assert.equal(await stored(id), false);
+  assert.equal(await marked(id), false);
+  assert.doesNotMatch(await tabTitle(), /^\(\d+\) /);
+  await back();
+});
+
+test('a mark that another device sets on the chat open here goes at the next pull', async () => {
+  await unmarkAll();
+  const id = await replyIn('Looked at on this device.');
+  await ui.sl(() => window.__sl.sync.push());
+  const other = await open(app);
+  try {
+    await other.page.waitForFunction(i => window.__sl.chats.some(c => c.id === i), id, { timeout: 15000 });
+    // The other device marks the chat (as a reply that ended there in the background would) and sends it.
+    await other.sl(async i => { const c = window.__sl.chats.find(x => x.id === i); c.unread = true; window.__sl.saveChats(); await window.__sl.sync.push(); }, id);
+    // Here the chat is open in a tab in view: the mark that comes with the pull is read at once.
+    await pull();
+    await page.waitForFunction(() => window.__sl.sync.fresh(), null, { timeout: 10000 });
+    await sleep(300);
+    assert.equal(await stored(id), false, 'read here');
+    assert.equal(await marked(id), false);
+    assert.doesNotMatch(await tabTitle(), /^\(\d+\) /);
+    // The other device hears that it was read.
+    await ui.sl(() => window.__sl.sync.push());
+    let there = true;
+    for (let tries = 0; there && tries < 30; tries++) {
+      await other.sl(() => window.__sl.sync.pull());
+      there = await other.sl(i => !!window.__sl.chats.find(c => c.id === i).unread, id);
+      if (there) await sleep(300);
+    }
+    assert.equal(there, false, 'the other device has the chat as read');
+  } finally { await other.close(); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

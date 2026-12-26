@@ -147,27 +147,28 @@
 "anthropic: an error halfway: busy servers, something else, nothing said": {
  "asked": [
   [{"role":"user","content":[{"type":"text","text":"One."}]}],
+  [{"role":"user","content":[{"type":"text","text":"One."}]}],
   [
    {"role":"user","content":[{"type":"text","text":"One."}]},
-   {"role":"assistant","content":[{"type":"text","text":"Half a"}]},
+   {"role":"assistant","content":[{"type":"text","text":"Whole after the wait."}]},
    {"role":"user","content":[{"type":"text","text":"Two."}]}
   ],
   [
    {"role":"user","content":[{"type":"text","text":"One."}]},
-   {"role":"assistant","content":[{"type":"text","text":"Half a"}]},
-   {"role":"user","content":[{"type":"text","text":"Two."}]},
-   {"role":"user","content":[{"type":"text","text":"Three."}]}
+   {"role":"assistant","content":[{"type":"text","text":"Whole after the wait."}]},
+   {"role":"user","content":[{"type":"text","text":"Two."},{"type":"text","text":"Three."}]}
   ]
  ],
  "replies": [
   {
    "role": "assistant",
-   "content": [{"type":"text","text":"Half a"}],
+   "content": [{"type":"text","text":"Whole after the wait."}],
    "provider": "anthropic",
    "model": "claude-sonnet-5",
-   "usage": {"in":10,"out":0},
+   "steps": [{"t":"route","label":"The service is busy, trying again","reason":"Anthropic answered 529; waiting 2 s, attempt 2 of 4","done":true}],
+   "usage": {"in":20,"out":5},
    "effort": "medium",
-   "error": "Anthropic's servers are busy right now. Wait a moment, then choose Retry."
+   "stopReason": "end_turn"
   },
   {
    "role": "assistant",
@@ -473,8 +474,9 @@
    "provider": "local",
    "model": "local-test-model",
    "steps": [
-    {"t":"think","text":"Need to look.And now?","done":true},
-    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""}
+    {"t":"think","text":"Need to look.","done":true},
+    {"t":"cmd","command":"echo a","done":true,"output":"ran: echo a\n","exit":0,"ms":12,"note":""},
+    {"t":"think","text":"And now?","done":true}
    ],
    "effort": "medium"
   }
@@ -560,14 +562,26 @@
   [
    {"role":"user","content":[{"type":"input_text","text":"One."}]},
    {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
-   {"role":"user","content":[{"type":"input_text","text":"Two."}]},
-   {"role":"user","content":[{"type":"input_text","text":"Three."}]}
+   {"role":"user","content":[{"type":"input_text","text":"Two."},{"type":"input_text","text":"Three."}]}
+  ],
+  [
+   {"role":"user","content":[{"type":"input_text","text":"One."}]},
+   {"role":"assistant","content":[{"type":"output_text","text":"Half"}]},
+   {"role":"user","content":[{"type":"input_text","text":"Two."},{"type":"input_text","text":"Three."}]}
   ]
  ],
  "replies": [
   {"role":"assistant","content":[{"type":"text","text":"Half"}],"provider":"openai","model":"gpt-6-sol","effort":"medium","error":"The model broke."},
   {"role":"assistant","content":[{"type":"text","text":""}],"provider":"openai","model":"gpt-6-sol","effort":"medium","error":"A bad request."},
-  {"role":"assistant","content":[{"type":"text","text":"It just ends"}],"provider":"openai","model":"gpt-6-sol","effort":"medium"}
+  {
+   "role": "assistant",
+   "content": [{"type":"text","text":"Ends now."}],
+   "provider": "openai",
+   "model": "gpt-6-sol",
+   "steps": [{"t":"route","label":"The connection dropped, trying again","reason":"after «n» s, attempt 2 of 3","done":true}],
+   "usage": {"in":3,"out":2},
+   "effort": "medium"
+  }
  ]
 },
 

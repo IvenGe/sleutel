@@ -29,6 +29,7 @@ import { releaseFiles } from './core/stored.js';
 import { lookUnderWay } from './ui/version.js';
 import { forgetList, pairedList } from './paired/api.js';
 import { ensureDevices, releaseNow } from './paired/registry.js';
+import { PATIENCE } from './chat/stream.js';
 
 // test hook (only when this browser has sleutel.test set)
 try { if (localStorage.getItem('sleutel.test') === '1') window.__sl = { S, sync: SYNC, get projects() { return app.projects; }, saveProjects, saveSettings, renderModes, kbAdd, newChat, openChat, refreshModels, setFilter: id => { app.filterProject = id; } }; } catch {}
@@ -43,3 +44,5 @@ try { if (window.__sl) Object.assign(window.__sl, { claude, FIT }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { releaseFiles, lookUnderWay }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { computersOf: chatComputers, switchComputer, sandboxOffer }); } catch {}
 try { if (window.__sl) Object.assign(window.__sl, { pairedList, forgetList, ensureDevices, releaseNow }); } catch {}
+// How long a reply waits for a busy service and for a silent stream: a test makes the waits short.
+try { if (window.__sl) Object.assign(window.__sl, { PATIENCE }); } catch {}

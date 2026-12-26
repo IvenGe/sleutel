@@ -1404,6 +1404,10 @@ p.vm-key{line-height:1.45}
   .prose .table-bar .code-copy span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .prose .table-bar .code-copy{min-width:var(--h-s);justify-content:center;padding:0 7px}
 }
+/* ==== send ==== */
+/* Continue under a reply that was cut off (ui/message-parts.js continuePart): a button of its own under the notes. */
+.msg-cont{margin-top:8px}
+@media (pointer:coarse){.msg-cont .btn{height:40px}}
 /* ==== ux-features ==== */
 /* The toast after a delete (ui/toast.js undoable): its words, Undo and Close message in a row, as a toast that stays.
    While it offers Undo the whole toast takes the pointer, so that resting on it holds the Undo. Undo is a word in the
@@ -1717,6 +1721,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/chat/formats/index.js">
 <link rel="modulepreload" href="/app/chat/stream.js">
 <link rel="modulepreload" href="/app/chat/system.js">
+<link rel="modulepreload" href="/app/chat/cutoff.js">
 <link rel="modulepreload" href="/app/chat/send.js">
 <link rel="modulepreload" href="/app/chat/versions.js">
 <link rel="modulepreload" href="/app/files/libs.js">

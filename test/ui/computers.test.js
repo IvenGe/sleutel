@@ -168,7 +168,8 @@ test('Retry runs on the computers switched on now', { skip }, async () => {
   assert.equal(runs().pop().env.id, 'cquiet');
   await switchTo(['']);
   const n = sent().length;
-  await reply().hover(); await button('Retry', reply()).click();
+  // Its commands ran, and Retry says they run again (ui/message-parts.js retryReply).
+  await reply().hover(); await button('Retry: write this reply again from the start; its commands run again', reply()).click();
   await asked(n + 1);
   await ended();
   assert.equal(JSON.stringify(sent()[n].body.tools), fixture('tool'), 'one computer: the tool of before');

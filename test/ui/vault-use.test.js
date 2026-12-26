@@ -198,7 +198,7 @@ test('a reply under the privacy mask that was interrupted is kept with the real 
   } finally { await mask(false); }
   await lastChat();
   const reply = ui.page.locator('.msg-assistant').last();
-  assert.equal(await reply.locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Retry.');
+  assert.equal(await reply.locator('.msg-note').innerText(), 'This reply was interrupted before it ended. Choose Continue or Retry.');
   const text = await reply.locator('.prose').innerText();
   assert.match(text, /^Mail jan\.peeters@example\.com about it\. word0 word1 word2 word3\b/);
   assert.doesNotMatch(text, /⟦/);

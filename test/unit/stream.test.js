@@ -1,0 +1,179 @@
+'use strict';
+// How a reply waits and keeps watch while it is written (web/app/chat/stream.js), checked without a browser: which
+// errors of a service mean it is busy, how long to wait before asking again, a wait that Stop ends at once, and the
+// watchdog that notices a stream that went silent.
+//   node --test test/unit/stream.test.js
+const test = require('node:test'), assert = require('node:assert/strict');
+const path = require('path'), { pathToFileURL } = require('url');
+
+const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'stream.js')));
+const err = (status, message = '') => Object.assign(new Error(message), status ? { status } : {});
+
+test('busy: 429, 503 and 529 are worth a wait; other errors, and a limit of the account, are not', async () => {
+  const { busyOf } = await load();
+  assert.deepEqual([429, 503, 529].map(s => busyOf(err(s, 'Overloaded'))), [true, true, true]);
+  assert.deepEqual([500, 502, 504, 400, 401, 413].map(s => busyOf(err(s, 'Something'))), [false, false, false, false, false, false]);
+  assert.equal(busyOf(err(0, 'Failed to fetch')), false, 'an error without a status');
+  assert.equal(busyOf(Object.assign(new TypeError('network error'))), false);
+  // OpenAI answers a used-up account with 429 too: no wait cures that.
+  assert.equal(busyOf(err(429, 'You exceeded your current quota, please check your plan and billing details.')), false);
+  for (const m of ['Your credit balance is too low.', 'Monthly spend limit reached.', 'Billing hard limit has been reached.']) assert.equal(busyOf(err(429, m)), false, m);
+  assert.equal(busyOf(err(429, 'Rate limit reached for requests per minute.')), true);
+  assert.equal(busyOf(null), false);
+});
+
+test('busy: the wait the service asks for, else 2, 6 and 15 s; never more than three waits, nor one over a minute', async () => {
+  const { busyWait, PATIENCE } = await load();
+  const after = s => Object.assign(err(429, 'Slow down.'), { retryAfter: s });
+  assert.deepEqual([busyWait(after(0), 0), busyWait(after(7), 0), busyWait(after(7), 2), busyWait(after(60), 1), busyWait(after(61), 0)], [0, 7000, 7000, 60000, null]);
+  assert.deepEqual([0, 1, 2, 3].map(k => busyWait(err(529), k)), [2000, 6000, 15000, null]);
+  assert.equal(busyWait(after(5), 3), null, 'a fourth wait does not come, also when the service names one');
+  assert.equal(busyWait(after(1.5), 0), 1500);
+  assert.deepEqual([PATIENCE.busy, PATIENCE.most, PATIENCE.late, PATIENCE.pauses], [[2000, 6000, 15000], 60, 5000, 6]);
+  assert.deepEqual(PATIENCE.silent, { anthropic: 90e3, responses: 300e3, chat: 300e3, local: 600e3 });
+  // A test of the page sets shorter waits: they are read each time.
+  const was = PATIENCE.busy; PATIENCE.busy = [300, 300, 300];
+  try { assert.deepEqual([0, 1, 2, 3].map(k => busyWait(err(503), k)), [300, 300, 300, null]); } finally { PATIENCE.busy = was; }
+});
+
+test('a pause ends after its time, and at once when the reply is stopped', async () => {
+  const { pause } = await load();
+  let t = Date.now(); await pause(60, new AbortController().signal);
+  assert.ok(Date.now() - t >= 55, 'it waited');
+  await pause(0);
+  const ctl = new AbortController(); t = Date.now();
+  setTimeout(() => ctl.abort(), 30);
+  await assert.rejects(pause(5000, ctl.signal), e => e.name === 'AbortError');
+  assert.ok(Date.now() - t < 1000, 'Stop ended the wait at once');
+  t = Date.now();
+  await assert.rejects(pause(5000, ctl.signal), e => e.name === 'AbortError');
+  assert.ok(Date.now() - t < 100, 'a reply stopped before the wait does not wait at all');
+});
+
+// A clock for the watchdog that the test moves: tick() lets each timer fire at its own time, jump() lets them fire
+// only at the end, as in a tab that was frozen meanwhile.
+function fakeClock() {
+  let t = 0, timers = [];
+  const due = upTo => timers.filter(x => x.at <= upTo).sort((a, b) => a.at - b.at)[0];
+  return {
+    now: () => t,
+    set: (f, ms) => { const x = { f, at: t + ms }; timers.push(x); return x; },
+    clear: x => { timers = timers.filter(y => y !== x); },
+    tick(to) { for (let x; (x = due(to));) { timers = timers.filter(y => y !== x); t = x.at; x.f(); } t = to; },
+    jump(to) { t = to; for (let x; (x = due(to));) { timers = timers.filter(y => y !== x); x.f(); } },
+    get armed() { return timers.length; },
+  };
+}
+
+test('the watchdog: silence for its time ends the attempt once; every piece of the stream moves it on', async () => {
+  const { silence } = await load();
+  const clock = fakeClock(); let fired = 0;
+  silence(1000, () => fired++, clock);
+  clock.tick(999); assert.equal(fired, 0);
+  clock.tick(1000); assert.equal(fired, 1);
+  clock.tick(9000); assert.equal(fired, 1, 'once');
+  assert.equal(clock.armed, 0, 'nothing left to fire');
+  // A piece of the stream just before the time: the watchdog then waits for its time from that piece on.
+  const c2 = fakeClock(); let f2 = 0;
+  const dog = silence(1000, () => f2++, c2);
+  c2.tick(999); dog.poke();
+  c2.tick(1998); assert.equal(f2, 0);
+  c2.tick(1999); assert.equal(f2, 1);
+  // Many pieces keep one timer, which only reads the time of the last.
+  const c3 = fakeClock(); let f3 = 0;
+  const d3 = silence(1000, () => f3++, c3);
+  for (let at = 100; at <= 5000; at += 100) { c3.tick(at); d3.poke(); }
+  assert.equal(c3.armed, 1);
+  c3.tick(5999); assert.equal(f3, 0);
+  c3.tick(6000); assert.equal(f3, 1);
+  // Stopped (the attempt ended), it fires no more.
+  const c4 = fakeClock(); let f4 = 0;
+  const d4 = silence(1000, () => f4++, c4);
+  c4.tick(500); d4.stop(); c4.tick(10000);
+  assert.deepEqual([f4, c4.armed], [0, 0]);
+  d4.poke(); d4.stop(); c4.tick(20000); assert.equal(f4, 0, 'a poke after the end arms nothing');
+});
+
+test('the watchdog: a tab that was frozen gets 5 s more once before the silence counts', async () => {
+  const { silence } = await load();
+  const clock = fakeClock(); let fired = 0;
+  silence(1000, () => fired++, clock);
+  clock.jump(7000);                         // the timer was due at 1000 and came 6 s late
+  assert.equal(fired, 0, 'late: it waits 5 s more first');
+  clock.tick(11999); assert.equal(fired, 0);
+  clock.tick(12000); assert.equal(fired, 1);
+  // Only once: late again after those 5 s, the silence counts.
+  const c2 = fakeClock(); let f2 = 0;
+  silence(1000, () => f2++, c2);
+  c2.jump(7000); assert.equal(f2, 0);
+  c2.jump(20000); assert.equal(f2, 1);
+  // A piece of the stream that comes in those 5 s counts as always: the silence is measured from it.
+  const c3 = fakeClock(); let f3 = 0;
+  const d3 = silence(1000, () => f3++, c3);
+  c3.jump(7000); c3.tick(11500); d3.poke();
+  c3.tick(12499); assert.equal(f3, 0);
+  c3.tick(12500); assert.equal(f3, 1);
+  // A timer that is a little late (under 5 s) counts at once.
+  const c4 = fakeClock(); let f4 = 0;
+  silence(1000, () => f4++, c4);
+  c4.jump(5900); assert.equal(f4, 1);
+});
+
+test('the watchdog runs on the real clock too', async () => {
+  const { silence } = await load();
+  let fired = 0;
+  const dog = silence(60, () => fired++);
+  await new Promise(r => setTimeout(r, 10)); assert.equal(fired, 0);
+  await new Promise(r => setTimeout(r, 250)); assert.equal(fired, 1);
+  dog.stop();
+});
+
+test('reading a stream pokes the watchdog once for every piece that comes', async () => {
+  const { readEvents } = await load();
+  const text = 'data: {"n":1}\n\ndata: {"n":2}\n\ndata: {"n":3}\n\n', bytes = new TextEncoder().encode(text);
+  for (const size of [1, 5, 1000]) {
+    let at = 0, pieces = 0, pokes = 0; const got = [];
+    const body = new ReadableStream({ pull(c) { if (at >= bytes.length) c.close(); else { pieces++; c.enqueue(bytes.slice(at, at += size)); } } });
+    await readEvents(body, ev => got.push(ev.n), () => pokes++);
+    assert.deepEqual([got, pokes], [[1, 2, 3], pieces], `pieces of ${size}`);
+  }
+  // Without a watchdog it reads as before.
+  const got = []; await readEvents(new Response('data: {"n":9}\n\n').body, ev => got.push(ev.n));
+  assert.deepEqual(got, [9]);
+});
+
+// What a reply that waits needs of chat/api.js: the wait a busy service asked for, and the words of a silent service.
+const loadApi = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'chat', 'api.js')));
+test('an error answer keeps the wait the service asked for, when its header can be read', async () => {
+  const { apiError } = await loadApi();
+  const answer = (headers, status = 429) => new Response(JSON.stringify({ error: { message: 'Slow down.' } }), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const got = async h => { const e = await apiError(answer(h), 'anthropic'); return [e.message, e.status, 'retryAfter' in e ? e.retryAfter : 'none']; };
+  assert.deepEqual(await got({ 'retry-after': '7' }), ['Slow down.', 429, 7]);
+  assert.deepEqual(await got({ 'retry-after': '0' }), ['Slow down.', 429, 0]);
+  assert.deepEqual(await got({ 'retry-after': ' 1.5 ' }), ['Slow down.', 429, 1.5]);
+  const [, , soon] = await got({ 'retry-after': new Date(Date.now() + 30000).toUTCString() });
+  assert.ok(soon >= 28 && soon <= 31, `an HTTP date is the seconds from now (${soon})`);
+  assert.deepEqual(await got({ 'retry-after': new Date(Date.now() - 60000).toUTCString() }), ['Slow down.', 429, 0], 'a date gone by: no wait, never below 0');
+  assert.deepEqual(await got({ 'retry-after': '2026' }), ['Slow down.', 429, 2026], 'seconds, however many (busyWait then waits for none of them)');
+  for (const bad of ['soon', '-5', '1e3', '']) assert.deepEqual(await got({ 'retry-after': bad }), ['Slow down.', 429, 'none'], `"${bad}"`);
+  assert.deepEqual(await got({}), ['Slow down.', 429, 'none'], 'no header, or one the page may not read');
+  // A response whose headers cannot be read at all is an error all the same.
+  const e = await apiError({ status: 503, json: async () => ({}), headers: { get() { throw new Error('no'); } } }, 'openai');
+  assert.deepEqual([e.message, e.status, 'retryAfter' in e], ['Request failed (503)', 503, false]);
+});
+
+test('a service that sent nothing, also after asking again, is said in plain words', async () => {
+  const { explain } = await loadApi();
+  const silent = s => Object.assign(new Error(`No answer for ${s} s`), { name: 'TypeError', silent: s });
+  assert.equal(explain(silent(90), 'anthropic'), 'Anthropic sent nothing for 90 s, also after trying again twice. Choose Retry, or pick a lower effort under the message box.');
+  // The silence comes before what a lost connection says, and before what a local model that cannot be reached says.
+  assert.equal(explain(Object.assign(silent(600), { dropped: 600 }), 'local'), 'Local model sent nothing for 600 s, also after trying again twice. Choose Retry, or pick a lower effort under the message box.');
+  assert.match(explain(Object.assign(new TypeError('network error'), { dropped: 12 }), 'openai'), /^The connection to OpenAI dropped while the reply was being written \(after 12 s\), also after trying again twice\. /);
+  // Not asked again after a tool of the service had been used: said so.
+  assert.equal(explain(Object.assign(silent(90), { toolRan: true }), 'anthropic'), 'Anthropic sent nothing for 90 s. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it. Choose Retry, or pick a lower effort under the message box.');
+  assert.match(explain(Object.assign(new TypeError('The stream ended before the reply was finished.'), { dropped: 3, toolRan: true }), 'anthropic'),
+    /^The connection to Anthropic dropped while the reply was being written \(after 3 s\)\. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\. This mostly happens/);
+  // After the last wait a busy service says what it says today.
+  assert.equal(explain(Object.assign(new Error('Overloaded'), { status: 529 }), 'anthropic'), "Anthropic's servers are busy right now. Wait a moment, then choose Retry.");
+  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429, retryAfter: 30 }), 'openai'), 'Rate or spending limit reached. Slow down.');
+});

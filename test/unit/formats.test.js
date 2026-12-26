@@ -72,7 +72,8 @@ test('the three formats have the same members, and so have their wires and their
       assert.equal(tries[tries.length - 1].effort, '', `${name}: the plainest form asks for no effort`);
       assert.ok(tries[0].effort, `${name}: the fullest form asks for one`);
     }
-    assert.deepEqual([wire.complete(), wire.calls(), wire.paused()], [name !== 'anthropic' && name !== 'chat', [], false], `${name}, before anything was read`);
+    // Nothing read is no whole round: a stream that ends before it says so is asked for again (chat/send.js).
+    assert.deepEqual([wire.complete(), wire.calls(), wire.paused()], [false, [], false], `${name}, before anything was read`);
     const call = format.ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'Name it.', text: 'What?', room: 30 });
     assert.deepEqual(Object.keys(call), ['url', 'headers', 'body', 'read'], name);
   }
@@ -198,10 +199,11 @@ test('chat completions: the body of a request, in every form, and what a provide
       { role: 'assistant', content: 'Done.' }, { role: 'user', content: 'And now?' }],
     tools: [{ type: 'function', function: RUN }], reasoning_effort: 'xhigh' });
   same(began(FORMATS.chat, PROVIDERS.deepseek).wire.body(tries[2]), { model: 'model-1', stream: true, stream_options: { include_usage: true }, messages: [{ role: 'user', content: 'Hello' }] });
-  // A local model cannot read a PDF: it is told so in words.
+  // A local model cannot read a PDF: it is told so in words. Changed on purpose with SEND (step 2, turns that alternate):
+  // two questions in a row (the reply between them came to nothing) go as one user turn, each part as it was, in order.
   const local = began(FORMATS.chat, PROVIDERS.local, { messages: [user(PDF), user(PDF, 'What is it?')] }).first().messages;
-  assert.deepEqual(local, [{ role: 'user', content: '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]' },
-    { role: 'user', content: [{ type: 'text', text: '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]' }, { type: 'text', text: 'What is it?' }] }]);
+  const noPdf = '[The user attached the PDF "paper.pdf", but this local model cannot read PDF files here.]';
+  assert.deepEqual(local, [{ role: 'user', content: [{ type: 'text', text: noPdf }, { type: 'text', text: noPdf }, { type: 'text', text: 'What is it?' }] }]);
 });
 
 test('responses: the body of a request, in every form', async () => {
@@ -218,6 +220,45 @@ test('responses: the body of a request, in every form', async () => {
       { type: 'mcp', server_label: 'notes', server_url: 'https://notes.test/mcp', require_approval: 'never' }, { type: 'function', name: 'run_command', description: 'Runs a command.', parameters: RUN.parameters }],
     instructions: 'Be brief.', reasoning: { effort: 'xhigh', summary: 'auto' } });
   same(began(FORMATS.responses, PROVIDERS.openai, { searches: 5 }).wire.body(tries[3]), { model: 'model-1', stream: true, store: false, input: [{ role: 'user', content: [{ type: 'input_text', text: 'Hello' }] }], tools: [{ type: 'web_search' }] });
+});
+
+// A reply that was stopped or failed before its first word is left out of what is sent; the two questions around it
+// would then stand next to each other, which a service may refuse or misread: they go as one turn of the person, the
+// last question last (the pretend models read what was said from the last text). Two replies in a row (a question
+// without any words between them) go as one turn of the model likewise. Nothing is written in place of what is missing.
+test('two messages of one role in a row go as one turn', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const body = (name, messages, provider = speaker(PROVIDERS, name)) => began(FORMATS[name], provider, { messages }).first();
+  const questions = [user('One'), said(''), user('Two')];
+  same(body('anthropic', questions).messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }, { type: 'text', text: 'Two' }] }]);
+  same(body('chat', questions).messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }, { type: 'text', text: 'Two' }] }]);
+  same(body('responses', questions).input, [{ role: 'user', content: [{ type: 'input_text', text: 'One' }, { type: 'input_text', text: 'Two' }] }]);
+  for (const name of ['anthropic', 'chat', 'responses']) assert.equal(mock.FORMATS[name].read(body(name, questions)).said, 'Two', name);
+  // With a file in the first question: the parts stay as they were, in their order.
+  same(body('chat', [user(IMAGE, 'Look.'), said(''), user('And?')]).messages,
+    [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, { type: 'text', text: 'Look.' }, { type: 'text', text: 'And?' }] }]);
+  same(body('anthropic', [user(IMAGE, 'Look.'), said('  '), user('And?')]).messages,
+    [{ role: 'user', content: [{ type: 'image', source: IMAGE.source }, { type: 'text', text: 'Look.' }, { type: 'text', text: 'And?' }] }]);
+  // Three in a row, as after two replies that came to nothing.
+  same(body('responses', [user('A'), said(''), user('B'), said(''), user('C')]).input,
+    [{ role: 'user', content: [{ type: 'input_text', text: 'A' }, { type: 'input_text', text: 'B' }, { type: 'input_text', text: 'C' }] }]);
+  // Two replies with a question between them that has no words: one turn of the model.
+  const replies = [user('Q'), said('First.'), user(''), said('Second.'), user('Next')];
+  same(body('anthropic', replies).messages, [{ role: 'user', content: [{ type: 'text', text: 'Q' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'First.' }, { type: 'text', text: 'Second.' }] }, { role: 'user', content: [{ type: 'text', text: 'Next' }] }]);
+  same(body('chat', replies).messages, [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'First.\n\nSecond.' }, { role: 'user', content: 'Next' }]);
+  same(body('responses', replies).input, [{ role: 'user', content: [{ type: 'input_text', text: 'Q' }] },
+    { role: 'assistant', content: [{ type: 'output_text', text: 'First.' }, { type: 'output_text', text: 'Second.' }] }, { role: 'user', content: [{ type: 'input_text', text: 'Next' }] }]);
+  // What alternates already is sent as before, and the messages of the chat are not changed.
+  const talk = JSON.parse(JSON.stringify(questions));
+  body('chat', talk); body('anthropic', talk); body('responses', talk);
+  assert.deepEqual(talk, questions);
+  same(body('chat', [user('Hi'), said('Hello.'), user('Bye')]).messages, [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello.' }, { role: 'user', content: 'Bye' }]);
+  // ask() of an agent or of Compare gets the same turns.
+  const q = name => FORMATS[name].ask({ provider: speaker(PROVIDERS, name), base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', messages: questions, room: 100 }).body;
+  same(q('anthropic').messages, body('anthropic', questions).messages);
+  same(q('chat').messages.slice(1), body('chat', questions).messages);
+  same(q('responses').input, body('responses', questions).input);
 });
 
 test('the conversation goes through the mask once, when the reply starts; what a tool round adds does not', async () => {
@@ -312,6 +353,8 @@ test('anthropic: an error event is thrown; a round that broke off is forgotten',
   const { FORMATS, PROVIDERS } = await loadAll();
   const { wire, seen, first } = began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN] });
   assert.throws(() => feed(wire, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }), e => e.message === 'Overloaded' && e.status === 529);
+  // A rate limit in the middle of a stream is a busy service as its HTTP answer is: 429.
+  assert.throws(() => feed(wire, { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down.' } }), e => e.message === 'Slow down.' && e.status === 429);
   assert.throws(() => feed(wire, { type: 'error', error: { type: 'api_error', message: 'Broken.' } }), e => e.message === 'Broken.' && e.status === undefined);
   assert.throws(() => feed(wire, { type: 'error' }), /^Error: The reply was interrupted\.$/);
   feed(wire, A.start({ input_tokens: 10 }), A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')), { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 50 } });
@@ -346,7 +389,9 @@ test('chat completions: a tool call in pieces, the next body, reasoning handed b
   for (const p of ['deepseek', 'local', 'openai']) {
     const { wire, seen, first } = began(FORMATS.chat, PROVIDERS[p], { tools: [RUN] });
     feed(wire, round);
-    assert.equal(wire.complete(), true, 'tool calls need no finish reason');
+    // call_2's arguments are no JSON and no finish reason came: the stream may have been cut inside them. Only the local
+    // server, which leaves the reason out, has a whole round here.
+    assert.equal(wire.complete(), p === 'local', 'tool calls whose arguments are cut need a finish reason');
     assert.deepEqual(seen.steps.slice(1), [{ t: 'cmd', command: '' }, { t: 'cmd', command: '' }], 'the command shows once the calls are asked for');
     const calls = wire.calls();
     assert.deepEqual(calls.map(({ st, ...c }) => c), [{ id: 'call_1', name: 'run_command', input: { command: 'echo a' } }, { id: 'call_2', name: 'run_command', input: {} }]);
@@ -361,17 +406,38 @@ test('chat completions: a tool call in pieces, the next body, reasoning handed b
     same(last[1], { role: 'tool', tool_call_id: 'call_3', content: 'three' });
     assert.deepEqual([seen.steps.filter(st => st.t === 'think').map(st => st.text), wire.calls(), wire.complete(), seen.usage], [['Need to look.', ' And again.'], [], p === 'local', { in: 40, out: 2 }]);
   }
-  // Thinking that no text closed goes on in the same step after a round of tools.
+  // A round of tools closes the thinking of the round before: the next round thinks in a step of its own.
   const open = began(FORMATS.chat, PROVIDERS.local, { tools: [RUN] });
   feed(open.wire, C.d({ reasoning_content: 'Need to look.' }), C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{}')] }));
   open.wire.answer(open.wire.calls(), ['x'], '');
   feed(open.wire, C.d({ reasoning_content: 'And now?' }), C.d({ content: 'Done.' }));
-  assert.deepEqual(open.seen.steps.filter(st => st.t === 'think'), [{ t: 'think', text: 'Need to look.And now?', done: true }]);
+  assert.deepEqual(open.seen.steps.filter(st => st.t === 'think'), [{ t: 'think', text: 'Need to look.', done: true }, { t: 'think', text: 'And now?', done: true }]);
   const calls = [{ id: 'call_1', type: 'function', function: { name: 'run_command', arguments: '{"command":"echo a"}' } }, { id: 'call_2', type: 'function', function: { name: 'run_command', arguments: 'no json' } }];
   const results = [{ role: 'tool', tool_call_id: 'call_1', content: 'one' }, { role: 'tool', tool_call_id: 'call_2', content: 'two' }];
   same(told.deepseek, [{ role: 'assistant', content: 'Checking.', tool_calls: calls, reasoning_content: 'Need to look.' }, ...results]);
   same(told.local, [{ role: 'assistant', content: 'Checking.', tool_calls: calls }, ...results]);
   same(told.openai, told.local);
+});
+
+// A stream that ends without a finish reason after tool calls is whole only when every call's arguments are whole JSON:
+// cut inside them (or right before them), it is a stream that broke off, which is asked for again, never a command
+// run without its input.
+test('chat completions: tool calls without a finish reason count only with whole arguments', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const two = (a, b, finish) => { const { wire } = began(FORMATS.chat, PROVIDERS.openai, { tools: [RUN] });
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', a)] }), C.d({ tool_calls: [C.call(1, 'call_2', 'run_command', b)] }), ...(finish ? [C.d({}, finish)] : []));
+    return wire.complete(); };
+  assert.equal(two('{"command":"echo a"}', '{"command":"echo b"}'), true, 'all arguments parse');
+  assert.equal(two('{}', '{"command":"ls"}'), true);
+  assert.equal(two('{"command":"echo a"}', '{"command":"ec'), false, 'the second is cut');
+  assert.equal(two('{"command":"echo a"}', ''), false, 'the second has no arguments yet');
+  assert.equal(two('', ''), false);
+  assert.equal(two('{"command":"echo a"}', '{"command":"ec', 'tool_calls'), true, 'with a finish reason the round is whole, whatever its arguments');
+  assert.equal(two('', '', 'tool_calls'), true);
+  // The local server still has a whole round whenever its stream ends.
+  const { wire } = began(FORMATS.chat, PROVIDERS.local, { tools: [RUN] });
+  feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"comm')] }));
+  assert.equal(wire.complete(), true);
 });
 
 test('chat completions: a round that broke off is forgotten', async () => {
@@ -450,7 +516,26 @@ test('responses: function calls and the next input; how a reply stops; what fail
   assert.throws(() => feed(wire, { type: 'error', message: 'A bad request.' }), /^Error: A bad request\.$/);
   assert.throws(() => feed(wire, { type: 'error', error: { message: 'Inside.' } }), /^Error: Inside\.$/);
   assert.throws(() => feed(wire, { type: 'error' }), /^Error: The reply was interrupted\.$/);
-  assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), true, 'a stream that just ends is a whole reply here');
+  assert.equal(began(FORMATS.responses, PROVIDERS.openai).wire.complete(), false, 'a stream that just ends is no whole reply');
+});
+
+// A round is whole once response.completed (or response.incomplete) came; a stream that just ends broke off.
+test('responses: a round is whole only once the response says it is done', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const { wire } = began(FORMATS.responses, PROVIDERS.openai, { tools: [RUN] });
+  feed(wire, R.text('Looking.'));
+  assert.equal(wire.complete(), false, 'text without response.completed');
+  feed(wire, R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }), R.completed(15, 5));
+  assert.equal(wire.complete(), true);
+  wire.answer(wire.calls(), ['one'], 'Looking.');
+  assert.equal(wire.complete(), false, 'the next round has not ended yet');
+  feed(wire, R.text('Half'), R.completed(3, 1));
+  assert.equal(wire.complete(), true);
+  wire.rewind();
+  assert.equal(wire.complete(), false, 'a round asked again has not ended yet');
+  const cut = began(FORMATS.responses, PROVIDERS.openai);
+  feed(cut.wire, R.text('Cut'), { type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } });
+  assert.equal(cut.wire.complete(), true, 'a reply the service cut off is whole: it says why it ended');
 });
 
 test('responses: the tokens of every round of tools add up, those of a round that broke off do not', async () => {

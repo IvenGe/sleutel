@@ -1,11 +1,12 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, pretty, same, showCommand } from './shared.js';
+import { commandStep, joinTurns, pretty, same, showCommand } from './shared.js';
 
-const messagesOf = list => list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
+// Two turns of one role in a row go as one, with the blocks of both in their order.
+const messagesOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
   .map(m => ({ role: m.role, content: m.content.map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: b.type, source: b.source }).filter(b => b.type !== 'text' || b.text.trim()) }))
-  .filter(m => m.content.length);
+  .filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
 
 // Adaptive thinking at the effort that was asked, then at a lower one, then the effort without thinking, then neither.
 // The room for the answer grows with the effort, because thinking is paid from the same tokens.
@@ -74,7 +75,8 @@ function start(ctx) {
         if (ev.usage?.output_tokens != null) { roundOut = ev.usage.output_tokens; tokensOut = outDone + roundOut; reply.usage(tokensIn, tokensOut); }
         if (ev.delta?.stop_reason) { stop = ev.delta.stop_reason; reply.stop(stop); }
       }
-      else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'); if (ev.error?.type === 'overloaded_error') e.status = 529; throw e; }
+      // A busy service halfway says so as its HTTP answer would (chat/stream.js busyOf): overloaded is 529, a rate limit 429.
+      else if (ev.type === 'error') { const e = new Error(ev.error?.message || 'The reply was interrupted.'), status = { overloaded_error: 529, rate_limit_error: 429 }[ev.error?.type]; if (status) e.status = status; throw e; }
     },
     complete: () => !!stop,
     // A tool call counts only when the model stopped to have it run.

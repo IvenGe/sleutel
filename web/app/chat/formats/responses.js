@@ -2,13 +2,14 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, parseArgs, pretty, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand } from './shared.js';
 
-const inputOf = list => list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
+// Two turns of one role in a row go as one, with the parts of both in their order.
+const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
   ? { role: 'assistant', content: [{ type: 'output_text', text: answerOf(m) }] }
   : { role: 'user', content: m.content.filter(b => b.type !== 'text' || b.text.trim()).map(b => b.type === 'text' ? { type: 'input_text', text: b.text }
       : b.type === 'image' ? { type: 'input_image', image_url: dataUrl(b.source) }
-      : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length);
+      : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
 
 // The effort that was asked with a summary of the thinking, then without the summary, then a lower effort, then none.
 function variants(effort) {
@@ -27,6 +28,7 @@ function start(ctx) {
   const byId = {};                                   // the id of an output item -> its step
   let wanted = [];                                   // the function calls of this round: { call_id, name, arguments, st }
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
+  let ended = false;                                 // the response of this round said it is done (completed, or incomplete and why)
   return {
     url: ctx.base + '/responses', headers: ctx.headers, variants,
     body: variant => ({ ...body, ...variant.fields }),
@@ -48,6 +50,7 @@ function start(ctx) {
       else if (t === 'response.output_item.done' && ev.item && ev.item.type === 'function_call') wanted.push({ call_id: ev.item.call_id, name: ev.item.name, arguments: ev.item.arguments || '{}', st: byId[ev.item.id] });
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
+        ended = true;
         const r = ev.response || {}, u = r.usage || {}; roundIn = u.input_tokens || 0; roundOut = u.output_tokens || 0;
         reply.usage(inDone + roundIn, outDone + roundOut);
         if (t === 'response.incomplete') reply.stop((r.incomplete_details && r.incomplete_details.reason) === 'max_output_tokens' ? 'max_tokens' : 'refusal');
@@ -55,7 +58,7 @@ function start(ctx) {
       else if (t === 'response.failed') throw new Error(ev.response?.error?.message || 'The reply failed.');
       else if (t === 'error') throw new Error(ev.message || ev.error?.message || 'The reply was interrupted.');
     },
-    complete: () => true,                            // a stream that just ends is taken for a whole reply here
+    complete: () => ended,                           // a stream that just ends broke off: the round is asked for again
     // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
     calls: () => wanted.map(f => {
       const input = parseArgs(f.arguments);
@@ -66,11 +69,11 @@ function start(ctx) {
       body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),
         ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
         ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: results[k] })));
-      wanted = []; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0;
+      wanted = []; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0; ended = false;
     },
     paused: () => false,
     resume() {},
-    rewind() { wanted = []; roundIn = roundOut = 0; },
+    rewind() { wanted = []; roundIn = roundOut = 0; ended = false; },
   };
 }
 
