@@ -1,12 +1,13 @@
-// Turns the text of a reply into what is shown: Markdown to safe HTML, formulas, code blocks, files in a reply.
+// Turns the text of a reply into what is shown: Markdown to safe HTML, formulas, tables, code blocks, files in a reply.
 import { I } from '../core/icons.js';
 import { el, esc } from '../core/dom.js';
 import { bounded } from '../core/bounded.js';
 import { on } from '../core/events.js';
 import { current } from '../core/chats.js';
 import { toast } from './toast.js';
-import { parseCsv } from '../files/xlsx.js';
-import { copyText, KIND_OF, KINDS, saveAs, saveFile } from '../files/save.js';
+import { parseCsv, sheetsToXlsx } from '../files/xlsx.js';
+import { tsvOf } from '../files/cells.js';
+import { copyText, KIND_OF, KINDS, saveAs, saveFile, slug } from '../files/save.js';
 import { loadScript, loadStyle } from '../files/libs.js';
 import { fileOf, parseInfo } from './block-names.js';
 import { mathOut } from './math.js';
@@ -236,10 +237,75 @@ export function mdToHtml(text, { pictures = false, keep = false, keepMath = fals
     return part.split(/\n{2,}/).filter(p => p.trim()).map(p => '<p>' + p.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>') + '</p>').join('');
   }).join('');
 }
-const wrapTables = root => root.querySelectorAll('table').forEach(t => { const w = el('div', 'table-wrap'); t.replaceWith(w); w.appendChild(t); });
-// A button in the row above a block. d: { label, icon, title, run(button), cls }.
+
+/* ---- tables ---- */
+// Each table of a text stands in a box that scrolls sideways where it is wider than the text. In a finished reply (bar:
+// { ctx }) the box holds a bar above it as well, to take the table along: a table in a cell of another is part of that
+// one, and a table of a document card has the card's own Download, so neither gets one. A reply that is still being
+// written gets none: its next piece draws it anew. The markup has no ids, so that a text drawn again is the same HTML.
+function wrapTables(root, bar) {
+  let n = 0;
+  root.querySelectorAll('table').forEach(t => {
+    const outer = t.parentElement.closest('table'), w = el('div', 'table-wrap');
+    t.replaceWith(w); w.appendChild(t);
+    if (!bar || (outer && root.contains(outer))) return;
+    const box = el('div', 'table-box'); w.replaceWith(box); box.append(tableBar(t, box, ++n, bar.ctx), w);
+  });
+}
+// The bar: Copy, as tab-separated text that a spreadsheet takes in as the table (a selection loses the columns), and
+// Download as Excel, the table as a sheet of its own. n is the number of the table among the bars of the text.
+function tableBar(table, box, n, ctx) {
+  const bar = el('div', 'table-bar');
+  bar.append(
+    toolButton({ label: 'Copy', name: 'Copy table', icon: I.copy, title: 'Copy the table as tab-separated text, to paste into a spreadsheet',
+      run: b => copyText(tsvOf(rowsOf(table)), b, 'Copy') }),
+    toolButton({ label: 'Download as Excel', icon: I.down, title: 'Download the table as an Excel file', run: () => tableToExcel(table, box, n, ctx) }));
+  return bar;
+}
+// The file is named by the chat and the number of the table; its sheet by the heading right above the table, read as
+// Download reply > Excel workbook reads it (files/xlsx.js), or else by the number. The chat is read at the click: a
+// chat that was named after its first reply has its name by then.
+async function tableToExcel(table, box, n, ctx) {
+  const chat = (ctx && ctx.chat) || current(), file = `${slug(chat && chat.title)}-table-${n}.xlsx`, h = box.previousElementSibling;
+  const name = (h && /^H[1-6]$/.test(h.nodeName) ? textOf(h).trim().replace(/^sheet\s*[:\-]?\s*/i, '') : '') || `Table ${n}`;
+  toast(`Making ${file}…`);
+  try { saveFile(file, await sheetsToXlsx([{ name, rows: rowsOf(table) }])); toast(`${file} downloaded`); }
+  catch (e) {
+    console.error(e);
+    toast(e && e.message === 'load' ? 'The Excel converter could not load. Check your internet connection and try again.' : 'The Excel file could not be made from this table.');
+  }
+}
+// The rows of a table as the text of their cells: its own rows, not those of a table in one of its cells. A cell that
+// spans columns is followed by empty ones, so that the cells after it stay in their columns; one that spans rows is
+// not repeated. No row is longer than a sheet is wide (16,384 columns), so the file stays one a spreadsheet opens.
+const rowsOf = table => [...table.rows].map(r => [...r.cells].flatMap(c => [textOf(c).trim(), ...Array(Math.max(0, c.colSpan - 1)).fill('')]).slice(0, 16384));
+// The text of a cell (or a heading) as the person reads it: a line break as a new line, a formula as it was written
+// (a drawn one holds that in data-math, which only this page sets: the sanitizer keeps no data- attribute of a reply),
+// a picture as its words, a button that stands in for one (Load picture) as nothing, and each block on a line of its
+// own. What the reply hid (the hidden attribute) is left out: it would go into the spreadsheet unseen, and could make
+// a formula of what shows (=B1*100 hidden before a 5).
+const BLOCKS = new Set(['P', 'DIV', 'UL', 'OL', 'LI', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'DL', 'DT', 'DD', 'TABLE', 'CAPTION',
+  'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'FIGURE', 'FIGCAPTION', 'DETAILS', 'SUMMARY', 'SECTION', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'NAV', 'ADDRESS']);
+function textOf(node) {
+  let out = '';
+  const line = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+  for (const c of node.childNodes) {
+    if (c.nodeType === Node.TEXT_NODE) { if (!out.endsWith('\n') || c.data.trim()) out += c.data; }
+    else if (c.nodeType !== Node.ELEMENT_NODE || c.nodeName === 'BUTTON' || c.hidden) continue;
+    else if (c.nodeName === 'BR') out += '\n';
+    else if (c.hasAttribute('data-math')) out += c.getAttribute('data-math');
+    else if (c.nodeName === 'IMG') out += c.getAttribute('alt') || '';
+    else if (BLOCKS.has(c.nodeName)) { line(); out += textOf(c); line(); }
+    else out += textOf(c);
+  }
+  return out;
+}
+
+// A button in the row above a block. d: { label, icon, title, run(button), cls, name }. name: what a screen reader
+// calls it, where its words alone say less (Copy, above a table, is Copy table).
 function toolButton(d) {
   const b = el('button', d.cls || 'code-copy', d.icon + `<span>${d.label}</span>`); b.type = 'button'; if (d.title) b.title = d.title;
+  if (d.name) b.setAttribute('aria-label', d.name);
   b.addEventListener('click', () => d.run(b));
   return b;
 }
@@ -305,7 +371,7 @@ export function renderProse(target, text, final, ctx = null) {
   const keep = keeps(ctx);
   mathWaited = false;
   target.innerHTML = mdToHtml(text, { keep: final && keep, keepMath: keep, open: !final });
-  wrapTables(target);
+  wrapTables(target, final ? { ctx } : null);
   const files = [], used = new Set();
   target.querySelectorAll('pre').forEach(pre => {
     const code = pre.querySelector('code'); if (!code) return;

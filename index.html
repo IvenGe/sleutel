@@ -1389,6 +1389,19 @@ p.vm-key{line-height:1.45}
 .prose .math.is-display{display:block;overflow-x:auto;overflow-y:hidden;margin:.6em 0}
 .prose .math .katex-display{margin:0}
 .prose code.math-src.is-display{display:block;white-space:pre-wrap}
+/* The bar above a table of a finished reply: Copy and Download as Excel, at the right and muted, as the tools of a
+   block of code are, and as high as a finger needs on a touch screen (--h-s). It stands outside the box that scrolls,
+   so that a table wider than the reply moves under it and the bar stays in sight. The box is as wide as its table, so
+   that the bar ends where a narrow table ends. A narrow conversation shows their icons only; their names stay for
+   screen readers, and their tips. */
+.prose .table-box{width:fit-content;max-width:100%;margin:0 0 .95em}
+.prose .table-box > .table-wrap{margin:0}
+.prose .table-bar{display:flex;justify-content:flex-end;gap:2px;margin:0 0 2px;font:400 12.5px var(--sans)}
+.prose .table-bar .code-copy{height:var(--h-s);white-space:nowrap}
+@container thread (max-width:520px){
+  .prose .table-bar .code-copy span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .prose .table-bar .code-copy{min-width:var(--h-s);justify-content:center;padding:0 7px}
+}
 
 </style>
 </head>
