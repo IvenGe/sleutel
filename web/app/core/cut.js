@@ -26,10 +26,11 @@ export function cutSpan(messages, i) {
 }
 
 // The chat with the span at i taken out: {messages, cut, from, removed, marks, was}, or {why} as cutSpan says. marks: one
-// for each message that went, with the message before it; cut: the marks the chat had and these, each once, at most
-// CUT_MAX (the oldest go). An earlier message with versions keeps a copy of the tail it shows (chat/versions.js), brought
-// up to date only when the person switches away: that copy is brought up to the messages as they are now, so that none
-// keeps what went. was: the messages and cut as they were, for Undo (uncut).
+// for each message that went, with the message before it, counted against the marks the chat had (below); cut: the
+// marks the chat had and these, each once, at most CUT_MAX (the oldest go). An earlier message with versions keeps a
+// copy of the tail it shows (chat/versions.js), brought up to date only when the person switches away: that copy is
+// brought up to the messages as they are now, so that none keeps what went. was: the messages and cut as they were,
+// for Undo (uncut).
 export function cutChat(chat, i) {
   if (!isObj(chat)) return { why: 'none' };
   const list = Array.isArray(chat.messages) ? chat.messages : [], span = cutSpan(list, i);
@@ -46,9 +47,14 @@ export function cutChat(chat, i) {
     versions[vi] = messages.slice(e).map((x, k) => (k === 0 ? stripV(x) : x));
     messages[e] = { ...m, versions, vi };
   }
+  // Two messages that mark alike (the very same text after the very same message: 'continue' twice, a question asked
+  // again after its reply failed) are counted, 'p.s', 'p.s~2', 'p.s~3' (core/sync-rules.js reads the count): a merge
+  // then takes from the other copy as many of them as went here, not every message that reads the same. Each takes the
+  // first of those names the cut does not hold (one that went past CUT_MAX is free again).
   const had = Array.isArray(chat.cut) ? chat.cut : [], seen = new Set(), all = [];
-  for (const x of [...had, ...marks]) if (!seen.has(x)) { seen.add(x); all.push(x); }
-  return { messages, cut: all.slice(-CUT_MAX), from, removed, marks, was: { messages: chat.messages, cut: chat.cut } };
+  for (const x of had) if (!seen.has(x)) { seen.add(x); all.push(x); }
+  const named = marks.map(x => { let name = x; for (let n = 2; seen.has(name); n++) name = x + '~' + n; seen.add(name); all.push(name); return name; });
+  return { messages, cut: all.slice(-CUT_MAX), from, removed, marks: named, was: { messages: chat.messages, cut: chat.cut } };
 }
 
 // Undo of cutChat's x: the messages and cut the chat had (x.was), while the chat is still what the delete left (read as

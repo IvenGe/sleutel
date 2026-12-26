@@ -73,17 +73,39 @@ test('cutChat: the chat without the span, and the marks of what went, each with 
   same(x.marks, [cutMark(list[1], list[2]), cutMark(list[2], list[3])]);
   same(x.cut, x.marks);
   is(x.was.messages, chat.messages); is(x.was.cut, undefined);
-  // the first message has '' before it, and marks already there stay (each mark once)
+  // the first message has '' before it, and marks already there stay; a message that marks as one that went before
+  // (the very same text after the very same message) is counted: its mark is the second of them (see the test below)
   const y = cutChat(frozen(chatOf(list, { cut: ['older', cutMark(undefined, list[0])] })), 0);
   same(texts(y.messages), ['q2', 'r2', 'q3', 'r3']);
-  same(y.marks, [cutMark(undefined, list[0]), cutMark(list[0], list[1])]);
-  same(y.cut, ['older', cutMark(undefined, list[0]), cutMark(list[0], list[1])]);
+  same(y.marks, [cutMark(undefined, list[0]) + '~2', cutMark(list[0], list[1])]);
+  same(y.cut, ['older', cutMark(undefined, list[0]), cutMark(undefined, list[0]) + '~2', cutMark(list[0], list[1])]);
   same(y.was.cut, ['older', cutMark(undefined, list[0])]);
   // a reply alone: a question then stands before the next one
   const z = cutChat(chat, 1);
   same(texts(z.messages), ['q1', 'q2', 'r2', 'q3', 'r3']);
   same(z.marks, [cutMark(list[0], list[1])]);
   same(chat, chatOf(list), 'what it was given is unchanged');
+});
+
+// Two messages with the very same text after the very same message ('continue' twice, a question asked again after its
+// reply failed) give one mark: chat.cut counts them, 'p.s', 'p.s~2', 'p.s~3', so that a merge takes from the other copy
+// as many of them as went here, not every message that reads the same.
+test('cutChat: messages that mark alike are counted, also in one span and against the marks the chat had', async () => {
+  const { cutChat } = await load(), { cutMark } = await rules();
+  const list = [q('About figs'), r('Figs are sweet.'), q('Is that so?'), q('Is that so?'), q('Is that so?')];
+  const m = cutMark(list[1], list[2]);
+  const x = cutChat(frozen(chatOf(list)), 2);
+  same(x.marks, [m]);
+  const y = cutChat(frozen(chatOf(x.messages, { cut: x.cut })), 2);
+  same(texts(y.messages), ['About figs', 'Figs are sweet.', 'Is that so?']);
+  same(y.marks, [m + '~2']); same(y.cut, [m, m + '~2']);
+  const z = cutChat(frozen(chatOf(y.messages, { cut: y.cut })), 2);
+  same(z.marks, [m + '~3']); same(z.cut, [m, m + '~2', m + '~3']);
+  // a gap left by an older mark that went (past CUT_MAX) is taken again: the cut still holds one mark per message
+  same(cutChat(frozen(chatOf(y.messages, { cut: [m + '~2'] })), 2).cut, [m + '~2', m]);
+  // a question with two replies that read the same: the second reply marks after the first, so both are 'p.s' once
+  const twice = [q('q1'), r('OK.'), r('OK.')], t = cutChat(frozen(chatOf(twice)), 0);
+  same(t.marks, [cutMark(undefined, twice[0]), cutMark(twice[0], twice[1]), cutMark(twice[1], twice[2])]);
 });
 
 test('cutChat: an earlier message with versions has the version it shows brought up to the chat without the span', async () => {
