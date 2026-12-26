@@ -282,8 +282,10 @@ const rowsOf = table => [...table.rows].map(r => [...r.cells].flatMap(c => [text
 // The text of a cell (or a heading) as the person reads it: a line break as a new line, a formula as it was written
 // (a drawn one holds that in data-math, which only this page sets: the sanitizer keeps no data- attribute of a reply),
 // a picture as its words, a button that stands in for one (Load picture) as nothing, and each block on a line of its
-// own. What the reply hid (the hidden attribute) is left out: it would go into the spreadsheet unseen, and could make
-// a formula of what shows (=B1*100 hidden before a 5).
+// own. What the reply hid (the hidden attribute) or what the browser does not show (the parentheses of a ruby, a
+// datalist, what a closed details holds besides its summary) is left out: it would go into the spreadsheet unseen,
+// and could make a formula of what shows (=B1*100 hidden before a 5). The table is on the page when it is read (a
+// click on its bar), so the browser says what it shows.
 const BLOCKS = new Set(['P', 'DIV', 'UL', 'OL', 'LI', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'DL', 'DT', 'DD', 'TABLE', 'CAPTION',
   'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'FIGURE', 'FIGCAPTION', 'DETAILS', 'SUMMARY', 'SECTION', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'NAV', 'ADDRESS']);
 function textOf(node) {
@@ -291,8 +293,9 @@ function textOf(node) {
   const line = () => { if (out && !out.endsWith('\n')) out += '\n'; };
   for (const c of node.childNodes) {
     if (c.nodeType === Node.TEXT_NODE) { if (!out.endsWith('\n') || c.data.trim()) out += c.data; }
-    else if (c.nodeType !== Node.ELEMENT_NODE || c.nodeName === 'BUTTON' || c.hidden) continue;
+    else if (c.nodeType !== Node.ELEMENT_NODE || c.nodeName === 'BUTTON' || c.hidden || (c.isConnected && c.checkVisibility && !c.checkVisibility())) continue;
     else if (c.nodeName === 'BR') out += '\n';
+    else if (c.nodeName === 'DETAILS' && !c.open) { const s = [...c.children].find(x => x.nodeName === 'SUMMARY'); line(); if (s) out += textOf(s); line(); }
     else if (c.hasAttribute('data-math')) out += c.getAttribute('data-math');
     else if (c.nodeName === 'IMG') out += c.getAttribute('alt') || '';
     else if (BLOCKS.has(c.nodeName)) { line(); out += textOf(c); line(); }
@@ -301,6 +304,12 @@ function textOf(node) {
   return out;
 }
 
+// A table or a block of a reply can stand in a link of the reply (an <a href> around it, which the sanitizer keeps): a
+// click on a button the page put there (the bar of a table, the tools of a block, Load picture, Run, Preview) is the
+// button's, not the link's, which would open the address the reply chose (under the privacy mask, with the real names
+// put back). A middle click too. The page puts no button in a link of its own.
+const inReplyLink = t => { const b = t instanceof Element && t.closest('button'); return !!b && !!b.closest('.prose a[href]'); };
+for (const type of ['click', 'auxclick']) document.addEventListener(type, e => { if (inReplyLink(e.target)) e.preventDefault(); }, true);
 // A button in the row above a block. d: { label, icon, title, run(button), cls, name }. name: what a screen reader
 // calls it, where its words alone say less (Copy, above a table, is Copy table).
 function toolButton(d) {
@@ -453,6 +462,8 @@ function copyFormulas(e) {
   if (!touched) return;
   box.querySelectorAll('span.math[data-math]').forEach(m => m.replaceWith(m.dataset.math));
   box.querySelectorAll(NOT_TEXT).forEach(x => x.remove());
+  // Nor the bar above a table: its words are the page's (Copy, Download as Excel), not the reply's.
+  box.querySelectorAll('.table-bar').forEach(x => x.remove());
   const html = box.innerHTML;
   // innerText reads the copy as it is laid out (a paragraph on lines of its own, the cells of a table apart), so it is
   // on the page for that moment, where nobody sees or reaches it.

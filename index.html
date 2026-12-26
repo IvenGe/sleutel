@@ -1393,10 +1393,11 @@ p.vm-key{line-height:1.45}
    block of code are, and as high as a finger needs on a touch screen (--h-s). It stands outside the box that scrolls,
    so that a table wider than the reply moves under it and the bar stays in sight. The box is as wide as its table, so
    that the bar ends where a narrow table ends. A narrow conversation shows their icons only; their names stay for
-   screen readers, and their tips. */
+   screen readers, and their tips. Its words are no part of a selection of the reply, which would paste them above the
+   table (ui/markdown.js leaves them out of a copy it makes itself). */
 .prose .table-box{width:fit-content;max-width:100%;margin:0 0 .95em}
 .prose .table-box > .table-wrap{margin:0}
-.prose .table-bar{display:flex;justify-content:flex-end;gap:2px;margin:0 0 2px;font:400 12.5px var(--sans)}
+.prose .table-bar{display:flex;justify-content:flex-end;gap:2px;margin:0 0 2px;font:400 12.5px var(--sans);-webkit-user-select:none;user-select:none}
 .prose .table-bar .code-copy{height:var(--h-s);white-space:nowrap}
 @container thread (max-width:520px){
   .prose .table-bar .code-copy span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
