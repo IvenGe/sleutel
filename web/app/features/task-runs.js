@@ -25,8 +25,9 @@ export const runsOf = t => (t && Array.isArray(t.runs) ? t.runs.filter(r => r &&
 
 // How many tasks of the list failed at their last run and wait for more: one that is switched on, or one that ran once
 // and is done (its row says Done), not one that is paused. A run that failed for a moment and is asked once more
-// (retryAt, api/lib/tasks.js) puts no mark yet: its retry may well go right.
+// (retryAt, api/lib/tasks.js) puts no mark yet: its retry may well go right. Nor does a task the server is running
+// (running): while its retry is asked, or a new run of it, the failure before is not the last word yet.
 export function failedFor(list) {
   return (Array.isArray(list) ? list : []).filter(t => t && typeof t === 'object' && typeof t.lastResult === 'string' && t.lastResult.startsWith('error: ')
-    && !Number.isFinite(t.retryAt) && (t.enabled || (t.repeat === 'once' && !!t.lastRun))).length;
+    && !Number.isFinite(t.retryAt) && !(t.running && typeof t.running === 'object') && (t.enabled || (t.repeat === 'once' && !!t.lastRun))).length;
 }

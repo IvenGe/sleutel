@@ -102,6 +102,10 @@ const GONE = 'This task was deleted in the meantime, so the change was not saved
 // <task>, it names its task, so that a screen reader and voice control can tell the rows apart.
 const running = new Set();
 const isRunning = t => running.has(t.id) || t.lastResult === 'running';
+// The server's mark of a run that is going on (running, api/lib/tasks.js): a run of the round, its retry or a run again
+// after a restart. A press of Run now meanwhile is answered "started", and waits for that run to say how it went.
+const serverRuns = t => !!t.running && typeof t.running === 'object';
+const goingOn = t => t.lastResult === 'running' || serverRuns(t);
 const markRunning = (b, t) => { b.setAttribute('aria-disabled', 'true'); b.textContent = 'Running…'; b.setAttribute('aria-label', `Running… ${t.title}`); };
 
 /* ---- the list ---- */
@@ -242,7 +246,8 @@ function lastRun(t) {
   const r = String(t.lastResult || ''), when = t.lastRun ? ', ' + atText(t.lastRun) : '';
   if (isRunning(t)) return 'Running now…';
   if (r === 'ok') return `Last run: done${when}`;
-  // A failure that passes (a busy service) is asked once more by the server; the row says when.
+  // A failure that passes (a busy service) is asked once more by the server; the row says when, and while it is asked.
+  if (r.startsWith('error: ') && serverRuns(t) && t.running.tries === 2) return `Last run failed${when}: ${ended(r.slice(7))} Tries again now…`;
   if (r.startsWith('error: ') && Number.isFinite(t.retryAt)) return `Last run failed${when}: ${ended(r.slice(7))} Tries again ${atText(t.retryAt)}.`;
   if (r.startsWith('error: ')) return `Last run failed${when}: ${r.slice(7)}`;
   if (r.startsWith('paused: ')) return 'Last run skipped, because encryption was on';
@@ -286,10 +291,10 @@ async function runNow(t, b) {
       for (let k = 0; k < 60; k++) {
         await new Promise(ok => setTimeout(ok, k < 5 ? 1000 : 4000));
         x = ((await SYNC.api('GET', '/tasks')).tasks || []).find(y => y.id === t.id);
-        if (!x || x.lastResult !== 'running') break;
+        if (!x || !goingOn(x)) break;
       }
       const why = !x ? '' : String(x.lastResult).replace(/^error: /, '');
-      toast(!x || x.lastResult === 'running' ? 'Still running. The result will appear in the chat of the task.'
+      toast(!x || goingOn(x) ? 'Still running. The result will appear in the chat of the task.'
         : x.lastResult === 'ok' ? 'Done. The result is in the chat of the task.'
         : Number.isFinite(x.retryAt) ? `The task failed: ${ended(why)} It tries again ${atText(x.retryAt)}.` : `The task failed: ${why}`);
       await SYNC.pull();

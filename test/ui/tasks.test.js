@@ -1067,6 +1067,42 @@ test('a planned retry that is seeded shows in the row', async () => {
   assert.deepEqual(await menu('task-later'), ['Open chat', 'Run history', 'Pause', 'Edit', '!Delete']);
 });
 
+// The round of the scheduler, or its retry, may be asking a task when Run now is pressed: the server then answers that
+// it started, writes nothing, and the run that is going on says how it ended (api/lib/tasks.js). GET /tasks shows that
+// run by its mark (running) until then.
+const toastNow = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
+
+test('Run now while the server runs the task already waits for that run, and then says how it went', async () => {
+  const before = Date.now() - 86400e3, at = Date.now() - 1000, plan = { web: false, nextRun: Date.now() + 86400e3 };
+  keep([task('task-inflight', 'In flight', { ...plan, lastRun: before, lastResult: 'error: Bad key.', running: { at, began: at, tries: 1 } })]);
+  await list();
+  await page.waitForSelector('#taskRun-task-inflight');
+  await page.route(/\/api\/tasks\/task-inflight\/run$/, r => r.fulfill({ status: 200, contentType: 'application/json', body: '{"started":true}' }), { times: 1 });
+  await page.click('#taskRun-task-inflight');
+  await sleep(2500);                                  // the page has asked for the list twice by now
+  assert.doesNotMatch(await toastNow(), /failed|Done|Still running/, 'the run of before is not how this run went');
+  assert.equal(await page.getAttribute('#taskRun-task-inflight', 'aria-disabled'), 'true');
+  keep([task('task-inflight', 'In flight', { ...plan, lastRun: at, lastResult: 'ok', runs: [{ at, took: 2400, in: 1, out: 1 }] })]);      // the run of the round ends well
+  await toast(/^Done\. The result is in the chat of the task\.$/);
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-inflight'); return !!b && !b.hasAttribute('aria-disabled'); });
+});
+
+test('while the server asks a run once more, the row says it tries again now, and Scheduled tasks is not marked', async () => {
+  // As GET /tasks gives it then: the planned moment is gone, and the mark of the run going on has its second try.
+  const at = Date.now() - 300000, plan = { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'error: Overloaded.' };
+  keep([task('task-retrying', 'Retrying', { ...plan, running: { at, began: Date.now() - 2000, tries: 2 }, runs: [{ at, took: 900, in: 0, out: 0, error: 'Overloaded.' }] })]);
+  await list();
+  await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+  assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\. Tries again now…$/);
+  await sleep(500);                                   // the mark is painted after the list is drawn
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  // The second try failed as well: now the last run failed for good, and the rail says so.
+  keep([task('task-retrying', 'Retrying', { ...plan, runs: [{ at, took: 1200, in: 0, out: 0, error: 'Overloaded.', tries: 2 }] })]);
+  await page.click('#tab-general'); await list();
+  await seen('the mark', () => !!document.querySelector('#tab-tasks .tab-mark'));
+  assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\.$/);
+});
+
 // The failures above that the tests made themselves are the only messages allowed: a server that answers 503, and a
 // save whose answer was lost on the way back.
 test('the page logged no errors', () => {

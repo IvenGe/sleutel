@@ -65,3 +65,13 @@ test('a task that fails for a moment and is asked once more puts no mark: it wai
   // The retry that failed as well: one line of the history, with both tries.
   assert.equal(runLine({ at: 1, took: 2000, in: 0, out: 0, error: 'Overloaded.', hand: true, tries: 2 }, 'Today at 13:00'), 'Today at 13:00 · 2 s · no tokens counted · failed: Overloaded. · by hand · 2 tries');
 });
+
+test('a task the server is running puts no mark: while its retry is asked, as while it waited, it may well go right', async () => {
+  const { failedFor } = await load();
+  // As GET /tasks gives it while the retry is asked: the planned moment is gone, the mark of a run going on is there.
+  const t = more => ({ id: 'x', repeat: 'daily', enabled: true, lastResult: 'error: Overloaded.', lastRun: 1767000000000, ...more });
+  assert.equal(failedFor([t({ running: { at: 1767000000000, began: 1767000300000, tries: 2 } })]), 0);
+  assert.equal(failedFor([t({ repeat: 'once', enabled: false, running: { at: 1767000000000, began: 1767000300000, tries: 2 } })]), 0);
+  assert.equal(failedFor([t({ running: { at: 1767086400000, began: 1767086400000, tries: 1 } })]), 0, 'a new run under way: the failure before it is not the last word yet');
+  assert.equal(failedFor([t({ running: null }), t({ running: 'x' }), t({})]), 3, 'what is no mark of a run counts as none');
+});
