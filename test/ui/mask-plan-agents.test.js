@@ -25,8 +25,18 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ---- what left the page ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
-const bodySys = b => typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The note for this message: what Sleutel adds after the person's words in the newest question of a request to Claude
+// (what the agents said, the step of a work plan, the canvas, passages of the project's files); the other services get it
+// in the instructions (sysOf).
+const LEAD = 'Notes from Sleutel for this message (the user did not write these):';
+const noteIn = b => { const u = [...(b.messages || b.input || [])].reverse().find(m => m.role === 'user'), c = u ? u.content : '';
+  const t = typeof c === 'string' ? c : (c || []).map(x => x.text || '').join('\n'), i = t.indexOf(LEAD); return i < 0 ? '' : t.slice(i); };
+const noteOf = r => noteIn(r.body);
+// What a request tells the model besides the conversation: its instructions and the note for this message.
+const toldAll = r => sysOf(r) + '\n' + noteOf(r), bodyTold = b => bodySys(b) + '\n' + noteIn(b);
+const bodySys = b => b.system ? [].concat(b.system).map(x => typeof x === 'string' ? x : x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
 // What a request was for. Nothing in a request says so; the first words of its system text tell them apart.
 const kind = r => { const s = sysOf(r); return /^You name conversations/.test(s) ? 'title' : /^You are the router/.test(s) ? 'router' : /^You shorten a chat/.test(s) ? 'summary' : /^List the personal names/.test(s) ? 'names'
   : /You plan work for a chat assistant/.test(s) ? 'plan' : /You are "[^"]+", one of \d+ AI agents/.test(s) ? 'agent' : r.stream ? 'chat' : 'second'; };
@@ -36,7 +46,7 @@ const raw = r => JSON.stringify(r.body);
 const leaks = (reqs, re) => [].concat(reqs).flatMap(r => { const m = new RegExp('.{0,40}(?:' + re.source + ').{0,40}', re.flags).exec(raw(r)); return m ? [`${r.provider}, ${kind(r)}: ${m[0]}`] : []; });
 const textOf = c => typeof c === 'string' ? c : (c || []).map(b => b.text || '').join('\n');
 const agentOf = r => (/You are "([^"]+)", one of/.exec(sysOf(r)) || [])[1] || '';
-const stepOf = r => +(/Do only step (\d+) now/.exec(sysOf(r)) || [])[1] || 0;
+const stepOf = r => +(/Do only step (\d+) now/.exec(toldAll(r)) || [])[1] || 0;      // Claude has the step in the note for this message
 const latest = r => r.said.split('Latest message:\n').pop();                         // the router also gets the conversation so far
 const asked = () => app.model.requests.map(r => stepOf(r) ? 'step ' + stepOf(r) : kind(r));
 
@@ -406,7 +416,7 @@ test('under the mask the agents of a discussion get placeholders too, and what t
   assert.match(await ui.reply(/The panel says/), /The panel says: mail jan@voorbeeld\.be\./);
   assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);
   assert.deepEqual(leaks(app.model.requests, /voorbeeld/), []);
-  assert.match(sysOf(sent('chat')[0]), /### Analyst, round 1\nI would mail ⟦EMAIL-1⟧\./);
+  assert.match(noteOf(sent('chat')[0]), /### Analyst, round 1\nI would mail ⟦EMAIL-1⟧\./);
   assert.deepEqual(await answer().locator('.step .step-body').evaluateAll(l => l.map(x => x.textContent)), Array(3).fill('I would mail jan@voorbeeld.be.'));
 });
 
@@ -471,9 +481,9 @@ test('in a discussion every agent answers in every round, and the final answer i
   for (const r of two) { assert.match(sysOf(r), /This is round 2 of 2\. What the panel said in the previous round:/); for (const who of PANEL) assert.ok(sysOf(r).includes(`### ${who}\n${who} thinks first.`), `${agentOf(r)} reads ${who}`); }
   // the final answer: streamed, with the whole discussion in its instructions
   assert.equal(final.said, 'Should we move the office?');
-  assert.match(sysOf(final), /Before you answer, a panel of AI agents \(Analyst, Critic, Pragmatist\) discussed the user's latest message\./);
-  for (const who of PANEL) { assert.ok(sysOf(final).includes(`### ${who}, round 1\n${who} thinks first.`)); assert.ok(sysOf(final).includes(`### ${who}, round 2\n${who} thinks again.`)); }
-  assert.match(sysOf(final), /Now write the final answer for the user\./);
+  assert.match(noteOf(final), /Before you answer, a panel of AI agents \(Analyst, Critic, Pragmatist\) discussed the user's latest message\./);
+  for (const who of PANEL) { assert.ok(noteOf(final).includes(`### ${who}, round 1\n${who} thinks first.`)); assert.ok(noteOf(final).includes(`### ${who}, round 2\n${who} thinks again.`)); }
+  assert.match(noteOf(final), /Now write the final answer for the user\./);
   // on the screen: the answer, and above it who said what
   assert.match(text, /^3 agents discussed in 2 rounds\n\nThe final answer\./);
   assert.deepEqual(await steps(), [...[1, 2].flatMap(() => PANEL.map(who => `${who} | Claude Sonnet 5 · Anthropic`)), 'Final answer | Claude Sonnet 5 · Anthropic']);
@@ -517,7 +527,7 @@ test('an agent that fails is passed over', async () => {
   assert.deepEqual(await states(), ['Answered', 'Could not answer', 'Answered', 'Answered', 'Could not answer', 'Answered', '']);
   assert.deepEqual(await answer().locator('.step.is-bad .step-body').allTextContents(), Array(2).fill("Anthropic's API had a problem. The other agents went on without it."));
   assert.equal(await head(), '3 agents discussed in 2 rounds, 1 could not answer');
-  const sys = sysOf(sent('chat')[0]);
+  const sys = noteOf(sent('chat')[0]);
   assert.match(sys, /### Analyst, round 2\nAnalyst thinks again\./); assert.match(sys, /### Pragmatist, round 1\nPragmatist thinks first\./);
   assert.doesNotMatch(sys, /### Critic/);
 });
@@ -530,7 +540,7 @@ test('when no agent answers, the reply is written without a discussion', async (
   assert.deepEqual(asked(), ['agent', 'agent', 'agent', 'chat']);                       // no second round after a first one without answers
   assert.equal(await head(), 'The agents could not answer');
   assert.deepEqual(await states(), ['Could not answer', 'Could not answer', 'Could not answer', '']);
-  assert.doesNotMatch(sysOf(sent('chat')[0]), /a panel of AI agents/);
+  assert.doesNotMatch(toldAll(sent('chat')[0]), /a panel of AI agents/);
 });
 
 test('the number of rounds is set in the menu', async () => {
@@ -589,7 +599,7 @@ test('an agent of your own is added, gets its own model, and takes part in the d
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.body.model}`).sort(), ['Analyst: claude-sonnet-5', 'Critic: claude-sonnet-5', 'Lawyer: claude-haiku-5-5', 'Pragmatist: claude-sonnet-5']);
   assert.match(sysOf(sent('agent').find(r => agentOf(r) === 'Lawyer')), /You are "Lawyer", one of 4 AI agents \(Analyst, Critic, Pragmatist, Lawyer\) on a panel[^\n]* Look at everything as a lawyer would\./);
   assert.equal((await steps())[3], 'Lawyer | Claude Haiku 5.5 · Anthropic');
-  assert.match(sysOf(sent('chat')[0]), /### Lawyer, round 1\nLawyer thinks first\./);
+  assert.match(noteOf(sent('chat')[0]), /### Lawyer, round 1\nLawyer thinks first\./);
 });
 
 // Remove this agent asks first; the answer is given here.
@@ -666,7 +676,7 @@ test('Mix AI services spreads the agents over the services you have a key for', 
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-sol', 'Pragmatist: deepseek, deepseek-flash']);
   assert.deepEqual(await steps(), ['Analyst | Claude Sonnet 5 · Anthropic', 'Critic | gpt-6-sol · OpenAI', 'Pragmatist | deepseek-flash · DeepSeek', 'Final answer | Claude Sonnet 5 · Anthropic']);
   assert.equal(sent('chat')[0].provider, 'anthropic');                                  // the final answer comes from the chat model
-  assert.match(sysOf(sent('chat')[0]), /### Critic, round 1\nCritic thinks first\./);
+  assert.match(noteOf(sent('chat')[0]), /### Critic, round 1\nCritic thinks first\./);
 });
 
 test('a service can be left out of the mix, or take part with a model you choose', async () => {
@@ -728,9 +738,11 @@ test('a big request becomes a work plan, and its steps are done one by one', asy
   assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
   const [plan] = sent('plan'), work = sent('chat');
   assert.equal(plan.stream, false); assert.equal(plan.said, 'Write a book in three chapters.');
-  assert.ok(sysOf(work[1]).includes('You are working through a work plan for the user, one step per reply.\nPlan: Three chapters\n1. Write chapter one (About the start) [done]\n2. Write chapter two [now]\n3. Write chapter three\n\nDo only step 2 now'));
-  assert.doesNotMatch(sysOf(work[1]), /This is the last step\./); assert.match(sysOf(work[2]), /This is the last step\./);
-  assert.deepEqual(work[1].body.messages.map(m => [m.role, textOf(m.content)]), [['user', 'Write a book in three chapters.'],
+  assert.ok(noteOf(work[1]).includes('You are working through a work plan for the user, one step per reply.\nPlan: Three chapters\n1. Write chapter one (About the start) [done]\n2. Write chapter two [now]\n3. Write chapter three\n\nDo only step 2 now'));
+  assert.doesNotMatch(noteOf(work[1]), /This is the last step\./); assert.match(noteOf(work[2]), /This is the last step\./);
+  // the questions as the person (or the plan) wrote them: the step's note goes after the last one (SEND step 4)
+  const asWritten = c => textOf(typeof c === 'string' ? c : c.filter(b => !String(b.text || '').startsWith(LEAD)));
+  assert.deepEqual(work[1].body.messages.map(m => [m.role, asWritten(m.content)]), [['user', 'Write a book in three chapters.'],
     ['assistant', '**Work plan: Three chapters**\n\n1. Write chapter one\n2. Write chapter two\n3. Write chapter three'],
     ['user', 'Step 1 of 3: Write chapter one\nAbout the start'], ['assistant', 'Result of step 1.'], ['user', 'Step 2 of 3: Write chapter two']]);
   // in the chat: the plan, then every step with its result. Next to it: the progress. (The plan is a numbered
@@ -791,7 +803,7 @@ test('with "Let me check the plan first" the plan waits until it is started, and
   assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
   const last = sent('chat')[1];
   assert.equal(last.said, 'Step 2 of 2: Write the epilogue\nA short ending');
-  assert.ok(sysOf(last).includes('Plan: A short book\n1. Write chapter one (About the start) [done]\n2. Write the epilogue (A short ending) [now]\n'));
+  assert.ok(noteOf(last).includes('Plan: A short book\n1. Write chapter one (About the start) [done]\n2. Write the epilogue (A short ending) [now]\n'));
 });
 
 test('a plan that is cancelled before it starts does nothing', async () => {
@@ -812,7 +824,7 @@ test('a small request, or one for which no plan comes back, is simply answered',
     await ui.say('say: Hello there.');
     await ui.reply(/Hello there\./);
     assert.deepEqual(asked(), ['plan', 'chat'], JSON.stringify(reply));
-    assert.doesNotMatch(sysOf(sent('chat')[0]), /work plan/);
+    assert.doesNotMatch(toldAll(sent('chat')[0]), /work plan/);
     assert.equal(await ui.page.locator('.msg-assistant').count(), 1);                   // no plan is left in the chat
     assert.equal(await panel().isHidden(), true);
   }
@@ -891,7 +903,7 @@ test('a step cut off at the length limit pauses the plan, and Continue asks for 
   app.model.script(planner());
   let cut = 0;      // the first request for step 2 is answered in the page, and does not reach the pretend models
   const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {}
-    if (cut || !b || !/Do only step 2 now/.test(bodySys(b))) return route.fallback();
+    if (cut || !b || !/Do only step 2 now/.test(bodyTold(b))) return route.fallback();
     cut++; return route.fulfill(stream(A.said('Half of step 2.', 'max_tokens'))); };
   await ui.page.route(MODEL, handler);
   try {
@@ -939,7 +951,7 @@ test('Retry under the reply of a step asks for that step again', async () => {
   assert.match(await ui.reply(/2\/2/), /^Result of step 3\./);
   assert.deepEqual(asked(), ['step 3']);
   assert.equal(app.model.requests[0].said, 'Step 3 of 3: Write chapter three');
-  assert.ok(sysOf(app.model.requests[0]).includes('3. Write chapter three [now]'));
+  assert.ok(noteOf(app.model.requests[0]).includes('3. Write chapter three [now]'));
   assert.equal(await planLine(), 'Three chapters · 3 of 3 done');
 });
 
@@ -983,7 +995,7 @@ test('steps changed in the editor are kept when a new copy of the chat came from
 test('the plan pauses after the step at hand when asked, and goes on with Keep going or Continue', async () => {
   await fresh({ set: { planMode: true } });
   app.model.script(planner());
-  const gate = await hold(b => /Do only step 1 now/.test(bodySys(b)));
+  const gate = await hold(b => /Do only step 1 now/.test(bodyTold(b)));
   await ui.say('Write a book in three chapters.');
   await until(() => gate.count() === 1, 'step 1 to be asked');
   assert.equal(await planLine(), 'Three chapters · 0 of 3 done');
@@ -1008,7 +1020,7 @@ test('the plan pauses after the step at hand when asked, and goes on with Keep g
 test('stopping the reply of a step pauses the plan with that step still to do, and Stop plan ends it', async () => {
   await fresh({ set: { planMode: true } });
   app.model.script(planner());
-  const gate = await hold(b => /Do only step 2 now/.test(bodySys(b)));
+  const gate = await hold(b => /Do only step 2 now/.test(bodyTold(b)));
   await ui.say('Write a book in three chapters.');
   await until(() => gate.count() === 1, 'step 2 to be asked');
   await ui.page.click('#send');
@@ -1071,7 +1083,7 @@ test('a paused plan is kept: it is on the server, and still there when the page 
 test('a finished step stays finished when the page is loaded again during the next one', async () => {
   await fresh({ set: { planMode: true } });
   app.model.script(planner());
-  const gate = await hold(b => /Do only step 3 now/.test(bodySys(b)));
+  const gate = await hold(b => /Do only step 3 now/.test(bodyTold(b)));
   await ui.say('Write a trilogy in three chapters.');
   await until(() => gate.count() === 1, 'step 3 to be asked');
   await ui.reload();
@@ -1141,7 +1153,10 @@ test('Compare models gives the same question to a second model and shows its ans
   const [first] = sent('chat'), [second] = sent('second');
   assert.equal(first.body.model, 'claude-sonnet-5'); assert.equal(second.body.model, 'claude-haiku-5-5');
   assert.equal(second.stream, false); assert.equal(second.body.max_tokens, 8000);
-  assert.equal(second.body.system, first.body.system); assert.deepEqual(second.body.messages, first.body.messages);      // the very same question
+  // the very same question: the instructions as text (the chat request sends them as a block, SEND step 4), the
+  // messages without the cache markers of the chat request
+  const unmarked = v => JSON.parse(JSON.stringify(v, (k, x) => k === 'cache_control' ? undefined : x));
+  assert.equal(sysOf(second), sysOf(first)); assert.deepEqual(second.body.messages, unmarked(first.body.messages));
   const cmp = answer().locator('.cmp');
   assert.equal(await cmp.locator('.cmp-head').innerText(), 'Same question, other model');
   assert.equal(await cmp.locator('.cmp-name').innerText(), 'Claude Haiku 5.5');

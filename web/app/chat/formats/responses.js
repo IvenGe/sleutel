@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the parts of both in their order.
 const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
@@ -27,7 +27,7 @@ function start(ctx) {
   if (ctx.searches) tools.push({ type: 'web_search' });
   ctx.connectors.forEach(c => tools.push({ type: 'mcp', server_label: c.name, server_url: c.url, require_approval: 'never', ...(c.token ? { authorization: c.token } : {}) }));
   ctx.tools.forEach(t => tools.push({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
-  const body = { model: ctx.model, stream: true, store: false, input: ctx.mask(inputOf(ctx.messages)), tools, ...(ctx.system ? { instructions: ctx.system } : {}) };
+  const body = { model: ctx.model, stream: true, store: false, input: ctx.mask(withTurn(inputOf(ctx.messages), ctx.turn, 'input_text')), tools, ...(ctx.system ? { instructions: ctx.system } : {}) };
   const byId = {};                                   // the id of an output item -> its step
   let wanted = [];                                   // the function calls of this round: { call_id, name, arguments, st }
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
@@ -94,4 +94,5 @@ function ask(q) {
   };
 }
 
-export const responses = { id: 'responses', start, ask };
+// noteApart: false, the note for this message goes in the instructions (index.js); given as ctx.turn, it goes with the question.
+export const responses = { id: 'responses', start, ask, noteApart: false };

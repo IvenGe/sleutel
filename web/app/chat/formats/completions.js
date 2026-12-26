@@ -1,7 +1,7 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, parseArgs, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, same, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one: two questions as one list of parts (a text alone becomes a part of its own,
 // so that each question keeps its own part and the last one stays the last part), two replies as one text.
@@ -33,7 +33,7 @@ function variants(effort) {
 
 function start(ctx) {
   const { reply, provider } = ctx;
-  const body = { model: ctx.model, stream: true, stream_options: { include_usage: true }, messages: [...(ctx.system ? [{ role: 'system', content: ctx.system }] : []), ...ctx.mask(messagesOf(ctx.messages, provider))] };
+  const body = { model: ctx.model, stream: true, stream_options: { include_usage: true }, messages: [...(ctx.system ? [{ role: 'system', content: ctx.system }] : []), ...ctx.mask(withTurn(messagesOf(ctx.messages, provider), ctx.turn))] };
   if (ctx.tools.length) body.tools = ctx.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
   let wanted = [];                                   // the tool calls of this round, as they arrive: { id, name, args, st }
   let thought = '';                                  // the thinking of this round
@@ -98,4 +98,5 @@ function ask(q) {
 }
 
 // Its name is "chat": under that name the page remembers which form of a request a model accepted.
-export const completions = { id: 'chat', start, ask };
+// noteApart: false, the note for this message goes in the instructions (index.js); given as ctx.turn, it goes with the question.
+export const completions = { id: 'chat', start, ask, noteApart: false };

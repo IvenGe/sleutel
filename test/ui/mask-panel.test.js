@@ -22,8 +22,10 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ---- what left the page ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
-const bodySys = b => typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+// The instructions of a request; a request to Claude for a reply sends them as text blocks (with a cache marker).
+const blocksText = s => Array.isArray(s) ? s.map(b => b.text || '').join('\n') : s;
+const sysOf = r => r.format === 'anthropic' ? blocksText(r.body.system || '') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+const bodySys = b => b.system ? blocksText(b.system) : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
 const kind = r => { const s = sysOf(r); return /^You name conversations/.test(s) ? 'title' : /^List the personal names/.test(s) ? 'names' : r.stream ? 'chat' : 'second'; };
 const sent = what => app.model.requests.filter(r => kind(r) === what);
 const raw = r => JSON.stringify(r.body);
@@ -861,6 +863,29 @@ test('the instructions of a reply are shown once the send.js line is merged', as
   assert.deepEqual(r.parts.slice(1), messagesOf(last));
   assert.ok(!r.notes.includes('The instructions that went with it are not shown here.'));
   assert.doesNotMatch(r.text, /Numonix|voorbeeld/);
+  await close();
+});
+
+// The note for this message (here the step of a work plan) goes to Claude with the newest question, after the person's
+// words (SEND step 4): the panel shows it there, as it went, and the instructions without it.
+test('What the model received shows the note for this message in the last message, as it went', async () => {
+  await fresh({ set: { planMode: true, mask: { words: ['Numonix'] } } });
+  app.model.script(r => !r.stream && /You plan work for a chat assistant/.test(sysOf(r)) ? { text: '{"title":"Mails for ⟦NAME-1⟧","steps":[{"title":"Write to ⟦NAME-1⟧"},{"title":"Check the tone"}]}' } : r.stream ? { text: 'Done.' } : null);
+  await ui.say('Write two mails to Numonix.');
+  await ui.page.waitForFunction(() => /2 of 2 done$/.test((document.querySelector('#planPanel .plan-sub') || {}).textContent || ''), null, { timeout: 30000 });
+  await ui.reply();
+  const last = sent('chat').pop();
+  await openHidden();
+  const r = await openReceived();
+  assert.deepEqual(r.parts[0], ['Instructions', sysOf(last)]);
+  assert.doesNotMatch(r.parts[0][1], /Do only step/);
+  const [role, text] = r.parts[r.parts.length - 1];
+  assert.equal(role, 'User');
+  assert.ok(text.startsWith('Step 2 of 2: Check the tone\n\nNotes from Sleutel for this message (the user did not write these):\n\n'), text.slice(0, 200));
+  assert.match(text, /Plan: Mails for ⟦NAME-1⟧\n1\. Write to ⟦NAME-1⟧ \[done\]\n2\. Check the tone \[now\]/);
+  assert.match(text, /Do only step 2 now/);
+  assert.deepEqual(r.parts.slice(1), messagesOf(last));
+  assert.doesNotMatch(r.text, /Numonix/);
   await close();
 });
 

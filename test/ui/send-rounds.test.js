@@ -253,7 +253,7 @@ const PAUSED = 'The service paused this reply again after Sleutel had asked it t
 const parts = n => Array.from({ length: n }, (_, i) => 'part' + i).join(' ');
 const shown = () => page.locator('#thread .msg-assistant');
 const atPart3 = () => page.waitForFunction(() => /part3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
-const told = q => { const b = q.body || {}; return typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || ''; };
+const told = q => { const b = q.body || {}; return typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || ''; };
 
 test('a reply stopped halfway can be continued', async () => {
   app.model.script(q => q.stream && q.said === CONTINUE ? { text: ' and the rest of it.' } : null);
@@ -281,7 +281,8 @@ test('a reply stopped halfway can be continued', async () => {
   assert.equal(sent.length, 1);
   const msgs = sent[0].body.messages;
   assert.deepEqual(msgs.map(m => m.role), ['user', 'assistant', 'user']);
-  assert.deepEqual(msgs.slice(1), [{ role: 'assistant', content: [{ type: 'text', text: partial }] }, { role: 'user', content: [{ type: 'text', text: CONTINUE }] }]);
+  // The question carries the cache marker: the request before it went a moment ago (SEND step 4).
+  assert.deepEqual(msgs.slice(1), [{ role: 'assistant', content: [{ type: 'text', text: partial }] }, { role: 'user', content: [{ type: 'text', text: CONTINUE, cache_control: { type: 'ephemeral' } }] }]);
   // Continue and Retry stand under the last reply only; the reply before it still says it was stopped.
   assert.equal(await shown().count(), 2);
   assert.equal(await shown().first().getByRole('button', { name: 'Continue' }).count(), 0);

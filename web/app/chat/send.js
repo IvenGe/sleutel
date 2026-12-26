@@ -16,6 +16,7 @@ import { modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
+import { TURN_LEAD } from './formats/shared.js';
 import { busyOf, busyWait, pause, PATIENCE, readEvents, silence } from './stream.js';
 import { ownTexts, systemText } from './system.js';
 import { CONTINUE_TEXT } from './cutoff.js';
@@ -48,6 +49,9 @@ const noModelText = p => PROVIDERS[p] && !PROVIDERS[p].onDevice
 // halfway still has the question, the files that went with it and the reply so far, which then says it was
 // interrupted. Under the privacy mask the reply holds placeholders until it ends: what is kept of it is keptAs.
 const keepSoFar = chat => { if (app.chats.includes(chat)) writeChatsLocal(); };
+// When each chat's last request for a reply was answered, by chat id, in this page only: a service that caches the
+// beginning of a request (Anthropic) is told how long ago that was (ctx.since), as its next request may read it.
+const askedAt = new Map();
 // A reply as it is stored while it is written, by keepSoFar or by any other save meanwhile. Under the privacy mask its
 // texts get the real values in the places of the placeholders, as its end gives them (runAssistant), and lose the start
 // of a placeholder that is still coming.
@@ -301,14 +305,27 @@ export async function runAssistant(chat, opts = {}) {
     } catch (e) { if (fetchSt) fetchSt.label = 'Could not fetch the attached files from the Sleutel server'; throw e; }
     finally { clearTimeout(slowFetch); if (fetchSt) { fetchSt.done = true; queue(); } }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
-    let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
+    const own = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
+    const canvas = chat.canvas && chat.canvas.open ? canvasNote(chat) : '';
+    let sys = own;
     if (councilNote) sys = [sys, councilNote].filter(Boolean).join('\n\n');
     if (opts.planNote) sys = [sys, opts.planNote].filter(Boolean).join('\n\n');
-    if (chat.canvas && chat.canvas.open) sys = [sys, canvasNote(chat)].filter(Boolean).join('\n\n');
+    if (canvas) sys = [sys, canvas].filter(Boolean).join('\n\n');
     const kbNote = await knowledgeNote(chat, history, step, queue, prov, controller.signal); if (kbNote) sys = [sys, kbNote].join('\n\n');
-    if (S.memory.on && !chat.private && !opts.planNote) sys = [sys, MEMORY_HINT].join('\n\n');
+    const memory = S.memory.on && !chat.private && !opts.planNote;
+    if (memory) sys = [sys, MEMORY_HINT].join('\n\n');
     if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
-    if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
+    // The note for this message: what the agents said, the step of the work plan, the canvas and the passages of the
+    // project's files change with every message. For a service that caches the beginning of a request (a format with
+    // noteApart: Claude) they go with the question, after the person's words (ctx.turn), so that the instructions stay
+    // the same from turn to turn; the others have them in the instructions, as before. Compare gets them so either way.
+    const notes = [councilNote, opts.planNote, canvas, kbNote].filter(Boolean);
+    let turn = '';
+    if (notes.length && formatFor(PROVIDERS[prov], { searches: web ? 1 : 0, connectors: conns }).noteApart) {
+      turn = [TURN_LEAD, ...notes].join('\n\n'); sys = memory ? [own, MEMORY_HINT].join('\n\n') : own;
+    }
+    // Under the mask the note is masked with the question it goes with (ctx.mask); it is counted here, with the instructions.
+    if (maskOn(chat, prov)) { sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n'); if (turn) maskText(chat, turn); }
     // The computers this reply may run commands on, with what the model is told of them and its tool, as they are
     // switched on now (sandbox/tool.js sandboxOffer, masked there under the privacy mask); the reply keeps which.
     const offer = computer ? await sandboxOffer(chat, prov) : null;
@@ -351,9 +368,12 @@ export async function runAssistant(chat, opts = {}) {
     if (sayMask) { sayMask(maskCount(chat), connectors.length); queue(); }
     await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
+    // A format that turns out to keep the note in its instructions gets it there (no service of today does).
+    if (turn && !format.noteApart) { sys = [sys, maskOn(chat, prov) ? maskText(chat, turn) : turn].join('\n\n'); turn = ''; }
+    const since = askedAt.has(chat.id) ? Date.now() - askedAt.get(chat.id) : Infinity;
     const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
       // What the model received is noted for the panel of what the chat hides (features/mask.js openMaskPanel), as sent.
-      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, turn, since, searches, connectors, tools, maxTokens: S.maxTokens, reply });
     let wire = startWire();
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     let tries = wire.variants(effort);
@@ -364,7 +384,7 @@ export async function runAssistant(chat, opts = {}) {
     const open = async (signal, dog) => {
       for (;; vi++) {
         const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal });
-        if (res.ok) return res;
+        if (res.ok) { askedAt.set(chat.id, Date.now()); return res; }
         const err = await apiError(res, prov);
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.

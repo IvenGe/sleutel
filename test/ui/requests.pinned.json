@@ -4,6 +4,7 @@
  "15650800e2": "List the personal names, company and organisation names, street addresses and usernames that appear in the text. Reply with a JSON array of strings, nothing else. Reply [] when there are none. Do not list common words, places, products or technologies. List every form in which a name appears, also a first name or surname on its own.",
  "1b93221c7c": "Running code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as \"<name>.txt\"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.\n\nThis chat app saves files for the user. When you write a file (code, a web page, data, a document), put the complete file in one fenced code block and write the file name after the language on the opening fence, for example: ```python app.py\n\nThe app also builds real Word (.docx), PDF (.pdf), PowerPoint (.pptx) and Excel (.xlsx) files from what you write. When the user asks for one of these, never say you cannot create it and do not suggest Pandoc, copy-pasting or online converters. Write the full content in Markdown inside one fenced code block that opens with four backticks and ends with the wanted file name, for example: ````markdown report.docx or ````markdown report.pdf (four backticks keep code blocks inside the document intact). The app turns the block into that file with a Download button. Headings, lists, tables, bold, italics and links carry over.\n- For .pptx: start with one '# ' heading for the title slide, then begin every slide with a '## ' heading; keep to a few short bullets per slide.\n- For .xlsx: either write CSV in a block opened with ```csv name.xlsx, or for several sheets write Markdown with a '## Sheet name' heading followed by one table per sheet. Cells may hold formulas such as =SUM(B2:B9).\nAdd at most one short sentence outside the block.\n\nThis app also shows pictures live and lets the user download them. Use them whenever a picture explains better than text:\n- Diagrams, schemas, architecture or network drawings, flowcharts, org charts, process maps, timelines, mind maps, infographics, comparison tables with styling, dashboards and posters: write ONE complete, self-contained HTML page in a block opened with ```html name.html. Use inline CSS and inline SVG (boxes, rounded rectangles, SVG arrows with labels via <marker>, icons drawn in SVG). It is shown as a live picture that the user can open full screen and download as HTML or PNG. Design it well: a title and short subtitle, a legend when colours or line styles mean something, consistent colours, good contrast, readable font sizes (at least 13px), enough spacing, nothing overlapping. A dark or light theme is fine. Google Fonts may be used. Scripts may only come from cdnjs.cloudflare.com or cdn.jsdelivr.net (for example Chart.js, D3, Mermaid); external images, fetch and other sites are blocked, so draw everything yourself.\n- Charts and graphs: an HTML page with Chart.js from cdnjs.cloudflare.com, or a hand-drawn SVG chart.\n- Simple flowcharts, sequence, class, state, Gantt or ER diagrams may also be written in a ```mermaid block.\n- Presentations with designed slides: an HTML page in ```html name.html where every slide is a <section class=\"slide\"> of exactly 1280px by 720px (set width and height on .slide, overflow hidden, slides stacked vertically with a small gap). Slides may contain SVG diagrams and charts. The user can download them as PowerPoint, PDF or PNG pictures. Plain text decks can still use the Markdown .pptx format described above.\n- Photos, illustrations, drawings, logos, icons and other images: write a detailed visual description in English in a block opened with ```image (one block per picture). Put \"size: wide\", \"size: square\" or \"size: tall\" on the first line when the shape matters. The app creates the picture with the user's image model. Never say you cannot create images, and never write an image description as plain text instead.\nWrite at most one sentence outside such blocks unless the user asks for an explanation.\n\nYou are \"Critic\", one of 3 AI agents (Analyst, Critic, Pragmatist) on a panel that discusses the user's latest message before one final answer is written for the user. Be a sharp but fair critic. Look for errors, weak assumptions, missing cases and risks, in the question and in the other answers. Point them out concretely and say how to fix them.\n\nGive your own answer to the user's latest message. Be concise: at most about 250 words.",
  "1fe2ad4031": "Conversation:\nUser: say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 runs to the sea and is 189 km long. River 28 runs to the sea and is 196 km long. River 29 runs to the sea and is 203 km long. River 30 runs to the sea and is 210 km long. River 31 runs to the sea and is 217 km long. River 32 runs to the sea and is 224 km long. River 33 runs to the sea and is 231 km long. River 34 runs to the sea and is 238 km long. River 35 runs to the sea and is 245 km long. River 36 runs to the sea and is 252 km long. River 37 runs to the sea and is 259 km long. River 38 runs to the sea and is 266 km long. River 39 runs to the sea and is 273 km long. River 40 runs to the sea and is 280 km long. River 41 runs to the sea and is 287 km long. River 42 runs to the sea and is 294 km long. River 43 runs to the sea and is 301 km long. River 44 runs to the sea and is 308 km long. River 45 runs to the sea and is 315 km long. River 46 runs to the sea and is 322 km long. River 47 runs to the sea and is 329 km long. River 48 runs to the sea and is 336 km long. River 49 runs to the sea and is 343 km long. River 50 runs to the sea and is 350 km long. River 51 runs to the sea and is 357 km long. River 52 runs to the sea and is 364 km long. River 53 runs to the sea and is 371 km long. River 54 runs to the sea and is 378 km long. River 55 runs to the sea and is 385 km long. River 56 runs to the sea and is 392 km long. River 57 runs to the sea and is 399 km long. River 58 runs to the sea and is 406 km long. River 59 runs to the sea and is 413 km long.",
+ "238172576a": "Notes from Sleutel for this message (the user did not write these):\n\nBefore you answer, a panel of AI agents (Analyst, Critic, Pragmatist) discussed the user's latest message. Their discussion:\n\n### Analyst, round 1\nWhat do you think?\n\n### Critic, round 1\nWhat do you think?\n\n### Pragmatist, round 1\nWhat do you think?\n\nNow write the final answer for the user. Build on the strongest points, fix the errors the panel found, and where the agents disagree, say briefly which view you follow and why. Answer the user directly; mention the panel only where it helps.",
  "28552a9c34": "say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 runs to the sea and is 189 km long. River 28 runs to the sea and is 196 km long. River 29 runs to the sea and is 203 km long. River 30 runs to the sea and is 210 km long. River 31 runs to the sea and is 217 km long. River 32 runs to the sea and is 224 km long. River 33 runs to the sea and is 231 km long. River 34 runs to the sea and is 238 km long. River 35 runs to the sea and is 245 km long. River 36 runs to the sea and is 252 km long. River 37 runs to the sea and is 259 km long. River 38 runs to the sea and is 266 km long. River 39 runs to the sea and is 273 km long. River 40 runs to the sea and is 280 km long. River 41 runs to the sea and is 287 km long. River 42 runs to the sea and is 294 km long. River 43 runs to the sea and is 301 km long. River 44 runs to the sea and is 308 km long. River 45 runs to the sea and is 315 km long. River 46 runs to the sea and is 322 km long. River 47 runs to the sea and is 329 km long. River 48 runs to the sea and is 336 km long. River 49 runs to the sea and is 343 km long. River 50 runs to the sea and is 350 km long. River 51 runs to the sea and is 357 km long. River 52 runs to the sea and is 364 km long. River 53 runs to the sea and is 371 km long. River 54 runs to the sea and is 378 km long. River 55 runs to the sea and is 385 km long. River 56 runs to the sea and is 392 km long. River 57 runs to the sea and is 399 km long. River 58 runs to the sea and is 406 km long. River 59 runs to the sea and is 413 km long.",
  "2fc3eed4df": "Today is «date».\n\nConversation so far:\nUser: say: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 2\nAssistant: River 0 runs to the sea and is 0 km long. River 1 runs to the sea and is 7 km long. River 2 runs to the sea and is 14 km long. River 3 runs to the sea and is 21 km long. River 4 runs to the sea and is 28 km long. River 5 runs to the sea and is 35 km long. River 6 runs to the sea and is 42 km long. River 7 runs to the sea and is 49 km long. River 8 runs to the sea and is 56 km long. River 9 runs to the sea and is 63 km long. River 10 runs to the sea and is 70 km long. River 11 runs to the sea and is 77 km long. River 12 runs to the sea and is 84 km long. River 13 runs to the sea and is 91 km long. River 14 runs to the sea and is 98 km long. River 15 runs to the sea and is 105 km long. River 16 runs to the sea and is 112 km long. River 17 runs to the sea and is 119 km long. River 18 runs to the sea and is 126 km long. River 19 runs to the sea and is 133 km long. River 20 runs to the sea and is 140 km long. River 21 runs to the sea and is 147 km long. River 22 runs to the sea and is 154 km long. River 23 runs to the sea and is 161 km long. River 24 runs to the sea and is 168 km long. River 25 runs to the sea and is 175 km long. River 26 runs to the sea and is 182 km long. River 27 run\nUser: say: Which of those rivers is the longest?\nAssistant: Which of those rivers is the longest?\n\nLatest message:\nUser: say: And the shortest?",
  "38f75e71c4": "Keep the answer as short as completeness allows. No preamble, no repeating the question, no closing offers.\n\nMemory: when the user tells you a lasting fact about themselves, their work, their situation or their preferences that will help in future chats, or asks you to remember something, add at the very end of your reply a block like this:\n```memory\n- one short fact per line, written about the user in the third person\n```\nOnly new and lasting facts, at most five lines; never passwords, keys, codes or one-off details; usually there is nothing to remember and then you add no block. When the user asks you to forget something, add a block ```forget with the facts to drop, written as they were remembered, at most five lines as well.",
@@ -31,7 +32,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -57,14 +58,14 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
    "messages": [
     {"role":"user","content":[{"type":"text","text":"say: Hello from the test."}]},
     {"role":"assistant","content":[{"type":"text","text":"Hello from the test."}]},
-    {"role":"user","content":[{"type":"text","text":"say: And once more."}]}
+    {"role":"user","content":[{"type":"text","text":"say: And once more.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -77,7 +78,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -90,14 +91,14 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
    "messages": [
     {"role":"user","content":[{"type":"text","text":"think: The answer is 42."}]},
     {"role":"assistant","content":[{"type":"text","text":"The answer is 42."}]},
-    {"role":"user","content":[{"type":"text","text":"say: Thanks."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Thanks.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -110,7 +111,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"low"},
    "max_tokens": 10192,
@@ -123,7 +124,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -136,7 +137,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"high"},
    "max_tokens": 24192,
@@ -149,7 +150,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"xhigh"},
    "max_tokens": 40192,
@@ -162,7 +163,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"max"},
    "max_tokens": 56192,
@@ -178,7 +179,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -215,7 +216,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -244,7 +245,7 @@
      ]
     },
     {"role":"assistant","content":[{"type":"text","text":"Got them."}]},
-    {"role":"user","content":[{"type":"text","text":"say: And again."}]}
+    {"role":"user","content":[{"type":"text","text":"say: And again.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -257,7 +258,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -287,7 +288,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
@@ -304,7 +305,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text f7759dbca5»",
+   "system": [{"type":"text","text":"«text f7759dbca5»","cache_control":{"type":"ephemeral"}}],
    "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":20}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
@@ -327,7 +328,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "tools": [{"type":"mcp_toolset","mcp_server_name":"github"},{"type":"mcp_toolset","mcp_server_name":"notes"}],
    "mcp_servers": [
     {"type":"url","url":"https://mcp.example.com/mcp","name":"github","authorization_token":"secret-token"},
@@ -354,7 +355,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {"type":"web_search_20250305","name":"web_search","max_uses":5},
     {"type":"mcp_toolset","mcp_server_name":"github"},
@@ -370,7 +371,7 @@
    "messages": [
     {"role":"user","content":[{"type":"text","text":"say: With connectors."}]},
     {"role":"assistant","content":[{"type":"text","text":"With connectors."}]},
-    {"role":"user","content":[{"type":"text","text":"say: And with web search."}]}
+    {"role":"user","content":[{"type":"text","text":"say: And with web search.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -384,7 +385,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"xhigh"},
     "max_tokens": 40192,
@@ -397,7 +398,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"high"},
     "max_tokens": 24192,
@@ -410,7 +411,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "output_config": {"effort":"high"},
     "max_tokens": 8192,
     "messages": [{"role":"user","content":[{"type":"text","text":"say: Simpler then."}]}]
@@ -428,13 +429,13 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "output_config": {"effort":"high"},
    "max_tokens": 8192,
    "messages": [
     {"role":"user","content":[{"type":"text","text":"say: Simpler then."}]},
     {"role":"assistant","content":[{"type":"text","text":"Simpler then."}]},
-    {"role":"user","content":[{"type":"text","text":"say: And now."}]}
+    {"role":"user","content":[{"type":"text","text":"say: And now.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -448,7 +449,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"max"},
     "max_tokens": 56192,
@@ -461,7 +462,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"high"},
     "max_tokens": 24192,
@@ -474,7 +475,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "output_config": {"effort":"high"},
     "max_tokens": 8192,
     "messages": [{"role":"user","content":[{"type":"text","text":"say: Never."}]}]
@@ -486,7 +487,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "max_tokens": 8192,
     "messages": [{"role":"user","content":[{"type":"text","text":"say: Never."}]}]
    }
@@ -504,7 +505,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"xhigh"},
@@ -518,7 +519,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"high"},
@@ -532,7 +533,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "output_config": {"effort":"high"},
     "max_tokens": 8192,
@@ -551,14 +552,14 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
    "output_config": {"effort":"high"},
    "max_tokens": 8192,
    "messages": [
     {"role":"user","content":[{"type":"text","text":"say: Simpler then."}]},
     {"role":"assistant","content":[{"type":"text","text":"Simpler then."}]},
-    {"role":"user","content":[{"type":"text","text":"say: And now."}]}
+    {"role":"user","content":[{"type":"text","text":"say: And now.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -572,7 +573,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"max"},
@@ -586,7 +587,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "thinking": {"type":"adaptive","display":"summarized"},
     "output_config": {"effort":"high"},
@@ -600,7 +601,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "output_config": {"effort":"high"},
     "max_tokens": 8192,
@@ -613,7 +614,7 @@
    "body": {
     "model": "claude-sonnet-5",
     "stream": true,
-    "system": "«text 4ea9ff8b68»",
+    "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
     "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
     "max_tokens": 8192,
     "messages": [{"role":"user","content":[{"type":"text","text":"say: Never."}]}]
@@ -628,7 +629,7 @@
  {
   "model": "claude-sonnet-5",
   "stream": true,
-  "system": "«text 4ea9ff8b68»",
+  "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
   "thinking": {"type":"adaptive","display":"summarized"},
   "output_config": {"effort":"medium"},
   "max_tokens": 14192,
@@ -637,7 +638,7 @@
  {
   "model": "claude-sonnet-5",
   "stream": true,
-  "system": "«text 4ea9ff8b68»",
+  "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
   "thinking": {"type":"adaptive","display":"summarized"},
   "output_config": {"effort":"medium"},
   "max_tokens": 14192,
@@ -646,7 +647,7 @@
  {
   "model": "claude-sonnet-5",
   "stream": true,
-  "system": "«text 4ea9ff8b68»",
+  "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
   "thinking": {"type":"adaptive","display":"summarized"},
   "output_config": {"effort":"medium"},
   "max_tokens": 14192,
@@ -655,7 +656,7 @@
  {
   "model": "claude-sonnet-5",
   "stream": true,
-  "system": "«text 4ea9ff8b68»",
+  "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
   "output_config": {"effort":"medium"},
   "max_tokens": 8192,
   "messages": [{"role":"user","content":[{"type":"text","text":"say: One."},{"type":"text","text":"say: Two."},{"type":"text","text":"say: Three."}]}]
@@ -669,7 +670,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -692,14 +693,14 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
    "messages": [
     {"role":"user","content":[{"type":"text","text":"stop me"}]},
     {"role":"assistant","content":[{"type":"text","text":"«what was written when the reply was stopped»"}]},
-    {"role":"user","content":[{"type":"text","text":"say: Go on."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Go on.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -712,7 +713,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -739,7 +740,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -760,7 +761,17 @@
    "messages": [
     {"role":"user","content":[{"type":"text","text":"run: echo one"}]},
     {"role":"assistant","content":[{"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo one","timeout_seconds":60}}]},
-    {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\none\n\n--- stderr ---\n"}]}
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_«1»",
+       "content": "exit code: 0\n--- stdout ---\none\n\n--- stderr ---\n",
+       "cache_control": {"type":"ephemeral"}
+      }
+     ]
+    }
    ]
   }
  }
@@ -773,7 +784,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -794,7 +805,7 @@
    "messages": [
     {"role":"user","content":[{"type":"text","text":"run: echo one"}]},
     {"role":"assistant","content":[{"type":"text","text":"Result: exit code: 0\n--- stdout ---\none\n\n--- stderr ---\n"}]},
-    {"role":"user","content":[{"type":"text","text":"run2: echo two ;; echo three >&2; exit 3"}]}
+    {"role":"user","content":[{"type":"text","text":"run2: echo two ;; echo three >&2; exit 3","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  },
@@ -804,7 +815,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -837,7 +848,12 @@
      "role": "user",
      "content": [
       {"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\ntwo\n\n--- stderr ---\n"},
-      {"type":"tool_result","tool_use_id":"toolu_«2»","content":"exit code: 3\n--- stdout ---\n\n--- stderr ---\nthree\n"}
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_«2»",
+       "content": "exit code: 3\n--- stdout ---\n\n--- stderr ---\nthree\n",
+       "cache_control": {"type":"ephemeral"}
+      }
      ]
     }
    ]
@@ -852,7 +868,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -883,7 +899,7 @@
       }
      ]
     },
-    {"role":"user","content":[{"type":"text","text":"two rounds"}]}
+    {"role":"user","content":[{"type":"text","text":"two rounds","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  },
@@ -893,7 +909,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -933,7 +949,17 @@
       {"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo first","timeout_seconds":60}}
      ]
     },
-    {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nfirst\n\n--- stderr ---\n"}]}
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_«1»",
+       "content": "exit code: 0\n--- stdout ---\nfirst\n\n--- stderr ---\n",
+       "cache_control": {"type":"ephemeral"}
+      }
+     ]
+    }
    ]
   }
  },
@@ -943,7 +969,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -985,7 +1011,17 @@
     },
     {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nfirst\n\n--- stderr ---\n"}]},
     {"role":"assistant","content":[{"type":"tool_use","id":"toolu_«2»","name":"run_command","input":{"command":"echo second","timeout_seconds":60}}]},
-    {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_«2»","content":"exit code: 0\n--- stdout ---\nsecond\n\n--- stderr ---\n"}]}
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_«2»",
+       "content": "exit code: 0\n--- stdout ---\nsecond\n\n--- stderr ---\n",
+       "cache_control": {"type":"ephemeral"}
+      }
+     ]
+    }
    ]
   }
  }
@@ -998,7 +1034,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {
      "name": "run_command",
@@ -1031,7 +1067,7 @@
     },
     {"role":"user","content":[{"type":"text","text":"two rounds"}]},
     {"role":"assistant","content":[{"type":"text","text":"Let me check.\n\nBoth commands ran."}]},
-    {"role":"user","content":[{"type":"text","text":"say: Thanks."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Thanks.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -1044,7 +1080,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {"type":"web_search_20250305","name":"web_search","max_uses":5},
     {
@@ -1072,7 +1108,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text d75ea18bf6»",
+   "system": [{"type":"text","text":"«text d75ea18bf6»","cache_control":{"type":"ephemeral"}}],
    "tools": [
     {"type":"web_search_20250305","name":"web_search","max_uses":5},
     {
@@ -1100,7 +1136,17 @@
       {"type":"tool_use","id":"toolu_«1»","name":"run_command","input":{"command":"echo both","timeout_seconds":60}}
      ]
     },
-    {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_«1»","content":"exit code: 0\n--- stdout ---\nboth\n\n--- stderr ---\n"}]}
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_«1»",
+       "content": "exit code: 0\n--- stdout ---\nboth\n\n--- stderr ---\n",
+       "cache_control": {"type":"ephemeral"}
+      }
+     ]
+    }
    ]
   }
  }
@@ -1123,7 +1169,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -1169,11 +1215,11 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 0a96dd6981»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
-   "messages": [{"role":"user","content":[{"type":"text","text":"say: What do you think?"}]}]
+   "messages": [{"role":"user","content":[{"type":"text","text":"say: What do you think?"},{"type":"text","text":"«text 238172576a»"}]}]
   }
  }
 ],
@@ -3944,7 +3990,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -3980,7 +4026,7 @@
   "body": {
    "model": "claude-haiku-5-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "tools": [{"type":"web_search_20250305","name":"web_search","max_uses":5}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"low"},
@@ -4044,7 +4090,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4053,7 +4099,7 @@
     {"role":"assistant","content":[{"type":"text","text":"Found it: the answer about the news of today."}]},
     {"role":"user","content":[{"type":"text","text":"say: Hello again."}]},
     {"role":"assistant","content":[{"type":"text","text":"Hello again."}]},
-    {"role":"user","content":[{"type":"text","text":"say: Something hard."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Something hard.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -4077,7 +4123,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 4ea9ff8b68»",
+   "system": [{"type":"text","text":"«text 4ea9ff8b68»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4088,7 +4134,7 @@
     {"role":"assistant","content":[{"type":"text","text":"Hello again."}]},
     {"role":"user","content":[{"type":"text","text":"say: Something hard."}]},
     {"role":"assistant","content":[{"type":"text","text":"Something hard."}]},
-    {"role":"user","content":[{"type":"text","text":"say: Something else."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Something else.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -4112,7 +4158,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 38f75e71c4»",
+   "system": [{"type":"text","text":"«text 38f75e71c4»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4150,7 +4196,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 38f75e71c4»",
+   "system": [{"type":"text","text":"«text 38f75e71c4»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4160,7 +4206,7 @@
      "content": [{"type":"text","text":"Notes on our conversation so far (shortened to save tokens):\nThe user asked for a long text about rivers and got one."}]
     },
     {"role":"assistant","content":[{"type":"text","text":"«text c0be09356d»"}]},
-    {"role":"user","content":[{"type":"text","text":"say: Which of those rivers is the longest?"}]}
+    {"role":"user","content":[{"type":"text","text":"say: Which of those rivers is the longest?","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -4195,7 +4241,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text 38f75e71c4»",
+   "system": [{"type":"text","text":"«text 38f75e71c4»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4205,7 +4251,7 @@
      "content": [{"type":"text","text":"Notes on our conversation so far (shortened to save tokens):\nThe user asked for a long text about rivers and got one."}]
     },
     {"role":"assistant","content":[{"type":"text","text":"Which of those rivers is the longest?"}]},
-    {"role":"user","content":[{"type":"text","text":"say: And the shortest?"}]}
+    {"role":"user","content":[{"type":"text","text":"say: And the shortest?","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }
@@ -4243,7 +4289,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text cdd1d81f01»",
+   "system": [{"type":"text","text":"«text cdd1d81f01»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4293,7 +4339,7 @@
   "body": {
    "model": "claude-sonnet-5",
    "stream": true,
-   "system": "«text cdd1d81f01»",
+   "system": [{"type":"text","text":"«text cdd1d81f01»","cache_control":{"type":"ephemeral"}}],
    "thinking": {"type":"adaptive","display":"summarized"},
    "output_config": {"effort":"medium"},
    "max_tokens": 14192,
@@ -4306,7 +4352,7 @@
      ]
     },
     {"role":"assistant","content":[{"type":"text","text":"⟦NAME-1⟧ of ⟦NAME-2⟧ (⟦EMAIL-1⟧) wrote this."}]},
-    {"role":"user","content":[{"type":"text","text":"say: Thank ⟦NAME-1⟧ for me."}]}
+    {"role":"user","content":[{"type":"text","text":"say: Thank ⟦NAME-1⟧ for me.","cache_control":{"type":"ephemeral"}}]}
    ]
   }
  }

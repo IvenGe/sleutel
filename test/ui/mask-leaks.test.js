@@ -21,7 +21,14 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ---- what left the page ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The note for this message: what Sleutel adds after the person's words in the newest question of a request to Claude
+// (what the agents said, the step of a work plan, the canvas, passages of the project's files); the other services get it
+// in the instructions (sysOf).
+const LEAD = 'Notes from Sleutel for this message (the user did not write these):';
+const noteOf = r => { const u = [...(r.body.messages || r.body.input || [])].reverse().find(m => m.role === 'user'), c = u ? u.content : '';
+  const t = typeof c === 'string' ? c : (c || []).map(b => b.text || '').join('\n'), i = t.indexOf(LEAD); return i < 0 ? '' : t.slice(i); };
 // What a request was for: the first words of its system text tell them apart.
 const kind = r => { const s = sysOf(r); return /^List the personal names/.test(s) ? 'names' : /^You edit a /.test(s) ? 'canvas' : r.stream ? 'chat' : 'other'; };
 const sent = what => app.model.requests.filter(r => kind(r) === what);
@@ -194,7 +201,7 @@ test('the name of a project without instructions is read for names before it goe
   });
   await ui.say('say: What does the agreement say about the house?');
   await ui.reply(/about the house/);
-  assert.match(sysOf(sent('chat')[0]), /the files of the project "Divorce of ⟦NAME-1⟧"/);
+  assert.match(noteOf(sent('chat')[0]), /the files of the project "Divorce of ⟦NAME-1⟧"/);      // Claude gets the passages with the question
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), []);
 });
 
@@ -207,7 +214,7 @@ test('the text of the canvas is read for names before it goes to a service, with
   app.model.requests.length = 0;
   await ui.say('say: Is the letter polite?');
   await ui.reply(/polite/);
-  assert.match(sysOf(sent('chat')[0]), /<canvas>\nDear ⟦NAME-1⟧,/);
+  assert.match(noteOf(sent('chat')[0]), /<canvas>\nDear ⟦NAME-1⟧,/);      // Claude gets the canvas with the question
   assert.deepEqual(leaks(away(), /Sofie|Janssens/), [], 'the question about the canvas');
   app.model.requests.length = 0;
   await ui.page.fill('.cv-foot textarea', 'Make it shorter.');

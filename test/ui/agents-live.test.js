@@ -20,8 +20,13 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ---- what left the page ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
-const bodySys = b => typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+const bodySys = b => b.system ? [].concat(b.system).map(x => typeof x === 'string' ? x : x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+// What a request tells the model besides the conversation: the instructions, and for Claude the note for this message
+// after the person's words in the newest question (what the agents said goes there, SEND step 4).
+const bodyTold = b => { const u = [...(b.messages || b.input || [])].reverse().find(m => m.role === 'user'), c = u ? u.content : '';
+  return bodySys(b) + '\n' + (typeof c === 'string' ? c : (c || []).map(x => x.text || '').join('\n')); };
 const agentOf = r => (/You are "([^"]+)", one of/.exec(sysOf(r)) || [])[1] || '';
 const sent = () => app.model.requests.filter(r => agentOf(r));
 const seats = () => sent().map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort();
@@ -105,7 +110,7 @@ test('agents of one round show as answering at the same time, then answered, und
   await fresh({ set: { council: { on: true, rounds: 2 } } });
   app.model.script(panelists);
   const critic = await hold(agentIn('Critic', 1)), others = await hold(agentIn('Analyst|Pragmatist', 1));
-  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodyTold(b)));
   await ui.say('Should we move the office?');
   await until(() => critic.count() === 1 && others.count() === 2, 'the three agents of round 1');
   // the three at work at the same time, each with its colour, its model and where it runs
@@ -276,7 +281,7 @@ test('a screen reader is told who is answering, each round and how the discussio
   });
   const told = () => ui.page.evaluate(() => window.told.slice());
   const critic = await hold(agentIn('Critic', 1)), others = await hold(agentIn('Analyst|Pragmatist', 1)), critic2 = await hold(agentIn('Critic', 2));
-  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodyTold(b)));
   await ui.say('Should we move the office?');
   await until(() => critic.count() === 1 && others.count() === 2, 'the three agents of round 1');
   // the clock of the line above the steps is for the eyes only: it counts every second
@@ -320,7 +325,7 @@ test('the line above a discussion is named by its words alone, and Stop beside i
 test('a Stop that has the focus when the discussion ends by itself gives the focus to the message box', async () => {
   await fresh({ set: { council: { on: true, rounds: 1 } } });
   app.model.script(panelists);
-  const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)));
+  const final = await hold(b => /Now write the final answer for the user/.test(bodyTold(b)));
   await ui.say('Should we move the office?');
   await until(() => final.count() === 1, 'the final answer');
   await answer().locator('.steps-wrap > .step-stop').focus();
@@ -354,7 +359,7 @@ test('on a touch screen Stop in the line above a discussion and the rounds of Se
     await settle(phone, { council: { on: true, rounds: 1 } });
     await phone.use('anthropic', 'claude-sonnet-5');
     app.model.script(panelists);
-    const final = await hold(b => /Now write the final answer for the user/.test(bodySys(b)), p);
+    const final = await hold(b => /Now write the final answer for the user/.test(bodyTold(b)), p);
     await phone.say('Should we move the office?');
     await until(() => final.count() === 1, 'the final answer');
     const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = p.locator('.msg-assistant').last().locator('.steps-wrap > .step-stop');

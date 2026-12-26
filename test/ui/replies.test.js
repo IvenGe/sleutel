@@ -167,8 +167,10 @@ for (const scene of SCENES) test(scene.name, async () => {
   for (const text of scene.say || ['Go.']) { const n = await messages(); await ui.say(text); await ended(n); }
   assert.equal(waiting.length, 0, 'the page did not ask for every answer');
   const replies = await ui.sl(() => window.__sl.current().messages.filter(m => m.role === 'assistant'));
-  // The instructions are pinned by requests.test.js; how long a lost connection took differs from run to run.
-  const seen = steady({ asked: asked.map(b => (b.messages || b.input).filter(m => m.role !== 'system')), ...(ran.length ? { ran } : {}), replies });
+  // The instructions are pinned by requests.test.js, and so are the cache markers of a request to Claude (SEND step 4);
+  // how long a lost connection took differs from run to run.
+  const unmarked = v => JSON.parse(JSON.stringify(v, (k, x) => k === 'cache_control' ? undefined : x));
+  const seen = steady({ asked: asked.map(b => unmarked((b.messages || b.input).filter(m => m.role !== 'system'))), ...(ran.length ? { ran } : {}), replies });
   pin.check(scene.name, JSON.parse(JSON.stringify(seen).replace(/after \d+ s\b/g, 'after «n» s')));
 });
 

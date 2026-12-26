@@ -1,12 +1,37 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, joinTurns, pretty, same, showCommand } from './shared.js';
+import { commandStep, joinTurns, pretty, same, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the blocks of both in their order.
 const messagesOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
   .map(m => ({ role: m.role, content: m.content.map(b => b.type === 'text' ? { type: 'text', text: b.text } : { type: b.type, source: b.source }).filter(b => b.type !== 'text' || b.text.trim()) }))
   .filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
+
+// Prompt caching. Anthropic reads the beginning of a request from its cache when an earlier request marked it
+// (cache_control) and wrote it there; an entry lives five minutes from its last use. Input read from the cache costs a
+// tenth, input written to it a quarter more (core/prices.js). A request marks two places, of the four it may:
+//   - the end of the instructions, always: the tools and the instructions, which stay the same from turn to turn (the
+//     note for this message goes with the question for that, ctx.turn), are read back from the second request on;
+//   - the end of the newest user message (the person's last block, or the last result of a tool round; never the note
+//     for this message, which the next turn does not send again): within a reply that runs more rounds, and when the
+//     chat's previous request is less than CACHE_LIFE ago (ctx.since), where the next request is likely to come in time
+//     to read it. A chat whose turns come further apart would pay for writing it and never read it back.
+// A turn that paused is handed back as the model's turn: the mark goes on the user message before it. The marks are
+// put on copies, so that what was asked stays as it was. A beginning shorter than the model's least is not cached and
+// costs nothing more; the marks go all the same.
+export const CACHE_LIFE = 5 * 60 * 1000;
+const EPHEMERAL = { type: 'ephemeral' };
+const markable = b => !!b && !(b.type === 'text' && !b.text) && !/thinking|tool_use/.test(b.type || '');
+function marked(messages, noteAt) {
+  const at = messages.map(m => m.role).lastIndexOf('user'); if (at < 0) return messages;
+  const content = messages[at].content;
+  let k = content.length - (at === noteAt ? 2 : 1);
+  while (k >= 0 && !markable(content[k])) k--;
+  if (k < 0) return messages;
+  const copy = content.slice(); copy[k] = { ...content[k], cache_control: EPHEMERAL };
+  return messages.map((m, i) => i === at ? { ...m, content: copy } : m);
+}
 
 // Adaptive thinking at the effort that was asked, then at a lower one, then the effort without thinking, then neither.
 // The room for the answer grows with the effort, because thinking is paid from the same tokens.
@@ -25,9 +50,12 @@ function start(ctx) {
   if (ctx.searches) tools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: ctx.searches });
   ctx.connectors.forEach(c => tools.push({ type: 'mcp_toolset', mcp_server_name: c.name }));
   ctx.tools.forEach(t => tools.push({ name: t.name, description: t.description, input_schema: t.parameters }));
-  const common = { model: ctx.model, stream: true, ...(ctx.system ? { system: ctx.system } : {}), ...(tools.length ? { tools } : {}) };
+  const common = { model: ctx.model, stream: true, ...(ctx.system ? { system: [{ type: 'text', text: ctx.system, cache_control: EPHEMERAL }] } : {}), ...(tools.length ? { tools } : {}) };
   if (ctx.connectors.length) common.mcp_servers = ctx.connectors.map(c => ({ type: 'url', url: c.url, name: c.name, ...(c.token ? { authorization_token: c.token } : {}) }));
-  const asked = ctx.mask(messagesOf(ctx.messages));
+  // The note for this message goes at the end of the newest question (shared.js withTurn), through the mask with it.
+  const talk = messagesOf(ctx.messages), asked = ctx.mask(withTurn(talk, ctx.turn));
+  const noteAt = ctx.turn ? talk.map(m => m.role).lastIndexOf('user') : -1;     // the question that carries it
+  const warm = ctx.since < CACHE_LIFE;               // the chat asked something a moment ago: its next request may read this one
   const byId = {};                                   // the id of a tool call -> its step
   let earlier = [];                                  // the rounds with tools that are done: what the model said, and the results it got
   let carry = [];                                    // the blocks of a turn that paused, to hand back
@@ -43,7 +71,10 @@ function start(ctx) {
     url: ctx.base + '/messages',
     headers: ctx.connectors.length ? { ...ctx.headers, 'anthropic-beta': 'mcp-client-2025-11-20' } : ctx.headers,
     variants: effort => variants(effort, ctx.maxTokens),
-    body: variant => ({ ...common, ...variant.fields, messages: [...asked, ...earlier, ...(carry.length ? [{ role: 'assistant', content: carry }] : [])] }),
+    body: variant => {
+      const messages = [...asked, ...earlier, ...(carry.length ? [{ role: 'assistant', content: carry }] : [])];
+      return { ...common, ...variant.fields, messages: warm || earlier.length || carry.length ? marked(messages, noteAt) : messages };
+    },
     read(ev) {
       if (ev.type === 'message_start') {
         const u = ev.message?.usage || {}; readIn += u.cache_read_input_tokens || 0; wroteIn += u.cache_creation_input_tokens || 0;
@@ -110,4 +141,5 @@ function ask(q) {
   };
 }
 
-export const anthropic = { id: 'anthropic', start, ask };
+// noteApart: the note for this message goes with the question, so that the instructions stay the same (index.js).
+export const anthropic = { id: 'anthropic', start, ask, noteApart: true };

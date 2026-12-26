@@ -74,8 +74,15 @@ const focusName = () => page.evaluate(() => {
 });
 
 /* ---- the pretend models ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
-const stepOf = r => +(/Do only step (\d+) now/.exec(sysOf(r)) || [])[1] || 0;
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The note for this message: what Sleutel adds after the person's words in the newest question of a request to Claude
+// (what the agents said, the step of a work plan, the canvas, passages of the project's files); the other services get it
+// in the instructions (sysOf).
+const LEAD = 'Notes from Sleutel for this message (the user did not write these):';
+const noteOf = r => { const u = [...(r.body.messages || r.body.input || [])].reverse().find(m => m.role === 'user'), c = u ? u.content : '';
+  const t = typeof c === 'string' ? c : (c || []).map(b => b.text || '').join('\n'), i = t.indexOf(LEAD); return i < 0 ? '' : t.slice(i); };
+const stepOf = r => +(/Do only step (\d+) now/.exec(sysOf(r) + '\n' + noteOf(r)) || [])[1] || 0;      // Claude has the step in the note
 const PLAN = { title: 'Five chapters', steps: ['one', 'two', 'three', 'four', 'five'].map(n => ({ title: 'Write chapter ' + n })) };
 // The planner and the worker: this plan, then 'Result of step n.' for every step; broken: the steps that fail.
 const planner = (broken = []) => r => /You plan work for a chat assistant/.test(sysOf(r)) ? { text: JSON.stringify(PLAN) }
@@ -451,7 +458,7 @@ test('the keyboard keeps its place in the work plan while the panel is drawn aga
   const MODEL = /\/(messages|chat\/completions|responses)$/;
   const hold = async route => {
     let b = null; try { b = route.request().postDataJSON(); } catch {}
-    const n = b && +(/Do only step (\d+) now/.exec(typeof b.system === 'string' ? b.system : '') || [])[1];
+    const n = b && +(/Do only step (\d+) now/.exec(JSON.stringify(b)) || [])[1];      // in the instructions, or for Claude in the note for this message
     if (held[n]) await held[n];
     return route.fallback();
   };
@@ -553,7 +560,7 @@ test('on a phone the work plan is a fold that does not cover the chat', async ()
   assert.equal(await p.evaluate(() => { const m = [...document.querySelectorAll('.msg-assistant')].pop().getBoundingClientRect(); const at = document.elementFromPoint(m.left + 20, Math.max(m.top, document.getElementById('scroll').getBoundingClientRect().top) + 5); return !!at && !at.closest('#planPanel'); }), true);
   // while it runs, the line names the step at hand
   let release; const held = new Promise(r => { release = r; });
-  await p.route(/\/(messages|chat\/completions|responses)$/, async route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (b && /Do only step 2 now/.test(typeof b.system === 'string' ? b.system : '')) await held; return route.fallback(); });
+  await p.route(/\/(messages|chat\/completions|responses)$/, async route => { let b = null; try { b = route.request().postDataJSON(); } catch {} if (b && /Do only step 2 now/.test(JSON.stringify(b))) await held; return route.fallback(); });
   await p.locator('#planPanel .plan-actions button', { hasText: 'Start' }).tap();
   await p.waitForFunction(() => /step 2 of 5/.test((document.querySelector('#planPanel .plan-fold') || {}).textContent || ''));
   assert.equal(await fold.innerText(), 'Work plan · step 2 of 5: Write chapter two');

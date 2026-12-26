@@ -335,9 +335,11 @@ function claudeBack(b, c, r) {
   assert.equal(a.role, 'assistant');
   assert.deepEqual(a.content.slice(0, 2), [{ type: 'thinking', thinking: THOUGHT, signature: 'sig-test' }, { type: 'text', text: SAID }]);
   assert.deepEqual(uses, c.map((command, i) => ({ type: 'tool_use', id: uses[i].id, name: 'run_command', input: { command } })));
-  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content })) });
+  // the last result carries the cache marker, so that a next round reads all before it from the cache (SEND step 4)
+  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content, ...(i === r.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}) })) });
   assert.ok(uses[0].id && uses[1].id && uses[0].id !== uses[1].id);
-  assert.equal(typeof b.system, 'string');
+  // the instructions as one text block, with a cache marker (SEND step 4)
+  assert.deepEqual(b.system.map(x => [x.type, typeof x.text, x.cache_control]), [['text', 'string', { type: 'ephemeral' }]]);
 }
 const FORMATS = [
   { name: 'OpenAI (chat completions)', use: ['openai', 'gpt-6-sol'], format: 'chat', path: '/openai/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },

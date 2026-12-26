@@ -36,7 +36,8 @@ after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await d
 
 const S = (fn, arg) => ui.sl(fn, arg);
 // What a request was for, and what went out: the first words of its system text tell them apart.
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
 const sysText = r => { const s = sysOf(r); return Array.isArray(s) ? s.map(x => x.text || '').join('\n') : String(s); };
 const kind = r => { const s = sysText(r); return /^You name conversations/.test(s) ? 'title' : /^You are the router/.test(s) ? 'router' : /^You shorten a chat/.test(s) ? 'summary' : /^List the personal names/.test(s) ? 'names'
   : /You plan work for a chat assistant/.test(s) ? 'plan' : /You are "[^"]+", one of \d+ AI agents/.test(s) ? 'agent' : r.stream ? 'chat' : 'second'; };

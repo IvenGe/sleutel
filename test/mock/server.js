@@ -65,7 +65,11 @@ const MODELS = {
 const keyIn = req => String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
 const FOUND = [{ url: 'https://example.com/one', title: 'First source' }, { url: 'https://example.org/two', title: 'Second source' }];
 const textOf = c => typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text' || b.type === 'output_text')).map(b => b.text).join('\n');
-const lastText = c => typeof c === 'string' ? c : ((Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text')).pop() || {}).text || '';
+// What the person said last: the last text of their message, without the note for this message that Sleutel adds after
+// it (web/app/chat/formats/shared.js, whose lead this file cannot import: formats.test.js holds the two the same).
+const TURN_LEAD = 'Notes from Sleutel for this message (the user did not write these):';
+const lastText = c => typeof c === 'string' ? (c.includes('\n\n' + TURN_LEAD) ? c.slice(0, c.indexOf('\n\n' + TURN_LEAD)) : c)
+  : ((Array.isArray(c) ? c : []).filter(b => b && (b.type === 'text' || b.type === 'input_text') && !String(b.text || '').startsWith(TURN_LEAD)).pop() || {}).text || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pieces = (text, slow) => slow ? text.match(/\S+\s*/g) || [text] : text.match(/[\s\S]{1,48}/g) || [''];
 const json = (res, code, obj, more = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...more }); res.end(JSON.stringify(obj)); };
@@ -301,7 +305,7 @@ function start({ port = 0, host = '127.0.0.1', repo = path.join(__dirname, '..',
   });
 }
 
-module.exports = { start, FORMATS };
+module.exports = { start, FORMATS, TURN_LEAD };
 if (require.main === module) {
   start({ port: +(process.env.PORT || 8080), host: process.env.HOST || '127.0.0.1', repo: process.env.REPO || undefined, apiPort: +(process.env.API_PORT || 8787), log: process.env.MODEL_LOG || '' })
     .then(s => console.log(`Sleutel test page on ${s.url} (API on port ${process.env.API_PORT || 8787})`), e => { console.error(e.message); process.exit(1); });
