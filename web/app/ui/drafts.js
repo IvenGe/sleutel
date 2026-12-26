@@ -18,9 +18,10 @@ import { toast } from './toast.js';
 // would be slow. Nothing of it reaches the server or another device, nor Export chats: each browser keeps its own.
 const LS_DRAFTS = LSK('drafts.v1'), DRAFT_MS = 400, DRAFTS_MAX = 1e6, FILES_KEEP = 4e5;
 
-// drafts: key -> { text, files, seen, at, left?, lost? }, files being the very list app.pendingFiles was (or is) for that
-// box, seen a copy of it as it was taken. dirty: the keys this tab changed and has not written yet, with when (a key
-// without a draft was dropped then): a write puts only those in, so that two tabs never wipe each other's drafts.
+// drafts: key -> { text, files, seen, at, left?, lost?, foreign? }, files being the very list app.pendingFiles was (or is)
+// for that box, seen a copy of it as it was taken; foreign: another tab wrote it while the box showing that key kept words
+// of its own, so none of them are in it (reread). dirty: the keys this tab changed and has not written yet, with when (a
+// key without a draft was dropped then): a write puts only those in, so that two tabs never wipe each other's drafts.
 const drafts = new Map(), dirty = new Map();
 // shown: the key the box shows; null for a box that is not kept (a private chat, or a new chat while Private is on:
 // shownPrivate is the id of that private chat, '' for the new one); undefined until it was filled or adopted once after
@@ -76,8 +77,11 @@ const hasContent = d => !!d && (!!d.text.trim() || d.files.length > 0 || !!d.los
 /* ---- the drafts in this tab ---- */
 
 function mark(key, at = Date.now()) { dirty.set(key, at); schedule(); }
+// A box emptied (sent, or everything taken out of it) or gone elsewhere drops its draft only when that draft is one it
+// showed: one that another tab wrote meanwhile holds that tab's words, never in this box, and stays for it.
+const foreign = key => { const d = drafts.get(key); return !!d && !!d.foreign; };
 function put(key, text, files) {
-  if (!text.trim() && !files.length && !readingFor(files)) { drop(key); return; }
+  if (!text.trim() && !files.length && !readingFor(files)) { if (!foreign(key)) drop(key); return; }
   const was = drafts.get(key);
   if (was && was.text === text && was.files === files && same(was.seen, files)) return;
   const at = Date.now();
@@ -103,6 +107,7 @@ function leave() {
 }
 function fill(key, priv) {
   const d = typeof key === 'string' ? drafts.get(key) : null;
+  if (d) delete d.foreign;   // the box shows it now
   shown = key; shownPrivate = priv;
   box().value = d ? d.text : '';
   app.pendingFiles = d ? d.files : []; boxList = app.pendingFiles;
@@ -163,7 +168,7 @@ function move(y, yp) {
     box().value = ''; app.pendingFiles = []; boxList = app.pendingFiles; filled = snapshot();
     return had;
   }
-  if (typeof x === 'string') drop(x);
+  if (typeof x === 'string' && !foreign(x)) drop(x);
   shown = y; shownPrivate = yp;
   if (y === null) return false;
   // The key the box goes to has a draft of its own: the two are joined, that draft first, a blank line, then the box.
@@ -424,7 +429,9 @@ async function reread() {
   if (typeof shown !== 'string' || dirty.has(shown) || drafts.get(shown) === before) return;
   const d = drafts.get(shown);
   if (!d && asWrote()) { followDrop(); return; }
-  if (!asFilled() && !emptyBox()) return;
+  // The box keeps words of its own: the draft taken in is not one it showed (foreign), and what this tab wrote is no
+  // longer the stored copy, so a later drop of that draft elsewhere takes nothing out of this box either.
+  if (!asFilled() && !emptyBox()) { if (d) { d.foreign = true; wrote = null; } return; }
   box().value = d ? d.text : ''; app.pendingFiles = d ? d.files : []; boxList = app.pendingFiles; filled = snapshot();
   repaint();
 }

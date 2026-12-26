@@ -4,8 +4,9 @@
 // box is never kept anywhere; a chat deleted for good takes its draft, and the open chat deleted keeps its words in the
 // box (Undo brings them back with it, and the new chat's own draft back to the new chat); an archived chat keeps its own.
 // Sealed while encryption is on, readable again once it is off, and never left readable when there is no room for them
-// sealed. Two tabs of a browser keep their own drafts, what is typed in one box is never changed from the other, and a
-// message sent from one tab is not left in the other's box. A full storage keeps the chats first, and the drafts held
+// sealed. Two tabs of a browser keep their own drafts, what is typed in one box is never changed from the other, a
+// message sent from one tab is not left in the other's box, and a tab that empties or sends its own words leaves the
+// other's. A full storage keeps the chats first, and the drafts held
 // meanwhile are kept. Sign out says that what was not sent goes too. With a Sleutel of its own (see
 // lib.js), on the shared runner as the other browser tests:
 //   SLEUTEL_RUNNER_URL=... SLEUTEL_RUNNER_TOKEN=... node --test --test-concurrency=1 test/ui/drafts.test.js
@@ -378,6 +379,63 @@ test('a message typed in one tab and sent from another is not left in the first 
   await openRow('say: oscar');
   assert.equal(await box(), '', 'after a reload the box holds nothing that was sent');
   await until('the file named', async () => (await toasts()).includes('big.txt was not kept with what you wrote here: add it again.'));
+});
+
+// Two tabs on one chat, and on New chat, whose boxes each hold words of their own: each showed the other's first words
+// and was typed into, so the later words of the first tab never were in the second tab's box. Emptying that box, or
+// sending what it holds, drops nothing of the first tab's words, neither from its box nor from the storage. Seen failing
+// on the branch before the cure: the first tab's box was emptied each time, and after a reload its words were gone.
+test('a tab that empties or sends its own words leaves the words another tab wrote', async () => {
+  const P = await chatWith('papa'), Q = await chatWith('quebec');
+  const p2 = await ui.ctx.newPage();
+  const diverge = async (mine, theirs) => {
+    await type('first words of this tab');
+    await until('the words in the other tab', async () => (await box(p2)) === 'first words of this tab');
+    await type(theirs, p2);
+    await sleep(800);
+    assert.equal(await box(), 'first words of this tab', 'this tab keeps its own box');
+    await type(mine);
+    await sleep(800);
+    assert.equal(await box(p2), theirs, 'the other tab keeps its own: it never shows the later words of this tab');
+  };
+  const sendThere = async (words, mine) => {
+    const n = app.model.requests.length;
+    await p2.click('#send');
+    await until('the reply in the other tab', () => p2.evaluate(() => !document.querySelector('#thread .live-dot') && document.querySelector('#send').getAttribute('aria-label') !== 'Stop reply'));
+    const sent = JSON.stringify(app.model.requests.slice(n).filter(r => r.body && r.body.messages).map(r => r.body.messages));
+    assert.ok(sent.includes(words) && !sent.includes(mine), 'the other tab sent only its own words');
+  };
+  try {
+    await p2.goto(app.url); await p2.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    // Emptied there.
+    await openRow('say: papa'); await openRow('say: papa', p2);
+    await diverge('words of this tab only, in papa', 'words of the other tab, in papa');
+    await type('', p2);
+    await sleep(1500);
+    assert.equal(await box(), 'words of this tab only, in papa', 'emptied there: kept here');
+    assert.equal((await stored()).drafts[P].text, 'words of this tab only, in papa', 'and in the storage');
+    // Sent there.
+    await openRow('say: quebec'); await openRow('say: quebec', p2);
+    await diverge('words of this tab, not sent, in quebec', 'say: words the other tab sends, in quebec');
+    await sendThere('words the other tab sends, in quebec', 'not sent, in quebec');
+    await sleep(1500);
+    assert.equal(await box(), 'words of this tab, not sent, in quebec', 'sent there: kept here');
+    assert.equal((await stored()).drafts[Q].text, 'words of this tab, not sent, in quebec');
+    // Sent there from New chat, which makes a chat of the other tab's box.
+    await page.click('#newChat'); await type('');
+    await p2.click('#newChat'); await type('', p2);
+    await sleep(600);
+    await diverge('words of this tab, in the new chat', 'say: the other tab sends this from its new chat');
+    await sendThere('the other tab sends this from its new chat', 'this tab, in the new chat');
+    await sleep(1500);
+    assert.equal(await box(), 'words of this tab, in the new chat', 'a chat made there: kept here');
+    assert.equal((await stored()).drafts.new.text, 'words of this tab, in the new chat');
+  } finally { await p2.close(); }
+  await ui.reload();
+  await openRow('say: papa'); assert.equal(await box(), 'words of this tab only, in papa', 'after a reload'); await type('');
+  await openRow('say: quebec'); assert.equal(await box(), 'words of this tab, not sent, in quebec'); await type('');
+  await page.click('#newChat'); assert.equal(await box(), 'words of this tab, in the new chat');
+  await freshNew();
 });
 
 test('a full storage keeps the chats first', async () => {
