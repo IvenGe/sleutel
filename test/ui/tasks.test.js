@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { stack, open, done } = require('./lib');
 const { nextRun, zoned, fromZoned } = require('../../api/lib/schedule');
+const probe = require('./sync-probe');
 
 const TZ = 'Europe/Brussels', CLOCK = { locale: 'en-GB', timezoneId: TZ };
 let app, ui, page;
@@ -119,7 +120,8 @@ test('Repeat: each choice builds the schedule the server runs, and the summary s
       assert.deepEqual(await page.evaluate(() => ({ title: document.getElementById('edTitle').textContent, save: document.getElementById('edSave').textContent,
         size: document.getElementById('editor').className, labels: [...document.querySelectorAll('#edForm label[for], #edForm .label')].filter(l => !l.closest('[hidden]')).map(l => l.textContent),
         time: document.getElementById('ed-time').value, repeat: document.getElementById('ed-repeat').value, web: document.getElementById('ed-web').checked })),
-      { title: 'New scheduled task', save: 'Create task', size: 'dlg-m', labels: ['Name', 'What Sleutel should do', 'Time', 'Repeat', 'Search the web first'], time: '07:30', repeat: 'weekdays', web: true });
+      // Model: which of the models the server can ask does the task (the tests at the end of this file).
+      { title: 'New scheduled task', save: 'Create task', size: 'dlg-m', labels: ['Name', 'What Sleutel should do', 'Model', 'Time', 'Repeat', 'Search the web first'], time: '07:30', repeat: 'weekdays', web: true });
       assert.deepEqual(await options(), ['Every day', 'Weekdays', 'Weekend', 'Every hour', 'Once', 'On these days']);
       assert.equal(await summary(), 'Runs every weekday at 07:30 with Claude Haiku 5.5, with web search. The result goes to the chat of this task.');
     }
@@ -368,7 +370,7 @@ test('Run now says Running… and then how it went; Open chat, Pause and Resume'
   await menu('task-quick', 'Pause'); await toast(/^Task paused$/);
   assert.equal((await tasks()).find(t => t.id === 'task-quick').enabled, false);
   await seen('Paused', () => /Paused$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
-  assert.deepEqual(await menu('task-quick'), ['Open chat', 'Resume', 'Edit', '!Delete']);
+  assert.deepEqual(await menu('task-quick'), ['Open chat', 'Run history', 'Resume', 'Edit', '!Delete']);      // it ran: its history is there
   await menu('task-quick', 'Resume'); await toast(/^Task resumed$/);
   assert.equal((await tasks()).find(t => t.id === 'task-quick').enabled, true);
   await seen('the next run again', () => /(Today|Tomorrow) 08:00$/.test(document.querySelector('#setTasks .pn-row .pn-col').textContent));
@@ -840,7 +842,7 @@ test('a task that ran once says Done, with its last run', async () => {
   const [r] = await rows();
   assert.equal(r.next, 'Done');
   assert.deepEqual([r.lines[0], r.lines[1].replace(/\d\d:\d\d$/, 'HH:MM')], ['Once at 06:00 · Claude Haiku 5.5', 'Last run: done, today at HH:MM']);
-  assert.deepEqual(await menu('task-once'), ['Open chat', 'Resume', 'Edit', '!Delete']);
+  assert.deepEqual(await menu('task-once'), ['Open chat', 'Run history', 'Resume', 'Edit', '!Delete']);      // it ran by hand: its history is there
 });
 
 test('a search of a long list stays while the list is drawn anew, and the focus goes to a row that it shows', async () => {
@@ -868,6 +870,237 @@ test('a search of a long list stays while the list is drawn anew, and the focus 
   assert.deepEqual(await page.evaluate(() => { const a = document.activeElement; return [a.matches('#setTasks .list-search input'), a.value, a.selectionStart]; }), [true, 'report 1', 8]);
   await page.keyboard.type('1');
   assert.deepEqual(await shown(), ['Report 11']);
+});
+
+/* ================= the model, the history of runs and the mark ================= */
+
+// What the picker of the editor lists and picks: [value, label] each, and the value picked.
+const picker = () => page.evaluate(() => { const s = document.getElementById('ed-model'); return { options: [...s.options].map(o => [o.value, o.textContent]), value: s.value }; });
+// The models a chat of this device offers for these services, as the editor should list them.
+const offered = pids => page.evaluate(async list => {
+  const { modelList } = await import('/app/chat/models.js'), { PROVIDERS } = await import('/app/core/providers.js');
+  return list.flatMap(p => modelList(p).map(m => [`${p}::${m.id}`, `${m.name} · ${PROVIDERS[p].name}`]));
+}, pids);
+// A key added for one test is taken away again, so that the tests after it see the device as before.
+async function withKey(p, model, fn) {
+  await ui.use(p, model); await ui.use('anthropic', 'claude-haiku-5-5');
+  try { await fn(); } finally {
+    await page.evaluate(p => { delete window.__sl.S.keys[p]; window.__sl.saveSettings(); }, p);
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  }
+}
+
+test('the editor offers the models of the services the server can ask, and a run uses the one picked', async () => {
+  await withKey('openai', 'gpt-6-sol', async () => {
+    await list([]);
+    await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+    // Claude, then OpenAI, as the model menu of a chat lists them; no DeepSeek, which has no key here; today's model first picked.
+    const want = await offered(['anthropic', 'openai']), got = await picker();
+    assert.ok(want.some(([v]) => v.startsWith('openai::')) && want.some(([v]) => v.startsWith('anthropic::')), JSON.stringify(want));
+    assert.deepEqual(got, { options: want, value: 'anthropic::claude-haiku-5-5' });
+    assert.equal(await page.textContent('#edf-model .help'), 'Scheduled tasks can use Claude, OpenAI and DeepSeek.');
+    await page.click('#edCancel'); await closed();
+    // Under the privacy mask, the line under what the task should do names the service of the model picked.
+    await page.evaluate(() => { window.__sl.S.mask.on = true; });
+    try {
+      await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+      const help = () => page.textContent('#edf-prompt .help');
+      assert.match(await help(), /sends it to Anthropic as you write it/);
+      await page.selectOption('#ed-model', 'openai::gpt-6-sol');
+      assert.match(await help(), /sends it to OpenAI as you write it/);
+      assert.equal(await summary(), 'Runs every weekday at 07:30 with gpt-6-sol, with web search. The result goes to the chat of this task.');
+      await page.fill('#ed-title', 'By OpenAI'); await page.fill('#ed-prompt', 'say: Answered by OpenAI.');
+      await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+    } finally { await page.evaluate(() => { window.__sl.S.mask.on = false; }); }
+    const t = (await tasks()).find(x => x.title === 'By OpenAI');
+    assert.deepEqual([t.provider, t.model], ['openai', 'gpt-6-sol']);
+    // The server asks OpenAI with the key of this person, once that key is there.
+    await until(async () => { const s = await probe.settingsOnServer(app); return s && s.keys && s.keys.openai; }, 'the key on the server');
+    await list();
+    await seen('the row', id => !!document.getElementById('taskRun-' + id), t.id);
+    await page.click('#taskRun-' + t.id);
+    await toast(/^Done\. The result is in the chat of the task\.$/);
+    assert.ok(app.model.requests.some(r => r.provider === 'openai' && r.body.model === 'gpt-6-sol' && r.said === 'say: Answered by OpenAI.'), 'OpenAI was asked, with the model picked');
+    const reply = await until(() => page.evaluate(id => { const c = window.__sl.chats.find(x => x.id === id), m = c && c.messages.filter(x => x.role === 'assistant').pop(); return m && { provider: m.provider, model: m.model }; }, t.chatId), 'the answer in the chat');
+    assert.deepEqual(reply, { provider: 'openai', model: 'gpt-6-sol' });
+  });
+});
+
+test('a model that is no longer offered stays in the editor, named so, and a Save leaves it as it is', async () => {
+  await list([]);
+  // Written by the server as it was: a model the service does not list any more, and a service this device has no key for.
+  keep([task('task-gone', 'Gone model', { model: 'claude-gone-1', nextRun: Date.now() + 864e5 }), task('task-nokey', 'No key here', { provider: 'openai', model: 'gpt-6-sol', nextRun: Date.now() + 864e5 })]);
+  await list();
+  await seen('the rows', () => document.querySelectorAll('#setTasks .pn-row').length === 2);
+  await menu('task-gone', 'Edit'); await page.waitForSelector('#editor[open]');
+  let got = await picker();
+  assert.deepEqual([got.options[0], got.value], [['anthropic::claude-gone-1', 'claude-gone-1 · Anthropic (not offered any more)'], 'anthropic::claude-gone-1']);
+  assert.deepEqual(got.options.slice(1), await offered(['anthropic']));
+  assert.equal(await summary(), 'Runs every day at 08:00 with claude-gone-1, with web search. The result goes to the chat of this task.');
+  await page.fill('#ed-title', 'Gone model, renamed'); await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  let t = (await tasks()).find(x => x.id === 'task-gone');
+  assert.deepEqual([t.title, t.provider, t.model], ['Gone model, renamed', 'anthropic', 'claude-gone-1']);      // no other model in its place
+
+  await menu('task-nokey', 'Edit'); await page.waitForSelector('#editor[open]');
+  got = await picker();
+  assert.deepEqual([got.options[0], got.value], [['openai::gpt-6-sol', 'gpt-6-sol · OpenAI (no key saved)'], 'openai::gpt-6-sol']);
+  await page.fill('#ed-time', '09:15'); await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  t = (await tasks()).find(x => x.id === 'task-nokey');
+  assert.deepEqual([t.time, t.provider, t.model], ['09:15', 'openai', 'gpt-6-sol']);
+});
+
+test('a service that cannot search the web has no web switch, and the summary says so', async () => {
+  await withKey('deepseek', 'deepseek-flash', async () => {
+    await list([]);
+    await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+    const ds = (await picker()).options.find(([v]) => v === 'deepseek::deepseek-flash');
+    assert.ok(ds, 'DeepSeek is offered once it has a key');
+    const name = ds[1].replace(/ · DeepSeek$/, '');
+    await page.selectOption('#ed-model', 'deepseek::deepseek-flash');
+    assert.equal(await page.isVisible('#edf-web'), false);
+    assert.equal(await summary(), `Runs every weekday at 07:30 with ${name}. DeepSeek cannot search the web. The result goes to the chat of this task.`);
+    await page.selectOption('#ed-model', 'anthropic::claude-haiku-5-5');      // Claude can: the switch is back
+    assert.equal(await page.isVisible('#edf-web'), true);
+    assert.equal(await summary(), 'Runs every weekday at 07:30 with Claude Haiku 5.5, with web search. The result goes to the chat of this task.');
+    await page.selectOption('#ed-model', 'deepseek::deepseek-flash');
+    await page.fill('#ed-title', 'By DeepSeek'); await page.fill('#ed-prompt', 'say: Answered by DeepSeek.');
+    await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+    const t = (await tasks()).find(x => x.title === 'By DeepSeek');
+    assert.deepEqual([t.provider, t.model], ['deepseek', 'deepseek-flash']);
+    await seen('the row', id => !!document.getElementById('taskOpts-' + id), t.id);
+    assert.equal((await rows()).find(r => r.name === 'By DeepSeek').lines[0], `Every weekday at 07:30 · ${name}`);      // no 'web search': it cannot
+  });
+});
+
+test('Run history lists the runs, the newest first, and a failed last run marks Scheduled tasks in the rail', async () => {
+  await list([task('task-hist', 'Flaky check', { prompt: 'fail: 401 Bad key.', web: false })]);
+  const tab = () => page.evaluate(() => { const b = document.getElementById('tab-tasks'), dot = b.querySelector('.tab-mark');
+    return { label: b.getAttribute('aria-label'), dot: !!dot, inName: !!dot && !!dot.closest('.set-tab-name'), hidden: dot ? dot.getAttribute('aria-hidden') : null, title: dot ? dot.title : null }; });
+  assert.deepEqual(await tab(), { label: 'Scheduled tasks', dot: false, inName: false, hidden: null, title: null });
+  assert.deepEqual(await menu('task-hist'), ['Open chat', 'Pause', 'Edit', '!Delete']);      // before it ran: no history
+  await page.click('#taskRun-task-hist'); await toast(/^The task failed: Bad key\.$/);
+  const marked = { label: 'Scheduled tasks, the last run of a task failed', dot: true, inName: true, hidden: 'true', title: 'the last run of a task failed' };
+  await seen('the mark', () => !!document.querySelector('#tab-tasks .tab-mark'));
+  assert.deepEqual(await tab(), marked);
+  assert.deepEqual(await menu('task-hist'), ['Open chat', 'Run history', 'Pause', 'Edit', '!Delete']);
+  await menu('task-hist', 'Run history');
+  await page.waitForSelector('#panel[open]');
+  const panel = () => page.evaluate(() => ({ title: document.getElementById('pnTitle').textContent, note: document.querySelector('#pnBody p').textContent,
+    lines: [...document.querySelectorAll('#pnBody li')].map(li => [li.textContent, li.className]) }));
+  let p = await panel();
+  assert.deepEqual([p.title, p.note, p.lines.length], ['Runs of “Flaky check”', 'The last ten runs, the newest first. What was asked and answered is in the chat of the task.', 1]);
+  assert.match(p.lines[0][0], /^Today at \d\d:\d\d · .* · failed: .*Bad key.* · by hand$/); assert.equal(p.lines[0][1], 'task-bad');
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+  // Another page and back: the mark stays.
+  await page.click('#tab-general'); await page.click('#tab-tasks'); await page.waitForSelector('#taskOpts-task-hist');
+  assert.deepEqual(await tab(), marked);
+
+  // On a phone the list of pages shows the mark, and each of its rows is as high as before.
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { ...CLOCK, hasTouch: true, isMobile: true } });
+  try {
+    await phone.sl(() => window.__sl.openTasks());
+    await phone.page.waitForSelector('#setTasks .pn-row');
+    await phone.page.click('#setBack');
+    await phone.page.waitForFunction(() => !!document.querySelector('#tab-tasks .tab-mark') && document.getElementById('settings').classList.contains('is-index'));
+    const look = await phone.page.evaluate(() => {
+      const box = n => n.getBoundingClientRect(), b = document.getElementById('tab-tasks'), name = b.querySelector('.set-tab-name'), dot = b.querySelector('.tab-mark');
+      return { label: b.getAttribute('aria-label'), shown: dot.getClientRects().length > 0, onName: box(dot).top >= box(name).top - 1 && box(dot).bottom <= box(name).bottom + 1,
+        high: Math.round(box(b).height) === Math.round(box(document.getElementById('tab-computer')).height) };
+    });
+    assert.deepEqual(look, { label: 'Scheduled tasks, the last run of a task failed', shown: true, onName: true, high: true });
+  } finally { await phone.close(); }
+
+  // Put right and run again: the mark goes, and the history has both runs, the newest first.
+  await menu('task-hist', 'Edit'); await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-prompt', 'say: Fine now.'); await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  await page.click('#taskRun-task-hist'); await toast(/^Done\. The result is in the chat of the task\.$/);
+  await seen('the mark to go', () => !document.querySelector('#tab-tasks .tab-mark'));
+  assert.deepEqual(await tab(), { label: 'Scheduled tasks', dot: false, inName: false, hidden: null, title: null });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-hist'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await menu('task-hist', 'Run history'); await page.waitForSelector('#panel[open]');
+  p = await panel();
+  assert.equal(p.lines.length, 2);
+  assert.match(p.lines[0][0], /^Today at \d\d:\d\d · .* · (no tokens counted|[\d,]+ tokens in, [\d,]+ out) · done · by hand$/); assert.equal(p.lines[0][1], '');
+  assert.match(p.lines[1][0], /· failed: .*Bad key.* · by hand$/); assert.equal(p.lines[1][1], 'task-bad');
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+});
+
+// A run that fails while the service is busy (429, a 5xx, a time-out, no connection) is asked once more five minutes
+// later by the server (api/lib/tasks.js). The scheduler of this server is off, so the retry is planned and shown here but
+// never asked. Until it has been asked the task waits, so Scheduled tasks gets no mark in the rail.
+const tabMark = () => page.evaluate(() => { const b = document.getElementById('tab-tasks'); return { label: b.getAttribute('aria-label'), dot: !!b.querySelector('.tab-mark') }; });
+const hhmm = ms => page.evaluate(ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), ms);
+
+test('a run that fails for a moment says when it tries again, and Scheduled tasks is not marked meanwhile', async () => {
+  await list([task('task-busy', 'Busy check', { prompt: 'fail: 529 Overloaded.', web: false })]);
+  await page.click('#taskRun-task-busy');
+  await toast(/^The task failed: Overloaded\. It tries again (today|tomorrow) at \d\d:\d\d\.$/);
+  const [t] = await tasks();
+  const gap = t.retryAt - t.runs[0].at;
+  assert.ok(gap >= 300000 && gap < 330000, `five minutes after the run, not ${gap} ms`);
+  const when = await hhmm(t.retryAt);
+  assert.match(await page.textContent('#toast'), new RegExp(`It tries again (today|tomorrow) at ${when}\\.$`));
+  await seen('the line of the last run', () => /Tries again/.test((document.querySelector('#setTasks .pn-row .task-bad') || {}).textContent || ''));
+  const [r] = await rows();
+  assert.match(r.bad[0], /^Last run failed, today at \d\d:\d\d: Overloaded\. Tries again (today|tomorrow) at \d\d:\d\d\.$/);
+  assert.ok(r.bad[0].endsWith(`at ${when}.`), r.bad[0]);
+  await sleep(500);                                   // the mark is painted after the list is drawn
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-busy'); return !!b && !b.hasAttribute('aria-disabled'); });
+  await menu('task-busy', 'Run history'); await page.waitForSelector('#panel[open]');
+  const lines = await page.$$eval('#pnBody li', ls => ls.map(li => li.textContent));
+  assert.equal(lines.length, 1); assert.ok(lines[0].endsWith('· failed: Overloaded. · by hand'), lines[0]);
+  await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.getElementById('panel').open);
+});
+
+test('a planned retry that is seeded shows in the row', async () => {
+  // As the server leaves it: a run by hand a minute ago failed on a busy service, without a full stop, and is asked again in an hour.
+  const at = Date.now() - 60000, retryAt = at + 3600e3;
+  keep([task('task-later', 'Later check', { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'error: The model is busy', retryAt, retryOf: at,
+    runs: [{ at, took: 1200, in: 0, out: 0, error: 'The model is busy', hand: true }] })]);
+  await list();
+  await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+  const [r] = await rows(), when = await hhmm(retryAt);
+  assert.match(r.bad[0], new RegExp(`^Last run failed, today at \\d\\d:\\d\\d: The model is busy\\. Tries again (today|tomorrow) at ${when}\\.$`));
+  await sleep(500);
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  assert.deepEqual(await menu('task-later'), ['Open chat', 'Run history', 'Pause', 'Edit', '!Delete']);
+});
+
+// The round of the scheduler, or its retry, may be asking a task when Run now is pressed: the server then answers that
+// it started, writes nothing, and the run that is going on says how it ended (api/lib/tasks.js). GET /tasks shows that
+// run by its mark (running) until then.
+const toastNow = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
+
+test('Run now while the server runs the task already waits for that run, and then says how it went', async () => {
+  const before = Date.now() - 86400e3, at = Date.now() - 1000, plan = { web: false, nextRun: Date.now() + 86400e3 };
+  keep([task('task-inflight', 'In flight', { ...plan, lastRun: before, lastResult: 'error: Bad key.', running: { at, began: at, tries: 1 } })]);
+  await list();
+  await page.waitForSelector('#taskRun-task-inflight');
+  await page.route(/\/api\/tasks\/task-inflight\/run$/, r => r.fulfill({ status: 200, contentType: 'application/json', body: '{"started":true}' }), { times: 1 });
+  await page.click('#taskRun-task-inflight');
+  await sleep(2500);                                  // the page has asked for the list twice by now
+  assert.doesNotMatch(await toastNow(), /failed|Done|Still running/, 'the run of before is not how this run went');
+  assert.equal(await page.getAttribute('#taskRun-task-inflight', 'aria-disabled'), 'true');
+  keep([task('task-inflight', 'In flight', { ...plan, lastRun: at, lastResult: 'ok', runs: [{ at, took: 2400, in: 1, out: 1 }] })]);      // the run of the round ends well
+  await toast(/^Done\. The result is in the chat of the task\.$/);
+  await seen('Run now again', () => { const b = document.getElementById('taskRun-task-inflight'); return !!b && !b.hasAttribute('aria-disabled'); });
+});
+
+test('while the server asks a run once more, the row says it tries again now, and Scheduled tasks is not marked', async () => {
+  // As GET /tasks gives it then: the planned moment is gone, and the mark of the run going on has its second try.
+  const at = Date.now() - 300000, plan = { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'error: Overloaded.' };
+  keep([task('task-retrying', 'Retrying', { ...plan, running: { at, began: Date.now() - 2000, tries: 2 }, runs: [{ at, took: 900, in: 0, out: 0, error: 'Overloaded.' }] })]);
+  await list();
+  await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+  assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\. Tries again now…$/);
+  await sleep(500);                                   // the mark is painted after the list is drawn
+  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  // The second try failed as well: now the last run failed for good, and the rail says so.
+  keep([task('task-retrying', 'Retrying', { ...plan, runs: [{ at, took: 1200, in: 0, out: 0, error: 'Overloaded.', tries: 2 }] })]);
+  await page.click('#tab-general'); await list();
+  await seen('the mark', () => !!document.querySelector('#tab-tasks .tab-mark'));
+  assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\.$/);
 });
 
 // The failures above that the tests made themselves are the only messages allowed: a server that answers 503, and a

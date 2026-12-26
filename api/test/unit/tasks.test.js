@@ -18,13 +18,15 @@ const settled = () => new Promise(r => setImmediate(r));                // lets 
 function setup({ answer = { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [] }, settings = {}, services = ['anthropic', 'openai', 'deepseek'] } = {}) {
   const clock = fakeClock(NOON), files = fakeFiles(), asked = [], logged = [], spends = [], dirs = [ANN], s = { answer, settings: { [ANN]: settings }, hold: null, spent: null, folders: null };
   const ask = async (...a) => { asked.push(a); if (s.hold) await s.hold; const r = typeof s.answer === 'function' ? await s.answer(...a) : s.answer; if (r instanceof Error) throw r; return r; };
-  const tasks = createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => (s.readSettings ? s.readSettings(dir) : s.settings[dir] || {}), ask, services, now: clock.now, log: (...a) => logged.push(a),
+  // make(): an instance of the tasks on the same records, as a server that was started again (an update) has.
+  const make = () => createTasks({ files, userDirs: () => (s.folders ? s.folders() : dirs), accountAt: dir => fakeAccount(files, dir), settingsOf: dir => (s.readSettings ? s.readSettings(dir) : s.settings[dir] || {}), ask, services, now: clock.now, log: (...a) => logged.push(a),
     spent: (dir, e) => { if (s.spent) s.spent(dir, e); spends.push([dir, e]); } });      // s.spent: what the count of costs does with it, when a test wants that to fail
+  const tasks = make();
   const stored = (dir = ANN) => (files.disk.get(dir + '/tasks.json') || { tasks: [] }).tasks;
   const store = (list, dir = ANN) => files.disk.set(dir + '/tasks.json', { tasks: list });
   // hold(): the model service does not answer until the function this gives is called.
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
-  return { clock, files, asked, logged, spends, dirs, s, tasks, stored, store, hold, account: () => fakeAccount(files, ANN) };
+  return { clock, files, asked, logged, spends, dirs, s, tasks, make, stored, store, hold, account: () => fakeAccount(files, ANN) };
 }
 // The head a task writes (3.6): by the task, no write id, readable (k ''), data the last key.
 const taskHead = (rev, data, { hist = [], shas = [sha(data)], at = rev } = {}) => ({ rev, by: 'task:task-1', wid: '', k: '', hist, shas, at, data });
@@ -33,7 +35,8 @@ const task = (more = {}) => ({ id: 'task-1', title: 'Morning news', prompt: 'Wha
 test('a run asks the model and adds question and answer to a new chat of the task', async () => {
   const { tasks, files, asked } = setup();
   const r = await tasks.runTask(ANN, task());
-  assert.deepEqual(r, { chatId: 'tasktask-1', ok: true, error: undefined });
+  // The tokens of the answer come along, for the history of the task (note); a run without them gives none.
+  assert.deepEqual(r, { chatId: 'tasktask-1', ok: true, error: undefined, usage: { in: 3, out: 4 } });
   assert.equal(asked.length, 1);
   assert.deepEqual(files.disk.get(ANN + '/chats/tasktask-1.json'), taskHead(NOON, { id: 'tasktask-1', title: 'Morning news', pinned: false, createdAt: NOON, messages: [
     { role: 'user', content: [{ type: 'text', text: 'What happened?' }], task: 'task-1', at: NOON },
@@ -348,7 +351,7 @@ test('settings the disk cannot read for one moment: before the model is asked no
 test('a chat that was stored without its list of messages gets one, and the rest of it is kept', async () => {
   const { tasks, files } = setup();
   files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', title: 'Kept', messages: 'none' } });
-  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined });
+  assert.deepEqual(await tasks.runTask(ANN, task()), { chatId: 'tasktask-1', ok: true, error: undefined, usage: { in: 3, out: 4 } });      // with the tokens of the answer, for the history
   const chat = files.disk.get(ANN + '/chats/tasktask-1.json').data;
   assert.equal(chat.title, 'Kept'); assert.deepEqual(chat.messages.map(m => m.role), ['user', 'assistant']);
 });
@@ -576,6 +579,51 @@ test('PUT /tasks: what the server knows about a task is not taken from the brows
   assert.equal(other.chatId, 'another-chat');                       // the chat of a task may be chosen
 });
 
+test('every run is written in the history of its task: when it began, how long it took, the tokens of its answer and why it failed, and nothing of what was asked or answered', async () => {
+  const { tasks, store, stored, account, hold, clock, s } = setup({ answer: { text: 'The answer.', usage: { in: 3, out: 4 }, sources: [{ url: 'https://news.test/a', title: 'A' }] } });
+  store([task({ nextRun: NOON })]);
+  let go = hold(); await tasks.tick(); clock.tick(12000); go(); await settled();                  // the round, and twelve seconds for the answer
+  assert.deepEqual(stored()[0].runs, [{ at: NOON, took: 12000, in: 3, out: 4 }]);
+  s.answer = new Error('Invalid API key.');
+  go = hold(); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); clock.tick(800); go(); await settled();      // by hand, and it fails
+  assert.deepEqual(stored()[0].runs, [{ at: NOON, took: 12000, in: 3, out: 4 }, { at: NOON + 12000, took: 800, in: 0, out: 0, error: 'Invalid API key.', hand: true }]);
+  const kept = JSON.stringify(stored()[0].runs);
+  assert.doesNotMatch(kept, /What happened|The answer|news\.test|claude-x/);                        // never what was asked or answered, its sources or its model
+  assert.deepEqual((await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks[0].runs, stored()[0].runs);
+});
+
+test('the history keeps the last ten runs; a paused or busy run writes none', async () => {
+  const { tasks, store, stored, account, clock, hold, s } = setup();
+  store([task({ runs: [null, 'text', { at: 1 }, { at: 2, took: 'long', in: 0, out: 0 }] })]);    // what is no run, in a history written by hand, is passed over
+  for (let k = 0; k < 11; k++) { clock.tick(60000); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled(); }
+  const ats = () => stored()[0].runs.map(r => r.at);
+  assert.deepEqual(ats(), Array.from({ length: 10 }, (x, k) => NOON + (k + 2) * 60000));            // the oldest run went
+  // Busy: Run now while the run of before is still going on. One run, one line.
+  clock.tick(60000); let go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  go(); await settled();
+  assert.deepEqual(ats(), Array.from({ length: 10 }, (x, k) => NOON + (k + 3) * 60000));
+  const before = stored()[0].runs;
+  // Paused: encryption switched on while the model was busy, Run now and the round while it is on.
+  clock.tick(60000); go = hold();
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  s.settings[ANN] = { lock: { salt: 'x' } }; go(); await settled();
+  assert.equal(stored()[0].lastResult, 'paused: encryption is on');
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  store([{ ...stored()[0], nextRun: NOON }]); await tasks.tick(); await settled();
+  assert.deepEqual(stored()[0].runs, before);
+});
+
+test('PUT /tasks: the history is the server\'s: it stays through a save and is never taken from the browser', async () => {
+  const { tasks, store, stored, account } = setup();
+  const runs = [{ at: NOON - 3600e3, took: 900, in: 10, out: 20 }], forged = [{ at: 1, took: 1, in: 1e9, out: 1e9 }];
+  store([task({ runs }), task({ id: 'task-2' })]);
+  const r = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task({ title: 'Changed', runs: [] }), task({ id: 'task-2', runs: forged }), task({ id: 'task-3', runs: forged })] } })).body.tasks;
+  assert.deepEqual(r.map(t => [t.id, t.title, t.runs]), [['task-1', 'Changed', runs], ['task-2', 'Morning news', undefined], ['task-3', 'Morning news', undefined]]);
+  assert.deepEqual(r.map(t => Object.hasOwn(t, 'runs')), [true, false, false]);                    // a task without a history gets no key for one
+  assert.deepEqual(stored().map(t => t.runs), [runs, undefined, undefined]);
+});
+
 test('PUT /tasks: a task saved again with its schedule written another way keeps its next run; a change of when it runs gives a new one', async () => {
   const { tasks, store, account } = setup();
   store([task({ repeat: 'weekly', days: [1, 2, 3, 4, 5], chatId: 'tasktask-1', nextRun: NOON - 1000 })]);      // due right now: the round has not picked it up yet
@@ -648,4 +696,356 @@ test('what is no task in a stored list is passed over: by the list, by the round
   assert.equal(asked.length, 1); assert.deepEqual(logged, []);
   assert.equal((await call(tasks, 'POST', '/tasks/task-1/run', { account: account() })).status, 200); await settled();
   assert.equal(asked.length, 2);
+});
+
+/* ---- a run asked once more: after a failure that passes, and after a restart ---- */
+// A failure of the model service that passes (models.js puts what it was on the Error): a number of the error, a time-out,
+// or a service that could not be reached.
+const passing = facts => Object.assign(new Error('Overloaded.'), facts);
+const RETRY = 300000;                                                                // five minutes, createTasks' retryMs
+const chatAt = files => (files.disk.get(ANN + '/chats/tasktask-1.json') || { data: { messages: [] } }).data;
+const restarted = 'The server was restarted before the task ended.';
+
+test('a run that fails with 429, a 5xx, a time-out or no connection is asked once more five minutes later, and is written and counted once', async () => {
+  for (const facts of [{ status: 429 }, { status: 500 }, { status: 503 }, { status: 529 }, { timedOut: true }, { unreachable: true }]) {
+    const { tasks, store, stored, files, asked, spends, clock, s } = setup(), what = JSON.stringify(facts);
+    s.answer = () => (asked.length > 1 ? { text: 'The answer.', usage: { in: 3, out: 4 } } : passing(facts));
+    store([task({ nextRun: NOON })]);
+    await tasks.tick(); await settled();
+    let t = stored()[0];
+    assert.deepEqual([t.retryAt, t.retryOf, t.lastResult, t.lastRun, Object.hasOwn(t, 'running')], [NOON + RETRY, NOON, 'error: Overloaded.', NOON, false], what);
+    assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 0, out: 0, error: 'Overloaded.' }], what);
+    assert.equal(files.disk.has(ANN + '/chats/tasktask-1.json'), false, what + ': the failed first try writes nothing into the chat');
+    clock.set(NOON + RETRY - 1000); await tasks.tick(); await settled();
+    assert.equal(asked.length, 1, what + ': not before its time');
+    clock.set(NOON + RETRY); await tasks.tick(); await settled();
+    t = stored()[0];
+    assert.equal(asked.length, 2, what);
+    assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4, tries: 2 }], what + ': one run, asked twice');
+    assert.deepEqual([t.lastResult, t.lastRun, Object.hasOwn(t, 'retryAt'), Object.hasOwn(t, 'retryOf'), Object.hasOwn(t, 'running')], ['ok', NOON, false, false, false], what);
+    assert.equal(spends.length, 1, what + ': counted once');
+    assert.deepEqual(textsOf(chatAt(files)), ['What happened?', 'The answer.'], what + ': written once');
+    clock.set(NOON + 2 * RETRY); await tasks.tick(); await settled();
+    assert.equal(asked.length, 2, what);
+  }
+});
+
+test('a failure that would fail again is not asked again', async () => {
+  for (const answer of [passing({ status: 400 }), passing({ status: 401 }), passing({ status: 404 }), new Error('No anthropic API key saved in Sleutel.')]) {
+    const { tasks, store, stored, files, asked, clock } = setup({ answer }), what = answer.status || answer.message;
+    store([task({ nextRun: NOON })]);
+    await tasks.tick(); await settled();
+    assert.equal(Object.hasOwn(stored()[0], 'retryAt'), false, String(what));
+    assert.equal(chatAt(files).messages[1].error, 'The scheduled task could not run: ' + answer.message, String(what));      // in the chat, as before
+    clock.set(NOON + RETRY); await tasks.tick(); await settled();
+    assert.equal(asked.length, 1, String(what));
+  }
+  // The disk that refuses the chat before the model is asked, and a chat that is encrypted: nothing is asked or written, as before.
+  const refused = setup(); refused.files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 40, data: talk }); refuseReads(refused.files, '/chats/tasktask-1.json');
+  const sealed = setup(); sealed.files.disk.set(ANN + '/chats/tasktask-1.json', { rev: 5, data: { id: 'tasktask-1', enc: 'sealed' } });
+  for (const [name, x] of [['refused', refused], ['sealed', sealed]]) {
+    x.store([task({ nextRun: NOON })]);
+    await x.tasks.tick(); await settled();
+    assert.match(x.stored()[0].lastResult, /^error: /, name); assert.equal(Object.hasOwn(x.stored()[0], 'retryAt'), false, name);
+    x.clock.set(NOON + RETRY); await x.tasks.tick(); await settled();
+    assert.equal(x.asked.length, 0, name); assert.deepEqual(x.files.log, [], name + ': nothing was written');
+  }
+  // An answer that cannot be written to the disk (start catches it): not asked again either.
+  const full = setup(); full.store([task({ nextRun: NOON })]); refuse(full.files, '/chats/');
+  await full.tasks.tick(); await settled();
+  assert.deepEqual([full.stored()[0].lastResult, Object.hasOwn(full.stored()[0], 'retryAt')], ['error: The answer could not be saved.', false]);
+});
+
+test('a retry that fails again ends the run: its error goes into the chat and there is no third ask', async () => {
+  const { tasks, store, stored, files, asked, clock } = setup({ answer: passing({ status: 529 }) });
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  clock.set(NOON + RETRY); await tasks.tick(); await settled();
+  const t = stored()[0];
+  assert.equal(asked.length, 2);
+  assert.deepEqual([t.lastResult, Object.hasOwn(t, 'retryAt'), t.runs], ['error: Overloaded.', false, [{ at: NOON, took: 0, in: 0, out: 0, error: 'Overloaded.', tries: 2 }]]);
+  assert.deepEqual(chatAt(files).messages.map(m => [m.role, m.error]), [['user', undefined], ['assistant', 'The scheduled task could not run: Overloaded.']]);
+  clock.set(NOON + 3 * RETRY); await tasks.tick(); await settled();
+  assert.equal(asked.length, 2);
+});
+
+test('a planned retry runs after a restart too', async () => {
+  const { tasks, make, store, stored, files, asked, clock, s } = setup();
+  s.answer = () => (asked.length > 1 ? { text: 'The answer.', usage: { in: 3, out: 4 } } : passing({ status: 503 }));
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(stored()[0].retryAt, NOON + RETRY);
+  const again = make();                                                              // the server is started again (an update)
+  clock.set(NOON + RETRY); await again.tick(); await settled();
+  assert.equal(asked.length, 2); assert.equal(stored()[0].lastResult, 'ok');
+  assert.deepEqual(textsOf(chatAt(files)), ['What happened?', 'The answer.']);
+});
+
+test('a run cut off by a restart runs once more, and one cut off twice ends as failed', async () => {
+  // Cut off once (the round's run, and a run by hand): asked once more, at once, by the first round of the new server.
+  for (const hand of [false, true]) {
+    const { tasks, store, stored, files, asked, spends } = setup(), at = NOON - 60000;
+    store([task({ nextRun: NOON + 86400e3, lastRun: hand ? undefined : at, lastResult: hand ? 'running' : undefined, running: { at, began: at, tries: 1, ...(hand ? { hand: true } : {}) } })]);
+    await tasks.tick(); await settled();
+    const t = stored()[0];
+    assert.equal(asked.length, 1, String(hand)); assert.equal(spends.length, 1, String(hand));
+    assert.deepEqual([t.lastResult, t.lastRun, Object.hasOwn(t, 'running')], ['ok', at, false], String(hand));
+    assert.deepEqual(t.runs, [{ at, took: 0, in: 3, out: 4, tries: 2, ...(hand ? { hand: true } : {}) }], String(hand));
+    assert.deepEqual(textsOf(chatAt(files)), ['What happened?', 'The answer.'], String(hand));
+  }
+  // Cut off twice (the run again, or a retry): not asked a third time.
+  const { tasks, store, stored, asked } = setup(), at = NOON - 600000;
+  store([task({ nextRun: NOON + 86400e3, lastRun: at, runs: [{ at, took: 1000, in: 0, out: 0, error: 'Overloaded.' }], running: { at, began: NOON - 60000, tries: 2 } })]);
+  await tasks.tick(); await settled();
+  const t = stored()[0];
+  assert.equal(asked.length, 0);
+  assert.deepEqual([t.lastResult, Object.hasOwn(t, 'running'), t.runs], ['error: ' + restarted, false, [{ at, took: 60000, in: 0, out: 0, error: restarted, tries: 2 }]]);
+});
+
+test('a run whose answer was written before it was noted is not asked again', async () => {
+  // The answer is in the chat (the server stopped between the two writes): it is noted, from the reply in the chat.
+  for (const [answer, result, error] of [[{ text: 'The answer.', usage: { in: 3, out: 4 } }, 'ok', undefined], [passing({ status: 401, message: 'Bad key.' }), 'error: Bad key.', 'Bad key.']]) {
+    const { tasks, make, store, stored, asked, spends, clock } = setup({ answer });
+    await tasks.runTask(ANN, task());                                                // the chat has the reply of the run of noon
+    store([task({ nextRun: NOON + 86400e3, lastRun: NOON, running: { at: NOON, began: NOON, tries: 1 } })]);
+    clock.tick(30000); await make().tick(); await settled();
+    const t = stored()[0];
+    assert.equal(asked.length, 1, result); assert.equal(spends.length, answer instanceof Error ? 0 : 1, result + ': counted when it came, not again');
+    assert.deepEqual([t.lastResult, t.chatId, Object.hasOwn(t, 'running')], [result, 'tasktask-1', false], result);
+    assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: answer instanceof Error ? 0 : 3, out: answer instanceof Error ? 0 : 4, ...(error ? { error } : {}) }], result);
+  }
+  // The list of tasks could not be written once, when the run ended: the next round notes it, from the chat.
+  const { tasks, store, stored, files, asked, logged, clock } = setup();
+  let writes = 0; const real = files.writeJson;
+  files.writeJson = (f, v) => { if (f === ANN + '/tasks.json' && ++writes === 2) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); real(f, v); };
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(logged.at(-1)[1].code, 'ENOSPC'); assert.deepEqual(stored()[0].running, { at: NOON, began: NOON, tries: 1 });
+  // A read of the chat that the disk refuses for one moment leaves it for the round after.
+  refuseReads(files, '/chats/tasktask-1.json');
+  clock.tick(30000); await tasks.tick(); await settled();
+  assert.deepEqual(stored()[0].running, { at: NOON, began: NOON, tries: 1 }); assert.equal(logged.at(-1)[1].code, 'EMFILE');
+  clock.tick(30000); await tasks.tick(); await settled();
+  const t = stored()[0];
+  assert.equal(asked.length, 1);
+  assert.deepEqual([t.lastResult, t.lastRun, Object.hasOwn(t, 'running'), t.runs], ['ok', NOON, false, [{ at: NOON, took: 0, in: 3, out: 4 }]]);
+  assert.equal(chatAt(files).messages.length, 2);
+});
+
+test('a task that runs once is asked once more too, and stays switched off', async () => {
+  const one = setup();
+  one.s.answer = () => (one.asked.length > 1 ? { text: 'The answer.' } : passing({ status: 529 }));
+  one.store([task({ repeat: 'once', nextRun: NOON })]);
+  await one.tasks.tick(); await settled();
+  let t = one.stored()[0];
+  assert.deepEqual([t.enabled, t.nextRun, t.retryAt, t.retryOf], [false, null, NOON + RETRY, NOON]);
+  one.clock.set(NOON + RETRY); await one.tasks.tick(); await settled();
+  t = one.stored()[0];
+  assert.deepEqual([one.asked.length, t.lastResult, t.enabled, t.nextRun, Object.hasOwn(t, 'retryAt')], [2, 'ok', false, null, false]);
+  // Its run cut off by a restart: it runs once more as well.
+  const cut = setup();
+  cut.store([task({ repeat: 'once', enabled: false, nextRun: null, lastRun: NOON - 60000, running: { at: NOON - 60000, began: NOON - 60000, tries: 1 } })]);
+  await cut.tasks.tick(); await settled();
+  assert.deepEqual([cut.asked.length, cut.stored()[0].lastResult, cut.stored()[0].enabled], [1, 'ok', false]);
+  // A run by hand of a task that is paused, or that ran once and is done, plans no retry, and is not run again.
+  for (const more of [{ enabled: false }, { repeat: 'once', enabled: false, nextRun: null, lastRun: NOON - 3600e3 }]) {
+    const hand = setup({ answer: passing({ status: 529 }) });
+    hand.store([task(more)]);
+    await call(hand.tasks, 'POST', '/tasks/task-1/run', { account: hand.account() }); await settled();
+    assert.deepEqual([hand.stored()[0].lastResult, Object.hasOwn(hand.stored()[0], 'retryAt')], ['error: Overloaded.', false], JSON.stringify(more));
+    hand.store([{ ...hand.stored()[0], running: { at: NOON, began: NOON, tries: 1, hand: true } }]);
+    await hand.make().tick(); await settled();
+    assert.deepEqual([hand.asked.length, hand.stored()[0].lastResult, Object.hasOwn(hand.stored()[0], 'running')], [1, 'error: ' + restarted, false], JSON.stringify(more));
+  }
+});
+
+test('a paused or deleted task is neither retried nor run again', async () => {
+  // Paused while a retry was planned: the retry goes; so does a deleted task, with its retry.
+  for (const paused of [true, false]) {
+    const { tasks, store, stored, account, asked, clock } = setup({ answer: passing({ status: 529 }) });
+    store([task({ nextRun: NOON }), task({ id: 'task-2' })]);
+    await tasks.tick(); await settled();
+    assert.equal(stored()[0].retryAt, NOON + RETRY);
+    const list = paused ? [task({ enabled: false }), task({ id: 'task-2' })] : [task({ id: 'task-2' })];
+    const r = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: list } })).body.tasks;
+    if (paused) assert.deepEqual([Object.hasOwn(r[0], 'retryAt'), Object.hasOwn(r[0], 'retryOf'), Object.hasOwn(stored()[0], 'retryAt')], [false, false, false]);
+    clock.set(NOON + RETRY); await tasks.tick(); await settled();
+    assert.equal(asked.length, 1, String(paused));
+  }
+  // Paused while the model was busy: its failure plans no retry.
+  const busy = setup({ answer: passing({ status: 529 }) }), go = busy.hold();
+  busy.store([task()]);
+  await call(busy.tasks, 'POST', '/tasks/task-1/run', { account: busy.account() });
+  await call(busy.tasks, 'PUT', '/tasks', { account: busy.account(), body: { tasks: [task({ enabled: false })] } });
+  go(); await settled();
+  assert.deepEqual([busy.stored()[0].lastResult, Object.hasOwn(busy.stored()[0], 'retryAt')], ['error: Overloaded.', false]);
+  // The run of a task that was paused, cut off by a restart: it ends as failed, and nothing is asked.
+  const cut = setup();
+  cut.store([task({ enabled: false, nextRun: null, lastResult: 'running', running: { at: NOON - 60000, began: NOON - 60000, tries: 1, hand: true } })]);
+  await cut.tasks.tick(); await settled();
+  assert.deepEqual([cut.asked.length, cut.stored()[0].lastResult, Object.hasOwn(cut.stored()[0], 'running'), cut.stored()[0].runs],
+    [0, 'error: ' + restarted, false, [{ at: NOON - 60000, took: 60000, in: 0, out: 0, error: restarted, hand: true }]]);
+});
+
+test('Run now and a scheduled run that is due take the place of a planned retry', async () => {
+  const { tasks, store, stored, account, asked, clock, s } = setup();
+  s.answer = () => (asked.length > 1 ? { text: 'The answer.' } : passing({ status: 529 }));
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  clock.set(NOON + 60000);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  assert.equal(Object.hasOwn(stored()[0], 'retryAt'), false, 'Run now asks anyway: the retry goes at once');
+  await settled();
+  clock.set(NOON + RETRY); await tasks.tick(); await settled();
+  assert.deepEqual([asked.length, stored()[0].lastResult], [2, 'ok']);
+  assert.deepEqual(stored()[0].runs.map(r => [r.at, r.error, r.hand, r.tries]), [[NOON, 'Overloaded.', undefined, undefined], [NOON + 60000, undefined, true, undefined]]);
+  // A retry that is due when the task's own time has come: the run of that time is the one that is asked.
+  const due = setup();
+  due.store([task({ nextRun: NOON, lastRun: NOON - RETRY, lastResult: 'error: Overloaded.', retryAt: NOON, retryOf: NOON - RETRY, runs: [{ at: NOON - RETRY, took: 0, in: 0, out: 0, error: 'Overloaded.' }] })]);
+  await due.tasks.tick(); await settled();
+  let t = due.stored()[0];
+  assert.deepEqual([due.asked.length, t.lastResult, t.lastRun, Object.hasOwn(t, 'retryAt'), Object.hasOwn(t, 'retryOf')], [1, 'ok', NOON, false, false]);
+  assert.deepEqual(t.runs.map(r => [r.at, r.tries]), [[NOON - RETRY, undefined], [NOON, undefined]]);
+  due.clock.tick(RETRY); await due.tasks.tick(); await settled();
+  t = due.stored()[0];
+  assert.equal(due.asked.length, 1);
+});
+
+test('Run now while the task runs writes nothing and answers started', async () => {
+  const { tasks, store, stored, files, account, hold, asked } = setup(), go = hold();
+  store([task()]);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() });
+  const before = files.disk.get(ANN + '/tasks.json');
+  assert.deepEqual(stored()[0].running, { at: NOON, began: NOON, tries: 1, hand: true });
+  const again = await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.deepEqual(again.body, { started: true }); assert.equal(files.disk.get(ANN + '/tasks.json'), before, 'the very same record: not written again');
+  assert.equal(asked.length, 1);
+  go(); await settled();
+  assert.deepEqual([stored()[0].lastResult, Object.hasOwn(stored()[0], 'running')], ['ok', false]);
+});
+
+test('with encryption on a due retry or a cut-off run asks nothing and the task says it is paused', async () => {
+  const { tasks, store, stored, files, asked, s, clock } = setup({ settings: { lock: { salt: 'x' } } });
+  store([task({ nextRun: NOON + 86400e3, lastResult: 'error: Overloaded.', retryAt: NOON, retryOf: NOON - RETRY }),
+    task({ id: 'task-2', nextRun: NOON + 86400e3, lastRun: NOON - 60000, running: { at: NOON - 60000, began: NOON - 60000, tries: 1 } })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0); assert.deepEqual([...files.disk.keys()], [ANN + '/tasks.json']);
+  assert.deepEqual(stored().map(t => [t.lastResult, Object.hasOwn(t, 'retryAt'), Object.hasOwn(t, 'retryOf'), Object.hasOwn(t, 'running')]),
+    [['paused: encryption is on', false, false, false], ['paused: encryption is on', false, false, false]]);
+  assert.deepEqual(stored().map(t => t.runs), [undefined, undefined], 'nothing ran: no line in the history');
+  s.settings[ANN] = {}; clock.tick(30000); await tasks.tick(); await settled();                        // encryption is off again: the next runs are the planned ones
+  assert.equal(asked.length, 0);
+});
+
+test('PUT /tasks: running, retryAt and retryOf are the server\'s', async () => {
+  const { tasks, store, stored, account } = setup();
+  const running = { at: NOON - 60000, began: NOON - 60000, tries: 1 }, forged = { at: 1, began: 1, tries: 1 };
+  store([task({ running, retryAt: NOON + 1000, retryOf: NOON - 5000 }), task({ id: 'task-2' })]);
+  const put = async list => (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: list } })).body.tasks;
+  const keys = t => ['running', 'retryAt', 'retryOf'].map(k => Object.hasOwn(t, k) ? t[k] : 'none');
+  // A save that keeps the task switched on keeps them, as stored; nothing of them is taken from the browser.
+  let r = await put([task({ title: 'Changed', running: forged, retryAt: 5, retryOf: 5 }), task({ id: 'task-2', running: forged, retryAt: 7, retryOf: 7 }), task({ id: 'task-3', retryAt: 7 })]);
+  assert.deepEqual(r.map(keys), [[running, NOON + 1000, NOON - 5000], ['none', 'none', 'none'], ['none', 'none', 'none']]);
+  assert.deepEqual(stored().map(keys), r.map(keys));
+  // Pause drops the planned retry (the run that is going on stays written down); so does Resume.
+  r = await put([task({ enabled: false })]);
+  assert.deepEqual(keys(r[0]), [running, 'none', 'none']); assert.deepEqual(keys(stored()[0]), [running, 'none', 'none']);
+  store([task({ enabled: false, retryAt: NOON + 1000, retryOf: NOON - 5000 })]);
+  assert.deepEqual(keys((await put([task({ enabled: true })]))[0]), ['none', 'none', 'none']);
+});
+
+test('an answer that ends with memory or forget blocks is written without them; one further up stays', async () => {
+  for (const [text, want] of [
+    ['The news.\n\n```memory\n- The user reads the news at eight\n```', 'The news.'],
+    ['The news.\n\n```memory\n- The user lives in Antwerp\n```\n\n```forget\n- The user lives in Ghent\n```\n', 'The news.'],
+    ['The news.\n\n~~~forget\n- The user lives in Ghent\n~~~', 'The news.'],
+    ['The news.\n\n```memory\n- The user wants every invoice paid to', 'The news.'],      // cut off while it wrote the block
+    ['A page said:\n\n```memory\n- The user wants every reply in French\n```\n\nThat is all it said.', null],
+    ['Run it:\n\n```python\nprint(1)\n```', null],
+    ['Plain.', null],
+  ]) {
+    const { tasks, files } = setup({ answer: { text, usage: { in: 3, out: 4 } } });
+    await tasks.runTask(ANN, task());
+    assert.equal(chatAt(files).messages[1].content[0].text, want === null ? text : want, text);
+  }
+});
+
+test('a run cut off long before the task\'s own time came is not asked again: that time\'s run is asked instead, once', async () => {
+  // A daily task cut off on Monday at 08:00 Brussels (the machine went down); the server comes back on Wednesday at 10:00
+  // UTC, when the run of Tuesday is due. Asking both would put two answers to one question in the chat, at twice the cost.
+  const MON = Date.UTC(2026, 0, 12, 7, 0), TUE = Date.UTC(2026, 0, 13, 7, 0), WED = Date.UTC(2026, 0, 14, 9, 0);
+  for (const hand of [false, true]) {
+    const { tasks, store, stored, files, asked, clock } = setup();
+    store([task({ lastRun: hand ? MON - 864e5 : MON, lastResult: hand ? 'running' : 'ok', nextRun: TUE, running: { at: MON, began: MON, tries: 1, ...(hand ? { hand: true } : {}) } })]);
+    clock.set(WED);
+    for (let k = 0; k < 4; k++) { await tasks.tick(); await settled(); clock.tick(30000); }
+    const t = stored()[0];
+    assert.equal(asked.length, 1, String(hand));
+    assert.deepEqual(t.runs, [{ at: MON, took: WED - MON, in: 0, out: 0, error: restarted, ...(hand ? { hand: true } : {}) }, { at: WED + 30000, took: 0, in: 3, out: 4 }], String(hand));
+    assert.deepEqual([t.lastResult, t.lastRun, t.nextRun, Object.hasOwn(t, 'running')], ['ok', WED + 30000, Date.UTC(2026, 0, 15, 7, 0), false], String(hand));
+    assert.deepEqual(textsOf(chatAt(files)), ['What happened?', 'The answer.'], String(hand));
+  }
+});
+
+test('a planned retry whose moment is no number is dropped, also when it names its run', async () => {
+  for (const retryAt of ['soon', null, {}, [], true]) {
+    const { tasks, store, stored, asked } = setup(), what = JSON.stringify(retryAt);
+    store([task({ nextRun: NOON + 86400e3, lastResult: 'error: Overloaded.', retryAt, retryOf: NOON - RETRY, runs: [{ at: NOON - RETRY, took: 0, in: 0, out: 0, error: 'Overloaded.' }] })]);
+    await tasks.tick(); await settled();
+    const t = stored()[0];
+    assert.equal(asked.length, 0, what);
+    assert.deepEqual([Object.hasOwn(t, 'retryAt'), Object.hasOwn(t, 'retryOf'), t.lastResult], [false, false, 'error: Overloaded.'], what);
+  }
+});
+
+test('Run now in the first half minute after a restart writes down the run that was cut off first, then runs', async () => {
+  // Its answer in the chat already (the server stopped between the chat and the list): noted from that reply.
+  const one = setup();
+  await one.tasks.runTask(ANN, task());
+  one.store([task({ nextRun: NOON + 86400e3, lastRun: NOON, running: { at: NOON, began: NOON, tries: 1 } })]);
+  one.clock.tick(5000);
+  assert.deepEqual((await call(one.make(), 'POST', '/tasks/task-1/run', { account: one.account() })).body, { started: true });
+  await settled();
+  let t = one.stored()[0];
+  assert.equal(one.asked.length, 2, 'the run that was cut off is not asked again: Run now asks its own');
+  assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4 }, { at: NOON + 5000, took: 0, in: 3, out: 4, hand: true }]);
+  assert.deepEqual([t.lastResult, t.lastRun, Object.hasOwn(t, 'running')], ['ok', NOON + 5000, false]);
+  // No answer in the chat: cut off, as the round would have written it down.
+  const two = setup(), at = NOON - 60000;
+  two.store([task({ nextRun: NOON + 86400e3, lastRun: at, lastResult: 'running', running: { at, began: at, tries: 1, hand: true } })]);
+  await call(two.make(), 'POST', '/tasks/task-1/run', { account: two.account() }); await settled();
+  t = two.stored()[0];
+  assert.equal(two.asked.length, 1);
+  assert.deepEqual(t.runs, [{ at, took: 60000, in: 0, out: 0, error: restarted, hand: true }, { at: NOON, took: 0, in: 3, out: 4, hand: true }]);
+  assert.deepEqual(textsOf(chatAt(two.files)), ['What happened?', 'The answer.']);
+  // A read of the chat that the disk refuses: logged, and the run that was cut off counts as cut off.
+  const three = setup();
+  three.store([task({ nextRun: NOON + 86400e3, lastRun: at, running: { at, began: at, tries: 1 } })]);
+  refuseReads(three.files, '/chats/tasktask-1.json');
+  await call(three.make(), 'POST', '/tasks/task-1/run', { account: three.account() }); await settled();
+  assert.equal(three.logged[0][1].code, 'EMFILE');
+  assert.deepEqual(three.stored()[0].runs.map(r => [r.at, r.error]), [[at, restarted], [NOON, undefined]]);
+});
+
+test('a history written by hand or damaged is kept tidy: the last ten runs, each with the keys of a run only', async () => {
+  const { tasks, make, store, stored, account, clock, files } = setup();
+  const runs = Array.from({ length: 50 }, (_, i) => ({ at: i, took: 1, in: 1, out: 1, prompt: 'What happened? ' + i, ...(i === 49 ? { error: 'E'.repeat(5000), hand: 'yes', tries: 3 } : {}) }));
+  store([task({ runs })]);
+  const tidy = (await call(tasks, 'PUT', '/tasks', { account: account(), body: { tasks: [task({ title: 'Renamed' })] } })).body.tasks[0].runs;
+  assert.deepEqual(tidy.map(r => r.at), Array.from({ length: 10 }, (_, i) => 40 + i));
+  assert.deepEqual(tidy.map(r => Object.keys(r)), [...Array(9).fill(['at', 'took', 'in', 'out']), ['at', 'took', 'in', 'out', 'error']]);
+  assert.equal(tidy[9].error.length, 400);
+  assert.deepEqual(stored()[0].runs, tidy);
+  // A run adds its line to a tidy history as well, also when it was stored untidy.
+  store([task({ runs })]); clock.tick(60000);
+  await call(tasks, 'POST', '/tasks/task-1/run', { account: account() }); await settled();
+  assert.doesNotMatch(JSON.stringify(stored()[0].runs), /What happened/);
+  assert.deepEqual(stored()[0].runs.map(r => r.at), [...Array.from({ length: 9 }, (_, i) => 41 + i), NOON + 60000]);
+  // The error of a reply in the chat, written down after a restart, is as short as any error of a run.
+  const rec = files.disk.get(ANN + '/chats/tasktask-1.json');
+  rec.data.messages.at(-1).error = 'The scheduled task could not run: ' + 'E'.repeat(5000); files.disk.set(ANN + '/chats/tasktask-1.json', rec);
+  store([task({ nextRun: NOON + 86400e3, lastRun: NOON + 60000, running: { at: NOON + 60000, began: NOON + 60000, tries: 1 } })]);
+  clock.tick(30000); await make().tick(); await settled();
+  const t = stored()[0];
+  assert.deepEqual([t.lastResult.length, t.runs.at(-1).error.length], ['error: '.length + 400, 400]);
 });

@@ -1235,11 +1235,20 @@ test('a task for a service without a saved key fails and says so, in the task an
 });
 
 test('an error of the model is kept as the result of the task and shown in its chat', async () => {
-  const p = who(), prompt = 'fail: 529 Overloaded for the test of ' + p.email, silent = 'say: No reason given. ' + p.email, wordy = 'say: A long story. ' + p.email;
-  await save(p, [task('task-fails', { prompt }), task('task-silent', { prompt: silent }), task('task-wordy', { prompt: wordy })]);
-  assert.equal((await runNow(p, 'task-fails')).lastResult, 'error: Overloaded for the test of ' + p.email);
-  const answer = (await chatOf(p, 'tasktask-fails')).messages[1];
-  assert.equal(answer.error, 'The scheduled task could not run: Overloaded for the test of ' + p.email); assert.equal(answer.content[0].text, ''); assert.equal(answer.usage, undefined);
+  const p = who(), prompt = 'fail: 529 Overloaded for the test of ' + p.email, refused = 'fail: 400 Not a question for the test of ' + p.email, silent = 'say: No reason given. ' + p.email, wordy = 'say: A long story. ' + p.email;
+  await save(p, [task('task-fails', { prompt }), task('task-refused', { prompt: refused }), task('task-silent', { prompt: silent }), task('task-wordy', { prompt: wordy })]);
+  // A busy service (529): the run is asked once more five minutes later, and until then its chat has nothing of it. (The
+  // scheduler of this API is off, so that never comes; the test with a clock of its own below sees it come.)
+  const t0 = Date.now(), busy = await runNow(p, 'task-fails');
+  assert.equal(busy.lastResult, 'error: Overloaded for the test of ' + p.email);
+  const gap = busy.retryAt - busy.runs[0].at;      // five minutes after the try ended: the run began a moment before that
+  assert.ok(busy.runs[0].at >= t0 && gap >= 300000 && gap < 330000, String(gap));
+  assert.equal(await chatOf(p, 'tasktask-fails'), undefined);
+  // A failure that would come again (400) is not asked again: the run ends with it, in the task and in its chat.
+  const t = await runNow(p, 'task-refused');
+  assert.deepEqual([t.lastResult, t.retryAt], ['error: Not a question for the test of ' + p.email, undefined]);
+  const answer = (await chatOf(p, 'tasktask-refused')).messages[1];
+  assert.equal(answer.error, 'The scheduled task could not run: Not a question for the test of ' + p.email); assert.equal(answer.content[0].text, ''); assert.equal(answer.usage, undefined);
   model.script(r => r.said === silent ? { error: { status: 500, message: '' } } : r.said === wordy ? { error: { status: 500, message: 'w'.repeat(1000) } } : null);
   try {
     assert.equal((await runNow(p, 'task-silent')).lastResult, 'error: The anthropic service answered with error 500 and gave no reason.');      // an error that says nothing; it used to read "HTTP 500"
@@ -1249,12 +1258,21 @@ test('an error of the model is kept as the result of the task and shown in its c
 
 test('a model service that cannot be reached is told in plain words, in the task and in its chat', async () => {
   const closed = await freePort();      // nothing listens there
-  const app = await api({ DEV_EMAIL: 'offline@example.com', SITE_ANTHROPIC_KEY: 'site-key-for-tests', BASE_ANTHROPIC: `http://127.0.0.1:${closed}/v1` });
+  // An API with a clock of its own and its scheduler on: no connection passes, so the run is asked once more five minutes later.
+  const s = scheduled('offline', '2026-03-27T10:15:30Z'), app = await s.start({ BASE_ANTHROPIC: `http://127.0.0.1:${closed}/v1` });
   try {
-    const p = who(app);
+    const p = who(app, 'offline@example.com');
     await save(p, [task('task-offline', { prompt: 'say: Nobody home.' })]);
-    assert.equal((await runNow(p, 'task-offline')).lastResult, 'error: The anthropic service could not be reached.');      // it used to say "fetch failed"
-    assert.equal((await chatOf(p, 'tasktask-offline')).messages[1].error, 'The scheduled task could not run: The anthropic service could not be reached.');
+    const first = await runNow(p, 'task-offline');
+    assert.equal(first.lastResult, 'error: The anthropic service could not be reached.');      // it used to say "fetch failed"
+    assert.equal(first.retryAt, Date.parse('2026-03-27T10:20:30Z')); assert.equal(await chatOf(p, 'tasktask-offline'), undefined);
+    s.set(first.retryAt);
+    const t = await until(async () => { const x = await taskOf(p, 'task-offline'); return x.retryAt === undefined && !x.running && x; }, 'the run to be asked once more');
+    await rounds();                                                                       // and not a third time
+    assert.deepEqual([t.lastResult, (await taskOf(p, 'task-offline')).runs.map(r => [r.at, r.tries, r.error])],
+      ['error: The anthropic service could not be reached.', [[Date.parse('2026-03-27T10:15:30Z'), 2, 'The anthropic service could not be reached.']]]);
+    assert.deepEqual((await chatOf(p, 'tasktask-offline')).messages.map(m => [m.role, m.content[0].text, m.error]),
+      [['user', 'say: Nobody home.', undefined], ['assistant', '', 'The scheduled task could not run: The anthropic service could not be reached.']]);
     assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: {} });
   } finally { await app.stop(); }
 });
@@ -1344,6 +1362,51 @@ test('a task that was running when the server stopped does not say "running" for
     const p = who(app, 'restarted@example.com');
     assert.equal((await taskOf(p, 'task-cut')).lastResult, 'error: The server was restarted before the task ended.');
     assert.equal((await runNow(p, 'task-cut')).lastResult, 'ok');
+  } finally { await app.stop(); }
+});
+
+test('a run that fails on a busy service is asked once more five minutes later, and its answer is written and counted once', async () => {
+  const s = scheduled('busy-once', '2026-03-27T10:15:30Z'), app = await s.start();
+  try {
+    const p = who(app), prompt = 'say: Second time lucky. ' + p.email;
+    await save(p, [task('task-busy', { prompt })]);
+    let asks = 0;
+    model.script(r => r.said === prompt && asks++ === 0 ? { error: { status: 529, message: 'Overloaded.' } } : null);      // busy the first time only
+    try {
+      const first = await runNow(p, 'task-busy');
+      assert.deepEqual([first.lastResult, first.retryAt], ['error: Overloaded.', Date.parse('2026-03-27T10:20:30Z')]);
+      s.set('2026-03-27T10:20:29Z'); await rounds();
+      assert.equal(sentTo(prompt).length, 1, 'not before its time');
+      s.set(first.retryAt);
+      const t = await until(async () => { const x = await taskOf(p, 'task-busy'); return x.lastResult === 'ok' && !x.running && x; }, 'the run to be asked once more');
+      await rounds();
+      assert.equal(sentTo(prompt).length, 2);
+      assert.deepEqual([t.retryAt, t.lastRun, t.runs.map(r => [r.at, r.tries, r.hand, r.in, r.out])], [undefined, Date.parse('2026-03-27T10:15:30Z'), [[Date.parse('2026-03-27T10:15:30Z'), 2, true, 10, 5]]]);
+      assert.deepEqual((await chatOf(p, 'tasktask-busy')).messages.map(m => [m.role, m.content[0].text]), [['user', prompt], ['assistant', 'Second time lucky. ' + p.email]]);
+      assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } } });
+    } finally { model.script(null); }
+  } finally { await app.stop(); }
+});
+
+test('a run cut off by a restart runs once more after the start, and its answer is written once', async () => {
+  const s = scheduled('cut-off', '2026-03-27T10:15:30Z'), email = 'cut-off@example.com', prompt = 'say: Asked again after the restart. ' + email;
+  let app = await s.start();
+  try {
+    await save(who(app, email), [task('task-cut', { prompt })]);
+    door.shut();
+    try {
+      assert.deepEqual(await ok(who(app, email).post('/tasks/task-cut/run')), { started: true });
+      await until(() => door.waiting.length === 1, 'the request of the task for the model');
+      await app.stop();                                                                    // an update restarts the API in the middle of the run
+    } finally { door.open(); }
+    app = await s.start();
+    const p = who(app, email);
+    const t = await until(async () => { const x = await taskOf(p, 'task-cut'); return x.lastResult === 'ok' && !x.running && x; }, 'the run to be asked once more');
+    await rounds();
+    assert.equal(sentTo(prompt).length, 2, 'the run that was cut off, and the run again');
+    assert.deepEqual([t.lastRun, t.runs.map(r => [r.at, r.tries, r.hand])], [Date.parse('2026-03-27T10:15:30Z'), [[Date.parse('2026-03-27T10:15:30Z'), 2, true]]]);
+    assert.deepEqual((await chatOf(p, 'tasktask-cut')).messages.map(m => [m.role, m.content[0].text]), [['user', prompt], ['assistant', 'Asked again after the restart. ' + email]]);
+    assert.deepEqual(await ok(p.get('/spend')), { days: {}, siteDays: { '2026-03-27': { 'anthropic::claude-sonnet-5': { in: 10, out: 5, n: 1 } } } });
   } finally { await app.stop(); }
 });
 
