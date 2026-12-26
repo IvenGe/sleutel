@@ -24,6 +24,19 @@ export function openerNow() {
 // close event a moment after the dialog closed, so a dialog that opens again in that moment (a door right after
 // Settings closed) gets the event of the close before it, which must not move the focus.
 const openers = new WeakMap();
+// In that moment the person can be on their way: the browser gave the focus back as the dialog closed, and a key or a
+// click took it on (Esc, then Tab at once, or the menu of a row opened again) before the close event came. closing: the
+// dialogs that closed and whose close event has not come yet; wentOn: those of them after whose close the focus went
+// to a control outside them. The browser's own giving back comes before the observer hears of the close, so it does
+// not count; nor does a focus that a page gives in the same moment as the close (closeTo, a door of the palette).
+const closing = new Set(), wentOn = new WeakSet();
+new MutationObserver(records => {
+  for (const { target: d } of records) {
+    if (!openers.has(d)) continue;
+    if (d.open || !d.isConnected) { closing.delete(d); wentOn.delete(d); } else closing.add(d);
+  }
+}).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+document.addEventListener('focusin', e => { for (const d of closing) if (!d.contains(e.target)) wentOn.add(d); }, true);
 export function showModal(dialog, opener = openerNow()) {
   if (dialog.open) return;
   if (!openers.has(dialog)) dialog.addEventListener('close', () => giveFocusBack(dialog));
@@ -61,7 +74,10 @@ function standIn(p) {
   return usable(home) ? home : null;
 }
 function giveFocusBack(dialog) {
+  const went = wentOn.has(dialog); closing.delete(dialog); wentOn.delete(dialog);
   if (dialog.open) return;                    // the event of an earlier close, come after the dialog opened again
+  // The focus went on to a control in sight after the dialog closed: the person is on their way, and it stays there.
+  if (went && usable(document.activeElement) && !dialog.contains(document.activeElement)) return;
   const { opener, place } = openers.get(dialog) || {};
   const again = opener && !opener.isConnected ? standIn(place) : null;
   if (usable(opener)) opener.focus();
