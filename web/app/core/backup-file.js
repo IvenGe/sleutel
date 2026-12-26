@@ -322,7 +322,8 @@ export function backupFileOf(b) {
 // cannot read (STAND_IN), so the chat keeps its name, type and size, and nothing is sent of it.
 const LOOSE_TYPE = /^[a-z]+\/[a-z0-9.+-]{1,80}$/i;
 const missingLine = (name, type, size) => `<file name="${attr(name)}" type="${attr(LOOSE_TYPE.test(type) ? type : 'application/octet-stream')}" size="${sizeTxt(isSize(size) ? size : 0)}">[This is a binary file. It was not in the backup this chat was restored from.]</file>`;
-const decode = bytes => new TextDecoder().decode(bytes);
+// ignoreBOM: a text that begins with U+FEFF keeps it (a plain TextDecoder takes it away), so it comes back as it was.
+const decode = bytes => new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
 // A block of a backup's chats.json as it was attached (toBackupChat made the line of it), from the bytes its place in
 // the zip holds: a picture or a PDF with its base64, a text with the line that named it and its end around it again; the
 // mark of the privacy mask and the text of a PDF read on that device go along, and what else the block had stays. Bytes
@@ -338,7 +339,7 @@ async function restoreBlock(b, bytes) {
     return { block: { ...rest, type: 'text', fileName: name, text: missingLine(name, isText(i.media_type) ? i.media_type : '', i.size) }, back: false };
   }
   const out = blockFrom({ fileName: name, stored: { kind: f.kind, media_type: f.media_type, size: f.size, ...(f.namesRead ? { namesRead: true } : {}) }, ...(f.localText !== undefined ? { localText: f.localText } : {}) }, bytes);
-  if (f.kind === 'text' && f.head) out.text = `${f.head}\n${decode(bytes)}\n</file>`;
+  if (f.kind === 'text') out.text = f.head ? `${f.head}\n${decode(bytes)}\n</file>` : decode(bytes);
   return { block: { ...rest, ...out }, back: true };
 }
 export const fromBackupBlock = async (b, bytes) => (await restoreBlock(b, bytes)).block;

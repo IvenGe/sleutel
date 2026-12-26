@@ -404,6 +404,22 @@ test('fromBackupBlock gives back the picture, the PDF and the texts that toBacku
   assert.deepStrictEqual(later.chat.messages[1].content[0], b.pdf);
 });
 
+// Seen failing before the cure (ad90cc0): the text came back without its first character, U+FEFF (a plain TextDecoder
+// takes a BOM away), the text of the project file too.
+test('a text that begins with U+FEFF keeps it through a backup and its restore, with and without the line that names it', async () => {
+  const { toBackupChat, fromBackupChat, projectTextOf } = await load();
+  const chat = { id: 'chat-bom1', title: 'BOM', messages: [{ role: 'user', content: [
+    { type: 'text', fileName: 'bom.txt', text: '\uFEFFstarts with a BOM' },
+    { type: 'text', fileName: 'head.txt', text: '<file name="head.txt">\n\uFEFFa BOM after the line\n</file>' }] }] };
+  const { chat: out, files } = await toBackupChat(copy(chat), 'bom-chat-bom1');
+  assert.deepStrictEqual(files.map(f => [...f.bytes.subarray(0, 3)]), [[0xef, 0xbb, 0xbf], [0xef, 0xbb, 0xbf]], 'the zip holds it as UTF-8');
+  const byPath = new Map(files.map(f => [f.path, f.bytes]));
+  const back = await fromBackupChat(copy(out), async p => byPath.get(p));
+  assert.deepStrictEqual(back.chat, chat);
+  const bytes = new TextEncoder().encode('\uFEFFthe text of a project file');
+  assert.strictEqual(await projectTextOf({ sha: sha(bytes) }, bytes), '\uFEFFthe text of a project file');
+});
+
 test('a file of a backup is used only as the page would have attached it: a picture of another type, a document that is no PDF, a head of two lines, a path that leaves its folder are missing', async () => {
   const { toBackupChat, fromBackupBlock, backupFileOf, FILE_MAX } = await load();
   const { chat: out, files } = await toBackupChat(sampleChat(), 'garden-plans-chat-abc');
