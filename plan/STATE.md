@@ -1361,3 +1361,4 @@ Thu Dec  3 16:34:14 UTC 2026
 - / list fix ON MAIN: 6b3c15c (rebased 74c8819..6b3c15c on 4dd8f84; quick check + 9 browser files green).
 - MATH-TABLES part A done (wf_c436a9bf-0e2): bfc7c62 formulas, eded15c reading, repairs 46171bd (macro freeze), 1773a69 (HTML size), 876d5a5 (links with $), 17995e3 (Excel outside formulas as text). open []. Nit left: unicode homoglyph function names in isFormula. Report ux/build/math-tables/part-A/REPORT.md. Pushed claude/wip-math-tables. Merge $S/merge/math-A 130f988 (from main 6b3c15c); full check $S/check-logs/merge-math-A.log. KaTeX test files in /tmp/sleutel-ui-cdn (22).
 - UX-FEATURES part A RUNNING: wf_2d379f68-5b4 (task wd6hn6ewt) in $S/pkg/ux-features (from 6b3c15c): undo-settings, undo-chats; lens deletes-and-sync.
+- MATH-TABLES part A ON MAIN: 130f988. Full check: lint 0e/4w, arch 10, unit 745, api 974 (3 skip), runner 445, install 129, ui 1494/0 fail/1 skip.
