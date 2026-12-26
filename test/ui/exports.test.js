@@ -186,3 +186,69 @@ test('a table as an Excel workbook has formulas only where a cell can be one: a 
   assert.deepEqual([cells.E2, cells.E3, cells.E4, cells.D5], [{ text: '=&gt; cheap' }, { text: '= same as last year' }, { text: '== done' }, { text: '=5 apples' }]);
   assert.deepEqual([cells.B5, cells.C5, cells.E5], [{ number: '1200' }, { number: '0.12' }, { text: '007' }], 'numbers as before');
 });
+
+/* ================= formulas and line breaks in the files of a reply ================= */
+
+// Found by a checker (math-tables): Download reply > Excel workbook, Word, PowerPoint and PDF read the reply with the
+// Markdown reader alone, which takes the backslashes of TeX for escapes: $\{x\}$ became ${x}$, $\|v\|$ became $|v|$
+// and \, became a comma. They take the formulas out first now, as the page does (ui/math.js), and write each one as it
+// was written. And a <br> in a cell of the workbook (or of a table of slides) was written as the letters <br>: it is a
+// line break of the cell now, as in the file of the table bar. Other HTML of a cell stays its text.
+// A formula with characters that XML and HTML write as entities.
+const MATRIX = '\\[ \\begin{pmatrix} a & b \\\\ c < d \\end{pmatrix} \\]';
+const FORMULAS = 'The set $\\{x\\}$ has the norm $\\|v\\|$.\n\n$$\\int_0^1 x\\,dx$$\n\n' + MATRIX + '\n\n'
+  + '| What | Formula | Note |\n|---|---|---|\n| Set | $\\{x\\}$ | one<br>two |\n| Norm | $\\|v\\|$ | <b>bold</b> stays |\n';
+// The words of an XML part: the text of each element of this name, entities read.
+const xmlText = (xml, tag) => [...xml.matchAll(new RegExp(`<${tag}(?: [^>]*)?>([^<]*)</${tag}>`, 'g'))].map(m => m[1]
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'));
+
+test('Download reply > Excel workbook writes each formula of a cell as it was written, and a <br> as a line break of the cell', async () => {
+  await addChat('Formula sheet', [['user', 'a table'], ['assistant', FORMULAS]]);
+  await quiet();
+  const xlsx = await download(() => downloadReply('Excel workbook'));
+  await toast(/^formula-sheet\.xlsx downloaded$/);
+  const [sheet] = await unzip(xlsx.bytes, ['xl/worksheets/sheet1.xml']), cells = {};
+  for (const [, ref, attrs, body] of sheet.matchAll(/<c r="(\w+)"([^>]*)>(.*?)<\/c>/gs)) {
+    const s = attrs.match(/ s="(\d+)"/);
+    cells[ref] = { text: xmlText(body, 't').join(''), ...(s ? { s: s[1] } : {}) };
+  }
+  assert.deepEqual(cells, {
+    A1: { text: 'What', s: '1' }, B1: { text: 'Formula', s: '1' }, C1: { text: 'Note', s: '1' },
+    A2: { text: 'Set' }, B2: { text: '$\\{x\\}$' }, C2: { text: 'one\ntwo' },
+    A3: { text: 'Norm' }, B3: { text: '$\\|v\\|$' }, C3: { text: '<b>bold</b> stays' },
+  });
+});
+
+test('Download reply > Word document writes each formula as it was written, also in a table', async () => {
+  await addChat('Formula notes', [['user', 'formulas'], ['assistant', FORMULAS]]);
+  await quiet();
+  const word = await download(() => downloadReply('Word document'));
+  await toast(/^formula-notes\.docx downloaded$/);
+  const [doc] = await unzip(word.bytes, ['word/document.xml']);
+  const paras = [...doc.matchAll(/<w:p>(.*?)<\/w:p>/gs)].map(m => xmlText(m[1].replace(/<w:br\/>/g, '<w:t>\n</w:t>'), 'w:t').join('')).filter(Boolean);
+  assert.deepEqual(paras, ['The set $\\{x\\}$ has the norm $\\|v\\|$.', '$$\\int_0^1 x\\,dx$$', MATRIX, 'What', 'Formula', 'Note', 'Set', '$\\{x\\}$', 'one\ntwo', 'Norm', '$\\|v\\|$', 'bold stays']);
+});
+
+test('Download reply > PowerPoint writes each formula as it was written, and a <br> in a cell as a line break', async () => {
+  await addChat('Formula slides', [['user', 'formulas'], ['assistant', FORMULAS]]);
+  await quiet();
+  const pptx = await download(() => downloadReply('PowerPoint'));
+  await toast(/^formula-slides\.pptx downloaded$/);
+  // The number of the slide is a field of its own, left out here.
+  const [slide] = (await unzip(pptx.bytes, ['ppt/slides/slide1.xml'])).map(x => x.replace(/<a:fld\b.*?<\/a:fld>/gs, ''));
+  const paras = [...slide.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map(m => xmlText(m[1], 'a:t').join('')).filter(Boolean);
+  assert.deepEqual(paras, ['The set $\\{x\\}$ has the norm $\\|v\\|$.', '$$\\int_0^1 x\\,dx$$', MATRIX, 'What', 'Formula', 'Note', 'Set', '$\\{x\\}$', 'one', 'two', 'Norm', '$\\|v\\|$', '<b>bold</b> stays']);
+});
+
+test('Download reply > PDF writes each formula as it was written', async t => {
+  await addChat('Formula paper', [['user', 'formulas'], ['assistant', FORMULAS]]);
+  await quiet();
+  const pdf = await download(() => downloadReply('PDF'));
+  if (fontsDown.length) return t.skip('a font of the PDF could not be fetched from its CDN: ' + fontsDown[0]);
+  await toast(/^formula-paper\.pdf downloaded$/);
+  const pieces = await pdfText(pdf.bytes);
+  if (!pieces) return t.skip('the PDF reader of this test could not be fetched from its CDN');
+  const all = pieces.map(p => p.text).join('');
+  for (const f of ['$\\{x\\}$', '$\\|v\\|$', '$$\\int_0^1 x\\,dx$$', MATRIX]) assert.ok(all.includes(f), `${f} is not in the PDF: ${all}`);
+  assert.doesNotMatch(all, /\$\{x\}\$|\$\|v\|\$|x,dx/, 'nothing of a formula was read as Markdown');
+});

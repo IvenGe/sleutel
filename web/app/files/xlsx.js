@@ -1,7 +1,7 @@
 // Tables and CSV as an Excel workbook.
 import { cellXml } from './cells.js';
 import { xesc } from './escape.js';
-import { flat } from './pdf.js';
+import { flat, lexed } from './pdf.js';
 
 /* ---- CSV or Markdown tables -> Excel (.xlsx), written directly as a zip of XML ---- */
 export function parseCsv(text) {
@@ -23,7 +23,7 @@ function sheetsFrom(text, lang, title) {
   const isCsv = ['csv', 'tsv'].includes(lang) || !/^\s*\|.*\|\s*$/m.test(text);
   if (isCsv || !window.marked) return [{ name: title || 'Sheet1', rows: parseCsv(text) }];
   const sheets = []; let heading = '';
-  marked.lexer(text.replace(/\r\n/g, '\n')).forEach(t => {
+  lexed(text).forEach(t => {
     if (t.type === 'heading') heading = flat(t.tokens).replace(/^sheet\s*[:\-]?\s*/i, '');
     if (t.type === 'table') { sheets.push({ name: heading || `Sheet${sheets.length + 1}`, rows: [t.header.map(c => flat(c.tokens)), ...t.rows.map(r => r.map(c => flat(c.tokens)))] }); heading = ''; }
   });

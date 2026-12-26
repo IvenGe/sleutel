@@ -1,6 +1,7 @@
 // A reply as a Word document.
 import { S } from '../core/settings.js';
 import { unesc, xesc } from './escape.js';
+import { lexed } from './pdf.js';
 
 /* ---- Markdown -> Word (.docx). A .docx is a zip of XML parts; JSZip packs it, marked parses the Markdown. ---- */
 export const canDocx = () => !!(window.JSZip && window.marked);
@@ -69,7 +70,7 @@ export async function mdToDocx(md, title) {
     return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${w * n}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${`<w:gridCol w:w="${w}"/>`.repeat(n)}</w:tblGrid>${row(t.header, true)}${t.rows.map(r => row(r, false)).join('')}</w:tbl>${para('')}`;
   };
 
-  const body = blocks(marked.lexer(md.replace(/\r\n/g, '\n'))) || para('');
+  const body = blocks(lexed(md)) || para('');
   const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
   const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
   const documentXml = `${HEAD}<w:document ${NS}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`;
