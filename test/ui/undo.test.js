@@ -680,6 +680,41 @@ test('another tab of the same browser that starts while a project delete can be 
   } finally { if (tab) await tab.close().catch(() => {}); await B.close(); }
 });
 
+// Another device changes the project while its delete here can be undone: the merge of the projects brings it back here
+// (an edit outweighs a delete that the server never got), so the delete, once made, does not stand. What it would take
+// along then stays: the files the project lists (here and on the server), its chats in it, the names found in its text.
+test('a project that another device changed while its delete could be undone comes back whole: its files, its chats and the names found in it stay', async () => {
+  const kb = await projectWithFile(S, 'ux-hedge', 'Hedge', () => S(() => window.__sl.sync.push()));
+  const HEDGE = markOf('Hedge\nPlans for Hedge');
+  await chatsHere([['ux-hedge-1', 'Holly row']]);
+  await S(m => { const sl = window.__sl; sl.app.chats.find(c => c.id === 'ux-hedge-1').projectId = 'ux-hedge'; sl.S.maskSeen = { ...(sl.S.maskSeen || {}), [m]: ['Piet Janssens'] }; sl.saveChats(); sl.saveSettings(); sl.renderAll(); }, HEDGE);
+  await until(async () => { await S(() => window.__sl.sync.push()); return ((await probe.serverCopy(app)).chats.find(c => c.id === 'ux-hedge-1') || {}).data?.projectId === 'ux-hedge'; }, 'the chat in the project on the server');
+  asks.length = 0;
+  await deletedWith('Project deleted', () => rowMenu('Hedge', 'Delete project'));
+  await page.hover('#toast');               // its Undo lasts while the pointer rests on it
+  // The phone renames it on the server; this page pulls, and the project is back here.
+  const now = await S(() => Date.now()), data = structuredClone(((await probe.serverCopy(app)).projects || {}).data || []);
+  data.forEach(p => { if (p.id === 'ux-hedge') { p.name = 'Hedge, renamed on the phone'; p.updatedAt = now + 5; } });
+  await probe.asDevice(app, 'phone').projects(data);
+  await until(async () => { await S(() => window.__sl.sync.pull()); return S(() => window.__sl.projects.some(p => p.id === 'ux-hedge')); }, 'the project back here');
+  await closeIt();
+  for (let i = 0; i < 3; i++) { await S(() => window.__sl.sync.push()); await S(() => window.__sl.sync.pull()); await sleep(300); }
+  const server = await probe.serverCopy(app);
+  assert.deepEqual({
+    here: await S(() => { const p = window.__sl.projects.find(x => x.id === 'ux-hedge'); return p ? [p.name, (p.kb || []).map(d => d.id)] : null; }),
+    onServer: (((server.projects || {}).data || []).find(p => p.id === 'ux-hedge') || {}).name || null,
+    fileOnServer: await kbOnServer(kb),
+    fileHere: await S(async id => ((await (await import('/app/features/kb.js')).kbHeld()) || []).includes(id), kb),
+    asked: asks.filter(a => a.startsWith('DELETE ')),
+    chatHere: await S(() => (window.__sl.app.chats.find(c => c.id === 'ux-hedge-1') || {}).projectId || null),
+    chatOnServer: ((server.chats.find(c => c.id === 'ux-hedge-1') || {}).data || {}).projectId || null,
+    names: await seenUnder(HEDGE),
+  }, {
+    here: ['Hedge, renamed on the phone', [kb]], onServer: 'Hedge, renamed on the phone', fileOnServer: true, fileHere: true, asked: [],
+    chatHere: 'ux-hedge', chatOnServer: 'ux-hedge', names: ['Piet Janssens'],
+  });
+});
+
 test('on a phone Undo and Close are at least 40 px high', async () => {
   const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
   try {

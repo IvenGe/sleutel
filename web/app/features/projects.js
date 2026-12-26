@@ -63,6 +63,10 @@ export function editProject(pr, then) {
 // project meanwhile stays there). From the list at the side the focus goes to the project that took its place, or the one
 // before, or New project, and after Undo back to its row. Its files are noted in this browser at the delete (kbNote,
 // below), so that a page that goes while Undo shows, or as the delete is made, still has them deleted on the server.
+// When the delete is made with the project back here (another device changed it meanwhile, and the merge of the projects
+// kept that change over a delete the server never got), the delete does not stand, so it takes nothing along: the files
+// a project lists stay (as the sweep below leaves them), its chats go back in it as Undo puts them, and the names found
+// in its text stay (the mask hides more, never less).
 function deleteProject(pr) {
   let item = pr, at = -1, ids = [], holds = [], from = null, files = [];
   const releaseAll = () => holds.splice(0).forEach(r => r());
@@ -78,15 +82,22 @@ function deleteProject(pr) {
     if (from) { const to = keyed(from.next); (to || keyed('new-project') || $('newChat')).focus(); }
   }, () => {
     if (at >= 0 && !app.projects.some(x => x.id === pr.id)) { const list = app.projects.slice(); list.splice(Math.min(at, list.length), 0, item); app.projects = list; }
-    for (const id of ids) { const c = app.chats.find(x => x.id === id); if (c && !c.projectId) c.projectId = pr.id; }
-    saveProjects(); saveChats(ids); releaseAll(); renderAll(); kbUnnote(files);
+    saveProjects(); chatsBack(); releaseAll(); renderAll(); kbUnnote(files);
     const a = document.activeElement, back = from && keyed(from.key);
     if (back && (!a || a === document.body || $('chatList').contains(a) || $('toast').contains(a))) back.focus();
   }, () => {
-    files.forEach(id => kbForget(id)); kbNote(files, true);
-    forgetProject(projectText(item));
+    const back = (app.projects || []).some(x => x.id === pr.id), listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
+    const gone = files.filter(id => !listed.has(id));
+    gone.forEach(id => kbForget(id)); kbNote(gone, true); kbUnnote(files.filter(id => listed.has(id)));
+    if (back) { chatsBack(); renderAll(); } else forgetProject(projectText(item));
     releaseAll();
   });
+  // Its chats in it again (Undo, or the project back by the merge), saved before their hold goes; one put in another
+  // project meanwhile stays there.
+  function chatsBack() {
+    for (const id of ids) { const c = app.chats.find(x => x.id === id); if (c && !c.projectId) c.projectId = pr.id; }
+    saveChats(ids);
+  }
   return true;
 }
 // The files of a deleted project, noted in this browser (LSK('kbGone'): [{id, at, made}]) from the delete on: the delete
