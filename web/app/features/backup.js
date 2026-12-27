@@ -1,6 +1,6 @@
 // Settings › Data controls › Backup: Download everything makes one .zip of the chats with their attached files, the
-// projects with the text of their files, the settings and the scheduled tasks; Restore from backup reads one back. What
-// goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, and the jobs.
+// projects with the text of their files, the settings, the scheduled tasks and, sealed, the keys; Restore from backup reads
+// one back. What goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, the jobs.
 import { app } from '../core/app.js';
 import { el, uid } from '../core/dom.js';
 import { emit } from '../core/events.js';
@@ -8,12 +8,13 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { projectById } from '../core/chats.js';
 import { saveChats, saveProjects, saveSettings } from '../core/save.js';
+import { canKeep, listItems, putItems } from '../core/passwords.js';
 import { bytesToB64, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
-import { accountOf, allBlocks, applySettings, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, planSettings, planTasks,
-  projectFolderOf, projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY,
-  zipCount } from '../core/backup-file.js';
+import { accountOf, allBlocks, applySecrets, applySettings, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, isSealed, manifestOf, openSecrets, overLine,
+  pickFiles, planRestore, planSecrets, planSettings, planTasks, projectFolderOf, projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, secretsPart,
+  settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
 import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
@@ -54,6 +55,10 @@ function fillBackup(box) {
 // file still going up (its key among it), as Export leaves that out.
 const saved = () => app.chats.filter(c => !c.private).map(withoutUploads);
 
+// The keys and saved passwords go into a backup only when this is ticked, and only sealed with a passphrase typed for
+// it twice, by the rule of ui/lock.js. There is no readable way: Passwords & keys › Export is the one, and it warns.
+const KEYS_NOTE = 'Your API keys, the keys of connectors and your saved passwords, encrypted with a passphrase you choose. Without it nobody can open them, Sleutel neither.';
+const withKeys = v => !!v.bkKeys;
 // Download everything: the dialog first, which says what the zip holds and, before anything is fetched, which files stay
 // out of it as the backup would be too large; it closes once the job starts.
 async function askDownload() {
@@ -66,16 +71,25 @@ async function askDownload() {
   const over = overLine(pickFiles(saved()));
   openEditor({ title: 'Download everything', saveLabel: 'Download',
     fields: [{ type: 'note', id: 'bkWhat', label: WHAT }, ...(over ? [{ type: 'note', id: 'bkOver', label: over }] : []),
-      { type: 'note', id: 'bkSafe', label: 'The backup is readable: keep it somewhere safe.' }],
-    onSave: () => { downloadEverything(Zip); } });
+      { type: 'note', id: 'bkSafe', label: 'The backup is readable: keep it somewhere safe.' },
+      { type: 'checkbox', id: 'bkKeys', label: 'Keys and passwords', help: KEYS_NOTE },
+      { id: 'bkPass', label: 'Passphrase for this backup', type: 'password', raw: true, show: withKeys },
+      { id: 'bkPass2', label: 'The same passphrase again', type: 'password', raw: true, show: withKeys }],
+    onSave: v => {
+      if (v.bkKeys && v.bkPass.trim().length < 8) return ['bkPass', 'Use at least 8 characters.'];
+      if (v.bkKeys && v.bkPass !== v.bkPass2) return ['bkPass2', 'The two passphrases differ.'];
+      downloadEverything(Zip, v.bkKeys ? v.bkPass : null);
+    } });
 }
 
-async function downloadEverything(Zip) {
+// pass: the passphrase the keys and saved passwords are sealed with, or null to leave them out. It is held only by this
+// job, until the zip is made.
+async function downloadEverything(Zip, pass) {
   if (locked()) { toast(LOCKED); return; }
   if (making) { toast(BUSY); return; }
   if (restoring()) { toast(WHY.busy); return; }
   making = true;
-  try { await makeBackup(Zip); }
+  try { await makeBackup(Zip, pass); }
   catch (e) { console.error(e); toast('The backup could not be made. Try again.'); }
   finally { making = false; }
 }
@@ -86,7 +100,7 @@ const taskOf = t => Object.fromEntries(TASK.filter(k => t && t[k] !== undefined)
 const json = (v, indent) => new TextEncoder().encode(JSON.stringify(v, null, indent));
 const DEFLATE = { compression: 'DEFLATE', createFolders: false };
 
-async function makeBackup(Zip) {
+async function makeBackup(Zip, pass) {
   const madeAt = Date.now(), stopped = () => { toast('Sleutel was locked, so the backup was not made.'); };
   toast('Making your backup…');
   // A chat this browser keeps shortened lacks what its storage could not keep; the server has it whole, and a pull
@@ -158,7 +172,15 @@ async function makeBackup(Zip) {
   const parts = { 'chats.json': json({ app: 'sleutel', kind: 'backup-chats', version: 2, exportedAt: new Date(madeAt).toISOString(), projects: [], chats: out }),
     'projects.json': json({ projects, files: pfiles }, 2), 'settings.json': json(settingsPart(S), 2), ...(tasks ? { 'tasks.json': json({ tasks }, 2) } : {}) };
   const counts = { chats: out.length, attachments, projects: projects.length, projectFiles: pfiles.length, tasks: tasks ? tasks.length : 0 };
-  const manifest = await manifestOf({ madeAt, acct: SYNC.account(), counts, parts, missing });
+  // The keys and saved passwords as they are now, sealed (core/backup-file.js secretsPart); the manifest says how many.
+  const sealed = pass !== null && pass !== undefined;
+  if (sealed) {
+    const { part, counts: held } = await secretsPart(S, listItems(), pass);
+    if (locked()) return stopped();
+    parts['secrets.sealed.json'] = json(part);
+    Object.assign(counts, held);
+  }
+  const manifest = await manifestOf({ madeAt, acct: SYNC.account(), counts, parts, missing, sealed });
   for (const [name, bytes] of Object.entries(parts)) zip.file(name, bytes, DEFLATE);
   zip.file('manifest.json', json(manifest, 2), DEFLATE);
   zip.file('README.txt', README(new Date(madeAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })), DEFLATE);
@@ -248,11 +270,12 @@ async function readPart(zip, manifest, name, budget) {
   return { bytes };
 }
 const parsed = bytes => { try { return JSON.parse(decode(bytes)); } catch { return undefined; } };
-// A backup file as a restore takes it: { backup: { chats, skipped, projects, files, left, settings, tasks }, zip, manifest,
+// A backup file as a restore takes it: { backup: { chats, skipped, projects, files, left, settings, tasks, secrets }, zip, manifest,
 // mine, tasksHere }, or { why } when it is none, of a newer Sleutel, too large or damaged. Its size and the number of its
 // entries are looked at before the zip tool reads it, every part is read with its cap and checked against the manifest,
 // the chats as Import reads them (core/chat-file.js readChatsFile), the projects by readProjects; settings.json and
-// tasks.json as they were written, which planSettings and planTasks check value by value. tasksHere: the scheduled tasks
+// tasks.json as they were written, which planSettings and planTasks check value by value; secrets.sealed.json as it was
+// written, opened only on Restore with the passphrase typed then (openSecrets). tasksHere: the scheduled tasks
 // on the server now (read, never written), when the backup holds tasks and there is a server to keep them. The files are
 // read only once Restore is chosen.
 async function readBackup(file) {
@@ -271,7 +294,7 @@ async function readBackup(file) {
   if (mf) { try { mb = await readEntry(mf, CAPS['manifest.json'], budget); } catch { mb = null; } }
   const m = readManifest(mb ? parsed(mb) : null);
   if (m.why) return m;
-  const manifest = m.manifest, backup = { chats: [], skipped: { chats: 0, messages: 0 }, projects: [], files: [], left: { projects: 0, files: 0 }, settings: null, tasks: null };
+  const manifest = m.manifest, backup = { chats: [], skipped: { chats: 0, messages: 0 }, projects: [], files: [], left: { projects: 0, files: 0 }, settings: null, tasks: null, secrets: null };
   const cj = await readPart(zip, manifest, 'chats.json', budget);
   if (cj && cj.why) return cj;
   if (cj) {
@@ -286,7 +309,7 @@ async function readBackup(file) {
     if (j === undefined) return { why: WHY.damaged('projects.json') };
     Object.assign(backup, readProjects(j));
   }
-  for (const [name, key] of [['settings.json', 'settings'], ['tasks.json', 'tasks']]) {
+  for (const [name, key] of [['settings.json', 'settings'], ['tasks.json', 'tasks'], ['secrets.sealed.json', 'secrets']]) {
     const part = await readPart(zip, manifest, name, budget);
     if (part && part.why) return part;
     if (!part) continue;
@@ -356,14 +379,17 @@ function openSummary(got) {
   }
   const after = new Set([...keptChats(), ...plan.chats.filter(x => x.action === 'add').map(x => x.id)]);
   const sum = summaryOf(plan, { madeAt: manifest.madeAt, mine: got.mine, skipped: backup.skipped, left: backup.left, missing, room: !SYNC.account() && inline > ROOM,
-    settings: backup.settings ? settingsPlan(backup, after) : null, tasks: tasksPlan(backup, got.tasksHere, after) });
-  if (!sum.todo) { toast(WHY.nothing); return; }
+    settings: backup.settings ? settingsPlan(backup, after) : null, tasks: tasksPlan(backup, got.tasksHere, after),
+    secrets: backup.secrets ? { readable: isSealed(backup.secrets), counts: manifest.counts, canKeep: canKeep() } : null });
+  if (!sum.todo) { toast(sum.nothing); return; }
   // Every word of the backup goes in as text (ui/editor.js writes notes so): a name or a fact that is markup stays words.
   const note = (id, label) => ({ type: 'note', id, label });
   const fields = [note('rsMade', sum.head)];
   for (const g of sum.groups) {
     if (g.todo) fields.push({ type: 'checkbox', id: g.id, label: g.label });
     if (g.lines) fields.push(note(g.id + 'Is', g.lines.join(' ')));
+    // The passphrase of the backup, asked only once its keys and passwords are ticked, kept as it was typed (raw).
+    if (g.id === 'rsSecrets' && g.todo) fields.push({ id: 'rsPass', label: 'Passphrase of this backup', type: 'password', raw: true, show: v => !!v.rsSecrets });
     (g.notes || []).forEach((n, i) => fields.push(typeof n === 'string' ? note(`${g.id}Is${i}`, n)
       : { type: 'fold', id: `${g.id}Fold${i}`, label: n.fold, fields: n.lines.map((t, k) => note(`${g.id}Fold${i}-${k}`, t)) }));
   }
@@ -382,11 +408,20 @@ function openSummary(got) {
 }
 
 /* ---- the restore itself ---- */
+// The keys and passwords are opened first, before anything changes: a passphrase that does not open them says so under
+// its field, and the summary stays as it was. What they hold is held only while the restore is applied.
 async function restore(j, v) {
-  if (!v.rsChats && !v.rsProjects && !v.rsSettings && !v.rsTasks) return WHY.tick;
+  if (!v.rsChats && !v.rsProjects && !v.rsSettings && !v.rsTasks && !v.rsSecrets) return WHY.tick;
   if (locked()) { toast(WHY.lockedApply); return; }
+  let secrets = null;
+  if (v.rsSecrets) {
+    if (!v.rsPass) return ['rsPass', WHY.secretsPass];
+    try { secrets = await openSecrets(j.backup.secrets, v.rsPass); }
+    catch (e) { return e && e.why === 'wrong' ? ['rsPass', WHY.secretsWrong] : WHY.secretsUnreadable; }
+    if (locked()) { toast(WHY.lockedApply); return; }
+  }
   applying = true;
-  try { await applyRestore(j, v); }
+  try { await applyRestore(j, v, secrets); }
   catch (e) { console.error(e); toast('The restore could not be finished. What was restored stays: restore again to add the rest.'); }
   finally { applying = false; }
 }
@@ -434,9 +469,10 @@ const toServer = plan => plan.chats.reduce((n, x) => {
 // Shortened chats here are made whole first, then a delete that waits for its Undo is made, and with no wait in between
 // the plan is made again on what is here now (a sync may have brought chats meanwhile; a push in between would take that
 // delete and turn a copy into an add). Then chat by chat, each looked at again right before it changes, then the
-// projects and their files, then the settings and the scheduled tasks. After every wait the lock is looked at: locked
-// meanwhile, the restore stops there, and what it put in before stays (Lock now keeps what the app holds).
-async function applyRestore(j, v) {
+// projects and their files, then the settings, the keys (secrets: what openSecrets gave, or null) and the scheduled tasks.
+// After every wait the lock is looked at: locked meanwhile, the restore stops there, and what it put in before stays (Lock
+// now keeps what the app holds).
+async function applyRestore(j, v, secrets) {
   const { backup, zip } = j, budget = { left: READ_MAX };
   const ids = new Set(backup.chats.map(c => c.id));
   const slim = app.chats.filter(c => c._slim && !c.private && ids.has(c.id)).map(c => c.id);
@@ -449,7 +485,8 @@ async function applyRestore(j, v) {
   const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects, files: backup.files }, hereNow());
   if (filesFor) total = toServer(plan);
   const read = async (path, size) => { const f = entryOf(zip, path); try { return f ? await readEntry(f, size, budget) : null; } catch { return null; } };
-  const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, settings: false, tasks: 0, lost: [], notCopied: [], kbHere: 0, tasksFailed: false }, changed = [], fresh = [], longer = [];
+  const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, settings: false, tasks: 0, lost: [], notCopied: [], kbHere: 0, tasksFailed: false,
+    keys: [], saved: 0, savedOut: 0, keysNowhere: 0 }, changed = [], fresh = [], longer = [];
   let stopped = false;
   // A chat of the backup in its own right (an add, or a copy with its id of its own): its files put back, its references
   // to the files of another chat copied for it (as Import does), and only then among the chats, unless a sync brought
@@ -538,6 +575,18 @@ async function applyRestore(j, v) {
       paintUser();
       done.settings = true;
     }
+  }
+  // The keys and saved passwords, after the settings, so that a connector they brought without its token gets it: planned
+  // on the settings as they are now, a key only where there is none (core/backup-file.js planSecrets), and the saved
+  // items through core/passwords.js, which keeps them only sealed, with encryption on. Changed here, they go to the
+  // server as a key typed here does, and every part of the page that shows a key or a saved item is drawn anew.
+  if (secrets) {
+    if (locked()) { toast(WHY.lockedStop); return; }
+    const p = planSecrets(secrets, { keys: S.keys, localKey: S.localKey, connectors: S.connectors, services: S.services, items: canKeep() ? listItems() : null });
+    const keys = applySecrets(p, S), kept = p.saved.length ? putItems(p.saved) || [] : [];
+    if (keys.length) saveSettings();
+    if (keys.length || kept.length) emit('settings-replaced', false, keys);
+    Object.assign(done, { keys: p.names, saved: kept.length, savedOut: p.out, keysNowhere: p.nowhere });
   }
   // The scheduled tasks, switched off, onto the list the server has at that moment (features/tasks.js addTasks).
   if (v.rsTasks && backup.tasks && SYNC.on() && !S.lock) {

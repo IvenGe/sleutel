@@ -1,9 +1,10 @@
 // The rules of a backup of everything (Settings › Data controls › Backup): the names and paths in its zip, its limits,
-// what of a chat, of the settings and of the scheduled tasks goes in it, how a restore reads it and what it does, and the
-// words it is all said in. Nothing here reads the settings or the page (what it needs is handed to it), so
+// what of a chat, the settings, the scheduled tasks and (sealed) the keys goes in it, how a restore reads it and what it
+// does, and the words it is all said in. Nothing here reads the settings or the page (what it needs is handed to it), so
 // test/unit/backup-file.test.js checks it without a browser.
 import { b64ToBytes, blockFrom, INLINE_MAX, isChatId, isStored, keyOf, kindOf, MAX_FILE, plainSize, referenceOf, sha256Hex, sizeTxt } from './stored-rules.js';
-import { addressOf, OWN_ID } from './providers.js';
+import { addressOf, OWN_ID, PROVIDERS } from './providers.js';
+import { b64, deriveKey, seal, unb64, unseal } from './seal.js';
 
 const KiB = 1024, MiB = 1024 * KiB, GiB = 1024 * MiB;
 // At most this much of attached files in one backup: the page holds the whole zip in memory while it makes it, and a
@@ -272,6 +273,10 @@ export const WHY = {
   tasksServer: 'Scheduled tasks need the Sleutel server: they stay out.',
   tasksLocked: 'Scheduled tasks stay out while encryption is on: the server would keep them readable.',
   tasksFailed: 'The scheduled tasks could not be added on the Sleutel server: restore again to add them.',
+  secretsUnreadable: 'The keys and passwords of this backup cannot be read.',
+  secretsWrong: 'This passphrase does not open the keys and passwords of this backup.',
+  secretsPass: 'Type the passphrase of this backup.',
+  passwordsOff: 'Saved passwords need encryption: turn it on in Settings › Security, then restore again.',
 };
 
 /* ---- the manifest ---- */
@@ -751,6 +756,148 @@ export function planTasks(j, here, { chats = null } = {}) {
   return out;
 }
 
+/* ---- keys and passwords, sealed with a passphrase of the backup's own ---- */
+// The keys and the saved passwords never go into a backup readable, only sealed (core/seal.js: a key made of the
+// passphrase by PBKDF2, AES-GCM) with a passphrase typed for that backup: not the one of encryption, which may change
+// after the backup was made, and which a backup opened where this account is not would not have. seal.js makes its key
+// with 310,000 rounds of SHA-256, so a part that names another way or other numbers was not made by Sleutel: it is not
+// opened, and no key is made of the passphrase for it.
+const KDF = 'PBKDF2-SHA256', ROUNDS = 310000;
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const bytesOk = (t, n) => { if (!isText(t) || t.length !== 4 * Math.ceil(n / 3) || !B64.test(t)) return false; try { return unb64(t).length === n; } catch { return false; } };
+export const isSealed = j => isObj(j) && j.v === 1 && j.kdf === KDF && j.iterations === ROUNDS && bytesOk(j.salt, 16) && bytesOk(j.iv, 12)
+  && isText(j.data) && j.data.length > 0 && j.data.length % 4 === 0 && B64.test(j.data);
+// A key or a token as a header can carry it: text without a line break or another control character.
+const secretText = v => isText(v) && v.trim() !== '' && v.length <= 8000 && !/[\u0000-\u001f\u007f]/.test(v);
+// A saved item as core/passwords.js keeps one (id, kind, the text fields it has, updatedAt), else null.
+const ITEM_KINDS = new Set(['login', 'note', 'secret']), ITEM_FIELDS = ['name', 'url', 'user', 'pass', 'note', 'totp', 'env'], ITEMS_MAX = 20000;
+function itemOf(x) {
+  if (!isObj(x) || !isText(x.id) || !x.id || x.id.length > 200 || !ITEM_KINDS.has(x.kind)) return null;
+  const out = { id: x.id, kind: x.kind };
+  for (const f of ITEM_FIELDS) {
+    if (x[f] === undefined) continue;
+    if (!isText(x[f]) || x[f].length > 100000) return null;
+    if (x[f]) out[f] = x[f];
+  }
+  if (Number.isFinite(x.updatedAt)) out.updatedAt = x.updatedAt;
+  return out;
+}
+// What a sealed part held once it is opened, in the shapes Sleutel keeps: { keys, localKey, tokens, saved (the saved items),
+// unread }.
+// fromEntries: a name such as __proto__ stays a name. unread counts what is none of them.
+function secretsOf(v) {
+  const out = { keys: {}, localKey: '', tokens: {}, saved: [], unread: 0 };
+  const pairs = o => {
+    if (o === undefined) return {};
+    if (!isObj(o)) { out.unread++; return {}; }
+    const ok = Object.entries(o).filter(([k, x]) => k.length <= 64 && secretText(x));
+    out.unread += Object.keys(o).length - ok.length;
+    return Object.fromEntries(ok);
+  };
+  out.keys = pairs(v.keys); out.tokens = pairs(v.tokens);
+  if (v.localKey !== undefined && v.localKey !== '') { if (secretText(v.localKey)) out.localKey = v.localKey; else out.unread++; }
+  if (v.saved !== undefined) {
+    if (!Array.isArray(v.saved)) out.unread++;
+    else {
+      out.unread += Math.max(0, v.saved.length - ITEMS_MAX);
+      for (const x of v.saved.slice(0, ITEMS_MAX)) { const item = itemOf(x); if (item) out.saved.push(item); else out.unread++; }
+    }
+  }
+  return out;
+}
+// secrets.sealed.json of Download everything: the keys of the AI services, the key of the local model, the token of each
+// connector (by its id) and the saved items (items: core/passwords.js listItems, which has none without encryption),
+// sealed with a key made of pass and a salt of its own. Gives { part, counts: { keys, saved } }: the manifest says how
+// many, never what. S is not changed. (Named saved, not passwords: only core/passwords.js and the modules it names call
+// the store of the saved passwords so, test/unit/vault-safety.test.js.)
+export async function secretsPart(S, items, pass) {
+  const keys = Object.fromEntries(Object.entries(isObj(S.keys) ? S.keys : {}).filter(([, v]) => isText(v) && v));
+  const localKey = isText(S.localKey) ? S.localKey : '';
+  const tokens = Object.fromEntries((Array.isArray(S.connectors) ? S.connectors : []).filter(c => isObj(c) && isText(c.id) && isText(c.token) && c.token).map(c => [c.id, c.token]));
+  const saved = (Array.isArray(items) ? items : []).filter(isObj).map(copy);
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const { iv, data } = await seal({ keys, localKey, tokens, saved }, await deriveKey(pass, salt));
+  return { part: { v: 1, kdf: KDF, iterations: ROUNDS, salt, iv, data },
+    counts: { keys: Object.keys(keys).length + (localKey ? 1 : 0) + Object.keys(tokens).length, saved: saved.length } };
+}
+// The sealed part of a backup (j, as it was parsed) opened with the passphrase as it was typed: what it holds, as
+// secretsOf gives it. Throws an error with why 'unreadable' (not a part Sleutel makes: checked before any key is made)
+// or 'wrong' (the passphrase does not open it), its message in the words of the summary.
+const refusal = (why, message) => Object.assign(new Error(message), { why });
+export async function openSecrets(j, pass) {
+  if (!isSealed(j)) throw refusal('unreadable', WHY.secretsUnreadable);
+  let v;
+  try { v = await unseal({ iv: j.iv, data: j.data }, await deriveKey(String(pass), j.salt)); } catch { throw refusal('wrong', WHY.secretsWrong); }
+  if (!isObj(v)) throw refusal('unreadable', WHY.secretsUnreadable);
+  return secretsOf(v);
+}
+// What a restore puts in of the opened part (o: openSecrets'), given what is here: { keys, localKey, connectors (those
+// here once the settings of the backup came), services (the AIs added by their address), items (the saved items here,
+// or null when none can be kept: without encryption) }. Never over what is here: a key only for a service that has none
+// here (built in, or an AI added by its address that is here), the key of the local model only where it is empty, a token
+// only for a connector here that has none, a saved item only when its id is not here and it is not the same as one here
+// (kind, name, address, user and password; it gets an id of its own from core/passwords.js). Nothing given is changed.
+// Gives { keys, localKey, tokens, saved, names (of what gets a key, for the result), same, out (saved items that
+// cannot be kept here), nowhere (keys and tokens of what is not here), unread, todo }.
+const SAME_AS = ['kind', 'name', 'url', 'user', 'pass'];
+const sameKey = x => JSON.stringify(SAME_AS.map(f => String(x[f] ?? '')));
+export function planSecrets(o, here) {
+  const out = { keys: {}, localKey: '', tokens: {}, saved: [], names: [], same: 0, out: 0, nowhere: 0, unread: 0, todo: false };
+  if (!isObj(o)) return out;
+  out.unread = Number.isSafeInteger(o.unread) ? o.unread : 0;
+  const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k), set = v => isText(v) && v !== '';
+  const keysHere = isObj(here.keys) ? here.keys : {}, services = (Array.isArray(here.services) ? here.services : []).filter(isObj);
+  const connectors = (Array.isArray(here.connectors) ? here.connectors : []).filter(isObj), keys = [], tokens = [];
+  for (const [p, key] of Object.entries(isObj(o.keys) ? o.keys : {})) {
+    const builtIn = own(PROVIDERS, p) && !PROVIDERS[p].own && !PROVIDERS[p].onDevice, added = OWN_ID.test(p) ? services.find(s => s.id === p) : null;
+    if (!secretText(key) || (!builtIn && !OWN_ID.test(p))) { out.unread++; continue; }
+    if (!builtIn && !added) { out.nowhere++; continue; }
+    if (own(keysHere, p) && set(keysHere[p])) continue;
+    keys.push([p, key]);
+    out.names.push(builtIn ? PROVIDERS[p].name : String(added.name || '').trim().slice(0, 60) || hostOf(added.base));
+  }
+  if (o.localKey !== undefined && o.localKey !== '') {
+    if (!secretText(o.localKey)) out.unread++;
+    else if (!set(here.localKey)) { out.localKey = o.localKey; out.names.push('the model on your own computer'); }
+  }
+  for (const [id, token] of Object.entries(isObj(o.tokens) ? o.tokens : {})) {
+    const c = connectors.find(x => x.id === id);
+    if (!secretText(token)) out.unread++;
+    else if (!c) out.nowhere++;
+    else if (!set(c.token)) { tokens.push([id, token]); out.names.push(`the connector ${quoted(String(c.name || id))}`); }
+  }
+  out.keys = Object.fromEntries(keys); out.tokens = Object.fromEntries(tokens);
+  const itemsHere = Array.isArray(here.items) ? here.items.filter(isObj) : null;
+  const ids = new Set((itemsHere || []).map(x => x.id)), said = new Set((itemsHere || []).map(sameKey));
+  for (const x of Array.isArray(o.saved) ? o.saved : []) {
+    const item = itemOf(x);
+    if (!item) { out.unread++; continue; }
+    if (!itemsHere) { out.out++; continue; }
+    if (ids.has(item.id) || said.has(sameKey(item))) { out.same++; continue; }
+    said.add(sameKey(item));
+    const { id: _id, updatedAt: _at, ...kept } = item;
+    out.saved.push(kept);
+  }
+  out.todo = keys.length > 0 || !!out.localKey || tokens.length > 0 || out.saved.length > 0;
+  return out;
+}
+// The keys, the key of the local model and the tokens of the plan (planSecrets') put into the settings S, each again only
+// where S has none. The saved items are core/passwords.js's to keep (putItems). Gives the keys of S that changed.
+export function applySecrets(p, S) {
+  const changed = new Set(), set = v => isText(v) && v !== '';
+  for (const [k, v] of Object.entries(p.keys || {})) {
+    if (isObj(S.keys) && Object.prototype.hasOwnProperty.call(S.keys, k) && set(S.keys[k])) continue;
+    if (!isObj(S.keys)) S.keys = {};
+    S.keys[k] = v; changed.add('keys');
+  }
+  if (set(p.localKey) && !set(S.localKey)) { S.localKey = p.localKey; changed.add('localKey'); }
+  for (const [id, t] of Object.entries(p.tokens || {})) {
+    const c = (Array.isArray(S.connectors) ? S.connectors : []).find(x => isObj(x) && x.id === id);
+    if (c && !set(c.token)) { c.token = t; changed.add('connectors'); }
+  }
+  return [...changed];
+}
+
 /* ---- what the summary and the result say ---- */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const two = n => String(n).padStart(2, '0');
@@ -810,17 +957,37 @@ function tasksGroup(t) {
   if (t.unread) lines.push(`${t.unread} Sleutel could not read ${t.unread === 1 ? 'is' : 'are'} left out.`);
   return lines.length ? group(n > 0, lines) : null;
 }
+// The group of the keys and passwords (s: { readable (isSealed), counts (the manifest's), canKeep (saved passwords can be
+// kept here: encryption is on) }): what the sealed part holds, by number only, as nothing of it can be read before the
+// passphrase opens it.
+const HOLDS_NONE = 'Keys and passwords: this backup holds none.';
+function secretsGroup({ readable, counts, canKeep }) {
+  const group = (todo, lines) => ({ id: 'rsSecrets', label: 'Keys and passwords', todo, lines });
+  if (!readable) return group(false, [WHY.secretsUnreadable]);
+  const c = isObj(counts) ? counts : {}, keys = isSize(c.keys) ? c.keys : null, pw = isSize(c.saved) ? c.saved : null;
+  if (keys === 0 && pw === 0) return group(false, [HOLDS_NONE]);
+  const what = keys === null && pw === null ? 'keys and passwords' : [keys ? count(keys, 'key') : '', pw ? count(pw, 'saved password') : ''].filter(Boolean).join(' and ');
+  const lines = [`The backup holds ${what}, encrypted.${keys !== 0 ? ' Keys go only where this device has none.' : ''}`];
+  if (!canKeep && pw !== 0) {
+    if (keys === 0) return group(false, [...lines, WHY.passwordsOff]);
+    lines.push('Saved passwords need encryption, which is off here: only the keys come back.');
+  }
+  return group(true, lines);
+}
 // The groups a backup of another account (or one made without an account) starts with unticked: what they bring acts on
 // every chat, or on its own on the server, and the fingerprint of an account proves nothing.
 const UNSURE = ['rsSettings', 'rsTasks'];
+// The group that starts unticked whatever the account: it needs the passphrase of the backup, typed once it is ticked.
+const NEVER = ['rsSecrets'];
 // The summary of a restore before anything changes (plan: planRestore's), as data the page draws: head, one group per
 // kind of thing the backup holds ({ id, label, todo, lines } whose lines are one note, or for the settings { id, label,
 // todo, notes }, each a note of its own or { fold, lines }; a group with nothing to do has no checkbox, and its lines say
 // so), notes, whether there is anything to do at all, and the groups ticked at first (ticked). madeAt, mine: when the
 // backup was made and whether with this account; skipped: what readChatsFile left out; left: the projects and files
 // readProjects left out; missing: the names of the attached files the backup does not hold; room: a large backup without
-// an account; settings: planSettings' plan, when the backup holds settings; tasks: see tasksGroup, when it holds tasks.
-export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], room = false, settings = null, tasks = null } = {}) {
+// an account; settings: planSettings' plan, when the backup holds settings; tasks: see tasksGroup, when it holds tasks;
+// secrets: see secretsGroup, when it holds keys and passwords. nothing: what the page says when there is nothing to do.
+export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], room = false, settings = null, tasks = null, secrets = null } = {}) {
   const by = (list, a, why) => list.filter(x => x.action === a && (why === undefined || x.why === why)).length;
   const groups = [], chats = plan.chats || [], projects = plan.projects || [];
   const leftChats = leftOutLine(skipped);
@@ -848,24 +1015,32 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
   if (settings) groups.push(settingsGroup(settings));
   const tg = tasks && tasksGroup(tasks);
   if (tg) groups.push(tg);
+  const sg = secrets && secretsGroup(secrets);
+  if (sg) groups.push(sg);
   const names = [...new Set(missing.filter(n => isText(n) && n))];
   const notes = [...(names.length ? [`${count(names.length, 'attached file')} ${names.length === 1 ? 'is' : 'are'} not in this backup: ${namesOf(names)}. ${names.length === 1 ? 'Its chat keeps its name.' : 'Their chats keep their names.'}`] : []),
     ...(room ? [WHY.room] : []), WHY.last];
   const unsure = !mine && groups.some(g => g.todo && UNSURE.includes(g.id));
   return { head: `Backup made on ${madeWords(madeAt)} ${mine ? 'with this account' : 'with another account, or without one'}.${unsure ? ' ' + WHY.unsure : ''}`, groups, notes,
-    todo: groups.some(g => g.todo), ticked: groups.filter(g => g.todo && (mine || !UNSURE.includes(g.id))).map(g => g.id) };
+    todo: groups.some(g => g.todo), ticked: groups.filter(g => g.todo && !NEVER.includes(g.id) && (mine || !UNSURE.includes(g.id))).map(g => g.id),
+    nothing: sg && !sg.todo && sg.lines[0] !== HOLDS_NONE ? `${sg.lines.join(' ')} Everything else in this backup is here already.` : WHY.nothing };
 }
 // The toast once a restore is done: what came in, the files that were not in the backup, those the server could not
 // copy (a chat of another account refers to them, or the server has them no more), the project files that wait to go to
-// the server, and the scheduled tasks the server did not take.
-export function resultLine({ added = 0, updated = 0, projects = 0, projectFiles = 0, settings = false, tasks = 0, lost = [], notCopied = [], kbHere = 0, tasksFailed = false } = {}) {
+// the server, the scheduled tasks the server did not take, and of the keys and passwords: whose keys came (keys: their
+// names, so that a key that came from a backup is seen), the saved passwords that came (saved), those that need
+// encryption here (savedOut), and the keys of services that are not here (keysNowhere). Never a value.
+export function resultLine({ added = 0, updated = 0, projects = 0, projectFiles = 0, settings = false, tasks = 0, lost = [], notCopied = [], kbHere = 0, tasksFailed = false,
+  keys = [], saved = 0, savedOut = 0, keysNowhere = 0 } = {}) {
   const parts = [added ? `${count(added, 'chat')} added` : '', updated ? `${updated} brought up to date` : '', projects ? count(projects, 'project') : '', projectFiles ? count(projectFiles, 'project file') : '',
-    settings ? 'settings' : '', tasks ? `${count(tasks, 'scheduled task')} (switched off)` : ''].filter(Boolean);
+    settings ? 'settings' : '', tasks ? `${count(tasks, 'scheduled task')} (switched off)` : '', keys.length ? `keys for ${every(keys)}` : '', saved ? count(saved, 'saved password') : ''].filter(Boolean);
   const gone = [...new Set(lost)], kept = [...new Set(notCopied)];
-  const lines = [parts.length ? `Restored: ${parts.join(', ')}.` : tasksFailed ? '' : WHY.nothing,
+  const lines = [parts.length ? `Restored: ${parts.join(', ')}.` : tasksFailed || savedOut ? '' : WHY.nothing,
     gone.length ? `${count(gone.length, 'file')} ${gone.length === 1 ? 'was' : 'were'} not in the backup: ${namesOf(gone)}.` : '',
     kept.length ? `${namesOf(kept)} could not be copied on the Sleutel server, so ${kept.length === 1 ? 'it' : 'they'} may not open.` : '',
     kbHere ? `${count(kbHere, 'project file')} ${kbHere === 1 ? 'is' : 'are'} only on this device for now: Sleutel sends ${kbHere === 1 ? 'it' : 'them'} to the server later.` : '',
-    tasksFailed ? WHY.tasksFailed : ''];
+    tasksFailed ? WHY.tasksFailed : '',
+    savedOut ? `${WHY.passwordsOff}${keys.length ? ' The keys were restored.' : ''}` : '',
+    keysNowhere ? (keysNowhere === 1 ? '1 key for a service that is not here was left out.' : `${keysNowhere} keys for services that are not here were left out.`) : ''];
   return lines.filter(Boolean).join(' ');
 }

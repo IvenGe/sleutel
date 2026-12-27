@@ -1036,3 +1036,159 @@ test('planTasks: only tasks whose id is not on the server, switched off, with th
   assert.strictEqual(resultLine({ tasks: 1 }), 'Restored: 1 scheduled task (switched off).');
   assert.strictEqual(resultLine({ settings: true, tasksFailed: true }), 'Restored: settings. The scheduled tasks could not be added on the Sleutel server: restore again to add them.');
 });
+
+/* ---- keys and passwords, sealed with a passphrase of the backup's own (notes 9 and 19) ---- */
+
+const PASS = 'correct horse battery staple';
+// What a device keeps of keys and passwords: two keys and one left empty, the key of the local model, a connector with
+// its token and one without, and saved items of each kind (core/passwords.js listItems gives them so).
+const keyed = () => ({
+  keys: { openai: 'sk-KEY-ONE-marker', gemini: 'AIza-KEY-TWO-marker', deepseek: '' }, localKey: 'LOCAL-KEY-THREE-marker',
+  connectors: [{ id: 'k-cal', name: 'calendar', url: 'https://cal.example.com/mcp', token: 'TOKEN-FOUR-marker', on: true }, { id: 'k-open', name: 'open', url: 'https://open.example.com/mcp', on: true }],
+});
+const saved = () => [
+  { id: 'i-bank', kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'ada', pass: 'PASS-FIVE-marker', updatedAt: 1 },
+  { id: 'i-note', kind: 'note', name: 'Door code', note: 'NOTE-SIX-marker', updatedAt: 2 },
+  { id: 'i-env', kind: 'secret', name: 'NPM_TOKEN', pass: 'SECRET-SEVEN-marker', env: '*', updatedAt: 3 },
+];
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+test('secretsPart and openSecrets: what is sealed with the passphrase comes back whole with it, and another passphrase does not open it', async () => {
+  const { secretsPart, openSecrets, WHY } = await load();
+  const S = keyed(), before = copy(S), items = saved();
+  const { part, counts } = await secretsPart(S, items, PASS);
+  assert.deepStrictEqual(S, before, 'the settings themselves are not changed');
+  assert.deepStrictEqual(Object.keys(part), ['v', 'kdf', 'iterations', 'salt', 'iv', 'data']);
+  assert.deepStrictEqual([part.v, part.kdf, part.iterations], [1, 'PBKDF2-SHA256', 310000]);
+  for (const [k, n] of [['salt', 16], ['iv', 12]]) { assert.match(part[k], B64); assert.strictEqual(Buffer.from(part[k], 'base64').length, n, k); }
+  assert.match(part.data, B64);
+  assert.deepStrictEqual(counts, { keys: 4, saved: 3 }, 'two keys, the key of the local model and a token; three saved items');
+  // As it is in the zip: no value in clear, no name of what it holds, nor the base64 of a value. (Words of three or four
+  // letters could stand in random base64 by chance, so only longer ones are looked for.)
+  const json = JSON.stringify(part);
+  assert.doesNotMatch(json, /marker|calendar|k-cal|openai|gemini|Door code|NPM_TOKEN|https:/, json);
+  for (const v of ['sk-KEY-ONE-marker', 'PASS-FIVE-marker', 'NOTE-SIX-marker']) assert.ok(!json.includes(Buffer.from(v).toString('base64').slice(0, 12)), v);
+  // Read back from the zip, with the passphrase as it was typed.
+  const opened = await openSecrets(JSON.parse(json), PASS);
+  assert.deepStrictEqual(opened, { keys: { openai: 'sk-KEY-ONE-marker', gemini: 'AIza-KEY-TWO-marker' }, localKey: 'LOCAL-KEY-THREE-marker', tokens: { 'k-cal': 'TOKEN-FOUR-marker' }, saved: items, unread: 0 });
+  // Another passphrase, one space more or less, opens nothing.
+  for (const other of ['correct horse battery stapl', PASS + ' ', 'Correct horse battery staple']) {
+    await assert.rejects(() => openSecrets(JSON.parse(json), other), e => e.why === 'wrong' && e.message === WHY.secretsWrong, other);
+  }
+  assert.strictEqual(WHY.secretsWrong, 'This passphrase does not open the keys and passwords of this backup.');
+  // The same secrets sealed twice do not look the same: a salt and an iv of their own each time.
+  const again = (await secretsPart(S, items, PASS)).part;
+  assert.notStrictEqual(again.salt, part.salt); assert.notStrictEqual(again.data, part.data);
+  // Nothing to seal is sealed as nothing.
+  const empty = await secretsPart({ keys: {}, connectors: [] }, [], PASS);
+  assert.deepStrictEqual(empty.counts, { keys: 0, saved: 0 });
+  assert.deepStrictEqual(await openSecrets(empty.part, PASS), { keys: {}, localKey: '', tokens: {}, saved: [], unread: 0 });
+});
+
+test('openSecrets refuses a sealed part of another kind, or of other numbers, before any key is made of the passphrase', async () => {
+  const { secretsPart, openSecrets, isSealed, WHY } = await load();
+  const { part } = await secretsPart(keyed(), saved(), PASS);
+  const subtle = globalThis.crypto.subtle, made = { n: 0 };
+  const importKey = subtle.importKey.bind(subtle), deriveKey = subtle.deriveKey.bind(subtle);
+  subtle.importKey = (...a) => { made.n++; return importKey(...a); };
+  subtle.deriveKey = (...a) => { made.n++; return deriveKey(...a); };
+  try {
+    const bad = [null, [], 'text', { ...part, v: 2 }, { ...part, kdf: 'PBKDF2-SHA1' }, { ...part, kdf: 'scrypt' }, { ...part, iterations: 1000 }, { ...part, iterations: 310001 },
+      { ...part, iterations: '310000' }, { ...part, salt: Buffer.alloc(8).toString('base64') }, { ...part, salt: 'not base64!' }, { ...part, salt: undefined },
+      { ...part, iv: Buffer.alloc(16).toString('base64') }, { ...part, iv: 7 }, { ...part, data: '' }, { ...part, data: 'no/base64*' }, { ...part, data: undefined }];
+    for (const j of bad) {
+      assert.strictEqual(isSealed(j), false, JSON.stringify(j));
+      await assert.rejects(() => openSecrets(j, PASS), e => e.why === 'unreadable' && e.message === WHY.secretsUnreadable, JSON.stringify(j));
+    }
+    assert.strictEqual(made.n, 0, 'no key was made of the passphrase');
+    assert.strictEqual(isSealed(part), true);
+  } finally { delete subtle.importKey; delete subtle.deriveKey; }
+  assert.strictEqual(WHY.secretsUnreadable, 'The keys and passwords of this backup cannot be read.');
+  // Opened, what is not a key, a token or a saved item of the shapes Sleutel keeps is left out.
+  const { seal, deriveKey: derive } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'seal.js')));
+  const salt = Buffer.alloc(16, 3).toString('base64');
+  const odd = { v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt, ...(await seal({ keys: { openai: 7, gemini: 'AIza-ok', anthropic: 'bad\nkey' }, localKey: ['x'], tokens: 'none',
+    saved: [null, 'x', { id: 'i1', kind: 'login', name: 'A', pass: 'p' }, { id: 'i2', kind: 'card', name: 'B' }, { id: 'i3', kind: 'login', name: 'C', pass: 'x'.repeat(100001) }] }, await derive(PASS, salt))) };
+  assert.deepStrictEqual(await openSecrets(odd, PASS), { keys: { gemini: 'AIza-ok' }, localKey: '', tokens: {}, saved: [{ id: 'i1', kind: 'login', name: 'A', pass: 'p' }], unread: 8 });
+  const notObject = { v: 1, kdf: 'PBKDF2-SHA256', iterations: 310000, salt, ...(await seal(['a list'], await derive(PASS, salt))) };
+  await assert.rejects(() => openSecrets(notObject, PASS), e => e.why === 'unreadable');
+});
+
+test('planSecrets: a key only where this device has none, the key of the local model only where it is empty, a token only for a connector without one, and saved items only when they are not here', async () => {
+  const { planSecrets, applySecrets } = await load();
+  const opened = {
+    keys: { openai: 'sk-BACKUP', gemini: 'AIza-BACKUP', 'own-box1': 'BOX-BACKUP', 'own-gone1': 'GONE-BACKUP', local: 'LOCAL-AS-KEY', ...JSON.parse('{"__proto__": "x"}'), toString: 'y' },
+    localKey: 'LOCAL-BACKUP', tokens: { 'k-here': 'T-BACKUP', 'k-new': 'T-NEW', 'k-gone': 'T-GONE' },
+    saved: [
+      { id: 'i-here', kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'ada', pass: 'changed in the backup' },        // its id is here
+      { id: 'i-copy', kind: 'login', name: 'Mail', url: 'https://mail.example.com', user: 'ada', pass: 'm41l' },                          // the same as one here
+      { id: 'i-new', kind: 'login', name: 'Shop', url: 'https://shop.example.com', user: 'ada', pass: 'sh0p', totp: 'JBSWY3DP', updatedAt: 5 },
+      { id: 'i-new2', kind: 'login', name: 'Shop', url: 'https://shop.example.com', user: 'ada', pass: 'sh0p' },                          // the one above again
+      { id: 'i-env', kind: 'secret', name: 'NPM_TOKEN', pass: 'npm-1', env: 'e-build' },
+    ],
+  };
+  const here = () => ({
+    keys: { openai: 'sk-HERE', deepseek: '' }, localKey: '',
+    connectors: [{ id: 'k-here', name: 'calendar', url: 'https://cal.example.com/mcp', token: 'T-HERE' }, { id: 'k-new', name: 'mail', url: 'https://mail.example.com/mcp', on: false }],
+    services: [{ id: 'own-box1', name: 'Box', base: 'https://box.example.com/v1' }],
+    items: [{ id: 'i-here', kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'ada', pass: 'b4nk', updatedAt: 1 },
+      { id: 'i-mail', kind: 'login', name: 'Mail', url: 'https://mail.example.com', user: 'ada', pass: 'm41l', updatedAt: 2 }],
+  });
+  const given = copy(opened), h = here(), p = planSecrets(opened, h);
+  assert.deepStrictEqual(opened, given, 'what was opened is not changed');
+  assert.deepStrictEqual(h, here(), 'nor what is here');
+  assert.deepStrictEqual(p.keys, { gemini: 'AIza-BACKUP', 'own-box1': 'BOX-BACKUP' }, 'the OpenAI key here stays; an empty one counts as none');
+  assert.strictEqual(p.localKey, 'LOCAL-BACKUP');
+  assert.deepStrictEqual(p.tokens, { 'k-new': 'T-NEW' });
+  assert.deepStrictEqual(p.saved, [{ kind: 'login', name: 'Shop', url: 'https://shop.example.com', user: 'ada', pass: 'sh0p', totp: 'JBSWY3DP' },
+    { kind: 'secret', name: 'NPM_TOKEN', pass: 'npm-1', env: 'e-build' }], 'without the ids of the backup: core/passwords.js gives each an id of its own');
+  assert.deepStrictEqual([p.same, p.out, p.nowhere, p.unread], [3, 0, 2, 3], 'three saved items are here; a key and a token for what is not here; three keys of no service');
+  assert.deepStrictEqual(p.names, ['Gemini', 'Box', 'the model on your own computer', 'the connector “mail”']);
+  assert.strictEqual(p.todo, true);
+  // Put in S: each key, the key of the local model and the token, nothing else.
+  const S = { ...here(), keys: { openai: 'sk-HERE' } };
+  assert.deepStrictEqual(applySecrets(p, S).sort(), ['connectors', 'keys', 'localKey']);
+  assert.deepStrictEqual([S.keys, S.localKey, S.connectors.map(c => c.token)], [{ openai: 'sk-HERE', gemini: 'AIza-BACKUP', 'own-box1': 'BOX-BACKUP' }, 'LOCAL-BACKUP', ['T-HERE', 'T-NEW']]);
+  // Everything here already: nothing to do, also on a device with every key set.
+  const full = { ...here(), keys: { openai: 'a', gemini: 'b', 'own-box1': 'c' }, localKey: 'd', connectors: [{ id: 'k-here', token: 'e' }, { id: 'k-new', token: 'f' }],
+    items: [...here().items, { id: 'x1', kind: 'login', name: 'Shop', url: 'https://shop.example.com', user: 'ada', pass: 'sh0p' }, { id: 'x2', kind: 'secret', name: 'NPM_TOKEN', pass: 'npm-1', env: '*' }] };
+  const none = planSecrets(opened, full);
+  assert.deepStrictEqual([none.keys, none.localKey, none.tokens, none.saved, none.names, none.todo, none.same], [{}, '', {}, [], [], false, 5]);
+  assert.deepStrictEqual(applySecrets(none, copy(full)), []);
+  // Without encryption (no saved items can be kept: items null), every saved item of the backup is counted out; the keys
+  // come all the same.
+  const off = planSecrets(opened, { ...here(), items: null });
+  assert.deepStrictEqual([off.saved, off.out, off.same, Object.keys(off.keys)], [[], 5, 0, ['gemini', 'own-box1']]);
+});
+
+test('the summary says what the sealed part holds, never ticks it, and the result names the services whose keys came', async () => {
+  const { summaryOf, resultLine } = await load();
+  const at = new Date(2026, 11, 26, 14, 5).getTime(), none = { chats: [], projects: [] };
+  const group = secrets => summaryOf(none, { madeAt: at, mine: true, secrets });
+  const g = group({ readable: true, counts: { keys: 3, saved: 12 }, canKeep: true });
+  assert.deepStrictEqual(g.groups, [{ id: 'rsSecrets', label: 'Keys and passwords', todo: true, lines: ['The backup holds 3 keys and 12 saved passwords, encrypted. Keys go only where this device has none.'] }]);
+  assert.deepStrictEqual([g.todo, g.ticked], [true, []], 'with this account too, the keys and passwords start unticked: they need the passphrase');
+  assert.deepStrictEqual(group({ readable: true, counts: { keys: 1, saved: 0 }, canKeep: true }).groups[0].lines, ['The backup holds 1 key, encrypted. Keys go only where this device has none.']);
+  assert.deepStrictEqual(group({ readable: true, counts: {}, canKeep: true }).groups[0].lines, ['The backup holds keys and passwords, encrypted. Keys go only where this device has none.']);
+  assert.deepStrictEqual(group({ readable: true, counts: { keys: 2, saved: 1 }, canKeep: false }).groups[0],
+    { id: 'rsSecrets', label: 'Keys and passwords', todo: true, lines: ['The backup holds 2 keys and 1 saved password, encrypted. Keys go only where this device has none.', 'Saved passwords need encryption, which is off here: only the keys come back.'] });
+  assert.deepStrictEqual(group({ readable: true, counts: { keys: 0, saved: 4 }, canKeep: false }).groups[0],
+    { id: 'rsSecrets', label: 'Keys and passwords', todo: false, lines: ['The backup holds 4 saved passwords, encrypted.', 'Saved passwords need encryption: turn it on in Settings › Security, then restore again.'] });
+  assert.deepStrictEqual(group({ readable: true, counts: { keys: 0, saved: 0 }, canKeep: true }).groups[0], { id: 'rsSecrets', label: 'Keys and passwords', todo: false, lines: ['Keys and passwords: this backup holds none.'] });
+  assert.deepStrictEqual(group({ readable: false, counts: { keys: 3 }, canKeep: true }).groups[0], { id: 'rsSecrets', label: 'Keys and passwords', todo: false, lines: ['The keys and passwords of this backup cannot be read.'] });
+  // With nothing to do, what the page says: why the keys and passwords stay out, when they do.
+  assert.strictEqual(group({ readable: false, counts: { keys: 3 }, canKeep: true }).nothing, 'The keys and passwords of this backup cannot be read. Everything else in this backup is here already.');
+  assert.strictEqual(group({ readable: true, counts: { keys: 0, saved: 0 }, canKeep: true }).nothing, 'Everything in this backup is here already.');
+  assert.strictEqual(summaryOf(none, { madeAt: at, mine: true }).nothing, 'Everything in this backup is here already.');
+  // Last among the groups, and not ticked with another account either.
+  const all = summaryOf({ chats: [{ action: 'add', id: 'x' }], projects: [] }, { madeAt: at, mine: false, secrets: { readable: true, counts: { keys: 1, saved: 1 }, canKeep: true } });
+  assert.deepStrictEqual([all.groups.map(x => x.id), all.ticked], [['rsChats', 'rsSecrets'], ['rsChats']]);
+  // The result names what came, never a value.
+  assert.strictEqual(resultLine({ settings: true, keys: ['OpenAI', 'Gemini'], saved: 12 }), 'Restored: settings, keys for OpenAI and Gemini, 12 saved passwords.');
+  assert.strictEqual(resultLine({ keys: ['Gemini', 'the model on your own computer', 'the connector “mail”'] }), 'Restored: keys for Gemini, the model on your own computer and the connector “mail”.');
+  assert.strictEqual(resultLine({ saved: 1 }), 'Restored: 1 saved password.');
+  assert.strictEqual(resultLine({ keys: ['Gemini'], savedOut: 3 }), 'Restored: keys for Gemini. Saved passwords need encryption: turn it on in Settings › Security, then restore again. The keys were restored.');
+  assert.strictEqual(resultLine({ savedOut: 3 }), 'Saved passwords need encryption: turn it on in Settings › Security, then restore again.');
+  assert.strictEqual(resultLine({ keys: ['Gemini'], keysNowhere: 1 }), 'Restored: keys for Gemini. 1 key for a service that is not here was left out.');
+  assert.strictEqual(resultLine({ keysNowhere: 2 }), 'Everything in this backup is here already. 2 keys for services that are not here were left out.');
+});
