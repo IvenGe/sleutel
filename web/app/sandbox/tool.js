@@ -6,7 +6,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { uiOf } from '../ui/steps.js';
+import { commandAsShown, hardToSee, uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
@@ -160,8 +160,12 @@ export function sandboxAskEl(st) {
   const where = u.where = 'env' in u ? w.appendChild(el('p', 'sbx-context')) : null, now = () => whereNow(u.env);
   if (where) where.textContent = now();
   // A command of more lines than its box shows says how many it has: a harmful line far down is not taken for its end.
-  const { count, first, more } = linesOf(st.command), many = count > 1 ? w.appendChild(el('p', 'sbx-context')) : null;
+  const { count, first, more } = linesOf(commandAsShown(st.command)), many = count > 1 ? w.appendChild(el('p', 'sbx-context')) : null;
   if (many) many.textContent = `The command has ${count} lines. Scroll it to read them all.`;
+  // Characters that cannot be seen, or that turn the text after them around, are shown as ⟦U+…⟧ (ui/steps.js): the
+  // question says what those marks are, in the words of the device clients (clients/protocol/PROTOCOL.md, Showing).
+  const hard = hardToSee(st.command), hidden = hard ? w.appendChild(el('p', 'sbx-context')) : null;
+  if (hidden) hidden.textContent = `The command holds ${hard} character${hard === 1 ? '' : 's'} that ${hard === 1 ? 'is' : 'are'} hard to see; ${hard === 1 ? 'it is' : 'they are'} shown as ⟦U+…⟧.`;
   // The question shows the command with the real values, and Run sends it with the placeholders (commandOf): the person
   // approves what runs, so the question says so (a curl to a website gets the placeholder, not the address shown).
   const masked = u.placeholders ? w.appendChild(el('p', 'sbx-context')) : null;
@@ -193,7 +197,7 @@ export function sandboxAskEl(st) {
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
   w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
-  firstDrawn(u, [why, where, masked, many].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
+  firstDrawn(u, [why, where, masked, many, hidden].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
 }
 /* ---- commands that run without asking (sandbox/allow.js) ---- */
@@ -223,7 +227,8 @@ function alwaysAllow(st, u) {
   openEditor({ title: `Always allow commands that start with these words in “${name()}”`, saveLabel: 'Allow and run', size: 'm', values: { prefix },
     fields: [
       { id: 'allowAbout', type: 'note', label: `Sleutel then runs a command in “${name()}” without asking when its first words are exactly these, it is one line of plain words `
-        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What such a command writes can change what later commands do, so list only commands you would let run on their own. '
+        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What any command writes in the sandbox can change what such a command runs (a program of the same name in ~/.local/bin, '
+        + 'a line in ~/.bash_profile), so list only commands you would let run on their own. '
         + (envId ? `The editor of “${name()}” lists them.` : 'Settings › Computer lists them, under Options for Default.') },
       { id: 'prefix', label: 'Commands that start with', attrs: { spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' } },
       { id: 'allowWarn', type: 'note', label: v => prefixRefusal(v.prefix) || lastingNote(v.prefix, Date.now()) },
@@ -268,8 +273,9 @@ function linesOf(command) {
 // The first drawing of a question that is in the page tells a screen reader of it, once per step (uiOf(st).announced), in
 // #replyNews, the status line outside the thread (index.html): the thread is drawn anew for every change and for news, and
 // an alert in it would be read again each time. The first drawing also gives Run the focus, when nothing has it (the
-// message was sent with a click, or the focus went with a drawing): a keyboard user is then at the question. A focus in
-// the message box, a dialog or anywhere else stays. That chance is used up at the first drawing whatever it did
+// focus went with a drawing, or with the message box blurred before the send): a keyboard user is then at the question.
+// A focus in the message box, a dialog or anywhere else stays, also on Send: a click on it leaves the focus there, on
+// what is Stop reply while the reply is written, which keeps it. That chance is used up at the first drawing whatever it did
 // (uiOf(st).firstFocus), so that a later drawing, after a click beside the buttons let go of them, never takes the focus,
 // where a Space or an Enter meant for the page would answer the question (keepFocus keeps a focus that is on it).
 function firstDrawn(u, said) {

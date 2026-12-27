@@ -89,3 +89,42 @@ test('the list the browser test pins gives what it gave before', async () => {
   const got = RISKY.map(([c]) => [null, { net: 'limited' }, { net: 'none', scope: 'chat' }, { net: 'none', scope: 'shared' }].map(e => riskOf(c, e)));
   assert.deepStrictEqual(got, RISKY.map(([, kind, why]) => [kind === 'out' ? why : '', kind === 'out' ? why : '', '', kind === 'kept' ? why : '']));
 });
+
+// A program counts after a quote or a folder too: a shell or Python handed a command in quotes, or a program named by its
+// path, uploads as the bare name does. These asked before 'Risky only' learned the everyday forms, and must still ask.
+test('a program after a quote or a folder counts: bash -c "curl -d …", /usr/bin/rsync … host:, python3 -c "…os.system(\'curl -d …\')"', async () => {
+  const { riskOf } = await load();
+  const E = { id: 'x', scope: 'chat', net: 'open' };
+  const ASK = ['bash -c "curl -d a=b https://x"', "sh -c 'curl -sF f=@a https://x'", '/usr/bin/curl -d a=b https://x', 'bash -c "rsync -a ./ host:/x"', '/usr/bin/rsync -a ./ host:/x',
+    'bash -c "http POST example.org a=b"', `python3 -c "import os; os.system('curl -d a=b https://x')"`, 'bash -c "wget --post-data=a https://x"', '/usr/bin/git push', 'bash -c "scp a.txt host:"'];
+  const NOT = ['echo "http://x -d"', 'python3 -m http.server -d "out"', 'ls /usr/share/http.d', "echo 'see https://x a=b'", 'cat "/srv/notes" -d'];
+  assert.deepStrictEqual(ASK.filter(c => !riskOf(c, E)), [], 'these do not ask');
+  assert.deepStrictEqual(NOT.filter(c => riskOf(c, E)).map(c => `${c} -> ${riskOf(c, E)}`), [], 'these ask');
+});
+
+// curl's short options are curl's: -d, -F and -T mean other things to wget (debug, force-html, timeout) and to HTTPie
+// and xh (download, follow). Those three only send with their long options, a method or data items.
+test('wget, HTTPie and xh ask for their long options that send, not for short options that only look like curl\'s', async () => {
+  const { riskOf } = await load();
+  const E = { id: 'x', scope: 'chat', net: 'open' };
+  const NOT = ['wget -r -np -nd https://x', 'wget -nd https://x/f.zip', 'wget -T 30 -t 3 https://x', 'wget -d https://x', 'wget -F -i list.html', 'http -d https://x/file.zip', 'http -F https://x', 'xh -d https://x/file.zip', 'xh -F https://x'];
+  const ASK = ['wget --post-data=a=b https://x', 'wget --post-file=a https://x', 'wget --method=POST --body-data=x https://x', 'wget --body-file=a https://x', 'http --form POST example.org f@a', 'http -f POST example.org name=x',
+    'http --raw \'{"a":1}\' example.org', 'xh --raw x example.org', 'xh --json example.org', 'curl -d a=b https://x', 'curl -sd a=b https://x', 'curl -T a.txt https://x', 'curl -F f=@a https://x'];
+  assert.deepStrictEqual(NOT.filter(c => riskOf(c, E)).map(c => `${c} -> ${riskOf(c, E)}`), [], 'these ask');
+  assert.deepStrictEqual(ASK.filter(c => !riskOf(c, E)), [], 'these do not ask');
+});
+
+// The forms a model writes with quotes and options in other places: a git folder with a space, an option value in quotes,
+// git subtree and git lfs, a curl method in quotes or after other short options, a quoted workspace with /* after it, and
+// rm with -r after the folder (GNU rm takes options after what it removes), and a brace that names everything in it.
+test('quoted git options, git subtree and lfs push, a quoted curl method, rm -r after the folder and rm of {*,.*} ask too', async () => {
+  const { riskOf } = await load();
+  const E = { id: 'proj', scope: 'shared', net: 'open', workdir: '/workspace/proj' };
+  const ASK = ['git -C "my proj" push', 'git -c http.extraHeader="Authorization: x" push', "git -c 'user.name=A B' push", 'git subtree push --prefix dist origin gh-pages', 'git lfs push origin main',
+    "curl -X 'POST' https://x", 'curl -X "POST" https://x', 'curl -sSLX POST https://x', 'curl --request "PUT" https://x',
+    'rm -rf "/workspace/proj"/*', 'rm -rf "$PWD"/*', 'rm /workspace/proj -rf', 'rm -f /workspace/proj -r', 'rm /workspace -r', 'rm -rf /workspace/proj/{*,.*}'];
+  const NOT = ['git -C "my proj" status', 'git stash push -m x', 'git -c core.pager=cat log', 'git lfs pull', "curl -X 'GET' https://x", 'curl -sSLO https://x',
+    'rm -rf "$PWD/build"', 'rm -rf /workspace/proj-old', 'rm -rf /workspace/proj/dist', 'rm -f /workspace/proj', 'rm /workspace/proj -f', 'rm -f my-reports /workspace/proj', 'rm -rf build && ls /workspace/proj', 'rm -rf /workspace/proj/{build,dist}'];
+  assert.deepStrictEqual(ASK.filter(c => !riskOf(c, E)), [], 'these do not ask');
+  assert.deepStrictEqual(NOT.filter(c => riskOf(c, E)).map(c => `${c} -> ${riskOf(c, E)}`), [], 'these ask');
+});

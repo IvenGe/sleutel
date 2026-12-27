@@ -154,7 +154,7 @@ function allowFields(listNow) {
     { id: 'allow', label: 'Commands that run without asking', type: 'textarea', mono: true, height: 70, placeholder: 'npm test\nls',
       help: 'One per line. A command runs without asking when its first words are exactly one of these, it is one line of plain words and it is not risky. '
         + 'A shell or a program that starts other programs (bash, env, sudo, python, xargs …) cannot be listed. ls, cat, grep and other programs that run nothing else '
-        + 'stay until you take them out; any other program, which can run others through its words or files, for 24 hours. What such a command writes can change what later commands do.' },
+        + 'stay until you take them out; any other program, which can run others through its words or files, for 24 hours. What any command writes in the sandbox can change what a listed command runs, such as a program of the same name in ~/.local/bin.' },
     { id: 'allowEnds', type: 'note', label: v => endsNote(v.allow, heldIn(listNow(), Date.now())) },
   ];
 }
