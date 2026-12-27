@@ -39,13 +39,13 @@ tail -c 3000 boot.log 2>/dev/null`;
 // did: what was done in the sandbox, in order: 'look', 'write <file>', 'go', 'state', 'kept log'. files: what was
 // written, by name. The scripts may take an hour on this server. Ann has a running sandbox, Bob has one too.
 function setup() {
-  const clock = fakeClock(), sleep = fakeSleep(clock), docker = fakeDocker({ clock }), exec = fakeExec(), did = [], files = new Map();
+  const clock = fakeClock(), sleep = fakeSleep(clock), docker = fakeDocker({ clock }), exec = fakeExec(), did = [], files = new Map(), fails = new Set();
   docker.box(BOX, { labels: { 'sleutel.owner': ANN } }); docker.box(OTHER, { labels: { 'sleutel.owner': BOB } });
   const what = c => c.text.includes('setup.sha') ? 'look' : c.text.includes('boot.told') ? 'state' : c.text.includes('boot.sh >') ? 'go' : c.text.includes('setup.log') ? 'kept log' : c.text;
   const run = async (name, cmd, how) => { const r = await exec(name, cmd, how); did.push(what(exec.calls[exec.calls.length - 1])); return r; };
-  const put = async (name, file, text) => { did.push(`write ${file}`); files.set(file, text); };
+  const put = async (name, file, text) => { did.push(`write ${file}`); files.set(file, text); return { exit: fails.has(file) ? 1 : 0, stderr: Buffer.from(fails.has(file) ? 'sh: 1: cannot create: Permission denied\n' : '') }; };
   const part = createSetup({ exec: run, put, userEnv: spec => [`SLEUTEL_ENV=${spec.id}`], owned: createInventory({ docker }).owned, SETUP_MAX_MIN: 60, clock, sleep });
-  return { clock, sleep, docker, exec, did, files, ...part };
+  return { clock, sleep, docker, exec, did, files, fails, ...part };
 }
 const scripts = (over = {}) => aSpec({ id: 'work', setup: 'pip install pandas\n', start: 'redis-server --daemonize yes\n', ...over });
 const refused = (promise, code, text) => assert.rejects(promise, e => { assert.equal(e.code, code, e.message); assert.equal(e.message, text); return true; });
@@ -169,4 +169,39 @@ test('nobody reads the log of the sandbox of somebody else', async () => {
   await refused(r.bootLog({ owner: ANN, box: '../' + BOX }), 400, 'box');
   await refused(r.bootLog({ owner: ANN }), 400, 'box');
   assert.deepEqual(r.did, []);
+});
+
+/* ---------------- a plain run and the scripts ---------------- */
+
+// A command that a kept prefix let through runs as a plain run, without the login profile (lib/run.js). The scripts
+// of its environment run in a login shell, where what an earlier command put in ~/.bash_profile runs too: a plain run
+// does not start them. boot says they are due ('due'), and the command is then asked about (lib/run.js); one that is
+// asked about starts them.
+test('a plain run starts no scripts: when they would run, boot says they are due and writes nothing', async () => {
+  const r = setup();
+  assert.equal(await r.boot(BOX, scripts(), { plain: true }), 'due');
+  assert.deepEqual(r.did, ['look'], 'only looked whether they would run');
+  assert.equal(await r.boot(BOX, scripts({ setup: '' }), { plain: true }), 'due', 'a start script alone');
+  assert.deepEqual(r.exec.calls.length, 2);
+});
+
+test('a plain run where no script would run goes on as before', async () => {
+  const r = setup();
+  assert.equal(await r.boot(BOX, aSpec({ id: 'plain' }), { plain: true }), '', 'an environment without scripts');
+  r.exec.answer(LOOK, { stdout: hash('pip install pandas\n').slice(0, 16) + '\n' });
+  assert.equal(await r.boot(BOX, scripts({ start: '' }), { plain: true }), '', 'set up before, and no start script');
+  r.exec.answer(LOOK, { stdout: 'started\n' });
+  assert.equal(await r.boot(BOX, scripts(), { plain: true }), '', 'this start of the container already has its scripts');
+  assert.deepEqual(r.did, ['look', 'look', 'look'], 'nothing written, nothing started');
+});
+
+// The runner writes the scripts as the sandbox user, into folders of the sandbox: a command can have put a file there
+// that cannot be written over (made read-only, or a folder of that name). The scripts of before must then not run as
+// if they were the environment's: the start stops, and says so.
+test('a script that cannot be written stops the start of the scripts, with a reason', async () => {
+  for (const file of ['/tmp/.sleutel/start.sh', '/tmp/.sleutel/boot.sh', '/home/sandbox/.sleutel/setup.sh', '/tmp/.sleutel/setup.todo']) {
+    const r = setup(); r.fails.add(file);
+    await refused(r.boot(BOX, scripts()), 500, 'The sandbox could not get the scripts of its environment: something in its way could not be replaced. Stop the sandbox (Settings › Computer) to start it afresh.');
+    assert.equal(r.did.includes('go'), false, file);
+  }
 });

@@ -395,8 +395,11 @@ For ls, cat, grep and other programs that run nothing else that holds until you 
 without the login profile, without variables such as `LD_PRELOAD`, and finds programs only in the folders of the
 image, so a program of the same name that another command put in `~/.local/bin`, or a line in `~/.bash_profile`,
 does not run in its place, and a program a command installed in the home folder (`pip`, `npm -g`) is not found; `job
-start` cannot be kept, as it starts any command. What a command writes in the files a
-program reads (`package.json`, a Makefile, the settings of Git) can still change what it does. A server older than
+start` cannot be kept, as it starts any command. The setup and start scripts of an environment run in a login
+shell, so a kept command never starts them: when they still have to run (the sandbox was made or started again, or
+cleaned out after it ran out of processes), that command is asked about once, and Run starts them. What a command
+writes in the files a program reads (`package.json`, a Makefile, the settings of Git) can still change what it does.
+The runner's own clean-up of a sandbox starts Python isolated, from `/`. A server older than
 this asks about every command until `install.sh` is run there again. A shell or a program that starts other programs (bash, env, sudo,
 python, xargs and the like) cannot be kept. The editor of an environment lists them, and Settings › Computer those
 of Default.

@@ -7,12 +7,15 @@ const { envList } = require('./util');
 
 // dockerExec(id, what, how): runs a program in a container (see docker.js). Returns { exec, put }.
 module.exports = function createExec({ dockerExec }) {
-  // how: { stdin, timeoutMs, limit, env (extra variables), detach }. Returns { stdout, stderr, cut, late, exit }.
+  // how: { stdin, timeoutMs, limit, env (extra variables), detach, dir (the folder it starts in, /workspace when not
+  // said) }. Returns { stdout, stderr, cut, late, exit }.
   // The program and what it starts are looked up in the folders of the system (SYSTEM_PATH), also when the extra
   // variables name a PATH. The user's commands and scripts run in a login shell, which sets the image's PATH again.
-  async function exec(id, cmd, { user = USER, limit = MAX_OUT, env, ...how } = {}) {
-    return dockerExec(id, { Cmd: cmd, User: user, WorkingDir: '/workspace', Env: envList(BASE_ENV, env, [SYSTEM_PATH]) }, { limit, ...how });
+  async function exec(id, cmd, { user = USER, limit = MAX_OUT, env, dir = '/workspace', ...how } = {}) {
+    return dockerExec(id, { Cmd: cmd, User: user, WorkingDir: dir, Env: envList(BASE_ENV, env, [SYSTEM_PATH]) }, { limit, ...how });
   }
-  const put = (id, file, text) => exec(id, ['sh', '-c', 'umask 022; cat > "$1"', '_', file], { stdin: Buffer.from(String(text)) });
+  // What is in the way is taken away first: a file a command made read-only, or a link (which cat would follow). The
+  // answer says whether it was written; the caller looks.
+  const put = (id, file, text) => exec(id, ['sh', '-c', 'umask 022; rm -f -- "$1"; cat > "$1"', '_', file], { stdin: Buffer.from(String(text)) });
   return { exec, put };
 };

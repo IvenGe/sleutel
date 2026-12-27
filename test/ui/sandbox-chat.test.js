@@ -1439,6 +1439,142 @@ test('a kept prefix runs its command without what an earlier command planted, an
   }
 });
 
+// The scripts of an environment run in a login shell, where what an earlier command put in ~/.bash_profile runs too, so a
+// command a kept prefix lets through does not start them (runner/lib/run.js): in a sandbox whose start script has not
+// run yet, it is asked about, with why, and without offering to keep it again. That command starts the script; the next
+// one runs without a question.
+test('a kept prefix in a sandbox whose start script has not run asks first, and that command starts the script', { skip }, async () => {
+  await addEnvs([{ id: 'ekeepstart', name: 'Kept start', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '',
+    start: 'echo started-by-script > /tmp/started.txt', allow: ['cat'] }]);
+  await page.click('#newChat');
+  await pick('Kept start');
+  const bodies = [], onReq = r => { if (/\/api\/sandbox\/run$/.test(new URL(r.url()).pathname)) bodies.push(JSON.parse(r.postData() || '{}')); };
+  page.on('request', onReq);
+  try {
+    await say('run: cat /tmp/started.txt');
+    await question().waitFor();
+    assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command would start the scripts of its environment, which run in a login shell.');
+    assert.equal(await button('Always allow…', question()).count(), 0);
+    assert.deepEqual(bodies.map(b => b.plain), [true], 'it was sent as a plain run first');
+    await button('Run', question()).click();
+    await ended();
+    assert.match(main(results()[0]), /started-by-script/);
+    assert.equal(bodies.pop().plain, undefined, 'and then as a command that was asked about');
+    await ask('run: cat /tmp/started.txt');
+    assert.match(main(results()[0]), /started-by-script/);
+    assert.equal((await steps())[0].note, 'Ran without asking: “cat” is allowed in “Kept start”');
+    assert.equal(bodies.pop().plain, true);
+  } finally {
+    page.off('request', onReq);
+    await server('POST', 'sandbox/stop', { session: await chatId() }).catch(() => {});
+  }
+});
+
+// A server that cannot run such a command without the login profile after all (its runner was put back since the page
+// read its status) refuses it with a 501, and nothing ran: the command is asked about as any other, the status is read
+// again, and Run sends it as a command that was asked about.
+test('a kept command the server refuses to run plainly is asked about, and Run sends it as such', { skip }, async () => {
+  await page.click('#newChat');
+  await approve('always');
+  const bodies = [], onReq = r => { if (/\/api\/sandbox\/run$/.test(new URL(r.url()).pathname)) bodies.push(JSON.parse(r.postData() || '{}')); };
+  page.on('request', onReq);
+  await page.route('**/api/sandbox/run', r => JSON.parse(r.request().postData() || '{}').plain === true
+    ? r.fulfill({ status: 501, json: { error: 'The sandbox of this server cannot run a command without the login profile. Run install.sh on the server again.' } }) : r.continue());
+  try {
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['echo']; window.__sl.saveSettings(); });
+    await say('run: echo asked-after-all');
+    await question().waitFor();
+    assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command would run in a login shell on this server.');
+    assert.equal(await button('Always allow…', question()).count(), 0);
+    await button('Run', question()).click();
+    await ended();
+    assert.match(main(results()[0]), /asked-after-all/);
+    assert.deepEqual(bodies.map(b => b.plain), [true, undefined]);
+  } finally {
+    page.off('request', onReq);
+    await page.unroute('**/api/sandbox/run');
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.allow = []; window.__sl.saveSettings(); });
+    await approve('never');
+  }
+});
+
+// After a reload the page may not know the status of the server yet. For a command a kept prefix would let through,
+// it waits for it, once a page and for ten seconds at most, and a Stop ends that wait as it ends a question.
+// Seen failing on 4ecbcfa's page, which waited ten seconds for every such command.
+test('after a reload a kept command waits for the status of the server, and Stop ends the wait', { skip }, async () => {
+  await approve('always');
+  await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['echo']; window.__sl.saveSettings(); });
+  let hold = 3000;
+  await page.route('**/api/sandbox/status', async r => { await new Promise(go => setTimeout(go, hold)); await r.continue().catch(() => {}); });
+  try {
+    // A slow status: the command waits for it and then runs as a plain run, without a question.
+    await ui.reload();
+    await page.click('#newChat');
+    await ask('run: echo waited-for-status');
+    assert.match(main(results()[0]), /waited-for-status/);
+    assert.equal((await steps())[0].note, 'Ran without asking: “echo” is allowed in “Default”');
+    // A status that does not come: the first command waits its ten seconds and is then asked about (the page cannot
+    // tell that the server runs it plainly); the next one does not wait again.
+    hold = 60000;
+    await ui.reload();
+    await page.click('#newChat');
+    let t = Date.now();
+    await say('run: echo first-after-wait');
+    await question().waitFor({ timeout: 20000 });
+    assert.ok(Date.now() - t >= 9000, `it waited for the status (${Date.now() - t} ms)`);
+    await button('Skip', question()).click();
+    await ended();
+    t = Date.now();
+    await say('run: echo second-no-wait');
+    await question().waitFor({ timeout: 20000 });
+    assert.ok(Date.now() - t < 6000, `the second did not wait again (${Date.now() - t} ms)`);
+    await button('Skip', question()).click();
+    await ended();
+    // Stop ends the wait at once, and nothing is run.
+    await ui.reload();
+    await page.click('#newChat');
+    const before = runs().length, t0 = Date.now();
+    await say('run: echo never-run');
+    await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Stop reply');
+    await page.waitForTimeout(500);
+    await page.click('#send');
+    assert.match(await ended(), /You stopped this reply\./);
+    assert.ok(Date.now() - t0 < 8000, 'the wait ended with Stop, not after ten seconds');
+    assert.equal(runs().length, before, 'nothing went to the sandbox');
+  } finally {
+    await page.unroute('**/api/sandbox/status');
+    await ui.reload();
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.allow = []; window.__sl.saveSettings(); });
+    await approve('never');
+  }
+});
+
+// The note under the kept commands of an environment says so when the server would ask about them anyway (no plain
+// runs there), and only then.
+test('the editor note about kept commands shows only for a server that asks about them', { skip }, async () => {
+  const E = { id: 'enotes', name: 'Noted room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '', allow: ['ls'] };
+  await ui.sl(e => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push(e); sl.saveSettings(); }, E);
+  const NOTE = 'On this Sleutel server these commands are asked about as any other until install.sh is run there again.';
+  const edit = async () => { await settings(); await rowMenu('Noted room', 'Edit'); await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment'); };
+  try {
+    await page.route('**/api/sandbox/status', async r => { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); });
+    await ui.sl(async () => { await (await import('/app/sandbox/api.js')).sbxLoad(true); });
+    await edit();
+    assert.equal(await page.textContent('#edf-allowEnds'), NOTE);
+    await page.keyboard.press('Escape'); await editorShut(); await page.click('#setClose');
+    await page.unroute('**/api/sandbox/status');
+    // A server that runs them plainly: nothing to say (the editor opens only once the status is known: sandbox/editor.js).
+    await ui.sl(async () => { await (await import('/app/sandbox/api.js')).sbxLoad(true); });
+    await edit();
+    assert.equal((await page.textContent('#edf-allowEnds')) || '', '');
+    await page.keyboard.press('Escape'); await editorShut(); await page.click('#setClose');
+  } finally {
+    await page.unroute('**/api/sandbox/status');
+    await ui.reload();
+    await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'enotes'); sl.saveSettings(); });
+  }
+});
+
 test('an environment lists its lasting approvals in its editor, refuses a shell, and Copy as JSON leaves them out', { skip }, async () => {
   const until = Date.now() + 3600e3;
   const LISTED = { id: 'elisted', name: 'Listed room', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: 'always', setup: '', start: '',

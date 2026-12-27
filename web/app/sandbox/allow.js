@@ -239,8 +239,11 @@ export const allowedBy = (list, command, now = Date.now()) => (allowing(list, co
 // words or its program cannot be listed.
 export function proposedPrefix(command) {
   const words = plainWords(command);
-  if (!words || prefixRefusal(words[0])) return '';
-  return words.length > 1 && /^[a-z][a-z0-9-]*$/.test(words[1]) ? `${words[0]} ${words[1]}` : words[0];
+  if (!words) return '';
+  const two = words.length > 1 && /^[a-z][a-z0-9-]*$/.test(words[1]) ? `${words[0]} ${words[1]}` : '';
+  // A program only some of whose second words can be kept (job: wait, log and stop) is offered by those two words.
+  if (prefixRefusal(words[0])) return two && !prefixRefusal(two) ? two : '';
+  return two || words[0];
 }
 // What a program can do besides what its words say: the text of WARN for it, one for a program Sleutel does not know,
 // and '' for one under ALONE (or a prefix that is no plain words, whose refusal says enough).

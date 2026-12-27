@@ -74,14 +74,16 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
       await drop(c);
     }
   }
-  async function ensure(owner, session, spec) {
+  // how.plain: for a command a kept prefix let through (lib/run.js), whose sandbox does not start the scripts of its
+  // environment (lib/setup.js boot): they are noted as due (bootDue), for the next command that is asked about.
+  async function ensure(owner, session, spec, how = {}) {
     const name = boxName(owner, spec, session);
-    try { return await ensureOnce(name, owner, spec); }
+    try { return await ensureOnce(name, owner, spec, how); }
     catch (e) {
       // A container can stop under our hands (it was just killed, Docker restarted). When that is what happened, start over once.
       const info = Number.isInteger(e.code) ? null : await docker('GET', `/containers/${name}/json`).catch(() => null);
       if (!info || info.State.Running) throw e;
-      return ensureOnce(name, owner, spec);
+      return ensureOnce(name, owner, spec, how);
     }
   }
   // Sandboxes are made, made again and started again one at a time on this server: the room for one is counted from
@@ -89,7 +91,7 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
   // the first commands of several chats at once all found room, past MAX_PER_USER and TOTAL_MEM_MB.
   let line = Promise.resolve();
   const oneAtATime = fn => { const p = line.catch(() => {}).then(fn); line = p; return p; };
-  async function ensureOnce(name, owner, spec) {
+  async function ensureOnce(name, owner, spec, how = {}) {
     const net = nets.get(spec.net), store = stores.get(spec.storage);
     let info = await docker('GET', `/containers/${name}/json`).catch(gone);
     // Used now, also when it cannot be made: a workspace on disk that waits for its sandbox counts from here (cleanup.js).
@@ -102,11 +104,11 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     await store.arm(name, owner, spec);
     let st = started.get(name);
     if (!st || st.at !== info.State.StartedAt) {
-      await prepare(name, spec);
+      const due = await prepare(name, spec, how);
       // up changes when the processes in the sandbox are gone (a new start), gen when its files are gone too.
       const up = hash(info.Id + info.State.StartedAt).slice(0, 12);
       const gen = await store.gen(name, up);
-      started.set(name, st = { at: info.State.StartedAt, since: Date.parse(info.State.StartedAt) || clock(), booted: false, gen, up });
+      started.set(name, st = { at: info.State.StartedAt, since: Date.parse(info.State.StartedAt) || clock(), booted: false, gen, up, ...(due === 'due' ? { bootDue: true } : {}) });
     }
     return { name, gen: st.gen, up: st.up };
   }
@@ -142,14 +144,14 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
   // Runs once for every start of a sandbox's container (also after this runner restarted: every step can be repeated).
   // Only the folders of the runner must be made. data and out are the user's: a command may have put a file of that
   // name in their way, and the sandbox has to start all the same, so that the user can see to it (files.js says so).
-  async function prepare(name, spec) {
+  async function prepare(name, spec, how = {}) {
     const net = nets.get(spec.net);
     const r = await exec(name, ['sh', '-c', `umask 022; mkdir -p /workspace/data /workspace/out 2>/dev/null; mkdir -p ${KEEP} ${TMP}${net.door}`], { limit: 256 });
     if (r.exit !== 0) {
       await removeBox(name, { scope: 'shared' });
       throw net.doorError(r.exit) || fail(500, 'The sandbox could not be prepared.');
     }
-    await boot(name, spec);
+    return boot(name, spec, how);
   }
   // Removes sandboxes of a user: one (box), those of one environment (env), those of one chat (session, and with env
   // only that chat's one in that environment), or all. Workspaces of shared environments are only removed with wipe,

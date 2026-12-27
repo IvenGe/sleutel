@@ -131,6 +131,10 @@ test('job start cannot be kept; job wait, log and stop can', async () => {
   for (const p of ['job', 'job start web', '/usr/local/bin/job start', 'job run', 'JOB start']) assert.notEqual(prefixRefusal(p), '', p);
   for (const p of ['job wait', 'job log', 'job log web', 'job stop', 'job stop web']) assert.equal(prefixRefusal(p), '', p);
   assert.equal(proposedPrefix('job start web npm start'), '');
+  // The question still offers to keep the two words of those that can be kept (it offered nothing after 4ecbcfa, as the
+  // first word alone was tried).
+  for (const [c, p] of [['job wait web 60', 'job wait'], ['job log web', 'job log'], ['job stop web', 'job stop']]) assert.equal(proposedPrefix(c), p, c);
+  assert.equal(proposedPrefix('job list'), '', 'job list is not one of them');
   assert.equal(allowedBy(['job start'], 'job start x bash /workspace/x.sh'), false);
   assert.equal(allowedBy([{ prefix: 'job wait', until: Date.now() + 3600e3 }], 'job wait web'), 'job wait', 'kept for its 24 hours as any program Sleutel does not list as alone');
   assert.deepEqual(heldIn([{ prefix: 'job start', until: Date.now() + 3600e3 }, 'job'], Date.now()), [], 'an old kept entry no longer holds');

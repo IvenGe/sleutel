@@ -29,7 +29,8 @@ function setup() {
   const r = { clock, exec, egress, notes, did, built: null, builtFor: [], boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
   r.parts = { exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
     disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock, randomHex: n => 'ab'.repeat(n),
-    ensure: async (owner, session, spec) => { did.push('ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
+    ensure: async (owner, session, spec, how = {}) => { did.push(how.plain ? 'ensure plain' : 'ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
+    boot: async (name, spec, how = {}) => { did.push(how.plain ? 'boot plain' : 'boot'); return ''; },
     builtReady: async (spec, owner) => { did.push('builtReady'); r.builtFor.push([spec.id, owner]); return r.built; },
     bootState: async () => { did.push('bootState'); return r.boot; },
     waitBoot: async (name, ms) => { did.push(`waitBoot ${ms}`); clock.tick(r.waited); return r.afterWait; },
@@ -38,7 +39,7 @@ function setup() {
     diskReport: async w => { did.push('diskReport'); return { usedMb: w.used, limitMb: w.quota }; },
     diskWhy: w => w.killed === 'quota' ? 'its workspace went over the disk limit' : 'the disk of the server is nearly full',
     crowded: async () => { did.push('crowded'); return r.crowded; },
-    sweep: async () => { did.push('sweep'); } };
+    sweep: async (name, spec, how = {}) => { did.push(how.plain ? 'sweep plain' : 'sweep'); } };
   r.run = createRun(r.parts);
   r.commands = () => exec.ran('timeout -k 3');
   return r;
@@ -99,34 +100,108 @@ test('a plain run whose sandbox settings say no PATH looks programs up in the fo
 });
 
 // What the shell keeps of that PATH, as the user of the sandbox (nobody here when the tests run as root, who can write
-// everywhere): the folders of the image, as the dev image's /usr/local/go/bin, and none the user can write, nor one in
-// a folder the user can write (which the user could rename and make again), nor a name that is not a whole folder.
-// /proc/self/cwd is the folder the shell starts in: one the user can write, or / which the user cannot.
+// everywhere): the folders of the image, as the dev image's /usr/local/go/bin, and none the user can write or owns (an
+// owner can make a folder writable again), nor one in a folder of which that holds (the user could rename it and make
+// it again), nor a name that is not a whole folder or names one of the sandbox's own (/tmp, /proc/self/cwd …).
 test('the PATH of a plain run keeps the folders of the image and drops those the sandbox can change', t => {
   const { execFileSync } = require('node:child_process'), fs = require('node:fs'), path = require('node:path');
-  const { plainPathOf } = createRun;
+  const { plainPathOf, plainSh } = createRun;
   const root = process.getuid() === 0, runuser = ['/usr/sbin/runuser', '/sbin/runuser'].find(f => fs.existsSync(f));
   if (root) assert.ok(runuser, 'runuser is needed to run the shell as another user than root');
-  const pathOf = (list, cwd = '/') => (root
-    ? execFileSync(runuser, ['-u', 'nobody', '--', '/bin/sh', '-c', PLAIN_PATH_SH + 'printf %s "$P"', 'sh', '', list], { cwd, env: { PATH: '/usr/bin:/bin' } })
-    : execFileSync('/bin/sh', ['-c', PLAIN_PATH_SH + 'printf %s "$P"', 'sh', '', list], { cwd, env: { PATH: '/usr/bin:/bin' } })).toString();
-  const free = fs.mkdtempSync('/tmp/plain-'); fs.chmodSync(free, 0o777);
-  fs.mkdirSync(path.join(free, 'bin')); fs.chmodSync(path.join(free, 'bin'), 0o755);
-  t.after(() => fs.rmSync(free, { recursive: true, force: true }));
+  const pathOf = (list, sh = PLAIN_PATH_SH) => (root
+    ? execFileSync(runuser, ['-u', 'nobody', '--', '/bin/sh', '-c', sh + 'printf %s "$P"', 'sh', '', list], { cwd: '/', env: { PATH: '/usr/bin:/bin' } })
+    : execFileSync('/bin/sh', ['-c', sh + 'printf %s "$P"', 'sh', '', list], { cwd: '/', env: { PATH: '/usr/bin:/bin' } })).toString();
   const IMAGE = '/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/bin:/usr/bin:/bin';
-  assert.equal(pathOf(`/proc/self/cwd:${IMAGE}`), `/proc/self/cwd:${IMAGE}`, 'from / nothing can be written');
-  assert.equal(pathOf(`/proc/self/cwd:${IMAGE}`, free), IMAGE, 'a folder the user can write');
-  assert.equal(pathOf(`/proc/self/cwd/bin:${IMAGE}`, free), IMAGE, 'a folder in one the user can write');
-  assert.equal(pathOf('/proc/self/cwd/not-yet', free), '', 'a folder that is not there yet, in one the user can write');
+  assert.equal(pathOf(IMAGE), IMAGE);
+  assert.equal(pathOf(`/tmp/x:/home/sandbox/bin:.:/usr/../tmp:/proc/self/cwd:/proc/1/root/usr/bin:${IMAGE}`), IMAGE, 'by name');
+  // The walk alone (no names cut first), on folders made for it in one only root can write.
+  if (root) {
+    const base = fs.mkdtempSync('/var/lib/sleutel-plain-test-'); fs.chmodSync(base, 0o755);
+    t.after(() => { for (const d of ['own', 'free', '']) try { fs.chmodSync(path.join(base, d), 0o755); } catch {} fs.rmSync(base, { recursive: true, force: true }); });
+    const dir = (name, mode, owner) => { const d = path.join(base, name); fs.mkdirSync(d); if (owner) fs.chownSync(d, owner, owner); fs.chmodSync(d, mode); return d; };
+    const sys = dir('sys', 0o755), free = dir('free', 0o777), inFree = path.join(free, 'bin'); fs.mkdirSync(inFree); fs.chmodSync(inFree, 0o755);
+    const own = dir('own', 0o555, 65534);
+    const walk = list => pathOf(list, plainSh(false));
+    assert.equal(walk(`${sys}:${IMAGE}`), `${sys}:${IMAGE}`, 'a folder only root can write stays');
+    assert.equal(walk(`${free}:${IMAGE}`), IMAGE, 'a folder the user can write');
+    assert.equal(walk(`${inFree}:${IMAGE}`), IMAGE, 'a folder in one the user can write');
+    assert.equal(walk(`${free}/not-yet`), '', 'a folder that is not there yet, in one the user can write');
+    assert.equal(walk(`${own}:${IMAGE}`), IMAGE, 'a folder the user owns, though not writable now');
+  }
   // The settings of the sandbox are cut down first, by name (plainPathOf): the home, /workspace, /tmp and the like.
   assert.equal(plainPathOf(['PATH=/home/sandbox/.local/bin:/home/sandbox/.npm-global/bin:/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']),
     '/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin');
   assert.equal(plainPathOf(['PATH=/workspace/bin:/workspace:/tmp/x:/tmp:/var/tmp/y:/dev/shm:/run/user/1000:/home:.:bin::/usr/../home/sandbox:/opt/tool/bin:/opt/tool/bin']), '/opt/tool/bin');
   assert.equal(plainPathOf(['PATH=/home/sandbox/bin']), '');
+  // Other spellings of the same folders meet the same rule: they are read as the folder they name.
+  assert.equal(plainPathOf(['PATH=//home/sandbox/.local/bin:/usr//bin:/proc/self/root/home/sandbox/bin:/proc/1/cwd:/usr/local/bin/']), '/usr/bin:/usr/local/bin');
   assert.equal(plainPathOf(['HOME=/x', 'PATHS=/opt/a']), '');
   assert.equal(plainPathOf(undefined), '');
   // The shell checks the list again by name too.
   assert.equal(pathOf('/tmp/x:/home/sandbox/bin:.:/usr/../tmp:/usr/bin'), '/usr/bin');
+});
+
+// The scripts of an environment run in a login shell (lib/setup.js), where what an earlier command put in ~/.bash_profile
+// runs too. A plain run does not start them: a sandbox made or cleaned out for one has them noted as due (bootDue,
+// lib/boxes.js and lib/sweep.js). The answer then asks the page to ask first (ask: 'scripts'), and nothing runs; the
+// next command that is asked about starts them, and runs when they are ready, as after any start.
+test('a kept command in a sandbox whose scripts are due runs nothing and asks to be asked about', async () => {
+  const r = setup();
+  r.notes.started.set(NAME, { since: 1, booted: false, bootDue: true });
+  const a = await r.run(ask({ plain: true, files: [{ name: 'a.txt', b64: 'aGk=' }] }), aSpec());
+  assert.deepEqual(a, { ...ABOUT, ask: 'scripts' });
+  assert.deepEqual(r.commands(), [], 'nothing ran');
+  assert.deepEqual(r.did, ['ensure plain', 'putFiles a.txt'], 'the files went in; the scripts were not started');
+  assert.equal(r.notes.started.get(NAME).bootDue, true, 'still due');
+});
+
+// An answer that asks the page to ask first does not end the request (the page sends it again after the question), so
+// a note on why the sandbox was replaced waits for the answer that does, as after resend.
+test('an answer that asks to be asked about leaves the note on why the sandbox was replaced for the next one', async () => {
+  const r = setup();
+  r.notes.started.set(NAME, { since: 1, booted: false, bootDue: true });
+  r.notes.replaced.set(NAME, { reason: 'idle', jobs: [] });
+  const a = await r.run(ask({ plain: true }), aSpec());
+  assert.equal(a.ask, 'scripts');
+  assert.equal('replaced' in a, false);
+  const b = await r.run(ask(), aSpec());
+  assert.deepEqual(b.replaced, { reason: 'idle', jobs: [] });
+});
+
+test('a command that was asked about starts the scripts that are due, and runs when they are ready', async () => {
+  const r = setup();
+  r.notes.started.set(NAME, { since: 1, booted: false, bootDue: true });
+  await r.run(ask(), aSpec());
+  assert.deepEqual(r.did.slice(0, 3), ['ensure', 'boot', 'bootState']);
+  assert.equal(r.notes.started.get(NAME).bootDue, false);
+  assert.equal(r.commands().length, 1);
+});
+
+test('a plain run asks the sandbox and its cleaning out to leave the scripts alone', async () => {
+  // Cleaned out after the command met a full process table (in runOnce) ...
+  const r = setup();
+  r.exec.answer('timeout -k 3', { exit: 1, stderr: 'bash: fork: Resource temporarily unavailable\n' }); r.crowded = true;
+  r.notes.started.set(NAME, { since: 1, booted: true });
+  await r.run(ask({ plain: true }), aSpec());
+  assert.deepEqual(r.did.filter(d => /^(ensure|sweep)/.test(d)), ['ensure plain', 'sweep plain']);
+  // ... and before it could start (in run).
+  const q = setup(); q.crowded = true;
+  q.notes.started.set(NAME, { since: 1, booted: true });
+  q.run = createRun({ ...q.parts, ensure: async (...a) => { const x = await q.parts.ensure(...a); if (q.did.filter(d => d.startsWith('ensure')).length === 1) throw new Error('exec start failed: fork'); return x; } });
+  await q.run(ask({ plain: true }), aSpec());
+  assert.deepEqual(q.did.filter(d => /^(ensure|sweep)/.test(d)), ['ensure plain', 'sweep plain', 'ensure plain']);
+});
+
+// A command the full process table stopped before it started (timeout itself could not start it: exit 125) runs again
+// after the sweep. A plain one whose scripts the sweep left due runs nothing then, and asks to be asked about.
+test('a plain command the sweep stopped before it started asks to be asked about when the scripts are due', async () => {
+  const r = setup();
+  r.exec.answer('timeout -k 3', { exit: 125, stderr: 'timeout: fork: Resource temporarily unavailable\n' }); r.crowded = true;
+  r.notes.started.set(NAME, { since: 1, booted: true });
+  r.run = createRun({ ...r.parts, sweep: async (name, spec, how = {}) => { r.did.push('sweep'); if (how.plain) Object.assign(r.notes.started.get(name), { booted: false, bootDue: true }); } });
+  const a = await r.run(ask({ plain: true }), aSpec());
+  assert.deepEqual(a, { ...ABOUT, ask: 'scripts', swept: true });
+  assert.equal(r.commands().length, 1, 'it was not run a second time');
 });
 
 test('a command gets a minute when nothing else is asked, never less than a second or more than ten minutes', async () => {

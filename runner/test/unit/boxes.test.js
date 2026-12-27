@@ -26,7 +26,7 @@ function setup({ MAX_PER_USER = 3, total = 9600 } = {}) {
   const stores = createStorage({ docker, freeMb: () => 50000, makeVolumes: disk.makeVolumes, armDisk: disk.armDisk, MAX_DISK: 10240 });
   const boxConfig = createContainer({ nets, stores });
   const boxes = createBoxes({ docker, exec, list, volumes, memLimits: async () => ({ one: 4096, total }), nets, stores, boxConfig,
-    boot: async (name, spec) => { boots.push([name, spec]); }, egress, busy, ...notes, MAX_PER_USER, MEM: 512, clock });
+    boot: async (name, spec, how = {}) => { boots.push(how.plain ? [name, spec, how] : [name, spec]); return how.plain && (spec.setup || spec.start) ? 'due' : ''; }, egress, busy, ...notes, MAX_PER_USER, MEM: 512, clock });
   return { clock, docker, exec, egress, notes, busy, boots, boxConfig, ...boxes };
 }
 // A sandbox that is already there, as the runner would have made it.
@@ -643,4 +643,16 @@ test('the jobs are asked for for a second and a half at most; an answer that cam
   await r.ensure(ANN, 'chat-1', aSpec());
   assert.deepEqual(why(r, A1), { reason: 'room', jobs: [] });
   assert.deepEqual(r.exec.ran(JOBS).map(c => c.how), [{ limit: 4096, timeoutMs: 1500 }]);
+});
+
+// A plain run (a command a kept prefix let through) does not start the scripts of its environment, which run in a login
+// shell (lib/setup.js): the sandbox is made and prepared, and its scripts are noted as due.
+test('a sandbox made for a plain run is prepared without starting its scripts, which are noted as due', async () => {
+  const r = setup(), spec = aSpec({ id: 'work', scope: 'chat', start: 'redis-server --daemonize yes\n' }), name = boxName(ANN, spec, 'chat-1');
+  await r.ensure(ANN, 'chat-1', spec, { plain: true });
+  assert.deepEqual(r.boots, [[name, spec, { plain: true }]]);
+  assert.equal(r.notes.started.get(name).bootDue, true);
+  const other = aSpec({ id: 'none', scope: 'chat' }), n2 = boxName(ANN, other, 'chat-1');
+  await r.ensure(ANN, 'chat-1', other, { plain: true });
+  assert.equal(Object.hasOwn(r.notes.started.get(n2), 'bootDue'), false, 'no scripts: nothing due');
 });

@@ -20,14 +20,19 @@ for _ in range(60):
 `;
 
 // docker: one request to Docker. exec: runs a program in a sandbox. boot(name, spec): starts the scripts of the
-// environment (setup.js). started: sandbox name -> what the runner knows about this start of its container.
+// environment (setup.js), or says they are due for a plain run. started: sandbox name -> what the runner knows about
+// this start of its container.
 // log(text): a line for the log of the server. Returns { crowded, sweep }.
 module.exports = function createSweep({ docker, exec, boot, started, log }) {
   // Whether the sandbox has (nearly) used up the processes it may have.
   const crowded = name => docker('GET', `/containers/${name}/stats?stream=false&one-shot=true`).then(x => { const p = x.pids_stats || {}; return p.limit > 0 && p.current >= p.limit - 2; }, () => false);
-  async function sweep(name, spec) {
+  // how.plain: the command it is for was let through by a kept prefix (lib/run.js): the scripts are then not started
+  // again but noted as due, as they run in a login shell, and that command is asked about first.
+  async function sweep(name, spec, how = {}) {
     log(`sweep: ${name} was out of processes`);
-    const r = await exec(name, ['python3', '-c', SWEEP], { limit: 256, timeoutMs: 20000 }).catch(() => null);
+    // Isolated (-I: no folder of the user on its path, no user site packages, no PYTHON variables), and from /: with
+    // -c Python looks for modules in the folder it starts in first, and /workspace is the user's (a signal.py there).
+    const r = await exec(name, ['python3', '-I', '-c', SWEEP], { limit: 256, timeoutMs: 20000, dir: '/' }).catch(() => null);
     if (!r || r.exit !== 0) {                                   // an image without Python: start the container again instead
       started.delete(name); await docker('POST', `/containers/${name}/restart?t=1`).catch(() => {});
       throw fail(503, 'The sandbox had run out of processes and was restarted. Run the command again.');
@@ -35,7 +40,8 @@ module.exports = function createSweep({ docker, exec, boot, started, log }) {
     // What the start script had started is gone too: run it again.
     await exec(name, ['rm', '-f', `${TMP}/boot.pid`, `${TMP}/boot.exit`, `${TMP}/boot.told`]);
     const st = started.get(name); if (st) st.booted = false;
-    await boot(name, spec);
+    const due = await boot(name, spec, how);
+    if (st) st.bootDue = due === 'due';
   }
   return { crowded, sweep };
 };

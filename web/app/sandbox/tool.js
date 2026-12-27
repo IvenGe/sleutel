@@ -386,6 +386,17 @@ export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
 const FILES_PER = 30, FILES_MAX = 20e6, FILES_ONLY = ': putting the attached files in /workspace/data';
 const clipText = (t, max = 16000) => t.length <= max ? t : t.slice(0, Math.floor(max * 0.55)) + `\n… [${t.length - max} characters left out] …\n` + t.slice(-Math.floor(max * 0.4));
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+// The status of the server, waited for once a page (sandbox/tool.js runOn): at most ten seconds, and Stop ends the wait.
+let statusWait = null;
+const waitForStatus = signal => {
+  statusWait = statusWait || Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 10000))]);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(aborted());
+    const stop = () => reject(aborted());
+    signal.addEventListener('abort', stop, { once: true });
+    statusWait.then(() => { signal.removeEventListener('abort', stop); resolve(); });
+  });
+};
 export const sbxPause = (ms, signal) => new Promise((resolve, reject) => {
   if (signal && signal.aborted) return reject(aborted());
   const t = setTimeout(resolve, ms); if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(aborted()); }, { once: true });
@@ -568,11 +579,14 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // Only a runner that runs such a command as a plain run (without the login profile, with the image's own PATH:
   // 'plain-run', runner/lib/run.js) lets it through; with any other, what an earlier command planted could run in its
   // place. Its status may not be there yet (the first message after a reload, a slow server): for a command a kept
-  // prefix would let through, it is waited for a while, so that the prefix holds then too.
-  if (why === true && !crossing && !sbxInfo && allowing(allowListOf(e), command)) await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 10000))]);
+  // prefix would let through, it is waited for, once a page and for ten seconds at most, so that the prefix holds then
+  // too; a Stop ends that wait as it ends a question.
+  if (why === true && !crossing && !sbxInfo && allowing(allowListOf(e), command)) await waitForStatus(signal);
   const plainAsk = why === true && !crossing && command === asShown && !riskOf(command, e, envNet(e)) && sbxHas('plain-run');
-  const lasting = plainAsk ? allowing(allowListOf(e), command) : null;
-  if (why && !lasting && (crossing || !allowed(msg, key))) {
+  let lasting = plainAsk ? allowing(allowListOf(e), command) : null;
+  // The question before a command (also for one a kept prefix let through, when the server says it has to be asked
+  // about after all: below). Gives what the model gets when it ends the command here, or '' to run it.
+  const askFirst = async offerKeep => {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
     // chat is marked in the list at the side, so that it is found from any other chat. Run, Skip, Run all, Stop and every
     // other end of the reply take the mark away again.
@@ -580,8 +594,8 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // and the computer Run all is for when the reply has several.
     uiOf(st).placeholders = command !== asShown;
     uiOf(st).allOn = offer.several ? named : '';
-    uiOf(st).lasting = plainAsk && proposedPrefix(command) ? { prefix: proposedPrefix(command), envId: e ? e.id : '' } : null;
-    st.ask = why; uiOf(st).env = e || null;
+    uiOf(st).lasting = offerKeep === true && proposedPrefix(command) ? { prefix: proposedPrefix(command), envId: e ? e.id : '' } : null;
+    st.ask = typeof offerKeep === 'string' ? offerKeep : why; uiOf(st).env = e || null;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
     if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
@@ -590,11 +604,13 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       : refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
     e = envNow(e);                     // as the settings hold it now, which is what the line said when Run was chosen
     queue();
-  }
+    return '';
+  };
+  if (why && !lasting && (crossing || !allowed(msg, key))) { const ended = await askFirst(plainAsk); if (ended) return ended; }
   // The environment as the server gets it, with the sandbox secrets given to it: only the default environment can have
   // none, and it gets them only from a server that knows environments (asked again when that is not known yet).
   if (!e && secretNames(null, true).length && !sbxNew()) await sbxLoad(true);
-  const spec = runEnv(e, sbxNew());
+  let spec = runEnv(e, sbxNew());
   if (spec.error) return refuse(spec.error, spec.long);
   // Every answer hides each sandbox secret before the screen or the model gets any of it (hideRun), also the ones of other
   // environments: a shared workspace or a file can hold those.
@@ -681,8 +697,22 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       inFlight = !(building && all.length) && !more;
       // A private chat says so: the server's activity log then keeps neither its command nor the chat (api/lib/audit.js).
       r = hide(await lostOn(sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}), ...(lasting ? { plain: true } : {}) }, signal)));
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}), ...(lasting ? { plain: true } : {}) }, signal))
+        // A server that cannot run it without the login profile after all (put back to an older runner since its
+        // status was read) refuses it, and nothing ran: it is asked about as any other command, and the status read again.
+        .catch(err => { if (lasting && err && err.status === 501) { sbxLoad(true); return { ask: 'plain' }; } throw err; }));
       inFlight = false;
+      // A command a kept prefix let through that the sandbox did not run: the server cannot run it without the login
+      // profile (above; nothing of the request reached a sandbox, its files go again), or the scripts of its environment,
+      // which run in a login shell, would have to start first (runner/lib/run.js; its files are in, further below). It is
+      // asked about as any other command, without offering to keep it again, and then sent as such.
+      const askAfterAll = async why => {
+        lasting = null;
+        const ended = await askFirst(why);
+        if (!ended) { spec = runEnv(e, sbxNew()); if (spec.error) return refuse(spec.error, spec.long); }
+        return ended;
+      };
+      if (lasting && r.ask === 'plain') { const ended = await askAfterAll('would run in a login shell on this server'); if (ended) return ended; continue; }
       keepChatBox(chat, e, r.box);
       if (r.replaced) replaced = r.replaced;
       if (r.resend) { if (again++ >= 2) throw new Error('the sandbox was replaced while the command was on its way; try again'); known.gen = r.gen || ''; known.sigs.clear(); building = false; continue; }
@@ -697,6 +727,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
         else if (more) stuck = true;
         Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(state, known);
       }
+      if (lasting && r.ask === 'scripts') { const ended = await askAfterAll('would start the scripts of its environment, which run in a login shell'); if (ended) return ended; continue; }
       // Files in, nothing run: on to the next ones, and then the command.
       if (more && !r.setup && r.step !== 'queue') { st.wait = 'Putting the attached files in the sandbox.'; queue(); continue; }
       if (r.setup !== 'running' && r.setup !== 'ready') break;

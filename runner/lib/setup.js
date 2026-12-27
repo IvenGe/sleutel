@@ -5,7 +5,7 @@
 // the home folder and so stays with a workspace on disk.
 // This part does not decide when a sandbox is ready for a command; run.js does, with what this part tells.
 const { TMP, KEEP } = require('./sandbox');
-const { hash } = require('./util');
+const { hash, fail } = require('./util');
 
 const BOOT_SH = `# Written by the Sleutel runner: the setup script (once per workspace), then the start script (every start).
 # Both run in a login shell and stop at the first command that fails.
@@ -31,17 +31,26 @@ exit 0
 // scripts see (spec.js). owned(owner, box): the sandbox when it is this user's, else a 404 (inventory.js).
 // SETUP_MAX_MIN: how long the scripts may take. clock(): the time now. sleep(ms): waits.
 // Returns { boot, bootState, waitBoot, bootLog }.
+// boot(name, spec, how): starts the scripts. With how.plain (a command a kept prefix let through, lib/run.js) it starts
+// none: they run in a login shell, where what an earlier command put in ~/.bash_profile runs too. It then answers 'due'
+// when they would have run, and '' when there was nothing to run; the command is asked about first (lib/run.js).
+const CANNOT_WRITE = 'The sandbox could not get the scripts of its environment: something in its way could not be replaced. Stop the sandbox (Settings › Computer) to start it afresh.';
 module.exports = function createSetup({ exec, put, userEnv, owned, SETUP_MAX_MIN, clock, sleep }) {
-  async function boot(name, spec) {
+  // A script the runner could not write (a command made the file read-only, or put a folder of that name in its place)
+  // stops the start: one of before would run in its place.
+  const write = async (name, file, text) => { const r = await put(name, file, text); if (!r || r.exit !== 0) throw fail(500, CANNOT_WRITE); };
+  async function boot(name, spec, how = {}) {
     const r = await exec(name, ['sh', '-c', `[ -f ${TMP}/boot.pid ] && echo started; cat ${KEEP}/setup.sha 2>/dev/null`], { limit: 4096 });
     const lines = r.stdout.toString().split('\n').map(x => x.trim()).filter(Boolean);
-    if (lines[0] === 'started') return;                       // this start of the container already has its boot job
+    if (lines[0] === 'started') return '';                    // this start of the container already has its boot job
     const todo = !!spec.setup.trim() && !lines.length;        // set up once; a changed script runs again after a rebuild
-    if (!todo && !spec.start.trim()) return;
-    if (todo) { await put(name, `${KEEP}/setup.sh`, spec.setup); await put(name, `${TMP}/setup.todo`, hash(spec.setup).slice(0, 16) + '\n'); }
-    await put(name, `${TMP}/start.sh`, spec.start.trim() ? spec.start : '');
-    await put(name, `${TMP}/boot.sh`, BOOT_SH);
+    if (!todo && !spec.start.trim()) return '';
+    if (how.plain) return 'due';
+    if (todo) { await write(name, `${KEEP}/setup.sh`, spec.setup); await write(name, `${TMP}/setup.todo`, hash(spec.setup).slice(0, 16) + '\n'); }
+    await write(name, `${TMP}/start.sh`, spec.start.trim() ? spec.start : '');
+    await write(name, `${TMP}/boot.sh`, BOOT_SH);
     await exec(name, ['bash', '-c', `echo $$ > ${TMP}/boot.pid; timeout -k 10 ${SETUP_MAX_MIN * 60} bash ${TMP}/boot.sh > ${TMP}/boot.log 2>&1; echo $? > ${TMP}/boot.exit`], { detach: true, env: userEnv(spec) });
+    return '';
   }
   // none: nothing to run / running / ok / failed (with the exit code). told: the failure was already reported once.
   async function bootState(name) {

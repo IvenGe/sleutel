@@ -26,7 +26,7 @@ function setup({ stats } = {}) {
   const clock = fakeClock(), docker = fakeDocker({ clock }), programs = fakeExec(), log = fakeLog(), started = new Map(), did = [], boots = [];
   docker.box(BOX, { stats });
   const exec = async (...a) => { did.push(a[1][0]); return programs(...a); };
-  const part = createSweep({ exec, started, log, boot: async (name, spec) => { did.push('scripts'); boots.push([name, spec]); },
+  const part = createSweep({ exec, started, log, boot: async (name, spec, how = {}) => { did.push('scripts'); boots.push([name, spec, how]); return how.plain && spec.start ? 'due' : ''; },
     docker: (method, path, ...more) => { if (path.includes('/restart')) did.push('restart'); return docker(method, path, ...more); } });
   return { docker, exec: programs, log, started, did, boots, ...part };
 }
@@ -55,10 +55,11 @@ test('cleaning out: one process stops all others, and then the scripts of the en
   await r.sweep(BOX, spec);
   assert.deepEqual(r.did, ['python3', 'rm', 'scripts']);
   assert.deepEqual(r.exec.calls.map(c => [c.name, c.cmd, c.how]), [
-    [BOX, ['python3', '-c', SWEEP], { limit: 256, timeoutMs: 20000 }],
+    [BOX, ['python3', '-I', '-c', SWEEP], { limit: 256, timeoutMs: 20000, dir: '/' }],
     [BOX, ['rm', '-f', '/tmp/.sleutel/boot.pid', '/tmp/.sleutel/boot.exit', '/tmp/.sleutel/boot.told'], {}]]);          // what the start script had started is gone too
-  assert.deepEqual(r.boots, [[BOX, spec]]);
+  assert.deepEqual(r.boots, [[BOX, spec, {}]]);
   assert.equal(st.booted, false, 'the next command waits for the scripts again');
+  assert.equal(st.bootDue, false);
   assert.deepEqual(r.log.lines, [`sweep: ${BOX} was out of processes`]);
   assert.deepEqual(r.docker.calls, [], 'the container itself is left alone');
 });
@@ -93,4 +94,17 @@ test('when the scripts cannot be started again after cleaning out, the command h
   r.exec.answer('rm -f', new Error('exec start failed 409'));
   await assert.rejects(r.sweep(BOX, aSpec()), /exec start failed 409/);
   assert.deepEqual(r.did, ['python3', 'rm']);
+});
+
+// The sweep's Python starts isolated (-I: no folder of the user on its path, no user site, no PYTHON variables) and in
+// /, so that a module a command put in /workspace (signal.py) or in ~/.local does not run in its place. After a sweep
+// that a plain run came to (a command a kept prefix let through), the scripts are not started again: they run in a
+// login shell. They are noted as due, and that command is asked about first (lib/run.js).
+test('after a sweep for a plain run the scripts are noted as due, not started', async () => {
+  const r = setup(), spec = aSpec({ id: 'work', start: 'redis-server --daemonize yes\n' }), st = { since: 1, booted: true };
+  r.started.set(BOX, st);
+  await r.sweep(BOX, spec, { plain: true });
+  assert.deepEqual(r.boots, [[BOX, spec, { plain: true }]]);
+  assert.deepEqual([st.booted, st.bootDue], [false, true]);
+  assert.equal(r.exec.calls[0].cmd[1], '-I');
 });

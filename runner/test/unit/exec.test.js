@@ -45,6 +45,14 @@ test('a small file is written by a program that gets the name of the file as a w
   await r.put(BOX, '/tmp/.sleutel/start.sh', 'echo "hi"\n');
   await r.put(BOX, '/tmp/.sleutel/n', 42);
   assert.deepEqual(r.calls.map(c => [c[1].Cmd, c[1].User, c[2]]), [
-    [['sh', '-c', 'umask 022; cat > "$1"', '_', '/tmp/.sleutel/start.sh'], '1000:1000', { limit: 512 * 1024, stdin: Buffer.from('echo "hi"\n') }],
-    [['sh', '-c', 'umask 022; cat > "$1"', '_', '/tmp/.sleutel/n'], '1000:1000', { limit: 512 * 1024, stdin: Buffer.from('42') }]]);
+    [['sh', '-c', 'umask 022; rm -f -- "$1"; cat > "$1"', '_', '/tmp/.sleutel/start.sh'], '1000:1000', { limit: 512 * 1024, stdin: Buffer.from('echo "hi"\n') }],
+    [['sh', '-c', 'umask 022; rm -f -- "$1"; cat > "$1"', '_', '/tmp/.sleutel/n'], '1000:1000', { limit: 512 * 1024, stdin: Buffer.from('42') }]]);
+});
+
+// A program of the runner that must not start in a folder the user can write (the sweep's Python, which would import
+// a module of that name from there) says where it starts.
+test('a program can start in another folder than /workspace', async () => {
+  const r = setup();
+  await r.exec(BOX, ['python3', '-I', '-c', 'pass'], { dir: '/' });
+  assert.deepEqual(r.calls, [[BOX, { Cmd: ['python3', '-I', '-c', 'pass'], User: '1000:1000', WorkingDir: '/', Env: BASE }, { limit: 512 * 1024 }]]);
 });
