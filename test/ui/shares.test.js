@@ -291,6 +291,35 @@ test('Update after another device deleted the chat says so, fetches that news, a
   await closeSettings();
 });
 
+// A 409 says the chat was deleted on another device, but the pull it asks for can keep the chat (one changed here and not
+// pushed yet is kept, core/sync-rules.js). The page then forgets nothing of the chat: a link made of it afterwards shows
+// in Shared links, with Stop sharing. Seen failing before the cure (8884e18): the chat was taken for deleted for the life
+// of the page, so its new link stayed out of the list.
+test('a chat that an Update link answer said was deleted, and that the pull keeps, still shows its links', async () => {
+  await put(chat('c-maples', 'Maples'));
+  const first = await shareOf('c-maples', 'Maples');
+  await lineOf('Maples');
+  let second = null;
+  await page.route('**/api/share/' + first, r => (r.request().method() === 'PUT' ? r.fulfill({ status: 409, json: { error: 'This chat was deleted.' } }) : r.fallback()));
+  try {
+    await rowOptions('Maples', 'Update link'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(/^This chat was deleted on another device, so its link cannot be updated\.$/);
+  } finally { await page.unroute('**/api/share/' + first); }
+  try {
+    // The server still has the chat, so the pull keeps it.
+    await ui.sl(() => window.__sl.sync.pull());
+    await sleep(500);
+    assert.equal(await page.locator('#chatList .chat-more[aria-label="Options for Maples"]').count(), 1, 'the chat stays');
+    await closeSettings();
+    second = await shareOf('c-maples', 'Maples');
+    await ui.sl(() => window.__sl.openSettingsTab('data'));
+    await seen('a link of the chat in the list', () => [...document.querySelectorAll('#setShares .pn-main > b')].some(b => b.textContent === 'Maples'));
+  } finally {
+    await ui.sl(async ids => { for (const id of ids) if (id) await window.__sl.sync.api('DELETE', '/share/' + id, {}).catch(() => {}); }, [first, second]);
+    await closeSettings();
+  }
+});
+
 test('the list says when each link was last opened', async () => {
   await put(chat('c-lilies', 'Lilies')); await put(chat('c-asters', 'Asters'));
   const lilies = await shareOf('c-lilies', 'Lilies');

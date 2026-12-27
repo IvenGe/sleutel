@@ -182,13 +182,15 @@ async function updateLink(x, box) {
   } catch (e) {
     toast(NOT_UPDATED[e.message] || 'The link could not be updated. Try again.');
     // From here a 409 can only mean a chat deleted on another device (the menu is only on a link of a chat, and the copy
-    // is of that chat): all its links go with it, also while the news of the delete is still coming (the pull fetches
-    // it), and also from a list read before that news is in, while the server could not take them back yet.
-    if (e.message === 'HTTP 409') { deletedChats.add(x.chatId); SYNC.pull(); }
+    // is of that chat): the server took all its links along, so they leave this list now, and the pull fetches the news.
+    // The chat is not taken for deleted here: the pull can keep it (a chat changed here and not pushed yet is kept,
+    // core/sync-rules.js), and a link made of it afterwards must show. A delete the pull brings marks it (chatsDeleted).
+    const gone = e.message === 'HTTP 409' ? x.chatId : null;
+    if (gone) SYNC.pull();
     // A link that no longer works (ended, stopped, or of a deleted chat) leaves this list too, at once, and then the
     // list is read again.
     if (e.message === 'HTTP 410' || e.message === 'HTTP 404' || e.message === 'HTTP 409') {
-      keep(shares.filter(y => y.id !== x.id && !deletedChats.has(y.chatId)));
+      keep(shares.filter(y => y.id !== x.id && y.chatId !== gone && !deletedChats.has(y.chatId)));
       await drawAgain(box, fillShares, at, () => document.getElementById('ss-setShares'));
     }
   }
