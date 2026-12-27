@@ -19,7 +19,7 @@ const spec = (net, storage) => aSpec({ id: 'e1', net, storage, hosts: net === 'l
   diskMb: storage === 'disk' ? 3000 : 0, idleMin: 30, hash: 'a2c3721c3569a5cc' });
 const KINDS = ['none', 'limited', 'open'].flatMap(net => ['ram', 'disk'].map(storage => [net, storage]));
 
-const FORWARD = 'while :; do socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; sleep 1; done & exec sleep infinity';
+const FORWARD = 'while :; do /usr/bin/socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; /bin/sleep 1; done & exec /bin/sleep infinity';
 // The RAM disks of a sandbox with 600 MB of memory: shares of it, which leave the programs room to run.
 const RAM_DISKS = { '/tmp': 'rw,exec,size=75m,mode=1777', '/workspace': 'rw,exec,size=300m,uid=1000,gid=1000,mode=755', '/home/sandbox': 'rw,exec,size=150m,uid=1000,gid=1000,mode=755' };
 const DISK_TMP = { '/tmp': 'rw,exec,size=150m,mode=1777' };
@@ -28,7 +28,7 @@ const VOLUMES = [{ Type: 'volume', Source: `${NAME}-ws`, Target: '/workspace' },
 
 test('a sandbox without network, with its files in memory: the whole description', () => {
   assert.deepEqual(parts().boxConfig(NAME, OWNER, spec('none', 'ram')), {
-    Image: 'sleutel-sandbox', Cmd: ['sleep', 'infinity'], User: '1000:1000', WorkingDir: '/workspace', Hostname: 'sandbox',
+    Image: 'sleutel-sandbox', Cmd: ['/bin/sleep', 'infinity'], User: '1000:1000', WorkingDir: '/workspace', Hostname: 'sandbox',
     Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': 'aaaaaaaa1111', 'sleutel.env': 'e1', 'sleutel.scope': 'chat', 'sleutel.spec': 'a2c3721c3569a5cc', 'sleutel.net': 'none',
       'sleutel.image': 'base', 'sleutel.mem': '600', 'sleutel.disk': '0', 'sleutel.idle': '30' },
     HostConfig: {
@@ -43,7 +43,7 @@ test('a sandbox without network, with its files in memory: the whole description
 
 test('a sandbox with the limited network and a workspace on disk: the whole description', () => {
   assert.deepEqual(parts().boxConfig(NAME, OWNER, spec('limited', 'disk')), {
-    Image: 'sleutel-sandbox', Cmd: ['sh', '-c', FORWARD], User: '1000:1000', WorkingDir: '/workspace', Hostname: 'sandbox',
+    Image: 'sleutel-sandbox', Cmd: ['/bin/sh', '-c', FORWARD], User: '1000:1000', WorkingDir: '/workspace', Hostname: 'sandbox',
     Labels: { 'sleutel.sandbox': '1', 'sleutel.owner': 'aaaaaaaa1111', 'sleutel.env': 'e1', 'sleutel.scope': 'chat', 'sleutel.spec': 'a2c3721c3569a5cc', 'sleutel.net': 'limited',
       'sleutel.image': 'base', 'sleutel.mem': '600', 'sleutel.disk': '3000', 'sleutel.idle': '30' },
     HostConfig: {
@@ -76,11 +76,11 @@ test('the kind of network decides what the container runs and what it is connect
   const { boxConfig } = parts();
   for (const storage of ['ram', 'disk']) {
     const none = boxConfig(NAME, OWNER, spec('none', storage)), limited = boxConfig(NAME, OWNER, spec('limited', storage)), open = boxConfig(NAME, OWNER, spec('open', storage));
-    assert.deepEqual([none.Cmd, none.HostConfig.NetworkMode, none.HostConfig.Binds], [['sleep', 'infinity'], 'none', undefined]);
+    assert.deepEqual([none.Cmd, none.HostConfig.NetworkMode, none.HostConfig.Binds], [['/bin/sleep', 'infinity'], 'none', undefined]);
     // Limited: no network of its own either. It only gets the folder with the socket of the egress proxy, read-only,
     // and runs the program that turns that socket into a proxy on 127.0.0.1:3128.
-    assert.deepEqual([limited.Cmd, limited.HostConfig.NetworkMode, limited.HostConfig.Binds], [['sh', '-c', FORWARD], 'none', [`/srv/egress/${NAME}:/run/egress:ro`]]);
-    assert.deepEqual([open.Cmd, open.HostConfig.NetworkMode, open.HostConfig.Binds], [['sleep', 'infinity'], 'sleutel_sandbox', undefined]);
+    assert.deepEqual([limited.Cmd, limited.HostConfig.NetworkMode, limited.HostConfig.Binds], [['/bin/sh', '-c', FORWARD], 'none', [`/srv/egress/${NAME}:/run/egress:ro`]]);
+    assert.deepEqual([open.Cmd, open.HostConfig.NetworkMode, open.HostConfig.Binds], [['/bin/sleep', 'infinity'], 'sleutel_sandbox', undefined]);
     for (const c of [none, limited, open]) assert.equal(c.Labels['sleutel.net'], c === none ? 'none' : c === limited ? 'limited' : 'open');
   }
 });
@@ -136,4 +136,16 @@ test('a new kind of network or storage is a new entry in its table: this part do
   const c = boxConfig(NAME, OWNER, aSpec({ net: 'lab', storage: 'scratch' }));
   assert.deepEqual([c.Cmd, c.HostConfig.NetworkMode, c.HostConfig.Binds], [['sleep', '1d'], 'lab_net', [`/lab/${NAME}:/lab`]]);
   assert.deepEqual([c.HostConfig.Tmpfs, c.HostConfig.Mounts, c.HostConfig.Ulimits[1].Soft], [{ '/workspace': 'rw,size=1m' }, [{ Type: 'volume', Target: '/home/sandbox' }], MB]);
+});
+
+// The programs a sandbox starts with run as its first process, through the PATH of its image, which puts the user's
+// own folders (~/.local/bin) first: a program of that name that a command put there would run in their place, when a
+// command a kept prefix let through makes or starts the sandbox again. So each is named by its folder.
+test('the programs a sandbox starts with are named by their folder', () => {
+  const nets = createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress: { hostPath: n => `/srv/egress/${n}`, up: () => true, installed: true, writePolicy: () => {}, blockedSince: () => [] } });
+  for (const kind of ['none', 'limited', 'open']) {
+    const cmd = nets.get(kind).cmd;
+    assert.match(cmd[0], /^\//, kind);
+    if (cmd[1] === '-c') for (const word of cmd[2].split(/[;&|]+/).map(x => x.trim().split(/\s+/)[0]).filter(w => w && !/^(while|do|done|exec|:)$/.test(w))) assert.match(word, /^\//, `${kind}: ${word}`);
+  }
 });

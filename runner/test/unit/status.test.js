@@ -141,6 +141,16 @@ test('with detail: how the scripts of a running sandbox stand, and the memory it
     [A1, A2].map(n => [`/containers/${n}/stats`, { stream: 'false', 'one-shot': 'true' }]));
 });
 
+// Scripts a plain run left due (run.js) have not run since this start of the sandbox: the report says due, not what
+// the sandbox's files of an earlier start say.
+test('with detail: a sandbox whose scripts are due says so', async () => {
+  const r = setup();
+  r.docker.box(A1, { labels: { 'sleutel.owner': ANN }, stats: { memory_stats: { usage: 300 * MB, stats: {} } } });
+  r.scripts.set(A1, 'none');
+  r.notes.started.set(A1, { since: 1, booted: false, bootDue: true });
+  assert.deepEqual((await r.status({ owner: ANN, detail: true })).sandboxes.map(b => b.setup), ['due']);
+});
+
 test('with detail: what cannot be found out is left out, and the report still comes', async () => {
   const r = setup();
   r.docker.box(A1, { labels: { 'sleutel.owner': ANN }, stats: { memory_stats: {} } });                    // no memory figures

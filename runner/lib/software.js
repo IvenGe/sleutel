@@ -66,7 +66,7 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
       await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});             // left by a runner that was stopped halfway
       const mem = Math.min((await memLimits()).one, 2048);
       await docker('POST', `/containers/create?name=${name}`, {
-        Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
+        Image: b.baseId, User: '0:0', WorkingDir: '/', Cmd: ['/bin/sh', '-c', BUILD_SH],
         Env: buildEnv(b),
         Labels: { 'sleutel.sandbox.image': '', 'sleutel.runner': INSTANCE },   // the image made from this is not one to pick from the list
         HostConfig: {

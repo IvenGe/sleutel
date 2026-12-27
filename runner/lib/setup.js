@@ -35,7 +35,8 @@ exit 0
 // none: they run in a login shell, where what an earlier command put in ~/.bash_profile runs too. It then answers 'due'
 // when they would have run, and '' when there was nothing to run; the command is asked about first (lib/run.js).
 const CANNOT_WRITE = 'The sandbox could not get the scripts of its environment: something in its way could not be replaced. Stop the sandbox (Settings › Computer) to start it afresh.';
-module.exports = function createSetup({ exec, put, userEnv, owned, SETUP_MAX_MIN, clock, sleep }) {
+// isDue(name): whether a plain run left the scripts of this sandbox due (run.js); its log then says so.
+module.exports = function createSetup({ exec, put, userEnv, owned, isDue = () => false, SETUP_MAX_MIN, clock, sleep }) {
   // A script the runner could not write (a command made the file read-only, or put a folder of that name in its place)
   // stops the start: one of before would run in its place.
   const write = async (name, file, text) => { const r = await put(name, file, text); if (!r || r.exit !== 0) throw fail(500, CANNOT_WRITE); };
@@ -72,6 +73,7 @@ tail -c 3000 boot.log 2>/dev/null`], { limit: 8192 });
   async function bootLog({ owner, box }) {
     const info = await owned(owner, box);
     if (!info.State.Running) return { state: 'stopped', log: '' };
+    if (isDue(box)) return { state: 'due', log: '' };
     const bs = await bootState(box);
     if (bs.log) return { state: bs.state, code: bs.code, log: bs.log };
     const kept = await exec(box, ['sh', '-c', `tail -c 3000 ${KEEP}/setup.log 2>/dev/null`], { limit: 8192 });

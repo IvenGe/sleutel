@@ -64,6 +64,9 @@ test('a command that did not run yet is not written down', t => {
   audit.record(dir, 'run', run(), 200, answer({ resend: true }));
   audit.record(dir, 'run', run(), 200, answer({ setup: 'running' }));
   audit.record(dir, 'run', run(), 200, answer({ setup: 'ready' }));
+  // A kept command the sandbox did not run, as the scripts of its environment would have to start first (the page
+  // then asks about it, runner/lib/run.js): it is written down once it ran, not as an exit code of nothing.
+  audit.record(dir, 'run', run(), 200, answer({ ask: 'scripts', box: 'box-1' }));
   assert.equal(fs.existsSync(file), false);
 });
 

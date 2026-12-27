@@ -235,7 +235,7 @@ function runningRow(s, mine, body) {
   const kind = shared ? 'shared workspace' : chat ? `sandbox of “${chat.title || 'a chat'}”` : terminal ? 'terminal sandbox' : 'sandbox of one chat';
   const name = `${where} · ${kind}`;
   const detail = [s.state === 'running' ? (s.busy ? 'running a command' : 'running') : s.state === 'stored' ? 'not running, files kept' : 'stopped',
-    s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : '',
+    s.setup === 'running' ? 'setting up' : s.setup === 'failed' ? 'its setup script failed' : s.setup === 'due' ? 'its scripts start with the next command you are asked about' : '',
     s.memMb ? (s.usedMemMb != null ? `memory: ${s.usedMemMb} of ${s.memMb} MB` : `${s.memMb} MB memory`) : '',
     s.diskMb ? `disk: ${s.usedMb != null ? s.usedMb + ' of ' : ''}${s.diskMb} MB` : '', s.net ? NET_TEXT[s.net] || s.net : '',
     s.lastUse ? `last used ${new Date(s.lastUse).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''].filter(Boolean).join(' · ');
@@ -308,7 +308,7 @@ function openSetupLog(s) {
   });
   show('', 'Loading…');
   const still = stillShown();
-  sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
+  sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.state === 'due' ? 'The scripts of this environment have not run since this sandbox started. They start with the next command Sleutel asks you about.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
     err => still() && show('', err.message || 'The server could not be reached.'));
 }
 // The activity log, in the panel: what ran in the sandboxes and on the paired devices, newest first. A command longer

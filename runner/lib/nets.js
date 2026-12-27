@@ -22,7 +22,11 @@ const { fail } = require('./util');
 // The most hosts the user may put on the list of an environment; the package registries come on top.
 const MAX_HOSTS = 300;
 // In a sandbox with "limited" network, this turns the proxy socket into an HTTP proxy on 127.0.0.1:3128.
-const FORWARD = 'while :; do socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; sleep 1; done & exec sleep infinity';
+// The programs a sandbox starts with (cmd below, and these) are named by their folder: they are looked up in the
+// PATH of the image, which puts the user's own folders (~/.local/bin) first, so a program of the same name that a
+// command put there would run in their place when the sandbox is made or started again, also for a command a kept
+// prefix let through (run.js plain runs).
+const FORWARD = 'while :; do /usr/bin/socat TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=128 UNIX-CONNECT:/run/egress/proxy.sock 2>/dev/null; /bin/sleep 1; done & exec /bin/sleep infinity';
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'].map(k => `${k}=http://127.0.0.1:3128`).concat('NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1', 'NODE_USE_ENV_PROXY=1');
 
 // ALLOW_OPEN: whether "open" is allowed on this server. NET: the Docker network for it. egress: the folder shared
@@ -33,7 +37,7 @@ module.exports = function createNets({ ALLOW_OPEN, NET, egress }) {
   const doorError = n => n === 3 ? fail(409, 'The image of this environment cannot use the limited network (it has no socat). Rebuild the sandbox images with install.sh.')
     : n === 4 ? fail(503, 'The network proxy on the server did not open up for this sandbox. Try again; if it keeps happening, look at the sleutel_egress container.') : null;
   const none = {
-    refusal: () => '', hosts: () => [], env: [], cmd: ['sleep', 'infinity'], network: 'none', binds: () => ({}),
+    refusal: () => '', hosts: () => [], env: [], cmd: ['/bin/sleep', 'infinity'], network: 'none', binds: () => ({}),
     use: () => {}, door: '', doorError, refused: () => [],
   };
   const limited = {
@@ -50,7 +54,7 @@ module.exports = function createNets({ ALLOW_OPEN, NET, egress }) {
       return rules;
     },
     env: PROXY_ENV,
-    cmd: ['sh', '-c', FORWARD],
+    cmd: ['/bin/sh', '-c', FORWARD],
     binds: name => ({ Binds: [`${egress.hostPath(name)}:/run/egress:ro`] }),
     use: (name, spec) => egress.writePolicy(name, spec),          // the list of hosts may have changed
     // Also wait until the egress proxy has opened this sandbox's socket (it looks twice a second). Its exit codes

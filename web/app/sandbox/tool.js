@@ -654,7 +654,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // replaced: why the server replaced the sandbox since this chat last heard from it (runner/lib/run.js told), from the
   // answer that said so, which can be one that only put files in. The step says it first, and so does what the model
   // gets (under several computers named by the name each knows), as the files and jobs of before may be gone.
-  let r, inFlight = false, replaced = null;
+  let r, inFlight = false, replaced = null, sweptFirst = false;
   const whyReplaced = () => replacedLine(replaced, offer.multi ? named : '');
   const replacedNote = () => { const t = replacedLine(replaced, offer.multi ? called : ''); return t ? `Note: ${t[0].toLowerCase()}${t.slice(1)}.` : ''; };
   // The hosts the person allowed in the network list of this environment since its last command (Allow <host> under a
@@ -727,7 +727,8 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
         else if (more) stuck = true;
         Object.assign(known, { gen: r.gen || '', up: r.up || '', at: Date.now() }); sbxState.set(state, known);
       }
-      if (lasting && r.ask === 'scripts') { const ended = await askAfterAll('would start the scripts of its environment, which run in a login shell'); if (ended) return ended; continue; }
+      // The sandbox may have been cleaned out on the way (it was out of processes): that goes on to the answer of the command.
+      if (lasting && r.ask === 'scripts') { if (r.swept) sweptFirst = true; const ended = await askAfterAll('would start the scripts of its environment, which run in a login shell'); if (ended) return ended; continue; }
       // Files in, nothing run: on to the next ones, and then the command.
       if (more && !r.setup && r.step !== 'queue') { st.wait = 'Putting the attached files in the sandbox.'; queue(); continue; }
       if (r.setup !== 'running' && r.setup !== 'ready') break;
@@ -767,6 +768,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     return `${lead}The sandbox could not run the command: ${err.message}`;
   }
   delete st.wait;
+  if (sweptFirst) r.swept = true;
   at.round.got.add(key);               // what this computer printed goes back to the model: later rounds count it read
   keepBox(msg, at, r);
   // Under the privacy mask, what goes back to the service is read for names by the local model first, as a message is
@@ -802,7 +804,8 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   if (killed) notes.push(`Note: the sandbox was stopped, with everything running in it, because ${killed === 'server' ? 'the disk of the server is nearly full' : `its workspace went over the disk limit of ${d.quotaMb} MB`}. The files are kept (${d.usedMb} MB now). Remove what is not needed before you write more.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb) notes.push(`Note: the workspace holds ${d.usedMb} MB, more than its limit of ${d.quotaMb} MB. Remove files first: anything that makes it grow further is stopped.`);
   else if (d && d.quotaMb && d.usedMb > d.quotaMb * 0.85) notes.push(`Note: the workspace holds ${d.usedMb} of the ${d.quotaMb} MB it may use.`);
-  if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? ' and the start script ran again' : ''}.`);
+  // After a sweep for a kept command the start script waits for the next command that is asked about (runner/lib/run.js scriptsDue).
+  if (r.swept) notes.push(`Note: the sandbox had run out of processes, so everything that was running in it was stopped${e && e.start ? (r.scriptsDue ? '; the start script of its environment runs again with the next command the user is asked about' : ' and the start script ran again') : ''}.`);
   // A command that did not stop when its time was up is killed too (timedOut then says so): that is not about memory.
   if (r.exit === 137 && !killed && !r.timedOut) notes.push('Note: exit code 137 means the program was killed, usually because it needed more memory than this sandbox has.');
   if (blocked.length) notes.push(`Note: the network list of this environment refused: ${blocked.join(', ')}. If one of these is needed, tell the user which, so they can add it to the environment in Settings › Computer.`);

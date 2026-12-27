@@ -115,8 +115,9 @@ test('a reply with code fenced as constructor, __proto__ or toString is drawn, w
 
 test('a message that cannot be drawn shows its text in its place, and the other messages are drawn as always', async () => {
   const id = await addChat('One odd reply', [['user', 'First question.'], ['assistant', 'First answer.'], ['user', 'Second question.'], ['assistant', 'Second answer.']]);
-  // A command step whose command is not text: a version of Sleutel to come could save such a thing.
-  await ui.sl(id => { const c = window.__sl.chats.find(x => x.id === id); c.messages[1].steps = [{ t: 'cmd', command: 5, done: true, exit: 0 }]; window.__sl.renderAll(); }, id);
+  // Steps that are no list: a version of Sleutel to come could save such a thing. (A command that is not text, the
+  // case this used before, is drawn since commands are shown through commandAsShown, ui/steps.js.)
+  await ui.sl(id => { const c = window.__sl.chats.find(x => x.id === id); c.messages[1].steps = 'not a list of steps'; window.__sl.renderAll(); }, id);
   assert.deepEqual(await drawn(), [['user', false], ['assistant', true], ['user', false], ['assistant', false]]);
   assert.equal(await page.locator('#thread > .msg.is-raw').innerText(), 'First answer.');
   assert.match(await answer().innerText(), /Second answer\./);

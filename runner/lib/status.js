@@ -11,7 +11,7 @@ const { MAX_PKGS } = require('./packages');
 // command. lastUse, idleMin, usage, disks: what the runner remembers per sandbox. The rest are settings (config.js).
 // Returns status({ owner, detail, chats, plain }). chats: true from an API that passes the chat of a stop on, plain: true
 // from one that passes on that a command runs as a plain run (run.js; both api/lib/sandbox.js).
-module.exports = function createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks,
+module.exports = function createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks, started = new Map(),
   MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_DISK, MAX_USER_DISK, MAX_STORED, IDLE_MIN, MAX_IDLE, MAX_PER_USER, JOB_MAX_MIN, SETUP_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN }) {
   // Memory a sandbox holds right now, in MB, without what the kernel only keeps as a cache of files.
   const memUse = name => docker('GET', `/containers/${name}/stats?stream=false&one-shot=true`).then(x => {
@@ -33,7 +33,9 @@ module.exports = function createStatus({ docker, images, memLimits, list, volume
       if (usage.has(n)) out.get(n).usedMb = usage.get(n);         // as last measured; unknown after a restart of this runner
     }
     if (detail) await Promise.all([...out.values()].filter(o => o.state === 'running').map(async o => {
-      const [setup, used] = await Promise.all([bootState(o.box).then(x => x.state, () => 'none'), memUse(o.box)]);
+      // Scripts a plain run left due (run.js) have not run since this start: 'due', whatever an earlier start left behind.
+      const due = (started.get(o.box) || {}).bootDue;
+      const [setup, used] = await Promise.all([due ? 'due' : bootState(o.box).then(x => x.state, () => 'none'), memUse(o.box)]);
       o.setup = setup; if (used != null) o.usedMemMb = used;
     }));
     // Of the kinds of network and storage, only those this server can give right now. Stop by chat only through an API

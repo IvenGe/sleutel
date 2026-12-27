@@ -44,8 +44,9 @@ function setup() {
   const what = c => c.text.includes('setup.sha') ? 'look' : c.text.includes('boot.told') ? 'state' : c.text.includes('boot.sh >') ? 'go' : c.text.includes('setup.log') ? 'kept log' : c.text;
   const run = async (name, cmd, how) => { const r = await exec(name, cmd, how); did.push(what(exec.calls[exec.calls.length - 1])); return r; };
   const put = async (name, file, text) => { did.push(`write ${file}`); files.set(file, text); return { exit: fails.has(file) ? 1 : 0, stderr: Buffer.from(fails.has(file) ? 'sh: 1: cannot create: Permission denied\n' : '') }; };
-  const part = createSetup({ exec: run, put, userEnv: spec => [`SLEUTEL_ENV=${spec.id}`], owned: createInventory({ docker }).owned, SETUP_MAX_MIN: 60, clock, sleep });
-  return { clock, sleep, docker, exec, did, files, fails, ...part };
+  const due = new Set();
+  const part = createSetup({ exec: run, put, userEnv: spec => [`SLEUTEL_ENV=${spec.id}`], owned: createInventory({ docker }).owned, isDue: name => due.has(name), SETUP_MAX_MIN: 60, clock, sleep });
+  return { clock, sleep, docker, exec, did, files, fails, due, ...part };
 }
 const scripts = (over = {}) => aSpec({ id: 'work', setup: 'pip install pandas\n', start: 'redis-server --daemonize yes\n', ...over });
 const refused = (promise, code, text) => assert.rejects(promise, e => { assert.equal(e.code, code, e.message); assert.equal(e.message, text); return true; });
@@ -145,6 +146,13 @@ test('the log of the scripts of this start, with how they stand', async () => {
   r.exec.answer('boot.told', { stdout: 'running\nuntold\nCollecting pandas\n' }, 1);
   assert.deepEqual(wire(await r.bootLog({ owner: ANN, box: BOX })), { state: 'running', log: 'Collecting pandas\n' });
   assert.deepEqual(r.did, ['state', 'state']);
+});
+
+// Scripts a plain run left due (run.js) have not run since this start: their log says so, not what an earlier start wrote.
+test('the log of a sandbox whose scripts are due says they are due', async () => {
+  const r = setup(); r.due.add(BOX);
+  assert.deepEqual(wire(await r.bootLog({ owner: ANN, box: BOX })), { state: 'due', log: '' });
+  assert.deepEqual(r.did, [], 'nothing was asked of the sandbox');
 });
 
 test('when this start wrote nothing, the log that was kept of the setup is shown', async () => {

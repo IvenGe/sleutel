@@ -19,7 +19,7 @@ const ENTRIES = {
   // (paired below). When, where and how it ended stay: the box is a hash of account, environment and chat.
   run(fwd, status, buf, locked) {
     let j = {}; try { j = JSON.parse(buf.toString('utf8')); } catch {}
-    if (j.resend || j.setup === 'running' || j.setup === 'ready') return null;          // the command did not run yet
+    if (j.resend || j.ask || j.setup === 'running' || j.setup === 'ready') return null;  // the command did not run yet
     const own = !!fwd.private;
     const e = { chat: own ? 'private' : fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: own || locked() ? undefined : fwd.command.slice(0, 2000) };
     if (status !== 200) e.error = !own ? String(j.error || status).slice(0, 300) : OWN_ERROR.test(String(j.error)) ? j.error : `failed (status ${status})`;

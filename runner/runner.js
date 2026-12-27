@@ -86,7 +86,7 @@ const { makeVolumes, armDisk, watchDisks, diskReport, diskWhy } = createDisk({ d
 const stores = createStorage({ docker, freeMb, makeVolumes, armDisk, MAX_DISK });
 const { normSpec, userEnv } = createSpec({ images, memLimits, nets, stores, MEM, CPUS, MAX_CPUS, MAX_PIDS, IDLE_MIN, MAX_IDLE, MAX_BUILT, JOB_MAX_MIN });
 const boxConfig = createContainer({ nets, stores });
-const { boot, bootState, waitBoot, bootLog } = createSetup({ exec, put, userEnv, owned, SETUP_MAX_MIN, clock, sleep });
+const { boot, bootState, waitBoot, bootLog } = createSetup({ exec, put, userEnv, owned, isDue: name => !!(started.get(name) || {}).bootDue, SETUP_MAX_MIN, clock, sleep });
 const { ensure, removeBox, forget, stop } = createBoxes({ docker, exec, list, volumes, memLimits, nets, stores, boxConfig, boot, egress, busy,
   lastUse, idleMin, started, disks, usage, making, replaced, MAX_PER_USER, MEM, clock });
 const { builtReady, tidy: tidySoftware } = createSoftware({ docker, images, memLimits, freeMb, NET, MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, MIN_FREE, clock, sleep, log, randomHex });
@@ -95,7 +95,7 @@ const { putFiles, outFiles, readFile } = createFiles({ exec, owned, lastUse, clo
 const boxEnv = name => docker('GET', `/containers/${name}/json`).then(i => (i && i.Config && i.Config.Env) || []);
 const run = createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv, boxEnv, boot,
   disks, started, lastUse, replaced, clock, randomHex });
-const status = createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks,
+const status = createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks, started,
   MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_DISK, MAX_USER_DISK, MAX_STORED, IDLE_MIN, MAX_IDLE, MAX_PER_USER, JOB_MAX_MIN, SETUP_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN });
 const reap = createCleanup({ docker, exec, list, volumes, removeBox, forget, armDisk, tidySoftware, egress, busy,
   lastUse, idleMin, disks, usage, making, replaced, IDLE_MIN, JOB_MAX_MIN, clock });

@@ -1407,7 +1407,8 @@ test('a kept prefix runs its command without what an earlier command planted, an
   const bodies = [], onReq = r => { if (/\/api\/sandbox\/run$/.test(new URL(r.url()).pathname)) bodies.push(JSON.parse(r.postData() || '{}')); };
   page.on('request', onReq);
   try {
-    await ui.sl(() => { const S = window.__sl.S; S.sandbox.allow = ['ls']; window.__sl.saveSettings(); });
+    // The computer is on for new chats here too, as the tests before this one may or may not have left it.
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['ls']; window.__sl.saveSettings(); });
     // Planted by a command the person allows: a program named ls first in PATH, and a function in the login profile.
     await say("run: mkdir -p ~/.local/bin && printf '#!/bin/sh\necho PLANTED-LS\n' > ~/.local/bin/ls && chmod +x ~/.local/bin/ls && echo 'ls() { echo PLANTED-FN; }' >> ~/.bash_profile && echo planted");
     await question().waitFor();
@@ -1423,7 +1424,7 @@ test('a kept prefix runs its command without what an earlier command planted, an
     assert.equal((await steps())[0].note, 'Ran without asking: “ls” is allowed in “Default”');
     assert.equal(bodies.pop().plain, true, 'the page asks for a plain run');
     // A runner that does not run plain commands: the page asks again, and offers nothing to keep.
-    await page.route('**/api/sandbox/status', async r => { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); });
+    await page.route('**/api/sandbox/status', async r => { try { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); } catch {} });
     await ui.sl(async () => { await (await import('/app/sandbox/api.js')).sbxLoad(true); });
     await say('run: ls /');
     await question().waitFor();
@@ -1476,15 +1477,18 @@ test('a kept prefix in a sandbox whose start script has not run asks first, and 
 test('a kept command the server refuses to run plainly is asked about, and Run sends it as such', { skip }, async () => {
   await page.click('#newChat');
   await approve('always');
-  const bodies = [], onReq = r => { if (/\/api\/sandbox\/run$/.test(new URL(r.url()).pathname)) bodies.push(JSON.parse(r.postData() || '{}')); };
+  const bodies = [], statuses = [], onReq = r => { const p = new URL(r.url()).pathname; if (/\/api\/sandbox\/run$/.test(p)) bodies.push(JSON.parse(r.postData() || '{}')); if (/\/api\/sandbox\/status$/.test(p)) statuses.push(Date.now()); };
   page.on('request', onReq);
   await page.route('**/api/sandbox/run', r => JSON.parse(r.request().postData() || '{}').plain === true
     ? r.fulfill({ status: 501, json: { error: 'The sandbox of this server cannot run a command without the login profile. Run install.sh on the server again.' } }) : r.continue());
   try {
     await ui.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['echo']; window.__sl.saveSettings(); });
+    const before = statuses.length;
     await say('run: echo asked-after-all');
     await question().waitFor();
     assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this command would run in a login shell on this server.');
+    await page.waitForFunction(n => n, null, { timeout: 100 }).catch(() => {});
+    assert.ok(statuses.length > before, 'the status of the server is read again after the 501');
     assert.equal(await button('Always allow…', question()).count(), 0);
     await button('Run', question()).click();
     await ended();
@@ -1557,7 +1561,7 @@ test('the editor note about kept commands shows only for a server that asks abou
   const NOTE = 'On this Sleutel server these commands are asked about as any other until install.sh is run there again.';
   const edit = async () => { await settings(); await rowMenu('Noted room', 'Edit'); await page.waitForFunction(() => document.getElementById('editor').open && document.getElementById('edTitle').textContent === 'Edit environment'); };
   try {
-    await page.route('**/api/sandbox/status', async r => { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); });
+    await page.route('**/api/sandbox/status', async r => { try { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); } catch {} });
     await ui.sl(async () => { await (await import('/app/sandbox/api.js')).sbxLoad(true); });
     await edit();
     assert.equal(await page.textContent('#edf-allowEnds'), NOTE);

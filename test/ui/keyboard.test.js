@@ -360,7 +360,8 @@ async function sidebarReach(first, walk, inSide) {
 }
 
 // What the page asks of the sandbox on the server, answered here: a question needs no runner, and nothing runs.
-const SANDBOX = { images: [{ key: 'base', title: 'Base' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], features: ['packages', 'workdir'], defaults: {}, limits: {}, sandboxes: [] };
+// A server that runs kept commands plainly (plain-run): only then does a question offer Always allow… (sandbox/tool.js).
+const SANDBOX = { images: [{ key: 'base', title: 'Base' }], nets: ['none', 'limited', 'open'], storage: ['ram', 'disk'], features: ['packages', 'workdir', 'plain-run'], defaults: {}, limits: {}, sandboxes: [] };
 test('Settings opened from a question gives the focus back to the question when it closes', async () => {
   await page.route('**/api/sandbox/status', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(SANDBOX) }));
   try {

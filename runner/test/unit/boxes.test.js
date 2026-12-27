@@ -226,6 +226,16 @@ test('when the container stopped under its hands, making sure of the sandbox sta
   assert.equal(r.exec.ran('mkdir -p /workspace/data').length, 2);
 });
 
+// When it starts over for a plain run, the scripts stay due as on the first try (lib/setup.js boot with how.plain):
+// a plain run never starts them, also on this way round.
+test('starting over for a plain run still leaves the scripts of the environment alone', async () => {
+  const r = setup(), spec = aSpec({ id: 'work', scope: 'chat', start: 'redis-server --daemonize yes\n' }), name = boxName(ANN, spec, 'chat-1');
+  r.exec.answer('mkdir -p /workspace/data', () => { r.docker.containers.get(name).running = false; throw new Error('exec start failed 409'); }, 1);
+  await r.ensure(ANN, 'chat-1', spec, { plain: true });
+  assert.deepEqual(r.boots, [[name, spec, { plain: true }]], 'the scripts were asked about with plain once, on the second try');
+  assert.equal(r.notes.started.get(name).bootDue, true);
+});
+
 test('an error is not tried again when the container still runs, or when it is an answer for the user', async () => {
   const r = setup(), spec = aSpec();
   r.exec.answer('mkdir -p /workspace/data', new Error('exec start failed 500'));

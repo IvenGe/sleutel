@@ -81,7 +81,8 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       if (w && w.killed) throw fail(507, `The sandbox was stopped because ${diskWhy(w)}. The files in it are kept.`);
       if (Number.isInteger(e.code) || !(await crowded(name))) throw e;
       await sweep(name, spec, { plain: b.plain === true });     // the command had not started yet
-      return told(name, await runOnce(b, spec, true, ctl), ctl);
+      const a = await runOnce(b, spec, true, ctl);
+      return told(name, a.ask ? { ...a, swept: true } : a, ctl);   // asked to be asked about: it still says it swept
     }
   }
   async function runOnce(b, spec, swept, ctl) {
@@ -156,7 +157,9 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     // notes: sentences for the user and the model about what went otherwise than asked, apart from the command itself.
     const notes = [...(about.notes || []), ...(out.note ? [out.note] : [])];
     return { ...about, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8'), exit: r.exit == null ? (killed ? 137 : 124) : r.exit, timedOut: !killed && outOfTime, cut: r.cut, ms: clock() - t0,
-      files: out.files, ...(notes.length ? { notes } : {}), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}) };
+      files: out.files, ...(notes.length ? { notes } : {}), ...(disk ? { disk } : {}), ...(blocked.length ? { blocked } : {}), ...(swept ? { swept: true } : {}),
+      // A sweep for a plain run leaves the scripts of the environment due (sweep.js): the page says so, not that they ran.
+      ...(swept && plain && st && st.bootDue ? { scriptsDue: true } : {}) };
   }
   return run;
 };

@@ -78,7 +78,7 @@ test('the first request starts installing, in a container of its own, and the im
   const made = r.docker.calls.find(c => c.path === '/containers/create'), commit = r.docker.calls.find(c => c.path === '/commit');
   assert.deepEqual(made.query, { name });
   assert.deepEqual(made.body, {
-    Image: 'sha256:base', User: '0:0', WorkingDir: '/', Cmd: ['sh', '-c', BUILD_SH],
+    Image: 'sha256:base', User: '0:0', WorkingDir: '/', Cmd: ['/bin/sh', '-c', BUILD_SH],
     Env: ['APT_PKGS=ffmpeg', 'PIP_PKGS=requests==2.32.3', 'NPM_PKGS='],
     Labels: { 'sleutel.sandbox.image': '', 'sleutel.runner': RUNNER },
     HostConfig: {

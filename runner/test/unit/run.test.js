@@ -204,6 +204,32 @@ test('a plain command the sweep stopped before it started asks to be asked about
   assert.equal(r.commands().length, 1, 'it was not run a second time');
 });
 
+// A sweep for a plain run leaves the scripts due (sweep.js): the answer says it swept also when it asks to be asked
+// about, and one whose command ran (and met the full process table) says the scripts are due, so that the page does not
+// tell the model the start script ran again.
+test('after a sweep for a plain run, the answer says it swept and that the scripts are due', async () => {
+  const markDue = r => createRun({ ...r.parts, sweep: async (name, spec, how = {}) => { r.did.push('sweep'); if (how.plain) Object.assign(r.notes.started.get(name), { booted: false, bootDue: true }); } });
+  // Cleaned out before the command could start (run): asked to be asked about, and swept.
+  const q = setup(); q.crowded = true;
+  q.notes.started.set(NAME, { since: 1, booted: true });
+  q.run = createRun({ ...markDue(q) && q.parts, sweep: async (name, spec, how = {}) => { q.did.push('sweep'); if (how.plain) Object.assign(q.notes.started.get(name), { booted: false, bootDue: true }); },
+    ensure: async (...a) => { const x = await q.parts.ensure(...a); if (q.did.filter(d => d.startsWith('ensure')).length === 1) throw new Error('exec start failed: fork'); return x; } });
+  assert.deepEqual(await q.run(ask({ plain: true }), aSpec()), { ...ABOUT, ask: 'scripts', swept: true });
+  // The command ran and met the full process table (runOnce): its answer, swept, with the scripts due.
+  const r = setup();
+  r.exec.answer('timeout -k 3', { exit: 1, stdout: 'before\n', stderr: 'bash: fork: Resource temporarily unavailable\n' }); r.crowded = true;
+  r.notes.started.set(NAME, { since: 1, booted: true });
+  r.run = markDue(r);
+  const a = await r.run(ask({ plain: true }), aSpec());
+  assert.deepEqual([a.exit, a.swept, a.scriptsDue], [1, true, true]);
+  // Without a plain run nothing is due afterwards, and nothing says so.
+  const n = setup();
+  n.exec.answer('timeout -k 3', { exit: 1, stdout: 'before\n', stderr: 'bash: fork: Resource temporarily unavailable\n' }); n.crowded = true;
+  n.notes.started.set(NAME, { since: 1, booted: true });
+  n.run = markDue(n);
+  assert.equal('scriptsDue' in await n.run(ask(), aSpec()), false);
+});
+
 test('a command gets a minute when nothing else is asked, never less than a second or more than ten minutes', async () => {
   const r = setup(), limits = [];
   for (const timeout of [undefined, 0, 'soon', 5, '30', 0.2, -5, 600, 601]) { await r.run(ask({ timeout }), aSpec()); const c = r.commands().pop(); limits.push([c.cmd[3], c.how.timeoutMs]); }
