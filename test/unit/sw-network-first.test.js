@@ -156,7 +156,7 @@ test('requests to /api/, /share/ and /cdn-cgi/ are left to the browser: the work
 // A page of the app: its HTML loads /app/main.js, so that keepPage keeps it (the page of answer() is not the app).
 function appPage(name) {
   const res = answer(name), html = `<!doctype html><title>Sleutel</title><p>${name}</p><script type="module" src="/app/main.js"></script>`;
-  const make = () => ({ ...res, clone: make, arrayBuffer: async () => new TextEncoder().encode(html).buffer, text: async () => html });
+  const make = () => ({ ...res, body: html, clone: make, arrayBuffer: async () => new TextEncoder().encode(html).buffer, text: async () => html });
   return make();
 }
 const urlOfAsk = a => typeof a.request === 'string' ? a.request : a.request.url;
@@ -168,13 +168,14 @@ test('a page load that carries shared words asks the server for / only', async (
   assert.strictEqual((w.asked[0].init || {}).redirect, 'manual', 'a redirect of the server (the sign-in) is passed on as it comes');
   w.asked[0].resolve(appPage('the page of the server'));
   await w.later(0); await w.later(0);
-  assert.strictEqual(e.got.name, 'the page of the server', 'its answer is shown');
+  // (the page is given anew, with a header of its own: see the last test)
+  assert.match(await e.got.text(), /the page of the server/, 'its answer is shown');
   // it was kept as the page: the next load whose network fails gets it
   const again = w.load('/?shared_text=' + encodeURIComponent('More words'));
   assert.strictEqual(urlOfAsk(w.asked[1]), SITE + '/');
   w.asked[1].reject(new TypeError('Failed to fetch'));
   await w.later(0);
-  assert.strictEqual(again.got.name, 'the page of the server', 'the kept copy answers when the network fails');
+  assert.match(await again.got.text(), /the page of the server/, 'the kept copy answers when the network fails');
   // any other page load asks for its own address, as before
   for (const pathname of ['/?new=1', '/?chat=c1', '/?private=1']) {
     const n = w.asked.length;
@@ -182,4 +183,30 @@ test('a page load that carries shared words asks the server for / only', async (
     assert.strictEqual(w.asked.length, n + 1);
     assert.strictEqual(urlOfAsk(w.asked[n]), SITE + pathname, pathname + ' asks for its own address');
   }
+});
+
+// Until the page of a share has read the words and cleaned its address (web/app/ui/install.js), its address holds them, and
+// a page names its address in the Referer of all it asks for: the scripts, the icons, the API. The worker gives that
+// page with Referrer-Policy: strict-origin, so that it names only the site there. Other page loads, and a redirect to the
+// sign-in, are given as they come.
+test('the page of a share names only the site in the Referer of what it asks for', async () => {
+  const w = worker({ kept: false });
+  const e = w.load('/?shared_text=' + encodeURIComponent('Private words'));
+  w.asked[0].resolve(appPage('the page of the server'));
+  await w.later(0); await w.later(0);
+  assert.strictEqual(e.got.headers.get('referrer-policy'), 'strict-origin', 'the answer of the server');
+  assert.strictEqual(e.got.status, 200);
+  const again = w.load('/?shared_url=' + encodeURIComponent('https://example.com/private'));
+  w.asked[1].reject(new TypeError('Failed to fetch'));
+  await w.later(0);
+  assert.strictEqual(again.got.headers.get('referrer-policy'), 'strict-origin', 'the kept copy');
+  assert.match(await again.got.text(), /the page of the server/);
+  // a redirect to the sign-in is passed on as it is
+  const out = w.load('/?shared_title=T'), redirect = answer('to the sign-in', { status: 0, type: 'opaqueredirect' });
+  w.asked[2].resolve(redirect); await w.later(0); await w.later(0);
+  assert.strictEqual(out.got, redirect);
+  // a page load without shared words is given as it comes
+  const plain = w.load('/?chat=c1'), page = appPage('a plain page');
+  w.asked[3].resolve(page); await w.later(0); await w.later(0);
+  assert.strictEqual(plain.got, page);
 });

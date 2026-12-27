@@ -229,6 +229,34 @@ test('text dragged into the message box still goes in', async () => {
   await page.fill('#input', ''); await sleep(600);
 });
 
+// A preview of a reply (.vis-frame, a frame of its own) would take the drag for itself: a file dropped on it was ignored
+// without a word. While the overlay shows, frames let the drag through to the page.
+test('a drag that comes over the thread and is dropped on a preview of a reply is added', async () => {
+  await closeSettings();
+  const id = 'dropframe' + Date.now().toString(36), FENCE = '```';
+  await ui.sl(([id, text]) => {
+    const sl = window.__sl, at = Date.now();
+    sl.chats.push({ id, title: 'A preview', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Draw it.' }] },
+      { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+    sl.saveChats(); sl.openChat(id);
+  }, [id, 'A page.\n\n' + FENCE + 'html page.html\n<div style="height:300px;background:#eee">static</div>\n' + FENCE]);
+  const frame = page.locator('.vis-frame').last();
+  await frame.waitFor({ timeout: 15000 });
+  await frame.scrollIntoViewIfNeeded(); await sleep(500);
+  const r = await frame.boundingBox(), above = { x: r.x + r.width / 2, y: Math.max(5, r.y - 30) }, on = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  await watchDrops();
+  await drag(['dragEnter', 'dragOver'], above, { files: [FILE] });
+  assert.deepEqual(await zones(), [true], 'over the thread: the overlay shows');
+  for (let i = 0; i < 3; i++) { await drag('dragOver', on, { files: [FILE] }); await sleep(120); }
+  assert.equal((await zone()).shown, true, 'over the frame it stays');
+  await drag('drop', on, { files: [FILE] });
+  await page.locator('#chips .chip', { hasText: 'flowers.txt' }).waitFor({ timeout: 10000 });
+  assert.deepEqual(await ui.sl(() => [window.__sl.app.currentId, window.__sl.app.pendingFiles.map(f => f.name)]), [id, ['flowers.txt']], 'in the box of the chat');
+  assert.equal(await focus(), 'input');
+  await removeChip('flowers.txt');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.vis-frame')).pointerEvents), 'auto', 'the frame takes the pointer again once the overlay is gone');
+});
+
 /* ================= words shared from the phone ================= */
 
 test('words shared from the phone open a new chat with them in the box, unsent', async () => {
@@ -278,6 +306,56 @@ test('a locked page puts shared words in the box only once unlocked', async () =
   await sleep(1000);
   assert.equal(chats().length, n, 'nothing was sent');
   await page.fill('#input', ''); await sleep(700);
+});
+
+// A share into an open Sleutel is a page load of its own: Back then loads the page before it again, and the browser put
+// back what the box held when that page was left, over the draft (ui/drafts.js) that holds both shares. The next key
+// then wrote the old text over the draft, and the words of the second share were gone.
+test('Back after two shares keeps the words of both', async () => {
+  if (await ui.sl(() => !!window.__sl.S.lock)) await turnOff();          // the test before left encryption on
+  await page.click('#newChat'); await page.fill('#input', ''); await sleep(700);
+  await share({ shared_text: 'First share' });
+  await until('the first words', async () => (await box()) === 'First share', 10000);
+  await sleep(700);
+  await share({ shared_text: 'Second share' });
+  await until('the second words', async () => (await box()) === 'First share\n\nSecond share', 10000);
+  await sleep(700);
+  await page.goBack(); await ui.ready(); await sleep(1200);
+  assert.equal(await box(), 'First share\n\nSecond share', 'the box holds the draft, not what the page before held');
+  await page.focus('#input'); await page.keyboard.press('End'); await page.keyboard.type(' and more'); await sleep(900);
+  await page.reload(); await ui.ready(); await page.click('#newChat');
+  assert.equal(await box(), 'First share\n\nSecond share and more');
+  await page.fill('#input', ''); await sleep(700);
+});
+
+// The page of a share has the words in its address until it read them, and a page names its address in the Referer of
+// what it asks for: with the worker of the page (web/sw.js), which asks the server for / alone, nothing that reaches the
+// server carries the words, neither in its address nor in its Referer.
+test('with the worker, the shared words reach the server in no address and no Referer', async () => {
+  const http = require('http'), emit = http.Server.prototype.emit, hits = [];
+  http.Server.prototype.emit = function (ev, req, ...rest) {
+    if (ev === 'request' && req && req.url) hits.push({ url: req.url, referer: req.headers.referer || '' });
+    return emit.call(this, ev, req, ...rest);
+  };
+  try {
+    await page.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; });
+    await page.reload(); await ui.ready();
+    await until('the page under the worker', () => page.evaluate(() => !!navigator.serviceWorker.controller), 15000);
+    await page.reload(); await ui.ready();
+    hits.length = 0;
+    const MARK = 'SharedWords' + Date.now();
+    await share({ shared_text: MARK + ' text', shared_url: 'https://example.com/' + MARK });
+    await until('the words in the box', async () => (await box()).includes(MARK), 10000);
+    await sleep(2000);
+    assert.ok(hits.length > 0, 'the page asked the server for things');
+    assert.deepEqual(hits.filter(h => h.url.includes(MARK)).map(h => h.url.slice(0, 80)), [], 'in no address');
+    assert.deepEqual([...new Set(hits.filter(h => h.referer.includes(MARK)).map(h => h.url.split('?')[0]))].slice(0, 5), [], 'in no Referer');
+  } finally {
+    http.Server.prototype.emit = emit;
+    await page.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); });
+    await page.reload(); await ui.ready();
+    await page.click('#newChat'); await page.fill('#input', ''); await sleep(700);
+  }
 });
 
 test('the manifest offers a share target for text and links', () => {

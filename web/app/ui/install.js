@@ -24,17 +24,26 @@ export async function installApp() {
     b.appendChild(p); });
 }
 if ('serviceWorker' in navigator && location.protocol === 'https:') window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+// Words shared from another app (a phone's Share): /?shared_title=…&shared_text=…&shared_url=…. The address is cleaned as
+// soon as this module runs, before the page asks the server anything (main.js signs in after the modules ran): a request
+// names the address of the page in its Referer (web/sw.js also tells the page of a share to name only this site there),
+// and a reload does not bring the words twice.
+const SHARED = ['shared_title', 'shared_text', 'shared_url'];
+const sharedQ = (() => { try {
+  const qp = new URLSearchParams(location.search);
+  if (!SHARED.some(n => qp.has(n))) return null;
+  history.replaceState(null, '', location.pathname);
+  return qp;
+} catch { return null; } })();
 setTimeout(() => { try {
   const qp = new URLSearchParams(location.search);
-  if (SHARED.some(n => qp.has(n))) { history.replaceState(null, '', location.pathname); const words = sharedWords(qp); afterUnlock(() => putShared(words)); return; }
+  if (sharedQ) { const words = sharedWords(sharedQ); afterUnlock(() => putShared(words)); return; }
   if (qp.has('private') || qp.has('new')) { newChat(); if (qp.has('private')) { app.privateNext = true; renderAll(); } history.replaceState(null, '', location.pathname); }
 } catch {} }, 0);
 setTimeout(() => { try { const id = new URLSearchParams(location.search).get('chat'); if (id) { history.replaceState(null, '', location.pathname); openWhenThere(id); } } catch {} }, 0);
-// Words shared from another app (a phone's Share): /?shared_title=…&shared_text=…&shared_url=…, the address being cleaned at
-// once so that a reload does not bring them twice. They open a new chat with them in its box, after what was written
-// there and not sent, once Sleutel is unlocked; they become its draft, as typed words do, and nothing is sent until Send
-// is pressed. They go in as the text of the box, never as markup.
-const SHARED = ['shared_title', 'shared_text', 'shared_url'];
+// The shared words open a new chat with them in its box, after what was written there and not sent, once Sleutel is
+// unlocked; they become its draft, as typed words do, and nothing is sent until Send is pressed. They go in as the text of
+// the box, never as markup.
 // The words, trimmed and one per line: a link that the text holds already, and a title that the text starts with (apps
 // often put the title, or the link, in the text as well), are left out.
 function sharedWords(qp) {

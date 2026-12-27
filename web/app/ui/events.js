@@ -138,6 +138,9 @@ function accountRows() {
 }
 // The message box and the buttons next to it. Enter waits, as Send does, while a file of the message is being read.
 function wireComposer() {
+  // The browser does not put back what the box held when Back returns to this page (a share into an open Sleutel is a page
+  // load of its own): that would cover the draft the box was filled with (ui/drafts.js), and the next key write it over.
+  input.setAttribute('autocomplete', 'off');
   input.addEventListener('input', autosize);
   input.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;

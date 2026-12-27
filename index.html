@@ -1517,11 +1517,13 @@ dialog.palette[open]{display:flex;flex-direction:column}
 @media (prefers-reduced-motion:reduce){.chip-wait .chip-ico{animation:none}}
 /* Files dragged in from outside the page (ui/events.js wireDrop): the overlay over the whole window says they can be
    dropped anywhere. It never takes the drop itself (no pointer events), stands over the page, a maximised visual
-   included, and under the dialogs (the top layer) and the toast; it fades in, at once when motion is reduced. */
+   included, and under the dialogs (the top layer) and the toast; it fades in, at once when motion is reduced. While it
+   shows, a frame (the preview of a reply) lets the drag through to the page, which would else not see the drop. */
 .drop-zone{position:fixed;inset:0;z-index:48;display:grid;place-items:center;padding:24px;margin:10px;border:2px dashed var(--accent);border-radius:var(--r-dlg);
   background:linear-gradient(var(--accent-soft),var(--accent-soft)),color-mix(in srgb,var(--bg) 82%,transparent);color:var(--text);font-size:var(--fs-l);font-weight:500;text-align:center;pointer-events:none;animation:dropIn .15s ease-out}
 .drop-zone[hidden]{display:none}
 body:has(.vis.is-max) .drop-zone{z-index:60}
+body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 @keyframes dropIn{from{opacity:0}}
 :root[data-contrast='more'] .drop-zone{border-style:solid;border-width:3px;background:linear-gradient(var(--accent-soft),var(--accent-soft)),color-mix(in srgb,var(--bg) 94%,transparent)}
 @media (prefers-contrast:more){:root:not([data-contrast]) .drop-zone{border-style:solid;border-width:3px;background:linear-gradient(var(--accent-soft),var(--accent-soft)),color-mix(in srgb,var(--bg) 94%,transparent)}}
