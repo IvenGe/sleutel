@@ -307,6 +307,14 @@ test('a text over 20 MB is attached as its start and its end', async () => {
   assert.ok(sent.length <= 400000 + 400, 'no more than one request carries of a text: ' + sent.length);
   assert.ok(!/This is a binary file/.test(sent));
   assert.deepEqual(await steps(), [], 'it went as it was attached');
+  // the Sleutel server keeps the whole file, as for any attached text: its size is that of the file and its line
+  const size = await ui.page.waitForFunction(() => { const b = window.__sl.current().messages[0].content.find(x => x.fileName === 'huge.log'); return b && b.stored ? { size: b.stored.size, kind: b.stored.kind, how: b.stored.how || '' } : null; }, null, { timeout: 120000 }).then(h => h.jsonValue());
+  assert.deepEqual(size, { size: Buffer.byteLength(`<file name="huge.log">\n${text}\n</file>`), kind: 'text', how: '' });
+  // the next message fetches it from there, and sends its start and its end again
+  await ui.say('say: Once more.');
+  await ui.reply(/Once more/, 120000);
+  const again = fileBlock(chats()[1], 'huge.log').text;
+  assert.ok(again.includes('Huge line 000000 of the file.') && again.includes('Huge line 749999 of the file.') && again.length <= 400000 + 1500, 'its start and its end: ' + again.length);
 });
 
 // A chat with a PDF over 21 MB in it is over the size the server takes for a chat until the PDF went to the Sleutel

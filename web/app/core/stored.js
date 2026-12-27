@@ -631,10 +631,12 @@ const chatOf = id => (app.chats || []).find(c => c.id === id) || null;
 // The type a file the services cannot read was attached as, from the line that stands in for it.
 const typeIn = text => (/^<file [^>]*\btype="([^"]*)"/.exec(text) || [])[1] || 'application/octet-stream';
 const mediaOf = (b, kind) => kind === 'image' || kind === 'document' ? b.source.media_type : kind === 'text' ? 'text/plain' : typeIn(b.text);
+// A text too long for the page to read whole (ui/attachments.js textEnds) holds only its start and its end; its file was
+// handed over, and goes up whole, with the line that names it, as the text of a block that held all of it would.
 async function bytesFor(b, kind, upId) {
   if (kind === 'image' || kind === 'document') return b64ToBytes(b.source.data);
-  if (kind === 'text') return new TextEncoder().encode(b.text);
   const f = files.get(upId);
+  if (kind === 'text') return f ? new Uint8Array(await new Blob([`<file name="${b.fileName}">\n`, f, '\n</file>']).arrayBuffer()) : new TextEncoder().encode(b.text);
   return f ? new Uint8Array(await f.arrayBuffer()) : null;
 }
 // Waits until the chat is not being answered and Sleutel is unlocked: the reply in the making keeps the blocks it

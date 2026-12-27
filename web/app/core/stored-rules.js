@@ -94,11 +94,12 @@ function utf8Size(t) {
   }
   return n;
 }
-// The number of bytes a block's file has: from its base64 or its text; a binary file's from size (the file read in).
+// The number of bytes a block's file has: from its base64 or its text; a binary file's, and that of a text the page holds
+// only the start and the end of (ui/attachments.js), from size (the file handed over).
 export function plainSize(b, size) {
   const k = kindOf(b);
   if (k === 'image' || k === 'document') return b64Size(b.source.data);
-  if (k === 'text') return b.text.length * 3 <= INLINE_MAX ? b.text.length : utf8Size(b.text);
+  if (k === 'text') return Number.isSafeInteger(size) ? size : b.text.length * 3 <= INLINE_MAX ? b.text.length : utf8Size(b.text);
   if (k === 'binary') return Number.isSafeInteger(size) ? size : 0;
   return 0;
 }
@@ -119,7 +120,7 @@ export function shouldStore(b, { account, private: priv, locked, limits, size } 
 // (features/python.js). The bytes this page still holds for the computer stay reachable by fileRef. The text of a PDF
 // read on this device (features/mask.js) stays on the block, as it did inline, unless it is large itself.
 export function referenceOf(b, stored) {
-  const how = stored.kind === 'text' ? ((/^<file [^>]*\bnote="([^"]*)"/.exec(b.text || '') || [])[1] || '') : '';
+  const how = stored.kind === 'text' ? ((/^<file [^>]*\bnote="(text extracted[^"]*)"/.exec(b.text || '') || [])[1] || '') : '';
   const read = stored.kind === 'document' && typeof b.localText === 'string' && b.localText.length <= INLINE_MAX ? { localText: b.localText } : {};
   return { type: 'text', fileName: b.fileName, text: storedLine(b.fileName, stored.media_type, stored.size),
     stored: { ...stored, ...(how ? { how } : {}), ...(b.namesRead === true ? { namesRead: true } : {}), ...(typeof b.upId === 'string' && b.upId ? { up: b.upId } : {}) },

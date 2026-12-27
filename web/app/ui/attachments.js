@@ -192,11 +192,13 @@ async function readFile(f) {
     return { item: { name, block: withUpId(block, plainSize(block)) },
       say: txt.length > TEXT_SEND + TEXT_OVER ? `${name} has ${txt.length.toLocaleString('en-US')} characters. The model gets its start and its end, ${TEXT_SEND.toLocaleString('en-US')} characters in all; with the computer on, it can read the whole file there.` : '' };
   }
-  if (f.size > MAX_TEXT) { const ends = await textEnds(f, name); if (ends) return ends; }
-  // A text larger than MAX_TEXT is more than this page reads whole: its start and its end are read, as much as one request
-// carries of a text in all (TEXT_SEND), each part cut where a line ends (else a word), with the line that says what was
-// left out between them, as sandbox/fit.js cuts any long text. The chat keeps that part. null when it is no text (a NUL
-// in its start): it then goes as a file the services cannot read.
+  if (f.size > MAX_TEXT && (/^text\/|json|xml|csv|yaml|javascript/.test(f.type) || TEXTY.test(ext))) { const ends = await textEnds(f, name); if (ends) return ends; }
+  // A text file (by its type or its name) larger than MAX_TEXT is more than this page reads whole: its start and its end
+// are read, as much as one request carries of a text in all (TEXT_SEND), each part cut where a line ends (else a word),
+// with the line that says what was left out between them, as sandbox/fit.js cuts any long text. That is what the block
+// holds and the model gets; the file itself is handed over for the Sleutel server (core/stored.js), which keeps it whole
+// as any attached text, to be downloaded or fetched. null when it is no text (a NUL in its start): it then goes as a file
+// the services cannot read.
 async function textEnds(f, name) {
   const why = 'the file is too long to read whole on this device', rest = 'Tell the user that only the start and the end of the file were sent.';
   const room = TEXT_SEND - 400, headBytes = Math.floor(room * 0.6), tailBytes = room - headBytes;
@@ -210,8 +212,9 @@ async function textEnds(f, name) {
   const tn = tail.indexOf('\n'), ts = tail.indexOf(' ');
   tail = tail.slice(near(tn) ? tn + 1 : near(ts) ? ts + 1 : 0).replace(/^\uFFFD+/, '');
   const text = `${head}\n\n[… about ${sizeTxt(f.size - headBytes - tailBytes)} left out here: ${why}. ${rest}]\n\n${tail}`;
-  const block = { type: 'text', fileName: name, text: `<file name="${name}" note="only part of the file: it is too long to read whole on this device">\n${text}\n</file>` };
-  return { item: { name, block: withUpId(block, plainSize(block)) },
+  const block = withUpId({ type: 'text', fileName: name, text: `<file name="${name}" note="only part of the file: it is too long to read whole on this device">\n${text}\n</file>` }, f.size);
+  if (block.upId && f.size <= STORE_MAX) holdFile(block.upId, f);
+  return { item: { name, block },
     say: `${name} is ${sizeTxt(f.size)} of text, more than this device reads whole. Its start and its end are attached, and the model gets those.` };
 }
 // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
