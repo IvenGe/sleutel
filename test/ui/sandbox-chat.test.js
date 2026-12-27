@@ -485,11 +485,26 @@ test('back in the first chat its own files are still there', { skip }, async () 
   assert.match(results()[0], /^exit code: 0\n--- stdout ---\nfirst\nsecond\n/);
 });
 
+// The sandboxes of the default environment that run on the server now. Turning its internet on or off makes each of them
+// start over, without its files, so Settings asks first while there are any (sandbox/settings.js toggleInternet): the
+// question names them, and it is confirmed here.
+const defaultBoxes = async () => (await server('POST', 'sandbox/status', {})).json.sandboxes.filter(s => !s.env || s.env === 'default').length;
+async function internet(line) {
+  const n = await defaultBoxes(), on = line === 'Turn internet on';
+  await rowMenu('Default', line);
+  if (!n) return 0;
+  await page.waitForSelector('#confirm[open]');
+  assert.deepEqual(await page.locator('#cfTitle, #cfText, #cfYes').allInnerTexts(), [on ? 'Turn internet on?' : 'Turn internet off?',
+    n === 1 ? 'The sandbox of the default environment starts over at its next command, without its files.' : `The ${n} sandboxes of the default environment start over at their next command, without their files.`, line]);
+  await page.click('#cfYes');
+  return n;
+}
 test('with the internet turned off in Settings the sandbox has no network, and the model is told so', { skip }, async () => {
   const row = (await settings()).locator('.pn-row', { hasText: 'A fresh sandbox for every chat' });
   assert.equal(lines(await row.innerText()), 'Default | A fresh sandbox for every chat, in memory · open internet | Default for new chats');
   assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet off', 'Commands that run without asking']);
-  await rowMenu('Default', 'Turn internet off');
+  // The chats before this one have sandboxes of the default environment on the server, so Settings asks first.
+  assert.ok(await internet('Turn internet off') > 0, 'asked first');
   await row.filter({ hasText: 'in memory · no network' }).waitFor();
   assert.deepEqual(await rowMenuLines('Default'), ['Terminal', 'Turn internet on', 'Commands that run without asking']);
   await page.click('#setClose');
@@ -500,7 +515,7 @@ test('with the internet turned off in Settings the sandbox has no network, and t
     + 'Note: this is a fresh sandbox. Files and programs from your earlier commands are gone.\n' + ok('lo\n')]);
   assert.ok(told(sent().pop()).includes('\n- It has NO internet access.\n'));
   await settings();
-  await rowMenu('Default', 'Turn internet on');
+  assert.ok(await internet('Turn internet on') > 0, 'asked first');
   await page.locator('#setSandbox .pn-row', { hasText: 'in memory · open internet' }).waitFor();
   await page.click('#setClose');
 });
@@ -718,7 +733,7 @@ test('the question says where the command runs when it is answered, also after a
   assert.equal(await context(), 'Runs in “Default”: open internet · a sandbox for this chat.');
   // Changed in Settings, reached from the question: the question says it as soon as Settings closes.
   await button('When to ask…', question()).click();
-  await rowMenu('Default', 'Turn internet off');
+  assert.ok(await internet('Turn internet off') > 0, 'the sandboxes of the default environment that run are named first');
   await page.locator('#setSandbox .pn-row', { hasText: 'in memory · no network' }).waitFor();
   await page.click('#setClose');
   // The close of the dialog is an event of its own: a busy computer can be read before it has come (2 s is plenty).
@@ -1383,6 +1398,37 @@ test('an environment lists its lasting approvals in its editor, refuses a shell,
   }
 });
 
+/* ---------------- an answer that never came back ---------------- */
+// The request of a command went out and the sandbox ran it, but its answer was lost on the way back (the connection
+// dropped, the page was being reloaded): the command may have run, so the step says so, the model is told to check
+// before it runs it again, and Retry under the reply warns that its commands run again. A refusal that the server
+// answered with a status stays one that could not run, and Retry is the plain one there.
+const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
+test('a command whose answer was lost may have run: the step and the model say so, and Retry warns', { skip }, async () => {
+  const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
+  await page.click('#newChat');
+  await pick('Default');
+  // The request reaches the sandbox, which runs the command; the browser hears only that the connection was reset.
+  await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.abort('connectionreset'); });
+  try {
+    await ask('run: echo lost-on-the-way > /workspace/out/lost.txt');
+    const [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit, s.bad], ['May have run 1 command', 'Command may have run',
+      'Sleutel lost the answer of the sandbox (Failed to fetch), so this command may have run', true]);
+    assert.deepEqual(results(), ['Sleutel lost the answer of the sandbox (Failed to fetch) after the command was sent, so it may have run, in part or to its end. '
+      + 'Check what it did (look at its files, or at what runs) before you run it again.']);
+    assert.equal(await retryName(), RETRY_AGAIN);
+    assert.equal((await server('POST', 'sandbox/file', { session: await chatId(), path: 'lost.txt' })).status, 200, 'it did run');
+    // The server answered with a status: it was refused before it ran.
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', route => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The sandbox service is not reachable.' }) }));
+    await ask('run: echo refused');
+    assert.deepEqual([await head(), (await steps())[0].exit], ['Could not run 1 command', 'The sandbox could not run it: The sandbox service is not reachable.']);
+    assert.deepEqual(results(), ['The sandbox could not run the command: The sandbox service is not reachable.']);
+    assert.equal(await retryName(), null);
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
 /* ---------------- environments ---------------- */
 // Environments of this test, put straight into the settings: making one by hand is the subject of other tests.
 const ENVS = [
@@ -1651,6 +1697,82 @@ test('what the server says of a sandbox in trouble reaches the model, and in sho
     await offered().click();
     await toast(/^The file could not be downloaded\.$/);
   } finally { await page.unroute('**/api/sandbox/run'); await page.unroute('**/api/sandbox/file'); }
+});
+
+// A host the network list of an environment refused gets a button under the step: Allow <host> puts it in that list,
+// and nothing is allowed without that click. The next command there tells the model, once. Default has no list of hosts
+// and an open network refuses nothing, so their steps get no button; nor does a host written in numbers.
+test('Allow <host> under a refused host adds it to the environment, and the next result says so', { skip }, async () => {
+  const LIMITED = { id: 'limt', name: 'Limited one', net: 'limited', hosts: ['api.example.com'], registries: false, scope: 'chat', storage: 'ram', image: 'base' };
+  const OPEN = { id: 'opnt', name: 'Open one', net: 'open', hosts: [], registries: false, scope: 'chat', storage: 'ram', image: 'base' };
+  const REFUSED = bare(6, { blocked: ['example.org:443', 'example.org:443', '192.0.2.10:80', 'cdn.example.net:8443'] });
+  const buttons = () => reply().locator('.cmd-allow button').evaluateAll(l => l.map(b => [b.textContent, b.title, b.getAttribute('aria-disabled')]));
+  const hostsHere = () => ui.sl(() => (window.__sl.S.sandbox.envs.find(e => e.id === 'limt') || {}).hosts || null);
+  const focused = () => page.evaluate(() => { const a = document.activeElement; return a && a.closest('.cmd-allow') ? a.textContent : a ? a.tagName : 'nothing'; });
+  const opened = async () => { await reply().locator('.steps-head').click(); await reply().locator('details.step > summary.step-row').first().click(); };
+  let answer;
+  await addEnvs([LIMITED, OPEN]);
+  await page.click('#newChat');
+  await pick('Limited one');
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) }));
+  try {
+    answer = REFUSED;
+    await ask('run: curl https://example.org');
+    assert.equal((await steps())[0].note, 'Refused by the network list: example.org, 192.0.2.10, cdn.example.net:8443');
+    assert.deepEqual(await buttons(), [['Allow example.org', 'Commands in “Limited one” may then reach example.org', null],
+      ['Allow cdn.example.net:8443', 'Commands in “Limited one” may then reach cdn.example.net:8443', null]]);
+    assert.deepEqual(await hostsHere(), ['api.example.com'], 'nothing is allowed without the click');
+    await opened();
+    await button('Allow example.org', reply()).click();
+    await toast(/^Commands in “Limited one” may now reach example\.org\.$/);
+    assert.deepEqual(await hostsHere(), ['api.example.com', 'example.org']);
+    assert.deepEqual((await buttons())[0], ['Allowed example.org', 'Commands in “Limited one” may reach example.org', 'true']);
+    assert.equal(await focused(), 'Allowed example.org');
+    // The thread drawn anew reads the same, from the settings, and the focus stays on that button.
+    await ui.sl(() => window.__sl.renderAll());
+    await page.waitForFunction(() => { const a = document.activeElement; return !!a && !!a.closest('.cmd-allow'); }, null, { timeout: 5000, polling: 50 }).catch(() => {});
+    assert.deepEqual((await buttons()).map(b => b[0]), ['Allowed example.org', 'Allow cdn.example.net:8443']);
+    assert.equal(await focused(), 'Allowed example.org');
+    // A second click allows nothing more.
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hostsHere(), ['api.example.com', 'example.org']);
+    // The settings went to the server with it.
+    let kept = null;
+    for (let i = 0; i < 100 && !(kept && kept.includes('example.org')); i++) { const s = await probe.settingsOnServer(app); kept = ((((s || {}).sandbox || {}).envs || []).find(e => e && e.id === 'limt') || {}).hosts || null; if (!(kept && kept.includes('example.org'))) await sleep(100); }
+    assert.deepEqual(kept, ['api.example.com', 'example.org']);
+    // The next command runs with it, and the model is told once.
+    answer = bare(0);
+    await ask('run: curl https://example.org');
+    assert.deepEqual(runs().pop().body.env.hosts, ['api.example.com', 'example.org']);
+    assert.deepEqual(results(), ['Note: the user allowed example.org in the network list of “Limited one”: commands here may now reach it.\n' + plain(0)]);
+    await ask('run: echo once-more');
+    assert.deepEqual(results(), [plain(0)]);
+    // Default has no list of hosts, and an open network refuses nothing: no button there.
+    answer = REFUSED;
+    for (const where of ['Default', 'Open one']) {
+      await pick(where);
+      await ask('run: curl https://example.org');
+      assert.equal(await reply().locator('.cmd-allow').count(), 0, where);
+    }
+    // An environment deleted after the step was drawn: the click says so and changes nothing; one that no longer has a
+    // list of hosts the same.
+    await pick('Limited one');
+    await ask('run: curl https://cdn.example.net:8443');
+    assert.deepEqual((await buttons()).map(b => b[0]), ['Allowed example.org', 'Allow cdn.example.net:8443']);
+    await ui.sl(() => { const sl = window.__sl, e = sl.S.sandbox.envs.find(x => x.id === 'limt'); e.net = 'open'; sl.saveSettings();
+      [...document.querySelectorAll('#thread .msg-assistant')].pop().querySelectorAll('.cmd-allow button')[1].click(); });
+    await toast(/^This environment no longer uses a list of hosts\.$/);
+    await ui.sl(() => { const sl = window.__sl, e = sl.S.sandbox.envs.find(x => x.id === 'limt'); e.net = 'limited'; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(x => x.id !== 'limt'); sl.saveSettings();
+      [...document.querySelectorAll('#thread .msg-assistant')].pop().querySelectorAll('.cmd-allow button')[1].click(); });
+    await toast(/^“Limited one” was deleted meanwhile\.$/);
+    assert.equal(await hostsHere(), null);
+    assert.equal(await ui.sl(() => JSON.stringify(window.__sl.S.sandbox.envs).includes('cdn.example.net')), false);
+  } finally {
+    await page.unroute('**/api/sandbox/run');
+    await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => !['limt', 'opnt'].includes(e.id)); sl.saveSettings(); });
+    await page.click('#newChat');
+    await pick('Default');
+  }
 });
 
 // A sandbox the server stopped for its disk limit while the command ran (runner/lib/run.js answers 507 then): the command
@@ -1960,6 +2082,37 @@ test('on a server without a sandbox a file too large for one request is never sa
     assert.ok(/the message was too large to send whole\. Tell the user that only the start and the end of the file were sent\./.test(userText()), 'it is told only the start and the end were sent');
     assert.deepEqual(await fitted(), ['Made smaller to send it in one request | 1 file of earlier messages left out, big2.txt sent in part, its start and end']);
     assert.equal(await pill().getAttribute('title'), NO_SANDBOX[0][3]);
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await stop(); }
+});
+
+// A server that said it has no sandbox and has one again a minute later (install.sh run again): the first reply that asks
+// again is offered the sandbox, and a file too large for one request is then said to be whole on the computer, where the
+// first command puts it, not sent as its start and end alone. chat/send.js has to know the offer before it fits the
+// files: the line for the merge of SANDBOX-AFTER part B (send.js is the SEND package's file).
+test('a server whose sandbox is back a minute later says a file too large for one request is whole on the computer', { todo: 'needs the send.js line for the merge' }, async () => {
+  await stop();
+  await start({ RUNNER_URL: '' });
+  const big = (word, n) => Buffer.from(Array.from({ length: n }, (_, i) => `${word} line ${String(i).padStart(6, '0')} of the file.`).join('\n'));    // about 320 kB
+  const userText = () => JSON.stringify(sent().pop().body.messages.filter(m => m.role === 'user').pop().content);
+  try {
+    await page.clock.install();
+    await ui.reload();
+    await ui.sl(() => { window.__sl.FIT.limit = 200000; });
+    await menu('Computer', 'Default');
+    await toast(/^Computer on, in the default environment$/);
+    await pillOff();
+    // A reply while it has none: no command (and no answer of the server about it is still on its way after this).
+    assert.match(await ask('run: echo anyone-there'), /I have no run_command tool in this chat\./);
+    // The sandbox is added on the server.
+    await page.route('**/api/sandbox/status', r => r.fulfill({ json: STATUS_OK })); await page.route('**/api/sandbox/run', ranHere);
+    await page.clock.fastForward('01:01');
+    await page.setInputFiles('#file', { name: 'big3.txt', mimeType: 'text/plain', buffer: big('Big', 9000) });
+    await page.locator('#chips .chip', { hasText: 'big3.txt' }).waitFor();
+    await ask('say: read the file');
+    assert.ok(sent().pop().tools.includes('run_command'), 'offered once it is there');
+    assert.match(userText(), /The whole file is on the computer at \/workspace\/data\/big3\.txt/);
+    assert.doesNotMatch(userText(), /Tell the user that only the start and the end of the file were sent\./);
     assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await stop(); }
 });

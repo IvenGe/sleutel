@@ -13,6 +13,10 @@ export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, 
 // over by main.js, so that this module need not know the sandbox.
 let commandAsk = null;
 export function setCommandAsk(fn) { commandAsk = fn; }
+// What a command that is done can offer under its note (st => element or null), such as Allow <host> for a host the
+// network list refused: handed over by main.js as well.
+let commandMore = null;
+export function setCommandMore(fn) { commandMore = fn; }
 // A step of the route can have more under it: what was remembered, with Undo, or what a reply that read other content
 // wants remembered, with Remember (features/memory.js). What draws that (st => { body, asks } or null) is handed over
 // by that module, so that this one need not know memory.
@@ -41,6 +45,7 @@ function drawTool(st, { isLive }) {
 // A command that ended without an exit code did not run to its end: it never ran (the reply was stopped while Sleutel
 // asked, it ended with an error first, or the command was past the limit of rounds), or the reply was stopped while a
 // request that could start it was on its way to the sandbox (sandbox/tool.js marks it stopped): it may have run in part.
+// One whose answer was lost on its way back (marked lost) may have run, in part or to its end, and says so.
 // With several computers in play the step names its computer (computerName, sandbox/tool.js); a command that waits for
 // an earlier one of its computer in the same round (queued) says so while the reply is written.
 function drawCommand(st, { live, isLive, stopped, failed }) {
@@ -49,6 +54,7 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
   // A command on a paired device can say more than a sandbox's (sandbox/tool.js: Waiting for your OK on “Laptop”, Not
   // allowed on “Laptop”): its own label, while the reply is written or once the step is done.
   const label = st.label && (st.done || live) ? st.label : asking ? 'Wants to run a command' + on : waiting ? (on ? `Setting up “${st.computerName}”` : 'Setting up the environment') : queued ? 'Waiting to run a command' + on
+    : st.done && st.lost ? 'Command may have run' + on
     : st.skipped || (st.ask && !st.done) || (unfinished && !st.stopped) ? 'Command not run' + on
       : unfinished ? 'Command stopped' + on : st.done || !isLive ? (st.error ? 'Command failed' : 'Ran a command') + on : 'Running a command' + on;
   const body = el('div', 'step-body cmd-body');
@@ -64,6 +70,8 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
     body.appendChild(ex);
   }
   if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
+  const more = st.done && commandMore ? commandMore(st) : null;
+  if (more) body.appendChild(more);
   return { label, sub: (st.command || '').split('\n')[0].slice(0, 90), body, asks: asking };
 }
 // One agent of a discussion: its colour, its name, its model and where that runs, and how far it is, under a heading

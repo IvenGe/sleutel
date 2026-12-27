@@ -15,7 +15,7 @@ import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
 import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
 import { PROVIDERS } from '../core/providers.js';
-import { allSecrets, chatComputers, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, NET_TEXT, runEnv, secretNames } from './envs.js';
+import { allSecrets, chatComputers, cleanHost, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, HOST_RULE, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText } from '../paired/hint.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
@@ -78,7 +78,10 @@ function offerNow(chat, prov, masking, down = sbxDown) {
 // (chat/send.js tells sandbox/fit.js so, which then sends a file that is too large in part, and says it is nowhere else).
 // A server that last said it has no sandbox has none for them either: the reply that asks it again a minute later
 // (sandbox/api.js sandboxReady) is fitted before that answer comes, and gets no command when it is the same.
-export const filesGoTo = chat => sbxDown !== 'none' && chatComputers(chat).some(k => !isDevice(k));
+// With the offer of the reply (sandboxOffer, asked before its files are fitted) the files go where it says: to a sandbox
+// it has, also one that is back after the server said it had none; to none when it offers devices only, or nothing.
+export const filesGoTo = (chat, offer) => offer !== undefined ? !!offer && offer.keys.some(k => !isDevice(k))
+  : sbxDown !== 'none' && chatComputers(chat).some(k => !isDevice(k));
 // The paired devices whose output (or screen) the replies before reply msg read (core/computers.js seenBefore), by their
 // names: what they gave is in the chat, also once they are switched off, so a reply after them sends no web search and
 // no connectors either (chat/send.js; design device-control 2.6 counts what the chat has read).
@@ -626,7 +629,20 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   let r, inFlight = false, replaced = null;
   const whyReplaced = () => replacedLine(replaced, offer.multi ? named : '');
   const replacedNote = () => { const t = replacedLine(replaced, offer.multi ? called : ''); return t ? `Note: ${t[0].toLowerCase()}${t.slice(1)}.` : ''; };
-  const replacedLead = () => replacedNote() ? replacedNote() + '\n' : '';
+  // The hosts the person allowed in the network list of this environment since its last command (Allow <host> under a
+  // step, sandboxStepMore): the model hears of them once, in the first result that tells it anything, right after why
+  // the sandbox was replaced, so that it tries again what the list refused before. A stop tells it nothing, and keeps them.
+  let opened = null;
+  const allowedNote = () => { if (!opened) opened = takeAllowed(e);
+    return opened.length ? `Note: the user allowed ${listed(opened)} in the network list of “${called}”: commands here may now reach ${opened.length > 1 ? 'them' : 'it'}.` : ''; };
+  const leadNotes = () => [replacedNote(), allowedNote()].filter(Boolean).map(t => t + '\n').join('');
+  // A request that may have reached the sandbox and whose answer did not come back: the browser had a connection when it
+  // sent it, and the fetch failed without an answer of the server (the connection dropped, the page was being left). The
+  // command may then have run, and its step and the model are told so (below). An answer with a status is the server's.
+  const lostOn = async req => {
+    const online = navigator.onLine !== false;
+    try { return await req; } catch (err) { if (online && err && !err.status && err.name === 'TypeError') err.lost = true; throw err; }
+  };
   try {
     if (masking) { all = await maskedFiles(chat, runFiles(chat, true), signal, unfetched, fetching); [tooBig, grown] = oversize(); }
     for (let again = 0, building = false; ; ) {
@@ -642,8 +658,8 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       if (fetching) { if (was === undefined) delete st.wait; else st.wait = was; queue(); }
       inFlight = !(building && all.length) && !more;
       // A private chat says so: the server's activity log then keeps neither its command nor the chat (api/lib/audit.js).
-      r = hide(await sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}) }, signal));
+      r = hide(await lostOn(sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}) }, signal)));
       inFlight = false;
       keepChatBox(chat, e, r.box);
       if (r.replaced) replaced = r.replaced;
@@ -680,8 +696,20 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // words then; its other 507s come before a command starts): it started, so the line above the steps counts it as
     // stopped (ui/step-lines.js).
     if (err.status === 507 && /^The sandbox was stopped because\b/.test(err.message)) st.stopped = true;
-    delete st.wait; st.error = 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
-    return `${replacedLead()}The sandbox could not run the command: ${err.message}`;
+    // What is said here goes to the model without the privacy mask's reading (masked, below): the hosts the person
+    // allowed wait for a result that has it.
+    const lead = replacedNote() ? replacedNote() + '\n' : '';
+    delete st.wait;
+    // The answer of a request that could start the command was lost: it may have run, in part or to its end. It counts as
+    // such above the steps (ui/step-lines.js), Retry under the reply says that its commands run again (it reads stopped,
+    // ui/message-parts.js), and the model is told to look before it runs the command again.
+    if (err.lost && inFlight) {
+      Object.assign(st, { error: `Sleutel lost the answer of the sandbox (${err.message}), so this command may have run`, stopped: true, lost: true, done: true });
+      if (whyReplaced()) st.note = whyReplaced(); queue();
+      return `${lead}Sleutel lost the answer of the sandbox (${err.message}) after the command was sent, so it may have run, in part or to its end. Check what it did (look at its files, or at what runs) before you run it again.`;
+    }
+    st.error = 'The sandbox could not run it: ' + err.message; if (whyReplaced()) st.note = whyReplaced(); st.done = true; queue();
+    return `${lead}The sandbox could not run the command: ${err.message}`;
   }
   delete st.wait;
   at.round.got.add(key);               // what this computer printed goes back to the model: later rounds count it read
@@ -692,21 +720,25 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   const masked = maskOutput(chat, prov, msg, st, signal, queue);
   const blocked = [...new Set((Array.isArray(r.blocked) ? r.blocked : []).map(h => String(h).replace(/:(443|80)$/, '')))].slice(0, 20);
   const blockedNote = blocked.length ? 'Refused by the network list: ' + blocked.join(', ') : '';
+  // The hosts an environment of one's own refused stay with the step, with the environment, so that the step can offer to
+  // allow them (sandboxStepMore) also after a reload and on another device. Default has no list of hosts to add to.
+  if (blocked.length && e) Object.assign(st, { blocked, envId: e.id });
   if (r.setup === 'failed' && r.step === 'image') {
     // The server tries a list again after an hour, or after two minutes when it only had no room for it: its log then
     // ends with what it said about that (runner/lib/software.js).
     const noRoom = /(^|\n)== (The server keeps at most|The disk of the server is nearly full)/.test(String(r.log || ''));
     Object.assign(st, { error: 'The extra packages of this environment could not be installed', output: clipText(String(r.log || '').trim(), 8000), ...(whyReplaced() ? { note: whyReplaced() } : {}), done: true }); queue();
-    return masked(`${replacedLead()}The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. ${noRoom
+    return masked(`${leadNotes()}The command was not run, because the extra packages of this sandbox environment could not be installed on the server.\n--- end of the install log ---\n${clipText(String(r.log || ''), 6000)}\nNo command can run in this environment until that is solved, so do not try again. ${noRoom
       ? 'Tell the user what the log says: the server had no room for them, so the list itself may be fine. The server tries again with the first command that comes two minutes or more after this one.'
       : 'Tell the user what the log says went wrong; they can correct the list of extra packages of the environment in Settings › Computer, and a corrected list is installed with the next command. The server tries the same list again only after an hour.'}`);
   }
   if (r.setup === 'failed') {
     Object.assign(st, { error: `The setup script of this environment stopped with exit code ${r.code}`, output: clipText(String(r.log || '').trim(), 8000), note: [whyReplaced(), blockedNote].filter(Boolean).join(' · '), done: true }); queue();
-    return masked(`${replacedLead()}The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings › Computer, and restart the sandbox there to run the setup again.`);
+    return masked(`${leadNotes()}The command was not run, because the setup script of this sandbox environment failed with exit code ${r.code}.\n--- end of the setup log ---\n${clipText(String(r.log || ''), 6000)}${blocked.length ? `\n--- hosts that the network list of this environment refused ---\n${blocked.join('\n')}` : ''}\nThe sandbox itself works and your next commands will run, so you can look at what went wrong. The user can change the setup script or the network list of the environment in Settings › Computer, and restart the sandbox there to run the setup again.`);
   }
   const d = r.disk || null, killed = d ? d.killed : '', notes = [];
   if (replacedNote()) notes.push(replacedNote());
+  if (allowedNote()) notes.push(allowedNote());
   if (before.gen && r.gen && before.gen !== r.gen) notes.push(`Note: this is a fresh sandbox. Files and programs from your earlier commands are gone${e && e.setup ? '; the setup script of the environment ran again' : ''}.`);
   // Only a workspace on disk keeps its files when its sandbox stops: one in memory comes back as a fresh sandbox (above).
   else if (before.up && r.up && before.up !== r.up) notes.push(`Note: the sandbox had stopped since your last command, and was started again: a restart of the server stops it, and so does a command that stops every process in it. Its files are kept, but programs and jobs that were running are gone${e && e.start ? '; the start script ran again' : ''}.`);
@@ -1068,6 +1100,75 @@ async function sandboxDownload(chat, box, f) {
     if (!res.ok) throw new Error(res.status === 404 || res.status === 500 ? 'gone' : 'HTTP ' + res.status);
     const url = URL.createObjectURL(await realFile(chat, await res.blob())), a = el('a'); a.href = url; a.download = realName(chat, f.path.split('/').pop()); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message === 'gone' ? 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.' : 'The file could not be downloaded.'); }
+}
+/* ---- a host the network list refused ---- */
+// 'a', 'a and b', 'a, b and c'.
+const listed = a => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`;
+// The hosts the person allowed under a step since the last command in each environment, by its id: the next command
+// there takes them, and its result tells the model once (runOn), so that it tries again what the list refused. In
+// memory only: after a reload the network list itself still has them, only that note is gone.
+const ALLOWED = new Map();
+function takeAllowed(e) {
+  if (!e || !ALLOWED.has(e.id)) return [];
+  const had = [...ALLOWED.get(e.id)], now = hostsOf(e);
+  ALLOWED.delete(e.id);
+  return had.filter(h => now.includes(h));                  // one taken out of the list again since is not said
+}
+const hostsOf = e => (Array.isArray(e.hosts) ? e.hosts : []).map(h => cleanHost(h));
+// The refused hosts a step offers to allow: those runOn kept with it (st.blocked), read as data, as a chat file can bring
+// any step (core/chat-file.js): strings, at most 20, each a host as the network list of an environment takes it
+// (envs.js HOST_RULE). Not a host written in numbers, which names no site, nor a pattern; at most 5.
+const NUMBERS = /^[\d.]+(:\d+)?$/;
+const refusedOf = st => !Array.isArray(st.blocked) ? [] : [...new Set(st.blocked.slice(0, 20).filter(h => typeof h === 'string').map(h => cleanHost(h))
+  .filter(h => HOST_RULE.test(h) && !h.startsWith('*.') && !NUMBERS.test(h)))].slice(0, 5);
+// Under a command whose hosts the network list of its environment refused (main.js hands this to ui/steps.js): a button
+// per host, Allow <host>, which puts it in that list. Nothing is allowed without the click, and the button says which
+// environment and which host. It is drawn from the step and the environment as they are at each drawing: a host the list
+// has (allowed here, on another device, or by hand) reads Allowed, so the row reads the same after a click, a reload or a
+// sync. Only for an environment that still exists and still uses a list of hosts. null: nothing to offer.
+export function sandboxStepMore(st) {
+  if (!st || !st.done || typeof st.envId !== 'string' || !st.envId) return null;
+  const e = envById(st.envId), hosts = e && envNet(e) === 'limited' ? refusedOf(st) : [];
+  if (!hosts.length) return null;
+  const w = el('div', 'cmd-allow'), name = envName(e), has = hostsOf(e);
+  for (const h of hosts) { const b = pbtn('', () => allowHost(st, h, b, name), 'btn btn-small'); allowedAs(b, h, name, has.includes(h)); w.appendChild(b); }
+  keepAllowFocus(w, uiOf(st));
+  return w;
+}
+// A button that is done says so, and stays where it is with the focus on it: a second press changes nothing.
+function allowedAs(b, h, name, on) {
+  b.textContent = (on ? 'Allowed ' : 'Allow ') + h;
+  b.title = on ? `Commands in “${name}” may reach ${h}` : `Commands in “${name}” may then reach ${h}`;
+  if (on) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+}
+// The environment is found again by its id when the button is pressed: the settings come back from the server as objects
+// of their own, it may have been deleted, or set to another kind of network, since the step was drawn.
+function allowHost(st, h, b, name) {
+  if (b.getAttribute('aria-disabled') === 'true') return;
+  const e = envById(st.envId);
+  if (!e) { toast(`“${name}” was deleted meanwhile.`); return; }
+  if (envNet(e) !== 'limited') { toast('This environment no longer uses a list of hosts.'); return; }
+  if (!hostsOf(e).includes(h)) e.hosts = [...(Array.isArray(e.hosts) ? e.hosts : []), h];
+  envsChanged();
+  allowedAs(b, h, envName(e), true);
+  toast(`Commands in “${envName(e)}” may now reach ${h}.`);
+  if (!ALLOWED.has(e.id)) ALLOWED.set(e.id, new Set());
+  ALLOWED.get(e.id).add(h);
+}
+// The thread is drawn anew for news and for every change of a reply: a button of the row that had the focus keeps it, on
+// the same host, as a question keeps its own (keepFocus). By a record of the row's own (allowAt), never by the question's,
+// which may still point at Run: an Enter meant for Run must not allow a host.
+function keepAllowFocus(w, u) {
+  const buttons = () => [...w.querySelectorAll('button')];
+  w.addEventListener('focusin', e => { u.allowAt = buttons().indexOf(e.target); });
+  w.addEventListener('focusout', e => {
+    if (e.relatedTarget) { if (!w.contains(e.relatedTarget)) u.allowAt = -1; return; }
+    queueMicrotask(() => { if (w.isConnected && !w.contains(document.activeElement)) u.allowAt = -1; });
+  });
+  if (u.allowAt >= 0) queueMicrotask(() => {
+    const a = document.activeElement, b = buttons()[u.allowAt];
+    if (b && w.isConnected && (!a || a === document.body)) b.focus({ preventScroll: true });
+  });
 }
 // For the parts under a reply (a list that main.js gives to ui/message.js): the files commands left to download. A reply
 // with several computers in play keeps them per computer (computerOut): a line for each computer that has files, in the

@@ -83,10 +83,24 @@ function addArtex() {
   envsChanged(); toast('The ARTEX environment is back');
   const n = $('sbxNewEnv'); if (n) n.focus();
 }
-// The internet of the default environment is a setting like any other: saved at once, with Undo in the foot.
-function toggleInternet() {
+// The internet of the default environment is a setting like any other: saved at once, with Undo in the foot. Its
+// sandboxes on the server start over at their next command when it changes (the server makes them again for the new
+// network), without their files: while any run, the server is asked first how many, and the person is asked before.
+// Cancel changes nothing and gives the focus back to the ⋯ of the row. A server that does not answer, or lists none,
+// gets no question. The line said what it would do when it was chosen, so that is what is saved.
+async function toggleInternet() {
+  const next = !S.sandbox.internet, info = await sbxLoad(true);
+  const n = (info && Array.isArray(info.sandboxes) ? info.sandboxes : []).filter(s => s && (!s.env || s.env === 'default')).length;
+  if (n > 0) {
+    const what = n === 1 ? 'The sandbox of the default environment starts over at its next command, without its files.'
+      : `The ${n} sandboxes of the default environment start over at their next command, without their files.`;
+    if (!(await confirmDialog(next ? 'Turn internet on?' : 'Turn internet off?', what, next ? 'Turn internet on' : 'Turn internet off'))) {
+      const o = $(optsId('')); if (o) o.focus();
+      return;
+    }
+  }
   saveSetting({ label: 'Internet in the default environment', get: () => !!S.sandbox.internet, set: v => { S.sandbox.internet = v; renderModes(); },
-    el: { id: optsId('') } }, !S.sandbox.internet);
+    el: { id: optsId('') } }, next);
   again(optsId(''));
 }
 function envPart() {
@@ -294,6 +308,82 @@ function openSetupLog(s) {
   sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
     err => still() && show('', err.message || 'The server could not be reached.'));
 }
+// The activity log, in the panel: what ran in the sandboxes and on the paired devices, newest first. A command longer
+// than the line it shows opens whole under it (the server keeps 2,000 characters of it). A line of a chat of this page
+// leads to that chat. Above the lines, two choices narrow them down to where they ran and to a chat; they stay as they
+// are while the panel is open.
+const firstLine = t => t.split('\n')[0].slice(0, 200) + (t.includes('\n') || t.length > 200 ? ' …' : '');
+// Where a line ran, as the choice Where names it ([key, name]): the default environment, one of this page, one that was
+// deleted (all of those as one), or a paired device. null: a line that names neither (the stop of one sandbox, or of the
+// sandboxes of a chat), which shows under Everywhere only.
+function logWhere(x) {
+  if (x.what === 'paired') return typeof x.dev === 'string' && x.dev ? ['dev:' + x.dev, `Device “${typeof x.name === 'string' && x.name ? x.name : 'device'}”`] : null;
+  if (typeof x.env !== 'string' || !x.env) return null;
+  if (x.env === 'default') return ['default', 'Default'];
+  const e = envById(x.env);
+  return e ? ['env:' + e.id, envName(e)] : ['gone', 'An environment that was deleted'];
+}
+// The chat of a line, as the choice Chat names it: the terminal without a chat, the private chats (the server keeps
+// which one of them it was nowhere, api/lib/audit.js), a chat of this page (id: it can be opened), or one that was deleted
+// (all of those as one). null: a line of no chat (a stop, a paired device's own event), which shows under All chats only.
+function logChat(x) {
+  if (typeof x.chat !== 'string' || !x.chat) return null;
+  if (x.chat === 'terminal') return { key: 'terminal', name: 'The terminal' };
+  if (x.chat === 'private') return { key: 'private', name: 'Private chats' };
+  const c = app.chats.find(c => c.id === x.chat);
+  return c ? { key: 'chat:' + c.id, name: c.title || 'Untitled chat', id: c.id } : { key: 'gone', name: 'A chat that was deleted' };
+}
+// The command of a line: its first line, as before; one with more than that shows the rest on a click (or Enter, or
+// Space), in a box under it, and folds it again.
+function commandEl(shown, whole) {
+  const code = el('code'); code.textContent = shown;
+  if (typeof whole !== 'string' || !(whole.includes('\n') || whole.length > 200)) return code;
+  const b = el('button', 'log-cmd'); b.type = 'button'; b.setAttribute('aria-expanded', 'false'); b.title = 'Show the whole command'; b.appendChild(code);
+  b.addEventListener('click', () => {
+    const open = b.getAttribute('aria-expanded') !== 'true', had = b.nextElementSibling && b.nextElementSibling.matches('pre.log-whole') ? b.nextElementSibling : null;
+    b.setAttribute('aria-expanded', String(open)); b.title = open ? 'Show the first line only' : 'Show the whole command';
+    if (had) had.remove();
+    if (open) { const p = el('pre', 'pn-log log-whole'); p.textContent = whole; b.after(p); }
+  });
+  return b;
+}
+const time = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function logRow(x) {
+  const r = el('div', 'pn-row'), main = el('div', 'pn-main'), s = el('span'), e = envById(x.env), where = logWhere(x), chat = logChat(x);
+  r.dataset.where = where ? where[0] : ''; r.dataset.chat = chat ? chat.key : '';
+  // A paired job's line names its device where a command names its environment (paired/words.js logLine).
+  const kept = typeof x.cmd === 'string', notKept = x.chat === 'private' ? '(private chat: command not kept)' : '(command not kept)';
+  if (x.what === 'paired') {
+    const l = logLine(x);
+    main.append(commandEl(x.do === 'run' && !kept ? notKept : l.what, x.do === 'run' && kept ? x.cmd : null), s);
+    s.textContent = [time(x.t), ...l.parts].join(' · ');
+  } else {
+    main.append(commandEl(x.what === 'stop' ? (x.wipe ? 'Sandbox removed, with its files' : 'Sandbox stopped') : kept ? firstLine(x.cmd) : notKept, x.what === 'stop' ? null : x.cmd), s);
+    s.textContent = [time(x.t), x.env ? (x.env === 'default' ? 'Default' : e ? envName(e) : x.env) : '',
+      x.error ? x.error : x.what === 'run' ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${x.ms != null ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '', x.killed ? 'stopped: over a disk limit' : '', x.blocked && x.blocked.length ? 'refused: ' + x.blocked.join(', ') : ''].filter(Boolean).join(' · ');
+  }
+  r.appendChild(main);
+  // Open chat puts the focus in the chat's message box, as Open chat of Running now does. A chat deleted while the log is
+  // open (on another device, say) is not opened: the page says so.
+  if (chat && chat.id) r.appendChild(pbtn('Open chat', () => {
+    if (!app.chats.some(c => c.id === chat.id)) { toast('This chat was deleted.'); return; }
+    openChat(chat.id); closeTo($('panel'), $('input'));
+    if ($('settings').open) closeTo($('settings'), $('input'));
+  }, 'btn btn-small'));
+  return r;
+}
+// The two choices above the lines, each with what the lines hold, in the order it first comes: a change hides the lines
+// it leaves out, and the select keeps the focus.
+function logFilters(rows, none) {
+  const pick = { where: '', chat: '' }, row = el('div', 'log-filters');
+  const show = () => { rows.forEach(r => { r.hidden = (!!pick.where && r.dataset.where !== pick.where) || (!!pick.chat && r.dataset.chat !== pick.chat); }); none.hidden = rows.some(r => !r.hidden); };
+  const add = (id, label, first, list, key) => {
+    const l = el('label'); l.htmlFor = id; l.textContent = label;
+    const w = el('div', 'log-filter'); w.append(l, selectEl({ id, value: '', options: [['', first], ...list], onChange: v => { pick[key] = v; show(); } }));
+    row.appendChild(w);
+  };
+  return { row, add };
+}
 async function openSandboxLog() {
   const fill = (j, problem) => openPanel('Sandbox activity', b => {
     // What paired devices did is in the same log (the server writes it there, design device-control 3.7): the note names
@@ -302,15 +392,17 @@ async function openSandboxLog() {
     const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes${devices ? ' and on your paired devices' : ''}, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it does not keep the commands themselves'}.` : 'Loading…'); b.appendChild(p);
     if (!j) return;
     if (!j.entries.length) { const n = el('p', 'pn-note'); n.textContent = 'Nothing yet.'; b.appendChild(n); }
-    j.entries.forEach(x => {
-      const r = el('div', 'pn-row'), main = el('div', 'pn-main'), cmd = el('code'), s = el('span'), e = envById(x.env);
-      const time = new Date(x.t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      if (x.what === 'paired') { const l = logLine(x); cmd.textContent = l.what; s.textContent = [time, ...l.parts].join(' · '); main.append(cmd, s); r.appendChild(main); b.appendChild(r); return; }
-      cmd.textContent = x.what === 'stop' ? (x.wipe ? 'Sandbox removed, with its files' : 'Sandbox stopped') : x.cmd != null ? x.cmd.split('\n')[0].slice(0, 200) + (x.cmd.includes('\n') || x.cmd.length > 200 ? ' …' : '') : '(command not kept)';
-      s.textContent = [time, x.env ? (x.env === 'default' ? 'Default' : e ? envName(e) : x.env) : '',
-        x.error ? x.error : x.what === 'run' ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${x.ms != null ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '', x.killed ? 'stopped: over a disk limit' : '', x.blocked && x.blocked.length ? 'refused: ' + x.blocked.join(', ') : ''].filter(Boolean).join(' · ');
-      main.append(cmd, s); r.appendChild(main); b.appendChild(r);
-    });
+    else {
+      const list = el('div', 'sbx-log'), rows = j.entries.map(logRow), none = el('p', 'pn-note log-none');
+      none.textContent = 'Nothing in the log for this choice.'; none.hidden = true;
+      // Each place and each chat once, with the name of the line it first comes in.
+      const named = get => { const m = new Map(); for (const x of j.entries) { const w = get(x); if (w && !m.has(w[0])) m.set(w[0], w[1]); } return [...m]; };
+      const f = logFilters(rows, none);
+      f.add('sbxLogWhere', 'Where', 'Everywhere', named(logWhere), 'where');
+      f.add('sbxLogChat', 'Chat', 'All chats', named(x => { const c = logChat(x); return c ? [c.key, c.name] : null; }), 'chat');
+      list.append(...rows);
+      b.append(f.row, list, none);
+    }
     const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch { toast('The server could not be reached.'); } openSandboxLog(); })); b.appendChild(foot);
   });
   const problem = 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.';

@@ -314,3 +314,15 @@ test('a command stopped where it ran counts as stopped, not as one that could no
   assert.strictEqual(summary([cmd(), cmd({ exit: undefined, error: 'x', stopped: true }), cmd({ exit: undefined, error: 'y' })]), 'Ran 1 command, could not run 1, stopped 1');
   assert.strictEqual(summary([cmd({ exit: undefined, error: 'x', stopped: true }), cmd({ exit: undefined, stopped: true })]), 'Stopped 2 commands');
 });
+
+// A command whose answer was lost on its way back (the connection dropped after the request went out: sandbox/tool.js
+// marks it lost, and stopped, as it may have run) is counted as one that may have run: never as one that ran, nor as one
+// that could not run, nor as one that was stopped.
+test('a command whose answer was lost counts as one that may have run', async () => {
+  const { summary } = await load();
+  const lost = (more = {}) => cmd({ exit: undefined, error: 'Sleutel lost the answer of the sandbox (Failed to fetch), so this command may have run', stopped: true, lost: true, ...more });
+  assert.strictEqual(summary([lost()]), 'May have run 1 command');
+  assert.strictEqual(summary([cmd(), lost(), lost()]), 'Ran 1 command, may have run 2');
+  assert.strictEqual(summary([lost(), cmd({ exit: undefined, error: 'x' }), cmd({ exit: undefined, error: 'y', stopped: true })]), 'May have run 1 command, could not run 1, stopped 1');
+  assert.strictEqual(summary([on('', { exit: undefined, error: 'x', stopped: true, lost: true }), on('q', { exit: undefined, error: 'y', stopped: true, lost: true })]), 'May have run 2 commands on 2 computers');
+});

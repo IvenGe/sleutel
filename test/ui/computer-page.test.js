@@ -507,6 +507,164 @@ test('a log whose answer comes late stays closed when it was closed, and leaves 
   }
 });
 
+// The activity log as the server keeps it (api/lib/audit.js), newest first: a command of two lines of a chat of this page,
+// one of the terminal, one of a private chat (written without the command), a stop, a job of a paired device, a command of
+// a chat that was deleted, one of an environment that was deleted, and one of an environment of this page in a chat
+// without a title. Played with page.route, as are the sandboxes.
+const LOG_ENV = { id: 'elogroom', name: 'Log room', image: 'base', scope: 'chat', storage: 'ram', net: 'none' };
+async function logOf() {
+  await ui.say('a chat in the log'); await ui.reply();
+  const chat = await S(() => ({ id: window.__sl.current().id, title: window.__sl.current().title }));
+  await page.click('#newChat'); await ui.say('a chat without a title'); await ui.reply();
+  const untitled = await S(() => { const c = window.__sl.current(); c.title = ''; window.__sl.saveChats(); return c.id; });
+  await page.click('#newChat');
+  await S(env => { const sl = window.__sl; sl.S.sandbox.envs = [...(sl.S.sandbox.envs || []).filter(e => e.id !== env.id), env]; sl.saveSettings(); }, LOG_ENV);
+  const t = Date.now(), at = i => t - i * 60000;
+  const entries = [
+    { t: at(0), what: 'run', chat: chat.id, env: 'default', box: 'sbx-a', cmd: 'echo one\necho two', exit: 0, ms: 1200 },
+    { t: at(1), what: 'run', chat: 'terminal', env: 'default', box: 'sbx-t', cmd: 'ls -la', exit: 0, ms: 300 },
+    { t: at(2), what: 'run', chat: 'private', env: 'default', box: 'sbx-p', exit: 0, ms: 100 },
+    { t: at(3), what: 'stop', box: 'sbx-a', wipe: true },
+    { t: at(4), what: 'paired', dev: 'pd-desk', name: 'Desk', chat: chat.id, do: 'run', cmd: 'uname -a', status: 'done', decision: 'once', exit: 0, ms: 50 },
+    { t: at(5), what: 'run', chat: 'chat-that-went', env: 'default', box: 'sbx-g', cmd: 'pwd', exit: 0, ms: 10 },
+    { t: at(6), what: 'run', chat: chat.id, env: 'env-that-went', box: 'sbx-e', cmd: 'date', exit: 0, ms: 10 },
+    { t: at(7), what: 'run', chat: untitled, env: LOG_ENV.id, box: 'sbx-r', cmd: 'x'.repeat(250), exit: 1, ms: 10 },
+  ];
+  await page.route('**/api/sandbox/audit', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries, text: true }) }));
+  await computer();
+  await button('Activity log', running()).click();
+  await page.locator('#pnBody .pn-row').first().waitFor();
+  return { chat, untitled };
+}
+const logRows = () => page.locator('#pnBody .pn-row:not([hidden])').evaluateAll(l => l.map(r => r.querySelector('code').textContent));
+const cleanLog = async () => {
+  await page.unroute('**/api/sandbox/audit');
+  await S(id => { const sl = window.__sl; sl.S.sandbox.envs = (sl.S.sandbox.envs || []).filter(e => e.id !== id); sl.saveSettings(); }, LOG_ENV.id);
+  await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+};
+
+test('a log entry shows its whole command on a click', async () => {
+  try {
+    await logOf();
+    const row = page.locator('#pnBody .pn-row').first(), b = row.locator('button.log-cmd');
+    assert.deepEqual([await b.locator('code').innerText(), await b.getAttribute('aria-expanded')], ['echo one …', 'false']);
+    assert.equal(await row.locator('pre').count(), 0, 'folded: only the first line');
+    await b.click();
+    assert.deepEqual([await b.getAttribute('aria-expanded'), await row.locator('pre').innerText()], ['true', 'echo one\necho two']);
+    assert.equal(await focusName(), 'echo one …');
+    await b.click();
+    assert.deepEqual([await b.getAttribute('aria-expanded'), await row.locator('pre:not([hidden])').count()], ['false', 0]);
+    // Enter does the same.
+    await page.keyboard.press('Enter');
+    assert.deepEqual([await b.getAttribute('aria-expanded'), await row.locator('pre').innerText()], ['true', 'echo one\necho two']);
+    await page.keyboard.press('Enter');
+    assert.equal(await b.getAttribute('aria-expanded'), 'false');
+    // A command over 200 characters has the button too; a short one of one line has none.
+    const long = page.locator('#pnBody .pn-row').nth(7);
+    assert.equal(await long.locator('button.log-cmd code').innerText(), 'x'.repeat(200) + ' …');
+    await long.locator('button.log-cmd').click();
+    assert.equal(await long.locator('pre').innerText(), 'x'.repeat(250));
+    assert.equal(await page.locator('#pnBody .pn-row').nth(1).locator('button.log-cmd').count(), 0);
+    // The rows say where each ran, and that a private chat's command was not kept.
+    assert.deepEqual(await page.locator('#pnBody .pn-row').evaluateAll(l => l.map(r => r.querySelector('code').textContent)),
+      ['echo one …', 'ls -la', '(private chat: command not kept)', 'Sandbox removed, with its files', 'uname -a', 'pwd', 'date', 'x'.repeat(200) + ' …']);
+  } finally { await cleanLog(); }
+});
+
+test('the log filters by where it ran and by chat, and Open chat opens it', async () => {
+  try {
+    const { chat } = await logOf();
+    const options = id => page.locator(`#${id} option`).allInnerTexts();
+    // A choice made as a keyboard user makes it: on the select, which keeps the focus.
+    const choose = async (id, label) => { await page.focus('#' + id); await page.selectOption('#' + id, { label }); };
+    assert.deepEqual([await page.locator('label[for=sbxLogWhere]').innerText(), await page.locator('label[for=sbxLogChat]').innerText()], ['Where', 'Chat']);
+    assert.deepEqual(await options('sbxLogWhere'), ['Everywhere', 'Default', 'Device “Desk”', 'An environment that was deleted', 'Log room']);
+    assert.deepEqual(await options('sbxLogChat'), ['All chats', chat.title, 'The terminal', 'Private chats', 'A chat that was deleted', 'Untitled chat']);
+    const ALL = ['echo one …', 'ls -la', '(private chat: command not kept)', 'Sandbox removed, with its files', 'uname -a', 'pwd', 'date', 'x'.repeat(200) + ' …'];
+    assert.deepEqual(await logRows(), ALL);
+    // The chat: its commands and its device's job. The focus stays on the select.
+    await choose('sbxLogChat', chat.title);
+    assert.deepEqual(await logRows(), ['echo one …', 'uname -a', 'date']);
+    assert.equal(await focusName(), 'sbxLogChat');
+    // Default as well: only the commands of that chat in Default.
+    await choose('sbxLogWhere', 'Default');
+    assert.deepEqual(await logRows(), ['echo one …']);
+    assert.equal(await focusName(), 'sbxLogWhere');
+    await choose('sbxLogChat', 'All chats');
+    assert.deepEqual(await logRows(), ['echo one …', 'ls -la', '(private chat: command not kept)', 'pwd']);
+    await choose('sbxLogWhere', 'Device “Desk”');
+    assert.deepEqual(await logRows(), ['uname -a']);
+    await choose('sbxLogWhere', 'An environment that was deleted');
+    assert.deepEqual(await logRows(), ['date']);
+    await choose('sbxLogChat', 'Private chats');
+    assert.deepEqual(await logRows(), []);
+    assert.equal(await page.locator('#pnBody .log-none').innerText(), 'Nothing in the log for this choice.');
+    await choose('sbxLogWhere', 'Everywhere');
+    await choose('sbxLogChat', 'A chat that was deleted');
+    assert.deepEqual(await logRows(), ['pwd']);
+    await choose('sbxLogChat', 'All chats');
+    assert.deepEqual(await logRows(), ALL);
+    // Open chat is there for the chats of this page only: not for the terminal, a private chat or a deleted chat.
+    const openOf = () => page.locator('#pnBody .pn-row').evaluateAll(l => l.map(r => !![...r.querySelectorAll('button')].find(b => b.textContent === 'Open chat')));
+    assert.deepEqual(await openOf(), [true, false, false, false, true, false, true, true]);
+    await button('Open chat', page.locator('#pnBody .pn-row').first()).click();
+    await page.waitForFunction(() => !document.getElementById('panel').open && !document.getElementById('settings').open);
+    assert.equal(await S(() => window.__sl.current().id), chat.id);
+    await sleep(100);                                 // the browser says a moment later that the dialogs closed
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input');
+    // A chat deleted while the log is open is not opened.
+    await page.click('#newChat');
+    await computer();
+    await button('Activity log', running()).click();
+    await page.locator('#pnBody .pn-row').first().waitFor();
+    await S(id => { const sl = window.__sl; sl.app.chats.splice(sl.app.chats.findIndex(c => c.id === id), 1); sl.saveChats(); sl.renderAll(); }, chat.id);
+    await button('Open chat', page.locator('#pnBody .pn-row').first()).click();
+    await toast(/^This chat was deleted\.$/);
+    assert.deepEqual([await page.evaluate(() => document.getElementById('panel').open), await S(() => window.__sl.app.currentId)], [true, null]);
+  } finally { await cleanLog(); }
+});
+
+// Turning the internet of the default environment on or off makes its sandboxes start over without their files at their
+// next command (the runner makes them again for the changed settings): while any run, Settings asks first and names how
+// many. Without one there is no question, as 'an environment row has its other actions…' pins.
+test('turning the internet of the default environment off asks first while its sandboxes run', async () => {
+  await S(() => { const sl = window.__sl; sl.S.sandbox.internet = true; sl.saveSettings(); });
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-d1' }), RUNNING({ box: 'sbx-d2' }), RUNNING({ box: 'sbx-q', env: 'equiet', net: 'none' })] });
+  const internet = () => S(() => !!window.__sl.S.sandbox.internet);
+  try {
+    await computer();
+    await option('Default', 'Turn internet off');
+    await page.waitForSelector('#confirm[open]');
+    assert.deepEqual(await question(), ['Turn internet off?', 'The 2 sandboxes of the default environment start over at their next command, without their files.', 'Turn internet off']);
+    await page.click('#cfNo');
+    await page.waitForFunction(() => !document.getElementById('confirm').open);
+    await sleep(100);
+    assert.equal(await internet(), true, 'nothing changed');
+    assert.notEqual(await page.locator('#setFootNote').innerText(), 'Saved: Internet in the default environment');
+    assert.equal(await focusName(), 'Options for Default');
+    // Again, and Turn internet off: saved, with Undo, as without the question.
+    await option('Default', 'Turn internet off');
+    await page.waitForSelector('#confirm[open]');
+    await page.click('#cfYes');
+    await rowOf('default').filter({ hasText: 'in memory · no network' }).waitFor();
+    assert.equal(await internet(), false);
+    assert.equal(await page.locator('#setFootNote').innerText(), 'Saved: Internet in the default environment');
+    assert.equal(await focusName(), 'Options for Default');
+    // One sandbox: the question says it in the singular, and Turn internet on asks the same way.
+    await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-d1', net: 'none' })] });
+    await option('Default', 'Turn internet on');
+    await page.waitForSelector('#confirm[open]');
+    assert.deepEqual(await question(), ['Turn internet on?', 'The sandbox of the default environment starts over at its next command, without its files.', 'Turn internet on']);
+    await page.click('#cfYes');
+    await rowOf('default').filter({ hasText: 'in memory · open internet' }).waitFor();
+    assert.equal(await internet(), true);
+  } finally {
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await S(() => { const sl = window.__sl; sl.S.sandbox.internet = true; sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
 test('the terminal of a sandbox of its own says it counts as one of the 3, and its sandbox is listed as the terminal sandbox', async () => {
   await page.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ box: 'sbx-own-terminal', stdout: 'hi\n', stderr: '', exit: 0 }) }));
   try {
