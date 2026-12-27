@@ -9,7 +9,7 @@
 // request (withBytes, after fitRequest) or when the text of one of this message is needed to make it fit.
 import { isStored, sizeOfStored, STAND_IN } from '../core/stored-rules.js';
 import { fetchedFor, heldBlock } from '../core/stored.js';
-import { TEXT_SEND } from '../ui/attachments.js';
+import { TEXT_OVER, TEXT_SEND } from '../ui/attachments.js';
 import { pdfText, storedText } from '../features/mask.js';
 import { runName } from '../features/python.js';
 
@@ -29,21 +29,28 @@ const mb = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.ro
 const inner = t => String(t || '').replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>\s*$/, '');
 const fileText = (name, note, text) => `<file name="${name}" note="${note}">\n${text}\n</file>`;
 // The start and the end of a text, as much as keep characters, with a line in between that says what was left out, and
-// why: the message was too large, or the file is too long (FIT.text).
+// why: the message was too large, or the file is too long (FIT.text). Each part ends where a line does near the cut
+// (else a word): a row, a name or an address cut in two would read wrong, and half of one would go out unmasked under
+// the privacy mask, which knows a value only whole. near: how far it looks, at most a tenth of the part.
+const near = part => Math.min(2000, Math.max(1, Math.floor(part / 10)));
+const endBefore = (t, at, n) => { for (const c of ['\n', ' ']) { const i = t.lastIndexOf(c, at); if (i >= 0 && at - i <= n) return i; } return at; };
+const startAfter = (t, at, n) => { for (const c of ['\n', ' ']) { const i = t.indexOf(c, at - 1); if (i >= 0 && i + 1 - at <= n) return i + 1; } return at; };
 function cut(text, keep, rest, why = 'the message was too large to send whole') {
   if (text.length <= keep) return text;
-  const head = Math.floor(keep * 0.6), tail = Math.max(0, keep - head);
-  return `${text.slice(0, head)}\n\n[… ${(text.length - keep).toLocaleString('en')} characters left out here: ${why}. ${rest}]\n\n${tail ? text.slice(-tail) : ''}`;
+  const h = Math.floor(keep * 0.6), tail = Math.max(0, keep - h);
+  const head = endBefore(text, h, near(h)), from = Math.max(head, tail ? startAfter(text, text.length - tail, near(tail)) : text.length), left = from - head;
+  return `${text.slice(0, head)}\n\n[… ${left.toLocaleString('en')} character${left === 1 ? '' : 's'} left out here: ${why}. ${rest}]\n\n${text.slice(from)}`;
 }
 const join = names => names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
 // An attached text longer than FIT.text, as it goes: its start and its end, and where the whole of it is on the computer
 // when it is there (sandbox/tool.js puts the attached files there; features/python.js runFiles gives it whole). null for
 // any other block: a reference to a file on the Sleutel server (cut once it is back), a file the services cannot read, a
-// web page, a block already cut.
+// web page, a block already cut, and a text at most TEXT_OVER longer (the line that says what was left out would cost
+// about as much as the cut saves).
 function capped(b, computer) {
-  if (!b || !b.fileName || b.web || b.type !== 'text' || typeof b.text !== 'string' || b.text.length <= FIT.text || isStored(b) || WHOLE.has(b) || STAND_IN.test(b.text)) return null;
+  if (!b || !b.fileName || b.web || b.type !== 'text' || typeof b.text !== 'string' || b.text.length <= FIT.text + TEXT_OVER || isStored(b) || WHOLE.has(b) || STAND_IN.test(b.text)) return null;
   const text = inner(b.text);
-  if (text.length <= FIT.text) return null;
+  if (text.length <= FIT.text + TEXT_OVER) return null;
   const there = computer && bytesOf(b) <= ON_COMPUTER ? '/workspace/data/' + runName(b) : '';
   const block = { type: 'text', fileName: b.fileName, text: fileText(b.fileName, there ? 'only part of the file: the whole file is on the computer' : 'only part of the file: it is too long to send whole',
     cut(text, FIT.text, there ? `The whole file is on the computer at ${there}: read the rest there with commands.` : 'Tell the user that only the start and the end of the file were sent.', 'the file is too long to send whole')) };
@@ -57,7 +64,7 @@ function capped(b, computer) {
 // fitted as it was), and the same by kind for mergeSaid. signal stops the fetch of a file kept on the Sleutel server.
 export async function fitRequest(sendChat, { limit = FIT.limit, computer = false, masked = false, signal } = {}) {
   const msgs = sendChat.messages.map(m => Array.isArray(m.content) ? { ...m, content: m.content.slice() } : m);
-  const said = { old: [], text: [], computer: [], part: [], out: [], long: [] };
+  const said = { old: [], text: [], computer: [], part: [], out: [], long: [], blank: [] };
   // Every attached text that is too long to send whole, in every message, whatever the size of the request.
   msgs.forEach((m, mi) => m.role === 'user' && Array.isArray(m.content) && m.content.forEach((b, bi) => {
     const c = capped(b, computer);
@@ -85,8 +92,8 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
     // Only a file of an earlier message is still a reference here: it is not fetched, and the text of a PDF of it is the
     // one this page read before, if any. A text cut for its length is cut again from the whole of it.
     const b = WHOLE.get(it.b) || it.b, name = b.fileName, stored = isStored(b), pdf = (stored ? b.stored.kind : b.type) === 'document';
-    let text = !stored && b.type === 'text' ? inner(b.text) : '';
-    if (pdf) { try { text = stored ? storedText(b) || '' : await pdfText(b); } catch { text = ''; } }
+    let text = !stored && b.type === 'text' ? inner(b.text) : '', noReader = false;
+    if (pdf) { try { text = stored ? storedText(b) || '' : await pdfText(b); } catch (e) { text = ''; noReader = !!(e && e.pdfReader); } }
     text = text && text.replace(/--- page \d+ ---/g, '').trim() ? text : '';
     // Where the file is on the computer, when it is (sandbox/tool.js puts the attached files there, stored ones too): a
     // PDF read as text goes there as "<name>.txt" under the mask, which keeps pictures and files that are no text out.
@@ -110,30 +117,43 @@ export async function fitRequest(sendChat, { limit = FIT.limit, computer = false
         cut(text, room, there ? `The whole file is on the computer at ${there}: read the rest there with commands.` : 'Tell the user that only the start and the end of the file were sent.')) });
       (there ? said.computer : said.part).push(at(it)); continue;
     }
+    // A PDF of which no text could be read here (a scan, or pictures only) goes as nothing: the model and the step say
+    // why, as leaving other files out would not make it go when it is too large by itself. The reader of this device not
+    // loaded (its site not reached) is another reason, which a try later may not have.
+    const why = it.size > limit ? 'the PDF itself is too large to send' : 'the message was too large to send with it';
+    if (pdf && !noReader) {
+      put(it, { type: 'text', fileName: name, text: `[The PDF ${name} (${mb(bytesOf(b))}) is left out: no text could be read from it on this device (a scan, or pictures only), and ${why}.${atComputer}]` });
+      said.blank.push(at(it)); continue;
+    }
+    if (pdf) {
+      put(it, { type: 'text', fileName: name, text: `[The PDF ${name} (${mb(bytesOf(b))}) is left out: the PDF reader of this device could not be loaded to read its text, and ${why}.${atComputer}]` });
+      said.out.push(at(it)); continue;
+    }
     put(it, { type: 'text', fileName: name, text: `[${b.type === 'image' ? 'The picture' : 'The file'} ${name} (${mb(bytesOf(b))}) is left out: the message was too large to send with it.${atComputer}]` });
     said.out.push(at(it));
   }
   return { chat: { ...sendChat, messages: msgs }, size, note: noteOf(said), said };
 }
 
-// What fitRequest changed, by kind ({ old, text, computer, part, out, long }: for each file its name and its place in the
-// request), in the words of the step. long: cut for its length (FIT.text), said with what went in part; a file the size
-// of the request changed again is said once, by what that did.
+// What fitRequest changed, by kind ({ old, text, computer, part, out, long, blank }: for each file its name and its place
+// in the request), in the words of the step. long: cut for its length (FIT.text), said with what went in part; a file the
+// size of the request changed again is said once, by what that did. blank: a PDF left out as no text could be read from it.
 export function noteOf(said) {
   const n = k => (said && said[k]) || [], names = k => n(k).map(x => x.name), one = k => n(k).length === 1;
-  const other = new Set(['old', 'text', 'computer', 'part', 'out'].flatMap(k => n(k).map(x => x.at)));
+  const other = new Set(['old', 'text', 'computer', 'part', 'out', 'blank'].flatMap(k => n(k).map(x => x.at)));
   const part = [...n('part'), ...n('long').filter(x => !other.has(x.at))];
   return [n('old').length ? `${n('old').length} file${one('old') ? '' : 's'} of earlier messages left out` : '',
     n('text').length ? `${join(names('text'))} sent as the text read from ${one('text') ? 'it' : 'them'}` : '',
     n('computer').length ? `${join(names('computer'))} on the computer, with ${one('computer') ? 'its' : 'their'} start and end in the message` : '',
     part.length ? `${join(part.map(x => x.name))} sent in part, ${part.length === 1 ? 'its' : 'their'} start and end` : '',
-    n('out').length ? `${join(names('out'))} left out` : ''].filter(Boolean).join(', ');
+    n('out').length ? `${join(names('out'))} left out` : '',
+    n('blank').length ? `${join(names('blank'))} left out: no text could be read from ${one('blank') ? 'it' : 'them'}` : ''].filter(Boolean).join(', ');
 }
 // A request made to fit more than once (again when the files kept on the Sleutel server are back, again on a 413) says
 // each file once: what the passes changed, joined by the place of each file in the request.
 export function mergeSaid(a, b) {
   const out = {};
-  for (const k of ['old', 'text', 'computer', 'part', 'out', 'long']) {
+  for (const k of ['old', 'text', 'computer', 'part', 'out', 'long', 'blank']) {
     const seen = new Set();
     out[k] = [...((a && a[k]) || []), ...((b && b[k]) || [])].filter(x => !seen.has(x.at) && seen.add(x.at));
   }

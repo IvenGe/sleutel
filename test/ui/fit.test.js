@@ -191,7 +191,8 @@ test('a 6 MB CSV is attached whole and goes as 400,000 characters', async () => 
   const sent = fileBlock(chats()[0], 'data.csv').text, inner = sent.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>$/, '');
   const line = (inner.match(/\n\n\[… [\d,]+ characters left out here: the file is too long to send whole\.[^\]]*\]\n\n/) || [''])[0];
   assert.ok(line, 'the line of what was left out');
-  assert.equal(inner.length - line.length, 400000, 'its start and its end, 400,000 characters in all');
+  // its start and its end, 400,000 characters in all at most: each part ends where a line does, so a little less
+  assert.ok(inner.length - line.length <= 400000 && inner.length - line.length > 398000, `its start and its end, about 400,000 characters in all: ${inner.length - line.length}`);
   assert.ok(inner.startsWith('id,name,amount\n0000000,Row 0000000,000.50') && inner.endsWith(row(222222)), 'its start and its end');
   assert.deepEqual(await steps(), ['Made smaller to send it in one request | data.csv sent in part, its start and end']);
   // the chat keeps it whole: in its block, or as the reference to the file on the Sleutel server once it went there
@@ -207,7 +208,8 @@ test('a PDF over 24 MB is attached and goes as the text read from it', async t =
   const big = Buffer.from(small.replace(/% x+\n/, `% ${'x'.repeat(pad)}\n`).replace(/startxref\n(\d+)/, (_, n) => `startxref\n${+n + pad - 250000}`), 'latin1');
   await ui.page.setInputFiles('#file', { name: 'annual.pdf', mimeType: 'application/pdf', buffer: big });
   await ui.page.waitForFunction(() => /annual\.pdf/.test(document.getElementById('toast').textContent) || !!document.querySelector('#chips .chip'), null, { timeout: 60000 });
-  assert.equal(await toastNow(), 'annual.pdf is 25.0 MB. The AI services take PDFs up to about 24 MB, so it goes as the text read from it on this device.');
+  // (the words since COMPOSER part B: a PDF goes as its text from about 21 MB, and a scan without text cannot go)
+  assert.equal(await toastNow(), 'annual.pdf is 25.0 MB. A PDF over about 21 MB is too large to send as it is, so it goes as the text read from it on this device; a scan without text cannot go.');
   await ui.page.locator('#chips .chip', { hasText: 'annual.pdf' }).waitFor({ timeout: 60000 });
   await ui.say('say: Summarise the annual report.');
   await ui.reply(/Summarise the annual report/, 180000);
@@ -216,4 +218,112 @@ test('a PDF over 24 MB is attached and goes as the text read from it', async t =
   assert.deepEqual(blocks.filter(b => b.type === 'document'), [], 'the PDF itself did not go');
   assert.match(blocks.map(b => b.text || '').join('\n'), /note="text read from the PDF on this device: the PDF itself was too large to send"[\s\S]*the pond budget is 900 euro/);
   assert.deepEqual(await steps(), ['Made smaller to send it in one request | annual.pdf sent as the text read from it']);
+});
+
+/* ================= checked on COMPOSER part B ================= */
+
+// The cut of a long text falls where a line ends (or else a word), never inside a row or an address: half of one would
+// go out unmasked under the privacy mask, which knows a value only whole, and a row cut in two reads as a wrong row.
+test('a long text is cut where a line ends: no row goes in two halves, and the mask sees every address whole', async () => {
+  await fresh({ mask: { on: true } }, 30e6);
+  try {
+    await textCap(50000);
+    const line = i => `Row line ${String(i).padStart(7, '0')} of jan.peeters@example.com`;    // 43 characters and a line end
+    const text = Array.from({ length: 3000 }, (_, i) => line(i)).join('\n');               // the cut at 30,000 falls in an address
+    await attach('rows.txt', 'text/plain', Buffer.from(text));
+    await ui.say('say: Read the rows.');
+    await ui.reply(/Read the rows/);
+    const r = chats().pop(), raw = JSON.stringify(r.body);
+    assert.ok(!raw.includes('jan.peeter'), 'no part of an address goes unmasked: ' + raw.slice(raw.indexOf('jan.peeter') - 40, raw.indexOf('jan.peeter') + 20));
+    const inner = fileBlock(r, 'rows.txt').text.replace(/^<file [^>]*>\n/, '').replace(/\n<\/file>$/, '');
+    const m = /\n\n\[… ([\d,]+) characters left out here: the file is too long to send whole\.[^\]]*\]\n\n/.exec(inner);
+    assert.ok(m, 'the line of what was left out');
+    const kept = [...inner.slice(0, m.index).split('\n'), ...inner.slice(m.index + m[0].length).split('\n')];
+    const masked = kept[0].slice(kept[0].indexOf(' of ') + 4);
+    assert.ok(kept.every(l => /^Row line \d{7} of /.test(l) && l.endsWith(' of ' + masked)), 'every row whole: ' + kept.filter(l => !l.endsWith(' of ' + masked)).slice(0, 3));
+    assert.ok(kept.length * 44 <= 50000 + 44 && kept.length * 44 > 48000, `about 50,000 characters of rows: ${kept.length} rows`);
+    // the line counts the characters of the file left out (the mask makes an address shorter in what is sent)
+    assert.equal(Number(m[1].replace(/,/g, '')), text.length - (kept.length * 44 - 2), 'it counts what was left out');
+    assert.ok(kept[0].startsWith('Row line 0000000') && kept[kept.length - 1].startsWith('Row line 0002999'), 'its start and its end');
+  } finally { await textCap(null); }
+});
+
+// A text a little longer than what one request carries goes whole: the line that would say what was left out costs
+// more than the cut saves.
+test('a text only a little longer than what a request carries goes whole', async () => {
+  await fresh({}, 30e6);
+  await textCap(null);
+  const text = 'x'.repeat(399) + '\n' + lines('Near', 14000).slice(0, 400500 - 400);
+  await ui.page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await attach('near.txt', 'text/plain', Buffer.from(text));
+  assert.doesNotMatch(await toastNow(), /near\.txt has/, 'no word of a part');
+  await ui.say('say: Read it whole.');
+  await ui.reply(/Read it whole/);
+  const sent = fileBlock(chats()[0], 'near.txt').text;
+  assert.ok(sent.includes(text.slice(-200)) && !sent.includes('left out here'), 'whole');
+  assert.deepEqual(await steps(), [], 'nothing said of it');
+});
+
+// A scan has no text that this device can read: a PDF too large to go as it is then goes as nothing, and the model and
+// the step say why (removing other files would not help). The note at attach says that a scan cannot go, and it comes
+// for a PDF as large as Sleutel no longer sends as it is (base64 makes a PDF a third larger in the request).
+test('a scanned PDF too large to send says that no text could be read from it', async t => {
+  await fresh({}, 30e6);
+  const pad = (buf, mb) => {
+    const small = buf.toString('latin1'), size = Math.round(mb * 1024 * 1024);
+    return Buffer.from(small.replace(/% x+\n/, `% ${'x'.repeat(size)}\n`).replace(/startxref\n(\d+)/, (_, n) => `startxref\n${+n + size - 250000}`), 'latin1');
+  };
+  // 22 MB: goes as its text, and says so
+  await ui.page.setInputFiles('#file', { name: 'mid.pdf', mimeType: 'application/pdf', buffer: pad(pdf(['Some text.']), 22) });
+  await ui.page.waitForFunction(() => /mid\.pdf/.test(document.getElementById('toast').textContent), null, { timeout: 60000 });
+  assert.equal(await toastNow(), 'mid.pdf is 22.0 MB. A PDF over about 21 MB is too large to send as it is, so it goes as the text read from it on this device; a scan without text cannot go.');
+  await ui.page.locator('#chips .chip', { hasText: 'mid.pdf' }).waitFor({ timeout: 60000 });
+  await ui.page.click('#chips [aria-label="Remove mid.pdf"]');
+  // 25 MB and no text at all
+  await ui.page.setInputFiles('#file', { name: 'scan.pdf', mimeType: 'application/pdf', buffer: pad(pdf([]), 25) });
+  await ui.page.locator('#chips .chip', { hasText: 'scan.pdf' }).waitFor({ timeout: 60000 });
+  await ui.say('say: Summarise the scan.');
+  await ui.reply(/Summarise the scan/, 180000);
+  if (cdnDown.length) return t.skip('the PDF reader could not be fetched from its CDN: ' + cdnDown[0]);
+  const text = lastBlocks(chats()[0]).map(b => b.text || '').join('\n');
+  assert.match(text, /\[The PDF scan\.pdf \(26\.2 MB\) is left out: no text could be read from it on this device \(a scan, or pictures only\), and the PDF itself is too large to send\.\]/);
+  assert.deepEqual(await steps(), ['Made smaller to send it in one request | scan.pdf left out: no text could be read from it']);
+});
+
+// A text over 20 MB is more than this browser reads whole: its start and its end go, as from any long text, and the
+// model is told that only they were attached. Before, it went as a file the services cannot read: nothing of its text.
+test('a text over 20 MB is attached as its start and its end', async () => {
+  await fresh({}, 30e6);
+  await textCap(null);
+  const text = lines('Huge', 750000);                                                       // about 21.5 MB
+  await attach('huge.log', 'text/plain', Buffer.from(text));
+  assert.equal(await toastNow(), 'huge.log is 21.5 MB of text, more than this device reads whole. Its start and its end are attached, and the model gets those.');
+  await ui.say('say: Read the log.');
+  await ui.reply(/Read the log/, 120000);
+  const sent = fileBlock(chats()[0], 'huge.log').text;
+  assert.match(sent, /^<file name="huge\.log" note="only part of the file: it is too long to read whole on this device">\nHuge line 000000 of the file\./);
+  assert.ok(sent.endsWith('Huge line 749999 of the file.\n</file>'), 'its end');
+  assert.match(sent, /\n\n\[… about [\d.]+ MB left out here: the file is too long to read whole on this device\. Tell the user that only the start and the end of the file were sent\.\]\n\n/);
+  assert.ok(sent.length <= 400000 + 400, 'no more than one request carries of a text: ' + sent.length);
+  assert.ok(!/This is a binary file/.test(sent));
+  assert.deepEqual(await steps(), [], 'it went as it was attached');
+});
+
+// A chat with a PDF over 21 MB in it is over the size the server takes for a chat until the PDF went to the Sleutel
+// server, which it does once the reply is there. Meanwhile it is not called too big to sync: it is not.
+test('a chat with a large PDF on its way to the Sleutel server is not called too big to sync', async () => {
+  await fresh({}, 30e6);
+  await ui.page.evaluate(() => { const t = document.getElementById('toast'); window.__said = []; new MutationObserver(() => { const w = (t.querySelector('.toast-text') || t).textContent; if (w) window.__said.push(w); }).observe(t, { childList: true, characterData: true, subtree: true }); });
+  const small = pdf(['A large report.']).toString('latin1'), pad = 25 * 1024 * 1024;
+  const big = Buffer.from(small.replace(/% x+\n/, `% ${'x'.repeat(pad)}\n`).replace(/startxref\n(\d+)/, (_, n) => `startxref\n${+n + pad - 250000}`), 'latin1');
+  await ui.page.setInputFiles('#file', { name: 'large.pdf', mimeType: 'application/pdf', buffer: big });
+  await ui.page.locator('#chips .chip', { hasText: 'large.pdf' }).waitFor({ timeout: 60000 });
+  await ui.say('say: About the large report.');
+  await ui.reply(/About the large report/, 180000);
+  // the file goes to the server, and the chat then syncs with its reference
+  const done = await ui.page.waitForFunction(() => { const b = window.__sl.current().messages[0].content.find(x => x.fileName === 'large.pdf'); return !!(b && b.stored); }, null, { timeout: 120000 }).then(() => true, () => false);
+  await new Promise(r => setTimeout(r, 4000));
+  const said = await ui.page.evaluate(() => window.__said);
+  assert.ok(!said.some(w => /stays only in this browser/.test(w)), 'not called too big: ' + said.join(' | '));
+  assert.ok(done, 'the PDF went to the Sleutel server');
 });

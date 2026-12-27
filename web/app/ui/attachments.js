@@ -16,11 +16,15 @@ export const readAs = (file, how) => new Promise((ok, no) => { const r = new Fil
 // Any file can be added. Images are shrunk to what the AI services accept, PDFs are sent as documents,
 // Office and OpenDocument files and zip archives are unpacked to text, everything else is read as text when it is text,
 // and otherwise described by name, type and size (the services cannot read arbitrary binary files).
-const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 24 * MB, IMG_BYTES = 3.7 * MB, RUN_BYTES = 20e6, KEPT_MAX = 100e6;
+// MAX_PDF: the largest PDF that goes to the AI services as it is: its base64 is a third larger, and a request holds at most
+// 30 MB (sandbox/fit.js FIT.limit). A larger one goes as the text read from it on this device. MAX_TEXT: the largest text
+// read whole; of a larger one its start and its end are read (textEnds).
+const MB = 1024 * 1024, MAX_FILE = 200 * MB, MAX_TEXT = 20 * MB, MAX_PDF = 21 * MB, IMG_BYTES = 3.7 * MB, RUN_BYTES = 20e6, KEPT_MAX = 100e6;
 // The most of one attached text that one request carries (about 100,000 tokens, so that it fits the usual models): a longer
 // one goes in part, its start and its end (sandbox/fit.js FIT.text), the same in every request; the chat keeps it whole,
-// and with the computer on the whole file is there. A model on this device gets the whole text.
-export const TEXT_SEND = 400000;
+// and with the computer on the whole file is there. A model on this device gets the whole text. A text at most TEXT_OVER
+// longer goes whole all the same: the line that would say what was left out costs about as much as the cut saves.
+export const TEXT_SEND = 400000, TEXT_OVER = 1000;
 // A picture longer than MAX_SIDE on a side is refused by the AI services (Anthropic's limit), and one of more than
 // MAX_AREA pixels cannot be drawn on a canvas in every browser (Safari on iOS draws none larger): either is drawn anew.
 export const MAX_SIDE = 8000, MAX_AREA = 16777216;
@@ -170,7 +174,7 @@ async function readFile(f) {
     // (sandbox/fit.js makes a request that holds it fit, and such a PDF never fits one).
     const url = await readAs(f, 'readAsDataURL');
     return { item: { name, block: withUpId({ type: 'document', fileName: name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }, f.size) },
-      say: f.size > MAX_PDF ? `${name} is ${sizeTxt(f.size)}. The AI services take PDFs up to about 24 MB, so it goes as the text read from it on this device.` : '' };
+      say: f.size > MAX_PDF ? `${name} is ${sizeTxt(f.size)}. A PDF over about ${MAX_PDF / MB} MB is too large to send as it is, so it goes as the text read from it on this device; a scan without text cannot go.` : '' };
   }
   let txt = null, how = '';
   if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|odt|ods|odp|zip|jar|epub)$/.test(ext)) {
@@ -186,10 +190,31 @@ async function readFile(f) {
   if (txt != null) {
     const block = { type: 'text', fileName: name, text: `<file name="${name}"${how ? ' note="text extracted from the original file"' : ''}>\n${txt}\n</file>` };
     return { item: { name, block: withUpId(block, plainSize(block)) },
-      say: txt.length > TEXT_SEND ? `${name} has ${txt.length.toLocaleString('en-US')} characters. The model gets its start and its end, ${TEXT_SEND.toLocaleString('en-US')} characters in all; with the computer on, it can read the whole file there.`
-        : txt.length > 600000 ? `${name} is very long. It may not fit in what the model can read at once.` : '' };
+      say: txt.length > TEXT_SEND + TEXT_OVER ? `${name} has ${txt.length.toLocaleString('en-US')} characters. The model gets its start and its end, ${TEXT_SEND.toLocaleString('en-US')} characters in all; with the computer on, it can read the whole file there.` : '' };
   }
-  // Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
+  if (f.size > MAX_TEXT) { const ends = await textEnds(f, name); if (ends) return ends; }
+  // A text larger than MAX_TEXT is more than this page reads whole: its start and its end are read, as much as one request
+// carries of a text in all (TEXT_SEND), each part cut where a line ends (else a word), with the line that says what was
+// left out between them, as sandbox/fit.js cuts any long text. The chat keeps that part. null when it is no text (a NUL
+// in its start): it then goes as a file the services cannot read.
+async function textEnds(f, name) {
+  const why = 'the file is too long to read whole on this device', rest = 'Tell the user that only the start and the end of the file were sent.';
+  const room = TEXT_SEND - 400, headBytes = Math.floor(room * 0.6), tailBytes = room - headBytes;
+  let head = await readAs(f.slice(0, headBytes), 'readAsText');
+  if (/\u0000/.test(head.slice(0, 8000))) return null;
+  let tail = await readAs(f.slice(f.size - tailBytes), 'readAsText');
+  // the bytes are cut where they are: a character of UTF-8 cut in two at either end goes with the line or word it was in
+  const near = i => i >= 0 && i < 2000;
+  const nl = head.length - 1 - head.lastIndexOf('\n'), sp = head.length - 1 - head.lastIndexOf(' ');
+  head = head.slice(0, head.length - 1 - (near(nl) && head.includes('\n') ? nl : near(sp) && head.includes(' ') ? sp : -1)).replace(/[\r\uFFFD]+$/, '');
+  const tn = tail.indexOf('\n'), ts = tail.indexOf(' ');
+  tail = tail.slice(near(tn) ? tn + 1 : near(ts) ? ts + 1 : 0).replace(/^\uFFFD+/, '');
+  const text = `${head}\n\n[… about ${sizeTxt(f.size - headBytes - tailBytes)} left out here: ${why}. ${rest}]\n\n${tail}`;
+  const block = { type: 'text', fileName: name, text: `<file name="${name}" note="only part of the file: it is too long to read whole on this device">\n${text}\n</file>` };
+  return { item: { name, block: withUpId(block, plainSize(block)) },
+    say: `${name} is ${sizeTxt(f.size)} of text, more than this device reads whole. Its start and its end are attached, and the model gets those.` };
+}
+// Binary file the services can't read (audio, video, programs, HEIC photos, …): send what is known about it. Its
   // bytes stay with this page (keptBytes above) for the sandbox and Python, up to what a command takes along at once.
   // A large one may go to the Sleutel server as it is: the file is handed over for that, to be read when it goes.
   const ref = f.size && f.size <= RUN_BYTES ? keepBytes(new Uint8Array(await readAs(f, 'readAsArrayBuffer'))) : '';
