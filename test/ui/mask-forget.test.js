@@ -22,7 +22,8 @@ before(async () => {
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 
 /* ---- what left the page (as at the top of mask-plan-agents.test.js) ---- */
-const sysOf = r => r.format === 'anthropic' ? r.body.system || '' : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
+// The instructions of a request: a request to Claude for a reply sends them as text blocks with a cache marker (SEND step 4).
+const sysOf = r => r.format === 'anthropic' ? [].concat(r.body.system || []).map(b => typeof b === 'string' ? b : b.text || '').join('\n') : ((r.body.messages || []).find(m => m.role === 'system') || {}).content || r.body.instructions || '';
 // What a request was for. Nothing in a request says so; the first words of its system text tell them apart.
 const kind = r => { const s = sysOf(r); return /^You name conversations/.test(s) ? 'title' : /^You are the router/.test(s) ? 'router' : /^You shorten a chat/.test(s) ? 'summary' : /^List the personal names/.test(s) ? 'names'
   : /You plan work for a chat assistant/.test(s) ? 'plan' : /You are "[^"]+", one of \d+ AI agents/.test(s) ? 'agent' : r.stream ? 'chat' : 'second'; };

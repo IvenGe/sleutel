@@ -12,13 +12,15 @@ import { keepOnServer, withBytes } from '../core/stored.js';
 import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
-import { modelList, modelName } from './models.js';
+import { maxInputOf, modelList, modelName } from './models.js';
 import { apiError, ask, explain, headers, settle } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
+import { TURN_LEAD } from './formats/shared.js';
 import { busyOf, busyWait, pause, PATIENCE, readEvents, silence } from './stream.js';
 import { ownTexts, systemText } from './system.js';
 import { CONTINUE_TEXT } from './cutoff.js';
+import { countBody, smallerFor, tooLongOf, VARIANT } from './too-long.js';
 import { stripV, tailFrom } from './versions.js';
 import { renderProse } from '../ui/markdown.js';
 import { renderList } from '../ui/sidebar.js';
@@ -34,7 +36,8 @@ import { MEMORY_HINT, memoryAfter } from '../features/memory.js';
 import { knowledgeNote } from '../features/kb.js';
 import { readLinks } from '../features/links.js';
 import { startCompare } from '../features/compare.js';
-import { addSpend } from '../features/costs.js';
+import { addSpend, askBudget, overBudget } from '../features/costs.js';
+import { longPrompt } from '../core/prices.js';
 import { sandboxReady } from '../sandbox/api.js';
 import { devicesRead, filesGoTo, fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
@@ -47,6 +50,9 @@ const noModelText = p => PROVIDERS[p] && !PROVIDERS[p].onDevice
 // halfway still has the question, the files that went with it and the reply so far, which then says it was
 // interrupted. Under the privacy mask the reply holds placeholders until it ends: what is kept of it is keptAs.
 const keepSoFar = chat => { if (app.chats.includes(chat)) writeChatsLocal(); };
+// When each chat's last request for a reply was answered, by chat id, in this page only: a service that caches the
+// beginning of a request (Anthropic) is told how long ago that was (ctx.since), as its next request may read it.
+const askedAt = new Map();
 // A reply as it is stored while it is written, by keepSoFar or by any other save meanwhile. Under the privacy mask its
 // texts get the real values in the places of the placeholders, as its end gives them (runAssistant), and lose the start
 // of a placeholder that is still coming.
@@ -77,6 +83,13 @@ export async function submit() {
   // The question waits for an answer: the message is sent as it stands then, unless a reply started meanwhile.
   if (holdsSecret(text)) {
     if (!await mayGoOut(text)) { input.focus(); return; }
+    if (app.streaming || input.value.trim() !== text) return;
+  }
+  // Over the monthly budget (Settings › Usage & costs), Send asks first, at most once a day; a model on this computer
+  // costs nothing and is not asked about. Cancel leaves the message in the box; after the answer it goes as after the
+  // question above. Retry, Continue and the steps of a work plan do not ask.
+  if (!PROVIDERS[S.provider].onDevice && overBudget()) {
+    if (!await askBudget()) { input.focus(); return; }
     if (app.streaming || input.value.trim() !== text) return;
   }
   let chat = current();
@@ -131,8 +144,11 @@ export async function continueReply(chat) {
   saveChats();
   await runAssistant(chat, { ...CONTINUING });
 }
+// A step of a work plan adds no block of memory. Where the instructions keep the hint about memory while a plan runs
+// (a service that caches them, below), the note for the step says so.
+const PLAN_NO_MEMORY = 'Add no ```memory or ```forget block to the result of a step.';
 export async function runAssistant(chat, opts = {}) {
-  let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3, routeSt = null, maskSt = null;
+  let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3, routeSt = null, maskSt = null, sayMask = null;
   const history = chat.messages.slice();
   const msg = { role: 'assistant', content: [{ type: 'text', text: '' }], provider: prov, model, pending: true, unfinished: true, steps: [], sources: [] };
   Object.defineProperty(msg, 'toJSON', { configurable: true, value: () => keptAs(chat, msg) });     // until the end below
@@ -175,6 +191,7 @@ export async function runAssistant(chat, opts = {}) {
   const step = st => { msg.steps.push(st); queue(); return st; };
   const addSource = c => { if (c && /^https?:/i.test(c.url || '') && !msg.sources.some(x => x.url === c.url)) msg.sources.push({ url: c.url, title: c.title || c.url }); };
   const keeper = setInterval(() => keepSoFar(chat), 10000);
+  let largest = 0;                                    // the prompt of the largest request of this reply (reply.usage)
 
   try {
     await readLinks(chat, history, step, queue, controller.signal);
@@ -210,7 +227,8 @@ export async function runAssistant(chat, opts = {}) {
       const st = step({ t: 'route', label: 'Shortening the conversation on your computer', reason: '' });
       try {
         const cut = await shortenHistory(chat, history, controller.signal);
-        if (cut) { sendChat = { ...chat, messages: cut.messages }; st.label = 'Shortened the conversation on your computer'; st.reason = `about ${cut.before.toLocaleString()} → ${cut.after.toLocaleString()} tokens`; S.saved.trimmed = (S.saved.trimmed || 0) + Math.max(0, cut.before - cut.after); saveSettings(); }
+        if (cut && cut.messages) { sendChat = { ...chat, messages: cut.messages }; st.label = 'Shortened the conversation on your computer'; st.reason = `about ${cut.before.toLocaleString()} → ${cut.after.toLocaleString()} tokens`; S.saved.trimmed = (S.saved.trimmed || 0) + Math.max(0, cut.before - cut.after); saveSettings(); }
+        else if (cut && cut.why === 'longer') { st.label = 'Sent in full'; st.reason = 'the notes would not be shorter'; }
         else { st.label = 'Sent as it is'; st.reason = 'too short to shorten'; }
       } catch (e) { if (e.name === 'AbortError') throw e; st.label = 'Sent in full'; st.reason = 'the local model could not shorten it'; }
       st.done = true; queue();
@@ -251,9 +269,14 @@ export async function runAssistant(chat, opts = {}) {
       const held = sendChat.messages.reduce((n, m) => n + (m.content || []).filter(b => b.type === 'text' && /was not sent: the privacy mask/.test(b.text || '')).length, 0);
       // What cannot be masked is said in one line: a connector answers the service directly, dictation went out as sound.
       const dictated = { browser: "your browser's speech service", openai: 'OpenAI' }[(history[history.length - 1] || {}).dictated];
-      st.label = maskLabel(now, note);
-      st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note,
-        conns.length ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
+      // Said again once the instructions are masked too (below), with what is in them by then: what the agents said, the
+      // passages of the project's files, the canvas. Then with the connectors that actually go.
+      sayMask = (now, connectors) => {
+        st.label = maskLabel(now, note);
+        st.reason = [now > before ? `${now - before} new` : '', hadFiles ? 'PDFs read on your device' : '', held ? `${held} file${held === 1 ? '' : 's'} not sent` : '', note,
+          connectors ? 'what your connectors return is not masked' : '', dictated ? `what you dictated went to ${dictated} as sound and was not masked` : ''].filter(Boolean).join(', ');
+      };
+      sayMask(now, conns.length);
       st.done = true; queue();
     }
     // A message too large for one request still goes (sandbox/fit.js): what came with earlier messages is left out first,
@@ -286,14 +309,31 @@ export async function runAssistant(chat, opts = {}) {
     } catch (e) { if (fetchSt) fetchSt.label = 'Could not fetch the attached files from the Sleutel server'; throw e; }
     finally { clearTimeout(slowFetch); if (fetchSt) { fetchSt.done = true; queue(); } }
     const councilNote = S.council.on && !opts.noCouncil ? await runCouncil(chat, sendChat, step, queue, controller.signal) : '';
-    let sys = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
+    const own = systemText(chat, lean, plainText(history[history.length - 1] || { content: [] }));
+    const canvas = chat.canvas && chat.canvas.open ? canvasNote(chat) : '';
+    let sys = own;
     if (councilNote) sys = [sys, councilNote].filter(Boolean).join('\n\n');
     if (opts.planNote) sys = [sys, opts.planNote].filter(Boolean).join('\n\n');
-    if (chat.canvas && chat.canvas.open) sys = [sys, canvasNote(chat)].filter(Boolean).join('\n\n');
+    if (canvas) sys = [sys, canvas].filter(Boolean).join('\n\n');
     const kbNote = await knowledgeNote(chat, history, step, queue, prov, controller.signal); if (kbNote) sys = [sys, kbNote].join('\n\n');
-    if (S.memory.on && !chat.private && !opts.planNote) sys = [sys, MEMORY_HINT].join('\n\n');
+    const memory = S.memory.on && !chat.private && !opts.planNote;
+    if (memory) sys = [sys, MEMORY_HINT].join('\n\n');
     if (S.compare.on && !opts.planNote && !opts.noCompare) startCompare(chat, msg, sendChat, sys, prov, model, controller.signal);
-    if (maskOn(chat, prov)) sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n');
+    // The note for this message: what the agents said, the step of the work plan, the canvas and the passages of the
+    // project's files change with every message. For a service that caches the beginning of a request (a format with
+    // noteApart: Claude) they go with the question, after the person's words (ctx.turn), so that the instructions stay
+    // the same from turn to turn; the others have them in the instructions, as before. Compare gets them so either way.
+    // The hint about memory stays in those instructions while a work plan runs, so that they are the same before, during
+    // and after the plan; that a step adds no block of memory, as before, its note says.
+    let turn = '';
+    if (formatFor(PROVIDERS[prov], { searches: web ? 1 : 0, connectors: conns }).noteApart) {
+      const remember = S.memory.on && !chat.private, step = opts.planNote && remember ? `${opts.planNote}\n${PLAN_NO_MEMORY}` : opts.planNote;
+      const notes = [councilNote, step, canvas, kbNote].filter(Boolean);
+      if (notes.length) turn = [TURN_LEAD, ...notes].join('\n\n');
+      sys = remember ? [own, MEMORY_HINT].join('\n\n') : own;
+    }
+    // Under the mask the note is masked with the question it goes with (ctx.mask); it is counted here, with the instructions.
+    if (maskOn(chat, prov)) { sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n'); if (turn) maskText(chat, turn); }
     // The computers this reply may run commands on, with what the model is told of them and its tool, as they are
     // switched on now (sandbox/tool.js sandboxOffer, masked there under the privacy mask); the reply keeps which.
     const offer = computer ? await sandboxOffer(chat, prov) : null;
@@ -302,8 +342,14 @@ export async function runAssistant(chat, opts = {}) {
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
     const tools = offer ? offer.tools : [];             // the offer says which tools go (sandbox/tool.js offerNow)
+    // The tokens of the reply so far: in, out, and what of the input was read from a cache and written to it (cr, cw),
+    // kept only when there was any. On a model that costs more for a long prompt, the prompt of the largest request is
+    // kept as top when it was that long (core/prices.js longPrompt): in grows by the prompt of each request.
     const reply = { text: t => { msg.content[0].text += t; more(); }, step, repaint: queue, source: addSource,
-      usage: (tin, tout) => { msg.usage.in = tin; msg.usage.out = tout; }, stop: reason => { msg.stopReason = reason; } };
+      usage: (tin, tout, kinds = {}) => {
+        largest = Math.max(largest, tin - msg.usage.in); msg.usage.in = tin; msg.usage.out = tout;
+        for (const k of ['cr', 'cw']) if (kinds[k] > 0) msg.usage[k] = kinds[k]; else delete msg.usage[k];
+      }, stop: reason => { msg.stopReason = reason; } };
     // A reply that can use a paired device sends neither web search nor connectors (design device-control 2.6): both run
     // at the service within the turn, where no question of Sleutel's can stop them, and either can carry what came from
     // the device out, or instructions in. Research mode and the choice of the token-saving router lose it too. A step
@@ -326,22 +372,36 @@ export async function runAssistant(chat, opts = {}) {
       queue();
     }
     const searches = web && !devices.length ? (S.research ? 20 : lean ? 3 : 5) : 0, connectors = devices.length ? [] : conns.map(c => ({ name: c.name, url: c.url, token: c.token }));
+    // The step of the mask counts all that goes out: also a value found only in the instructions, masked above.
+    if (sayMask) { sayMask(maskCount(chat), connectors.length); queue(); }
     await settle(prov);                // Claude: whether and how this site offers it is known before the first call
     const format = formatFor(PROVIDERS[prov], { searches, connectors });
+    // A format that turns out to keep the note in its instructions gets it there (no service of today does).
+    if (turn && !format.noteApart) { sys = [sys, maskOn(chat, prov) ? maskText(chat, turn) : turn].join('\n\n'); turn = ''; }
+    const since = askedAt.has(chat.id) ? Date.now() - askedAt.get(chat.id) : Infinity;
     const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
       // What the model received is noted for the panel of what the chat hides (features/mask.js openMaskPanel), as sent.
-      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, turn, since, searches, connectors, tools, maxTokens: S.maxTokens, reply });
     let wire = startWire();
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     let tries = wire.variants(effort);
     const okKey = `${format.id}:${model}:${effort}`;
-    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true;
+    let vi = Math.min(S.effortOk[okKey] || 0, tries.length - 1), firstRound = true, refits = 0;
     // The request of a round, under the signal of its attempt (below). dog is the watchdog of that attempt: the request is
-    // made smaller on this device after a 413, which is no silence of the service, so it is told before and after.
+    // made smaller on this device after a 413 or a refusal for its length, which is no silence of the service, so it is
+    // told before and after.
+    // A request the service refuses as longer than the model takes, as the service says in a form meant for programs
+    // (chat/too-long.js), goes again made smaller, as after a 413: in the first round, at most twice in a reply. Claude by
+    // as much as count_tokens says it was over the model's context window (max_input_tokens, from the list of models;
+    // where the list did not say, the window is not known), asked with what the refused request held, as it went;
+    // OpenAI and the chat-completions kinds by half. When the count finds it within the window, or nothing more can be
+    // left out, the error stands with the service's words.
     const open = async (signal, dog) => {
       for (;; vi++) {
-        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[vi])), signal });
-        if (res.ok) return res;
+        const body = wire.body(tries[vi]);
+        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(body), signal });
+        if (res.ok) { askedAt.set(chat.id, Date.now()); return res; }
+        const said = res.status === 400 ? await res.clone().json().catch(() => null) : null;
         const err = await apiError(res, prov);
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.
@@ -352,11 +412,32 @@ export async function runAssistant(chat, opts = {}) {
           fitSize = f.size > fitSize / 2 ? 0 : f.size;
           if (f.note) { sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue; }
         }
-        if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !/effort|think|reason|output_config|max_tokens|param|support|unknown|unrecognized|extra|invalid|summary/i.test(err.message)) throw err;
+        const how = firstRound && refits < 2 && !PROVIDERS[prov].onDevice ? tooLongOf(format.id, res.status, said) : '';
+        if (how) {
+          dog.poke();
+          let limit = 0;
+          if (how === 'half') limit = Math.floor(fitSize / 2);
+          else if (fitSize > 0 && maxInputOf(prov, model)) {
+            const counted = await fetch(wire.url + '/count_tokens', { method: 'POST', headers: wire.headers, body: JSON.stringify(countBody(body)), signal })
+              .then(r => r.ok ? r.json() : null).catch(e => { if (controller.signal.aborted) throw e; return null; });
+            limit = smallerFor(fitSize, counted && counted.input_tokens, maxInputOf(prov, model));
+          }
+          dog.poke();
+          if (limit) {
+            const f = await fitRequest(sendChat, { limit, computer: filesThere, masked: masking, signal: controller.signal });
+            dog.poke();
+            // A request that could not be made as small as that goes once more; a refusal of it then stands.
+            if (f.note && f.size < fitSize) {
+              refits = f.size > limit ? 2 : refits + 1; fitSize = f.size;
+              sendChat = f.chat; wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); fitSay(f.said); vi--; continue;
+            }
+          }
+        }
+        if (vi >= tries.length - 1 || (res.status !== 400 && res.status !== 422) || !VARIANT.test(err.message)) throw err;
       }
     };
 
-    msg.usage = { in: 0, out: 0 };
+    msg.usage = { in: 0, out: 0 }; largest = 0;
     // A round whose stream did not end whole costs that round, not the reply: it is asked for again as it was (the same
     // body; the rounds before it stay as they were answered). A busy service (busy: 429, 503, 529) after a wait, at most
     // three times; a lost connection, a stream that ended early or one that went silent (drops) twice more. Both count
@@ -447,10 +528,11 @@ export async function runAssistant(chat, opts = {}) {
     // What else went out on the way (passages of project files, what a command printed, what an agent said) may have
     // been left unread too: then the reply is read for names after all.
     if (msg.masked && !readAll(controller.signal)) msg.masked = false;
-    try { memoryAfter(chat, msg); } catch {}
+    try { memoryAfter(chat, msg, { step: !!opts.planNote }); } catch {}
     // A step still at work when the reply was stopped says so.
     msg.steps.forEach(st => { if (msg.stopped && !st.done && st.t === 'route') st.stopped = true; st.done = true; }); if (!msg.steps.length) delete msg.steps; if (!msg.sources.length) delete msg.sources;
     if (msg.usage && !msg.usage.in && !msg.usage.out) delete msg.usage;
+    if (msg.usage && longPrompt(msg.model) && largest > longPrompt(msg.model)) msg.usage.top = largest;
     if (msg.usage) addSpend(msg.provider || prov, msg.model || model, msg.usage);
     saveChats();
     const stick = nearBottom();
@@ -461,6 +543,21 @@ export async function runAssistant(chat, opts = {}) {
   if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
   emit('reply-done', chat.id);           // last, so that what hears it comes after the rest of the reply
+}
+// The reply m in a chat as the chat holds it now: m itself, or the copy of it that Retry or a switch of versions keeps in
+// the versions of its answer (chat/versions.js stripV keeps the same blocks); null when it is no longer there.
+function replyIn(chat, m) {
+  let found = null;
+  const look = list => {
+    for (const x of Array.isArray(list) ? list : []) {
+      if (found) return;
+      if (!x || typeof x !== 'object') continue;
+      if (x === m || x.content === m.content) { found = x; return; }
+      if (Array.isArray(x.versions)) x.versions.forEach(look);
+    }
+  };
+  look(chat.messages);
+  return found;
 }
 async function nameChat(chat) {
   chat.titled = true;
@@ -480,11 +577,15 @@ async function nameChat(chat) {
     const question = `User message:\n${first}\n\nStart of the reply:\n${reply}\n\nTitle:`;
     const { text, usage } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true });
     if (usage) addSpend(p, small, usage);                    // the name is a request of its own, and costs as one
+    // The name goes on the chat as it is now, found by its id: it may have been deleted meanwhile.
+    const c = app.chats.find(x => x.id === id);
+    // The reply the chat was named after keeps what the name took, for what the chat cost (core/prices.js chatCost). It is
+    // found as the chat holds it now: Retry may have made it an earlier version meanwhile, a copy with the same blocks.
+    const holder = c && usage && (usage.in || usage.out) ? replyIn(c, last) : null;
+    if (holder) holder.titleUsage = { provider: p, model: small, in: usage.in || 0, out: usage.out || 0, ...(usage.cr > 0 ? { cr: usage.cr } : {}), ...(usage.cw > 0 ? { cw: usage.cw } : {}) };
     // The first line of the answer, without the quotes and the full stop around it.
     const t = text.trim().split('\n')[0].trim().replace(/^["'“”]+|["'“”.]+$/g, '').slice(0, 70);
-    // The name goes on the chat as it is now, found by its id: it may have been deleted meanwhile. A name given by hand
-    // while the model was thinking of one is kept.
-    const c = app.chats.find(x => x.id === id);
+    // A name given by hand while the model was thinking of one is kept.
     if (t && c && c.title === was) {
       c.title = unmaskText(c, t); saveChats(); renderList();
       // The bar above the conversation shows the name when this chat is the one on screen; another chat may be open by

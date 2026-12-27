@@ -115,7 +115,9 @@ function outsideOf(chat, msg) {
 // the reply took in content from outside (see outsideOf), when a block is long (more than five lines with text:
 // files/fences.js endBlocks), and when a line to forget is loose (planned).
 const UNDO = new WeakMap();                       // step -> what Undo puts back; for as long as this page is open
-export function memoryAfter(chat, msg) {
+// how.step: the reply is the result of a step of a work plan, which the page asked for and the person did not write: its
+// note asks for no block, and one that comes anyway waits for Remember like a reply that read the web.
+export function memoryAfter(chat, msg, how = {}) {
   const b = (msg.content || []).filter(x => x.type === 'text' && x.text).pop();
   if (!b) return;
   const { text, blocks } = endBlocks(b.text, KINDS);
@@ -125,7 +127,7 @@ export function memoryAfter(chat, msg) {
   const { add, drop } = factsOf(blocks), plan = planned(S.memory.items, add, drop);
   if (!plan.added.length && !plan.dropped.length && !plan.loose.length) return;
   msg.steps = msg.steps || [];
-  const why = outsideOf(chat, msg), ask = why ? '' : blocks.some(x => x.long) ? 'long' : plan.loose.length ? 'loose' : '';
+  const why = (how.step ? 'was a step of a work plan' : '') || outsideOf(chat, msg), ask = why ? '' : blocks.some(x => x.long) ? 'long' : plan.loose.length ? 'loose' : '';
   if (why || ask) {
     const n = plan.added.length, m = plan.dropped.length + plan.loose.length;
     msg.steps.push({ t: 'route', done: true, label: n ? `Wants to remember ${things(n)}${m ? `, forget ${m}` : ''}` : `Wants to forget ${things(m)}`,

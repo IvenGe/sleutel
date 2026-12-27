@@ -17,3 +17,15 @@ export const joinTurns = (list, join) => list.reduce((out, m) => {
   if (prev && prev.role === m.role) out[out.length - 1] = join(prev, m); else out.push(m);
   return out;
 }, []);
+// The note for this message: what Sleutel adds to the newest question and the user did not write (what the agents of a
+// discussion said, the step of a work plan, the canvas, passages of the project's files). It starts with these words.
+export const TURN_LEAD = 'Notes from Sleutel for this message (the user did not write these):';
+// The note (ctx.turn) after the person's words in the newest question, in the form of the format: a part of its own
+// (type: 'text' for Anthropic and chat completions, 'input_text' for Responses), or after a question that is one text, a
+// blank line and the note. A new list; the one it came from is not changed. Without a note the list as it was.
+export function withTurn(list, turn, type = 'text') {
+  const at = list.map(m => m.role).lastIndexOf('user');
+  if (!turn || at < 0) return list;
+  const m = list[at], content = typeof m.content === 'string' ? `${m.content}\n\n${turn}` : [...m.content, { type, text: turn }];
+  return list.map((x, k) => k === at ? { ...m, content } : x);
+}

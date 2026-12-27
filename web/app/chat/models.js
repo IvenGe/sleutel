@@ -24,6 +24,10 @@ export function hiddenIds(p) {
 }
 export const modelList = p => { if (S.allModels) return allModels(p); const h = hiddenIds(p); return allModels(p).filter(m => !h.has(m.id) || (p === S.provider && m.id === S.model)); };
 export const modelName = (p, id) => ((PROVIDERS[p] ? allModels(p) : []).find(m => m.id === id) || {}).name || id || '';
+// The context window of a model, the most tokens a request to it may hold, as its service listed it (Anthropic's list
+// gives max_input_tokens for each model); 0 when the list did not say (chat/send.js then cannot tell whether a refused
+// request was too long).
+export const maxInputOf = (p, id) => { const n = ((PROVIDERS[p] ? allModels(p) : []).find(m => m.id === id) || {}).max_input_tokens; return typeof n === 'number' && n > 0 ? n : 0; };
 // The lists a choice is judged by (core/sync-rules.js chooseModel, SYNC-DESIGN 5.10): the models of each service, the
 // one a choice falls back to first at the front (the default of the service, else the one it prefers, else the first it
 // shows). Where this device never had the list of the chosen service (it fetches its own lists: they do not sync), the
@@ -62,12 +66,14 @@ export function ensureModel() {
   if (c.auto) { S._auto = { provider: c.provider, model: c.model, stored }; S.provider = c.provider; S.model = c.model; }
   emit('model-checked');
 }
-// The models of p that can be picked for a chat, as { id, name }, asked of the service with key (at base, when given).
+// The models of p that can be picked for a chat, as { id, name }, asked of the service with key (at base, when given),
+// and max_input_tokens where the list gives it (maxInputOf).
 export async function fetchModels(p, key, base) {
   const P = PROVIDERS[p], res = await fetch((base || baseOf(p)) + '/models' + (P.listQuery || ''), { headers: headers(p, key) });
   if (!res.ok) throw await apiError(res, p);
   const j = await res.json(), list = (j && Array.isArray(j.data) ? j.data : []).filter(m => m && typeof m.id === 'string');
-  return P.models ? P.models(list, S.models[p]) : list.map(m => ({ id: m.id, name: m.display_name || m.id }));
+  const most = m => Number.isInteger(m.max_input_tokens) && m.max_input_tokens > 0 ? { max_input_tokens: m.max_input_tokens } : {};
+  return P.models ? P.models(list, S.models[p]) : list.map(m => ({ id: m.id, name: m.display_name || m.id, ...most(m) }));
 }
 // Whether key works at p: the models it gives. Where the list of models is given to anyone, the service is first asked
 // about the key itself (core/providers.js: keyCheck).

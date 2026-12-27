@@ -182,3 +182,18 @@ test('a branch takes from its chat only the fields it was given, and its message
   assert.deepStrictEqual(chat.messages[1].images, { k: { data: 'AAAA' } }, 'the chat itself keeps everything');
   setBranchFields(MAIN_FIELDS);
 });
+
+// main.js marks the copies (mark: copied), so that what a branch cost leaves out what was paid for in the chat it came
+// from (core/prices.js chatCost); the price under a copied reply stays.
+test('a branch marks its copied messages with the fields it was given, and only those', async () => {
+  const { branchOf, setBranchFields } = await load();
+  const chat = { id: 'c', title: 'T', messages: [user('q'), reply('a', { usage: { in: 1, out: 1 }, titleUsage: { in: 1, out: 1 } })] };
+  setBranchFields({ keep: [], drop: ['titleUsage'], mark: ['copied'] });
+  const nc = branchOf(chat, 1, 'n', 1);
+  assert.deepStrictEqual(nc.messages, [{ ...user('q'), copied: true }, reply('a', { usage: { in: 1, out: 1 }, copied: true })]);
+  assert.deepStrictEqual(chat.messages[1], reply('a', { usage: { in: 1, out: 1 }, titleUsage: { in: 1, out: 1 } }), 'the chat itself is not marked');
+  assert.deepStrictEqual(branchOf({ id: 'b', title: 'B', messages: nc.messages }, 1, 'm', 2).messages, nc.messages, 'a branch of a branch: still copies');
+  setBranchFields({ keep: [], drop: [] });
+  assert.deepStrictEqual(branchOf(chat, 0, 'n', 1).messages, [user('q')], 'nothing is marked unless it was named');
+  setBranchFields(MAIN_FIELDS);
+});

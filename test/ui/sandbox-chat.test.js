@@ -335,9 +335,11 @@ function claudeBack(b, c, r) {
   assert.equal(a.role, 'assistant');
   assert.deepEqual(a.content.slice(0, 2), [{ type: 'thinking', thinking: THOUGHT, signature: 'sig-test' }, { type: 'text', text: SAID }]);
   assert.deepEqual(uses, c.map((command, i) => ({ type: 'tool_use', id: uses[i].id, name: 'run_command', input: { command } })));
-  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content })) });
+  // the last result carries the cache marker, so that a next round reads all before it from the cache (SEND step 4)
+  assert.deepEqual(got, { role: 'user', content: r.map((content, i) => ({ type: 'tool_result', tool_use_id: uses[i].id, content, ...(i === r.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}) })) });
   assert.ok(uses[0].id && uses[1].id && uses[0].id !== uses[1].id);
-  assert.equal(typeof b.system, 'string');
+  // the instructions as one text block, with a cache marker (SEND step 4)
+  assert.deepEqual(b.system.map(x => [x.type, typeof x.text, x.cache_control]), [['text', 'string', { type: 'ephemeral' }]]);
 }
 const FORMATS = [
   { name: 'OpenAI (chat completions)', use: ['openai', 'gpt-6-sol'], format: 'chat', path: '/openai/v1/chat/completions', tool: chatTool, offered: { type: 'function', function: { name: 'run_command', description: DOES, parameters: TAKES } }, back: chatBack({}) },
@@ -380,8 +382,8 @@ for (const f of FORMATS) test(`${f.name} gets the tool, the hint and the results
 
 // Every request of the pretend model counts 10 tokens in and 5 out, and each of these replies took two requests.
 test('the line under a reply of Claude counts both rounds of the tool loop', { skip }, () => {
-  assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
-  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out');
+  assert.equal(usage.Claude, 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out · under $0.001');
+  assert.equal(usage['Claude with web search'], 'Claude Sonnet 5, medium effort, 20 tokens in, 10 out · under $0.001');
 });
 test('the line under a reply of OpenAI, DeepSeek or a local model counts both rounds as well', { skip }, () => {
   for (const f of FORMATS.slice(0, 4)) assert.match(usage[f.name], /20 tokens in, 10 out/, f.name);

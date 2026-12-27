@@ -746,6 +746,8 @@ const SETTINGS_ROWS = [
   ['tierModels', 'object'], ['tierModels.*', 'value'],
   ['spend', 'object'], ['spend.days', 'object'], ['spend.days.*', 'object'], ['spend.days.*.*', 'object'],
   ['spend.days.*.*.in', 'counter'], ['spend.days.*.*.out', 'counter'], ['spend.days.*.*.n', 'counter'], ['spend.budget', 'value'], ['spend.warned', 'value'],
+  ['spend.days.*.*.cr', 'counter'], ['spend.days.*.*.cw', 'counter'],   // of the input, what was read from a cache and written to it
+  ['spend.asked', 'value'],                                   // the day Send last asked about the budget (features/costs.js)
   ['saved', 'object'], ['saved.*', 'counter'],
   ['allowed', 'set'],                                         // the models Save tokens may use
   ...['theme', 'effort', 'provider', 'model', 'imageModel', 'modelPicked', 'maxTokens', 'autoTitle', 'fileHint', 'saveWeb', 'readLinks', 'webSearch',

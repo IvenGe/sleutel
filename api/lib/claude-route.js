@@ -1,9 +1,10 @@
 'use strict';
 // Claude for everyone who can sign in, with the key of the site (SITE_ANTHROPIC_KEY). The page sends what it would
 // send to api.anthropic.com to /api/anthropic/v1/ instead, and this part passes it on with the key of the site.
-// It holds a secret on behalf of others, so it passes on as little as it can: the two calls the page makes (the
-// list of models and a message), three headers of the caller, a body no larger than the API takes, and of the
-// answer its status, three headers and the body as it comes. Without a key, everything here is "not included".
+// It holds a secret on behalf of others, so it passes on as little as it can: the three calls the page makes (the
+// list of models, a message, and the count of the tokens of a message that Anthropic refused, to see whether it was
+// longer than the model takes), three headers of the caller, a body no larger than the API takes, and of the answer
+// its status, three headers and the body as it comes. Without a key, everything here is "not included".
 // Not here: who may sign in (auth.js) and the guard against other websites (app.js); a call gets here after both.
 
 const UPSTREAM = 'https://api.anthropic.com/v1';
@@ -23,10 +24,11 @@ function failed(res, status, type, message, headers = {}) {
 
 // http, https: what makes the call to Anthropic (node's modules). key: the key of the site (none: Claude is not
 // included). upstream: where Anthropic's API is. maxBody: the most a body may hold. allowed(email): may this person
-// send one more message now? listings(email): may they ask for the list of models once more now? The page asks for
-// that list when it loads, so it is counted apart: it must not use up the messages. log: where failures are told; it
-// never gets a body or the key. connectMs: how long making the connection may take; silentMs: how long the connection
-// may then be silent (a long answer that is not streamed is silent until it is whole).
+// send one more message now? A count of tokens goes by the same checks and counts as a message. listings(email): may
+// they ask for the list of models once more now? The page asks for that list when it loads, so it is counted apart: it
+// must not use up the messages. log: where failures are told; it never gets a body or the key. connectMs: how long
+// making the connection may take; silentMs: how long the connection may then be silent (a long answer that is not
+// streamed is silent until it is whole).
 function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, allowed, listings, log = () => {}, connectMs = 15000, silentMs = 300000 }) {
   if (!key) return { routes: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, /^\/anthropic(?:\/.*)?$/, ({ reply }) => reply(404, { error: 'not included' })]) };
   const cap = Number.isFinite(maxBody) && maxBody > 0 ? maxBody : 100 * 1024 * 1024, base = String(upstream).replace(/\/+$/, '');
@@ -90,6 +92,7 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
   const listing = query => { const q = new URLSearchParams(); for (const k of LISTING) if (query.has(k)) q.set(k, query.get(k)); const s = q.toString(); return s ? '?' + s : ''; };
   return { routes: [
     ['POST', '/anthropic/v1/messages', ctx => pass(ctx, 'POST', '/messages', allowed)],
+    ['POST', '/anthropic/v1/messages/count_tokens', ctx => pass(ctx, 'POST', '/messages/count_tokens', allowed)],
     ['GET', '/anthropic/v1/models', ctx => pass(ctx, 'GET', '/models' + listing(ctx.query), listings)],
   ] };
 }

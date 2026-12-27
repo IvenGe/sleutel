@@ -2,6 +2,7 @@
 import { COST, keyOfModel, PIDS, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
+import { sigOf } from '../core/sync-rules.js';
 import { allModels, modelList } from './models.js';
 import { ask } from './api.js';
 import { WANTS_FILE } from './system.js';
@@ -47,6 +48,12 @@ export async function routeQuestion(history, signal, options) {
 }
 const roughTokens = t => Math.ceil(t.length / 4);
 const REFERS_BACK = /\b(that|this|it|those|above|previous|last|again|dat|dit|deze|die|daar\w*|hier\w*|ervan|erin|bovenstaande|vorige|laatste|opnieuw|het)\b/i;
+// Extreme saving: the earlier conversation goes as notes the local model wrote (chat.brief: { n, text, sig }, the notes on
+// the first n earlier messages, whose lines give sig). The notes are brought up to date while those messages are still the
+// same; once one was edited away, or another version is shown, they are made anew from the whole earlier conversation, so
+// that notes on what is no longer in the chat never go out (notes saved before sig was kept are made anew once).
+// Gives the messages to send in place of the history, or why there are none: null when there is no question to answer,
+// { why: 'short' } when what went before is too short to shorten, { why: 'longer' } when the notes would not be shorter.
 export async function shortenHistory(chat, history, signal) {
   const latest = history[history.length - 1];
   if (!latest || latest.role !== 'user') return null;
@@ -55,19 +62,21 @@ export async function shortenHistory(chat, history, signal) {
   // Keep the last reply word for word when it is short, or when the new message points back at it ("make that a Word file").
   if (prev && prev.role === 'assistant' && answerOf(prev).trim() && (answerOf(prev).length <= 6000 || REFERS_BACK.test(text) || WANTS_FILE.test(text))) { kept = prev; earlier = earlier.slice(0, -1); }
   const line = m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.role === 'user' ? plainText(m) : answerOf(m)).slice(0, 6000)}${m.content.some(b => b.fileName) ? ` [attached: ${m.content.filter(b => b.fileName).map(b => b.fileName).join(', ')}]` : ''}`;
-  const full = earlier.map(line).join('\n');
-  if (full.length < 1600) return null;                                                // too short to be worth a summary
-  const had = chat.brief && chat.brief.text ? chat.brief : null;
+  const lines = earlier.map(line), full = lines.join('\n');
+  if (full.length < 1600) return { why: 'short' };                                    // too short to be worth a summary
+  const sigUpTo = n => sigOf(lines.slice(0, n));
+  const was = chat.brief && chat.brief.text ? chat.brief : null;
+  const had = was && typeof was.sig === 'string' && was.n <= earlier.length && sigUpTo(was.n) === was.sig ? was : null;
   let notes = had ? had.text : '';
   if (!had || had.n < earlier.length) {
-    const fresh = earlier.slice(had ? had.n : 0).map(line).join('\n');
+    const fresh = lines.slice(had ? had.n : 0).join('\n');
     const model = routerModel();
     const question = `${had ? `Summary so far:\n${had.text}\n\nNew messages since then:\n` : 'Conversation:\n'}${fresh}${/qwen/i.test(model) ? ' /no_think' : ''}`;
     notes = (await ask('local', { model, system: BRIEF_PROMPT, text: question, limit: 2500, temperature: 0, signal })).text.trim();
     if (!notes) throw new Error('empty summary');
-    chat.brief = { n: earlier.length, text: notes };
+    chat.brief = { n: earlier.length, text: notes, sig: sigUpTo(earlier.length) };
   }
-  if (notes.length > full.length * 0.8) return null;                                  // the summary saved nothing
+  if (notes.length > full.length * 0.8) return { why: 'longer' };                    // the notes would save nothing
   const head = `Notes on our conversation so far (shortened to save tokens):\n${notes}`;
   // The last reply goes as it is, and what the privacy mask knows of it goes with it: who wrote it, whether it came back
   // under the mask, and the mark of what the local model read of it (features/mask.js), so that it is not read for names

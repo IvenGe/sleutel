@@ -253,7 +253,7 @@ const PAUSED = 'The service paused this reply again after Sleutel had asked it t
 const parts = n => Array.from({ length: n }, (_, i) => 'part' + i).join(' ');
 const shown = () => page.locator('#thread .msg-assistant');
 const atPart3 = () => page.waitForFunction(() => /part3\b/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
-const told = q => { const b = q.body || {}; return typeof b.system === 'string' ? b.system : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || ''; };
+const told = q => { const b = q.body || {}; return typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || ''; };
 
 test('a reply stopped halfway can be continued', async () => {
   app.model.script(q => q.stream && q.said === CONTINUE ? { text: ' and the rest of it.' } : null);
@@ -281,7 +281,8 @@ test('a reply stopped halfway can be continued', async () => {
   assert.equal(sent.length, 1);
   const msgs = sent[0].body.messages;
   assert.deepEqual(msgs.map(m => m.role), ['user', 'assistant', 'user']);
-  assert.deepEqual(msgs.slice(1), [{ role: 'assistant', content: [{ type: 'text', text: partial }] }, { role: 'user', content: [{ type: 'text', text: CONTINUE }] }]);
+  // The question carries the cache marker: the request before it went a moment ago (SEND step 4).
+  assert.deepEqual(msgs.slice(1), [{ role: 'assistant', content: [{ type: 'text', text: partial }] }, { role: 'user', content: [{ type: 'text', text: CONTINUE, cache_control: { type: 'ephemeral' } }] }]);
   // Continue and Retry stand under the last reply only; the reply before it still says it was stopped.
   assert.equal(await shown().count(), 2);
   assert.equal(await shown().first().getByRole('button', { name: 'Continue' }).count(), 0);
@@ -404,6 +405,372 @@ test('a long reply is drawn far fewer times than it has pieces', async () => {
     assert.match(await shown().last().locator('.prose').innerText(), /Sentence number 1249 of a long reply goes on here\./);
     assert.equal((await lastReply()).text, text);
   } finally { await ui.sl(() => { if (window.__parse) window.marked.parse = window.__parse; }); }
+});
+
+/* ---- what it cost ---- */
+// The lines of the menu of the open chat (the title above the conversation): [label, the line under it].
+const menuLines = async () => {
+  await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+  const lines = await page.$$eval('.menu [role^=menuitem]', bs => bs.map(b => { const s = b.querySelector('span'), sub = b.querySelector('.menu-sub'); return [s.firstChild.textContent, sub ? sub.textContent : '']; }));
+  await page.keyboard.press('Escape'); await page.waitForSelector('.menu', { state: 'detached' });
+  return lines;
+};
+const costLine = lines => lines.find(([l]) => l === 'Cost of this chat') || null;
+const today = () => ui.sl(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+
+// Claude Sonnet 5 costs $2 per million tokens in and $10 per million out; Claude Haiku 5.5 $0.10 in.
+test('a reply says what it cost, and the chat menu what the chat cost so far', async () => {
+  app.model.script(q => q.stream ? { text: 'Dear.', usage: { in: 1000000, out: 100000 } }
+    : q.body.model === 'claude-haiku-5-5' ? { text: 'Other.', usage: { in: 1000000, out: 0 } } : null);
+  const n = await go(ANTHROPIC, {}, 'say: Dear.');
+  await ended(n);
+  assert.equal(await shown().last().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 1,000,000 tokens in, 100,000 out · $3.00');
+  let lines = await menuLines();
+  assert.deepEqual(costLine(lines), ['Cost of this chat', '$3.00 so far']);
+  assert.equal(lines[lines.indexOf(costLine(lines)) + 1][0], 'Delete', 'right before Delete');
+  // Retry keeps the first reply as a version: both count.
+  const last = shown().last();
+  await last.hover(); await last.getByRole('button', { name: 'Retry', exact: true }).click();
+  await ended(n);
+  assert.equal(await shown().last().locator('.ver span').innerText(), '2/2');
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$6.00 so far']);
+  // The answer of another model to compare with counts too.
+  await set({ compare: { on: true, models: ['anthropic::claude-haiku-5-5'] } });
+  await ui.say('say: Again.');
+  await ended(n + 2);
+  await page.waitForFunction(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return !!m.compare && m.compare.every(x => !x.busy); }, null, { timeout: 15000 });
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$9.10 so far']);
+  // A chat whose replies cost next to nothing has no such line.
+  await set({ compare: { on: false, models: [] } }); app.model.script(null);
+  await ended(await go(ANTHROPIC, {}, 'say: Cheap.'));
+  assert.equal(await shown().last().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 10 tokens in, 5 out · under $0.001');
+  lines = await menuLines();
+  assert.equal(costLine(lines), null, JSON.stringify(lines));
+});
+
+test('cached input costs what it costs', async () => {
+  waiting.push([A.start({ input_tokens: 100000, cache_read_input_tokens: 900000, output_tokens: 1 }), A.block(0, { type: 'text', text: '' }, A.text('Cached.')), A.end('end_turn', 5)]);
+  await ended(await go(ANTHROPIC));
+  const r = await ui.sl(() => { const c = window.__sl.current(); return c.messages[c.messages.length - 1].usage; });
+  assert.deepEqual(r, { in: 1000000, out: 5, cr: 900000 });
+  // 100,000 at $2, 900,000 read from the cache at $0.20 and 5 out at $10, per million: $0.38 (and not $2.00).
+  assert.equal(await shown().last().locator('.usage').innerText(), 'Claude Sonnet 5, medium effort, 1,000,000 tokens in, 5 out · $0.38');
+  const day = await ui.sl(d => window.__sl.S.spend.days[d]['anthropic::claude-sonnet-5'], await today());
+  assert.ok(day.cr >= 900000, JSON.stringify(day));
+  // Claude Haiku 5.5 costs more for a request over 100K tokens of prompt: the lower price is used, and the line says about.
+  waiting.push([A.start({ input_tokens: 150000, output_tokens: 1 }), A.block(0, { type: 'text', text: '' }, A.text('Long.')), A.end('end_turn', 5)]);
+  await ended(await go(['anthropic', 'claude-haiku-5-5']));
+  assert.equal(await shown().last().locator('.usage').innerText(), 'Claude Haiku 5.5, medium effort, 150,000 tokens in, 5 out · about $0.015');
+});
+
+// The Prices editor shows your own lines, then the default prices; it keeps only lines of your own, so that an old copy of
+// the default table (which it used to save) never stands above a newer default price.
+test('the Prices editor opens with your own lines above the default prices, and keeps only yours', async () => {
+  await ui.sl(() => { window.__sl.S.prices = 'kimi = 0.3 / 9\nopus = 5 / 25'; window.__sl.saveSettings(); });      // opus: a line of the old table
+  try {
+    await ui.sl(() => window.__sl.openCosts());
+    await page.locator('#setUsage .pn-foot').getByRole('button', { name: 'Prices', exact: true }).click();
+    await page.waitForSelector('#editor[open]');
+    const box = page.locator('#editor textarea'), text = await box.inputValue();
+    assert.match(text, /^kimi = 0\.3 \/ 9\n# Your own prices go above this line; the default prices follow\./);
+    assert.match(text, /\nclaude-opus-5-5 = 4 \/ 20 \/ 0\.2\n/);
+    assert.match(await page.locator('#editor').innerText(), /and the price of cached input as a third number if you like/);
+    // A default line that is changed becomes one of yours.
+    await box.fill(text.replace('claude-sonnet-5 = 2 / 10 / 0.2', 'claude-sonnet-5 = 1 / 5'));
+    await page.locator('#editor').getByRole('button', { name: 'Save prices', exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById('editor').open);
+    assert.equal(await ui.sl(() => window.__sl.S.prices), 'kimi = 0.3 / 9\nclaude-sonnet-5 = 1 / 5');
+    await page.waitForSelector('#setUsage .pn-note');
+    assert.ok((await page.$$eval('#setUsage .pn-note', ps => ps.map(p => p.textContent))).includes('Input read from a cache counts at its lower price. A request that broke off counts what its service reported before it did.'));
+    // Nothing of your own left: no prices are kept at all.
+    await page.locator('#setUsage .pn-foot').getByRole('button', { name: 'Prices', exact: true }).click();
+    await page.waitForSelector('#editor[open]');
+    await box.fill(PRICE_LINES((await box.inputValue())));
+    await page.locator('#editor').getByRole('button', { name: 'Save prices', exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById('editor').open);
+    assert.equal(await ui.sl(() => window.__sl.S.prices), undefined);
+    await page.waitForSelector('#setUsage .pn-note');          // Usage & costs is drawn again after a save
+  } finally {
+    await ui.sl(() => { delete window.__sl.S.prices; window.__sl.saveSettings(); });
+    await sleep(200);
+    await page.evaluate(() => { if (document.getElementById('settings').open) document.getElementById('setClose').click(); });
+    await page.waitForFunction(() => !document.getElementById('settings').open);
+  }
+});
+// The text of the Prices editor without the person's own lines: from the line that says where the default prices begin.
+const PRICE_LINES = text => text.slice(text.indexOf('# Your own prices go above this line'));
+
+test('over the budget, Send asks first, once a day', async () => {
+  const d = await today();
+  await ui.sl(day => { const S = window.__sl.S; S.spend = { days: { [day]: { 'anthropic::claude-sonnet-5': { in: 1e6, out: 0, n: 1 } } }, budget: 1 }; window.__sl.saveSettings(); }, d);
+  try {
+    await ui.use(...ANTHROPIC); await page.click('#newChat');
+    const n = await messages(), start = streamed();
+    await page.fill('#input', 'say: Over.'); await page.click('#send');
+    await page.waitForSelector('#confirm[open]');
+    assert.equal(await page.locator('#cfTitle').innerText(), 'Over your budget');
+    assert.equal(await page.locator('#cfText').innerText(), 'This month: $2.00 of your $1.00 budget. Send anyway?');
+    assert.equal(await page.locator('#cfYes').innerText(), 'Send anyway');
+    await page.click('#cfNo');
+    await page.waitForFunction(() => !document.getElementById('confirm').open);
+    assert.equal(await page.inputValue('#input'), 'say: Over.', 'the message stays in the box');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'input');
+    assert.equal(streamed(), start, 'nothing went');
+    assert.equal(await ui.sl(() => window.__sl.S.spend.asked), d);
+    // Asked today: Send goes without a question.
+    await page.click('#send');
+    await ended(n);
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+    assert.equal(streamed(), start + 1);
+    // A model on this computer costs nothing: it is never asked either.
+    await ui.sl(() => { delete window.__sl.S.spend.asked; window.__sl.saveSettings(); });
+    await ui.use('local', 'local-test-model');
+    await ui.say('say: Here.'); await ended(n + 2);
+    assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false);
+  } finally { await ui.sl(() => { window.__sl.S.spend = { days: {}, budget: 0 }; window.__sl.saveSettings(); }); }
+});
+
+// A branch starts with copies of the messages of its chat, which were paid for there: what the branch cost so far is
+// only what it asked itself. The line under a copied reply still says what that reply cost.
+test('a branch has cost nothing until it asks something itself', async () => {
+  app.model.script(q => q.stream ? { text: 'Dear.', usage: { in: 1000000, out: 100000 } } : null);
+  const n = await go(ANTHROPIC, {}, 'say: Dear.');
+  await ended(n);
+  const first = await ui.sl(() => window.__sl.current().id);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$3.00 so far']);
+  const last = shown().last(); await last.hover();
+  await last.getByRole('button', { name: 'Branch from here' }).first().click();
+  await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id && window.__sl.current().branchOf === id, first, { timeout: 10000 });
+  const lines = await menuLines();
+  assert.equal(costLine(lines), null, JSON.stringify(lines));
+  assert.match(await shown().last().locator('.usage').innerText(), / · \$3\.00$/);
+  // A question of its own: that reply counts, the copy not.
+  app.model.script(q => q.stream ? { text: 'Cheaper.', usage: { in: 1000000, out: 0 } } : null);
+  await ui.say('say: Cheaper.'); await ended(2);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$2.00 so far']);
+  // The chat it came from still counts its own reply.
+  await ui.sl(id => window.__sl.openChat(id), first);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$3.00 so far']);
+});
+
+// The chat is named after its first reply in a request of its own, which may still be on its way when Retry is chosen:
+// what the name took stays in what the chat cost, with the first reply, now a version of it.
+test('Retry while the chat is being named keeps what the name cost', async () => {
+  await set({ autoTitle: true });
+  app.model.script(q => q.stream ? { text: 'Dear.', usage: { in: 1000000, out: 0 } } : q.body.model === 'claude-haiku-5-5' ? { text: 'Slow title', usage: { in: 1000000, out: 0 } } : null);
+  let release; const gate = new Promise(r => { release = r; });
+  const naming = async route => { const b = route.request().postDataJSON() || {}; if (!b.stream && b.model === 'claude-haiku-5-5') await gate; return route.fallback(); };
+  await page.route(/\/messages$/, naming);
+  try {
+    const n = await go(ANTHROPIC, {}, 'say: Dear.');
+    await ended(n);
+    const last = shown().last(); await last.hover(); await last.getByRole('button', { name: 'Retry', exact: true }).click();
+    await ended(n);
+    release();
+    await page.waitForFunction(() => window.__sl.current().title === 'Slow title', null, { timeout: 10000 });
+    // Two replies of $2.00 and the name, a million tokens of Claude Haiku 5.5 at $0.10.
+    assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$4.10 so far']);
+  } finally { release(); await page.unroute(/\/messages$/, naming); }
+});
+
+// When a part of what the chat cost is an estimate (a version of Claude without a price of its own, priced by its
+// family), the menu says "about", as the line under that reply does.
+test('the chat menu says about when a part of the total is an estimate', async () => {
+  await ui.use(...ANTHROPIC);
+  await ui.sl(() => {
+    const sl = window.__sl, q = text => ({ role: 'user', content: [{ type: 'text', text }] });
+    const r = (model, usage) => ({ role: 'assistant', provider: 'anthropic', model, content: [{ type: 'text', text: 'Done.' }], usage });
+    const chat = { id: 'rough-total', title: 'Estimate', pinned: false, createdAt: Date.now(), updatedAt: Date.now(),
+      messages: [q('One'), r('claude-sonnet-5', { in: 1000000, out: 0 }), q('Two'), r('claude-sonnet-9', { in: 1000000, out: 0 })] };
+    sl.app.chats = sl.app.chats.filter(c => c.id !== chat.id); sl.app.chats.push(chat); sl.saveChats(); sl.openChat(chat.id);
+  });
+  assert.match(await shown().last().locator('.usage').innerText(), / · about \$3\.00$/);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', 'about $5.00 so far']);
+  await ui.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'rough-total'); c.messages.splice(2); sl.saveChats(); sl.renderAll(); });
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$2.00 so far'], 'nothing priced as an estimate');
+});
+
+// Extreme saving: the local model writes notes on the earlier conversation, and brings them up to date as it grows. Notes
+// that hold a question which was edited away are never sent: they are made anew from the conversation as it is now.
+const ROUTE = { text: '{"model":"claude-sonnet-5","web":false,"reason":"a long text"}' };
+const RIVERS = Array.from({ length: 60 }, (_, i) => `River ${i} runs to the sea and is ${i * 7} km long.`).join(' ');
+test('Extreme saving makes its notes anew after an earlier question was edited', async () => {
+  await ui.use('local', 'local-test-model');
+  const asks = [];
+  app.model.script(q => {
+    if (q.stream) return null;
+    if (/^You are the router/.test(told(q))) return ROUTE;
+    if (/^You shorten a chat conversation/.test(told(q))) { asks.push(q.said); return { text: /kestrel/i.test(q.said) ? 'Notes: rivers, and the kestrel.' : 'Notes: rivers.' }; }
+    return null;
+  });
+  const n = await go(ANTHROPIC, { saveTokens: true, saveExtreme: true, allowed: null }, 'say: ' + RIVERS);
+  await ended(n);
+  await ui.say('say: Tell me about the kestrel.'); await ended(n + 2);
+  await ui.say('say: And the falcon?'); await ended(n + 4);
+  assert.equal(asks.length, 2, 'notes made, then brought up to date');
+  assert.match(asks[0], /^Conversation:\n/);
+  assert.match(asks[1], /^Summary so far:\n[\s\S]*kestrel/);
+  // The second question, which the notes cover, is edited and sent again.
+  const q2 = page.locator('#thread .msg-user').nth(1);
+  await q2.hover(); await q2.getByRole('button', { name: 'Edit message' }).click();
+  await page.locator('.edit-box textarea').fill('say: Tell me about the heron.');
+  const from = app.model.requests.length;
+  await page.locator('.edit-box').getByRole('button', { name: 'Send', exact: true }).click();
+  await page.waitForFunction(() => window.__sl.current().messages.length === 4, null, { timeout: 10000 });
+  await ended(2);
+  assert.equal(asks.length, 3, 'notes again');
+  assert.match(asks[2], /^Conversation:\n/, 'made anew from the conversation as it is now');
+  assert.doesNotMatch(asks[2], /kestrel/i);
+  const sent = app.model.requests.slice(from).filter(r => r.stream);
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(JSON.stringify(sent[0].body), /kestrel/i, 'nothing of the question edited away goes out');
+  assert.match(JSON.stringify(sent[0].body), /heron/);
+  await set({ saveTokens: false, saveExtreme: false });
+});
+
+test('notes that would not be shorter say so', async () => {
+  await ui.use('local', 'local-test-model');
+  app.model.script(q => q.stream ? null : /^You are the router/.test(told(q)) ? ROUTE : /^You shorten a chat conversation/.test(told(q)) ? { text: q.said + ' ' + q.said } : null);
+  const n = await go(ANTHROPIC, { saveTokens: true, saveExtreme: true, allowed: null }, 'say: ' + RIVERS);
+  await ended(n);
+  await ui.say('say: Which is the longest?'); await ended(n + 2);
+  const st = (await lastReply()).steps.find(s => /^Sent (in full|as it is)|^Shortened/.test(s.label));
+  assert.deepEqual(st && [st.label, st.reason], ['Sent in full', 'the notes would not be shorter']);
+  await set({ saveTokens: false, saveExtreme: false });
+});
+
+// The privacy mask counts every private value that goes out, also one found only in what the agents of a discussion
+// said: the step of the mask is written again once the instructions are masked.
+test('the mask counts a name found only in what the agents said', async () => {
+  app.model.script(q => q.stream ? { text: 'Done.' } : /You are "Analyst"/.test(told(q)) ? { text: 'Ask Numonix about it.' } : /You are "/.test(told(q)) ? { text: 'Fine.' } : null);
+  const n = await go(ANTHROPIC, { mask: { on: true, detect: false, words: ['Numonix'] }, council: { on: true, rounds: 1 } }, 'say: Who should we ask?');
+  await ended(n);
+  const st = (await lastReply()).steps.find(s => s.t === 'route' && /^Mask|^Nothing private|^Names not checked/.test(s.label));
+  assert.ok(st, JSON.stringify((await lastReply()).steps));
+  assert.equal(st.label, 'Masked 1 private value');
+  assert.match(st.reason, /^1 new\b/);
+  const final = app.model.requests.filter(r => r.stream).pop();
+  assert.doesNotMatch(JSON.stringify(final.body), /Numonix/, 'the name went out masked');
+});
+
+/* ---- a message longer than the model takes goes again, made smaller ---- */
+// A service that refuses a request for its length, as it says in a form meant for programs, gets it again made smaller,
+// as after a 413: what came with earlier messages is left out first. Claude answers a 400 invalid_request_error, and
+// count_tokens then says how long the request was, against the model's context window from the list of models (here
+// 1,000,000 tokens); OpenAI and the chat-completions kinds say context_length_exceeded in error.code, and the request
+// goes at half its size. The refusals and the counts come from the pretend models (test/mock/server.js).
+const lines = (word, n) => Array.from({ length: n }, (_, i) => `${word} line ${String(i).padStart(6, '0')} of the file.`).join('\n');
+async function attach(name, text) { await page.setInputFiles('#file', { name, mimeType: 'text/plain', buffer: Buffer.from(text) }); await page.locator('#chips .chip', { hasText: name }).waitFor(); }
+const routeSteps = r => r.steps.filter(st => st.t === 'route').map(st => [st.label, st.reason]);
+const counts = from => app.model.requests.slice(from).filter(r => r.format === 'count');
+const chatsFrom = from => app.model.requests.slice(from).filter(r => r.stream);
+const TOO_LONG = 'prompt is too long: 1500000 tokens > 1000000 maximum';
+test('a message too long for the model goes again, made smaller, and the reply comes', async () => {
+  for (const [model, kind] of [[ANTHROPIC, 'anthropic'], [OPENAI, 'chat']]) {
+    await ui.use(...model); await set({}); await page.click('#newChat');
+    await attach('first.txt', lines('First', 3000));                                  // about 100 kB
+    const n = await messages();
+    await ui.say('say: Keep the first file.'); await ended(n);
+    let from = app.model.requests.length, refused = 0;
+    app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && !refused++ ? { tooLong: 1500000 } : null);
+    await ui.say('say: And the second one.'); await ended(n + 2);
+    const [first, second, ...more] = chatsFrom(from);
+    assert.equal(more.length, 0, kind);
+    assert.equal(first.format, kind);
+    assert.ok(JSON.stringify(first.body).includes('First line 002999'), `${kind}: the first request held the earlier file`);
+    if (kind === 'anthropic') {
+      // Counted once, with what the refused request held, as it went.
+      const [c, ...again] = counts(from);
+      assert.equal(again.length, 0, 'one count');
+      assert.deepEqual(Object.keys(c.body).sort(), ['messages', 'model', 'system', 'tools'].filter(k => k in first.body));
+      assert.deepEqual([c.body.model, c.body.system, c.body.messages], [first.body.model, first.body.system, first.body.messages]);
+      assert.equal(c.headers['anthropic-version'], first.headers['anthropic-version']);
+    } else assert.equal(counts(from).length, 0, 'no count');
+    assert.ok(JSON.stringify(second.body).length < JSON.stringify(first.body).length / 2, `${kind}: the second request is smaller`);
+    assert.ok(!JSON.stringify(second.body).includes('First line 002999'), `${kind}: without the earlier file`);
+    assert.match(JSON.stringify(second.body), /first\.txt \(\d+ kB\), attached to an earlier message, is left out of this request to keep it small enough to send\./);
+    const r = await lastReply();
+    assert.deepEqual([r.text, r.error], ['And the second one.', ''], kind);
+    assert.deepEqual(routeSteps(r), [['Made smaller to send it in one request', '1 file of earlier messages left out']], kind);
+    assert.equal(await shown().last().locator('.msg-error').count(), 0, kind);
+    // The chat keeps the file as it was attached.
+    assert.ok(await ui.sl(() => JSON.stringify(window.__sl.current().messages[0]).includes('First line 002999')), kind);
+    app.model.script(null);
+  }
+});
+
+test('a message that stays too long is made smaller twice in a reply, then the refusal stands', async () => {
+  await ui.use(...ANTHROPIC); await set({}); await page.click('#newChat');
+  await attach('first.txt', lines('First', 3000));
+  const n = await messages();
+  await ui.say('say: Keep the first file.'); await ended(n);
+  const from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream ? { tooLong: 1500000 } : null);
+  await attach('notes.txt', lines('Notes', 3000));
+  await ui.say('say: Read my notes.'); await ended(n + 2);
+  const sent = chatsFrom(from).map(r => JSON.stringify(r.body).length);
+  assert.equal(sent.length, 3, 'the request, and twice made smaller');
+  assert.ok(sent[1] < sent[0] && sent[2] < sent[1], `each one smaller: ${sent}`);
+  assert.equal(counts(from).length, 2, 'a count for each refusal it answered');
+  const r = await lastReply();
+  assert.equal(r.error, TOO_LONG);
+  assert.deepEqual(routeSteps(r), [['Made smaller to send it in one request', '1 file of earlier messages left out, notes.txt sent in part, its start and end']]);
+  app.model.script(null);
+});
+
+test('under the privacy mask the count and the smaller request go masked, as the first one did', async () => {
+  await ui.use(...ANTHROPIC); await set({ mask: { on: true, detect: false, words: ['Numonix'] } }); await page.click('#newChat');
+  await attach('first.txt', lines('Numonix', 3000));
+  const n = await messages();
+  await ui.say('say: Keep the file of Numonix.'); await ended(n);
+  const from = app.model.requests.length; let refused = 0;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && !refused++ ? { tooLong: 1500000 } : null);
+  await ui.say('say: What does Numonix make?'); await ended(n + 2);
+  const [first, second] = chatsFrom(from), [c] = counts(from);
+  assert.ok(first && second && c, 'a request, a count, a smaller request');
+  assert.deepEqual(c.body.messages, first.body.messages, 'the count holds what the first request held, as it went');
+  for (const r of [first, c, second]) assert.doesNotMatch(JSON.stringify(r.body), /Numonix/, 'masked');
+  assert.match(JSON.stringify(first.body), /⟦/, 'with the placeholders of the mask');
+  assert.deepEqual(routeSteps(await lastReply()).filter(([label]) => /^Made smaller/.test(label)), [['Made smaller to send it in one request', '1 file of earlier messages left out']]);
+  app.model.script(null);
+});
+
+test('a 400 that is not about the length stands', async () => {
+  const retryOf = async () => { const reply = shown().last(); await reply.hover(); return reply.locator('.msg-actions button', { hasText: 'Retry' }).count(); };
+  // Claude: the count is within the window, so the refusal was about something else. Its words stand, with Retry.
+  const WORDS = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  let from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1200 } : r.stream ? { error: { status: 400, type: 'invalid_request_error', message: WORDS } } : null);
+  await ended(await go(ANTHROPIC, {}, 'say: Hello.'));
+  let r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length], [1, 1], 'one request, one count');
+  assert.equal(r.error, WORDS);
+  assert.deepEqual(routeSteps(r), []);
+  assert.equal(await shown().last().locator('.msg-error').innerText(), WORDS);
+  assert.equal(await retryOf(), 1);
+  // Claude, too long, with nothing that can be left out: counted, and its words stand.
+  from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream ? { tooLong: 1500000 } : null);
+  await ended(await go(ANTHROPIC, {}, 'say: A short question.'));
+  r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 1, TOO_LONG, []]);
+  // A 400 whose words name a parameter goes the road of the simpler forms of a request, and nothing is counted.
+  from = app.model.requests.length;
+  app.model.script(r => r.format === 'count' ? { count: 1500000 } : r.stream && r.body.output_config ? { error: { status: 400, type: 'invalid_request_error', message: 'output_config: Extra inputs are not permitted' } } : null);
+  await ended(await go(ANTHROPIC, { effortOk: {} }, 'say: Plain, please.'));
+  r = await lastReply();
+  assert.deepEqual([r.text, r.error, counts(from).length], ['Plain, please.', '', 0]);
+  assert.ok(chatsFrom(from).length >= 2 && !chatsFrom(from).pop().body.output_config, 'the plainest form went');
+  await set({ effortOk: {} });
+  // OpenAI: a 400 without the code says nothing of the length, also when its words do. Nothing is counted or sent again.
+  const SAID = "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens.";
+  from = app.model.requests.length;
+  app.model.script(r => r.stream ? { error: { status: 400, type: 'invalid_request_error', code: 'invalid_request_error', message: SAID } } : null);
+  await ended(await go(OPENAI, {}, 'say: Hello.'));
+  r = await lastReply();
+  assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, SAID, []]);
+  assert.equal(await retryOf(), 1);
+  app.model.script(null);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

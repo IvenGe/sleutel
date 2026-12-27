@@ -12,7 +12,7 @@
    "provider": "anthropic",
    "model": "claude-sonnet-5",
    "steps": [{"t":"think","text":"First, the plan.","done":true}],
-   "usage": {"in":127,"out":12},
+   "usage": {"in":127,"out":12,"cr":100,"cw":20},
    "effort": "medium",
    "stopReason": "end_turn"
   }

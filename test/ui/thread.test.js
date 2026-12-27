@@ -53,7 +53,7 @@ test('the buttons under a question and under a reply, left to right', async () =
     'button.act | text=Retry',
     'button.act.msg-del | title=Delete this reply | label=Delete reply',
   ]);
-  assert.match(row.at(-1), /^span\.usage \| text=Claude [^,]+, (\w+ effort, )?10 tokens in, 5 out$/);
+  assert.match(row.at(-1), /^span\.usage \| text=Claude [^,]+, (\w+ effort, )?10 tokens in, 5 out · under \$0\.001$/);
 
   // A later question can be branched from; only the last reply can be tried again.
   await ui.say('say: Second answer.');
@@ -157,7 +157,7 @@ test('what stands under a reply, top to bottom, and the switch between versions'
     ['button.act', 'button.act', 'button.act', 'span.ver 2/2']);
   const row1 = await contents(r1.locator('.msg-actions'));
   assert.equal(row1[0], 'span.ver | text=2/2');
-  assert.match(row1.at(-1), /^span\.usage \| text=Claude Haiku 5\.5, 12 tokens in, 34 out$/);
+  assert.match(row1.at(-1), /^span\.usage \| text=Claude Haiku 5\.5, 12 tokens in, 34 out · under \$0\.001$/);
   assert.deepEqual(await r1.locator('.ver button').evaluateAll(bs => bs.map(b => `${b.getAttribute('aria-label')} ${b.disabled ? 'off' : 'on'}`)), ['Previous version on', 'Next version off']);
   // A step of a work plan cannot be edited; the last reply, which the router sent to the local model, can go to the cloud model.
   assert.equal(await q2.getAttribute('class'), 'msg msg-user is-step');

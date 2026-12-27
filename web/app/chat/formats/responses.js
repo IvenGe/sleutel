@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand } from './shared.js';
+import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the parts of both in their order.
 const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
@@ -10,6 +10,9 @@ const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !
   : { role: 'user', content: m.content.filter(b => b.type !== 'text' || b.text.trim()).map(b => b.type === 'text' ? { type: 'input_text', text: b.text }
       : b.type === 'image' ? { type: 'input_image', image_url: dataUrl(b.source) }
       : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
+
+// Of the input of a response, what was read from the cache.
+const cachedIn = u => (u && u.input_tokens_details && u.input_tokens_details.cached_tokens) || 0;
 
 // The effort that was asked with a summary of the thinking, then without the summary, then a lower effort, then none.
 function variants(effort) {
@@ -24,10 +27,11 @@ function start(ctx) {
   if (ctx.searches) tools.push({ type: 'web_search' });
   ctx.connectors.forEach(c => tools.push({ type: 'mcp', server_label: c.name, server_url: c.url, require_approval: 'never', ...(c.token ? { authorization: c.token } : {}) }));
   ctx.tools.forEach(t => tools.push({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
-  const body = { model: ctx.model, stream: true, store: false, input: ctx.mask(inputOf(ctx.messages)), tools, ...(ctx.system ? { instructions: ctx.system } : {}) };
+  const body = { model: ctx.model, stream: true, store: false, input: ctx.mask(withTurn(inputOf(ctx.messages), ctx.turn, 'input_text')), tools, ...(ctx.system ? { instructions: ctx.system } : {}) };
   const byId = {};                                   // the id of an output item -> its step
   let wanted = [];                                   // the function calls of this round: { call_id, name, arguments, st }
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
+  let readDone = 0, roundRead = 0;                   // of the input, what was read from the cache, the same way
   let ended = false;                                 // the response of this round said it is done (completed, or incomplete and why)
   return {
     url: ctx.base + '/responses', headers: ctx.headers, variants,
@@ -51,8 +55,8 @@ function start(ctx) {
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
         ended = true;
-        const r = ev.response || {}, u = r.usage || {}; roundIn = u.input_tokens || 0; roundOut = u.output_tokens || 0;
-        reply.usage(inDone + roundIn, outDone + roundOut);
+        const r = ev.response || {}, u = r.usage || {}; roundIn = u.input_tokens || 0; roundOut = u.output_tokens || 0; roundRead = cachedIn(u);
+        reply.usage(inDone + roundIn, outDone + roundOut, readDone + roundRead > 0 ? { cr: readDone + roundRead } : {});
         if (t === 'response.incomplete') reply.stop((r.incomplete_details && r.incomplete_details.reason) === 'max_output_tokens' ? 'max_tokens' : 'refusal');
       }
       else if (t === 'response.failed') throw new Error(ev.response?.error?.message || 'The reply failed.');
@@ -69,11 +73,11 @@ function start(ctx) {
       body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),
         ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
         ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: results[k] })));
-      wanted = []; inDone += roundIn; outDone += roundOut; roundIn = roundOut = 0; ended = false;
+      wanted = []; inDone += roundIn; outDone += roundOut; readDone += roundRead; roundIn = roundOut = roundRead = 0; ended = false;
     },
     paused: () => false,
     resume() {},
-    rewind() { wanted = []; roundIn = roundOut = 0; ended = false; },
+    rewind() { wanted = []; roundIn = roundOut = roundRead = 0; ended = false; },
   };
 }
 
@@ -84,10 +88,11 @@ function ask(q) {
     body: { model: q.model, store: false, input: asked, instructions: q.system,
       ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_output_tokens: q.limit } : {}) },
     read(j) {
-      const u = j.usage || {}, parts = (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []);
-      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0 } };
+      const u = j.usage || {}, parts = (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []), cr = cachedIn(u);
+      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0, ...(cr > 0 ? { cr } : {}) } };
     },
   };
 }
 
-export const responses = { id: 'responses', start, ask };
+// noteApart: false, the note for this message goes in the instructions (index.js); given as ctx.turn, it goes with the question.
+export const responses = { id: 'responses', start, ask, noteApart: false };

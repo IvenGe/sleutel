@@ -1,6 +1,9 @@
-// Costs: what the replies have cost, per model and per day, and what the scheduled tasks cost on the server.
+// Costs: what the replies have cost, per model and per day, and what the scheduled tasks cost on the server; what a chat
+// cost so far, in its menu; and the monthly budget, which Send asks about once this month is over it.
 import { el } from '../core/dom.js';
+import { I } from '../core/icons.js';
 import { PROVIDERS } from '../core/providers.js';
+import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -10,53 +13,28 @@ import { modelName } from '../chat/models.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 
-const PRICE_DEFAULT = `# Price per million tokens in dollars. The first line whose name appears in the model name is used.
-# name = input / output
-opus = 5 / 25
-sonnet = 3 / 15
-haiku = 1 / 5
-claude = 3 / 15
-gemini-4-neon = 3 / 15
-gemini-4-hydrogen = 1.5 / 7.5
-gemini-4 = 4 / 20
-flash-lite = 0.3 / 2.5
-gemini = 0.83 / 4.13
-kimi = 0.25 / 8.8
-nano = 0.05 / 0.4
-mini = 0.25 / 2
-luna = 0.25 / 2
-gpt = 1.25 / 10
-deepseek-v4-pro = 0.55 / 2.2
-deepseek = 0.28 / 0.42`;
 if (!S.spend || typeof S.spend !== 'object' || !S.spend.days) S.spend = { days: {}, budget: 0 };
-// The price of a model: from the prices the person wrote if they did, else the price its service lists for it (OpenRouter),
-// else from the prices above. A model of a service the person added by its address costs nothing unless a line names it.
-// It comes as [in, out, how]; how says where it came from, for the line under the model in the table: 'free' (on this
-// computer), 'yours', 'listed', 'default' (also a line of the person's that the default prices have as well), 'none'
-// (an added AI without a line) or 'guess' (a model no line names).
-const fromTable = (table, model) => { for (const line of String(table).split('\n')) { const x = line.match(/^\s*([^#=]+?)\s*=\s*([\d.]+)\s*\/\s*([\d.]+)/); if (x && String(model || '').toLowerCase().includes(x[1].toLowerCase())) return [+x[2], +x[3]]; } return null; };
-function priceOf(prov, model) {
-  if (prov === 'local') return [0, 0, 'free'];
-  const listed = ((S.models && S.models[prov]) || []).find(m => m && m.id === model && Array.isArray(m.price)), dflt = fromTable(PRICE_DEFAULT, model);
-  const yours = S.prices ? fromTable(S.prices, model) : null;
-  if (yours) return [...yours, dflt && dflt[0] === yours[0] && dflt[1] === yours[1] ? 'default' : 'yours'];
-  if (listed) return [...listed.price, 'listed'];
-  if (dflt && !S.prices) return [...dflt, 'default'];
-  return PROVIDERS[prov] && PROVIDERS[prov].own ? [0, 0, 'none'] : [2, 10, 'guess'];
-}
+// The price of a model (core/prices.js): from the prices the person wrote, else the price its service lists for it
+// (OpenRouter), else from the default prices, by version first and family second. [in, out, how, cached]: how is what the
+// line under the model in the table says.
+const priceOf = (prov, model) => pricedAs(prov, model, S.prices, S.models);
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const costOf = (k, r) => { const c = k.indexOf('::'), [pi, po] = priceOf(k.slice(0, c), k.slice(c + 2)); return r.in / 1e6 * pi + r.out / 1e6 * po; };
+// What the tokens of a model (k: 'provider::model') cost: r is { in, out, n } with cr and cw, the input read from a cache
+// and written to it, where there was any; a record of before has neither and counts as input that was not cached.
+const costOf = (k, r) => { const c = k.indexOf('::'); return priced(k.slice(0, c), k.slice(c + 2), r, S.prices, S.models); };
 // What scheduled tasks spent, as the server counted it: no page is open while they run. days were paid with a key
 // of the user and count like the page's own, in the totals and against the budget; siteDays were paid with the key
 // of the site, so they are shown apart and stay out of both. Kept apart from S.spend, which the devices add to.
 let server = { days: {}, siteDays: {} };
 const DAY = /^\d{4}-\d\d-\d\d$/, count = v => (Number.isFinite(v) && v > 0 ? v : 0);
+// Adds cr and cw of u to a record, each only above 0: a record without a cache stays { in, out, n }.
+const withKinds = (r, u) => { for (const x of ['cr', 'cw']) if (count(u[x]) > 0) r[x] = (r[x] || 0) + count(u[x]); return r; };
 // The days of the ledger as the server sent them, without what makes no sense to add up.
 function cleanDays(days) {
   const out = {};
   for (const [d, rows] of Object.entries(days && typeof days === 'object' ? days : {})) {
     if (!DAY.test(d) || !rows || typeof rows !== 'object') continue;
-    for (const [k, r] of Object.entries(rows)) if (k.includes('::') && r && typeof r === 'object') (out[d] || (out[d] = {}))[k] = { in: count(r.in), out: count(r.out), n: count(r.n) };
+    for (const [k, r] of Object.entries(rows)) if (k.includes('::') && r && typeof r === 'object') (out[d] || (out[d] = {}))[k] = withKinds({ in: count(r.in), out: count(r.out), n: count(r.n) }, r);
   }
   return out;
 }
@@ -64,13 +42,12 @@ const spendOn = (days, d) => Object.entries(days[d] || {}).reduce((n, [k, r]) =>
 const monthOf = (days, m) => Object.keys(days).filter(d => d.startsWith(m)).reduce((n, d) => n + spendOn(days, d), 0);
 const daySpend = d => spendOn(S.spend.days, d) + spendOn(server.days, d);
 const monthSpend = (m = dayKey().slice(0, 7)) => monthOf(S.spend.days, m) + monthOf(server.days, m);
-const money = v => '$' + (v < 0.995 ? v.toFixed(v < 0.1 ? 3 : 2) : v < 100 ? v.toFixed(2) : Math.round(v));
 // The line under a model in the table: the service that ran it and the price this overview used for it.
 function priceLine(prov, model) {
   const [pin, pout, how] = priceOf(prov, model), service = (PROVIDERS[prov] || {}).name || 'A removed service';
   if (how === 'free') return 'On your computer · free';
   if (how === 'none') return `${service} · no price set, add a line under Prices`;
-  const used = { yours: 'your price', listed: `${service}'s price`, default: 'default price', guess: 'a guess (add a line under Prices)' }[how];
+  const used = { yours: 'your price', listed: `${service}'s price`, default: 'default price', family: 'default price of its family, an estimate', guess: 'a guess (add a line under Prices)' }[how];
   return `${service} · $${pin.toFixed(2)} / $${pout.toFixed(2)} per million, ${used}`;
 }
 // The first cell of a row: the model by name, and under it the line above, so that the same model of two services reads
@@ -87,10 +64,30 @@ function checkBudget() {
   if (!(S.spend.budget > 0) || S.spend.warned === d || monthSpend() <= S.spend.budget) return false;
   S.spend.warned = d; toast(`You passed your monthly budget of ${money(S.spend.budget)} (now ${money(monthSpend())}).`); return true;
 }
+// Whether Send asks before a message goes: there is a budget, this month's costs are over it, and it did not ask today.
+export const overBudget = () => S.spend.budget > 0 && monthSpend() > S.spend.budget && S.spend.asked !== dayKey();
+// The question of Send (chat/send.js submit). Either answer counts as asked for today. Gives whether to send.
+export async function askBudget() {
+  const month = monthSpend(), budget = S.spend.budget;
+  const yes = await confirmDialog('Over your budget', `This month: ${money(month)} of your ${money(budget)} budget. Send anyway?`, 'Send anyway');
+  S.spend.asked = dayKey(); saveSettings();
+  return yes;
+}
+// What a chat cost so far, as a line of its menu (main.js setChatMenu): it opens Usage & costs. No line while the chat
+// cost less than $0.001, so the menu of a chat that cost nothing worth saying stays as it was. When a part of it is an
+// estimate, as the line under such a reply says, the menu says "about" too.
+export function costEntry(c) {
+  const { sum: v, rough } = chatTotal(c, S.prices, S.models);
+  return v >= 0.001 ? { label: 'Cost of this chat', sub: `${priceText(v, rough)} so far`, icon: I.coin, dialog: true, run: openCosts } : null;
+}
+// The line between the person's own prices and the default ones in the Prices editor.
+const PRICES_BELOW = '# Your own prices go above this line; the default prices follow. Only your own lines are saved: a default line you change becomes one of them.';
+// Counts what a request took, on the day it was made: its input (with what of it was read from a cache and written to
+// it, kept only when there was any) and its output.
 export function addSpend(prov, model, u) {
   if (!u || (!u.in && !u.out) || !prov) return;
   const d = dayKey(), k = `${prov}::${model || '?'}`, day = S.spend.days[d] || (S.spend.days[d] = {}), r = day[k] || (day[k] = { in: 0, out: 0, n: 0 });
-  r.in += u.in || 0; r.out += u.out || 0; r.n++;
+  r.in += u.in || 0; r.out += u.out || 0; withKinds(r, u); r.n++;
   const keys = Object.keys(S.spend.days).sort(); if (keys.length > 400) keys.slice(0, keys.length - 400).forEach(x => delete S.spend.days[x]);
   checkBudget();
   saveSettings();
@@ -127,7 +124,7 @@ function paintCosts(body) {
     const days = Array.from({ length: 30 }, (_, k) => dayKey(Date.now() - (29 - k) * 86400e3)), vals = days.map(daySpend), top = Math.max(...vals, 0.0001);
     const h = el('p', 'pn-note'); h.textContent = 'Last 30 days'; body.appendChild(h);
     const bars = el('div', 'bars'); days.forEach((d, k) => { const i = el('i'); i.style.height = (vals[k] / top * 100).toFixed(1) + '%'; i.title = `${d}: ${money(vals[k])}`; bars.appendChild(i); }); body.appendChild(bars);
-    const rows = {}; [S.spend.days, server.days].forEach(days => Object.keys(days).filter(d => d.startsWith(m)).forEach(d => Object.entries(days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += r.in; x.out += r.out; x.n += r.n; })));
+    const rows = {}; [S.spend.days, server.days].forEach(days => Object.keys(days).filter(d => d.startsWith(m)).forEach(d => Object.entries(days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += count(r.in); x.out += count(r.out); x.n += count(r.n); withKinds(x, r); })));
     const tb = el('table', 'pn-table'); tb.innerHTML = '<tr><th>Model, this month</th><th>Requests</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr>';
     Object.entries(rows).sort((a, b) => costOf(b[0], b[1]) - costOf(a[0], a[1])).forEach(([k, r]) => {
       const tr = el('tr'); tr.appendChild(modelCell(k));
@@ -140,15 +137,18 @@ function paintCosts(body) {
     const runs = site.reduce((n, [, r]) => n + r.n, 0), siteCost = site.reduce((n, [k, r]) => n + costOf(k, r), 0);
     const note = el('p', 'pn-note'); note.style.marginTop = '10px'; note.textContent = 'Counted on your devices, and on the server for scheduled tasks, from the tokens each service reports, with the prices shown per model (change them under Prices). These are estimates: your invoice from each service is what counts. Web searches, images and speech are not included.'
       + (tasks > 0 ? ` Scheduled tasks cost ${money(tasks)} of this month.` : ''); body.appendChild(note);
+    const cache = el('p', 'pn-note'); cache.textContent = 'Input read from a cache counts at its lower price. A request that broke off counts what its service reported before it did.'; body.appendChild(cache);
     if (runs) { const p = el('p', 'pn-note'); p.textContent = `Scheduled tasks also asked a model ${runs} time${runs === 1 ? '' : 's'} this month with the API key of this Sleutel server, about ${money(siteCost)}. Whoever runs the server pays for that, so it is not in your costs or your budget.`; body.appendChild(p); }
     const foot = el('div', 'pn-foot');
     foot.append(pbtn(S.spend.budget ? `Budget: ${money(S.spend.budget)}` : 'Set a monthly budget', () => openEditor({ title: 'Monthly budget', saveLabel: 'Save', values: { budget: S.spend.budget ? String(S.spend.budget) : '' },
-        fields: [{ id: 'budget', label: 'Budget per month in dollars', placeholder: '20', help: 'You get a warning when you pass it. Leave empty for no budget.' }],
-        onSave: v => { const n = parseFloat(String(v.budget).replace(',', '.')); S.spend.budget = n > 0 ? n : 0; delete S.spend.warned; saveSettings(); setTimeout(openCosts); } })),
-      pbtn('Prices', () => openEditor({ title: 'Prices per million tokens', saveLabel: 'Save prices', values: { prices: S.prices || PRICE_DEFAULT },
-        fields: [{ id: 'prices', label: 'One line per model name: name = input / output', type: 'textarea', help: 'Check the current prices on the pricing page of each service. The first matching line wins, so put specific names first. ' +
+        fields: [{ id: 'budget', label: 'Budget per month in dollars', placeholder: '20', help: 'Send asks you first once this month\'s costs are over it, at most once a day. Leave empty for no budget.' }],
+        onSave: v => { const n = parseFloat(String(v.budget).replace(',', '.')); S.spend.budget = n > 0 ? n : 0; delete S.spend.warned; delete S.spend.asked; saveSettings(); setTimeout(openCosts); } })),
+      // The editor opens with the person's own lines, then the default prices under a line that says so; what is saved is
+      // the person's lines alone, so that a copy of the default prices never stands above a price that comes later.
+      pbtn('Prices', () => openEditor({ title: 'Prices per million tokens', saveLabel: 'Save prices', values: { prices: [ownLines(S.prices), PRICES_BELOW, PRICE_DEFAULT].filter(Boolean).join('\n') },
+        fields: [{ id: 'prices', label: 'One line per model name: name = input / output, and the price of cached input as a third number if you like', type: 'textarea', help: 'Check the current prices on the pricing page of each service. The first matching line wins, so put specific names first. ' +
           'Your lines win over the price a service lists (OpenRouter).' }],
-        onSave: v => { S.prices = v.prices.trim() || ''; if (S.prices === PRICE_DEFAULT) delete S.prices; saveSettings(); setTimeout(openCosts); } })),
+        onSave: v => { const mine = ownLines(v.prices); if (mine) S.prices = mine; else delete S.prices; saveSettings(); setTimeout(openCosts); } })),
       pbtn('Reset', async () => {
         if (!(await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset'))) return;
         // The server's count of the scheduled tasks goes first: if it stayed, the costs would come back at the next look.

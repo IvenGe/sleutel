@@ -83,10 +83,12 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
         if (app.currentId === now.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); }
       } finally { if (--left === 0) release(); }
     };
-    askOnce(chat, sendChat, c.prov, c.model, sys, signal, 8000)
+    // What the answer took is kept on its card (usage), for what the chat cost (core/prices.js chatCost).
+    const tally = { n: 0, in: 0, out: 0 }, usage = () => tally.in || tally.out ? { usage: { in: tally.in, out: tally.out, ...(tally.cr ? { cr: tally.cr } : {}), ...(tally.cw ? { cw: tally.cw } : {}) } } : {};
+    askOnce(chat, sendChat, c.prov, c.model, sys, signal, 8000, tally)
       // An answer of a service under the mask came back with placeholders, like the reply (features/mask.js cameMasked);
       // one of the local model did not, and is read for names once it is chosen. With the mask off it gets no mark.
-      .then(t => { const text = stripMemory(unmaskText(chat, t)); done({ text, ...(maskOn(chat, c.prov) ? { masked: readAll(signal) } : {}), ...(text ? {} : { error: 'No answer came back.' }) }); })
+      .then(t => { const text = stripMemory(unmaskText(chat, t)); done({ text, ...usage(), ...(maskOn(chat, c.prov) ? { masked: readAll(signal) } : {}), ...(text ? {} : { error: 'No answer came back.' }) }); })
       .catch(e => done({ error: e.name === 'AbortError' ? 'Stopped.' : explain(e, c.prov) }));
   });
 }
@@ -119,8 +121,8 @@ export function compareEl(chat, m) {
 // For the parts after the row of buttons under a reply (a list that main.js gives to ui/message.js).
 export const comparePart = ({ chat, m }) => m.compare && m.compare.length ? compareEl(chat, m) : null;
 // The answer in card k becomes the reply, and the reply takes its place among the cards: as an answer to choose again,
-// or, when it was none (it failed, or came back empty), as what happened to it. Done on the chat as it is now, which
-// may be a new copy since the cards were drawn.
+// or, when it was none (it failed, or came back empty), as what happened to it. What each took goes with it (usage), so
+// the chat costs what it did. Done on the chat as it is now, which may be a new copy since the cards were drawn.
 function pickCompare(chat0, m0, k) {
   if (app.streaming) { toast('Wait until the reply is finished'); return; }
   const chat = app.chats.find(x => x.id === chat0.id), at = chat0.messages.indexOf(m0), m = chat && chat.messages[at];
@@ -130,9 +132,10 @@ function pickCompare(chat0, m0, k) {
   // answer that has the mark already or came back under the mask. Otherwise there is nothing to keep.
   const marks = S.mask.on || m.masked !== undefined || c.masked !== undefined || cameMasked(m), text = answerOf(m);
   const old = { id: uid(), prov: m.provider || S.provider, model: m.model, text, ...(marks ? { masked: cameMasked(m) } : {}),
-    ...(text.trim() && !m.error ? {} : { text: '', error: m.error || (m.stopped ? 'Stopped.' : 'No answer came back.') }) };
+    ...(text.trim() && !m.error ? {} : { text: '', error: m.error || (m.stopped ? 'Stopped.' : 'No answer came back.') }), ...(m.usage ? { usage: m.usage } : {}) };
   m.content = [{ type: 'text', text: c.text }]; m.provider = c.prov; m.model = c.model; if (marks) m.masked = !!c.masked; else delete m.masked;
   delete m.usage; delete m.stopReason; delete m.error; delete m.stopped; delete m.reasoning; delete m.effort;
+  if (c.usage) m.usage = c.usage;
   m.compare[k] = old; chat.updatedAt = Date.now(); saveChats(); renderThread(); toast(`Continuing with ${modelName(c.prov, c.model)}`);
   // The button is gone with the card it was in: the keyboard goes on from the card drawn in its place, on its Use this
   // answer (the reply before, to choose again; not a button of a code block in it), or else from the buttons of the reply;

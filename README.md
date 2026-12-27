@@ -114,7 +114,7 @@ requires a valid Cloudflare Access token. Write requests must also send
 | `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
 | `GET /api/v2/trash`, `POST /api/v2/trash/fetch`, `POST /api/v2/trash/drop` | The trash of deleted chats: the list (newest first), the chats named to restore (one is put back with an upload on its delete's revision), and Delete for good (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `GET /api/kb` | Knowledge base (project files) |
-| `POST /api/anthropic/v1/messages`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
+| `POST /api/anthropic/v1/messages`, `POST /api/anthropic/v1/messages/count_tokens`, `GET /api/anthropic/v1/models` | Claude with the key of the site, for everyone who can sign in (404 `not included` without `SITE_ANTHROPIC_KEY`; see [Claude included](#claude-included)) |
 | `POST /api/fetch` | Server-side web page fetch for the model (60/min per user, blocks private addresses) |
 | `GET/PUT /api/tasks`, `POST /api/tasks/:id/run` | Scheduled prompts (hourly/daily/weekdays/weekend, time-zone aware). They run on the server and append the answer to a chat; the server keeps the last ten runs of each task (when, how long, tokens, why it failed); a run that fails on 429, a 5xx, a time-out or no connection is asked once more five minutes later, and a run cut off by a restart runs once more, unless the task's next time came while the server was down: that run is asked in its place. |
 | `GET/DELETE /api/spend` | What scheduled tasks used: tokens per day, service and model, kept on the server because no page is open when they run. `days` is what the user's own keys paid, `siteDays` what `SITE_ANTHROPIC_KEY` paid. Usage & costs adds `days` to the page's own count and to the budget, and shows `siteDays` apart; its Reset clears this as well. |
@@ -601,12 +601,14 @@ What that means:
   is set) uses that key, and what they ask Claude is paid from the account of the key. Claude works in the page
   without a key, and Settings says that a key is included for everyone on the site. Scheduled tasks of people
   without a key of their own use it too.
-- The key stays on the server. The API passes on two calls only, the list of models and a message
-  (`/api/anthropic/v1/models` and `/api/anthropic/v1/messages`), and of what the browser sends only the body and
-  three headers (`content-type`, `anthropic-version`, `anthropic-beta`): cookies and the token of Cloudflare Access
-  stay on the server. An answer is passed on as it comes. Per person at most `SITE_ANTHROPIC_PER_MINUTE` messages
-  a minute go through (default 60). The list of models, which the page asks for each time it loads, has a limit of
-  its own (30 a minute) and does not use those up.
+- The key stays on the server. The API passes on three calls only, the list of models, a message, and the count of
+  the tokens of a message that Claude refused, to see whether it was longer than the model takes
+  (`/api/anthropic/v1/models`, `/api/anthropic/v1/messages` and `/api/anthropic/v1/messages/count_tokens`), and of
+  what the browser sends only the body and three headers (`content-type`, `anthropic-version`, `anthropic-beta`):
+  cookies and the token of Cloudflare Access stay on the server. An answer is passed on as it comes. Per person at
+  most `SITE_ANTHROPIC_PER_MINUTE` messages a minute go through (default 60); a count counts as a message. The list
+  of models, which the page asks for each time it loads, has a limit of its own (30 a minute) and does not use those
+  up.
 - Somebody who saves a key of their own in Settings uses that key, and their calls go from the browser straight to
   `api.anthropic.com`, not through the site.
 

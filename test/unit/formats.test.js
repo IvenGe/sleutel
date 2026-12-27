@@ -62,7 +62,7 @@ test('the three formats have the same members, and so have their wires and their
   const { FORMATS, PROVIDERS } = await loadAll();
   assert.deepEqual(Object.keys(FORMATS), ['anthropic', 'responses', 'chat']);
   for (const [name, format] of Object.entries(FORMATS)) {
-    assert.deepEqual(Object.keys(format), ['id', 'start', 'ask'], name);
+    assert.deepEqual(Object.keys(format), ['id', 'start', 'ask', 'noteApart'], name);
     assert.equal(format.id, name);
     const { wire } = began(format, speaker(PROVIDERS, name));
     assert.deepEqual(Object.keys(wire).sort(), ['answer', 'body', 'calls', 'complete', 'headers', 'paused', 'read', 'resume', 'rewind', 'url', 'variants'], name);
@@ -170,7 +170,8 @@ test('anthropic: the body of a request, in every form', async () => {
   const adaptive = { type: 'adaptive', display: 'summarized' };
   assert.deepEqual(tries.map(v => v.fields), [{ thinking: adaptive, output_config: { effort: 'max' }, max_tokens: 56192 }, { thinking: adaptive, output_config: { effort: 'high' }, max_tokens: 24192 },
     { output_config: { effort: 'high' }, max_tokens: 8192 }, { max_tokens: 8192 }]);
-  same(wire.body(tries[0]), { model: 'model-1', stream: true, system: 'Be brief.',
+  // Changed on purpose with SEND (step 4, prompt caching): the instructions go as a text block with a cache marker.
+  same(wire.body(tries[0]), { model: 'model-1', stream: true, system: [{ type: 'text', text: 'Be brief.', cache_control: { type: 'ephemeral' } }],
     tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }, { type: 'mcp_toolset', mcp_server_name: 'github' }, { type: 'mcp_toolset', mcp_server_name: 'notes' },
       { name: 'run_command', description: 'Runs a command.', input_schema: RUN.parameters }],
     mcp_servers: [{ type: 'url', url: 'https://mcp.test/mcp', name: 'github', authorization_token: 'secret' }, { type: 'url', url: 'https://notes.test/mcp', name: 'notes' }],
@@ -220,6 +221,118 @@ test('responses: the body of a request, in every form', async () => {
       { type: 'mcp', server_label: 'notes', server_url: 'https://notes.test/mcp', require_approval: 'never' }, { type: 'function', name: 'run_command', description: 'Runs a command.', parameters: RUN.parameters }],
     instructions: 'Be brief.', reasoning: { effort: 'xhigh', summary: 'auto' } });
   same(began(FORMATS.responses, PROVIDERS.openai, { searches: 5 }).wire.body(tries[3]), { model: 'model-1', stream: true, store: false, input: [{ role: 'user', content: [{ type: 'input_text', text: 'Hello' }] }], tools: [{ type: 'web_search' }] });
+});
+
+// Prompt caching for Claude (SEND step 4). The beginning of a request that stays the same is read from the service's
+// cache up to where it is marked: the instructions (with the tools before them) always, and the conversation up to the
+// newest message within a reply that runs more rounds, or when the chat's previous request is less than the life of a
+// cache entry ago (ctx.since). The marks are put on copies; nothing else gets one, and a question asks with none.
+const marks = body => { const n = []; JSON.stringify(body, (k, v) => { if (k === 'cache_control') n.push(v); return v; }); return n; };
+const markedBlocks = body => (body.messages || []).flatMap((m, i) => (Array.isArray(m.content) ? m.content : []).map((b, k) => [i, k, b]).filter(([, , b]) => b.cache_control));
+test('anthropic: the system and the last block carry a cache marker', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const { CACHE_LIFE } = await load('chat/formats/anthropic.js');
+  const { TURN_LEAD } = await load('chat/formats/shared.js');
+  const EPH = { type: 'ephemeral' };
+  assert.equal(CACHE_LIFE, 5 * 60 * 1000);
+  const talk = [user('One'), said('Yes.'), user(IMAGE, 'Two')];
+  const at = (over = {}) => began(FORMATS.anthropic, PROVIDERS.anthropic, { messages: talk, system: 'Be brief.', ...over });
+  // The instructions go as one text block with its marker, always; the conversation of a chat that was quiet (or of a
+  // first message) has none.
+  for (const since of [undefined, Infinity, CACHE_LIFE, CACHE_LIFE + 1]) {
+    const body = at(since === undefined ? {} : { since }).first();
+    same(body.system, [{ type: 'text', text: 'Be brief.', cache_control: EPH }]);
+    assert.deepEqual(markedBlocks(body), [], String(since));
+  }
+  // A chat that sent a request a moment ago: the last block of the newest question has one too, and no other block.
+  const warm = at({ since: 1000 }), body = warm.first();
+  same(body.messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Yes.' }] },
+    { role: 'user', content: [{ type: 'image', source: IMAGE.source }, { type: 'text', text: 'Two', cache_control: EPH }] }]);
+  assert.equal(marks(body).length, 2);
+  // With the note for this message: the marker on the block before it, and the note last, so that the next turn (whose
+  // question no longer carries this note) starts with all that was marked.
+  const turn = TURN_LEAD + '\n\nDo only step 2 now.';
+  const noted = at({ since: 1000, turn }).first();
+  same(noted.messages[2].content, [{ type: 'image', source: IMAGE.source }, { type: 'text', text: 'Two', cache_control: EPH }, { type: 'text', text: turn }]);
+  assert.equal(marks(noted).length, 2);
+  // A round of tools: the marker goes on the last result, and the question loses it; the body sent before keeps its own.
+  const tools = at({ since: 1000, turn, tools: [RUN] });
+  const one = tools.first();
+  feed(tools.wire, A.start(), A.block(0, { type: 'thinking', thinking: '' }, A.think('Hm.'), A.sign('sig-1')), A.block(1, { type: 'text', text: '' }),
+    A.block(2, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')),
+    A.block(3, { type: 'tool_use', id: 'toolu_2', name: 'run_command', input: {} }, A.json('{"command":"echo b"}')), A.end('tool_use', 9));
+  tools.wire.answer(tools.wire.calls(), ['a', 'b'], tools.seen.text);
+  const two = tools.first();
+  same(two.messages[2].content, [{ type: 'image', source: IMAGE.source }, { type: 'text', text: 'Two' }, { type: 'text', text: turn }]);
+  same(two.messages[4], { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'b', cache_control: EPH }] });
+  assert.deepEqual(markedBlocks(two).map(([i, k]) => [i, k]), [[4, 1]]);
+  assert.deepEqual(markedBlocks(one).map(([i, k]) => [i, k]), [[2, 1]], 'the body of the first round is as it was sent');
+  // A later round marks the newest message also in a chat that was quiet before: the next round reads it.
+  const quiet = at({ tools: [RUN] });
+  assert.deepEqual(markedBlocks(quiet.first()), []);
+  feed(quiet.wire, A.start(), A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')), A.end('tool_use', 3));
+  quiet.wire.answer(quiet.wire.calls(), ['a'], '');
+  assert.deepEqual(markedBlocks(quiet.first()).map(([i, k, b]) => [i, k, b.type]), [[4, 0, 'tool_result']]);
+  // A turn that paused: the work so far goes as the model's turn, and the marker on the user message before it.
+  const paused = began(FORMATS.anthropic, PROVIDERS.anthropic, { searches: 5, system: 'Be brief.' });
+  feed(paused.wire, A.start(), A.block(0, { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} }, A.json('{"query":"rivers"}')), A.block(1, { type: 'text', text: '' }, A.text('Part one. ')), A.end('pause_turn', 5));
+  paused.wire.resume();
+  const carried = paused.first();
+  same(carried.messages, [{ role: 'user', content: [{ type: 'text', text: 'Hello', cache_control: EPH }] },
+    { role: 'assistant', content: [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'rivers' } }, { type: 'text', text: 'Part one. ' }] }]);
+  // Files only (a PDF without a word): the marker on the document.
+  same(began(FORMATS.anthropic, PROVIDERS.anthropic, { messages: [user(PDF)], since: 0 }).first().messages, [{ role: 'user', content: [{ type: 'document', source: PDF.source, cache_control: EPH }] }]);
+  // No system: no marker for it, and no system at all.
+  assert.equal('system' in began(FORMATS.anthropic, PROVIDERS.anthropic, { since: 0 }).first(), false);
+  // Never on thinking, a call or an empty text, and never more than two (the service takes four).
+  for (const b of [body, noted, one, two, carried]) {
+    assert.ok(marks(b).length <= 2);
+    for (const m of b.messages) for (const x of m.content) if (x.cache_control) { assert.notEqual(m.role, 'assistant'); assert.ok(!['thinking', 'tool_use', 'server_tool_use'].includes(x.type) && !(x.type === 'text' && !x.text)); }
+  }
+  // A question asks with none, and the other formats send none.
+  const question = FORMATS.anthropic.ask({ provider: PROVIDERS.anthropic, base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', messages: talk, room: 30 });
+  assert.deepEqual(marks(question.body), []);
+  assert.equal(question.body.system, 'Do it.');
+  for (const name of ['responses', 'chat']) assert.deepEqual(marks(began(FORMATS[name], speaker(PROVIDERS, name), { messages: talk, system: 'Be brief.', since: 0, turn, tools: [RUN] }).first()), [], name);
+});
+
+// The note for this message (what the agents said, the step of a work plan, the canvas, passages of the project's
+// files) changes with every message. A format gets it as ctx.turn and puts it after the person's words in the newest
+// question, so that the instructions stay the same from turn to turn; an earlier question never carries one.
+// chat/send.js gives it so to the formats with noteApart (Anthropic) and puts it in the instructions for the others.
+test('every format puts the note for this message after the person\'s words', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const { TURN_LEAD } = await load('chat/formats/shared.js');
+  const turn = TURN_LEAD + '\n\nThe agents said: yes.';
+  assert.deepEqual(Object.values(FORMATS).map(f => [f.id, f.noteApart]), [['anthropic', true], ['responses', false], ['chat', false]]);
+  const at = (name, messages) => { let got = null; const b = began(FORMATS[name], speaker(PROVIDERS, name), { messages, turn, mask: part => { got = JSON.parse(JSON.stringify(part)); return part; } }); return { body: b.first(), got }; };
+  const plain = [user('One'), said('Yes.'), user('Two')], withFile = [user('One'), said('Yes.'), user(IMAGE, 'Two')];
+  const a = at('anthropic', plain), r = at('responses', plain), c = at('chat', plain), cf = at('chat', withFile);
+  same(a.body.messages, [{ role: 'user', content: [{ type: 'text', text: 'One' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Yes.' }] },
+    { role: 'user', content: [{ type: 'text', text: 'Two' }, { type: 'text', text: turn }] }]);
+  same(r.body.input, [{ role: 'user', content: [{ type: 'input_text', text: 'One' }] }, { role: 'assistant', content: [{ type: 'output_text', text: 'Yes.' }] },
+    { role: 'user', content: [{ type: 'input_text', text: 'Two' }, { type: 'input_text', text: turn }] }]);
+  same(c.body.messages, [{ role: 'user', content: 'One' }, { role: 'assistant', content: 'Yes.' }, { role: 'user', content: 'Two\n\n' + turn }]);
+  same(cf.body.messages[2], { role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, { type: 'text', text: 'Two' }, { type: 'text', text: turn }] });
+  // The note goes through the mask with the conversation, so what the model received (the mask panel) shows it as sent.
+  for (const x of [a, r, c, cf]) assert.match(JSON.stringify(x.got), /The agents said: yes\./);
+  // The pretend models read what the person said, not the note.
+  for (const [name, x] of [['anthropic', a], ['responses', r], ['chat', c], ['chat', cf]]) assert.equal(mock.FORMATS[name].read(x.body).said, 'Two', name);
+  // Without a note nothing changes; the messages of the chat are never changed.
+  const talk = JSON.parse(JSON.stringify(plain));
+  for (const name of ['anthropic', 'responses', 'chat']) {
+    const b = began(FORMATS[name], speaker(PROVIDERS, name), { messages: talk, turn });
+    assert.deepEqual(talk, plain, name);
+    assert.equal(JSON.stringify(began(FORMATS[name], speaker(PROVIDERS, name), { messages: talk, turn: '' }).first()), JSON.stringify(began(FORMATS[name], speaker(PROVIDERS, name), { messages: talk }).first()), name);
+    // The note is on the newest question alone.
+    assert.equal(JSON.stringify(b.first()).split('The agents said: yes.').length - 1, 1, name);
+  }
+});
+
+test('the mock knows the lead of the note for this message', async () => {
+  const { TURN_LEAD } = await load('chat/formats/shared.js');
+  assert.equal(mock.TURN_LEAD, TURN_LEAD);
+  assert.equal(TURN_LEAD, 'Notes from Sleutel for this message (the user did not write these):');
 });
 
 // A reply that was stopped or failed before its first word is left out of what is sent; the two questions around it
@@ -321,7 +434,8 @@ test('anthropic: a tool call in pieces, its result in the next body, tokens that
   same(first().messages.slice(1), [
     { role: 'assistant', content: [{ type: 'thinking', thinking: 'Look first.', signature: 'sig-1' }, { type: 'text', text: 'Let me look.' }, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: { command: 'echo a', timeout_seconds: 5 } },
       { type: 'tool_use', id: 'toolu_2', name: 'run_command', input: {} }] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'one' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'two' }] }]);
+    // Changed on purpose with SEND (step 4): the last result carries the cache marker, so that the next round reads all before it.
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'one' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'two', cache_control: { type: 'ephemeral' } }] }]);
   assert.deepEqual([wire.complete(), wire.calls()], [false, []]);
   feed(wire, A.start({ input_tokens: 30 }), A.block(0, { type: 'tool_use', id: 'toolu_3', name: 'run_command', input: {} }, A.json('{"command":"echo never"}')), A.end('end_turn', 4));
   assert.deepEqual([seen.usage, seen.stop, wire.calls()], [{ in: 40, out: 13 }, 'end_turn', []]);      // a call without the stop reason for it is not run
@@ -340,7 +454,8 @@ test('anthropic: every stop reason; a turn that pauses is taken up again with th
   assert.equal(wire.paused(), true);
   wire.resume();
   const carried = [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'rivers' } }, result];
-  same(first().messages, [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }, { role: 'assistant', content: carried }]);
+  // Changed on purpose with SEND (step 4): the question before the carried turn carries the cache marker.
+  same(first().messages, [{ role: 'user', content: [{ type: 'text', text: 'Hello', cache_control: { type: 'ephemeral' } }] }, { role: 'assistant', content: carried }]);
   assert.deepEqual([wire.paused(), wire.complete()], [false, false]);
   feed(wire, A.start({ input_tokens: 20 }), A.block(0, { type: 'text', text: '' }, A.text('Part one. ')), A.end('pause_turn', 7));
   wire.resume();
@@ -550,6 +665,67 @@ test('responses: the tokens of every round of tools add up, those of a round tha
   assert.deepEqual([seen.text, seen.usage], ['Done.', { in: 31, out: 11 }]);
 });
 
+// What was read from a cache (cr) and written to it (cw, Anthropic only) is reported apart, next to the whole input (in),
+// added up over the rounds as in is, and only when there is any: reply.usage(in, out, kinds).
+test('every format reports input read from and written to the cache', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const kinds = (format, provider) => {
+    const seen = { usage: null };
+    const reply = { text() {}, step: st => st, repaint() {}, source() {}, stop() {}, usage: (i, o, k) => { seen.usage = { in: i, out: o, ...(k || {}) }; } };
+    const wire = format.start({ provider, base: BASE, headers: HEADERS, model: 'model-1', messages: [user('Hello')], mask: x => x, unmask: t => t, system: '', searches: 0, connectors: [], tools: [RUN], maxTokens: 8192, reply });
+    return { wire, seen };
+  };
+  // Anthropic: the input of every request that began, with what it read from and wrote to the cache, over two rounds.
+  {
+    const { wire, seen } = kinds(FORMATS.anthropic, PROVIDERS.anthropic);
+    feed(wire, A.start({ input_tokens: 7, cache_read_input_tokens: 100, cache_creation_input_tokens: 20, output_tokens: 1 }));
+    assert.deepEqual(seen.usage, { in: 127, out: 0, cr: 100, cw: 20 });
+    feed(wire, A.block(0, { type: 'tool_use', id: 'toolu_1', name: 'run_command', input: {} }, A.json('{"command":"echo a"}')), A.end('tool_use', 9));
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, A.start({ input_tokens: 3, cache_read_input_tokens: 140, cache_creation_input_tokens: 0, output_tokens: 1 }), A.said('Done.').slice(1));
+    assert.deepEqual(seen.usage, { in: 270, out: 14, cr: 240, cw: 20 });
+    // Without a cache: no kinds.
+    const plain = kinds(FORMATS.anthropic, PROVIDERS.anthropic);
+    feed(plain.wire, A.said('Hi.'));
+    assert.deepEqual(plain.seen.usage, { in: 10, out: 5 });
+  }
+  // Responses: input_tokens_details.cached_tokens, per round, added up; a round that broke off counts nothing.
+  {
+    const { wire, seen } = kinds(FORMATS.responses, PROVIDERS.openai);
+    const done = (i, o, cached) => ({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: i, output_tokens: o, input_tokens_details: { cached_tokens: cached } } } });
+    feed(wire, R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_command', arguments: '{"command":"echo a"}' }), done(100, 7, 60));
+    assert.deepEqual(seen.usage, { in: 100, out: 7, cr: 60 });
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, done(900, 900, 800)); wire.rewind();
+    feed(wire, R.text('Done.'), done(120, 4, 100));
+    assert.deepEqual(seen.usage, { in: 220, out: 11, cr: 160 });
+    const plain = kinds(FORMATS.responses, PROVIDERS.openai);
+    feed(plain.wire, R.text('Hi.'), done(10, 2, 0));
+    assert.deepEqual(plain.seen.usage, { in: 10, out: 2 });
+  }
+  // Chat completions: prompt_tokens_details.cached_tokens (OpenAI) or prompt_cache_hit_tokens (DeepSeek), added up.
+  for (const [p, cached] of [['openai', n => ({ prompt_tokens_details: { cached_tokens: n } })], ['deepseek', n => ({ prompt_cache_hit_tokens: n, prompt_cache_miss_tokens: 1 })]]) {
+    const { wire, seen } = kinds(FORMATS.chat, PROVIDERS[p]);
+    const use = (i, o, n) => ({ choices: [], usage: { prompt_tokens: i, completion_tokens: o, ...cached(n) } });
+    feed(wire, C.d({ tool_calls: [C.call(0, 'call_1', 'run_command', '{"command":"echo a"}')] }), C.d({}, 'tool_calls'), use(50, 7, 40));
+    assert.deepEqual(seen.usage, { in: 50, out: 7, cr: 40 }, p);
+    wire.answer(wire.calls(), ['one'], '');
+    feed(wire, C.d({ content: 'Done.' }), C.d({}, 'stop'), use(60, 3, 45));
+    assert.deepEqual(seen.usage, { in: 110, out: 10, cr: 85 }, p);
+    const plain = kinds(FORMATS.chat, PROVIDERS[p]);
+    feed(plain.wire, C.d({ content: 'Hi.' }), C.d({}, 'stop'), C.usage(9, 4));
+    assert.deepEqual(plain.seen.usage, { in: 9, out: 4 }, p);
+  }
+  // One question, one answer: the same kinds.
+  const q = (p, more) => ({ provider: PROVIDERS[p], base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', text: 'Hello', room: 30, ...more });
+  assert.deepEqual(FORMATS.anthropic.ask(q('anthropic')).read({ content: [], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } }).usage, { in: 7, out: 8, cr: 2, cw: 4 });
+  assert.deepEqual(FORMATS.anthropic.ask(q('anthropic')).read({ content: [], usage: { input_tokens: 1, output_tokens: 8 } }).usage, { in: 1, out: 8 });
+  assert.deepEqual(FORMATS.responses.ask(q('openai')).read({ output: [], usage: { input_tokens: 30, output_tokens: 2, input_tokens_details: { cached_tokens: 20 } } }).usage, { in: 30, out: 2, cr: 20 });
+  assert.deepEqual(FORMATS.chat.ask(q('openai')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 10 } } }).usage, { in: 30, out: 2, cr: 10 });
+  assert.deepEqual(FORMATS.chat.ask(q('deepseek')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2, prompt_cache_hit_tokens: 25 } }).usage, { in: 30, out: 2, cr: 25 });
+  assert.deepEqual(FORMATS.chat.ask(q('local')).read({ choices: [], usage: { prompt_tokens: 30, completion_tokens: 2 } }).usage, { in: 30, out: 2 });
+});
+
 /* ---- one question, one answer ---- */
 test('a question: the body each kind of caller sends, per format', async () => {
   const { FORMATS, PROVIDERS } = await loadAll();
@@ -572,7 +748,7 @@ test('a question: the body each kind of caller sends, per format', async () => {
   assert.deepEqual([FORMATS.anthropic, FORMATS.chat, FORMATS.responses].map(f => f.ask(q('openai', quick)).url), [BASE + '/messages', BASE + '/chat/completions', BASE + '/responses']);
   // What an answer says: text blocks only, and the tokens in the words of the format.
   assert.deepEqual(FORMATS.anthropic.ask(q('anthropic', quick)).read({ content: [{ type: 'thinking', thinking: 'Hm.' }, { type: 'text', text: 'A ' }, { type: 'text', text: 'title' }], usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 4, output_tokens: 8 } }),
-    { text: 'A title', usage: { in: 7, out: 8 } });
+    { text: 'A title', usage: { in: 7, out: 8, cr: 2, cw: 4 } });
   assert.deepEqual(FORMATS.chat.ask(q('local', quick)).read({ choices: [{ message: { content: '<think>Hm.</think>A title' } }], usage: { prompt_tokens: 3, completion_tokens: 2 } }), { text: '<think>Hm.</think>A title', usage: { in: 3, out: 2 } });
 });
 
