@@ -144,6 +144,9 @@ export async function continueReply(chat) {
   saveChats();
   await runAssistant(chat, { ...CONTINUING });
 }
+// A step of a work plan adds no block of memory. Where the instructions keep the hint about memory while a plan runs
+// (a service that caches them, below), the note for the step says so.
+const PLAN_NO_MEMORY = 'Add no ```memory or ```forget block to the result of a step.';
 export async function runAssistant(chat, opts = {}) {
   let prov = S.provider, model = S.model, routed = false, routeWeb = false, level = 3, routeSt = null, maskSt = null, sayMask = null;
   const history = chat.messages.slice();
@@ -320,10 +323,14 @@ export async function runAssistant(chat, opts = {}) {
     // project's files change with every message. For a service that caches the beginning of a request (a format with
     // noteApart: Claude) they go with the question, after the person's words (ctx.turn), so that the instructions stay
     // the same from turn to turn; the others have them in the instructions, as before. Compare gets them so either way.
-    const notes = [councilNote, opts.planNote, canvas, kbNote].filter(Boolean);
+    // The hint about memory stays in those instructions while a work plan runs, so that they are the same before, during
+    // and after the plan; that a step adds no block of memory, as before, its note says.
     let turn = '';
-    if (notes.length && formatFor(PROVIDERS[prov], { searches: web ? 1 : 0, connectors: conns }).noteApart) {
-      turn = [TURN_LEAD, ...notes].join('\n\n'); sys = memory ? [own, MEMORY_HINT].join('\n\n') : own;
+    if (formatFor(PROVIDERS[prov], { searches: web ? 1 : 0, connectors: conns }).noteApart) {
+      const remember = S.memory.on && !chat.private, step = opts.planNote && remember ? `${opts.planNote}\n${PLAN_NO_MEMORY}` : opts.planNote;
+      const notes = [councilNote, step, canvas, kbNote].filter(Boolean);
+      if (notes.length) turn = [TURN_LEAD, ...notes].join('\n\n');
+      sys = remember ? [own, MEMORY_HINT].join('\n\n') : own;
     }
     // Under the mask the note is masked with the question it goes with (ctx.mask); it is counted here, with the instructions.
     if (maskOn(chat, prov)) { sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n'); if (turn) maskText(chat, turn); }

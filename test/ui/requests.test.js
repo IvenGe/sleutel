@@ -291,6 +291,41 @@ test('the note for this message goes with the question to Claude, and stays in t
   }
 });
 
+// A work plan leaves the instructions to Claude as they are, the hint about memory too, so that the beginning the service
+// has cached holds from the question before the plan through its steps to the question after it. That a step adds no
+// block of memory, as before, the note for the step says. The other services keep the instructions of before: no hint
+// about memory while a step is written.
+test('a work plan leaves the instructions to Claude as they are, the hint about memory too', async () => {
+  const planned = req => !req.stream && /^You plan work for a chat assistant/.test(told(req)) ? { text: '{"title":"Two steps","steps":[{"title":"Write it"},{"title":"Check it"}]}' } : null;
+  const MEMORY = /Memory: when the user tells you a lasting fact/, NO_MEMORY = 'Add no ```memory or ```forget block to the result of a step.';
+  assert.equal(await ui.sl(() => window.__sl.S.memory.on), true, 'memory is on');
+  for (const [provider, model] of SERVICES.slice(0, 2)) {
+    await use(provider, model); await set({ planMode: false, council: { on: false } }); await fresh();
+    app.model.script(planned);
+    const got = (await sent(5, async () => {
+      await ask('say: Before the plan.');
+      await set({ planMode: true });
+      await ui.say('say: A job in two steps.');
+      await page.waitForFunction(() => /2 of 2 done$/.test((document.querySelector('#planPanel .plan-sub') || {}).textContent || ''), null, { timeout: 30000 });
+      await ended(2);
+      await set({ planMode: false });
+      await ask('say: After the plan.');
+    })).filter(r => r.body.stream);
+    app.model.script(null);
+    assert.equal(got.length, 4, `${provider}: before, two steps, after`);
+    const [before, one, two, later] = got, said = r => JSON.stringify(r.body);
+    if (provider === 'anthropic') {
+      assert.match(told(before), MEMORY);
+      for (const r of [one, two, later]) assert.equal(told(r), told(before), `${provider}: the same instructions`);
+      for (const r of [one, two]) { const blocks = lastUser(r.body).content; assert.ok(blocks[blocks.length - 1].text.endsWith('\n' + NO_MEMORY), `${provider}: the note of the step says so`); }
+      assert.ok(!said(before).includes(NO_MEMORY) && !said(later).includes(NO_MEMORY), `${provider}: only in a step`);
+    } else {
+      assert.deepEqual([before, one, two, later].map(r => MEMORY.test(told(r))), [true, false, false, true], `${provider}: as before`);
+      assert.ok(![before, one, two, later].some(r => said(r).includes(NO_MEMORY)), `${provider}: no such line`);
+    }
+  }
+});
+
 test('saving tokens: the local model says who answers, and shortens what went before', async () => {
   await use('local', 'local-test-model'); await use('anthropic', 'claude-sonnet-5');
   await set({ saveTokens: true, saveWeb: true, allowed: null }); await fresh();
