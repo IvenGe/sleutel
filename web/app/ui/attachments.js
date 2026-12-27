@@ -6,6 +6,7 @@ import { S } from '../core/settings.js';
 import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
 import { holdFile, letGo } from '../core/stored.js';
 import { imageSize } from '../files/image-size.js';
+import { readOffice } from '../files/office-read.js';
 import { toast } from './toast.js';
 import { renderChips, syncSend } from './composer.js';
 import { filesChanged } from './drafts.js';
@@ -45,39 +46,16 @@ export const extOf = n => ((n || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLower
 // an id of its own, by which the block is found again in the chat when the server has its file.
 const withUpId = (block, bytes) => bytes > INLINE_MAX ? Object.assign(block, { upId: 'u' + newFid() }) : block;
 const TEXTY = /^(txt|md|markdown|json|jsonl|csv|tsv|js|mjs|cjs|ts|tsx|jsx|py|html?|css|scss|less|xml|svg|ya?ml|toml|ini|cfg|conf|env|sql|sh|bash|zsh|ps1|bat|cmd|log|tex|bib|java|kt|kts|scala|c|h|cpp|hpp|cc|cs|go|rs|php|rb|pl|lua|r|m|swift|dart|vue|svelte|gradle|properties|dockerfile|makefile|mk|cmake|srt|vtt|rtf|eml|ics|vcf|gitignore|lock|patch|diff)$/;
-const xmlDecode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, '&');
-const xmlText = s => xmlDecode(s.replace(/<(w|a):tab\/>|<text:tab\/>/g, '\t').replace(/<w:br\/>|<a:br\/>|<text:line-break\/>/g, '\n')
-  .replace(/<\/w:p>|<\/a:p>|<\/text:p>|<\/text:h>|<text:p[^>]*\/>/g, '\n').replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n').trim();
+// Word, PowerPoint, Excel and OpenDocument files are read by files/office-read.js from their XML parts and the lists of
+// relationships between them (which part is which sheet, slide or notes), handed over whole; any other zip is listed.
 export async function officeText(f, ext) {
   if (!window.JSZip) throw new Error('load');           // the zip tool did not load (refused by its hash, or not reached)
-  const zip = await JSZip.loadAsync(f), get = n => zip.file(n) ? zip.file(n).async('string') : Promise.resolve('');
-  const num = n => +(n.match(/(\d+)\.xml$/) || [0, 0])[1];
-  if (ext === 'docx' || ext === 'docm' || ext === 'dotx') return xmlText(await get('word/document.xml'));
-  if (ext === 'pptx' || ext === 'pptm') {
-    const slides = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b));
-    return (await Promise.all(slides.map(async (n, i) => `## Slide ${i + 1}\n${xmlText(await get(n))}`))).join('\n\n');
+  const zip = await JSZip.loadAsync(f);
+  if (/^(docx|docm|dotx|pptx|pptm|xlsx|xlsm|od[tsp])$/.test(ext)) {
+    const parts = new Map();
+    for (const e of Object.values(zip.files)) if (!e.dir && /\.(xml|rels)$/i.test(e.name)) parts.set(e.name, await e.async('string'));
+    return readOffice(ext, parts);
   }
-  if (ext === 'xlsx' || ext === 'xlsm') {
-    const shared = [...(await get('xl/sharedStrings.xml')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => xmlDecode([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(t => t[1]).join('')));
-    const rels = {}; [...(await get('xl/_rels/workbook.xml.rels')).matchAll(/<Relationship[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)].forEach(m => { rels[m[1]] = m[2].replace(/^\/?(xl\/)?/, 'xl/'); });
-    const sheets = [...(await get('xl/workbook.xml')).matchAll(/<sheet [^>]*name="([^"]+)"[^>]*r:id="([^"]+)"/g)].map(m => ({ name: xmlDecode(m[1]), file: rels[m[2]] }));
-    const col = c => [...c].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-    const out = [];
-    for (const sh of sheets) {
-      const xml = await get(sh.file || ''), rows = [];
-      for (const r of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
-        const cells = [];
-        for (const c of r[1].matchAll(/<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-          const t = (c[2].match(/t="(\w+)"/) || [])[1], v = ((c[3] || '').match(/<v>([\s\S]*?)<\/v>/) || [])[1], is = ((c[3] || '').match(/<t[^>]*>([\s\S]*?)<\/t>/) || [])[1];
-          cells[col(c[1])] = t === 's' ? shared[+v] || '' : t === 'inlineStr' ? xmlDecode(is || '') : xmlDecode(v || '');
-        }
-        if (cells.length) rows.push(Array.from(cells, x => x || '').join('\t'));
-      }
-      out.push(`## Sheet: ${sh.name}\n${rows.join('\n')}`);
-    }
-    return out.join('\n\n');
-  }
-  if (/^od[tsp]$/.test(ext)) return xmlText(await get('content.xml'));
   // other zip archives: list everything and include the text files inside
   const entries = Object.values(zip.files).filter(e => !e.dir);
   let text = `Archive with ${entries.length} file${entries.length === 1 ? '' : 's'}:\n${entries.slice(0, 500).map(e => e.name).join('\n')}${entries.length > 500 ? '\n…' : ''}`, budget = 2 * MB;
