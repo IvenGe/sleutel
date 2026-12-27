@@ -9,19 +9,37 @@
 // until a test is done with it.
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const fs = require('fs'), path = require('path'), crypto = require('crypto'), http = require('http');
 const { stack, open, done } = require('./lib');
 const { nextRun, zoned, fromZoned } = require('../../api/lib/schedule');
 const probe = require('./sync-probe');
 
 const TZ = 'Europe/Brussels', CLOCK = { locale: 'en-GB', timezoneId: TZ };
+// A door in front of the pretend Claude, for the requests the server makes itself (BASE_ANTHROPIC): while it is shut, the
+// run of a task waits there, so that the server runs it for as long as a test needs (as in api/test/api.test.js). The page
+// asks the pretend models past it, with a key of its own. Open, the door lets every request through as it came.
+const door = { waiting: [], isShut: false, to: null };
+door.server = http.createServer((req, res) => {
+  const chunks = []; req.on('data', c => chunks.push(c));
+  req.on('end', () => {
+    const pass = () => {
+      const up = http.request({ host: door.to.hostname, port: door.to.port, path: req.url, method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+      up.on('error', () => res.destroy()); up.end(Buffer.concat(chunks));
+    };
+    if (door.isShut) door.waiting.push(pass); else pass();
+  });
+});
+door.shut = () => { door.isShut = true; };
+door.open = () => { door.isShut = false; door.waiting.splice(0).forEach(pass => pass()); };
 let app, ui, page;
 before(async () => {
-  app = await stack({ env: { NO_SCHEDULER: '1' } });
+  await new Promise(ok => door.server.listen(0, '127.0.0.1', ok));
+  app = await stack({ env: { NO_SCHEDULER: '1', BASE_ANTHROPIC: `http://127.0.0.1:${door.server.address().port}/anthropic/v1` } });
+  door.to = new URL(app.url);
   ui = await open(app, { context: CLOCK }); page = ui.page;
   await ui.use('anthropic', 'claude-haiku-5-5');
 });
-after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+after(async () => { door.open(); if (ui) await ui.close(); if (app) await app.stop(); door.server.close(); await done(); });
 // A test that failed halfway leaves nothing open for the next one, and no answer of the server made up.
 beforeEach(async () => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -78,7 +96,10 @@ async function question() {
 // The list of tasks as the server keeps it on its disk (api/lib/accounts.js and api/lib/tasks.js). A test writes it
 // there for what the API never writes itself: a run that is due right now, and a repeat that only another version of
 // the server knows.
-const keep = list => fs.writeFileSync(path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'tasks.json'), JSON.stringify({ tasks: list }));
+const tasksFile = () => path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'tasks.json');
+const keep = list => fs.writeFileSync(tasksFile(), JSON.stringify({ tasks: list }));
+// The list as the server keeps it on its disk, with the mark of a run (running) that GET /tasks shows only while the run goes on.
+const kept = () => JSON.parse(fs.readFileSync(tasksFile(), 'utf8')).tasks;
 // Holds the next request to url until the function this gives is called, as a slow network does.
 async function hold(url) {
   let go;
@@ -580,10 +601,14 @@ test('a save the server does not answer says Saving…, and after 20 seconds sto
     await p.click('#edSave');
     await p.waitForFunction(() => document.getElementById('edSave').textContent === 'Saving…');
     assert.deepEqual(await state(), { save: 'Saving…', busy: 'true', off: ['edSave', 'edCancel', 'edClose', 'edDelete'], focus: 'edSave', open: true, title: 'Held up', line: '' });
+    // On purpose: the save asks the server for its list first (a GET) and sends the list (the PUT) once that came back,
+    // so the PUT is waited for: read at once, held was 0 whenever that GET was slow.
+    await until(() => held === 1, 'the PUT of the save');
     // Esc, Cancel and Close wait as well, so that what was typed is not lost while it may still be kept; a second
     // Save sends nothing.
     await p.keyboard.press('Escape');
     for (const id of ['edCancel', 'edClose', 'edSave']) await p.click('#' + id, { force: true });
+    await sleep(500);                                   // a second save would have sent its GET and its PUT by now
     assert.equal((await state()).open, true); assert.equal(held, 1);
     // 20 seconds without an answer: the request stops, and the editor says so, with what was typed.
     await p.clock.fastForward(20000);
@@ -1072,32 +1097,51 @@ test('a planned retry that is seeded shows in the row', async () => {
 // run by its mark (running) until then.
 const toastNow = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
 
+// On purpose: the server sends the mark of a run only while it runs the task itself (GET /tasks leaves out one that no run
+// of the server has), so the run that goes on is a real one, held at the door, and not a mark written on the disk.
 test('Run now while the server runs the task already waits for that run, and then says how it went', async () => {
-  const before = Date.now() - 86400e3, at = Date.now() - 1000, plan = { web: false, nextRun: Date.now() + 86400e3 };
-  keep([task('task-inflight', 'In flight', { ...plan, lastRun: before, lastResult: 'error: Bad key.', running: { at, began: at, tries: 1 } })]);
-  await list();
-  await page.waitForSelector('#taskRun-task-inflight');
-  await page.route(/\/api\/tasks\/task-inflight\/run$/, r => r.fulfill({ status: 200, contentType: 'application/json', body: '{"started":true}' }), { times: 1 });
-  await page.click('#taskRun-task-inflight');
-  await sleep(2500);                                  // the page has asked for the list twice by now
-  assert.doesNotMatch(await toastNow(), /failed|Done|Still running/, 'the run of before is not how this run went');
-  assert.equal(await page.getAttribute('#taskRun-task-inflight', 'aria-disabled'), 'true');
-  keep([task('task-inflight', 'In flight', { ...plan, lastRun: at, lastResult: 'ok', runs: [{ at, took: 2400, in: 1, out: 1 }] })]);      // the run of the round ends well
+  const before = Date.now() - 86400e3, plan = { web: false, nextRun: Date.now() + 86400e3 };
+  await list([task('task-inflight', 'In flight', { ...plan, prompt: 'say: Landed after the wait.' })]);
+  door.shut();
+  try {
+    await api('POST', '/tasks/task-inflight/run', {});                      // another device pressed Run now: the server asks the model
+    await until(() => door.waiting.length === 1, 'the request of the task for the model');
+    // As the round of the scheduler leaves its own run: the list keeps the result of before while the run goes on.
+    keep(kept().map(t => ({ ...t, lastRun: before, lastResult: 'error: Bad key.' })));
+    assert.ok((await tasks())[0].running, 'the server shows the mark of its run');
+    await list();
+    await page.waitForSelector('#taskRun-task-inflight');
+    await page.click('#taskRun-task-inflight');                          // the server answers that it started, and writes nothing
+    await sleep(2500);                                  // the page has asked for the list twice by now
+    assert.doesNotMatch(await toastNow(), /failed|Done|Still running/, 'the run of before is not how this run went');
+    assert.equal(await page.getAttribute('#taskRun-task-inflight', 'aria-disabled'), 'true');
+  } finally { door.open(); }                            // the run ends well
   await toast(/^Done\. The result is in the chat of the task\.$/);
   await seen('Run now again', () => { const b = document.getElementById('taskRun-task-inflight'); return !!b && !b.hasAttribute('aria-disabled'); });
+  assert.equal(app.model.requests.filter(r => /Landed after the wait\./.test(r.said || '')).length, 1, 'asked once');
 });
 
+// On purpose: the mark of the second try is that of a run the server is asking (held at the door), as GET /tasks shows a
+// mark only then; what the first try left (its failure, its line in the history) is written on the disk as it would be.
 test('while the server asks a run once more, the row says it tries again now, and Scheduled tasks is not marked', async () => {
-  // As GET /tasks gives it then: the planned moment is gone, and the mark of the run going on has its second try.
-  const at = Date.now() - 300000, plan = { web: false, nextRun: Date.now() + 86400e3, lastRun: at, lastResult: 'error: Overloaded.' };
-  keep([task('task-retrying', 'Retrying', { ...plan, running: { at, began: Date.now() - 2000, tries: 2 }, runs: [{ at, took: 900, in: 0, out: 0, error: 'Overloaded.' }] })]);
-  await list();
-  await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
-  assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\. Tries again now…$/);
-  await sleep(500);                                   // the mark is painted after the list is drawn
-  assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  const plan = { web: false, nextRun: Date.now() + 86400e3 };
+  await list([task('task-retrying', 'Retrying', { ...plan, prompt: 'say: Second try.' })]);
+  let at;
+  door.shut();
+  try {
+    await api('POST', '/tasks/task-retrying/run', {});
+    await until(() => door.waiting.length === 1, 'the request of the task for the model');
+    // As GET /tasks gives it while the retry is asked: the planned moment is gone, and the mark of the run going on has its second try.
+    keep(kept().map(t => { at = t.running.at; return { ...t, lastRun: at, lastResult: 'error: Overloaded.', running: { ...t.running, tries: 2 }, runs: [{ at, took: 900, in: 0, out: 0, error: 'Overloaded.', hand: true }] }; }));
+    await list();
+    await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+    assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\. Tries again now…$/);
+    await sleep(500);                                   // the mark is painted after the list is drawn
+    assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
+  } finally { door.open(); }
+  await until(async () => { const [t] = await tasks(); return !t.running && t.lastResult === 'ok'; }, 'the run to end');
   // The second try failed as well: now the last run failed for good, and the rail says so.
-  keep([task('task-retrying', 'Retrying', { ...plan, runs: [{ at, took: 1200, in: 0, out: 0, error: 'Overloaded.', tries: 2 }] })]);
+  keep([task('task-retrying', 'Retrying', { ...plan, lastRun: at, lastResult: 'error: Overloaded.', runs: [{ at, took: 1200, in: 0, out: 0, error: 'Overloaded.', tries: 2 }] })]);
   await page.click('#tab-general'); await list();
   await seen('the mark', () => !!document.querySelector('#tab-tasks .tab-mark'));
   assert.match((await rows())[0].bad[0], /^Last run failed, (today|yesterday) at \d\d:\d\d: Overloaded\.$/);

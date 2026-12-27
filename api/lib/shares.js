@@ -1,29 +1,91 @@
 'use strict';
 // Shared chats: a read-only copy of a chat that anyone with the link can open. Here: the copies on disk, the
-// list each user has of their own links, the public page, the routes to make, list and withdraw a link, and
-// taking back the links of a chat that is deleted. Not here: what the page looks like (sharepage.js).
+// list each user has of their own links, the public page, the routes to make, list, update and withdraw a link, taking
+// back the links of a chat that is deleted, how long a link lives (its end, and the sweep that takes ended links off
+// the disk), and when it was last opened. Not here: what the page looks like (sharepage.js).
 const path = require('path');
 const crypto = require('crypto');
 const { isId } = require('./ids');
-const { sharePage } = require('./sharepage');
+const { sharePage, endedPage } = require('./sharepage');
+
+const DAY = 864e5, MINUTE = 60e3;
+// How long a new link works, by the word the page sends: a day, a week, a month, or until it is stopped (none). Only
+// these words count, as they are written (own keys of this table: no name every object has); anything else, and a page
+// of before that sends none, gets a week, so that no new link stays public for ever unless someone chose that.
+const LIVES = { day: DAY, week: 7 * DAY, month: 30 * DAY, none: null };
+const lifeOf = ttl => (typeof ttl === 'string' && Object.hasOwn(LIVES, ttl) ? LIVES[ttl] : LIVES.week);
+// Has the copy or the line in the list x ended at time t? One without an end (every link of before) lives until it is
+// stopped; one whose end is there but no number (damaged, written by hand) counts as ended: a link that cannot say until
+// when it may be public is not public.
+const ended = (x, t) => Object.hasOwn(x, 'endsAt') && !(Number.isFinite(x.endsAt) && t < x.endsAt);
+// What stays of a link once the sweep took it (its tombstone): only its end, so that its address says for 30 days that
+// it ended, and then that it does not exist. The sweep comes every 10 minutes at most.
+const TOMB_DAYS = 30 * DAY, SWEEP_EVERY = 10 * MINUTE;
+const TOMB = /^[A-Za-z0-9_-]{16,32}\.ended\.json$/;
+// When a link was last opened is noted at most once a minute per link, so that a link opened by many does not write
+// the disk at every visit; the moments of the notes are kept in memory, and once there are this many the ones older
+// than a minute go (they would allow a note anyway).
+const NOTES_KEPT = 1000;
+// Why a chat cannot be shared, or null: the same for a new link and for an update of one.
+function refusalOf(c) {
+  if (!Array.isArray(c.messages) || !c.messages.length) return 'Nothing to share';
+  if (c.messages.some(m => !m || typeof m !== 'object')) return 'Every message of a shared chat has to be an object.';
+  return null;
+}
+// What a copy keeps of the chat the browser sent: only what the page shows, each part cut to size.
+const cleanOf = c => ({ title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) });
 
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
-// visitor only sees as a link that is not there.
-module.exports = function createShares({ dir: sharesDir, files, now, log = () => {} }) {
+// visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
+// (accounts.dirs, accounts.at), for the sweep; without at the sweep goes through no folder.
+module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null }) {
   const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
+  const copyFile = id => path.join(sharesDir, id + '.json'), tombFile = id => path.join(sharesDir, id + '.ended.json');
+  // The note of when a link was last opened: { at } and nothing else, nothing about who opened it.
+  const openedFile = id => path.join(sharesDir, id + '.opened.json');
+  const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+  // A link whose end has come, before the sweep took it (its copy says so) or after (its tombstone, for 30 days). The
+  // page never waits for the sweep: an ended link answers so from the moment it ends.
+  function endedAt(id, sh, t) {
+    if (sh && typeof sh === 'object') return ended(sh, t);
+    const tomb = files.readJson(tombFile(id), null);
+    return !!tomb && typeof tomb === 'object' && !(Number.isFinite(tomb.endsAt) && tomb.endsAt + TOMB_DAYS <= t);
+  }
   // Answers a visitor who opened a link. pathname: the path of the address, as it came in.
   function servePublic(res, pathname) {
-    const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname);
-    const sh = m && SHARE_ID.test(m[1]) ? files.readJson(path.join(sharesDir, m[1] + '.json'), null) : null;
-    const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+    const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
+    const sh = id ? files.readJson(copyFile(id), null) : null;
+    // An ended link says so, with nothing of the chat, and with the headers of a link that is not there.
+    if (id && endedAt(id, sh, now())) { res.writeHead(410, head); return res.end(endedPage()); }
     // The page is made before the answer begins, so a copy that cannot be shown (a damaged file) never leaves half
     // an answer behind: for the visitor it is a link that is not there.
     let html = null;
     try { if (sh && sh.chat && typeof sh.chat === 'object') html = sharePage(sh); } catch (e) { log('the shared copy', m[1], 'cannot be shown:', e.message); }
     if (html === null) { res.writeHead(404, head); return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>'); }
+    opened(id);
     res.writeHead(200, head); res.end(html);
   }
+  // Notes that the link id was opened now, so that its owner sees when it was last read; every open counts, the owner's
+  // and a link preview's too. Only the time is written: the request (its address, browser, sign-in) never comes here. The
+  // moment is kept before the write is tried, so that a disk that refuses it is logged once a minute per link, not at
+  // every visit; the visitor gets the page all the same.
+  const notes = new Map();
+  function opened(id) {
+    const t = now(), last = notes.get(id);
+    if (last !== undefined && t >= last && t - last < MINUTE) return;
+    if (notes.size >= NOTES_KEPT) for (const [k, v] of notes) if (!(t >= v && t - v < MINUTE)) notes.delete(k);
+    notes.set(id, t);
+    try { files.writeJson(openedFile(id), { at: t }); } catch (e) { log('when shared link', id, 'was opened could not be noted:', e.message); }
+  }
+  // When the link of this line was last opened, as its note says; undefined for one never opened (or a damaged note).
+  const lastOpenedOf = x => {
+    if (typeof x.id !== 'string' || !SHARE_ID.test(x.id)) return undefined;
+    const note = files.readJson(openedFile(x.id), null);
+    return note && typeof note === 'object' && Number.isFinite(note.at) ? note.at : undefined;
+  };
+  // A link taken back or swept: its copy goes, and the note of when it was opened with it.
+  const removeLink = id => { files.remove(copyFile(id)); files.remove(openedFile(id)); };
 
   // The list a user has of their own links. A file that is not there, or that holds something else than a list of
   // links, counts as an empty list: a damaged file must not keep someone from sharing, or from taking a link back. A
@@ -42,7 +104,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   function drop(a, test) {
     const list = listOf(a), gone = list.filter(test);
     if (!gone.length) return 0;
-    for (const x of gone) if (typeof x.id === 'string' && SHARE_ID.test(x.id)) files.remove(path.join(sharesDir, x.id + '.json'));
+    for (const x of gone) if (typeof x.id === 'string' && SHARE_ID.test(x.id)) removeLink(x.id);
     saveList(a, list.filter(x => !gone.includes(x)));
     return gone.length;
   }
@@ -77,27 +139,94 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     return n;
   }
 
+  // Takes the links that ended off the disk: in every folder the lines that ended leave the list (in one write), and the
+  // copy of each becomes its tombstone, which holds only its end (the copy's, else the line's, else now when neither is a
+  // number); the tombstone is written before the copy goes, so that the address says it ended all the way. Then the
+  // tombstones 30 days past their end, or with no end, go. A folder that fails is logged and the others are swept all the
+  // same. It is all synchronous: no request comes between a read of a list and its write. A copy that has no line (a
+  // failure between the two writes of an older POST) is not swept: its address says it ended once it did. Gives how many
+  // links were taken.
+  let swept = null;
+  function sweep() {
+    const t = now(); let n = 0, all = [];
+    swept = t;
+    if (at) try { all = dirs(); } catch (e) { log('the folders of the users could not be read for the sweep of ended links:', e.message); }
+    for (const dir of all) try { n += sweepList(at(dir), t); } catch (e) { log('the ended links in', dir, 'could not be swept:', e.message); }
+    for (const f of files.names(sharesDir)) {
+      if (!TOMB.test(f)) continue;
+      const tomb = files.readJson(path.join(sharesDir, f), null);
+      if (!(tomb && Number.isFinite(tomb.endsAt)) || tomb.endsAt + TOMB_DAYS <= t) files.remove(path.join(sharesDir, f));
+    }
+    return n;
+  }
+  function sweepList(a, t) {
+    const list = listOf(a), gone = list.filter(x => ended(x, t));
+    if (!gone.length) return 0;
+    for (const x of gone) {
+      if (typeof x.id !== 'string' || !SHARE_ID.test(x.id)) continue;
+      const copy = files.readJson(copyFile(x.id), null), end = [copy && copy.endsAt, x.endsAt].find(Number.isFinite);
+      files.writeJson(tombFile(x.id), { endsAt: end === undefined ? t : end });
+      removeLink(x.id);
+    }
+    saveList(a, list.filter(x => !gone.includes(x)));
+    return gone.length;
+  }
+  // From the API's 30-second interval: the sweep once 10 minutes have passed since the last one (or none ran yet, or the
+  // clock went back), as the clean-up of the trash goes (trash.js tick).
+  function tick() {
+    const t = now();
+    if (swept === null || t < swept || t - swept >= SWEEP_EVERY) sweep();
+  }
+
+  // A device that has not heard of the delete yet would make (or bring up to date) a link that nothing takes back any more.
+  const DELETED = 'This chat was deleted, so it cannot be shared.';
   const routes = [
-    ['GET', '/shares', ({ account: a, reply }) => reply(200, { shares: listOf(a) })],
+    // Only the links that still work, as they are stored, and when each was last opened where it was: one that ended
+    // is no longer anyone's to copy or stop.
+    ['GET', '/shares', ({ account: a, reply }) => {
+      const t = now();
+      reply(200, { shares: listOf(a).filter(x => !ended(x, t)).map(x => { const o = lastOpenedOf(x); return o === undefined ? x : { ...x, lastOpened: o }; }) });
+    }],
     ['POST', '/share', async ({ account: a, body, reply }) => {
-      const b = await body(), c = b.chat || {};
-      if (!Array.isArray(c.messages) || !c.messages.length) return reply(400, { error: 'Nothing to share' });
-      if (c.messages.some(m => !m || typeof m !== 'object')) return reply(400, { error: 'Every message of a shared chat has to be an object.' });
-      // A device that has not heard of the delete yet would make a link that nothing takes back any more.
-      if (deleted(a, c.id)) return reply(409, { error: 'This chat was deleted, so it cannot be shared.' });
-      const clean = { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) };
-      // the list is read before the copy is written: a copy without a line in the list could never be taken back
-      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now();
-      files.writeJson(path.join(sharesDir, id + '.json'), { at, owner: path.basename(a.dir), chat: clean });
-      saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at }]);
-      return reply(200, { id, url: '/share/' + id });
+      const b = await body(), c = b.chat || {}, refused = refusalOf(c);
+      if (refused) return reply(400, { error: refused });
+      if (deleted(a, c.id)) return reply(409, { error: DELETED });
+      const clean = cleanOf(c);
+      // the list is read before the copy is written: a copy without a line in the list could never be taken back. A link
+      // until stopped keeps no end at all, as the links of before.
+      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), life = lifeOf(b.ttl), end = life === null ? {} : { endsAt: at + life };
+      files.writeJson(copyFile(id), { at, ...end, owner: path.basename(a.dir), chat: clean });
+      saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]);
+      return reply(200, { id, url: '/share/' + id, ...end });
+    }],
+    // Update link: the chat as it is now under the same address, with the day it was first shared and its end as they
+    // were. Only the one who shared it, only with that same chat, and only while the link works.
+    ['PUT', /^\/share\/([A-Za-z0-9_-]{16,32})$/, async ({ account: a, match, body, reply }) => {
+      const b = await body(), c = b.chat || {}, refused = refusalOf(c);
+      if (refused) return reply(400, { error: refused });
+      // The moment the body is there counts: a link that ended while it came is not brought up to date.
+      const id = match[1], list = listOf(a), line = list.find(x => x.id === id), t = now();
+      // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic). The copy is
+      // what the address shows, so a copy that says it ended is never brought back by a line that lost its end.
+      if ((line && ended(line, t)) || endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
+      // A delete of the chat on another device takes its links along (dropChat): the page has to hear that the chat is
+      // gone, and fetch that news, not that someone stopped the link.
+      if (!line) return deleted(a, c.id) ? reply(409, { error: DELETED }) : reply(404, { error: 'Not found' });
+      if (!line.chatId) return reply(409, { error: 'This link belongs to no chat, so it cannot be updated.' });
+      if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
+      if (deleted(a, c.id)) return reply(409, { error: DELETED });
+      const clean = cleanOf(c), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
+      // As POST: the copy first, then its line, which says when it was brought up to date.
+      files.writeJson(copyFile(id), { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chat: clean });
+      saveList(a, list.map(x => (x === line ? { ...x, title: clean.title, updatedAt: t } : x)));
+      return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {
       const list = listOf(a); if (!list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });
-      files.remove(path.join(sharesDir, match[1] + '.json'));
+      removeLink(match[1]);
       saveList(a, list.filter(x => x.id !== match[1])); return reply(200, { ok: true });
     }],
   ];
   // The page is public: server.js decides that it is answered without signing in.
-  return { publicPage: { under: '/share/', serve: servePublic }, dropChat, dropDeleted, retry, routes };
+  return { publicPage: { under: '/share/', serve: servePublic }, dropChat, dropDeleted, retry, sweep, tick, routes };
 };

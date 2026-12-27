@@ -3,9 +3,11 @@ import { I } from '../core/icons.js';
 import { el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { S } from '../core/settings.js';
+import { app } from '../core/app.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
+import { openEditor } from '../ui/editor.js';
 import { sectionHead, settingList } from '../ui/controls.js';
 import { modelName } from '../chat/models.js';
 import { copyText } from '../files/save.js';
@@ -37,18 +39,40 @@ export function chatsDeleted(ids) {
 // Delete all chats (ui/events.js), Delete of a chat (ui/chat-menu.js), and the deletes a pull brings (core/sync.js).
 on('chats-deleted', chatsDeleted);
 const shareUrl = x => location.origin + '/share/' + x.id;
-export async function shareChat(c) {
+// The copy a link shows: the chat as the page shows it now, with the file names but not their contents, and nothing
+// else (no reasoning, steps, sources, memory blocks, or a message that is still being written).
+const copyOf = c => ({ id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
+  ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
+  : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) });
+// How long a new link works, as the server takes it (api/lib/shares.js): a week unless the person picks another.
+const TTLS = [['day', 'A day'], ['week', 'A week'], ['month', 'A month'], ['none', 'Until you stop sharing']];
+// A chat of which this device has only the list entry yet (sync.js fetches the rest): a copy of it would be empty.
+const SLIM = 'This chat is still being fetched from the Sleutel server. Try again in a moment.';
+// A server that has not answered within 20 seconds counts as one that did not make the link, so that the question
+// does not stay busy for good (a link it made all the same is in the list the next time it is read).
+const WAIT = 20000;
+export function shareChat(c) {
   if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
-  if (!(await confirmDialog('Share this chat?', `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`, 'Create link'))) return;
-  const snap = { id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
-    ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
-    : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) };
-  try { const j = await SYNC.api('POST', '/share', { chat: snap }); keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now() }]); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
-  catch (e) {
+  if (c._slim) { toast(SLIM); return; }
+  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
+  openEditor({ title: 'Share this chat?', size: 's', saveLabel: 'Create link', values: { ttl: 'week' },
+    fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
+    onSave: v => makeLink(c, v.ttl) });
+}
+// Makes the link at the moment of Create link, with the chat as it is then. Gives nothing when the question can close,
+// and the words for the line under it when trying again may help.
+async function makeLink(c, ttl) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
+  try {
+    const j = await SYNC.api('POST', '/share', { chat: copyOf(c), ttl }, stop.signal);
+    keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}) }]);
+    await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.');
+    return null;
+  } catch (e) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
-    if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return; }
-    toast('The link could not be made. Try again.');
-  }
+    if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return null; }
+    return 'The link could not be made. Try again.';
+  } finally { clearTimeout(timer); }
 }
 // The / command that shares the open chat. A private chat is never shared.
 export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
@@ -77,10 +101,17 @@ export function openShares() { openSettingsAt(sharesSettings.box); }
 export const sharesSettings = { box: 'setShares', fill: fillShares };
 // The day a link was made, as '3 March' (with the year when it is not this year).
 export const dayOf = t => { const d = new Date(t); return d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+const timeOf = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// When a link was made (and its copy last brought up to date), until when it works, and when it was last opened (the
+// server notes a time only, nothing about who): a link of before, made without an end, works until sharing is stopped.
 // A link opens the public page in a tab of its own, to see what others see.
+const endOf = x => (Number.isFinite(x.endsAt) ? `${dayOf(x.endsAt)} at ${timeOf(x.endsAt)}` : '');
 function detailOf(x) {
   const s = el('span'), a = el('a'); a.href = shareUrl(x); a.target = '_blank'; a.rel = 'noopener'; a.textContent = shareUrl(x);
-  s.append(`shared on ${dayOf(x.at)} · `, a);
+  const updated = Number.isFinite(x.updatedAt) ? `, updated ${dayOf(x.updatedAt)}` : '';
+  const ends = endOf(x) ? ` · ends ${endOf(x)}` : ' · works until you stop sharing';
+  const opened = Number.isFinite(x.lastOpened) ? ` · last opened ${dayOf(x.lastOpened)} at ${timeOf(x.lastOpened)}` : ' · no opens counted yet';
+  s.append(`shared on ${dayOf(x.at)}${updated}${ends}${opened} · `, a);
   return s;
 }
 // The rows a list in Settings shows (a search hides the others), and the place of the row of key among them.
@@ -112,11 +143,12 @@ function drawShares(box) {
   sectionHead(box, { count: SYNC.on() && shares.length ? shares.length : null });
   if (!SYNC.on()) { box.appendChild(settingList({ id: 'setShares', empty: 'Sharing needs the Sleutel server: open Sleutel through its own web address.' })); return; }
   if (shares.length) { const p = el('p', 'data-note'); p.textContent = 'Anyone with one of these links can read that chat.'; box.appendChild(p); }
-  // The buttons of a row say which chat they act on: after Stop sharing the focus lands on those of the next row.
+  // The buttons of a row say which chat they act on: after Stop sharing the focus lands on those of the next row. A link
+  // to a chat can be brought up to date from its ⋯ (a link of no chat has nothing to bring it up to date with).
   const rows = shares.slice().reverse().map(x => ({ key: x.id, name: x.title || 'Chat', detail: detailOf(x), actions: [
     { label: 'Copy link', ariaLabel: `Copy link to ${x.title || 'Chat'}`, run: () => { copyText(shareUrl(x), null); toast('Link copied'); } },
     { label: 'Stop sharing', ariaLabel: `Stop sharing ${x.title || 'Chat'}`, danger: true, run: () => stopFromList(x, box) },
-  ] }));
+  ], ...(x.chatId ? { menu: [{ label: 'Update link', ariaLabel: `Update link to ${x.title || 'Chat'}`, dialog: true, run: () => updateLink(x, box) }] } : {}) }));
   box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
     empty: 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' }));
 }
@@ -125,4 +157,39 @@ function drawShares(box) {
 async function stopFromList(x, box) {
   const at = placeIn(box, x.id);
   if (await stopSharing(x.title, [x])) await drawAgain(box, drawShares, at, () => document.getElementById('ss-setShares'));
+}
+// Update link: the chat as it is now under the same address, which keeps its end. It is asked first, every time from the
+// chat as it is then (what goes with it and what the copy shows), as Share link asks. Only from a chat this device has:
+// the copy is made of it here.
+const ELSEWHERE = 'This chat is not on this device, so its link cannot be updated here.';
+// What the server's refusals mean to the person; a link that is gone (ended, or stopped elsewhere) leaves the list.
+const NOT_UPDATED = { 'HTTP 410': 'This link has ended. Share the chat again for a new link.', 'HTTP 404': 'This link was stopped on another device.',
+  'HTTP 409': 'This chat was deleted on another device, so its link cannot be updated.' };
+async function updateLink(x, box) {
+  const c = (app.chats || []).find(y => y.id === x.chatId);
+  if (!c || c.private) { toast(ELSEWHERE); return; }
+  if (c._slim) { toast(SLIM); return; }
+  const text = `Anyone with the link will see “${c.title || 'Chat'}” as it is now, with what was added since it was shared.${S.lock ? ' The copy is not encrypted.' : ''}` +
+    `${maskOnAny(c) ? ' The copy shows the real names, not the masked ones.' : ''}${endOf(x) ? ` The address stays the same, and the link still ends ${endOf(x)}.` : ' The address stays the same.'}`;
+  if (!(await confirmDialog('Update the shared copy?', text, 'Update link'))) return;
+  const at = placeIn(box, x.id);
+  try {
+    const j = await SYNC.api('PUT', '/share/' + x.id, { chat: copyOf(c) });
+    keep(shares.map(y => (y.id === x.id ? { ...y, title: c.title || '', ...(Number.isFinite(j.updatedAt) ? { updatedAt: j.updatedAt } : {}) } : y)));
+    toast('Link updated. It shows the chat as it is now.');
+    // The row stays, with its new day: the focus goes back to its ⋯, where Update link was picked.
+    await drawAgain(box, drawShares, null, () => { const r = shownRows(box).find(r => r.dataset.key === x.id); return (r && r.querySelector('.row-menu')) || document.getElementById('ss-setShares'); });
+  } catch (e) {
+    toast(NOT_UPDATED[e.message] || 'The link could not be updated. Try again.');
+    // From here a 409 can only mean a chat deleted on another device (the menu is only on a link of a chat, and the copy
+    // is of that chat): all its links go with it, also while the news of the delete is still coming (the pull fetches
+    // it), and also from a list read before that news is in, while the server could not take them back yet.
+    if (e.message === 'HTTP 409') { deletedChats.add(x.chatId); SYNC.pull(); }
+    // A link that no longer works (ended, stopped, or of a deleted chat) leaves this list too, at once, and then the
+    // list is read again.
+    if (e.message === 'HTTP 410' || e.message === 'HTTP 404' || e.message === 'HTTP 409') {
+      keep(shares.filter(y => y.id !== x.id && !deletedChats.has(y.chatId)));
+      await drawAgain(box, fillShares, at, () => document.getElementById('ss-setShares'));
+    }
+  }
 }

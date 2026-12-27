@@ -326,7 +326,7 @@ async function refused(token, detail) {
 // /files/<chat>/<fid>, and its parts are numbered.
 const FILE = '/files/chat-0001/' + 'F'.repeat(22);
 const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['GET', '/kb'], ['GET', '/kb/doc-0001'], ['PUT', '/kb/doc-0001'], ['DELETE', '/kb/doc-0001'],
-  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
+  ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['PUT', '/share/' + 'x'.repeat(20)], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
   ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'],
   ['GET', '/files'], ['PUT', FILE], ['PUT', FILE + '/0'], ['POST', FILE + '/done'], ['GET', FILE], ['DELETE', FILE], ['DELETE', '/files/chat-0001'], ['GET', '/nothing'], ['POST', '/nothing']];
 
@@ -583,7 +583,7 @@ test('a body over MAX_BODY_MB gets an answer that says so, also when it comes in
 
 test('a body that is JSON but no object is refused with a 400', async () => {
   const p = who(), n = runner.asked.length;
-  for (const [method, route] of [['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['PUT', '/kb/doc-0001'], ['POST', '/share'], ['PUT', '/tasks'], ['POST', '/fetch'], ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'],
+  for (const [method, route] of [['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['PUT', '/kb/doc-0001'], ['POST', '/share'], ['PUT', '/share/' + 'x'.repeat(20)], ['PUT', '/tasks'], ['POST', '/fetch'], ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'],
     ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'], ['PUT', FILE], ['POST', FILE + '/done'], ['DELETE', FILE], ['DELETE', '/files/chat-0001']]) {
     for (const body of ['null', '[]', '[{"data":1}]', '"text"', '12', 'true']) {
       const r = await call(main, method, '/api' + route, body, { token: p.token });
@@ -1624,9 +1624,12 @@ const inMain = html => html.slice(html.indexOf('<main>'), html.indexOf('</main>'
 test('a shared chat gets a link, and the page behind it shows the conversation to anyone, without sign-in', async () => {
   const p = who(), t0 = Date.now();
   const made = await share(p, { id: 'chat-0001', title: 'A day in Ghent', messages: [{ role: 'user', text: 'What is there to see?\nIn one day.', files: ['map.pdf', 'notes.txt'] }, { role: 'assistant', text: 'The **Gravensteen** castle.', model: 'Claude Sonnet 5' }] });
-  assert.match(made.id, /^[A-Za-z0-9_-]{20}$/); assert.deepEqual(made, { id: made.id, url: '/share/' + made.id });
+  // On purpose since links have a lifetime: one that was given none (as a page of before sends it) ends a week after it
+  // was made, and the answer and the line in the list say when.
+  assert.match(made.id, /^[A-Za-z0-9_-]{20}$/); assert.deepEqual(made, { id: made.id, url: '/share/' + made.id, endsAt: made.endsAt });
   const { shares } = await ok(p.get('/shares')), at = shares[0].at;
-  assert.deepEqual(shares, [{ id: made.id, title: 'A day in Ghent', chatId: 'chat-0001', at }]); assert.ok(at >= t0 && at <= Date.now());
+  assert.deepEqual(shares, [{ id: made.id, title: 'A day in Ghent', chatId: 'chat-0001', at, endsAt: at + 7 * 864e5 }]); assert.ok(at >= t0 && at <= Date.now());
+  assert.equal(made.endsAt, at + 7 * 864e5);
   for (const url of [made.url, made.url + '/']) {
     const r = await call(main, 'GET', url);      // no token
     assert.equal(r.status, 200);
@@ -1721,8 +1724,13 @@ test('links of chats deleted while a delete did not take its links along yet are
   const app = await api({ DEV_EMAIL: email }, { dir });
   const r = await call(app, 'GET', '/share/' + gone.id);
   assert.equal(r.status, 404); assert.equal(r.text.includes('deleted long ago'), false); assert.equal(fs.existsSync(path.join(dir, 'shares', gone.id + '.json')), false);
+  const t0 = Date.now();
   for (const x of kept) assert.equal((await call(app, 'GET', '/share/' + x.id)).status, 200);
-  assert.deepEqual(await ok(who(app).get('/shares')), { shares: kept });
+  // On purpose since the list says when a link was last opened: the two links were opened just now, and that time (a
+  // time only) is all the list adds to them.
+  const { shares: listed } = await ok(who(app).get('/shares'));
+  assert.deepEqual(listed, kept.map((x, i) => ({ ...x, lastOpened: listed[i].lastOpened })));
+  for (const x of listed) assert.ok(x.lastOpened >= t0 && x.lastOpened <= Date.now(), JSON.stringify(x));
   assert.match(app.log.join(''), /took back 1 shared link of chats that were deleted before/);
   await app.stop();
 });
@@ -2042,8 +2050,9 @@ test('everything of a person is kept in a folder of their own, in files that onl
   const trashed = file(gone);
   assert.deepEqual(Object.keys(trashed), ['at', 'by', 'k', 'rec']); assert.deepEqual([trashed.rec.rev, trashed.rec.data], [put.revs['chat-0002'], chat('chat-0002')]); assert.match(trashed.by, /^p1:tab-\d+$/);
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
-  assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at }] });
-  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
+  // On purpose since links have a lifetime: the line and the copy keep when the link ends, a week after it was made.
+  assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at, endsAt: at + 7 * 864e5 }] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, endsAt: at + 7 * 864e5, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
   const [line] = fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.deepEqual({ ...line, t: 0 }, { t: 0, what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', cmd: 'ls', exit: 0, ms: 5 });
 });

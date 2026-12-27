@@ -53,7 +53,7 @@ const files = createFiles({ now, pid: process.pid });
 const revisions = createRevisions({ now });
 const auth = createAuth({ team: config.team, auds: config.auds, allowed: config.allowed, devEmail: config.devEmail, fetch: webFetch, now, log });
 const accounts = createAccounts({ dir: path.join(config.dataDir, 'users'), files, now, mayEnter: auth.mayEnter, log, pid: process.pid, started });
-const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log });
+const shares = createShares({ dir: path.join(config.dataDir, 'shares'), files, now, log, dirs: accounts.dirs, at: accounts.at });
 const audit = createAudit({ settingsOf: accounts.settingsOf, now, log });
 // The files a person keeps on the server, per account and per chat (FILES_*; FILES_QUOTA_MB=0 turns it off).
 const fileStore = createFileStore({ files, now, pid: process.pid });
@@ -128,9 +128,10 @@ trash.cleanUp();
 // The count of paired devices that the server's updater reads (update.sh), as the index of paired devices says.
 paired.start();
 // Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), the clean-up of the trash once its hour
-// has come (also with NO_SCHEDULER: that stops the tasks, not the trash), and the shared links a delete could not take
-// back yet (shares.retry).
-setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); }, 30000);
+// has come (also with NO_SCHEDULER: that stops the tasks, not the trash), the shared links a delete could not take
+// back yet (shares.retry), and the sweep of shared links that ended once its ten minutes have come (shares.tick, also
+// with NO_SCHEDULER; the first tick after a start sweeps).
+setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); shares.tick(); }, 30000);
 // A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
 // when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });
