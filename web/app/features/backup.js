@@ -12,13 +12,16 @@ import { canKeep, listItems, putItems } from '../core/passwords.js';
 import { bytesToB64, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
-import { accountOf, allBlocks, applySecrets, applySettings, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, isSealed, manifestOf, openSecrets, overLine,
-  pickFiles, planRestore, planSecrets, planSettings, planTasks, projectFolderOf, projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, secretsPart,
-  settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
+import { unconfirmedOf } from '../core/sync-rules.js';
+import { accountOf, allBlocks, applySecrets, applySettings, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, holdsAsSaid, isPath, isSealed, manifestOf,
+  newAddresses, openSecrets, overLine, pickFiles, planRestore, planSecrets, planSettings, planTasks, projectFolderOf, projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX,
+  resultLine, saysNoMore, secretsPart, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
+import { refreshModels } from '../chat/models.js';
 import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
-import { endUndo, toast } from '../ui/toast.js';
+import { afterOpenQuestion } from '../ui/syncstate.js';
+import { confirmDialog, endUndo, toast } from '../ui/toast.js';
 import { renderList } from '../ui/sidebar.js';
 import { renderAll } from '../ui/navigation.js';
 import { paintUser } from '../ui/theme.js';
@@ -394,7 +397,8 @@ function openSummary(got) {
       : { type: 'fold', id: `${g.id}Fold${i}`, label: n.fold, fields: n.lines.map((t, k) => note(`${g.id}Fold${i}-${k}`, t)) }));
   }
   sum.notes.forEach((text, i) => fields.push(note('rsNote' + i, text)));
-  const mine = job = { backup, zip };
+  // The numbers of the sealed part the summary said (manifest.counts), which the part opened on Restore must keep to.
+  const mine = job = { backup, zip, counts: manifest.counts };
   openEditor({ title: 'Restore from backup', saveLabel: 'Restore', size: 'm', fields, values: Object.fromEntries(sum.ticked.map(id => [id, true])),
     onSave: v => restore(mine, v) });
   // Closed, however it closes, the summary lets go of the backup and the zip it read.
@@ -418,6 +422,9 @@ async function restore(j, v) {
     if (!v.rsPass) return ['rsPass', WHY.secretsPass];
     try { secrets = await openSecrets(j.backup.secrets, v.rsPass); }
     catch (e) { return e && e.why === 'wrong' ? ['rsPass', WHY.secretsWrong] : WHY.secretsUnreadable; }
+    // The summary said what the sealed part holds by the manifest's numbers, which anyone can write: a part that holds
+    // more is not the one the person chose to restore, and nothing of it comes in.
+    if (!holdsAsSaid(secrets, j.counts)) return WHY.secretsMore;
     if (locked()) { toast(WHY.lockedApply); return; }
   }
   applying = true;
@@ -566,9 +573,16 @@ async function applyRestore(j, v, secrets) {
   // as the restore left them; changed here, they go to the server as any change made here, and every part of the page
   // that shows a setting is drawn anew, as after the settings of another device (main.js 'settings-replaced').
   const chatsNow = () => new Set(keptChats());
+  let brought = {};
   if (v.rsSettings && backup.settings) {
     if (locked()) { toast(WHY.lockedStop); return; }
-    const keys = applySettings(settingsPlan(backup, chatsNow()), S);
+    const sp = settingsPlan(backup, chatsNow()), keys = applySettings(sp, S);
+    // The addresses the backup brought (an AI by its address, the local model): nothing vouches for them, as for those a
+    // device takes from settings that no passphrase sealed (core/sync.js markAddresses). Marked so before anything sees
+    // them, no key, no chat and no question for models goes to them (core/settings.js ready), the page does not pick one
+    // as the model by itself, and no vault seals them (core/sync-rules.js sealedSecrets), until the person says so.
+    brought = newAddresses(sp);
+    if (brought.localUrl || brought.services) markAddresses(brought);
     if (keys.length) {
       saveSettings(); emit('settings-replaced', false, keys);
       if (keys.includes('sandbox')) envsChanged();
@@ -582,11 +596,12 @@ async function applyRestore(j, v, secrets) {
   // server as a key typed here does, and every part of the page that shows a key or a saved item is drawn anew.
   if (secrets) {
     if (locked()) { toast(WHY.lockedStop); return; }
-    const p = planSecrets(secrets, { keys: S.keys, localKey: S.localKey, connectors: S.connectors, services: S.services, items: canKeep() ? listItems() : null });
+    // from: the backup's settings, whatever was ticked, which name the address of each connector and AI the keys are for.
+    const p = planSecrets(secrets, { keys: S.keys, localKey: S.localKey, connectors: S.connectors, services: S.services, items: canKeep() ? listItems() : null, from: backup.settings });
     const keys = applySecrets(p, S), kept = p.saved.length ? putItems(p.saved) || [] : [];
     if (keys.length) saveSettings();
     if (keys.length || kept.length) emit('settings-replaced', false, keys);
-    Object.assign(done, { keys: p.names, saved: kept.length, savedOut: p.out, keysNowhere: p.nowhere });
+    Object.assign(done, { keys: p.names, saved: kept.length, savedOut: p.out, keysNowhere: p.nowhere, secretsHere: p.clash });
   }
   // The scheduled tasks, switched off, onto the list the server has at that moment (features/tasks.js addTasks).
   if (v.rsTasks && backup.tasks && SYNC.on() && !S.lock) {
@@ -598,9 +613,40 @@ async function applyRestore(j, v, secrets) {
   }
   renderAll();
   toast(resultLine(done));
+  if (brought.localUrl || brought.services) askAddresses(brought).catch(e => console.error(e));
   const back = plan.chats.filter(x => x.action === 'add' && changed.includes(x.id)).map(x => x.id);
   if (back.length) tidyTrash(back).catch(e => console.error(e));
 }
+// The addresses of fresh (newAddresses) marked as this device's own that are not confirmed (S._unconfirmed, a device key
+// that never goes to the server: core/sync-rules.js unconfirmedOf), next to those marked before.
+function markAddresses(fresh) {
+  const u = unconfirmedOf(S);
+  S._unconfirmed = { ...u, ...(fresh.localUrl ? { localUrl: fresh.localUrl } : {}), ...(fresh.services ? { services: { ...(u.services || {}), ...fresh.services } } : {}) };
+}
+// The person is asked about the addresses this device has not confirmed once a restore brought them (fresh), after the
+// summary closed and any question that is open; with encryption off again at each start of the page, as nothing else
+// asks then (with it on, ui/lock.js asks at each unlock). Use them confirms them (core/sync.js confirmAddresses: from
+// then on they get their keys, and the vault seals them); Not now leaves them as they are. Only what was asked about is
+// confirmed: when the marks changed meanwhile, nothing is.
+let askingAddresses = false;
+async function askAddresses(fresh = null) {
+  if (askingAddresses) return;
+  askingAddresses = true;
+  try {
+    const ed = document.getElementById('editor');
+    while (ed && ed.open) await new Promise(r => ed.addEventListener('close', r, { once: true }));
+    await afterOpenQuestion();
+    const u = unconfirmedOf(S), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (locked() || (!u.localUrl && !u.services)) return;
+    const { title, text } = (fresh && same(u, unconfirmedOf({ ...S, _unconfirmed: fresh })) ? WHY.addresses : WHY.addressesAgain)(u, S.services);
+    const yes = await confirmDialog(title, text, 'Use them', { cancel: 'Not now' });
+    if (yes === true && !locked() && same(unconfirmedOf(S), u)) { SYNC.confirmAddresses(); refreshModels(); }
+  } finally { askingAddresses = false; }
+}
+// At the start of the page: the addresses that wait for a yes, asked about while encryption is off (it is never locked
+// then); once the page has drawn itself (main.js goes on after this module is read).
+setTimeout(() => { if (!S.lock) askAddresses().catch(e => console.error(e)); }, 0);
+
 // A chat a restore put back on its own id may still be in the server's trash (Deleted chats), from the delete it came
 // back from: Deleted chats would list it next to the chat itself, and its Restore there would make a second chat, whose
 // files went with that delete. So, once the server has every chat of this page (rounds of sync, a minute at most: Deleted

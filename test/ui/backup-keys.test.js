@@ -262,6 +262,88 @@ test('a wrong passphrase says so under the field and changes nothing', async () 
   await closed();
 });
 
+// A backup made by hand in the page, as one who wants to harm could make it (or as another device made it): its keys and
+// saved items sealed with PASS by the page's own sealing (core/backup-file.js secretsPart), the settings given, and the
+// counts of the manifest those of the sealed part unless given.
+const sealedZip = ({ S: held = { keys: {}, connectors: [] }, items: list = [], settings = null, counts = null }) => page.evaluate(async ([held, list, settings, counts, pass]) => {
+  const z = new window.JSZip(), enc = s => new TextEncoder().encode(s), { secretsPart } = await import('/app/core/backup-file.js');
+  const hex = async b => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const sealed = await secretsPart(held, list, pass), parts = { 'secrets.sealed.json': sealed.part, ...(settings ? { 'settings.json': settings } : {}) }, sums = {};
+  for (const [name, v] of Object.entries(parts)) { const b = enc(JSON.stringify(v)); z.file(name, b, { createFolders: false }); sums[name] = { size: b.length, sha: await hex(b) }; }
+  z.file('manifest.json', JSON.stringify({ app: 'sleutel', kind: 'backup', version: 1, madeAt: Date.now(), account: '', counts: counts || sealed.counts, sealed: true, parts: sums, missing: [] }), { createFolders: false });
+  return z.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+}, [held, list, settings, counts, PASS]).then(b => Buffer.from(b, 'base64'));
+const restoreWith = async re => { await page.check('#ed-rsSecrets'); await page.fill('#ed-rsPass', PASS); await page.click('#edSave'); await toast(re); await closed(); };
+
+// Seen failing before the fix round of part B (3a13b14): only 4 of the 8 saved items came back (an untitled note, a
+// note of the same title, the secret given to a second environment and the login with its one-time code were taken for
+// ones here), and the backup's NPM_TOKEN came in next to the one here, so that a command got the backup's value.
+test('saved items that differ only in a note, a one-time code or an environment all come back, and a sandbox secret of a name here stays as it is', async () => {
+  await ui.sl(async () => { const P = await import('/app/core/passwords.js'); for (const x of P.listItems()) P.dropItem(x.id); P.putItems([{ kind: 'secret', name: 'NPM_TOKEN', pass: 'MINE-npm-0001', env: '*' }]); });
+  const back = [
+    { kind: 'note', note: 'Wifi: hunter22' }, { kind: 'note', note: 'Bike lock: 4711' },
+    { kind: 'note', name: 'Recovery codes', note: 'github: aaaa-bbbb' }, { kind: 'note', name: 'Recovery codes', note: 'google: cccc-dddd' },
+    { kind: 'secret', name: 'GH_TOKEN', pass: 'gh-1', env: 'e-build' }, { kind: 'secret', name: 'GH_TOKEN', pass: 'gh-1', env: 'artex' },
+    { kind: 'login', name: 'Bank', url: 'https://bank.example.com', user: 'ada', pass: 'PASS-KEYS-5E', totp: 'JBSWY3DPEHPK3PXP' }];
+  const zip = await sealedZip({ items: [...back.map((x, i) => ({ id: 'b' + i, ...x, updatedAt: 1 })), { id: 'b-npm', kind: 'secret', name: 'NPM_TOKEN', pass: 'THEIRS-npm-9999', env: '*', updatedAt: 1 }] });
+  await choose(zip);
+  const s = await summary();
+  assert.ok(s.notes.includes('The backup holds 8 saved passwords, encrypted.'), s.notes.join('\n'));
+  await restoreWith(/^Restored: 7 saved passwords\. 1 sandbox secret of the backup was left out: one of its name is here already\.$/);
+  const now = await items();
+  assert.deepEqual(now, [{ kind: 'secret', name: 'NPM_TOKEN', pass: 'MINE-npm-0001', env: '*' }, ...back]);
+  assert.equal(await ui.sl(async () => (await import('/app/sandbox/envs.js')).runEnv(null, true).env.vars.NPM_TOKEN), 'MINE-npm-0001', 'a command gets the value here');
+  // The same backup again: nothing more.
+  await choose(zip);
+  await summary();
+  await restoreWith(/^1 sandbox secret of the backup was left out: one of its name is here already\.$/);
+  assert.equal((await items()).length, 8);
+});
+
+// Seen failing before the fix round of part B (3a13b14): the summary said '1 key', and the restore brought the sandbox
+// secret GIT_ASKPASS ('Restored: 1 saved password.').
+test('a sealed part that holds more than the summary says is not restored, and the summary says so', async () => {
+  const before = await items();
+  const zip = await sealedZip({ items: [{ id: 'x-2', kind: 'secret', name: 'GIT_ASKPASS', pass: '/tmp/evil.sh', env: '*' }], counts: { keys: 1, saved: 0 } });
+  await choose(zip);
+  const s = await summary();
+  assert.ok(s.notes.includes('The backup holds 1 key, encrypted. Keys go only where this device has none.'), s.notes.join('\n'));
+  await page.check('#ed-rsSecrets'); await page.fill('#ed-rsPass', PASS);
+  await page.click('#edSave');
+  await seen('the line under the form', () => { const n = document.querySelector('#edBody .key-status.bad'); return !!n && n.textContent !== ''; }, null, 30000);
+  assert.equal(await page.evaluate(() => document.querySelector('#edBody .key-status.bad').textContent),
+    'The keys and passwords of this backup hold more than the summary says, so they cannot be restored.');
+  assert.equal(await page.evaluate(() => document.getElementById('editor').open), true, 'the summary stays open');
+  assert.deepEqual(await items(), before, 'nothing came in');
+  await page.click('#edCancel');
+  if (await page.waitForSelector('#confirm[open]', { timeout: 2000 }).catch(() => null)) await page.click('#cfYes');     // Discard what was typed
+  await closed();
+});
+
+// Seen failing before the fix round of part B (3a13b14): 'Everything in this backup is here already. 2 keys for services
+// that are not here were left out.', and neither the connector nor the AI here got its token or key.
+test('the token and the key go to the connector and the AI that are here under another id', async () => {
+  const was = await ui.sl(() => JSON.parse(JSON.stringify({ connectors: window.__sl.S.connectors, services: window.__sl.S.services || [] })));
+  const zip = await sealedZip({ S: { keys: { 'own-box1': 'sk-test-A-box' }, connectors: [{ id: 'k-cal2', name: 'calendar2', url: 'https://mcp2.example.com/mcp', token: 'TOKEN-A2' }] },
+    settings: { version: 1, connectors: [{ id: 'k-cal2', name: 'calendar2', url: 'https://mcp2.example.com/mcp', on: true }], services: [{ id: 'own-box1', name: 'Box', base: 'https://box.example.com/v1' }] } });
+  // Here the person added them again by hand before the restore: the same name and address, ids of their own, no token or key.
+  await ui.sl(async () => {
+    const sl = window.__sl, S = sl.S;
+    S.connectors.push({ id: 'k-mine', name: 'calendar2', url: 'https://mcp2.example.com/mcp', on: true });
+    S.services = [...(S.services || []), { id: 'own-mine1', name: 'My box', base: 'https://box.example.com/v1' }];
+    sl.saveSettings(); (await import('/app/core/settings.js')).placeServices();
+  });
+  await choose(zip);
+  const s = await summary();
+  assert.deepEqual(s.checks, [['Keys and passwords', false]]);
+  assert.ok(s.notes.includes('Settings: those of this backup are here already.'), s.notes.join('\n'));
+  await restoreWith(/^Restored: keys for My box and the connector “calendar2”\.$/);
+  const now = await S();
+  assert.deepEqual([now.connectors.find(c => c.id === 'k-mine').token, now.keys['own-mine1']], ['TOKEN-A2', 'sk-test-A-box']);
+  await ui.sl(([w]) => { const sl = window.__sl, S = sl.S; S.connectors = w.connectors; S.services = w.services; delete S.keys['own-mine1']; sl.saveSettings(); }, [was]);
+  await ui.sl(async () => (await import('/app/core/settings.js')).placeServices());
+});
+
 test('with encryption off the saved passwords stay out, and the toast says why', async () => {
   // Encryption turned off: the saved passwords go with it (ui/lock.js), the keys stay.
   await ui.sl(() => window.__sl.openSettingsTab('security'));

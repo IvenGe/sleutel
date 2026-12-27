@@ -277,7 +277,23 @@ export const WHY = {
   secretsWrong: 'This passphrase does not open the keys and passwords of this backup.',
   secretsPass: 'Type the passphrase of this backup.',
   passwordsOff: 'Saved passwords need encryption: turn it on in Settings › Security, then restore again.',
+  secretsMore: 'The keys and passwords of this backup hold more than the summary says, so they cannot be restored.',
+  // The question once a restore brought addresses (newAddresses), and again at a later start while they wait (u: those
+  // this device has not confirmed, core/sync-rules.js unconfirmedOf; services: S.services, for their names).
+  addresses: (u, services) => ({ title: 'Send to the addresses of this backup?',
+    text: `The backup names ${addressWords(u, services)}. Until you say so, this device sends them no key and nothing of your chats.` }),
+  addressesAgain: (u, services) => ({ title: 'Send to the addresses of your settings?',
+    text: `Your settings name ${addressWords(u, services)}, which you have not confirmed yet. Until you do, this device sends them no key and nothing of your chats.` }),
 };
+// The addresses of u in the words of the question (ui/lock.js askAddresses says them so).
+function addressWords(u, services) {
+  const list = [...(isText(u.localUrl) && u.localUrl ? [`${u.localUrl} as the address of your local model`] : [])];
+  for (const [id, base] of Object.entries(isObj(u.services) ? u.services : {})) {
+    const s = (Array.isArray(services) ? services : []).find(x => isObj(x) && x.id === id);
+    list.push(`${base} as the address of ${quoted(String((s && s.name) || '').trim() || hostOf(base))}`);
+  }
+  return every(list);
+}
 
 /* ---- the manifest ---- */
 const HEX64 = /^[0-9a-f]{64}$/, isSize = n => Number.isSafeInteger(n) && n >= 0;
@@ -559,7 +575,12 @@ function freeName(name, taken) {
   taken.add(out.toLowerCase());
   return out;
 }
-const OVER = Symbol('over');
+const OVER = Symbol('over'), KEPT = Symbol('kept');
+// A mark that turns the direction of the text after it (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069): in a name
+// or an address of a backup it makes the summary show other words than those used, so such a one is not read. A word of
+// a language written from right to left needs none of them.
+const TURNS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const nameOk = (v, max) => textUpTo(v, max, 1) && !TURNS.test(v);
 // What a restore adds to the settings S of a backup's settings.json (j, as it was parsed), key by key and never over what
 // is set here: of each list the items whose id is not here (an item here stays as it is, in its place), of the name, the
 // instructions for every chat, the prices and the address of the local model only what is empty here, the theme only
@@ -568,31 +589,40 @@ const OVER = Symbol('over');
 // what did not fit (over). What could act by itself comes in so that it does not: a skill switched off, a connector off
 // and without its token, an environment that asks before a command at least as often as is set for all environments
 // (envOk, which features/backup.js makes of sandbox/envs.js importEnv and of what the editor of an environment checks:
-// the environment to add, or null), an AI at an address that is here already not a second time. What settings.json may
+// the environment to add, or null), an AI at an address that is here already not a second time, prices not while a
+// monthly budget here is counted with them (a price of 0 would make it say nothing: pricesHeld). What settings.json may
 // not hold is not read: no key, token or password, no lock, no switch of the privacy mask, of a mode or of the sandbox,
 // no choice of model. newId: an id of its own for an environment whose id is none; chats: the ids of the chats here once
 // the restore is done (a fact keeps the chat it came from only when that chat is one of them); now: the time of a fact
 // that has none. S is not changed (applySettings changes it). Gives the plan: the items of each list, texts, theme, look,
-// hide, unread, over and todo (whether there is anything to add).
+// hide, kept (the names of the prompts, skills and agents here that the backup has otherwise: they stay as they are, and
+// the summary says so, as every device makes the default ones itself and a backup's edited one would else seem here),
+// agentsOn (Multi-agent is on here: an agent added takes part at once), pricesHeld, unread, over and todo (whether
+// there is anything to add).
 export function planSettings(j, S, { envOk = () => null, newId = () => String(Date.now()), chats = null, now = Date.now() } = {}) {
-  const out = { memory: [], prompts: [], skills: [], connectors: [], agents: [], environments: [], services: [], texts: {}, theme: null, look: {}, hide: [], unread: 0, over: 0, todo: false };
+  const out = { memory: [], prompts: [], skills: [], connectors: [], agents: [], environments: [], services: [], texts: {}, theme: null, look: {}, hide: [], kept: [],
+    agentsOn: false, pricesHeld: false, unread: 0, over: 0, todo: false };
   if (j === null || j === undefined) return out;
   if (!isObj(j)) { out.unread++; return out; }
   const objs = v => (Array.isArray(v) ? v.filter(isObj) : []);
+  const keep = label => { if (!out.kept.includes(label)) out.kept.push(label); };
   // The items of the list k of the backup whose id is not in mine, each as read gives it: the item to add, null (it
-  // cannot be read), false (what it is, is here already in another item), or OVER (no room is left).
-  const each = (k, mine, read) => {
+  // cannot be read), false (what it is, is here already in another item), { [KEPT]: name } (one here is that item, and
+  // the backup has it otherwise), or OVER (no room is left). otherwise(here, item): the name to say of an item here whose
+  // id the backup's has, when the backup has it otherwise.
+  const each = (k, mine, read, otherwise = () => '') => {
     const v = j[k];
     if (v === undefined) return;
     if (!Array.isArray(v)) { out.unread++; return; }
-    const ids = new Set(mine.map(x => x.id).filter(isText));
+    const byId = new Map(mine.filter(x => isText(x.id)).map(x => [x.id, x])), ids = new Set(byId.keys());
     out.over += Math.max(0, v.length - LIST_MAX);
     for (const item of v.slice(0, LIST_MAX)) {
       if (!isObj(item) || !listId(item.id)) { out.unread++; continue; }
-      if (ids.has(item.id)) continue;
+      if (ids.has(item.id)) { const label = byId.has(item.id) && otherwise(byId.get(item.id), item); if (label) keep(label); continue; }
       const x = read(item);
       if (x === null) out.unread++;
       else if (x === OVER) out.over++;
+      else if (isObj(x) && KEPT in x) keep(x[KEPT]);
       else if (x !== false) { ids.add(item.id); out[k].push(x); }
     }
   };
@@ -604,42 +634,53 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
     said.add(factOf(x.text));
     return { id: x.id, text: x.text, at: Number.isFinite(x.at) ? x.at : now, ...(isChatId(x.chat) && chats instanceof Set && chats.has(x.chat) ? { chat: x.chat } : {}) };
   });
-  const prompts = objs(S.prompts), words = new Set(prompts.map(p => p.name));
+  // A prompt whose command word is taken here is that prompt: with another text the one here stays, and is named.
+  const prompts = objs(S.prompts), words = new Set(prompts.map(p => p.name)), promptHere = new Map(prompts.map(p => [p.name, p]));
+  const promptOf = x => {
+    const name = isText(x.name) && !TURNS.test(x.name) ? promptWord(x.name) : '';
+    return name && name.length <= 200 && textUpTo(x.text, 100000, 1) ? name : '';
+  };
   each('prompts', prompts, x => {
-    const name = isText(x.name) ? promptWord(x.name) : '';
-    if (!name || name.length > 200 || !textUpTo(x.text, 100000, 1)) return null;
-    if (words.has(name)) return false;
+    const name = promptOf(x);
+    if (!name) return null;
+    if (words.has(name)) return promptHere.has(name) && promptHere.get(name).text !== x.text ? { [KEPT]: '/' + name } : false;
     words.add(name);
     return { id: x.id, name, text: x.text };
-  });
-  each('skills', objs(S.skills), x => (textUpTo(x.name, 200, 1) && x.name.trim() && textUpTo(x.instructions, 100000, 1) && x.instructions.trim()
-    ? { id: x.id, name: x.name, instructions: x.instructions, on: false } : null));
+  }, (h, x) => { const name = promptOf(x); return name && (name !== h.name || x.text !== h.text) ? '/' + h.name : ''; });
+  const skillOf = x => (nameOk(x.name, 200) && x.name.trim() && textUpTo(x.instructions, 100000, 1) && x.instructions.trim()
+    ? { id: x.id, name: x.name, instructions: x.instructions, on: false } : null);
+  each('skills', objs(S.skills), skillOf,
+    (h, x) => { const k = skillOf(x); return k && (k.name !== h.name || k.instructions !== h.instructions) ? quoted(String(h.name || '')) : ''; });
   const connectors = objs(S.connectors), names = new Set(connectors.map(c => c.name));
   each('connectors', connectors, x => {
-    const name = isText(x.name) ? connectorName(x.name) : '';
-    if (!name || name.length > 100 || !textUpTo(x.url, 2000) || !/^https:\/\/\S+$/i.test(x.url)) return null;
+    const name = isText(x.name) && !TURNS.test(x.name) ? connectorName(x.name) : '';
+    if (!name || name.length > 100 || !textUpTo(x.url, 2000) || !/^https:\/\/\S+$/i.test(x.url) || TURNS.test(x.url)) return null;
     if (names.has(name)) return false;
     names.add(name);
     return { id: x.id, name, url: x.url, on: false };
   });
-  // Every device makes the default agents with ids of its own: one of the backup with the name and role of an agent here
-  // is that agent.
-  const agents = objs(isObj(S.council) ? S.council.agents : []), roles = new Set(agents.map(a => `${a.name}\n${a.role}`));
+  // Every device makes the default agents with ids of its own: one of the backup with the name of an agent here is that
+  // agent. With another role the one here stays, and is named, so that no second agent of that name takes part.
+  const agents = objs(isObj(S.council) ? S.council.agents : []), roles = new Set(agents.map(a => `${a.name}\n${a.role}`)), agentHere = new Map(agents.map(a => [a.name, a]));
+  out.agentsOn = isObj(S.council) && S.council.on === true;
+  const agentOk = x => nameOk(x.name, 200) && textUpTo(x.role, 100000, 1) && (x.model === undefined || textUpTo(x.model, 200));
   each('agents', agents, x => {
-    if (!textUpTo(x.name, 200, 1) || !textUpTo(x.role, 100000, 1) || (x.model !== undefined && !textUpTo(x.model, 200))) return null;
+    if (!agentOk(x)) return null;
+    if (agentHere.has(x.name)) return agentHere.get(x.name).role !== x.role ? { [KEPT]: quoted(x.name) } : false;
     if (roles.has(`${x.name}\n${x.role}`)) return false;
     if (agents.length + out.agents.length >= AGENTS_MAX) return OVER;
     roles.add(`${x.name}\n${x.role}`);
     return { id: x.id, name: x.name, role: x.role, model: x.model || '' };
-  });
+  }, (h, x) => (agentOk(x) && (x.name !== h.name || x.role !== h.role) ? quoted(String(h.name || '')) : ''));
   // An environment keeps its id, which the computers of the chats of the backup name; one that is none, or taken by one
   // added in this restore, gets one of its own, as the editor's Duplicate makes one. So does one called 'default': under
   // that id the sandbox secrets given to the default environment go to a command, here and on the server
   // (sandbox/envs.js DEFAULT_ENV), and no environment of one's own is ever made with it.
   const envs = objs(isObj(S.sandbox) ? S.sandbox.envs : []), envIds = new Set(['default', ...envs.map(e => e.id)]), envNames = new Set(envs.map(e => String(e.name || 'Environment').toLowerCase()));
   each('environments', envs, x => {
+    if (isText(x.name) && TURNS.test(x.name)) return null;
     const e = envOk(x);
-    if (!isObj(e)) return null;
+    if (!isObj(e) || (isText(e.name) && TURNS.test(e.name))) return null;
     let id = ENV_ID.test(x.id) ? x.id : '';
     while (!id || envIds.has(id)) id = 'e' + newId();
     envIds.add(id);
@@ -647,7 +688,7 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
   });
   const services = objs(S.services), bases = new Set(services.map(s => s.base));
   each('services', services, x => {
-    if (!OWN_ID.test(x.id) || !isText(x.base) || addressOf(x.base) !== x.base || (x.name !== undefined && !isText(x.name))) return null;
+    if (!OWN_ID.test(x.id) || !isText(x.base) || addressOf(x.base) !== x.base || (x.name !== undefined && (!isText(x.name) || TURNS.test(x.name)))) return null;
     if (bases.has(x.base)) return false;
     bases.add(x.base);
     return { id: x.id, name: (x.name || '').trim().slice(0, 60), base: x.base };
@@ -664,10 +705,14 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
       }
     }
   }
+  // A monthly budget here is counted with the prices (features/costs.js overBudget): prices from a backup would change
+  // when Send asks, so they come only where no budget is set.
+  const budget = isObj(S.spend) && Number(S.spend.budget) > 0;
   for (const [k, max] of Object.entries(TEXTS)) {
     if (j[k] === undefined) continue;
     if (!isText(j[k]) || j[k].length > max) { out.unread++; continue; }
-    if (j[k].trim() && !(isText(S[k]) && S[k].trim())) out.texts[k] = j[k];
+    if (!j[k].trim() || (isText(S[k]) && S[k].trim())) continue;
+    if (k === 'prices' && budget) out.pricesHeld = true; else out.texts[k] = j[k];
   }
   // The local model only at an address as Sleutel writes one (core/providers.js addressOf: no name or password in it).
   if (j.localUrl !== undefined) {
@@ -690,6 +735,16 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
   }
   out.todo = ['memory', 'prompts', 'skills', 'connectors', 'agents', 'environments', 'services', 'hide'].some(k => out[k].length)
     || Object.keys(out.texts).length > 0 || !!out.theme || Object.keys(out.look).length > 0;
+  return out;
+}
+// The addresses a restore of the settings (p: planSettings') brings: the local model and the AIs added by address, in
+// the shape of core/sync-rules.js unconfirmedOf ({ localUrl, services: { id: base } }). Nothing vouches for them, as for
+// the addresses a device takes from settings that no passphrase sealed: features/backup.js marks them so, and no key,
+// no chat and no question for models goes to them (core/settings.js ready) until the person says so.
+export function newAddresses(p) {
+  const out = {};
+  if (isObj(p) && isObj(p.texts) && isText(p.texts.localUrl) && p.texts.localUrl) out.localUrl = p.texts.localUrl;
+  if (isObj(p) && Array.isArray(p.services) && p.services.length) out.services = Object.fromEntries(p.services.map(x => [x.id, x.base]));
   return out;
 }
 // The plan of planSettings put into the settings S: each item added after those of its list, each text and the theme set,
@@ -833,27 +888,48 @@ export async function openSecrets(j, pass) {
 }
 // What a restore puts in of the opened part (o: openSecrets'), given what is here: { keys, localKey, connectors (those
 // here once the settings of the backup came), services (the AIs added by their address), items (the saved items here,
-// or null when none can be kept: without encryption) }. Never over what is here: a key only for a service that has none
-// here (built in, or an AI added by its address that is here), the key of the local model only where it is empty, a token
-// only for a connector here that has none, a saved item only when its id is not here and it is not the same as one here
-// (kind, name, address, user and password; it gets an id of its own from core/passwords.js). Nothing given is changed.
-// Gives { keys, localKey, tokens, saved, names (of what gets a key, for the result), same, out (saved items that
-// cannot be kept here), nowhere (keys and tokens of what is not here), unread, todo }.
-const SAME_AS = ['kind', 'name', 'url', 'user', 'pass'];
+// or null when none can be kept: without encryption), from (the backup's settings.json, which names the address of each
+// of its connectors and AIs) }. Never over what is here: a key only for a service that has none here (built in, or an AI
+// added by its address that is here), the key of the local model only where it is empty, a token only for a connector
+// here that has none, a saved item only when its id is not here and it is not the same as one here (every field but the
+// id and the time; it gets an id of its own from core/passwords.js), and a sandbox secret not where one of its name here
+// goes to the same environment (sandbox/envs.js runEnv gives a command the later one of a name: the backup's would take
+// the place of the one here). Nothing given is changed. Gives { keys, localKey, tokens, saved, names (of what gets a
+// key, for the result), same, clash (sandbox secrets left out so), out (saved items that cannot be kept here), nowhere
+// (keys and tokens of what is not here), unread, todo }.
+const SAME_AS = ['kind', 'name', 'url', 'user', 'pass', 'note', 'totp', 'env'];
 const sameKey = x => JSON.stringify(SAME_AS.map(f => String(x[f] ?? '')));
+const ALL_ENVS = '*';                                  // a sandbox secret given to every environment (core/passwords.js)
 export function planSecrets(o, here) {
-  const out = { keys: {}, localKey: '', tokens: {}, saved: [], names: [], same: 0, out: 0, nowhere: 0, unread: 0, todo: false };
+  const out = { keys: {}, localKey: '', tokens: {}, saved: [], names: [], same: 0, clash: 0, out: 0, nowhere: 0, unread: 0, todo: false };
   if (!isObj(o)) return out;
   out.unread = Number.isSafeInteger(o.unread) ? o.unread : 0;
-  const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k), set = v => isText(v) && v !== '';
-  const keysHere = isObj(here.keys) ? here.keys : {}, services = (Array.isArray(here.services) ? here.services : []).filter(isObj);
-  const connectors = (Array.isArray(here.connectors) ? here.connectors : []).filter(isObj), keys = [], tokens = [];
+  const own = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k), set = v => isText(v) && v !== '', objs = v => (Array.isArray(v) ? v.filter(isObj) : []);
+  const keysHere = isObj(here.keys) ? here.keys : {}, services = objs(here.services), connectors = objs(here.connectors), keys = new Map(), tokens = new Map();
+  // Where the key of an AI of the backup goes: to the AI here at the address the backup names for it, of its id or added
+  // here again under an id of its own; a token: to the connector here of the name and the address the backup names for
+  // it. Never to one of the same id at another address, which would send it to another server. A backup without its
+  // settings names no address: the ids decide.
+  const from = isObj(here.from) ? here.from : null;
+  const bases = new Map(objs(from && from.services).filter(x => isText(x.id) && isText(x.base)).map(x => [x.id, x.base]));
+  const links = new Map(objs(from && from.connectors).filter(x => isText(x.id) && isText(x.name) && isText(x.url)).map(x => [x.id, { name: connectorName(x.name), url: x.url }]));
+  const serviceOf = p => {
+    if (!from) return services.find(x => x.id === p) || null;
+    const base = bases.get(p);
+    return base === undefined ? null : services.find(x => x.id === p && x.base === base) || services.find(x => x.base === base) || null;
+  };
+  const connectorOf = id => {
+    if (!from) return connectors.find(x => x.id === id) || null;
+    const c = links.get(id);
+    return !c ? null : connectors.find(x => x.id === id && x.url === c.url) || connectors.find(x => x.name === c.name && x.url === c.url) || null;
+  };
   for (const [p, key] of Object.entries(isObj(o.keys) ? o.keys : {})) {
-    const builtIn = own(PROVIDERS, p) && !PROVIDERS[p].own && !PROVIDERS[p].onDevice, added = OWN_ID.test(p) ? services.find(s => s.id === p) : null;
+    const builtIn = own(PROVIDERS, p) && !PROVIDERS[p].own && !PROVIDERS[p].onDevice, added = !builtIn && OWN_ID.test(p) ? serviceOf(p) : null;
     if (!secretText(key) || (!builtIn && !OWN_ID.test(p))) { out.unread++; continue; }
     if (!builtIn && !added) { out.nowhere++; continue; }
-    if (own(keysHere, p) && set(keysHere[p])) continue;
-    keys.push([p, key]);
+    const to = builtIn ? p : added.id;
+    if ((own(keysHere, to) && set(keysHere[to])) || keys.has(to)) continue;
+    keys.set(to, key);
     out.names.push(builtIn ? PROVIDERS[p].name : String(added.name || '').trim().slice(0, 60) || hostOf(added.base));
   }
   if (o.localKey !== undefined && o.localKey !== '') {
@@ -861,25 +937,39 @@ export function planSecrets(o, here) {
     else if (!set(here.localKey)) { out.localKey = o.localKey; out.names.push('the model on your own computer'); }
   }
   for (const [id, token] of Object.entries(isObj(o.tokens) ? o.tokens : {})) {
-    const c = connectors.find(x => x.id === id);
+    const c = secretText(token) ? connectorOf(id) : null;
     if (!secretText(token)) out.unread++;
     else if (!c) out.nowhere++;
-    else if (!set(c.token)) { tokens.push([id, token]); out.names.push(`the connector ${quoted(String(c.name || id))}`); }
+    else if (!set(c.token) && !tokens.has(c.id)) { tokens.set(c.id, token); out.names.push(`the connector ${quoted(String(c.name || c.id))}`); }
   }
   out.keys = Object.fromEntries(keys); out.tokens = Object.fromEntries(tokens);
   const itemsHere = Array.isArray(here.items) ? here.items.filter(isObj) : null;
   const ids = new Set((itemsHere || []).map(x => x.id)), said = new Set((itemsHere || []).map(sameKey));
+  // Only the secrets here count: two of one name in the backup were so on the device it was made on.
+  const given = (itemsHere || []).filter(x => x.kind === 'secret' && isText(x.name) && x.name);
+  const clashes = x => given.some(h => h.name === x.name && (h.env === x.env || h.env === ALL_ENVS || x.env === ALL_ENVS));
   for (const x of Array.isArray(o.saved) ? o.saved : []) {
     const item = itemOf(x);
     if (!item) { out.unread++; continue; }
     if (!itemsHere) { out.out++; continue; }
     if (ids.has(item.id) || said.has(sameKey(item))) { out.same++; continue; }
+    if (item.kind === 'secret' && item.name && clashes(item)) { out.clash++; continue; }
     said.add(sameKey(item));
     const { id: _id, updatedAt: _at, ...kept } = item;
     out.saved.push(kept);
   }
-  out.todo = keys.length > 0 || !!out.localKey || tokens.length > 0 || out.saved.length > 0;
+  out.todo = keys.size > 0 || !!out.localKey || tokens.size > 0 || out.saved.length > 0;
   return out;
+}
+// Whether the opened part (o: openSecrets') holds no more than the manifest's counts say, which the summary showed
+// before the passphrase was typed (secretsGroup): anyone can write those numbers, and a part that holds more keys or
+// saved items than they say is not the one the person chose to restore. Fewer is what could not be read. Without either
+// number the summary named keys and passwords as such; with one, the other is none.
+export function holdsAsSaid(o, counts) {
+  const c = isObj(counts) ? counts : {}, k = isSize(c.keys) ? c.keys : null, s = isSize(c.saved) ? c.saved : null;
+  if (k === null && s === null) return true;
+  const keys = Object.keys(isObj(o.keys) ? o.keys : {}).length + (o.localKey ? 1 : 0) + Object.keys(isObj(o.tokens) ? o.tokens : {}).length;
+  return keys <= (k || 0) && (Array.isArray(o.saved) ? o.saved.length : 0) <= (s || 0);
 }
 // The keys, the key of the local model and the tokens of the plan (planSecrets') put into the settings S, each again only
 // where S has none. The saved items are core/passwords.js's to keep (putItems). Gives the keys of S that changed.
@@ -916,9 +1006,28 @@ const quoted = s => `“${s}”`;
 const hostOf = base => { try { return new URL(base).host; } catch { return base; } };
 const ASKS = { '': 'before commands as you set for all environments', risky: 'before risky commands', always: 'before every command' };
 const THEME_WORDS = { light: 'light theme', system: 'the theme of your device' };
+const NETS = { none: 'no network', limited: 'a limited network', open: 'the open internet' };
+// What an environment of a backup reaches and runs, said with its name: its network (the hosts of a limited one), and
+// whether it has a setup script, a start script or variables. A setup script runs with the sandbox secrets given to
+// every environment, and a chat of the backup can name the environment as its computer: the summary says so, and shows
+// the scripts and the variables in full in a fold (scriptsOf).
+function reachOf(e) {
+  const vars = isObj(e.vars) ? Object.keys(e.vars).length : 0, hosts = [...(e.registries ? ['the package registries'] : []), ...(Array.isArray(e.hosts) ? e.hosts.filter(isText) : [])];
+  const net = e.net === 'limited' && hosts.length ? `${NETS.limited} (${every(hosts)})` : NETS[e.net] || NETS.none;
+  return every([net, e.setup ? 'a setup script' : '', e.start ? 'a start script' : '', vars ? count(vars, 'variable') : ''].filter(Boolean));
+}
+function scriptsOf(e) {
+  const lines = [...(e.setup ? ['Setup script:', e.setup] : []), ...(e.start ? ['Start script:', e.start] : []),
+    ...(isObj(e.vars) ? Object.entries(e.vars).map(([k, v]) => `Variable ${k}: ${String(v)}`) : [])];
+  return lines.length ? [{ fold: `What ${quoted(e.name)} runs and sets`, lines }] : [];
+}
+// What of the settings of a backup stays out, and why, said also when nothing else comes (summaryOf's nothing).
+const asideOf = p => [...(p.pricesHeld ? ['Your prices: not from the backup, as your monthly budget here is counted with them.'] : []),
+  ...(p.kept && p.kept.length ? [`Kept as they are here, though the backup has them otherwise: ${namesOf(p.kept)}.`] : [])];
 // The group of the settings (plan: planSettings'): a note of its own for each kind of setting, and what acts by itself in
-// full: every fact of the memory (more than five in a fold), the instructions for every chat, the address of the local
-// model and of every AI and connector, every name.
+// full: every fact of the memory (more than five in a fold), the role of every agent, the instructions for every chat,
+// the prices, the address of the local model and of every AI and connector, what an environment reaches and runs, every
+// name.
 function settingsGroup(p) {
   const notes = [], n = list => list.length;
   if (n(p.memory)) {
@@ -928,17 +1037,26 @@ function settingsGroup(p) {
   if (n(p.prompts)) notes.push(`Prompts: ${n(p.prompts)} to add: ${every(p.prompts.map(x => '/' + x.name))}.`);
   if (n(p.skills)) notes.push(`Skills: ${n(p.skills)} to add, switched off: ${every(p.skills.map(x => quoted(x.name)))}.`);
   if (n(p.connectors)) notes.push(`Connectors: ${n(p.connectors)} to add, switched off until you give ${n(p.connectors) === 1 ? 'its access token' : 'their access tokens'}: ${every(p.connectors.map(x => `${quoted(x.name)} (${x.url})`))}.`);
-  if (n(p.agents)) notes.push(`Agents: ${n(p.agents)} to add, who ${n(p.agents) === 1 ? 'takes' : 'take'} part only when Multi-agent is on: ${every(p.agents.map(x => quoted(x.name)))}.`);
-  if (n(p.environments)) notes.push(`Environments: ${n(p.environments)} to add: ${p.environments.map(e => `${quoted(e.name)}, which asks ${ASKS[e.approve] || ASKS['']}`).join('; ')}.`);
+  // An agent's role is what it is told in every reply while Multi-agent is on; when it is on here, from the next message.
+  if (n(p.agents)) {
+    const one = n(p.agents) === 1, who = p.agentsOn ? `${one ? 'takes' : 'take'} part from your next message, as Multi-agent is on here` : `${one ? 'takes' : 'take'} part only when Multi-agent is on`;
+    notes.push(`Agents: ${n(p.agents)} to add, who ${who}: ${every(p.agents.map(x => quoted(x.name)))}.`, ...p.agents.map(x => `${quoted(x.name)}: ${x.role}`));
+  }
+  if (n(p.environments)) {
+    notes.push(`Environments: ${n(p.environments)} to add: ${p.environments.map(e => `${quoted(e.name)} with ${reachOf(e)}, which asks ${ASKS[e.approve] || ASKS['']}`).join('; ')}.`);
+    notes.push(...p.environments.flatMap(scriptsOf));
+  }
   if (n(p.services)) notes.push(`AIs added by address: ${n(p.services)} to add: ${every(p.services.map(s => `${quoted(s.name || hostOf(s.base))} at ${s.base}`))}.`);
   if (p.texts.system) notes.push('Your instructions for every chat, from the backup as yours are empty here:', p.texts.system);
   if (p.texts.localUrl) notes.push(`The model on your own computer: ${p.texts.localUrl}, from the backup as none is set here.`);
-  if (p.texts.name && p.texts.prices) notes.push('Your name and prices: from the backup, as they are empty here.');
-  else if (p.texts.name) notes.push('Your name: from the backup, as it is empty here.');
-  else if (p.texts.prices) notes.push('Your prices: from the backup, as they are empty here.');
+  if (p.texts.name) notes.push('Your name: from the backup, as it is empty here.');
+  if (p.texts.prices) notes.push('Your prices: from the backup, as they are empty here:', p.texts.prices);
   if (p.theme || Object.keys(p.look).length) notes.push(`Appearance: from the backup${p.theme ? ` (${THEME_WORDS[p.theme]})` : ''}.`);
   if (n(p.hide)) notes.push(`Words to always hide: ${n(p.hide)} to add.`);
-  if (!p.todo) notes.unshift('Settings: those of this backup are here already.');
+  const aside = asideOf(p);
+  notes.push(...aside);
+  // Nothing to add: 'here already' only when nothing of the backup stays out for another reason.
+  if (!p.todo) notes.unshift(aside.length ? 'Settings: nothing of this backup to add.' : 'Settings: those of this backup are here already.');
   if (p.unread) notes.push(`${count(p.unread, 'setting')} Sleutel could not read ${p.unread === 1 ? 'is' : 'are'} left out.`);
   if (p.over) notes.push(`${count(p.over, 'setting')} did not fit and ${p.over === 1 ? 'is' : 'are'} left out.`);
   return { id: 'rsSettings', label: 'Settings', todo: p.todo, notes };
@@ -1021,26 +1139,32 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
   const notes = [...(names.length ? [`${count(names.length, 'attached file')} ${names.length === 1 ? 'is' : 'are'} not in this backup: ${namesOf(names)}. ${names.length === 1 ? 'Its chat keeps its name.' : 'Their chats keep their names.'}`] : []),
     ...(room ? [WHY.room] : []), WHY.last];
   const unsure = !mine && groups.some(g => g.todo && UNSURE.includes(g.id));
+  // With nothing to do, what the page says: what of the settings stays out and why, and why the keys and passwords do.
+  const told = [...(settings && !settings.todo ? asideOf(settings) : []), ...(sg && !sg.todo && sg.lines[0] !== HOLDS_NONE ? [sg.lines.join(' ')] : [])];
   return { head: `Backup made on ${madeWords(madeAt)} ${mine ? 'with this account' : 'with another account, or without one'}.${unsure ? ' ' + WHY.unsure : ''}`, groups, notes,
     todo: groups.some(g => g.todo), ticked: groups.filter(g => g.todo && !NEVER.includes(g.id) && (mine || !UNSURE.includes(g.id))).map(g => g.id),
-    nothing: sg && !sg.todo && sg.lines[0] !== HOLDS_NONE ? `${sg.lines.join(' ')} Everything else in this backup is here already.` : WHY.nothing };
+    nothing: told.length ? `${told.join(' ')} Everything else in this backup is here already.` : WHY.nothing };
 }
 // The toast once a restore is done: what came in, the files that were not in the backup, those the server could not
 // copy (a chat of another account refers to them, or the server has them no more), the project files that wait to go to
 // the server, the scheduled tasks the server did not take, and of the keys and passwords: whose keys came (keys: their
 // names, so that a key that came from a backup is seen), the saved passwords that came (saved), those that need
-// encryption here (savedOut), and the keys of services that are not here (keysNowhere). Never a value.
+// encryption here (savedOut), the keys of services that are not here (keysNowhere), and the sandbox secrets left out as
+// secrets of their names are here (secretsHere). Never a value.
 export function resultLine({ added = 0, updated = 0, projects = 0, projectFiles = 0, settings = false, tasks = 0, lost = [], notCopied = [], kbHere = 0, tasksFailed = false,
-  keys = [], saved = 0, savedOut = 0, keysNowhere = 0 } = {}) {
+  keys = [], saved = 0, savedOut = 0, keysNowhere = 0, secretsHere = 0 } = {}) {
   const parts = [added ? `${count(added, 'chat')} added` : '', updated ? `${updated} brought up to date` : '', projects ? count(projects, 'project') : '', projectFiles ? count(projectFiles, 'project file') : '',
     settings ? 'settings' : '', tasks ? `${count(tasks, 'scheduled task')} (switched off)` : '', keys.length ? `keys for ${every(keys)}` : '', saved ? count(saved, 'saved password') : ''].filter(Boolean);
   const gone = [...new Set(lost)], kept = [...new Set(notCopied)];
-  const lines = [parts.length ? `Restored: ${parts.join(', ')}.` : tasksFailed || savedOut ? '' : WHY.nothing,
+  // Nothing came in: 'everything is here' only when nothing was left out for another reason, said after it.
+  const lines = [parts.length ? `Restored: ${parts.join(', ')}.` : tasksFailed || savedOut || keysNowhere || secretsHere ? '' : WHY.nothing,
     gone.length ? `${count(gone.length, 'file')} ${gone.length === 1 ? 'was' : 'were'} not in the backup: ${namesOf(gone)}.` : '',
     kept.length ? `${namesOf(kept)} could not be copied on the Sleutel server, so ${kept.length === 1 ? 'it' : 'they'} may not open.` : '',
     kbHere ? `${count(kbHere, 'project file')} ${kbHere === 1 ? 'is' : 'are'} only on this device for now: Sleutel sends ${kbHere === 1 ? 'it' : 'them'} to the server later.` : '',
     tasksFailed ? WHY.tasksFailed : '',
     savedOut ? `${WHY.passwordsOff}${keys.length ? ' The keys were restored.' : ''}` : '',
-    keysNowhere ? (keysNowhere === 1 ? '1 key for a service that is not here was left out.' : `${keysNowhere} keys for services that are not here were left out.`) : ''];
+    keysNowhere ? (keysNowhere === 1 ? '1 key for a service that is not here was left out.' : `${keysNowhere} keys for services that are not here were left out.`) : '',
+    secretsHere ? (secretsHere === 1 ? '1 sandbox secret of the backup was left out: one of its name is here already.'
+      : `${secretsHere} sandbox secrets of the backup were left out: secrets of their names are here already.`) : ''];
   return lines.filter(Boolean).join(' ');
 }
