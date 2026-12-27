@@ -295,6 +295,38 @@ test('a picture goes under the type its bytes say, and one that cannot be drawn 
   assert.ok((await toasts()).includes("broken.png can't be read by the AI services. Only its name, type and size are sent."), (await toasts()).join(' | '));
 });
 
+// A 64 x 48 px BMP of 24 bits: none of the four types the AI services take (PNG, JPEG, GIF, WebP), which the browser
+// decodes all the same, as Chrome does an AVIF and Safari a HEIC.
+function bmpOf() {
+  const w = 64, h = 48, row = Math.ceil(w * 3 / 4) * 4, size = 54 + row * h, b = Buffer.alloc(size);
+  b.write('BM', 0); b.writeUInt32LE(size, 2); b.writeUInt32LE(54, 10); b.writeUInt32LE(40, 14); b.writeInt32LE(w, 18); b.writeInt32LE(h, 22);
+  b.writeUInt16LE(1, 26); b.writeUInt16LE(24, 28); b.writeUInt32LE(row * h, 34);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = 54 + y * row + x * 3; b[o] = x * 4; b[o + 1] = y * 5; b[o + 2] = 200; }
+  return b;
+}
+
+// A picture whose bytes are none of the four types, saved under the name of one of them (a picture saved from a site
+// that picks the format, as an AVIF named .jpg), went as it was under the type its name gave: the AI services refuse it,
+// and it went with every later message of the chat. It is drawn anew as a real PNG or JPEG.
+// Seen failing before the cure (12f84ea..e7dd06b): both went as the BMP they are, under image/png and image/jpeg.
+test('a picture whose bytes are none of the four types is drawn anew, whatever its name says', async () => {
+  await fresh();
+  const bmp = bmpOf();
+  await page.setInputFiles('#file', [{ name: 'bitmap-named.png', mimeType: 'image/png', buffer: bmp }, { name: 'bitmap-named.jpg', mimeType: 'image/jpeg', buffer: bmp }]);
+  await until('the two chips', async () => (await order()).join() === 'bitmap-named.png,bitmap-named.jpg', 20000);
+  await ui.say('say: Two bitmaps.'); await ui.reply(/Two bitmaps/, 60000);
+  const images = lastBlocks(chats()[0]).filter(b => b.type === 'image').map(b => b.source);
+  const head = s => Buffer.from(s.data, 'base64').subarray(0, 3).toString('hex');
+  assert.deepEqual(images.map(s => [s.media_type, head(s)]), [['image/png', '89504e'], ['image/jpeg', 'ffd8ff']], 'each goes as the PNG or JPEG its type says');
+  const dims = await page.evaluate(list => Promise.all(list.map(async ({ media_type, data }) => {
+    const bin = atob(data), u = Uint8Array.from(bin, c => c.charCodeAt(0)), bm = await createImageBitmap(new Blob([u], { type: media_type }));
+    return [bm.width, bm.height];
+  })), images);
+  assert.deepEqual(dims, [[64, 48], [64, 48]], 'at its own size');
+  const said = await toasts();
+  for (const n of ['bitmap-named.png', 'bitmap-named.jpg']) assert.ok(said.includes(`${n} was made smaller so the AI services accept it.`), said.join(' | '));
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors, []);
 });
