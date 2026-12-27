@@ -548,6 +548,20 @@ test('a link is updated only with its own chat, and not once that chat is delete
   assert.equal(u.status, 409); assert.deepEqual(u.body, { error: 'This chat was deleted, so it cannot be shared.' }); assert.equal(everything(files), before);
 });
 
+test('an update never brings back a link whose copy says it ended, also when its line in the list has no end', async () => {
+  const { shares, files, clock, account } = setup();
+  const r = await make(shares, account, { ttl: 'day' });
+  // The line lost its end (a hand edit, or the folder of the user restored apart from the copies); the copy kept it,
+  // and the copy is what the address shows.
+  const { list } = files.disk.get('/users/ann/shares.json'); delete list[0].endsAt; files.disk.set('/users/ann/shares.json', { list });
+  clock.set(r.endsAt);
+  assert.equal(serve(shares, r.url).status, 410);
+  const before = everything(files);
+  const u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 410); assert.deepEqual(u.body, { error: 'This link has ended.' }); assert.equal(everything(files), before);
+  assert.equal(serve(shares, r.url).status, 410);
+});
+
 test('an update is cut to size as a new link is, refused as a new link is, and keeps nothing else the browser sent', async () => {
   const { shares, files, clock, account } = setup();
   const r = await make(shares, account);

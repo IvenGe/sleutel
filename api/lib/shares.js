@@ -206,8 +206,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (refused) return reply(400, { error: refused });
       // The moment the body is there counts: a link that ended while it came is not brought up to date.
       const id = match[1], list = listOf(a), line = list.find(x => x.id === id), t = now();
-      // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic).
-      if (line ? ended(line, t) : endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
+      // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic). The copy is
+      // what the address shows, so a copy that says it ended is never brought back by a line that lost its end.
+      if ((line && ended(line, t)) || endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
       if (!line) return reply(404, { error: 'Not found' });
       if (!line.chatId) return reply(409, { error: 'This link belongs to no chat, so it cannot be updated.' });
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
