@@ -13,6 +13,7 @@
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
+  "share_target": { "action": "/", "method": "GET", "params": { "title": "shared_title", "text": "shared_text", "url": "shared_url" } },
   "shortcuts": [
     { "name": "New chat", "url": "/?new=1" },
     { "name": "Private chat", "url": "/?private=1" }

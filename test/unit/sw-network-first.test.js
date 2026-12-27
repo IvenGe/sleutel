@@ -38,7 +38,7 @@ function worker({ kept = true } = {}) {
   const context = {
     self: { addEventListener: (type, fn) => { handlers[type] = fn; }, skipWaiting() {}, clients: { claim: async () => {} } },
     caches: { open: async name => { opened.push(name); return cache; }, keys: async () => [], delete: async () => true },
-    fetch: request => { const d = deferred(); asked.push({ request, ...d }); return d.promise; },
+    fetch: (request, init) => { const d = deferred(); asked.push({ request, init, ...d }); return d.promise; },
     setTimeout: (fn, ms) => { const t = { at: now + ms, ms, fn }; timers.push(t); return t; },
     clearTimeout: t => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
     location: new URL(SITE + '/sw.js'), URL, Response, Promise, console,
@@ -147,5 +147,39 @@ test('requests to /api/, /share/ and /cdn-cgi/ are left to the browser: the work
       assert.strictEqual(e.answer, null, pathname + ' is not answered by the worker');
       assert.deepStrictEqual([w.asked.length, w.opened.length], [0, 0], pathname + ': neither the network nor the cache is asked');
     }
+  }
+});
+
+// A share from the phone (the share target of web/manifest.webmanifest) opens /?shared_title=…&shared_text=…&shared_url=…:
+// the page reads the words from its own address (web/app/ui/install.js), so the worker asks the server for / alone, and
+// the words never reach the server or its log. The page that comes back is kept as any page load's is.
+// A page of the app: its HTML loads /app/main.js, so that keepPage keeps it (the page of answer() is not the app).
+function appPage(name) {
+  const res = answer(name), html = `<!doctype html><title>Sleutel</title><p>${name}</p><script type="module" src="/app/main.js"></script>`;
+  const make = () => ({ ...res, clone: make, arrayBuffer: async () => new TextEncoder().encode(html).buffer, text: async () => html });
+  return make();
+}
+const urlOfAsk = a => typeof a.request === 'string' ? a.request : a.request.url;
+test('a page load that carries shared words asks the server for / only', async () => {
+  const w = worker({ kept: false });
+  const e = w.load('/?shared_title=T&shared_text=Hello&shared_url=https%3A%2F%2Fexample.com%2F');
+  assert.strictEqual(w.asked.length, 1, 'the network is asked once');
+  assert.strictEqual(urlOfAsk(w.asked[0]), SITE + '/', 'for / alone: the shared words stay in the page');
+  assert.strictEqual((w.asked[0].init || {}).redirect, 'manual', 'a redirect of the server (the sign-in) is passed on as it comes');
+  w.asked[0].resolve(appPage('the page of the server'));
+  await w.later(0); await w.later(0);
+  assert.strictEqual(e.got.name, 'the page of the server', 'its answer is shown');
+  // it was kept as the page: the next load whose network fails gets it
+  const again = w.load('/?shared_text=' + encodeURIComponent('More words'));
+  assert.strictEqual(urlOfAsk(w.asked[1]), SITE + '/');
+  w.asked[1].reject(new TypeError('Failed to fetch'));
+  await w.later(0);
+  assert.strictEqual(again.got.name, 'the page of the server', 'the kept copy answers when the network fails');
+  // any other page load asks for its own address, as before
+  for (const pathname of ['/?new=1', '/?chat=c1', '/?private=1']) {
+    const n = w.asked.length;
+    w.load(pathname);
+    assert.strictEqual(w.asked.length, n + 1);
+    assert.strictEqual(urlOfAsk(w.asked[n]), SITE + pathname, pathname + ' asks for its own address');
   }
 });

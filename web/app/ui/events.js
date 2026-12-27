@@ -1,5 +1,5 @@
 // What happens when buttons are pressed: the wiring of the general page.
-import { $ } from '../core/dom.js';
+import { $, el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { app } from '../core/app.js';
 import { saveChats } from '../core/save.js';
@@ -165,17 +165,58 @@ function pasted(e) {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   if (lines.every(l => names.has(base(l)))) e.preventDefault();
 }
-// Files dropped on the message box are added to the message; dropped anywhere else they are ignored.
+// Files brought in from outside the page (a file manager, the desktop, another app) can be dropped anywhere: an overlay
+// says so while they are over the page, and they go into the message box of what is open. An open dialog (Settings, a
+// panel, the editor, a question, the unlock dialog) keeps its drops: nothing is added there, as nothing is added to a
+// message while a dialog stands over it. A drag that began in the page (a picture of a reply) brings in nothing: it
+// shows no overlay, and only the message box takes its file, as it always did.
 function wireDrop() {
-  const comp = $('composer');
-  ['dragenter', 'dragover'].forEach(t => comp.addEventListener(t, e => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); comp.classList.add('is-drop'); } }));
-  ['dragleave', 'drop'].forEach(t => comp.addEventListener(t, () => comp.classList.remove('is-drop')));
-  comp.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); } });
+  const zone = el('div', 'drop-zone');
+  zone.id = 'dropZone'; zone.hidden = true; zone.setAttribute('aria-hidden', 'true');
+  zone.textContent = 'Drop files to add them to your message';
+  document.body.appendChild(zone);
+  // inside: a drag of the page itself is on. Its dragend does not come when what was dragged left the page meanwhile (a
+  // reply drawn anew): a drop, or the next press, ends it too.
+  let inside = false, late = 0;
+  const off = () => { clearTimeout(late); zone.hidden = true; };
+  const brought = e => !inside && !!e.dataTransfer?.types?.includes('Files');
+  const shut = () => !!document.querySelector('dialog[open]');
+  document.addEventListener('dragstart', () => { inside = true; });
+  document.addEventListener('dragend', () => { inside = false; off(); });
+  window.addEventListener('pointerdown', () => { inside = false; }, true);
   // A file or a link dropped beside the message box is not opened by the browser in place of Sleutel, which would take a
   // reply in the making with it. Text dragged onto a field that takes it is left to the browser: it goes in there.
   const keep = e => { if (e.dataTransfer?.types?.includes('Files') || !takesText(e.target)) e.preventDefault(); };
-  window.addEventListener('dragover', keep);
-  window.addEventListener('drop', keep);
+  // The overlay stays while dragovers come (the browser sends them over and over while the drag is over the page) and
+  // goes 400 ms after the last one: no browser says for sure that a drag left the window.
+  const over = e => {
+    if (!brought(e)) { if (e.type === 'dragover') keep(e); return; }
+    e.preventDefault();
+    if (shut()) { e.dataTransfer.dropEffect = 'none'; off(); return; }
+    e.dataTransfer.dropEffect = 'copy';
+    zone.hidden = false; clearTimeout(late); late = setTimeout(off, 400);
+  };
+  window.addEventListener('dragenter', over);
+  window.addEventListener('dragover', over);
+  // Out of the window, where a browser says so: the drag leaves for nothing in the page, at a point outside it.
+  window.addEventListener('dragleave', e => {
+    if (brought(e) && !e.relatedTarget && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight)) off();
+  });
+  window.addEventListener('drop', e => {
+    off();
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!brought(e)) {
+      keep(e);
+      const box = inside && files.length && e.target instanceof Element && e.target.closest('#composer');
+      inside = false;
+      if (box) { e.preventDefault(); addFiles(files); }
+      return;
+    }
+    e.preventDefault();
+    if (shut() || !files.length) return;
+    addFiles(files); input.focus();
+  });
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !zone.hidden) off(); });
 }
 // Whether the browser puts dragged text into this element: a text field that can be typed in, or editable content.
 const TEXT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password']);
