@@ -111,7 +111,7 @@ test('Edit shows the saved values', { skip }, async () => {
   assert.ok(await page.isVisible('#edDelete'));
   assert.deepEqual(await form(), { name: 'Quarry', image: 'dev', apt: 'ffmpeg', pip: 'polars duckdb==1.1.3', npm: '', workdir: '/workspace/quarry', scope: 'shared', storage: 'disk',
     diskMb: '4096', net: 'limited', registries: true, hosts: 'api.example.com\n*.example.org:8443', memMb: '1536', cpus: '1.5', pids: '400', idleMin: '45',
-    setup: QUARRY.setup, start: 'echo started', vars: 'MODE=test\nLEVEL=2', approve: 'always', notes: 'The project is in /workspace/quarry.' });
+    setup: QUARRY.setup, start: 'echo started', vars: 'MODE=test\nLEVEL=2', approve: 'always', allow: '', notes: 'The project is in /workspace/quarry.' });
   assert.deepEqual(await page.$$eval('#edBody .ed-acts button', b => b.map(x => x.textContent)), ['Duplicate', 'Copy as JSON', 'Terminal']);
   // Saved without a change, it stays as it was.
   await page.click('#edSave'); await closed();
@@ -317,7 +317,7 @@ test('More: limits, start script and variables is folded away until one of them 
   assert.equal(await page.textContent('#edf-vars .help'), 'One per line. Every command sees them, and so does the model. A key here can be read by the model and is copied with Copy as JSON: only use a key you would give the model, ideally one with a spending limit. For a key, use a sandbox secret instead: Settings › Passwords & keys.');
   // The main fields keep their order, under these headings.
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#edForm input[id^="ed-"], #edForm select[id^="ed-"], #edForm textarea[id^="ed-"]')].filter(n => !n.closest('details')).map(n => n.id.slice(3))),
-    ['name', 'image', 'apt', 'pip', 'npm', 'workdir', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'setup', 'approve', 'notes']);
+    ['name', 'image', 'apt', 'pip', 'npm', 'workdir', 'scope', 'storage', 'diskMb', 'net', 'registries', 'hosts', 'setup', 'approve', 'allow', 'notes']);
   assert.deepEqual(await page.$$eval('#edForm .ed-sub', h => h.map(x => x.textContent)), ['What a sandbox starts with', 'Sandboxes and their files', 'Network', 'Setup', 'In a chat']);
   await page.click('#edf-more summary');
   assert.equal((await fold()).open, true);

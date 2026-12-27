@@ -234,6 +234,26 @@ test('a command on a computer that reaches more asks first after another compute
   assert.deepEqual((await steps()).map(s => s.label), ['Ran a command on “Quiet room”', 'Ran a command on “Default”', 'Ran a command on “Default”']);
 });
 
+// Always allow… under a question (sandbox/tool.js) is for a command that "always" asks about, never for the question about
+// another computer's output: that one is about what this reply read, which no list of commands covers. A guard: it
+// passed before the button existed, and keeps passing.
+test('a question about another computer\'s output never offers Always allow, also with approval always', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'always'; sl.saveSettings(); });
+  try {
+    await fresh(['cquiet', '']);
+    rounds([{ tools: [run('echo private', 'Quiet room')] }, { tools: [run('echo out', 'Default')] }]);
+    await say('read then send, asked each time');
+    await questions().waitFor({ timeout: 60000 });
+    await button('Run', questions()).click();
+    await page.waitForFunction(() => [...[...document.querySelectorAll('.msg-assistant')].pop().querySelectorAll('.cmd-ask span')].some(x => /read the output of/.test(x.textContent)), null, { timeout: 60000, polling: 50 });
+    assert.equal(await questions().locator('span').first().innerText(), 'Sleutel asks first, because this command runs on “Default” (open internet) after this reply read the output of “Quiet room” (no network), so it could send that output out.');
+    assert.equal(await button('Always allow…', questions()).count(), 0);
+    assert.equal(await questions().locator('[id$="-allow"]').count(), 0);
+    await button('Skip', questions()).click();
+    await ended();
+  } finally { await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.approve = 'never'; sl.saveSettings(); }); }
+});
+
 test('two calls in one round on two computers do not ask for reach, as neither saw the other\'s output', { skip }, async () => {
   await fresh(['cquiet', '']);
   const n = runs().length;

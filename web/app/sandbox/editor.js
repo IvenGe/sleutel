@@ -10,6 +10,8 @@ import { imageTitle, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js'
 import { openTerminal } from './terminal.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
+import { untilText } from '../paired/words.js';
+import { ALLOW_MAX, heldIn, keptFor, lastsUntilRemoved, prefixRefusal } from './allow.js';
 
 // e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when
 // given. A form that Sleutel filled in says so first, under a title that says where it came from (title).
@@ -25,7 +27,7 @@ export async function editEnv(e, preset, title, more) {
   if (e) e = now() || e;
   const cap = info.limits, d = info.defaults, canDisk = info.storage.includes('disk'), has = n => info.nets.includes(n), canPkgs = sbxHas('packages'), canDir = sbxHas('workdir'), maxPkgs = cap.packages || 40;
   const forForm = x => ({ ...x, hosts: (x.hosts || []).join('\n'), vars: Object.entries(x.vars || {}).map(([k, v]) => `${k}=${v}`).join('\n'), storage: x.storage === 'disk' ? 'disk' : 'ram',
-    ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '' });
+    ...Object.fromEntries(PKG_KINDS.map(([k]) => [k, (x[k] || []).join(' ')])), approve: x.approve || '', allow: allowText(x.allow) });
   const values = e || preset ? forForm(e || preset) : { image: 'base', scope: 'chat', storage: 'ram', net: 'none', registries: true };
   const isDisk = v => v.scope === 'shared' || v.storage === 'disk';
   const askText = { never: 'Never: the model works on its own', risky: 'Risky only: commands that send data out or delete kept work', always: 'Always: you approve every command' };
@@ -64,6 +66,7 @@ export async function editEnv(e, preset, title, more) {
       { id: 'hChat', type: 'heading', label: 'In a chat' },
       { id: 'approve', label: 'Ask before a command runs', type: 'select', options: [['', `As for all environments (${askText[S.sandbox.approve || 'never'].split(':')[0].toLowerCase()})`], ...Object.entries(askText)],
         help: 'For this environment only. You get the command to read, with Run and Skip.' },
+      ...allowFields(() => (now() || e || {}).allow),
       { id: 'notes', label: 'Notes for the model', type: 'textarea', height: 90, placeholder: 'For example: the project is in /workspace/project. Run the tests with npm test.', help: 'Told to the model in every chat that uses this environment.' },
       // What most environments leave as it is. The fold opens by itself when one of these has a value or a message.
       { id: 'more', type: 'fold', label: 'More: limits, start script and variables', fields: [
@@ -127,12 +130,70 @@ export async function editEnv(e, preset, title, more) {
       }
       if (v.setup.length > 20000) return ['setup', 'The setup script is longer than 20,000 characters.'];
       if (v.start.length > 4000) return ['start', 'The start script is longer than 4,000 characters.'];
+      // The commands that run without asking: written only when there are some, or there were (clearing them saves an
+      // empty list), so that an environment without them is saved as it always was.
+      const had = e ? (now() || e).allow : undefined, { list: allow, problem } = allowLines(v.allow, had, Date.now());
+      if (problem) return problem;
       const num = (x, lo, hi, step) => { const n = Number(x); return x !== '' && Number.isFinite(n) ? Math.round(Math.min(hi, Math.max(lo, n)) / step) * step : undefined; };
       const out = { name: v.name.slice(0, 60), image: v.image, ...pk, workdir: workdir === '/workspace' ? '' : workdir, scope: v.scope === 'shared' ? 'shared' : 'chat', storage: isDisk(v) ? 'disk' : 'ram', net: v.net, registries: !!v.registries, hosts,
         memMb: num(v.memMb, 128, cap.memMb, 1), cpus: num(v.cpus, 0.25, cap.cpus, 0.25), pids: num(v.pids, 64, cap.pids, 1), diskMb: isDisk(v) ? num(v.diskMb, 256, cap.diskMb, 1) : undefined, idleMin: num(v.idleMin, 5, cap.idleMin, 1),
-        setup: v.setup, start: v.start, vars, approve: askText[v.approve] ? v.approve : '', notes: v.notes.slice(0, 4000) };
+        setup: v.setup, start: v.start, vars, approve: askText[v.approve] ? v.approve : '', ...(allow.length || Array.isArray(had) ? { allow } : {}), notes: v.notes.slice(0, 4000) };
       if (e) Object.assign(now(), out); else { if (!Array.isArray(S.sandbox.envs)) S.sandbox.envs = []; S.sandbox.envs.push({ id: 'e' + uid(), ...out }); }
       envsChanged(); toast(envPkgs(out) ? 'Environment saved. Its extra packages are installed when the first command runs.' : 'Environment saved');
+    } });
+}
+/* ---- commands that run without asking (sandbox/allow.js) ---- */
+// Listed one per line, under When to ask: the words a command starts with, which then runs without the question that
+// "always" asks (sandbox/tool.js runOn). A line keeps the end it has; a new one gets its own when it is saved. Copy as
+// JSON and Import leave them out (sandbox/envs.js ENV_KEYS): an environment from a file approves nothing.
+const allowText = list => heldIn(list, Date.now()).map(x => x.prefix).join('\n');
+const wordsOf = line => line.trim().split(/[ \t]+/).filter(Boolean).join(' ');
+// The field, and a line under it that says when the lines for programs that can run others end (owner decision a).
+function allowFields(listNow) {
+  return [
+    { id: 'allow', label: 'Commands that run without asking', type: 'textarea', mono: true, height: 70, placeholder: 'npm test\nls',
+      help: 'One per line. A command runs without asking when its first words are exactly one of these, it is one line of plain words and it is not risky. '
+        + 'A shell or a program that starts other programs (bash, env, sudo, python, xargs …) cannot be listed. ls, cat, grep and other programs that run nothing else '
+        + 'stay until you take them out; any other program, which can run others through its words or files, for 24 hours. What any command writes in the sandbox can change what a listed command runs, such as a program of the same name in ~/.local/bin.' },
+    { id: 'allowEnds', type: 'note', label: v => endsNote(v.allow, heldIn(listNow(), Date.now())) },
+  ];
+}
+function endsNote(text, held) {
+  const parts = [...new Set(String(text || '').split('\n').map(wordsOf).filter(p => p && !prefixRefusal(p) && !lastsUntilRemoved(p)))].map(p => {
+    const was = held.find(x => x.prefix === p);
+    return `“${p}” until ${was && was.until ? untilText(was.until) : 'a day after you save'}`;
+  });
+  return parts.length ? `Allowed for 24 hours, as these programs can run others: ${parts.join(', ')}.` : '';
+}
+// The lines of the field as the list keeps them: their words with one space between them, each once, at most ALLOW_MAX.
+// A line that was in the list keeps its end. Gives { list }, or { problem: ['allow', why] } for the first line that
+// cannot be listed.
+export function allowLines(text, before, now) {
+  const held = heldIn(before, now), out = [], seen = new Set(), lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const p = wordsOf(lines[i]);
+    if (!p || seen.has(p)) continue;
+    const no = prefixRefusal(p);
+    if (no) return { problem: ['allow', `Line ${i + 1}: ${no}`] };
+    seen.add(p);
+    const was = held.find(x => x.prefix === p);
+    out.push(was ? (was.until ? { prefix: p, until: was.until } : p) : keptFor(p, now));
+  }
+  if (out.length > ALLOW_MAX) return { problem: ['allow', `There are ${out.length} lines; an environment can have at most ${ALLOW_MAX}. Take some out first.`] };
+  return { list: out };
+}
+// The same field alone, for the default environment (Settings › Computer, under Options for Default), or for an
+// environment e found by its id when it is saved. Saved at once, as the environments are.
+export function editAllowed(e = null) {
+  const now = () => e && envById(e.id), name = envName(e), listNow = () => e ? (now() || e).allow : S.sandbox.allow;
+  openEditor({ title: `Commands that run without asking in “${name}”`, size: 'm', values: { allow: allowText(listNow()) },
+    fields: allowFields(listNow),
+    onSave: v => {
+      if (e && !now()) return 'This environment was deleted meanwhile.';
+      const { list, problem } = allowLines(v.allow, listNow(), Date.now());
+      if (problem) return problem;
+      if (e) now().allow = list; else S.sandbox.allow = list;
+      envsChanged(); toast(`Saved the commands that run without asking in “${name}”.`);
     } });
 }
 // An environment for working on a project from a Git server. It is not saved here: it opens in the editor, to look at and change first.

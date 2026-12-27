@@ -1503,6 +1503,27 @@ dialog.palette[open]{display:flex;flex-direction:column}
    of its own, low enough that its start, the lines under it and the buttons fit one screen of a phone or a laptop. */
 .step-body.is-asking{max-height:none;overflow:visible}
 .step-body.is-asking pre.cmd-in{max-height:40vh;overflow:auto}
+/* Always allow… (sandbox/tool.js alwaysAllow): the words a command starts with are read as a command is, letter by letter. */
+#ed-prefix{font-family:var(--mono)}
+/* Allow <host> under a command whose hosts the network list refused (sandbox/tool.js sandboxStepMore): a row of small
+   buttons under its note, as tall as a finger needs on a touch screen; one that is done reads Allowed and looks it. A long
+   host breaks over lines inside its button, so that the whole of what is allowed can be read on a phone too. */
+.cmd-allow{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.cmd-allow .btn{height:auto;min-height:30px;max-width:100%;padding:4px 12px;font-size:13px;white-space:normal;overflow-wrap:anywhere;text-align:left}
+.cmd-allow .btn[aria-disabled="true"]{color:var(--muted);cursor:default}
+@media (pointer:coarse){.cmd-allow .btn{min-height:40px}}
+/* The activity log (sandbox/settings.js openSandboxLog): its two choices in a row above the lines, a line they leave out
+   hidden (a row is a flex box, which the hidden attribute alone does not hide), and a command opened whole under its
+   first line, in a box of its own that scrolls when it is long. A choice with a long name (an environment, a device)
+   stays within the panel on a phone: a select is as wide as its longest option unless it may shrink. */
+.log-filters{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0 0 10px}
+.log-filter{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);min-width:0;max-width:100%}
+.log-filter .select-wrap{min-width:0;max-width:100%}.log-filter select{min-width:0;max-width:100%;text-overflow:ellipsis}
+.sbx-log .pn-row[hidden]{display:none}
+.log-cmd{display:block;max-width:100%;padding:2px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.log-cmd code{text-decoration:underline dotted;text-underline-offset:3px}
+.pn-log.log-whole{margin:6px 0;white-space:pre-wrap;max-height:40vh;overflow:auto}
+@media (pointer:coarse){.log-cmd{min-height:40px}}
 
 /* ==== composer ==== */
 /* A file of the message that is still being read (ui/composer.js renderChips): a chip as the others, with its name and
@@ -1816,6 +1837,7 @@ dialog.palette[open]{display:flex;flex-direction:column}
 <link rel="modulepreload" href="/app/sandbox/api.js">
 <link rel="modulepreload" href="/app/sandbox/risk.js">
 <link rel="modulepreload" href="/app/sandbox/words.js">
+<link rel="modulepreload" href="/app/sandbox/allow.js">
 <link rel="modulepreload" href="/app/sandbox/fit.js">
 <link rel="modulepreload" href="/app/sandbox/tool.js">
 <link rel="modulepreload" href="/app/sandbox/menu.js">

@@ -5,6 +5,7 @@
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0);
 // The commands of a reply in groups, in this order: those that ran (they have an exit code, also one that failed), those
+// that may have run, as their answer was lost on its way back (sandbox/tool.js marks them lost), those
 // that could not run (an error and no exit code: they never started, as the tool was unknown, the command empty, the
 // environment gone, the server too old, the setup failed, the sandbox could not run it or a device refused), those stopped
 // while they may have run (the reply was stopped, or the device or the server stopped it there: those have an error
@@ -14,8 +15,9 @@ const roundsOf = agents => agents.reduce((n, x) => Math.max(n, x.round || 0), 0)
 // on how many computers its commands were, when that is more than one.
 const CMD_GROUPS = [
   { has: x => x.exit != null, first: 'Ran', rest: '' },
+  { has: x => x.exit == null && !!x.lost, first: 'May have run', rest: 'may have run' },
   { has: x => x.exit == null && !!x.error && !x.stopped, first: 'Could not run', rest: 'could not run' },
-  { has: x => x.exit == null && !!x.stopped, first: 'Stopped', rest: 'stopped' },
+  { has: x => x.exit == null && !!x.stopped && !x.lost, first: 'Stopped', rest: 'stopped' },
   { has: x => x.exit == null && !x.error && !x.stopped, first: 'Did not run', rest: 'did not run' },
 ];
 function commands(mine) {

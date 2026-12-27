@@ -88,7 +88,11 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
         buf = Buffer.from(await r.arrayBuffer());
       } catch (e) {
         // The runner took the request but did not answer in time: a command may have run, at least in part, so it is logged.
-        if (!left.signal.aborted && kind.logged && e && e.name === 'TimeoutError') record(a.dir, what, fwd, 504, Buffer.from(JSON.stringify({ error: `no answer within ${Math.round(timeoutMs / 1000)} seconds; it may have run in part` })));
+        // The page is told the same (lost), so that it says the command may have run, not that it could not run, and the
+        // model checks before it runs it again (web/app/sandbox/tool.js runOn).
+        const late = !left.signal.aborted && e && e.name === 'TimeoutError', secs = Math.round(timeoutMs / 1000);
+        if (late && kind.logged) record(a.dir, what, fwd, 504, Buffer.from(JSON.stringify({ error: `no answer within ${secs} seconds; it may have run in part` })));
+        if (late && what === 'run') return reply(504, { error: `The sandbox did not answer within ${secs} seconds, so the command may have run in part.`, lost: true });
         if (!left.signal.aborted) return reply(502, { error: 'The sandbox service is not reachable.' });
         if (kind.loggedWhenLeft) record(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
         return;

@@ -741,7 +741,10 @@ const SETTINGS_ROWS = [
   ['compare', 'object'], ['compare.models', 'set'], ['compare.*', 'value'],
   ['council', 'object'], ['council.agents', 'list'], ['council.agents#*', 'object'], ['council.agents#*.name', 'text'], ['council.agents#*.role', 'text'],
   ['council.agents#*.model', 'value'], ['council.svcs', 'set'], ['council.svcModel', 'object'], ['council.svcModel.*', 'value'], ['council.*', 'value'],
-  ['sandbox', 'object'], ['sandbox.envs', 'list'], ['sandbox.envs#*', 'object'], ['sandbox.seeded', 'object'], ['sandbox.seeded.*', 'value'], ['sandbox.*', 'value'],
+  // The commands that run without asking, of the default environment and of each of one's own (sandbox/allow.js), are
+  // sets: one taken out on a device stays out, where as a value it came back from a device that added one meanwhile.
+  ['sandbox', 'object'], ['sandbox.envs', 'list'], ['sandbox.envs#*', 'object'], ['sandbox.envs#*.allow', 'set'], ['sandbox.seeded', 'object'], ['sandbox.seeded.*', 'value'],
+  ['sandbox.allow', 'set'], ['sandbox.*', 'value'],
   ['voice', 'object'], ['voice.*', 'value'], ['look', 'object'], ['look.*', 'value'], ['vaultOpts', 'object'], ['vaultOpts.*', 'value'],
   ['tierModels', 'object'], ['tierModels.*', 'value'],
   ['spend', 'object'], ['spend.days', 'object'], ['spend.days.*', 'object'], ['spend.days.*.*', 'object'],

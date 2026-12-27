@@ -21,7 +21,8 @@ export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
   const j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status });
+  // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js).
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : {}) });
   return j;
 }
 // Images, network modes, limits and this user's sandboxes. Kept for a minute; detail also asks how each sandbox's setup stands.

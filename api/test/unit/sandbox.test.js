@@ -241,16 +241,22 @@ test('a runner that cannot be reached is a 502, and nothing is logged', async ()
   assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' }); assert.deepEqual(recorded, []);
 });
 
-test('a command the runner does not answer in time is a 502 as well, but it is logged: it may have run', async () => {
+// The runner took the command and did not answer in time: it may have run, at least in part. The log says so, and so
+// does the answer, with lost: the page then marks the command as one that may have run (sandbox/tool.js), not as one
+// that could not run. Other requests that time out are a 502, as a runner that cannot be reached.
+test('a command the runner does not answer in time is a 504 that says it may have run, and it is logged', async () => {
   const late = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
   const { post, recorded } = setup({ answer: late });
   const r = await post('run', { session: 'chat-1', command: 'sleep 200' });
-  assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' });
+  assert.equal(r.status, 504); assert.deepEqual(r.body, { error: 'The sandbox did not answer within 110 seconds, so the command may have run in part.', lost: true });
   assert.equal(recorded.length, 1);
   assert.deepEqual(recorded[0].slice(0, 2), ['/data/users/0123abcd', 'run']); assert.equal(recorded[0][2].command, 'sleep 200'); assert.equal(recorded[0][3], 504);
   assert.equal(recorded[0][4].toString(), '{"error":"no answer within 110 seconds; it may have run in part"}');
   const status = setup({ answer: late });
-  await status.post('status', {}); assert.deepEqual(status.recorded, [], 'what is not logged anyway is not logged now either');
+  const st = await status.post('status', {}); assert.deepEqual(status.recorded, [], 'what is not logged anyway is not logged now either');
+  assert.deepEqual([st.status, st.body], [502, { error: 'The sandbox service is not reachable.' }]);
+  const stop = setup({ answer: late }), sr = await stop.post('stop', { box: 'box-1' });
+  assert.deepEqual([sr.status, sr.body], [502, { error: 'The sandbox service is not reachable.' }], 'a stop that is not answered is no command that may have run');
 });
 
 test('when the caller gives up on a command, the runner is told, and the log says it was cancelled', async () => {

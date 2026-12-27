@@ -283,8 +283,11 @@ export async function runAssistant(chat, opts = {}) {
     // a PDF goes as the text read from it, and a file that is too large goes in part, the whole of it on the computer
     // when the model can run commands. A step says what was changed. A local model on this computer is not asked this.
     const computer = sandboxReady(chat, prov) && !opts.noTools, masking = maskOn(chat, prov);
-    // The files are on the computer only when a sandbox is switched on: a paired device gets none (sandbox/tool.js).
-    const filesThere = computer && filesGoTo(chat);
+    // The files are on the computer only when a sandbox is switched on: a paired device gets none (sandbox/tool.js). The
+    // offer of the reply is asked first, so that a sandbox that is back after the server said it had none takes them
+    // whole, and one that does not answer now takes none (sandbox/tool.js filesGoTo).
+    const offer = computer ? await sandboxOffer(chat, prov) : null;
+    const filesThere = computer && filesGoTo(chat, offer);
     let fitSize = 0, fitSt = null, fitSaid = null;
     const fitSay = said => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSaid = mergeSaid(fitSaid, said); fitSt.reason = noteOf(fitSaid); fitSt.done = true; queue(); };
     if (!PROVIDERS[prov].onDevice) {
@@ -336,7 +339,6 @@ export async function runAssistant(chat, opts = {}) {
     if (maskOn(chat, prov)) { sys = [maskText(chat, sys), MASK_HINT].filter(Boolean).join('\n\n'); if (turn) maskText(chat, turn); }
     // The computers this reply may run commands on, with what the model is told of them and its tool, as they are
     // switched on now (sandbox/tool.js sandboxOffer, masked there under the privacy mask); the reply keeps which.
-    const offer = computer ? await sandboxOffer(chat, prov) : null;
     if (offer) { sys = [sys, offer.hint].filter(Boolean).join('\n\n'); if (offer.multi) msg.computers = offer.keys; }
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".

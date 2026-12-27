@@ -214,7 +214,7 @@ wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 wireNotify(); wireIdleLock();
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
-import { setCommandAsk, startStepClock } from './ui/steps.js';
+import { setCommandAsk, setCommandMore, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';
 import { setBlockDrawers, setBlockKinds } from './ui/markdown.js';
 import { setMessageActions, setQuestionClasses, setQuestionFiles, setReplyAfter, setReplyParts } from './ui/message.js';
@@ -229,13 +229,14 @@ import { promptButton } from './features/prompts.js';
 import { canvasBlock, canvasButton } from './features/canvas.js';
 import { comparePart } from './features/compare.js';
 import { pythonBlock } from './features/python.js';
-import { sandboxAskEl, sandboxFilesPart } from './sandbox/tool.js';
+import { sandboxAskEl, sandboxFilesPart, sandboxStepMore } from './sandbox/tool.js';
 import { setChatMenu, setListTop } from './ui/sidebar.js';
 import { setWelcome } from './ui/welcome.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
 import { projectsPart } from './features/projects.js';
 import { linksNote, shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
+setCommandMore(sandboxStepMore);                // under a command whose hosts the network list refused: Allow <host>
 setBlockDrawers([imageBlock]);                  // the blocks of a reply that are shown as something else than a block
 setBlockKinds([canvasBlock, pythonBlock, visualBlock]);       // what is added to the other blocks, in the order they get their turn
 setQuestionClasses([planStepClass, continueClass]);            // what marks a question as one of a kind: a step of a plan, the question of Continue
