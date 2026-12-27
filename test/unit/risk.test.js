@@ -128,3 +128,47 @@ test('quoted git options, git subtree and lfs push, a quoted curl method, rm -r 
   assert.deepStrictEqual(ASK.filter(c => !riskOf(c, E)), [], 'these do not ask');
   assert.deepStrictEqual(NOT.filter(c => riskOf(c, E)).map(c => `${c} -> ${riskOf(c, E)}`), [], 'these ask');
 });
+
+// riskOf runs on the page's main thread before every question (sandbox/tool.js runOn), so a rule that backtracks without
+// end freezes the tab before the question shows. A git command with many options of its own that is no push (written by
+// a model, also on a prompt injection) once took seconds per option more: '--x' could be read as - -x or -- x, and the
+// value of -c or -C as the next option. Each form here must be read at once. The vm timeout stops a runaway pattern, so
+// this test fails rather than hangs.
+const vm = require('vm');
+const ctx = vm.createContext({ f: null }), call = new vm.Script('f()');
+const timed = (riskOf, c, e) => {
+  ctx.f = () => riskOf(c, e, 'open');
+  const t0 = performance.now();
+  try { return { why: call.runInContext(ctx, { timeout: 1000 }), ms: performance.now() - t0 }; }
+  catch (err) { if (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return { why: null, ms: Infinity }; throw err; }
+};
+test('a git command with many options of its own is read at once, and a push after them still asks', async () => {
+  const { riskOf } = await load();
+  const E = { id: 'proj', scope: 'shared', net: 'open', workdir: '/workspace/proj' };
+  const slow = [], wrong = [];
+  for (const opt of ['--no-pager ', '-c ', '-C ', '--x=1 ', '-c x=1 ', '-C "my proj" ', "-c 'a=b c' ", '-c -C ', '--a -c ', '-x '])
+    for (const [end, why] of [['log', ''], ['push', 'pushes to a git server']]) {
+      const c = 'git ' + opt.repeat(40) + end, got = timed(riskOf, c, E);
+      if (got.ms > 100) slow.push(`${JSON.stringify(opt)} x40 ${end}: ${got.ms === Infinity ? 'over 1 s' : got.ms.toFixed(0) + ' ms'}`);
+      else if (got.why !== why) wrong.push(`${c.slice(0, 40)}… -> ${JSON.stringify(got.why)}`);
+    }
+  assert.deepStrictEqual(slow, [], 'these take long');
+  assert.deepStrictEqual(wrong, [], 'these read wrong');
+  for (const c of ['git -C proj push', 'git -c x=1 -C "my proj" push', 'git -c http.extraHeader="Authorization: x" push', 'git -C -x push', 'git --no-pager -c a=b --git-dir=.git push'])
+    assert.strictEqual(riskOf(c, E), 'pushes to a git server', c);
+});
+
+// The same for every rule: pairs of the words a model writes, each pair forty times over, are read at once by all of them.
+test('no rule of the list takes long on a command of repeated words', async () => {
+  const { riskOf } = await load();
+  const E = { id: 'proj', scope: 'shared', net: 'open', workdir: '/workspace/proj' };
+  const words = ['git', '-c', '-C', '--a', '--a=b', '-x', 'x', '"a b"', "'a'", 'curl', '-s', '-X', 'rm', '-r', '-rf', '/workspace', '~', '.', '*', 'http', 'xh', 'a=b', 'a:=b', 'rsync', 'scp', 'h:', 'u@h:', '--', '{*,.*}', '"$PWD"/*', 'push', 'POST', '-sS', '-d'];
+  const slow = [];
+  // Five slow ones say enough: the sweep stops there, so that a runaway rule fails in seconds.
+  sweep: for (const a of words) for (const b of words) for (const pre of ['git ', 'curl ', 'rm ', 'http ', 'rsync ', '']) {
+    const c = pre + (a + ' ' + b + ' ').repeat(20) + 'z', got = timed(riskOf, c, E);
+    if (got.ms > 100) slow.push(`${JSON.stringify(c.slice(0, 40))}…: ${got.ms === Infinity ? 'over 1 s' : got.ms.toFixed(0) + ' ms'}`);
+    if (slow.length >= 5) break sweep;
+  }
+  assert.deepStrictEqual(slow, [], 'these take long');
+});

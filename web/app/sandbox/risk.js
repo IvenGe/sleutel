@@ -22,8 +22,11 @@ const rmRule = dir => new RegExp(String.raw`\brm(?=[^;&|\n]*\s(?:-[a-zA-Z]*[rR][
 // the sandbox, kept: it throws away kept work. No i flag for the uploads: with it, -f and -D would count as -F and -d.
 export const RISKS = [
   // git with its own options before the command (-C dir, -c name=value, --git-dir=…, --no-pager), their values also in
-  // quotes ("my proj", x="a b"), and git subtree push and git lfs push.
-  ['out', /\bgit\b(?:\s+(?:-[cC]\s+(?:[^\s"']|"[^"]*"|'[^']*')+|--?[\w-]+(?:=(?:[^\s"']|"[^"]*"|'[^']*')+)?))*\s+(?:(?:subtree|lfs)\s+)?(?:push|send-email)\b/, 'pushes to a git server'],
+  // quotes ("my proj", x="a b"), and git subtree push and git lfs push. Each option is read one way only, so that a long
+  // row of options is read at once (riskOf runs before every question, on the page's main thread): a name starts with a
+  // letter or digit right after - or -- (else --x is - -x or -- x), and the value of -c or -C never starts with -
+  // (else -c -c -c is one option and its value, or two options). git -C -x push still asks: -C and -x are options then.
+  ['out', /\bgit\b(?:\s+(?:-[cC]\s+(?!-)(?:[^\s"']|"[^"]*"|'[^']*')+|--?\w[\w-]*(?:=(?:[^\s"']|"[^"]*"|'[^']*')+)?))*\s+(?:(?:subtree|lfs)\s+)?(?:push|send-email)\b/, 'pushes to a git server'],
   // curl with a method that writes (also in quotes, or after other short options: -sSLX POST), or with data, a form or a
   // file to send; short options run together count too (-sd, -sSF), but not those that only look alike (-D a header
   // file, -o, -f).
