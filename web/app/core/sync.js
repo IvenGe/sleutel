@@ -1243,7 +1243,7 @@ async function pushChats() {
     if (p.start) { if (!(await startCheck()) || !(await fetchAll())) return false; continue; }
     const need = p.needIds.filter(id => !askedFor.has(id));
     if (need.length) { for (const id of need) { wanted.add(id); askedFor.add(id); } if (!(await fetchAll())) return false; continue; }
-    for (const [id, why] of Object.entries(p.held)) if (why === 'too-big') tellTooBig(id);
+    for (const [id, why] of Object.entries(p.held)) if (why === 'too-big' && !uploading.has(id)) tellTooBig(id);
     for (const id of toldTooBig) if (p.held[id] !== 'too-big' && !busy(id)) toldTooBig.delete(id);
     if (!p.steps.length) return true;
     for (const step of p.steps) {
@@ -1354,6 +1354,10 @@ function pull() { if (!on) return Promise.resolve(); if (paused()) { setState('l
 function push() { if (!on || paused()) return Promise.resolve(); return run(true); }
 // A chat over the largest the server takes stays in this browser. That is said once per chat, by its name, while the page
 // is open and the chat is too big (made smaller and grown again, it is said again); the status line names it meanwhile.
+// Not while its files are on their way to the Sleutel server (core/stored.js): a PDF over 21 MB makes a chat too big
+// only until it is there. Once they went, the next round says it if the chat is still too big.
+let uploading = new Set();
+listen('uploads-changed', ids => { const was = uploading; uploading = new Set(ids); if ([...was].some(id => !uploading.has(id))) schedule(); });
 const maxChatMB = () => (Number.isFinite(limits.maxChat) && limits.maxChat > 0 ? Math.floor(limits.maxChat / 1048576) : 95);
 function tellTooBig(id) {
   if (toldTooBig.has(id)) return;

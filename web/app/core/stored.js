@@ -582,6 +582,10 @@ export function setThumbMaker(fn) { makeThumb = fn; }
 const jobs = new Map();
 const jobKey = (chatId, upId) => chatId + ' ' + upId;
 const jobFor = upId => [...jobs.values()].find(j => j.upId === upId);
+// The chats whose files are on their way to the server now: core/sync.js does not call such a chat too big for the server
+// while the bytes of those files are still in it (they leave it once the server has them), and says it once they went
+// without that making it small enough.
+const tellUploads = () => emit('uploads-changed', [...new Set([...jobs.values()].map(j => j.chatId))]);
 let line = Promise.resolve();         // one file at a time
 // A failed upload is tried again while the page is open, three times (a test makes the first wait shorter).
 export const AGAIN = [30e3, 120e3, 600e3];
@@ -592,12 +596,14 @@ export const AGAIN = [30e3, 120e3, 600e3];
 // ui/attachments.js (a screenshot, a chart of Python) gets the id by which it is found again here.
 export function keepOnServer(chat, blocks) {
   if (!chat || chat.private || !ACCT) { blocks.forEach(b => b && b.upId && files.delete(b.upId)); return; }
+  const had = jobs.size;
   for (const b of blocks) {
     if (b && !b.upId && !b.web && !b.dropped && ['image', 'document', 'text'].includes(kindOf(b)) && plainSize(b) > INLINE_MAX) b.upId = 'u' + newFid();
     if (!b || !b.upId || jobs.has(jobKey(chat.id, b.upId)) || !kindOf(b)) continue;
     const job = { chatId: chat.id, upId: b.upId, tries: 0, controller: new AbortController(), timer: 0, resume: {} };
     jobs.set(jobKey(chat.id, b.upId), job); later(job, 0);
   }
+  if (jobs.size !== had) tellUploads();
 }
 // The uploads of a chat stop (it was deleted, or left): what they sent goes from the server, also what a dropped
 // connection cut short of one that waits to be tried again (its parts wait on the server for a try that now never comes).
@@ -617,7 +623,7 @@ function dropFile(chatId, fid) {
 function later(job, ms) { clearTimeout(job.timer); job.timer = setTimeout(() => { line = line.then(() => run(job)).catch(() => {}); }, ms); }
 function end(job) {
   clearTimeout(job.timer);
-  if (jobs.get(jobKey(job.chatId, job.upId)) === job) jobs.delete(jobKey(job.chatId, job.upId));
+  if (jobs.get(jobKey(job.chatId, job.upId)) === job) { jobs.delete(jobKey(job.chatId, job.upId)); tellUploads(); }
   if (!jobFor(job.upId)) files.delete(job.upId);
 }
 function again(job) { if (job.move || job.tries >= AGAIN.length) { end(job); return; } later(job, AGAIN[job.tries++]); }
@@ -625,10 +631,12 @@ const chatOf = id => (app.chats || []).find(c => c.id === id) || null;
 // The type a file the services cannot read was attached as, from the line that stands in for it.
 const typeIn = text => (/^<file [^>]*\btype="([^"]*)"/.exec(text) || [])[1] || 'application/octet-stream';
 const mediaOf = (b, kind) => kind === 'image' || kind === 'document' ? b.source.media_type : kind === 'text' ? 'text/plain' : typeIn(b.text);
+// A text too long for the page to read whole (ui/attachments.js textEnds) holds only its start and its end; its file was
+// handed over, and goes up whole, with the line that names it, as the text of a block that held all of it would.
 async function bytesFor(b, kind, upId) {
   if (kind === 'image' || kind === 'document') return b64ToBytes(b.source.data);
-  if (kind === 'text') return new TextEncoder().encode(b.text);
   const f = files.get(upId);
+  if (kind === 'text') return f ? new Uint8Array(await new Blob([`<file name="${b.fileName}">\n`, f, '\n</file>']).arrayBuffer()) : new TextEncoder().encode(b.text);
   return f ? new Uint8Array(await f.arrayBuffer()) : null;
 }
 // Waits until the chat is not being answered and Sleutel is unlocked: the reply in the making keeps the blocks it
@@ -848,7 +856,7 @@ function toMove(limits) {
 // then the job knows the block by itself.
 async function moveOne({ chat, block }) {
   const job = { chatId: chat.id, upId: block.upId || 'u' + newFid(), tries: 0, controller: new AbortController(), timer: 0, resume: {}, move: true, block: block.upId ? null : block };
-  jobs.set(jobKey(chat.id, job.upId), job);
+  jobs.set(jobKey(chat.id, job.upId), job); tellUploads();
   const r = await (line = line.then(() => run(job)).catch(() => 'offline'));
   if (r === 'refused' || r === 'damaged') { skipped.add(jobKey(chat.id, job.upId)); refusedBlocks.add(block); }
   if (r === 'deleted') elsewhere.add(chat.id);

@@ -9,6 +9,13 @@
 //     that neither answers nor fails; without this the app would show a white page for minutes.
 // A redirect (the way to the sign-in) and a refusal (401, 403, 404) are passed on as they come and are never kept.
 //
+// Words shared to Sleutel from another app (the share target of manifest.webmanifest) open the page at an address that
+// holds them: /?shared_title=…&shared_text=…&shared_url=…. Such a visit asks the server for / alone, so that the shared
+// words never reach the server or its log; the page reads them from its own address (web/app/ui/install.js). The page it
+// gets is told to name only this site in the Referer of what it asks for (Referrer-Policy: strict-origin): until the page
+// has cleaned its address, every request it makes would carry the words in its Referer. Without this worker (the very
+// first visit) the server gets the address as it is.
+//
 // What is kept, in one cache:
 //   "/"                  the page. Only a page that loads the app, and only once every script it lists is kept too,
 //                        so that the kept page can always start.
@@ -22,6 +29,7 @@ const CACHE = 'sleutel-v1';
 const VERSIONED = /^\/app\/([0-9a-f]{12})\//;
 const PATIENCE = 4000;      // milliseconds a visit waits for the server before the kept copy is shown
 const LATE = 60000;         // milliseconds an answer may take and still be kept for the next visit
+const SHARED = ['shared_title', 'shared_text', 'shared_url'];      // the words of a share (manifest.webmanifest)
 const wait = ms => new Promise(done => setTimeout(done, ms));
 // For event.waitUntil. Work that never ends (a fetch on a network that says nothing) would make the browser stop the
 // worker, together with whatever else it is answering at that moment; so the worker lets go of it after a while.
@@ -106,19 +114,31 @@ async function keepPage(cache, res) {
 }
 
 // Answers from the server when the server is of use, and with the kept copy when it is not (see the top of this
-// file). An answer that is worth keeping is kept, also when it came too late to be shown.
-function serverFirst(e, lookUp, worth, keep, nothing) {
+// file). An answer that is worth keeping is kept, also when it came too late to be shown. ask: what the server is
+// asked, the request itself unless a page load of shared words asks for / alone. dress: what the page is given, made of
+// the answer chosen (the page of shared words names only this site in its Referer).
+function serverFirst(e, lookUp, worth, keep, nothing, ask = () => fetch(e.request), dress = res => res) {
   const store = caches.open(CACHE);
   // The server is asked at once, whatever is kept. An answer that is worth keeping counts when all of it has
   // arrived: one that stops half-way is no answer.
-  const asked = fetch(e.request).then(async res => { if (!worth(res)) return { res }; const copy = res.clone(); await res.clone().arrayBuffer(); return { res, copy }; }).catch(() => null);
+  const asked = ask().then(async res => { if (!worth(res)) return { res }; const copy = res.clone(); await res.clone().arrayBuffer(); return { res, copy }; }).catch(() => null);
   e.respondWith(store.then(async cache => {
     const kept = await lookUp(cache);
     if (!kept) { const got = await asked; return got ? got.res : nothing(); }      // nothing to fall back on
     const got = await Promise.race([asked, wait(PATIENCE)]);
     return got && got.res.status < 500 ? got.res : kept;
-  }));
+  }).then(dress));
   e.waitUntil(within(LATE, Promise.all([store, asked]).then(([cache, got]) => got && got.copy && keep(cache, got.copy))));
+}
+
+// The page as it is, with the header that makes it name only this site (its origin) in the Referer of all it asks for.
+// A redirect (the way to the sign-in) is passed on as it comes; an answer that cannot be made anew too.
+function namesSiteOnly(res) {
+  if (!res || res.type === 'opaqueredirect' || !(res.status >= 200 && res.status <= 599)) return res;
+  const headers = [];
+  if (res.headers && typeof res.headers.forEach === 'function') res.headers.forEach((v, k) => { if (k.toLowerCase() !== 'referrer-policy') headers.push([k, v]); });
+  headers.push(['Referrer-Policy', 'strict-origin']);
+  try { return new Response([204, 205, 304].includes(res.status) ? null : res.body ?? null, { status: res.status, statusText: res.statusText, headers }); } catch { return res; }
 }
 
 self.addEventListener('fetch', e => {
@@ -134,7 +154,11 @@ self.addEventListener('fetch', e => {
   if (VERSIONED.test(u.pathname)) return script(e);
   // These are files, also when one is opened in a tab by itself: it is then not taken for the page.
   if (/^\/(icons\/|app\/|manifest\.webmanifest$)/.test(u.pathname)) return serverFirst(e, cache => cache.match(r, { ignoreVary: true }), whole, (cache, res) => cache.put(r, res), () => Response.error());
-  if (r.mode === 'navigate') serverFirst(e, keptPage, res => whole(res) && isHtml(res), keepPage, noConnection);
+  if (r.mode !== 'navigate') return;
+  // A page load with shared words: the server is asked for / (its redirect to the sign-in is passed on as it comes, as
+  // a page load's is); the words stay in the address of the page, which names only this site in its Referer.
+  const shared = SHARED.some(n => u.searchParams.has(n));
+  serverFirst(e, keptPage, res => whole(res) && isHtml(res), keepPage, noConnection, shared ? () => fetch(new URL('/', location).href, { redirect: 'manual' }) : undefined, shared ? namesSiteOnly : undefined);
 });
 
 // A click on a notification of Sleutel (web/app/features/notify.js) opens the chat it is about: in a window of Sleutel
