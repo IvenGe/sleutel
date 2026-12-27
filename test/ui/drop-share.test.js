@@ -328,6 +328,22 @@ test('Back after two shares keeps the words of both', async () => {
   await page.fill('#input', ''); await sleep(700);
 });
 
+// What keeps the browser from putting old text back (autocomplete="off") is on the message box only while the page
+// loads, when the browser does that: Chrome on Android tells the keyboard of a box with it to show no word suggestions,
+// and with them the corrections picked from the strip, for every message typed on a phone.
+// Seen failing before the cure (9ed0433..e7dd06b): the box kept autocomplete="off" for good.
+test('once the page has loaded, the message box keeps the word suggestions of a phone keyboard', async () => {
+  const off = () => page.evaluate(() => document.readyState === 'complete' && !document.getElementById('input').hasAttribute('autocomplete'));
+  await page.reload(); await ui.ready();
+  await until('the box without autocomplete after a page load', off, 5000);
+  await share({ shared_text: 'Words with suggestions' });
+  await until('the shared words', async () => (await box()) === 'Words with suggestions', 10000);
+  await until('the box without autocomplete after a share', off, 5000);
+  await page.goBack(); await ui.ready();
+  await until('the box without autocomplete after Back', off, 5000);
+  await page.click('#newChat'); await page.fill('#input', ''); await sleep(700);
+});
+
 // The page of a share has the words in its address until it read them, and a page names its address in the Referer of
 // what it asks for: with the worker of the page (web/sw.js), which asks the server for / alone, nothing that reaches the
 // server carries the words, neither in its address nor in its Referer.

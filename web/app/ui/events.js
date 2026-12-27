@@ -140,7 +140,11 @@ function accountRows() {
 function wireComposer() {
   // The browser does not put back what the box held when Back returns to this page (a share into an open Sleutel is a page
   // load of its own): that would cover the draft the box was filled with (ui/drafts.js), and the next key write it over.
+  // Only while the page loads, as the browser puts the old text back by then: kept on, Chrome on Android tells the
+  // keyboard to show no word suggestions for every message typed on a phone.
   input.setAttribute('autocomplete', 'off');
+  const back = () => setTimeout(() => input.removeAttribute('autocomplete'), 0);
+  if (document.readyState === 'complete') back(); else window.addEventListener('load', back, { once: true });
   input.addEventListener('input', autosize);
   input.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
