@@ -6,6 +6,7 @@ import { S } from '../core/settings.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
+import { openEditor } from '../ui/editor.js';
 import { sectionHead, settingList } from '../ui/controls.js';
 import { modelName } from '../chat/models.js';
 import { copyText } from '../files/save.js';
@@ -37,18 +38,40 @@ export function chatsDeleted(ids) {
 // Delete all chats (ui/events.js), Delete of a chat (ui/chat-menu.js), and the deletes a pull brings (core/sync.js).
 on('chats-deleted', chatsDeleted);
 const shareUrl = x => location.origin + '/share/' + x.id;
-export async function shareChat(c) {
+// The copy a link shows: the chat as the page shows it now, with the file names but not their contents, and nothing
+// else (no reasoning, steps, sources, memory blocks, or a message that is still being written).
+const copyOf = c => ({ id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
+  ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
+  : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) });
+// How long a new link works, as the server takes it (api/lib/shares.js): a week unless the person picks another.
+const TTLS = [['day', 'A day'], ['week', 'A week'], ['month', 'A month'], ['none', 'Until you stop sharing']];
+// A chat of which this device has only the list entry yet (sync.js fetches the rest): a copy of it would be empty.
+const SLIM = 'This chat is still being fetched from the Sleutel server. Try again in a moment.';
+// A server that has not answered within 20 seconds counts as one that did not make the link, so that the question
+// does not stay busy for good (a link it made all the same is in the list the next time it is read).
+const WAIT = 20000;
+export function shareChat(c) {
   if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
-  if (!(await confirmDialog('Share this chat?', `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`, 'Create link'))) return;
-  const snap = { id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
-    ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
-    : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) };
-  try { const j = await SYNC.api('POST', '/share', { chat: snap }); keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now() }]); await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.'); }
-  catch (e) {
+  if (c._slim) { toast(SLIM); return; }
+  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
+  openEditor({ title: 'Share this chat?', size: 's', saveLabel: 'Create link', values: { ttl: 'week' },
+    fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
+    onSave: v => makeLink(c, v.ttl) });
+}
+// Makes the link at the moment of Create link, with the chat as it is then. Gives nothing when the question can close,
+// and the words for the line under it when trying again may help.
+async function makeLink(c, ttl) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
+  try {
+    const j = await SYNC.api('POST', '/share', { chat: copyOf(c), ttl }, stop.signal);
+    keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}) }]);
+    await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.');
+    return null;
+  } catch (e) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
-    if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return; }
-    toast('The link could not be made. Try again.');
-  }
+    if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return null; }
+    return 'The link could not be made. Try again.';
+  } finally { clearTimeout(timer); }
 }
 // The / command that shares the open chat. A private chat is never shared.
 export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
@@ -77,10 +100,14 @@ export function openShares() { openSettingsAt(sharesSettings.box); }
 export const sharesSettings = { box: 'setShares', fill: fillShares };
 // The day a link was made, as '3 March' (with the year when it is not this year).
 export const dayOf = t => { const d = new Date(t); return d.toLocaleDateString([], { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
-// A link opens the public page in a tab of its own, to see what others see.
+const timeOf = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+// When a link was made (and its copy last brought up to date), and until when it works: a link of before, made without
+// an end, works until sharing is stopped. A link opens the public page in a tab of its own, to see what others see.
 function detailOf(x) {
   const s = el('span'), a = el('a'); a.href = shareUrl(x); a.target = '_blank'; a.rel = 'noopener'; a.textContent = shareUrl(x);
-  s.append(`shared on ${dayOf(x.at)} · `, a);
+  const updated = Number.isFinite(x.updatedAt) ? `, updated ${dayOf(x.updatedAt)}` : '';
+  const ends = Number.isFinite(x.endsAt) ? ` · ends ${dayOf(x.endsAt)} at ${timeOf(x.endsAt)}` : ' · works until you stop sharing';
+  s.append(`shared on ${dayOf(x.at)}${updated}${ends} · `, a);
   return s;
 }
 // The rows a list in Settings shows (a search hides the others), and the place of the row of key among them.

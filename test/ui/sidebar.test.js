@@ -986,8 +986,13 @@ test('Share link gives a public page with the chat, until sharing is stopped', a
   // moment. (A page that was not signed in by then does not read it; the second half is for that.)
   await seen(ui, 'the page to have read its list of shared links', () => performance.getEntriesByType('resource').some(e => /\/api\/shares$/.test(e.name)) || performance.now() > 8000);
   await menu('Zinnias', 'Share link');
-  assert.deepEqual(await question(), { title: 'Share this chat?', text: 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). You can stop sharing at any time.', yes: 'Create link' });
-  await ui.page.click('#cfYes'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
+  // On purpose since links have a lifetime: the question is an editor that asks for how long the link works, a week
+  // unless another is picked (test/ui/shares.test.js has the rest of it).
+  await ui.page.waitForSelector('#editor[open]');
+  assert.deepEqual(await ui.page.evaluate(() => ({ title: document.getElementById('edTitle').textContent, text: document.getElementById('edf-about').textContent,
+    ttl: [...document.getElementById('ed-ttl').options].map(o => o.textContent), picked: document.getElementById('ed-ttl').selectedOptions[0].textContent, yes: document.getElementById('edSave').textContent })),
+  { title: 'Share this chat?', text: 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). You can stop sharing at any time.', ttl: ['A day', 'A week', 'A month', 'Until you stop sharing'], picked: 'A week', yes: 'Create link' });
+  await ui.page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
   assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
   await menu('Zinnias'); assert.deepEqual((await entries()).slice(4, 6), ['Share link', 'Stop sharing']);

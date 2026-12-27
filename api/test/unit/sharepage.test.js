@@ -3,7 +3,7 @@
 // that nothing a user wrote can become markup of its own.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { esc, inline, mdHtml, sharePage } = require('../../lib/sharepage');
+const { esc, inline, mdHtml, sharePage, endedPage } = require('../../lib/sharepage');
 
 test('esc makes the five characters harmless that mean something in HTML', () => {
   assert.equal(esc(`<a href="x" title='y'>Tom & Jerry</a>`), '&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;Tom &amp; Jerry&lt;/a&gt;');
@@ -76,4 +76,18 @@ test('nothing in a chat can become markup or a script on the page', () => {
   assert.equal(html.includes('<script'), false);
   assert.equal(html.split('</title>').length, 2);                  // only the page's own closing tag
   assert.equal(html.split('&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;').length, 7);      // title twice, text, file, text of the answer, model of the answer
+});
+
+test('the ended page says the link has ended, and nothing else', () => {
+  assert.equal(endedPage(), '<!doctype html><meta charset="utf-8"><title>Link ended</title><p style="font-family:system-ui;padding:40px">This link has ended. The person who shared the chat can share it again.</p>');
+});
+
+test('a copy with an end says in its footer until when it works', () => {
+  const html = sharePage({ ...share({ title: 'T', messages: [] }), endsAt: Date.UTC(2026, 0, 22, 12) });
+  assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes. This link works until 22 January 2026.</footer>'), html.slice(-300));
+});
+
+test('a copy without one keeps the footer of today', () => {
+  const html = sharePage(share({ title: 'T', messages: [] }));
+  assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes.</footer>'));
 });

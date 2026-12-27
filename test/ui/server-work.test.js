@@ -104,7 +104,8 @@ test('a chat that another device deleted: sharing it says so, and stopping its l
   await phone().put(chat('chat-peonies', 'Peonies')); await phone().put(chat('chat-tulips', 'Tulips')); await news();
   // The page reads its list of links four seconds after it loads; a link made before that would be forgotten.
   await seen('the page to have read its list of shared links', () => performance.getEntriesByType('resource').some(e => /\/api\/shares$/.test(e.name)));
-  await menu('Tulips', 'Share link'); await question(); await ui.page.click('#cfYes'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
+  // On purpose since links have a lifetime: the question is an editor, and Create link is its Save.
+  await menu('Tulips', 'Share link'); await ui.page.waitForSelector('#editor[open]'); await ui.page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const [link] = (await api('GET', '/shares')).shares; assert.equal(link.chatId, 'chat-tulips');
   // Another device deletes both chats, and with them the link. This one has not heard of it yet.
   await phone().del('chat-peonies'); await phone().del('chat-tulips');
@@ -113,8 +114,9 @@ test('a chat that another device deleted: sharing it says so, and stopping its l
   assert.deepEqual(await question(), { title: 'Stop sharing “Tulips”?', text: 'The link stops working. The chat stays.', yes: 'Stop sharing' });
   await ui.page.click('#cfYes'); await toast(/^Sharing stopped\. The link no longer works\.$/);
   assert.ok(!(await menu('Tulips')).includes('Stop sharing'));      // this device no longer counts the link either
-  await menu('Peonies', 'Share link'); await question(); await ui.page.click('#cfYes');
+  await menu('Peonies', 'Share link'); await ui.page.waitForSelector('#editor[open]'); await ui.page.click('#edSave');
   await toast(/^This chat was deleted on another device, so it cannot be shared\.$/);
+  await ui.page.waitForFunction(() => !document.getElementById('editor').open);      // a refusal that trying again would not change closes the question
   assert.deepEqual((await api('GET', '/shares')).shares, []);
   await seen('the deleted chats to leave the sidebar', () => !document.querySelector('.chat-more[aria-label="Options for Peonies"], .chat-more[aria-label="Options for Tulips"]'));
 });

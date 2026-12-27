@@ -24,6 +24,9 @@ function mdHtml(md) {
   }
   return out.join('\n');
 }
+// A link with an end says on its page until when it works, so that whoever keeps the address knows; one until stopped
+// says nothing about it.
+const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(new Date(sh.endsAt).toLocaleDateString('en-GB', { dateStyle: 'long' }))}.` : '');
 function sharePage(sh) {
   const msgs = (sh.chat.messages || []).map(m => m.role === 'user'
     ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
@@ -43,7 +46,9 @@ pre{margin:0;padding:12px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospa
 .tw{overflow:auto}table{border-collapse:collapse;font:14px system-ui,sans-serif;margin:10px 0}td,th{border:1px solid var(--ln);padding:6px 10px;text-align:left}
 a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;padding-left:12px;color:var(--mu)}footer{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;padding:20px}
 </style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(new Date(sh.at).toLocaleDateString('en-GB', { dateStyle: 'long' }))}</span></header>
-<main>${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.</footer></body></html>`;
+<main>${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
 }
+// The page of a link whose end has come (shares.js answers it with 410): it says so, and nothing of the chat.
+const endedPage = () => '<!doctype html><meta charset="utf-8"><title>Link ended</title><p style="font-family:system-ui;padding:40px">This link has ended. The person who shared the chat can share it again.</p>';
 
-module.exports = { esc, inline, mdHtml, sharePage };
+module.exports = { esc, inline, mdHtml, sharePage, endedPage };
