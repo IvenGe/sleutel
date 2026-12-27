@@ -209,7 +209,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic). The copy is
       // what the address shows, so a copy that says it ended is never brought back by a line that lost its end.
       if ((line && ended(line, t)) || endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
-      if (!line) return reply(404, { error: 'Not found' });
+      // A delete of the chat on another device takes its links along (dropChat): the page has to hear that the chat is
+      // gone, and fetch that news, not that someone stopped the link.
+      if (!line) return deleted(a, c.id) ? reply(409, { error: DELETED }) : reply(404, { error: 'Not found' });
       if (!line.chatId) return reply(409, { error: 'This link belongs to no chat, so it cannot be updated.' });
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });

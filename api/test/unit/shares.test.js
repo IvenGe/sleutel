@@ -548,6 +548,25 @@ test('a link is updated only with its own chat, and not once that chat is delete
   assert.equal(u.status, 409); assert.deepEqual(u.body, { error: 'This chat was deleted, so it cannot be shared.' }); assert.equal(everything(files), before);
 });
 
+test('an update of a link whose chat another device deleted says the chat was deleted, also once the delete took the link along', async () => {
+  const { shares, files, account } = setup();
+  const r = await make(shares, account), other = await make(shares, account, { c: chat({ id: 'chat-2' }) });
+  // The delete of the other device reached the server, and took the links of the chat along (its line and its copy):
+  // the page that asks has to hear that the chat is gone (and fetch that news), not that someone stopped the link.
+  files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-1': 7 } });
+  assert.equal(shares.dropChat(account(), 'chat-1'), 1);
+  let before = everything(files);
+  const u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: 'This chat was deleted, so it cannot be shared.' }); assert.equal(everything(files), before);
+  // A link stopped while its chat is still there was stopped, and someone else has no such link of their own.
+  assert.equal((await call(shares, 'DELETE', '/share/' + other.id, { account: account() })).status, 200);
+  before = everything(files);
+  for (const [id, c, dir] of [[other.id, later({ id: 'chat-2' }), '/users/ann'], [r.id, later(), '/users/bob']]) {
+    const g = await update(shares, account, id, { chat: c }, dir);
+    assert.equal(g.status, 404, dir); assert.deepEqual(g.body, { error: 'Not found' }); assert.equal(everything(files), before);
+  }
+});
+
 test('an update never brings back a link whose copy says it ended, also when its line in the list has no end', async () => {
   const { shares, files, clock, account } = setup();
   const r = await make(shares, account, { ttl: 'day' });

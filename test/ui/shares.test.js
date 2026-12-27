@@ -269,6 +269,28 @@ test('an ended or stopped link is not updated, and the list follows', async () =
   await closeSettings();
 });
 
+test('Update after another device deleted the chat says so, fetches that news, and the link leaves the list', async () => {
+  await put(chat('c-hazels', 'Hazels')); await put(chat('c-alders', 'Alders'));
+  const hazels = await shareOf('c-hazels', 'Hazels'); await shareOf('c-alders', 'Alders');
+  await lineOf('Hazels'); await named('Alders').waitFor();
+  // The page asks for news by itself only while it says it is in view (every 30 seconds): here it hears of the delete
+  // only through what Update link does, not from a pull that happens to come between the delete and the click.
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }));
+  try {
+    // The other device deletes the chat while this list is open, and the server takes its link along.
+    await probe.asDevice(app, 'phone').del('c-hazels');
+    await until(async () => !(await links()).some(x => x.id === hazels), 'the server to take the link of Hazels back');
+    await rowOptions('Hazels', 'Update link'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(/^This chat was deleted on another device, so its link cannot be updated\.$/);
+    await seen('the deleted chat to leave the sidebar', () => !document.querySelector('#chatList .chat-more[aria-label="Options for Hazels"]'));
+    await seen('its link to leave the list', () => ![...document.querySelectorAll('#setShares .pn-main > b')].some(b => b.textContent === 'Hazels'));
+  } finally { await page.evaluate(() => { delete document.visibilityState; }); }
+  assert.equal(await page.evaluate(() => { const a = document.activeElement; return !!a && (a.id === 'ss-setShares' || !!a.closest('#setShares')); }), true, 'the focus stays in the list');
+  assert.equal(await named('Alders').count(), 1);
+  assert.equal((await fetch(app.url + 'share/' + hazels)).status, 404);
+  await closeSettings();
+});
+
 test('the list says when each link was last opened', async () => {
   await put(chat('c-lilies', 'Lilies')); await put(chat('c-asters', 'Asters'));
   const lilies = await shareOf('c-lilies', 'Lilies');
@@ -317,7 +339,8 @@ test('a link of no chat has no Update link', async () => {
   await closeSettings();
 });
 
-// The refusals of an update of a link that ended (410) or was stopped (404) are asked for above: the browser logs those.
+// The refusals of an update of a link that ended (410), was stopped (404) or whose chat was deleted (409) are asked
+// for above: the browser logs those.
 test('the page logged no errors', () => {
-  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of (404 \(Not Found\)|410 \(Gone\))$/.test(e)), []);
+  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of (404 \(Not Found\)|409 \(Conflict\)|410 \(Gone\))$/.test(e)), []);
 });
