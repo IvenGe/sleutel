@@ -56,6 +56,21 @@ test('a command runs in the sandbox of its chat, and the answer says how it went
   assert.equal(r.notes.lastUse.get(NAME), r.clock(), 'the sandbox counts as used when the command ended');
 });
 
+// A command the page let through without a question, because it starts with words kept in the environment (plain: true,
+// web/app/sandbox/tool.js), runs without the login profile and the start files of bash, and with a PATH that holds no
+// folder the sandbox can write: what an earlier command planted there (a program of the same name in ~/.local/bin, a
+// function in ~/.bash_profile, BASH_ENV) does not run in its place. Every program on the way is named by its folder.
+test('a command a kept prefix let through runs without the login profile and with a fixed PATH', async () => {
+  const r = setup();
+  await r.run(ask({ command: 'ls -la', plain: true }), aSpec({ workdir: '/workspace/app' }));
+  const [c] = r.commands();
+  assert.deepEqual(c.cmd, ['/bin/sh', '-c', `{ echo "${MARK} $$" > ${PID_FILE}; } 2>/dev/null; exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc -c "$1"`,
+    '60', "cd '/workspace/app' 2>/dev/null\nls -la"]);
+  assert.deepEqual(c.how, { timeoutMs: 75000, env: ['SLEUTEL_ENV=default'] });
+  // Only true counts: anything else runs as every command does.
+  for (const plain of [false, 'true', 1, {}, null]) { await r.run(ask({ plain }), aSpec()); assert.deepEqual(r.commands().pop().cmd.slice(0, 3), ['sh', '-c', START], JSON.stringify(plain)); }
+});
+
 test('a command gets a minute when nothing else is asked, never less than a second or more than ten minutes', async () => {
   const r = setup(), limits = [];
   for (const timeout of [undefined, 0, 'soon', 5, '30', 0.2, -5, 600, 601]) { await r.run(ask({ timeout }), aSpec()); const c = r.commands().pop(); limits.push([c.cmd[3], c.how.timeoutMs]); }

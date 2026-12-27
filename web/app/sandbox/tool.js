@@ -228,8 +228,8 @@ function alwaysAllow(st, u) {
   openEditor({ title: `Always allow commands that start with these words in “${name()}”`, saveLabel: 'Allow and run', size: 'm', values: { prefix },
     fields: [
       { id: 'allowAbout', type: 'note', label: `Sleutel then runs a command in “${name()}” without asking when its first words are exactly these, it is one line of plain words `
-        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What any command writes in the sandbox can change what such a command runs (a program of the same name in ~/.local/bin, '
-        + 'a line in ~/.bash_profile), so list only commands you would let run on their own. '
+        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and with a fixed PATH, so a program of the same name that another command put in '
+        + '~/.local/bin does not run in its place. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
         + (envId ? `The editor of “${name()}” lists them.` : 'Settings › Computer lists them, under Options for Default.') },
       { id: 'prefix', label: 'Commands that start with', attrs: { spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' } },
       { id: 'allowWarn', type: 'note', label: v => prefixRefusal(v.prefix) || lastingNote(v.prefix, Date.now()) },
@@ -565,7 +565,9 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // words that starts with a prefix kept there, and is not risky, runs without the question. Never one that is asked
   // about for another reason (what this reply read on another computer, askReach), nor one with placeholders of the
   // privacy mask, where what runs is not what the person reads. Its question offers to keep its words (Always allow…).
-  const plainAsk = why === true && !crossing && command === asShown && !riskOf(command, e, envNet(e));
+  // Only a runner that runs such a command as a plain run (without the login profile, with a fixed PATH: 'plain-run',
+  // runner/lib/run.js) lets it through; with any other, what an earlier command planted could run in its place.
+  const plainAsk = why === true && !crossing && command === asShown && !riskOf(command, e, envNet(e)) && sbxHas('plain-run');
   const lasting = plainAsk ? allowing(allowListOf(e), command) : null;
   if (why && !lasting && (crossing || !allowed(msg, key))) {
     // The step keeps the environment the question is about, where Run sends the command. While the question waits, the
@@ -676,7 +678,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
       inFlight = !(building && all.length) && !more;
       // A private chat says so: the server's activity log then keeps neither its command nor the chat (api/lib/audit.js).
       r = hide(await lostOn(sbxCall('run', { session: chat.id, command: more ? FILES_ONLY : command, timeout: more ? 30 : Math.min(90, Math.max(1, +c.input.timeout_seconds || 60)), internet: !!S.sandbox.internet, ...spec,
-        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}) }, signal)));
+        files, ...(building && all.length ? { gen: 'none', has: 1 } : known.gen && known.sigs.size ? { gen: known.gen, has: known.sigs.size } : {}), ...(chat.private ? { private: true } : {}), ...(lasting ? { plain: true } : {}) }, signal)));
       inFlight = false;
       keepChatBox(chat, e, r.box);
       if (r.replaced) replaced = r.replaced;

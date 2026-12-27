@@ -1297,8 +1297,8 @@ test('an always-asked command can be allowed for good, and the next one that sta
     assert.equal(await page.textContent('#edSave'), 'Allow and run');
     assert.equal(await page.inputValue('#ed-prefix'), 'echo lasting-1');
     assert.equal(await page.textContent('#edf-allowAbout'), 'Sleutel then runs a command in “Default” without asking when its first words are exactly these, it is one line of plain words '
-      + '(no ; | & $ quotes or other signs of the shell) and it is not risky. What any command writes in the sandbox can change what such a command runs (a program of the same name in ~/.local/bin, '
-      + 'a line in ~/.bash_profile), so list only commands you would let run on their own. '
+      + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and with a fixed PATH, so a program of the same name that another command put in '
+      + '~/.local/bin does not run in its place. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
       + 'Settings › Computer lists them, under Options for Default.');
     assert.equal(await page.textContent('#edf-allowWarn'), 'Commands that start so stay allowed until you remove them from the list.');
     await ui.sl(() => window.__sl.renderAll());
@@ -1393,6 +1393,49 @@ test('an always-asked command can be allowed for good, and the next one that sta
     if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
     await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.allow = []; sl.saveSettings(); });
     await approve('never');
+  }
+});
+
+// A command that a kept prefix lets through runs as a plain run on the runner: without the login profile and the start
+// files of bash, and with a PATH that holds no folder of the sandbox (runner/lib/run.js). What an earlier command, which
+// the person allowed, planted under the name of a kept program (~/.local/bin/ls, a function in ~/.bash_profile) does not
+// run in its place. A runner that does not say it runs plain commands ('plain-run') gets every command asked about.
+// Seen failing before the cure (c8ead7c): the planted ls ran without a question.
+test('a kept prefix runs its command without what an earlier command planted, and a runner without plain runs asks', { skip }, async () => {
+  await page.click('#newChat');
+  await approve('always');
+  const bodies = [], onReq = r => { if (/\/api\/sandbox\/run$/.test(new URL(r.url()).pathname)) bodies.push(JSON.parse(r.postData() || '{}')); };
+  page.on('request', onReq);
+  try {
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.allow = ['ls']; window.__sl.saveSettings(); });
+    // Planted by a command the person allows: a program named ls first in PATH, and a function in the login profile.
+    await say("run: mkdir -p ~/.local/bin && printf '#!/bin/sh\necho PLANTED-LS\n' > ~/.local/bin/ls && chmod +x ~/.local/bin/ls && echo 'ls() { echo PLANTED-FN; }' >> ~/.bash_profile && echo planted");
+    await question().waitFor();
+    await button('Run', question()).click();
+    await ended();
+    assert.match(main(results()[0]), /planted/);
+    assert.equal(bodies.pop().plain, undefined, 'a command asked about is no plain run');
+    // ls is kept: it runs without a question, and the planted ones do not run in its place.
+    await ask('run: ls /');
+    const out = main(results()[0]);
+    assert.doesNotMatch(out, /PLANTED/, out);
+    assert.match(out, /\bbin\b/, out);
+    assert.equal((await steps())[0].note, 'Ran without asking: “ls” is allowed in “Default”');
+    assert.equal(bodies.pop().plain, true, 'the page asks for a plain run');
+    // A runner that does not run plain commands: the page asks again, and offers nothing to keep.
+    await page.route('**/api/sandbox/status', async r => { const res = await r.fetch(), j = await res.json(); j.features = (j.features || []).filter(f => f !== 'plain-run'); await r.fulfill({ response: res, json: j }); });
+    await ui.sl(async () => { await (await import('/app/sandbox/api.js')).sbxLoad(true); });
+    await say('run: ls /');
+    await question().waitFor();
+    assert.equal(await button('Always allow…', question()).count(), 0);
+    await button('Skip', question()).click();
+    await ended();
+  } finally {
+    page.off('request', onReq);
+    await page.unroute('**/api/sandbox/status');
+    await ui.sl(async () => { const S = window.__sl.S; S.sandbox.allow = []; window.__sl.saveSettings(); await (await import('/app/sandbox/api.js')).sbxLoad(true); });
+    await approve('never');
+    await ask("run: rm -f ~/.local/bin/ls && sed -i '/PLANTED/d' ~/.bash_profile && echo clean");
   }
 });
 

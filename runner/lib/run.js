@@ -22,6 +22,8 @@ exit 0`;
 // network. userEnv(spec): the variables the user's commands see. disks, started, lastUse, replaced: what the runner
 // remembers per sandbox. clock(): the time now. randomHex(n): n random bytes as text.
 // Returns run(b, spec, ctl): b is the request, spec the checked environment.
+// The PATH of a plain run (above): folders of the image only, none the sandbox user can write.
+const PLAIN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
   disks, started, lastUse, replaced, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
@@ -88,7 +90,14 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const mark = randomHex(8), pidFile = `${TMP}/cmd.pid`;
     const t0 = clock();
     let from = t0;                                                       // when the last try began
-    const go = () => { from = clock(); return exec(name, ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) }); };
+    // A command the page let through without a question, because it starts with words kept in its environment (plain:
+    // true), runs without the login profile and the start files of bash, and with a PATH that holds no folder the
+    // sandbox can write; every program on its way is named by its folder. What an earlier command planted (a program of
+    // the same name in ~/.local/bin, a function in ~/.bash_profile, BASH_ENV) then does not run in its place.
+    const shell = b.plain === true
+      ? ['/bin/sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH=${PLAIN_PATH} /bin/bash --noprofile --norc -c "$1"`]
+      : ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`];
+    const go = () => { from = clock(); return exec(name, [...shell, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) }); };
     cancelled(ctl);
     if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
     let r;

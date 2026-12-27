@@ -29,8 +29,10 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
       },
       // private: the command comes from a private chat, so the log keeps neither it nor the chat (audit.js). Only true
       // counts, and the field goes along only then: the runner ignores it, and every other run reaches it as before.
+      // plain: a prefix kept in the environment let the command through without a question, so the runner runs it
+      // without the login profile and with a fixed PATH (runner/lib/run.js). Only true counts, as for private.
       forward: (b, { owner, session }) => ({ owner, session, command: String(b.command || ''), timeout: Math.min(90, Math.max(1, +b.timeout || 60)), internet: !!b.internet, files: Array.isArray(b.files) ? b.files.slice(0, 30) : [],
-        env: envOf(b), gen: typeof b.gen === 'string' ? b.gen.slice(0, 40) : undefined, has: Math.max(0, Math.min(1000, +b.has || 0)), ...(b.private === true ? { private: true } : {}) }),
+        env: envOf(b), gen: typeof b.gen === 'string' ? b.gen.slice(0, 40) : undefined, has: Math.max(0, Math.min(1000, +b.has || 0)), ...(b.private === true ? { private: true } : {}), ...(b.plain === true ? { plain: true } : {}) }),
     },
     file: { attachment: true, forward: (b, { owner, box, session }) => ({ owner, box, session, path: String(b.path || '') }) },
     log: { forward: (b, { owner, box }) => ({ owner, box }) },
@@ -49,7 +51,9 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
     },
     // chats: this API passes the chat of a stop on, so the runner may offer stop by chat. An older API does not say so,
     // and the runner then does not offer it: such an API would pass a stop by chat on as a stop of everything.
-    status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail, chats: true }) },
+    // plain: this API passes on that a command runs as a plain run, so the runner may offer it ('plain-run'); an older
+    // API would drop it, and the page would let commands through without a question that then run as any other.
+    status: { forward: (b, { owner }) => ({ owner, detail: !!b.detail, chats: true, plain: true }) },
   };
 
   const routes = [

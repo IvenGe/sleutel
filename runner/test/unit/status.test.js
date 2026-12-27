@@ -73,6 +73,17 @@ test('an older API, which drops the chat of a stop, is not told about stop by ch
   }
 });
 
+// A command a kept prefix let through is run without the login profile only when it says so (plain: true): an API that
+// does not pass that on would hand it over as any command, so only an API that says it does (plain: true) hears of
+// 'plain-run', and the page asks before every command until it has.
+test('the status offers plain runs to an API that passes them on', async () => {
+  for (const MAX_BUILT of [0, 12]) {
+    const f = (await setup({ MAX_BUILT }).status({ owner: ANN, chats: true, plain: true })).features;
+    assert.deepEqual(f, ['workdir', 'usage', 'stop', 'stop-chat', 'plain-run', ...(MAX_BUILT ? ['packages'] : [])]);
+    for (const plain of [undefined, false, 'yes', 1, {}]) assert.ok(!(await setup({ MAX_BUILT }).status({ owner: ANN, chats: true, plain })).features.includes('plain-run'), JSON.stringify(plain));
+  }
+});
+
 test('the defaults are never more than the limits', async () => {
   const s = await setup({ MEM: 8192, MAX_DISK: 1000 }).status({ owner: ANN });
   assert.deepEqual([s.defaults.memMb, s.limits.memMb, s.defaults.diskMb, s.limits.diskMb], [4096, 4096, 1000, 1000]);

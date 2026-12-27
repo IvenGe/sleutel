@@ -391,9 +391,11 @@ is a help, not a guarantee. There is a general setting and one per environment.
 Under such a question, *Always allow…* keeps the first words of a command for that environment: a later command
 that starts with exactly those words runs without asking, as long as it is one line of plain words and not risky.
 For ls, cat, grep and other programs that run nothing else that holds until you take it out; for any other program
-(git, npm, make, …), which can run other programs through its options or files, for 24 hours. But what any command
-writes in the sandbox can change what a kept command runs: a program of the same name in `~/.local/bin`, or a line
-in `~/.bash_profile`, runs in its place. A shell or a program that starts other programs (bash, env, sudo,
+(git, npm, make, …), which can run other programs through its options or files, for 24 hours. A kept command runs
+without the login profile and with a fixed `PATH`, so a program of the same name that another command put in
+`~/.local/bin`, or a line in `~/.bash_profile`, does not run in its place; what a command writes in the files a
+program reads (`package.json`, a Makefile, the settings of Git) can still change what it does. A server older than
+this asks about every command until `install.sh` is run there again. A shell or a program that starts other programs (bash, env, sudo,
 python, xargs and the like) cannot be kept. The editor of an environment lists them, and Settings › Computer those
 of Default.
 

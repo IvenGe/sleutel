@@ -27,7 +27,7 @@ function setup({ answer = { status: 200, type: 'application/json', body: '{"exit
 // What /status answers on a runner that stops the sandboxes of one chat, and on one of before that, which does not.
 const STOP_CHAT = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'] }) };
 const OLDER = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'packages'] }) };
-const STATUS_ASKED = ['status', { owner: '0123abcd', detail: false, chats: true }];
+const STATUS_ASKED = ['status', { owner: '0123abcd', detail: false, chats: true, plain: true }];
 const CANNOT = { error: 'The sandbox of this server cannot stop the sandboxes of one chat. Run install.sh on the server again.' };
 const what = sent => sent.map(x => [x.url.split('/').pop(), x.body]);
 
@@ -127,8 +127,8 @@ test('file, log, stop and status: what each passes on', async () => {
     ['stop', { owner: '0123abcd', wipe: false }],
     STATUS_ASKED,
     // chats: this API passes the chat of a stop on, whatever the browser says; the runner offers stop by chat only then.
-    ['status', { owner: '0123abcd', detail: true, chats: true }],
-    ['status', { owner: '0123abcd', detail: false, chats: true }]]);
+    ['status', { owner: '0123abcd', detail: true, chats: true, plain: true }],
+    ['status', { owner: '0123abcd', detail: false, chats: true, plain: true }]]);
 });
 
 test('a stop with a session that is not a chat id is refused and reaches no runner', async () => {
@@ -197,6 +197,16 @@ test('when the caller gives up on a stop of a chat while the runner is asked, no
   const r = await going;
   assert.deepEqual([r.status, res.status], [undefined, null]);
   assert.deepEqual(what(sent), [STATUS_ASKED]); assert.deepEqual(recorded, []);
+});
+
+// A command a kept prefix let through runs as a plain run on the runner (no login profile, a fixed PATH): only true
+// counts, and the field goes along only then. The status says to the runner that this API passes it on (plain: true),
+// as an older API would drop it and the runner would then run such a command as any other.
+test('run passes plain on only when the page says true', async () => {
+  const { post, sent } = setup();
+  for (const p of [true, 'yes', 1, false, 'true', null]) await post('run', { session: 'chat-1', command: 'ls', plain: p });
+  assert.deepEqual(sent.map(x => x.body.plain), [true, undefined, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(sent.map(x => Object.hasOwn(x.body, 'plain')), [true, false, false, false, false, false], 'the others have no such field at all');
 });
 
 // A private chat's runs are logged without its command and its chat (audit.js): the runner ignores the field.
