@@ -197,8 +197,8 @@ test('a backup restored after Delete all chats and the delete of the project giv
   assert.equal(s.save, 'Restore');
   assert.match(s.notes[0], /^Backup made on \d{1,2} [A-Z][a-z]+ \d{4} at \d\d:\d\d with this account\.$/);
   assert.deepEqual(s.checks, [['Chats', true], ['Projects', true]]);
-  assert.deepEqual(s.notes.slice(1), ['4 to add.', '1 to add, with 1 file.', 'This version restores chats and projects; the settings and scheduled tasks of this backup stay out.',
-    'Nothing changes until you choose Restore.']);
+  // The settings of the backup are those here (step 3 restores them; the line of step 2 that they stay out went with it).
+  assert.deepEqual(s.notes.slice(1), ['4 to add.', '1 to add, with 1 file.', 'Settings: those of this backup are here already.', 'Nothing changes until you choose Restore.']);
   // The photo (over 256 kB) goes to the server from the zip as its chat comes in, and the chat holds its reference: its
   // bytes are never in the chats, so neither in this browser's storage nor in what goes to the server (with the files of
   // a large backup in the chats as base64, the tab held them all at once until the queue had moved each). Seen failing
@@ -282,8 +282,8 @@ test('nothing changes before Restore: the summary says what it would do, and Can
   await pick(zip);
   const s = await summary();
   assert.deepEqual(s.checks, [['Chats', true]]);
-  assert.deepEqual(s.notes.slice(1), ['1 to add, 3 already here.', 'Projects: 1 is here already.',
-    'This version restores chats and projects; the settings and scheduled tasks of this backup stay out.', 'Nothing changes until you choose Restore.']);
+  assert.deepEqual(s.notes.slice(1), ['1 to add, 3 already here.', 'Projects: 1 is here already.', 'Settings: those of this backup are here already.',
+    'Nothing changes until you choose Restore.']);
   assert.equal(await stateHere(), state, 'reading changed nothing');
   await page.click('#edCancel');
   await seen('the summary to close', () => !document.getElementById('editor').open);

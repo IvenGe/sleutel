@@ -3,24 +3,29 @@
 // goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, and the jobs.
 import { app } from '../core/app.js';
 import { el, uid } from '../core/dom.js';
+import { emit } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { projectById } from '../core/chats.js';
-import { saveChats, saveProjects } from '../core/save.js';
+import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { bytesToB64, isStored, keyOf, sha256Hex, storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, remove, storeOf, upload, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
-import { accountOf, allBlocks, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, projectFolderOf,
-  projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY, zipCount } from '../core/backup-file.js';
+import { accountOf, allBlocks, applySettings, backupFileOf, CAPS, doneLine, ENTRIES_MAX, fileNameOf, folderOf, fromBackupChat, isPath, manifestOf, overLine, pickFiles, planRestore, planSettings, planTasks,
+  projectFolderOf, projectTextOf, README, READ_MAX, readManifest, readProjects, RESTORE_MAX, resultLine, saysNoMore, settingsPart, summaryOf, TAIL, TEXT_CAP, toBackupChat, upKeyOf, WHY,
+  zipCount } from '../core/backup-file.js';
 import { pictureThumb } from '../ui/attachments.js';
 import { settingRow } from '../ui/controls.js';
 import { openEditor } from '../ui/editor.js';
 import { endUndo, toast } from '../ui/toast.js';
 import { renderList } from '../ui/sidebar.js';
 import { renderAll } from '../ui/navigation.js';
+import { paintUser } from '../ui/theme.js';
 import { chatToMarkdown, saveFile } from '../files/save.js';
 import { kbFiles, kbRestore } from './kb.js';
+import { addTasks } from './tasks.js';
 import { zipTool } from './vault-import.js';
+import { cleanHost, envsChanged, HOST_RULE, importEnv, PKG_KINDS, PKG_RULE, WORKDIR_RULE } from '../sandbox/envs.js';
 
 // What this feature has in Settings: a box, drawn each time its page is shown.
 export const backupSettings = { box: 'setBackup', fill: fillBackup };
@@ -243,11 +248,13 @@ async function readPart(zip, manifest, name, budget) {
   return { bytes };
 }
 const parsed = bytes => { try { return JSON.parse(decode(bytes)); } catch { return undefined; } };
-// A backup file as a restore takes it: { backup: { chats, skipped, projects, files, left }, zip, manifest, mine }, or
-// { why } when it is none, of a newer Sleutel, too large or damaged. Its size and the number of its entries are looked at
-// before the zip tool reads it, every part is read with its cap and checked against the manifest, the chats as Import
-// reads them (core/chat-file.js readChatsFile), the projects by readProjects. The files are read only once Restore is
-// chosen.
+// A backup file as a restore takes it: { backup: { chats, skipped, projects, files, left, settings, tasks }, zip, manifest,
+// mine, tasksHere }, or { why } when it is none, of a newer Sleutel, too large or damaged. Its size and the number of its
+// entries are looked at before the zip tool reads it, every part is read with its cap and checked against the manifest,
+// the chats as Import reads them (core/chat-file.js readChatsFile), the projects by readProjects; settings.json and
+// tasks.json as they were written, which planSettings and planTasks check value by value. tasksHere: the scheduled tasks
+// on the server now (read, never written), when the backup holds tasks and there is a server to keep them. The files are
+// read only once Restore is chosen.
 async function readBackup(file) {
   if (/\.json$/i.test(String(file.name || ''))) return { why: WHY.chatsFile };
   if (file.size > RESTORE_MAX) return { why: WHY.tooLarge };
@@ -264,7 +271,7 @@ async function readBackup(file) {
   if (mf) { try { mb = await readEntry(mf, CAPS['manifest.json'], budget); } catch { mb = null; } }
   const m = readManifest(mb ? parsed(mb) : null);
   if (m.why) return m;
-  const manifest = m.manifest, backup = { chats: [], skipped: { chats: 0, messages: 0 }, projects: [], files: [], left: { projects: 0, files: 0 } };
+  const manifest = m.manifest, backup = { chats: [], skipped: { chats: 0, messages: 0 }, projects: [], files: [], left: { projects: 0, files: 0 }, settings: null, tasks: null };
   const cj = await readPart(zip, manifest, 'chats.json', budget);
   if (cj && cj.why) return cj;
   if (cj) {
@@ -279,8 +286,22 @@ async function readBackup(file) {
     if (j === undefined) return { why: WHY.damaged('projects.json') };
     Object.assign(backup, readProjects(j));
   }
+  for (const [name, key] of [['settings.json', 'settings'], ['tasks.json', 'tasks']]) {
+    const part = await readPart(zip, manifest, name, budget);
+    if (part && part.why) return part;
+    if (!part) continue;
+    const j = parsed(part.bytes);
+    if (j === undefined) return { why: WHY.damaged(name) };
+    backup[key] = j;
+  }
+  // A list the server does not give leaves the summary to count against none; the restore reads the list again as the
+  // tasks go up, and adds only those it lacks.
+  let tasksHere = null;
+  if (backup.tasks && Array.isArray(backup.tasks.tasks) && backup.tasks.tasks.length && SYNC.on() && !S.lock) {
+    try { const r = await SYNC.api('GET', '/tasks'); tasksHere = r && Array.isArray(r.tasks) ? r.tasks : []; } catch { tasksHere = null; }
+  }
   const here = await accountOf(SYNC.account());
-  return { backup, zip, manifest, mine: !!manifest.account && manifest.account === here };
+  return { backup, zip, manifest, mine: !!manifest.account && manifest.account === here, tasksHere };
 }
 
 /* ---- the summary: what a restore will do, before anything changes ---- */
@@ -292,6 +313,33 @@ const hereNow = () => ({ chats: app.chats, projects: app.projects || [], kbIds: 
 // makes that delete first (endUndo), so it is planned as what it is once the delete is made.
 const answering = id => (!!app.streaming && app.streaming.chatId === id) || [...app.busy].some(b => b.id === id && b.why !== 'undo');
 const ROOM = 5 * 1024 * 1024;
+// An environment of a backup as the editor of an environment would take it (sandbox/editor.js onSave), or null: read as
+// an imported one is (sandbox/envs.js importEnv: when to ask comes from it only when that is stricter than what is set
+// for all environments, so a backup can never make one ask less), then checked as the editor checks what is typed: the
+// names of the packages, the start folder, the hosts of a limited network, the names of the variables, the length of
+// the scripts. The server checks the packages and hosts once more when a command runs.
+const PKGS_MAX = 40;                          // what the editor allows of a kind when the server names no limit
+function envOk(e) {
+  const x = importEnv(JSON.stringify(e));
+  if (!x || typeof x !== 'object') return null;
+  if (PKG_KINDS.some(([k]) => x[k].length > PKGS_MAX || x[k].some(n => !PKG_RULE[k].test(n)))) return null;
+  const workdir = x.workdir.replace(/\/+$/, '');
+  if (workdir && (workdir.length > 200 || !WORKDIR_RULE.test(workdir) || workdir.split('/').some(p => p === '.' || p === '..'))) return null;
+  const hosts = [...new Set(x.hosts.map(cleanHost).filter(Boolean))];
+  if (x.net === 'limited' && (hosts.some(h => !HOST_RULE.test(h) || /^[\d.]+(:\d+)?$/.test(h)) || (!hosts.length && !x.registries))) return null;
+  if (Object.keys(x.vars).some(k => !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))) return null;
+  if (x.setup.length > 20000 || x.start.length > 4000) return null;
+  const out = { ...x, name: x.name.slice(0, 60), workdir: workdir === '/workspace' ? '' : workdir, hosts, notes: x.notes.slice(0, 4000) };
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
+}
+// What the plans of the settings and the scheduled tasks need of this page: the chats that are here once the restore of
+// the chats is done (those here, and those it adds on their own ids; not a private one, which is gone with this tab, and
+// never on the server a task writes to), and whether there is a server to keep the tasks.
+const keptChats = () => app.chats.filter(c => !c.private).map(c => c.id);
+const settingsPlan = (backup, chats) => planSettings(backup.settings, S, { envOk, newId: uid, chats });
+// A backup without a task (tasks.json of an account that has none) says nothing of them.
+const tasksPlan = (backup, here, chats) => (!backup.tasks || (Array.isArray(backup.tasks.tasks) && !backup.tasks.tasks.length) ? null
+  : !SYNC.on() ? { why: 'server' } : S.lock ? { why: 'locked' } : planTasks(backup.tasks, here || [], { chats }));
 function openSummary(got) {
   const { backup, zip, manifest } = got, plan = planRestore(backup, hereNow());
   // The files that are not in this backup: those it says it left out, and those of the chats it would change whose place
@@ -306,17 +354,22 @@ function openSummary(got) {
       if (!f || !entryOf(zip, f.path)) missing.push(typeof b.fileName === 'string' && b.fileName ? b.fileName : 'file'); else inline += f.size;
     }
   }
-  const sum = summaryOf(plan, { madeAt: manifest.madeAt, mine: got.mine, skipped: backup.skipped, left: backup.left, missing,
-    room: !SYNC.account() && inline > ROOM, later: own(manifest.parts, 'settings.json') || own(manifest.parts, 'tasks.json') });
+  const after = new Set([...keptChats(), ...plan.chats.filter(x => x.action === 'add').map(x => x.id)]);
+  const sum = summaryOf(plan, { madeAt: manifest.madeAt, mine: got.mine, skipped: backup.skipped, left: backup.left, missing, room: !SYNC.account() && inline > ROOM,
+    settings: backup.settings ? settingsPlan(backup, after) : null, tasks: tasksPlan(backup, got.tasksHere, after) });
   if (!sum.todo) { toast(WHY.nothing); return; }
-  const fields = [{ type: 'note', id: 'rsMade', label: sum.head }];
+  // Every word of the backup goes in as text (ui/editor.js writes notes so): a name or a fact that is markup stays words.
+  const note = (id, label) => ({ type: 'note', id, label });
+  const fields = [note('rsMade', sum.head)];
   for (const g of sum.groups) {
     if (g.todo) fields.push({ type: 'checkbox', id: g.id, label: g.label });
-    fields.push({ type: 'note', id: g.id + 'Is', label: g.lines.join(' ') });
+    if (g.lines) fields.push(note(g.id + 'Is', g.lines.join(' ')));
+    (g.notes || []).forEach((n, i) => fields.push(typeof n === 'string' ? note(`${g.id}Is${i}`, n)
+      : { type: 'fold', id: `${g.id}Fold${i}`, label: n.fold, fields: n.lines.map((t, k) => note(`${g.id}Fold${i}-${k}`, t)) }));
   }
-  sum.notes.forEach((text, i) => fields.push({ type: 'note', id: 'rsNote' + i, label: text }));
+  sum.notes.forEach((text, i) => fields.push(note('rsNote' + i, text)));
   const mine = job = { backup, zip };
-  openEditor({ title: 'Restore from backup', saveLabel: 'Restore', size: 'm', fields, values: Object.fromEntries(sum.groups.filter(g => g.todo).map(g => [g.id, true])),
+  openEditor({ title: 'Restore from backup', saveLabel: 'Restore', size: 'm', fields, values: Object.fromEntries(sum.ticked.map(id => [id, true])),
     onSave: v => restore(mine, v) });
   // Closed, however it closes, the summary lets go of the backup and the zip it read.
   const d = document.getElementById('editor');
@@ -330,7 +383,7 @@ function openSummary(got) {
 
 /* ---- the restore itself ---- */
 async function restore(j, v) {
-  if (!v.rsChats && !v.rsProjects) return 'Tick what you want to restore.';
+  if (!v.rsChats && !v.rsProjects && !v.rsSettings && !v.rsTasks) return WHY.tick;
   if (locked()) { toast(WHY.lockedApply); return; }
   applying = true;
   try { await applyRestore(j, v); }
@@ -381,8 +434,8 @@ const toServer = plan => plan.chats.reduce((n, x) => {
 // Shortened chats here are made whole first, then a delete that waits for its Undo is made, and with no wait in between
 // the plan is made again on what is here now (a sync may have brought chats meanwhile; a push in between would take that
 // delete and turn a copy into an add). Then chat by chat, each looked at again right before it changes, then the
-// projects and their files. After every wait the lock is looked at: locked meanwhile, the restore stops there, and what
-// it put in before stays (Lock now keeps what the app holds).
+// projects and their files, then the settings and the scheduled tasks. After every wait the lock is looked at: locked
+// meanwhile, the restore stops there, and what it put in before stays (Lock now keeps what the app holds).
 async function applyRestore(j, v) {
   const { backup, zip } = j, budget = { left: READ_MAX };
   const ids = new Set(backup.chats.map(c => c.id));
@@ -396,7 +449,7 @@ async function applyRestore(j, v) {
   const plan = planRestore({ chats: v.rsChats ? backup.chats : [], projects, files: backup.files }, hereNow());
   if (filesFor) total = toServer(plan);
   const read = async (path, size) => { const f = entryOf(zip, path); try { return f ? await readEntry(f, size, budget) : null; } catch { return null; } };
-  const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, lost: [], notCopied: [], kbHere: 0 }, changed = [], fresh = [], longer = [];
+  const done = { added: 0, updated: 0, projects: 0, projectFiles: 0, settings: false, tasks: 0, lost: [], notCopied: [], kbHere: 0, tasksFailed: false }, changed = [], fresh = [], longer = [];
   let stopped = false;
   // A chat of the backup in its own right (an add, or a copy with its id of its own): its files put back, its references
   // to the files of another chat copied for it (as Import does), and only then among the chats, unless a sync brought
@@ -471,6 +524,29 @@ async function applyRestore(j, v) {
     if (locked()) { stopped = true; break; }
   }
   if (stopped) { toast(WHY.lockedStop); return; }
+
+  // The settings, planned again on the settings as they are now (a sync may have brought some meanwhile) and on the chats
+  // as the restore left them; changed here, they go to the server as any change made here, and every part of the page
+  // that shows a setting is drawn anew, as after the settings of another device (main.js 'settings-replaced').
+  const chatsNow = () => new Set(keptChats());
+  if (v.rsSettings && backup.settings) {
+    if (locked()) { toast(WHY.lockedStop); return; }
+    const keys = applySettings(settingsPlan(backup, chatsNow()), S);
+    if (keys.length) {
+      saveSettings(); emit('settings-replaced', false, keys);
+      if (keys.includes('sandbox')) envsChanged();
+      paintUser();
+      done.settings = true;
+    }
+  }
+  // The scheduled tasks, switched off, onto the list the server has at that moment (features/tasks.js addTasks).
+  if (v.rsTasks && backup.tasks && SYNC.on() && !S.lock) {
+    const { add } = planTasks(backup.tasks, [], { chats: chatsNow() });
+    if (add.length) {
+      try { done.tasks = await addTasks(add); } catch { done.tasksFailed = true; }
+      if (locked()) { toast(WHY.lockedStop); return; }
+    }
+  }
   renderAll();
   toast(resultLine(done));
   const back = plan.chats.filter(x => x.action === 'add' && changed.includes(x.id)).map(x => x.id);
