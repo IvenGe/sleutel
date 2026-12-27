@@ -86,3 +86,18 @@ test('the module imports nothing and names no window or document: Node and a wor
   assert.doesNotMatch(code, /\b(window|document|self|globalThis)\b/);
   assert.match(src, /^\/\/ /, 'it starts with a comment that says what it is');
 });
+
+// The AI services refuse a picture sent under another type than the one its bytes have (a PNG saved as photo.jpg, which
+// the browser types image/jpeg), and the picture then goes with every later message of the chat: ui/attachments.js
+// fitImage sends it under the type its first bytes say.
+test('the type of a picture by its first bytes, whatever its name says', async () => {
+  const { imageType } = await load();
+  assert.strictEqual(imageType(png(300, 200)), 'image/png');
+  assert.strictEqual(imageType(jpeg(4032, 3024).slice(0, 64)), 'image/jpeg');
+  assert.strictEqual(imageType(gif(640, 480)), 'image/gif');
+  assert.strictEqual(imageType(vp8l(9000, 3000).buffer), 'image/webp');
+  assert.strictEqual(imageType(bytes('II*', [0], u32le(8), new Array(40).fill(0))), null, 'a TIFF is none of the four');
+  assert.strictEqual(imageType(bytes([0x00, 0x00, 0x00, 0x18], 'ftypheic', [0, 0, 0, 0], 'mif1heic')), null, 'nor is a HEIC photo');
+  assert.strictEqual(imageType(bytes([0xff, 0xd8])), null, 'too short to tell');
+  assert.strictEqual(imageType(null), null);
+});

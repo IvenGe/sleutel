@@ -1,6 +1,6 @@
-// The width and height of a picture, read from the first bytes of its file (PNG, JPEG, GIF, WebP) without decoding it:
-// ui/attachments.js fitImage asks whether a picture fits what the AI services take before it keeps the original.
-// Pure: bytes in, { width, height } or null out (another format, or a header cut short).
+// The width and height of a picture, read from the first bytes of its file (PNG, JPEG, GIF, WebP) without decoding it,
+// and its type: ui/attachments.js fitImage asks whether a picture fits what the AI services take before it keeps the
+// original. Pure: bytes in, { width, height } (or the type) or null out (another format, or a header cut short).
 
 const u16be = (b, i) => (b[i] << 8) | b[i + 1];
 const u16le = (b, i) => b[i] | (b[i + 1] << 8);
@@ -38,6 +38,19 @@ function webp(b) {
   if (ascii(b, 12, 'VP8 ')) return b.length >= 30 && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a ? size(u16le(b, 26) & 0x3fff, u16le(b, 28) & 0x3fff) : null;
   if (ascii(b, 12, 'VP8L')) { if (b.length < 25 || b[20] !== 0x2f) return null; const v = u32le(b, 21); return size((v & 0x3fff) + 1, ((v >>> 14) & 0x3fff) + 1); }
   if (ascii(b, 12, 'VP8X')) return b.length >= 30 ? size(u24le(b, 24) + 1, u24le(b, 27) + 1) : null;
+  return null;
+}
+
+// The type of a picture by its first bytes, whatever its name says: a PNG saved as photo.jpg (which the browser types
+// image/jpeg) is a PNG to the AI services, which refuse a picture sent under another type. null for any other format,
+// and for bytes too few to tell.
+export function imageType(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : null;
+  if (!b || b.length < 12) return null;
+  if (b[0] === 0x89 && ascii(b, 1, 'PNG\r\n\x1a\n')) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a')) return 'image/gif';
+  if (ascii(b, 0, 'RIFF') && ascii(b, 8, 'WEBP')) return 'image/webp';
   return null;
 }
 

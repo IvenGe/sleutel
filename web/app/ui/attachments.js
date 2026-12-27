@@ -5,7 +5,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
 import { holdFile, letGo } from '../core/stored.js';
-import { imageSize } from '../files/image-size.js';
+import { imageSize, imageType } from '../files/image-size.js';
 import { readOffice } from '../files/office-read.js';
 import { toast } from './toast.js';
 import { renderChips, syncSend } from './composer.js';
@@ -71,14 +71,20 @@ export async function officeText(f, ext) {
 // decoding it) goes as it is. Any other is drawn anew: one too large only in pixels at the largest size that fits, as a PNG
 // when that is small enough, else as a JPEG (white under what is transparent) that gets smaller, round by round, until it
 // is. A canvas that cannot be drawn (toDataURL gives 'data:,') counts as too large. drawn: the picture was drawn anew.
+// The type is the one its first bytes say (files/image-size.js imageType), not the one its name gives: the services
+// refuse a PNG sent as image/jpeg. One kept as it is is decoded first: one that cannot be drawn (its data broken) is
+// refused by the services too, so it goes as a file (readFile), as one this browser cannot read does. A refused picture
+// would go with every later message of the chat, and stop each of them.
 const fits = d => !!d && Math.max(d.width, d.height) <= MAX_SIDE && d.width * d.height <= MAX_AREA;
 const decode = url => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('cannot decode')); i.src = url; });
+// Whether the browser can draw all of it: an <img> loads a picture with broken data all the same (its header is enough),
+// createImageBitmap does not.
+const drawable = async f => { if (typeof createImageBitmap !== 'function') return; try { (await createImageBitmap(f)).close(); } catch { throw new Error('cannot decode'); } };
 async function fitImage(f) {
-  const head = imageSize(new Uint8Array(await readAs(f.slice(0, HEAD), 'readAsArrayBuffer')));
-  const url = await readAs(f, 'readAsDataURL'), small = IMG.includes(f.type) && f.size <= IMG_BYTES;
-  if (small && fits(head)) return { url, type: f.type, drawn: false };
-  const img = await decode(url);
-  if (small && !head && img.naturalWidth && img.naturalHeight && fits({ width: img.naturalWidth, height: img.naturalHeight })) return { url, type: f.type, drawn: false };
+  const first = new Uint8Array(await readAs(f.slice(0, HEAD), 'readAsArrayBuffer')), head = imageSize(first), type = imageType(first) || f.type;
+  const url = (await readAs(f, 'readAsDataURL')).replace(/^data:[^;,]*/, 'data:' + type), small = IMG.includes(type) && f.size <= IMG_BYTES;
+  const img = await decode(url), seen = img.naturalWidth && img.naturalHeight ? { width: img.naturalWidth, height: img.naturalHeight } : null;
+  if (small && fits(head || seen)) { await drawable(f); return { url, type, drawn: false }; }
   const w = img.naturalWidth || 2400, h = img.naturalHeight || 2400, long = Math.max(w, h);
   // The largest longest side within MAX_SIDE and MAX_AREA; a picture too large in bytes starts at 2400 px, as before.
   const most = Math.max(1, Math.floor(long * Math.min(1, MAX_SIDE / long, Math.sqrt(MAX_AREA / (w * h)))));
@@ -92,7 +98,7 @@ async function fitImage(f) {
     cv.width = cv.height = 0;                // a large canvas lets go of its memory at once
     return out.startsWith(`data:${type};base64,`) ? out : '';
   };
-  if (small && f.type !== 'image/jpeg') {
+  if (small && type !== 'image/jpeg') {
     const out = draw(most, 'image/png');
     if (out && out.length * 0.75 <= IMG_BYTES) return { url: out, type: 'image/png', drawn: true };
   }
