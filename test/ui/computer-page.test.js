@@ -665,6 +665,118 @@ test('turning the internet of the default environment off asks first while its s
   }
 });
 
+// The server is asked how many sandboxes of the default environment run before the internet changes: it gets 2.5 s, as
+// a reply gives it, and then what it said last counts, so that the line never hangs. Settings closed meanwhile: the
+// person went on, and nothing changes behind their back when the answer comes, nor does a question pop up over the chat.
+test('turning the internet off waits a moment at most for the server, and changes nothing once Settings was closed meanwhile', async () => {
+  await S(() => { const sl = window.__sl; sl.S.sandbox.internet = true; sl.saveSettings(); });
+  await playStatus({ ...OFFERS, sandboxes: [] });
+  const internet = () => S(() => !!window.__sl.S.sandbox.internet);
+  let release = () => {};
+  const hold = async body => {
+    await page.unroute('**/api/sandbox/status');
+    const gate = new Promise(r => (release = r));
+    await page.route('**/api/sandbox/status', async r => { await gate; await r.fulfill({ status: body ? 200 : 502, contentType: 'application/json', body: body ? JSON.stringify(body) : '{"error":"The sandbox service is not reachable."}' }); });
+  };
+  try {
+    await computer();
+    await hold(null);
+    const t0 = Date.now();
+    await option('Default', 'Turn internet off');
+    await page.waitForFunction(() => document.getElementById('setFootNote').textContent === 'Saved: Internet in the default environment', null, { timeout: 6000, polling: 50 });
+    assert.ok(Date.now() - t0 < 5000, 'saved within a moment');
+    assert.equal(await internet(), false);
+    release();
+    await closeSettings();
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await S(() => { const sl = window.__sl; sl.S.sandbox.internet = true; sl.saveSettings(); });
+    await computer();
+    await hold({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-d1' })] });
+    await option('Default', 'Turn internet off');
+    await sleep(200);
+    await closeSettings();
+    release();
+    await sleep(3000);
+    assert.deepEqual([await internet(), await page.evaluate(() => document.getElementById('confirm').open)], [true, false]);
+  } finally {
+    release();
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await S(() => { const sl = window.__sl; sl.S.sandbox.internet = true; sl.saveSettings(); });
+    await closeSettings();
+  }
+});
+
+// The activity log as the tests below play it, and the panel it opens in.
+const playLog = async entries => { await page.unroute('**/api/sandbox/audit'); await page.route('**/api/sandbox/audit', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries, text: true }) })); };
+const openLog = async () => { await computer(); await button('Activity log', running()).click(); await page.locator('#pnBody .pn-row').first().waitFor(); };
+const putEnvs = list => S(l => { const sl = window.__sl; sl.S.sandbox.envs = [...(sl.S.sandbox.envs || []).filter(e => !l.some(x => x.id === e.id)), ...l]; sl.saveSettings(); }, list);
+const dropEnvs = ids => S(ids => { const sl = window.__sl; sl.S.sandbox.envs = (sl.S.sandbox.envs || []).filter(e => !ids.includes(e.id)); sl.saveSettings(); }, ids);
+
+// A select is as wide as its longest option: on a phone the choices of the log shrink to the panel instead.
+test('on a phone the choices of the activity log stay within the panel', async () => {
+  const LONG_ENV = { id: 'elonglog', name: 'An environment with a long name for the phone', image: 'base', scope: 'chat', storage: 'ram', net: 'none' }, was = page.viewportSize();
+  await putEnvs([LONG_ENV]);
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await playLog([{ t: Date.now(), what: 'run', chat: 'terminal', env: LONG_ENV.id, box: 'sbx-a', cmd: 'ls', exit: 0, ms: 5 },
+      { t: Date.now() - 1000, what: 'paired', dev: 'pd-1', name: 'A device with a long name as well, for the phone', do: 'run', cmd: 'uname -a', status: 'done', decision: 'once', exit: 0, ms: 50 }]);
+    await openLog();
+    const out = await page.evaluate(() => {
+      const box = document.getElementById('panel').getBoundingClientRect(), body = document.getElementById('pnBody');
+      const sticks = ['sbxLogWhere', 'sbxLogChat'].filter(id => { const r = document.getElementById(id).getBoundingClientRect(); return r.right > box.right + 1 || r.left < box.left - 1; });
+      return { sticks, sideways: body.scrollWidth > body.clientWidth };
+    });
+    assert.deepEqual(out, { sticks: [], sideways: false });
+  } finally {
+    await page.setViewportSize(was);
+    await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    // The list of chats closes on a phone: it is opened again for the tests after this one.
+    if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
+    await page.unroute('**/api/sandbox/audit');
+    await dropEnvs([LONG_ENV.id]);
+  }
+});
+
+// The lock closes every open dialog (ui/lock.js) and drops the chats it sealed: the log closed so keeps neither the title
+// of a chat nor a command in the page.
+test('the activity log keeps no title of a chat and no command in the page once it is closed', async () => {
+  try {
+    const { chat } = await logOf();
+    const inPanel = () => page.evaluate(t => { const b = document.getElementById('pnBody').textContent; return { title: b.includes(t), command: b.includes('echo one') }; }, chat.title);
+    assert.deepEqual(await inPanel(), { title: true, command: true });
+    // The browser says a moment later that the dialog closed.
+    await page.evaluate(() => new Promise(r => { const d = document.getElementById('panel'); d.addEventListener('close', () => setTimeout(r), { once: true }); d.close(); }));
+    assert.deepEqual(await inPanel(), { title: false, command: false });
+    // Opened again, it shows the log as before.
+    await button('Activity log', running()).click();
+    await page.locator('#pnBody .pn-row').first().waitFor();
+    assert.deepEqual(await inPanel(), { title: true, command: true });
+  } finally { await cleanLog(); }
+});
+
+// Two places or two chats of the same name, as the default environment and one of this page called Default, are told
+// apart in the choices by a number after the second.
+test('the choices of the log tell apart two places or two chats of the same name', async () => {
+  const A = { id: 'esame1', name: 'Default', image: 'base', scope: 'chat', storage: 'ram', net: 'none' }, B = { ...A, id: 'esame2' };
+  await putEnvs([A, B]);
+  try {
+    const ids = [];
+    for (let i = 0; i < 2; i++) { await page.click('#newChat'); await ui.say('a chat of the same name'); await ui.reply(); ids.push(await S(() => window.__sl.current().id)); }
+    await page.click('#newChat');
+    await playLog([{ t: Date.now(), what: 'run', chat: ids[0], env: 'default', box: 'b1', cmd: 'one', exit: 0 }, { t: Date.now() - 1, what: 'run', chat: ids[1], env: 'esame1', box: 'b2', cmd: 'two', exit: 0 },
+      { t: Date.now() - 2, what: 'run', chat: ids[1], env: 'esame2', box: 'b3', cmd: 'three', exit: 0 }]);
+    await openLog();
+    assert.deepEqual(await page.locator('#sbxLogWhere option').allInnerTexts(), ['Everywhere', 'Default', 'Default (2)', 'Default (3)']);
+    assert.deepEqual(await page.locator('#sbxLogChat option').allInnerTexts(), ['All chats', 'a chat of the same name', 'a chat of the same name (2)']);
+    await page.selectOption('#sbxLogWhere', { label: 'Default (3)' });
+    assert.deepEqual(await page.locator('#pnBody .pn-row:not([hidden]) code').allInnerTexts(), ['three']);
+  } finally {
+    await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    await page.unroute('**/api/sandbox/audit');
+    await dropEnvs([A.id, B.id]);
+  }
+});
+
 test('the terminal of a sandbox of its own says it counts as one of the 3, and its sandbox is listed as the terminal sandbox', async () => {
   await page.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ box: 'sbx-own-terminal', stdout: 'hi\n', stderr: '', exit: 0 }) }));
   try {

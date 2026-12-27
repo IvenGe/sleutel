@@ -1438,6 +1438,10 @@ test('an environment lists its lasting approvals in its editor, refuses a shell,
 // before it runs it again, and Retry under the reply warns that its commands run again. A refusal that the server
 // answered with a status stays one that could not run, and Retry is the plain one there.
 const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
+// What the model is told of a command whose answer did not come: only what is known, as the page cannot tell whether the
+// request reached the server before the connection went.
+const LOST = why => `Sleutel did not get the answer of the sandbox (${why}): the command may have run, in part or to its end, or not at all. `
+  + 'Check what it did (look at its files, or at what runs) before you run it again.';
 test('a command whose answer was lost may have run: the step and the model say so, and Retry warns', { skip }, async () => {
   const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
   await page.click('#newChat');
@@ -1449,8 +1453,7 @@ test('a command whose answer was lost may have run: the step and the model say s
     const [s] = await steps();
     assert.deepEqual([await head(), s.label, s.exit, s.bad], ['May have run 1 command', 'Command may have run',
       'Sleutel lost the answer of the sandbox (Failed to fetch), so this command may have run', true]);
-    assert.deepEqual(results(), ['Sleutel lost the answer of the sandbox (Failed to fetch) after the command was sent, so it may have run, in part or to its end. '
-      + 'Check what it did (look at its files, or at what runs) before you run it again.']);
+    assert.deepEqual(results(), [LOST('Failed to fetch')]);
     assert.equal(await retryName(), RETRY_AGAIN);
     assert.equal((await server('POST', 'sandbox/file', { session: await chatId(), path: 'lost.txt' })).status, 200, 'it did run');
     // The server answered with a status: it was refused before it ran.
@@ -1460,6 +1463,33 @@ test('a command whose answer was lost may have run: the step and the model say s
     assert.deepEqual([await head(), (await steps())[0].exit], ['Could not run 1 command', 'The sandbox could not run it: The sandbox service is not reachable.']);
     assert.deepEqual(results(), ['The sandbox could not run the command: The sandbox service is not reachable.']);
     assert.equal(await retryName(), null);
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
+// The sandbox ran the command and answered, but the answer came back cut off; or the server says the sandbox took the
+// command and did not answer within its time (api/lib/sandbox.js answers 504 with lost then). Either may have run.
+test('an answer cut off on its way back, or one the sandbox did not give in time, may have run too', { skip }, async () => {
+  const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
+  const there = async file => (await server('POST', 'sandbox/file', { session: await chatId(), path: file })).status;
+  await page.click('#newChat');
+  await pick('Default');
+  await page.route('**/api/sandbox/run', async route => { const res = await route.fetch(); const t = await res.text(); await route.fulfill({ status: 200, contentType: 'application/json', body: t.slice(0, 10) }); });
+  try {
+    await ask('run: echo cut-on-the-way > /workspace/out/cut.txt');
+    let [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit], ['May have run 1 command', 'Command may have run', 'Sleutel lost the answer of the sandbox (its answer came back cut off), so this command may have run']);
+    assert.deepEqual(results(), [LOST('its answer came back cut off')]);
+    assert.equal(await retryName(), RETRY_AGAIN);
+    assert.equal(await there('cut.txt'), 200, 'it did run');
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 504, contentType: 'application/json',
+      body: JSON.stringify({ error: 'The sandbox did not answer within 110 seconds, so the command may have run in part.', lost: true }) }); });
+    await ask('run: echo late > /workspace/out/late.txt');
+    [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit], ['May have run 1 command', 'Command may have run', 'Sleutel lost the answer of the sandbox (it did not answer in time), so this command may have run']);
+    assert.deepEqual(results(), [LOST('it did not answer in time')]);
+    assert.equal(await retryName(), RETRY_AGAIN);
+    assert.equal(await there('late.txt'), 200, 'it did run');
   } finally { await page.unroute('**/api/sandbox/run'); }
 });
 
@@ -1807,6 +1837,94 @@ test('Allow <host> under a refused host adds it to the environment, and the next
     await page.click('#newChat');
     await pick('Default');
   }
+});
+
+// The runner refuses a host of more than 253 characters, or a port outside 1 to 65535, in a network list
+// (runner/lib/hosts.js parseRule): allowed, it would make every command of the environment fail, so it gets no button. A
+// private chat offers none at all: the click would write a host it tried into the settings, which the server keeps, and
+// the next command of another chat in that environment would hear of it.
+const LIMITED_TOO = id => ({ id, name: 'Limited ' + id, net: 'limited', hosts: ['api.example.com'], registries: false, scope: 'chat', storage: 'ram', image: 'base' });
+const allowRow = () => reply().locator('.cmd-allow button').evaluateAll(l => l.map(b => b.textContent));
+const openSteps = async () => { await reply().locator('.steps-head').click(); await reply().locator('details.step > summary.step-row').first().click(); };
+const leaveEnvs = async ids => {
+  await page.unroute('**/api/sandbox/run');
+  await ui.sl(ids => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => !ids.includes(e.id)); sl.saveSettings(); }, ids);
+  await page.click('#newChat');
+  await pick('Default');
+};
+test('a refused host the runner could not take gets no Allow button, and a private chat offers none', { skip }, async () => {
+  const LONG_HOST = Array.from({ length: 4 }, () => 'a'.repeat(63)).join('.') + '.org';      // 259 characters, every label within 63
+  let answer;
+  await addEnvs([LIMITED_TOO('lt1')]);
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) }));
+  try {
+    await page.click('#newChat');
+    await pick('Limited lt1');
+    answer = bare(6, { blocked: [LONG_HOST + ':443', 'example.com:99999', 'example.com:0', 'fine.example.org:443'] });
+    await ask('run: curl https://fine.example.org');
+    assert.deepEqual(await allowRow(), ['Allow fine.example.org']);
+    // A private chat: its step names the refused host, offers nothing, and keeps neither the host nor the environment.
+    await page.click('#newChat'); await page.click('#privBtn');
+    await pick('Limited lt1');
+    answer = bare(6, { blocked: ['secret-project.example:443'] });
+    await ask('run: curl https://secret-project.example');
+    assert.equal(await ui.sl(() => !!window.__sl.current().private), true);
+    assert.equal((await steps())[0].note, 'Refused by the network list: secret-project.example');
+    assert.equal(await reply().locator('.cmd-allow').count(), 0);
+    assert.deepEqual(await ui.sl(() => { const m = window.__sl.current().messages.at(-1), st = m.steps.find(x => x.t === 'cmd'); return ['blocked' in st, 'envId' in st]; }), [false, false]);
+  } finally { await leaveEnvs(['lt1']); }
+});
+
+// On a phone a long host breaks over lines inside its button, so that the whole of what the click allows can be read.
+test('on a phone a long host name in Allow <host> breaks over lines inside its step', { skip }, async () => {
+  const host = 'registry-mirror.internal-builds.eu-central-1.example-company.com', was = page.viewportSize();
+  await addEnvs([LIMITED_TOO('lt2')]);
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(bare(6, { blocked: [host + ':443'] })) }));
+  try {
+    await page.click('#newChat');
+    await pick('Limited lt2');
+    await page.setViewportSize({ width: 390, height: 844 });
+    // On a phone the list of chats lies over the thread while it is open.
+    if (await page.locator('#closeSide').isVisible()) await page.click('#closeSide');
+    await ask('run: curl https://' + host);
+    await openSteps();
+    const m = await reply().evaluate(r => { const b = r.querySelector('.cmd-allow button'), body = b.closest('.step-body'), rb = b.getBoundingClientRect(), bb = body.getBoundingClientRect();
+      return { text: b.textContent, inside: rb.left >= bb.left - 0.5 && rb.right <= bb.right + 0.5, lines: rb.height > 36 }; });
+    assert.deepEqual(m, { text: 'Allow ' + host, inside: true, lines: true });
+  } finally {
+    await page.setViewportSize(was);
+    if (await page.locator('#openSide').isVisible()) await page.click('#openSide');
+    await leaveEnvs(['lt2']);
+  }
+});
+
+// A host taken out of the list again in the editor of the environment reads Allow again under its step once Settings
+// closes, though the thread is not drawn anew: a press then allows it again.
+test('a host taken out of the list again in the editor reads Allow <host> again under its step', { skip }, async () => {
+  const hostsNow = () => ui.sl(() => (window.__sl.S.sandbox.envs.find(e => e.id === 'lt3') || {}).hosts || null);
+  await addEnvs([LIMITED_TOO('lt3')]);
+  await page.route('**/api/sandbox/run', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(bare(6, { blocked: ['example.org:443'] })) }));
+  try {
+    await page.click('#newChat');
+    await pick('Limited lt3');
+    await ask('run: curl https://example.org');
+    await openSteps();
+    await button('Allow example.org', reply()).click();
+    await toast(/^Commands in “Limited lt3” may now reach example\.org\.$/);
+    assert.deepEqual(await allowRow(), ['Allowed example.org']);
+    await settings();
+    await rowMenu('Limited lt3', 'Edit');
+    await page.waitForSelector('#editor[open] #ed-hosts');
+    await page.fill('#ed-hosts', 'api.example.com');
+    await page.click('#edSave');
+    await page.waitForFunction(() => !document.getElementById('editor').open, null, { polling: 50 });
+    await page.click('#setClose');
+    assert.deepEqual(await hostsNow(), ['api.example.com']);
+    assert.deepEqual(await allowRow(), ['Allow example.org']);
+    await button('Allow example.org', reply()).click();
+    await toast(/^Commands in “Limited lt3” may now reach example\.org\.$/);
+    assert.deepEqual(await hostsNow(), ['api.example.com', 'example.org']);
+  } finally { await leaveEnvs(['lt3']); }
 });
 
 // A sandbox the server stopped for its disk limit while the command ran (runner/lib/run.js answers 507 then): the command

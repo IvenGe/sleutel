@@ -13,7 +13,7 @@ import { openChat } from '../ui/navigation.js';
 import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
-import { envSummary, sbxCall, sbxDown, sbxHas, sbxLoad, sbxNew } from './api.js';
+import { envSummary, sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
 import { editAllowed, editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
@@ -87,9 +87,12 @@ function addArtex() {
 // sandboxes on the server start over at their next command when it changes (the server makes them again for the new
 // network), without their files: while any run, the server is asked first how many, and the person is asked before.
 // Cancel changes nothing and gives the focus back to the ⋯ of the row. A server that does not answer, or lists none,
-// gets no question. The line said what it would do when it was chosen, so that is what is saved.
+// gets no question. The line said what it would do when it was chosen, so that is what is saved. The server gets 2.5 s
+// for a fresh answer, as a reply gives it (sandbox/tool.js sandboxOffer); after that what it said last counts, so that the
+// line never hangs. Settings closed meanwhile: the person went on, and nothing is changed behind their back.
 async function toggleInternet() {
-  const next = !S.sandbox.internet, info = await sbxLoad(true);
+  const next = !S.sandbox.internet, info = await Promise.race([sbxLoad(true), new Promise(r => setTimeout(() => r(sbxInfo), 2500))]);
+  if (!$('settings').open) return;
   const n = (info && Array.isArray(info.sandboxes) ? info.sandboxes : []).filter(s => s && (!s.env || s.env === 'default')).length;
   if (n > 0) {
     const what = n === 1 ? 'The sandbox of the default environment starts over at its next command, without its files.'
@@ -395,13 +398,19 @@ async function openSandboxLog() {
     else {
       const list = el('div', 'sbx-log'), rows = j.entries.map(logRow), none = el('p', 'pn-note log-none');
       none.textContent = 'Nothing in the log for this choice.'; none.hidden = true;
-      // Each place and each chat once, with the name of the line it first comes in.
-      const named = get => { const m = new Map(); for (const x of j.entries) { const w = get(x); if (w && !m.has(w[0])) m.set(w[0], w[1]); } return [...m]; };
+      // Each place and each chat once, with the name of the line it first comes in. Two of the same name (two chats, two
+      // environments, or one called Default) are told apart by a number after the second, in that order.
+      const named = get => { const m = new Map(), seen = new Map();
+        for (const x of j.entries) { const w = get(x); if (!w || m.has(w[0])) continue; const n = (seen.get(w[1]) || 0) + 1; seen.set(w[1], n); m.set(w[0], n > 1 ? `${w[1]} (${n})` : w[1]); }
+        return [...m]; };
       const f = logFilters(rows, none);
       f.add('sbxLogWhere', 'Where', 'Everywhere', named(logWhere), 'where');
       f.add('sbxLogChat', 'Chat', 'All chats', named(x => { const c = logChat(x); return c ? [c.key, c.name] : null; }), 'chat');
       list.append(...rows);
       b.append(f.row, list, none);
+      // Closed, the panel keeps neither the titles of the chats nor the commands in the page: the lock closes it and drops
+      // the chats it sealed, and what is no longer shown must not stay readable there.
+      $('panel').addEventListener('close', () => { if (b.contains(list)) b.textContent = ''; }, { once: true });
     }
     const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch { toast('The server could not be reached.'); } openSandboxLog(); })); b.appendChild(foot);
   });
