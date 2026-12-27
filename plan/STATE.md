@@ -1486,3 +1486,7 @@ Sun Dec 27 05:40:15 UTC 2026
 - NEXT update tree merge/next (branch merge-next from a02a7bc): merged pkg-composer-b and pkg-small-server-b cleanly, plus 3c38b21 (shares.js: a 409 drops this chat's links from the list without marking the chat deleted; new shares test, seen failing first; shares 15/0). arch 10, unit 960, api 1033/3s, runner 465. Pushed claude/wip-merge-next. Full check after saB2's.
 - Planning workflow wf_5db9bded-d13 (task w8kh9hqd1): PLAN-AGENTS, PERF-FIND, CANVAS-VOICE plans checked against merge/next -> results to save as pkg-args/<id>.checked.json, then make-pkg2.js with a new baseline (merge-next counts).
 - Still running: BACKUP B (wf_23a88b4c-e5c, task wcnsjyrrv).
+Sun Dec 27 06:05:32 UTC 2026
+- Full check of saB2 a02a7bc on runner2: lint 0e/4w, arch 10, unit 936, api 1011/3s, runner 465, install 129, ui 1773/1/1 (only tasks.test:566 'Saving…' held=0, the known flake that SMALL-SERVER B B2 cures; tasks.test alone 34/0 twice).
+- MAIN = a02a7bc (SANDBOX-AFTER B + PLAIN-RUN + rounds 1-3), pushed main and eloquent. Shared runner 18790 still on runner-tree 07f9675 (no plain-run): restart it from main once BACKUP B finishes (it may use 18790 in its recheck).
+- Full check of merge/next 3c38b21 (COMPOSER B + SMALL-SERVER B + shares 409 cure; no runner changes) on runner2 running: check-logs/next-full.log.
