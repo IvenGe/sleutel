@@ -199,14 +199,31 @@ test('when the caller gives up on a stop of a chat while the runner is asked, no
   assert.deepEqual(what(sent), [STATUS_ASKED]); assert.deepEqual(recorded, []);
 });
 
-// A command a kept prefix let through runs as a plain run on the runner (no login profile, a fixed PATH): only true
-// counts, and the field goes along only then. The status says to the runner that this API passes it on (plain: true),
-// as an older API would drop it and the runner would then run such a command as any other.
+// A command a kept prefix let through runs as a plain run on the runner (no login profile, the image's own PATH): only
+// true counts, and the field goes along only then. The status says to the runner that this API passes it on (plain:
+// true), as an older API would drop it and the runner would then run such a command as any other.
+const PLAIN = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'stop-chat', 'plain-run', 'packages'] }) };
 test('run passes plain on only when the page says true', async () => {
-  const { post, sent } = setup();
+  const { post, sent } = setup({ status: PLAIN });
   for (const p of [true, 'yes', 1, false, 'true', null]) await post('run', { session: 'chat-1', command: 'ls', plain: p });
-  assert.deepEqual(sent.map(x => x.body.plain), [true, undefined, undefined, undefined, undefined, undefined]);
-  assert.deepEqual(sent.map(x => Object.hasOwn(x.body, 'plain')), [true, false, false, false, false, false], 'the others have no such field at all');
+  const runs = sent.filter(x => x.url.endsWith('/run'));
+  assert.deepEqual(runs.map(x => x.body.plain), [true, undefined, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(runs.map(x => Object.hasOwn(x.body, 'plain')), [true, false, false, false, false, false], 'the others have no such field at all');
+  assert.deepEqual(what(sent).filter(([w]) => w === 'status'), [STATUS_ASKED], 'only the plain run asked first');
+});
+
+// An older runner ignores plain and runs such a command in a login shell, where what an earlier command planted runs in
+// its place, while the page asked nobody. So a plain run goes on only to a runner whose /status lists plain-run, asked
+// each time, as for a stop by chat: the runner can be put back to an older version while the API runs. Seen failing
+// before the cure (12bbe0d): the run went to the older runner.
+test('a plain run goes on only to a runner whose /status lists plain-run; to any other it is refused, and nothing runs or is logged', async () => {
+  for (const status of [OLDER, STOP_CHAT, { status: 200, type: 'application/json', body: '{"features":"plain-run"}' }]) {
+    const { post, sent, recorded } = setup({ status });
+    const r = await post('run', { session: 'chat-1', command: 'ls', plain: true });
+    assert.deepEqual([r.status, r.body, r.res.status], [501, { error: 'The sandbox of this server cannot run a command without the login profile. Run install.sh on the server again.' }, null], status.body);
+    assert.deepEqual(what(sent), [STATUS_ASKED], 'only the question went to the runner');
+    assert.deepEqual(recorded, []);
+  }
 });
 
 // A private chat's runs are logged without its command and its chat (audit.js): the runner ignores the field.

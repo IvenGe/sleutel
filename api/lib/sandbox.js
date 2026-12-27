@@ -9,6 +9,11 @@ const { isId } = require('./ids');
 
 // runnerUrl, runnerToken: where the runner is and the secret it wants. fetch: what makes the request.
 // allowed(email): may this person run one more command? record(dir, what, fwd, status, buf): writes in the user's log.
+// What a runner that does not say it offers what a request needs (needs below) is answered with.
+const CANNOT = {
+  'stop-chat': 'The sandbox of this server cannot stop the sandboxes of one chat. Run install.sh on the server again.',
+  'plain-run': 'The sandbox of this server cannot run a command without the login profile. Run install.sh on the server again.',
+};
 module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed, record, timeoutMs = 110000 }) {
   const envOf = b => b.env && typeof b.env === 'object' && !Array.isArray(b.env) ? b.env : undefined;
   // The kinds of request, by the last part of their address. For each kind:
@@ -31,6 +36,9 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
       // counts, and the field goes along only then: the runner ignores it, and every other run reaches it as before.
       // plain: a prefix kept in the environment let the command through without a question, so the runner runs it
       // without the login profile and with a fixed PATH (runner/lib/run.js). Only true counts, as for private.
+      // A plain run goes on only to a runner that runs it so ('plain-run', runner/lib/run.js): an older one would run it
+      // in a login shell, where what an earlier command planted runs in its place, while the page asked nobody.
+      needs: fwd => (fwd.plain ? 'plain-run' : ''),
       forward: (b, { owner, session }) => ({ owner, session, command: String(b.command || ''), timeout: Math.min(90, Math.max(1, +b.timeout || 60)), internet: !!b.internet, files: Array.isArray(b.files) ? b.files.slice(0, 30) : [],
         env: envOf(b), gen: typeof b.gen === 'string' ? b.gen.slice(0, 40) : undefined, has: Math.max(0, Math.min(1000, +b.has || 0)), ...(b.private === true ? { private: true } : {}), ...(b.plain === true ? { plain: true } : {}) }),
     },
@@ -84,7 +92,7 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
           if (!(e instanceof SyntaxError)) return reply(502, { error: 'The sandbox service is not reachable.' });
           has = false;
         }
-        if (!has) return reply(501, { error: 'The sandbox of this server cannot stop the sandboxes of one chat. Run install.sh on the server again.' });
+        if (!has) return reply(501, { error: CANNOT[needs] });
       }
       let r, buf;
       try {

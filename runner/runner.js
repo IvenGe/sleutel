@@ -92,7 +92,8 @@ const { ensure, removeBox, forget, stop } = createBoxes({ docker, exec, list, vo
 const { builtReady, tidy: tidySoftware } = createSoftware({ docker, images, memLimits, freeMb, NET, MAX_CPUS, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, MIN_FREE, clock, sleep, log, randomHex });
 const { crowded, sweep } = createSweep({ docker, exec, boot, started, log });
 const { putFiles, outFiles, readFile } = createFiles({ exec, owned, lastUse, clock });
-const run = createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
+const boxEnv = name => docker('GET', `/containers/${name}/json`).then(i => (i && i.Config && i.Config.Env) || []);
+const run = createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv, boxEnv,
   disks, started, lastUse, replaced, clock, randomHex });
 const status = createStatus({ docker, images, memLimits, list, volumes, bootState, nets, stores, busy, lastUse, idleMin, usage, disks,
   MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_DISK, MAX_USER_DISK, MAX_STORED, IDLE_MIN, MAX_IDLE, MAX_PER_USER, JOB_MAX_MIN, SETUP_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN });

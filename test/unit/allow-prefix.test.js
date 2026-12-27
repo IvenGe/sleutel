@@ -120,3 +120,18 @@ test('the warning of a prefix is that of its program, by another name of it too;
   assert.strictEqual(warnText('rm x'), '“rm x” starts rm, and Sleutel does not know whether rm can run other programs through its words or files.');
   assert.strictEqual(warnText('a | b'), '');
 });
+
+// Sleutel's own helper job starts what it is given (job start NAME COMMAND, in a login shell of the sandbox): kept, it
+// would let any program through, and what an earlier command planted in the profile. Its other words only read or end
+// a job. Seen failing before the cure (12bbe0d): 'job start' could be kept, and job start x bash x.sh then ran unasked.
+test('job start cannot be kept; job wait, log and stop can', async () => {
+  const { prefixRefusal, allowedBy, proposedPrefix, heldIn } = await load();
+  const no = '“job start” starts with job, which can start any program in the sandbox. Only job wait, job log and job stop can be listed.';
+  assert.equal(prefixRefusal('job start'), no);
+  for (const p of ['job', 'job start web', '/usr/local/bin/job start', 'job run', 'JOB start']) assert.notEqual(prefixRefusal(p), '', p);
+  for (const p of ['job wait', 'job log', 'job log web', 'job stop', 'job stop web']) assert.equal(prefixRefusal(p), '', p);
+  assert.equal(proposedPrefix('job start web npm start'), '');
+  assert.equal(allowedBy(['job start'], 'job start x bash /workspace/x.sh'), false);
+  assert.equal(allowedBy([{ prefix: 'job wait', until: Date.now() + 3600e3 }], 'job wait web'), 'job wait', 'kept for its 24 hours as any program Sleutel does not list as alone');
+  assert.deepEqual(heldIn([{ prefix: 'job start', until: Date.now() + 3600e3 }, 'job'], Date.now()), [], 'an old kept entry no longer holds');
+});

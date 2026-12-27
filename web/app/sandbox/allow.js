@@ -179,6 +179,9 @@ export function prefixRefusal(prefix) {
   const [w] = words;
   if (w.includes('=')) return `${quote(p)} sets a variable for the program after it, and a variable can make a program run anything (as PATH or LD_PRELOAD can). List the program itself, without what comes before it.`;
   if (startsOthers(w)) return `${quote(p)} starts with ${w}, which can start any program. List the program itself, not what starts it.`;
+  // Sleutel's own helper job (sandbox/job) starts the command it is given, in a login shell of the sandbox: kept, it would
+  // let any program through, and what an earlier command planted in the profile. Its other words read or end a job.
+  if (nameOf(w) === 'job' && !['wait', 'log', 'stop'].includes(words[1])) return `${quote(p)} starts with job, which can start any program in the sandbox. Only job wait, job log and job stop can be listed.`;
   // A file named by its folder is one that other commands can change (the device clients take it for 24 hours after a
   // check of that file, which the page cannot make in a sandbox).
   if (w.includes('/')) return `${quote(p)} runs the file ${w}, which other commands can change, so it cannot be listed. Sleutel asks before each command that starts with it.`;

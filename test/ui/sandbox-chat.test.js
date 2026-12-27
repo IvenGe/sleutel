@@ -1297,8 +1297,8 @@ test('an always-asked command can be allowed for good, and the next one that sta
     assert.equal(await page.textContent('#edSave'), 'Allow and run');
     assert.equal(await page.inputValue('#ed-prefix'), 'echo lasting-1');
     assert.equal(await page.textContent('#edf-allowAbout'), 'Sleutel then runs a command in “Default” without asking when its first words are exactly these, it is one line of plain words '
-      + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and with a fixed PATH, so a program of the same name that another command put in '
-      + '~/.local/bin does not run in its place. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
+      + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and finds programs only in the folders of the image, so a program of the same name that another command put in '
+      + '~/.local/bin does not run in its place, and one that a command installed in the home folder (pip, npm -g) is not found. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
       + 'Settings › Computer lists them, under Options for Default.');
     assert.equal(await page.textContent('#edf-allowWarn'), 'Commands that start so stay allowed until you remove them from the list.');
     await ui.sl(() => window.__sl.renderAll());

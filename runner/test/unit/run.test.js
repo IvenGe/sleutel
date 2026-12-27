@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const createRun = require('../../lib/run');
+const { PLAIN_PATH_SH } = createRun;
 const createNets = require('../../lib/nets');
 const createNotes = require('../../lib/notes');
 const { boxName } = require('../../lib/sandbox');
@@ -26,7 +27,7 @@ exit 0`;
 function setup() {
   const clock = fakeClock(), exec = fakeExec(), egress = fakeEgress(), notes = createNotes(), did = [];
   const r = { clock, exec, egress, notes, did, built: null, builtFor: [], boot: { state: 'ok', log: '' }, afterWait: { state: 'ok', log: '' }, waited: 0, crowded: false, missed: '', out: [], outNote: '', ensure: null };
-  r.run = createRun({ exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
+  r.parts = { exec, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress }), userEnv: spec => [`SLEUTEL_ENV=${spec.id}`],
     disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock, randomHex: n => 'ab'.repeat(n),
     ensure: async (owner, session, spec) => { did.push('ensure'); if (r.ensure) await r.ensure(); return { name: boxName(owner, spec, session), gen: 'files-1', up: 'start-1' }; },
     builtReady: async (spec, owner) => { did.push('builtReady'); r.builtFor.push([spec.id, owner]); return r.built; },
@@ -37,7 +38,8 @@ function setup() {
     diskReport: async w => { did.push('diskReport'); return { usedMb: w.used, limitMb: w.quota }; },
     diskWhy: w => w.killed === 'quota' ? 'its workspace went over the disk limit' : 'the disk of the server is nearly full',
     crowded: async () => { did.push('crowded'); return r.crowded; },
-    sweep: async () => { did.push('sweep'); } });
+    sweep: async () => { did.push('sweep'); } };
+  r.run = createRun(r.parts);
   r.commands = () => exec.ran('timeout -k 3');
   return r;
 }
@@ -57,18 +59,74 @@ test('a command runs in the sandbox of its chat, and the answer says how it went
 });
 
 // A command the page let through without a question, because it starts with words kept in the environment (plain: true,
-// web/app/sandbox/tool.js), runs without the login profile and the start files of bash, and with a PATH that holds no
-// folder the sandbox can write: what an earlier command planted there (a program of the same name in ~/.local/bin, a
-// function in ~/.bash_profile, BASH_ENV) does not run in its place. Every program on the way is named by its folder.
-test('a command a kept prefix let through runs without the login profile and with a fixed PATH', async () => {
-  const r = setup();
+// web/app/sandbox/tool.js), runs without the login profile and the start files of bash, with the PATH of its image
+// without the folders the sandbox can write, and without the variables that make a program load or run other files
+// (LD_PRELOAD, BASH_ENV, SHELLOPTS …): what an earlier command planted (a program of the same name in ~/.local/bin, a
+// function in ~/.bash_profile, a library in /workspace) does not run in its place. Every program on the way is named by
+// its folder. The PATH of the image comes from the settings of the sandbox (boxEnv, what Docker says it was made
+// with), as a command starts with the PATH of the system (exec.js) and only the login profile put the image's back.
+test('a command a kept prefix let through runs without the login profile, the folders of the sandbox or loader variables', async () => {
+  const r = setup(), asked = [];
+  const IMAGE_PATH = 'PATH=/home/sandbox/go/bin:/usr/local/go/bin:/home/sandbox/.local/bin:/workspace/bin:/usr/local/bin:/usr/bin:/bin';
+  r.run = createRun({ ...r.parts, boxEnv: async name => { asked.push(name); return ['HOME=/home/sandbox', IMAGE_PATH]; },
+    userEnv: () => ['SLEUTEL_ENV=default', 'FOO=bar', 'LD_PRELOAD=/workspace/p.so', 'LD_LIBRARY_PATH=/workspace/lib', 'LD_AUDIT=/x', 'GCONV_PATH=/x', 'BASH_ENV=/x', 'ENV=/x', 'SHELLOPTS=xtrace', 'BASHOPTS=x', 'PS4=$(id)', 'BASH_XTRACEFD=7', 'IFS=/', 'PATH=/home/sandbox/bin:/usr/bin'] });
   await r.run(ask({ command: 'ls -la', plain: true }), aSpec({ workdir: '/workspace/app' }));
   const [c] = r.commands();
-  assert.deepEqual(c.cmd, ['/bin/sh', '-c', `{ echo "${MARK} $$" > ${PID_FILE}; } 2>/dev/null; exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --noprofile --norc -c "$1"`,
-    '60', "cd '/workspace/app' 2>/dev/null\nls -la"]);
-  assert.deepEqual(c.how, { timeoutMs: 75000, env: ['SLEUTEL_ENV=default'] });
-  // Only true counts: anything else runs as every command does.
-  for (const plain of [false, 'true', 1, {}, null]) { await r.run(ask({ plain }), aSpec()); assert.deepEqual(r.commands().pop().cmd.slice(0, 3), ['sh', '-c', START], JSON.stringify(plain)); }
+  assert.deepEqual(c.cmd, ['/bin/sh', '-c', `{ echo "${MARK} $$" > ${PID_FILE}; } 2>/dev/null; ${PLAIN_PATH_SH}exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH="\${P:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" /bin/bash --noprofile --norc -c "$1"`,
+    '60', "cd '/workspace/app' 2>/dev/null\nls -la", '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin']);
+  assert.deepEqual(c.how, { timeoutMs: 75000, env: ['SLEUTEL_ENV=default', 'FOO=bar', 'PATH=/home/sandbox/bin:/usr/bin'] });
+  assert.deepEqual(asked, [NAME]);
+  // Only true counts: anything else runs as every command does, with every variable, and nothing is asked of Docker.
+  for (const plain of [false, 'true', 1, {}, null]) {
+    await r.run(ask({ plain }), aSpec());
+    const x = r.commands().pop();
+    assert.deepEqual(x.cmd.slice(0, 3), ['sh', '-c', START], JSON.stringify(plain));
+    assert.equal(x.cmd.length, 5, JSON.stringify(plain));
+    assert.equal(x.how.env.length, 14, JSON.stringify(plain));
+  }
+  assert.deepEqual(asked, [NAME]);
+});
+
+// When Docker does not say (the sandbox went in between, an answer without a PATH), the run takes the folders of Debian.
+test('a plain run whose sandbox settings say no PATH looks programs up in the folders of Debian', async () => {
+  for (const boxEnv of [async () => { throw new Error('gone'); }, async () => [], async () => null, async () => ['PATH=/home/sandbox/bin:/tmp']]) {
+    const r = setup();
+    r.run = createRun({ ...r.parts, boxEnv });
+    await r.run(ask({ plain: true }), aSpec());
+    const [c] = r.commands();
+    assert.equal(c.cmd[5], '');
+  }
+});
+
+// What the shell keeps of that PATH, as the user of the sandbox (nobody here when the tests run as root, who can write
+// everywhere): the folders of the image, as the dev image's /usr/local/go/bin, and none the user can write, nor one in
+// a folder the user can write (which the user could rename and make again), nor a name that is not a whole folder.
+// /proc/self/cwd is the folder the shell starts in: one the user can write, or / which the user cannot.
+test('the PATH of a plain run keeps the folders of the image and drops those the sandbox can change', t => {
+  const { execFileSync } = require('node:child_process'), fs = require('node:fs'), path = require('node:path');
+  const { plainPathOf } = createRun;
+  const root = process.getuid() === 0, runuser = ['/usr/sbin/runuser', '/sbin/runuser'].find(f => fs.existsSync(f));
+  if (root) assert.ok(runuser, 'runuser is needed to run the shell as another user than root');
+  const pathOf = (list, cwd = '/') => (root
+    ? execFileSync(runuser, ['-u', 'nobody', '--', '/bin/sh', '-c', PLAIN_PATH_SH + 'printf %s "$P"', 'sh', '', list], { cwd, env: { PATH: '/usr/bin:/bin' } })
+    : execFileSync('/bin/sh', ['-c', PLAIN_PATH_SH + 'printf %s "$P"', 'sh', '', list], { cwd, env: { PATH: '/usr/bin:/bin' } })).toString();
+  const free = fs.mkdtempSync('/tmp/plain-'); fs.chmodSync(free, 0o777);
+  fs.mkdirSync(path.join(free, 'bin')); fs.chmodSync(path.join(free, 'bin'), 0o755);
+  t.after(() => fs.rmSync(free, { recursive: true, force: true }));
+  const IMAGE = '/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/bin:/usr/bin:/bin';
+  assert.equal(pathOf(`/proc/self/cwd:${IMAGE}`), `/proc/self/cwd:${IMAGE}`, 'from / nothing can be written');
+  assert.equal(pathOf(`/proc/self/cwd:${IMAGE}`, free), IMAGE, 'a folder the user can write');
+  assert.equal(pathOf(`/proc/self/cwd/bin:${IMAGE}`, free), IMAGE, 'a folder in one the user can write');
+  assert.equal(pathOf('/proc/self/cwd/not-yet', free), '', 'a folder that is not there yet, in one the user can write');
+  // The settings of the sandbox are cut down first, by name (plainPathOf): the home, /workspace, /tmp and the like.
+  assert.equal(plainPathOf(['PATH=/home/sandbox/.local/bin:/home/sandbox/.npm-global/bin:/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']),
+    '/usr/local/go/bin:/usr/lib/postgresql/16/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin');
+  assert.equal(plainPathOf(['PATH=/workspace/bin:/workspace:/tmp/x:/tmp:/var/tmp/y:/dev/shm:/run/user/1000:/home:.:bin::/usr/../home/sandbox:/opt/tool/bin:/opt/tool/bin']), '/opt/tool/bin');
+  assert.equal(plainPathOf(['PATH=/home/sandbox/bin']), '');
+  assert.equal(plainPathOf(['HOME=/x', 'PATHS=/opt/a']), '');
+  assert.equal(plainPathOf(undefined), '');
+  // The shell checks the list again by name too.
+  assert.equal(pathOf('/tmp/x:/home/sandbox/bin:.:/usr/../tmp:/usr/bin'), '/usr/bin');
 });
 
 test('a command gets a minute when nothing else is asked, never less than a second or more than ten minutes', async () => {

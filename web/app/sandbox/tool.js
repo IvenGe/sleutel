@@ -228,8 +228,8 @@ function alwaysAllow(st, u) {
   openEditor({ title: `Always allow commands that start with these words in “${name()}”`, saveLabel: 'Allow and run', size: 'm', values: { prefix },
     fields: [
       { id: 'allowAbout', type: 'note', label: `Sleutel then runs a command in “${name()}” without asking when its first words are exactly these, it is one line of plain words `
-        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and with a fixed PATH, so a program of the same name that another command put in '
-        + '~/.local/bin does not run in its place. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
+        + '(no ; | & $ quotes or other signs of the shell) and it is not risky. It runs without the login profile and finds programs only in the folders of the image, so a program of the same name that another command put in '
+        + '~/.local/bin does not run in its place, and one that a command installed in the home folder (pip, npm -g) is not found. What a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does, so list only commands you would let run on their own. '
         + (envId ? `The editor of “${name()}” lists them.` : 'Settings › Computer lists them, under Options for Default.') },
       { id: 'prefix', label: 'Commands that start with', attrs: { spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' } },
       { id: 'allowWarn', type: 'note', label: v => prefixRefusal(v.prefix) || lastingNote(v.prefix, Date.now()) },
@@ -565,8 +565,11 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // words that starts with a prefix kept there, and is not risky, runs without the question. Never one that is asked
   // about for another reason (what this reply read on another computer, askReach), nor one with placeholders of the
   // privacy mask, where what runs is not what the person reads. Its question offers to keep its words (Always allow…).
-  // Only a runner that runs such a command as a plain run (without the login profile, with a fixed PATH: 'plain-run',
-  // runner/lib/run.js) lets it through; with any other, what an earlier command planted could run in its place.
+  // Only a runner that runs such a command as a plain run (without the login profile, with the image's own PATH:
+  // 'plain-run', runner/lib/run.js) lets it through; with any other, what an earlier command planted could run in its
+  // place. Its status may not be there yet (the first message after a reload, a slow server): for a command a kept
+  // prefix would let through, it is waited for a while, so that the prefix holds then too.
+  if (why === true && !crossing && !sbxInfo && allowing(allowListOf(e), command)) await Promise.race([sbxLoad(), new Promise(r => setTimeout(r, 10000))]);
   const plainAsk = why === true && !crossing && command === asShown && !riskOf(command, e, envNet(e)) && sbxHas('plain-run');
   const lasting = plainAsk ? allowing(allowListOf(e), command) : null;
   if (why && !lasting && (crossing || !allowed(msg, key))) {

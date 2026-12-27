@@ -154,9 +154,9 @@ function allowFields(listNow) {
     { id: 'allow', label: 'Commands that run without asking', type: 'textarea', mono: true, height: 70, placeholder: 'npm test\nls',
       help: 'One per line. A command runs without asking when its first words are exactly one of these, it is one line of plain words and it is not risky. '
         + 'A shell or a program that starts other programs (bash, env, sudo, python, xargs …) cannot be listed. ls, cat, grep and other programs that run nothing else '
-        + 'stay until you take them out; any other program, which can run others through its words or files, for 24 hours. Such commands run without the login profile and with a fixed PATH; what a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does.' },
+        + 'stay until you take them out; any other program, which can run others through its words or files, for 24 hours. Such commands run without the login profile and find programs only in the folders of the image, not one a command installed in the home folder (pip, npm -g); what a command writes in the files a program reads (package.json, a Makefile, the settings of Git) can still change what it does.' },
     // A server older than plain runs (sandbox/tool.js) asks about every command: the list waits for its update.
-    { id: 'allowEnds', type: 'note', label: v => [sbxHas('plain-run') ? '' : 'This Sleutel server asks about every command until install.sh is run there again.', endsNote(v.allow, heldIn(listNow(), Date.now()))].filter(Boolean).join(' ') },
+    { id: 'allowEnds', type: 'note', label: v => [!sbxInfo || sbxHas('plain-run') ? '' : 'On this Sleutel server these commands are asked about as any other until install.sh is run there again.', endsNote(v.allow, heldIn(listNow(), Date.now()))].filter(Boolean).join(' ') },
   ];
 }
 function endsNote(text, held) {

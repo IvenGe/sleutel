@@ -19,13 +19,31 @@ exit 0`;
 // (boxes.js). builtReady(spec, owner): how the image with extra software stands (software.js). bootState, waitBoot:
 // how the scripts stand (setup.js). putFiles, outFiles: files in and out (files.js). diskReport, diskWhy: the watch
 // on a workspace on disk (disk.js). crowded, sweep: a sandbox out of processes (sweep.js). nets: the kinds of
-// network. userEnv(spec): the variables the user's commands see. disks, started, lastUse, replaced: what the runner
-// remembers per sandbox. clock(): the time now. randomHex(n): n random bytes as text.
+// network. userEnv(spec): the variables the user's commands see. boxEnv(name): the variables Docker says the sandbox
+// was made with (its image's PATH among them). disks, started, lastUse, replaced: what the runner remembers per
+// sandbox. clock(): the time now. randomHex(n): n random bytes as text.
 // Returns run(b, spec, ctl): b is the request, spec the checked environment.
-// The PATH of a plain run (above): folders of the image only, none the sandbox user can write.
+// A plain run (below) looks programs up in the folders of its image. A command starts with the PATH of the system
+// (exec.js), and only the login profile put the image's own back, so it is read from the settings of the sandbox
+// (boxEnv), which no command can change, and cut down by name (plainPathOf): without the folders a sandbox can write
+// (its home, /workspace, /tmp …) and every name that is not a whole folder. /bin/sh then keeps (into P) only the
+// folders the user cannot write, in folders the user cannot write either, up to /. With nothing left, the folders of
+// Debian. Globs stay off for the words.
 const PLAIN_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+const WRITABLE = /^(?:\/home|\/workspace|\/tmp|\/var\/tmp|\/dev\/shm|\/run)(?:\/|$)/;
+const plainPathOf = env => {
+  const line = (Array.isArray(env) ? env : []).find(x => typeof x === 'string' && x.startsWith('PATH='));
+  const dirs = line ? line.slice(5).split(':') : [];
+  return [...new Set(dirs.filter(d => d.startsWith('/') && !d.includes('..') && !WRITABLE.test(d)))].join(':');
+};
+const PLAIN_PATH_SH = 'set -f; P=; IFS=:; for d in $2; do case "$d" in '
+  + "''|[!/]*|*..*|/home|/home/*|/workspace|/workspace/*|/tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/run|/run/*) continue;; esac; "
+  + 'e=$d; while [ -n "$e" ]; do [ -w "$e" ] && continue 2; e=${e%/*}; done; P="$P${P:+:}$d"; done; unset IFS; '
+// Variables that make a program load or run other files than its own: a plain run starts without them, whoever set them
+// (the environment's Variables). LD_PRELOAD works on the first program already, so they go before /bin/sh starts.
+const NOT_PLAIN = /^(?:LD_[A-Za-z0-9_]*|GCONV_PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|BASH_XTRACEFD|IFS)=/;
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
-  disks, started, lastUse, replaced, clock, randomHex }) {
+  boxEnv = async () => [], disks, started, lastUse, replaced, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
   // so: { gone, stop }. A command that has not started is then not started, and one that runs is stopped. ctl.came:
   // when the request came in, before it waited for its turn; the time it may take in all counts from then.
@@ -91,13 +109,17 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
     const t0 = clock();
     let from = t0;                                                       // when the last try began
     // A command the page let through without a question, because it starts with words kept in its environment (plain:
-    // true), runs without the login profile and the start files of bash, and with a PATH that holds no folder the
-    // sandbox can write; every program on its way is named by its folder. What an earlier command planted (a program of
-    // the same name in ~/.local/bin, a function in ~/.bash_profile, BASH_ENV) then does not run in its place.
-    const shell = b.plain === true
-      ? ['/bin/sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH=${PLAIN_PATH} /bin/bash --noprofile --norc -c "$1"`]
+    // true), runs without the login profile and the start files of bash, with the PATH of its image without the folders
+    // the sandbox can write (plainPathOf, PLAIN_PATH_SH) and without the variables of NOT_PLAIN; every program on its way is named by
+    // its folder. What an earlier command planted (a program of the same name in ~/.local/bin, a function in
+    // ~/.bash_profile, a library LD_PRELOAD names) then does not run in its place.
+    const plain = b.plain === true;
+    const shell = plain
+      ? ['/bin/sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; ${PLAIN_PATH_SH}exec /usr/bin/timeout -k 3 "$0" /usr/bin/env -u BASH_ENV -u ENV PATH="\${P:-${PLAIN_PATH}}" /bin/bash --noprofile --norc -c "$1"`]
       : ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`];
-    const go = () => { from = clock(); return exec(name, [...shell, String(t), script], { timeoutMs: (t + 15) * 1000, env: userEnv(spec) }); };
+    const env = plain ? userEnv(spec).filter(x => !NOT_PLAIN.test(x)) : userEnv(spec);
+    const args = plain ? [String(t), script, plainPathOf(await boxEnv(name).catch(() => []))] : [String(t), script];
+    const go = () => { from = clock(); return exec(name, [...shell, ...args], { timeoutMs: (t + 15) * 1000, env }); };
     cancelled(ctl);
     if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
     let r;
@@ -120,3 +142,5 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
   }
   return run;
 };
+module.exports.PLAIN_PATH_SH = PLAIN_PATH_SH;
+module.exports.plainPathOf = plainPathOf;
