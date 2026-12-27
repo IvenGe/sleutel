@@ -287,3 +287,70 @@ test('a file that is no Office file is left to the archive listing', async () =>
   assert.equal(readOffice('zip', parts({ 'a.xml': '<a>x</a>' })), null);
   assert.equal(readOffice('docx', parts({})), '', 'a Word file without its text');
 });
+
+/* ================= what the first reading missed (checked on COMPOSER part B) ================= */
+
+// openpyxl and pandas write a formula without the value it gives (only Excel works it out, when it saves the file): the
+// cell was empty, so a total read as nothing. It now reads as its formula, which says what the cell holds.
+test('a formula written without its value reads as the formula', async () => {
+  const { readOffice } = await load();
+  const text = readOffice('xlsx', parts({
+    'xl/workbook.xml': book('<sheet name="Report" sheetId="1" r:id="rId1"/>'),
+    'xl/_rels/workbook.xml.rels': rels(rel('rId1', 'worksheet', 'worksheets/sheet1.xml')),
+    'xl/worksheets/sheet1.xml': sheet('<row r="7"><c r="A7" t="inlineStr"><is><t>formula</t></is></c><c r="B7"><v>2</v></c><c r="C7"><f>B7*3</f><v></v></c>'
+      + '<c r="D7"><f>SUM(B1:B6)</f></c><c r="E7" t="str"><f>A7&amp;"!"</f><v/></c><c r="F7"><f>B7+1</f><v>3</v></c><c r="G7"><f t="shared" si="0"/></c><c r="H7"><v>9</v></c></row>'),
+  }));
+  assert.equal(text, '## Sheet: Report\nformula\t2\t=B7*3\t=SUM(B1:B6)\t=A7&"!"\t3\t\t9');
+});
+
+test('a month name is a date, and a time in a cell with a date and a time is a time', async () => {
+  const { formatKind, serialDate, readOffice } = await load();
+  for (const c of ['mmmm', 'mmm', 'mm', '[$-409]mmmm', 'mmmm;@']) assert.equal(formatKind(c) && formatKind(c).kind, 'date', c);
+  for (const c of ['h:mm AM/PM', 'h:mm a/p', 'mm:ss', '[mm]:ss']) assert.equal(formatKind(c) && formatKind(c).kind, 'time', c);
+  for (const c of ['0" m"', '0\\m', 'General', '0.00']) assert.equal(formatKind(c), null, c);
+  const text = readOffice('xlsx', parts({
+    'xl/workbook.xml': book('<sheet name="M" sheetId="1" r:id="rId1"/>'),
+    'xl/_rels/workbook.xml.rels': rels(rel('rId1', 'worksheet', 'worksheets/sheet1.xml')),
+    'xl/styles.xml': styles({ 164: 'mmmm' }, [0, 164]),
+    'xl/worksheets/sheet1.xml': sheet('<row r="1"><c r="A1" s="1"><v>45000</v></c></row>'),
+  }));
+  assert.equal(text, '## Sheet: M\n2023-03-15');
+  assert.equal(serialDate(0.5, { kind: 'datetime' }), '12:00', 'day 0 of 1900 is no day Excel shows: the time alone');
+  assert.equal(serialDate(0.75, { kind: 'datetime', seconds: true }), '18:00:00');
+  assert.equal(serialDate(0.5, { kind: 'datetime', date1904: true }), '1904-01-01 12:00', 'day 0 of 1904 is a day');
+  assert.equal(serialDate(1.5, { kind: 'datetime' }), '1900-01-01 12:00');
+  assert.equal(serialDate(0.5, { kind: 'date' }), null, 'a date alone below 1 stays as written');
+});
+
+// Excel writes a character that XML cannot hold in a string (a carriage return, some control characters) as _xHHHH_, and
+// a "_x" that was typed as _x005F_x.
+test('the escapes of Excel in a string are read back', async () => {
+  const { readOffice } = await load();
+  const text = readOffice('xlsx', parts({
+    'xl/workbook.xml': book('<sheet name="E" sheetId="1" r:id="rId1"/>'),
+    'xl/_rels/workbook.xml.rels': rels(rel('rId1', 'worksheet', 'worksheets/sheet1.xml')),
+    'xl/sharedStrings.xml': strings(['a_x0009_b', 'typed _x005F_x000D_ as it is', 'no _x00 escape']),
+    'xl/worksheets/sheet1.xml': sheet('<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="inlineStr"><is><t>line_x000D_</t></is></c></row>'),
+  }));
+  assert.equal(text, '## Sheet: E\na\tb\ttyped _x000D_ as it is\tno _x00 escape\tline\r');
+});
+
+const FOOT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const notes = (kind, list) => `${HEAD}<w:${kind}s ${W}>`
+  + `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}><w:${kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`
+  + list.map(([id, ...paras]) => `<w:${kind} w:id="${id}">${paras.map((t, i) => wp(i ? '' : `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:${kind}Ref/></w:r>`, wr(t))).join('')}</w:${kind}>`).join('') + `</w:${kind}s>`;
+test('the footnotes and endnotes of a Word file come after its text, each marked where it stands', async () => {
+  const { readOffice } = await load();
+  const ref = (kind, id) => `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:${kind}Reference w:id="${id}"/></w:r>`;
+  const text = readOffice('docx', parts({
+    'word/document.xml': doc(wp(wr('Revenue grew by 4%.'), ref('footnote', 2)) + wp(wr('Costs fell.'), ref('footnote', 1), wr(' See the annex.'), ref('endnote', 1))),
+    'word/_rels/document.xml.rels': rels(`<Relationship Id="rId4" Type="${FOOT}/footnotes" Target="footnotes.xml"/><Relationship Id="rId5" Type="${FOOT}/endnotes" Target="/word/endnotes.xml"/>`),
+    'word/footnotes.xml': notes('footnote', [[1, ' Only the costs of the shop.'], [2, ' The source of the figure.', 'A second paragraph.']]),
+    'word/endnotes.xml': notes('endnote', [[1, ' The annex is on page 9.']]),
+  }));
+  assert.equal(text, 'Revenue grew by 4%.[footnote 1]\nCosts fell.[footnote 2] See the annex.[endnote 1]\n\n'
+    + '## Footnotes\n1. The source of the figure. A second paragraph.\n2. Only the costs of the shop.\n\n## Endnotes\n1. The annex is on page 9.');
+  // a document without notes reads as before, also with the empty footnotes part Word always writes
+  const plain = readOffice('docx', parts({ 'word/document.xml': doc(wp(wr('Plain'))), 'word/_rels/document.xml.rels': rels(`<Relationship Id="rId4" Type="${FOOT}/footnotes" Target="footnotes.xml"/>`), 'word/footnotes.xml': notes('footnote', []) }));
+  assert.equal(plain, 'Plain');
+});

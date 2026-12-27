@@ -101,7 +101,8 @@ function builtIn(id) {
 }
 // What a number format shows: { kind: 'date' | 'datetime' | 'time', elapsed: false | 'h' | 'm' | 's', seconds }, or null
 // for a number. Quoted text, a character after a backslash (or after _ and *, which only space and fill) and bracketed
-// parts ([Red], [$-409], [$€-2]) say nothing of it; [h], [m] and [s] count the hours, minutes or seconds past a day.
+// parts ([Red], [$-409], [$€-2]) say nothing of it; [h], [m] and [s] count the hours, minutes or seconds past a day. A
+// month alone (mmmm, which Excel shows as March) is a date.
 export function formatKind(code) {
   const c = String(code ?? '');
   let plain = '', counted = '';
@@ -115,8 +116,10 @@ export function formatKind(code) {
       i = j < 0 ? c.length : j;
     } else plain += ch.toLowerCase();
   }
+  // AM/PM says nothing of a day; m alone (mmmm, the name of the month) is a month, m next to h or s a minute.
+  plain = plain.replace(/am\/pm|a\/p/g, '');
   const seconds = /s/.test(plain + counted);
-  if (/[dy]/.test(plain)) return { kind: /[hs]/.test(plain) ? 'datetime' : 'date', elapsed: false, seconds };
+  if (/[dy]/.test(plain) || (/m/.test(plain) && !/[hs]/.test(plain) && !counted)) return { kind: /[hs]/.test(plain) ? 'datetime' : 'date', elapsed: false, seconds };
   if (/[hs]/.test(plain) || counted) return { kind: 'time', elapsed: counted ? counted[0] : false, seconds };
   return null;
 }
@@ -126,7 +129,8 @@ const ymd = ms => { const d = new Date(ms); return `${String(d.getUTCFullYear())
 // The text of a cell's number n as its format shows it, or null where it stays as written (a negative number, one below
 // 1 with a date only, anything not a finite number, a day past 9999). In the 1900 system (the default) 1 is 1900-01-01
 // and 60 the 1900-02-29 that Excel shows although there was none; in the 1904 one 0 is 1904-01-01. The time is rounded to
-// the second; a round up to 24:00 is the next day.
+// the second; a round up to 24:00 is the next day. Day 0 of the 1900 system is no day (Excel shows 1900-01-00): a time
+// typed in a cell with a date and a time is written as the time alone, as openpyxl reads it.
 export function serialDate(n, { date1904 = false, kind = 'date', elapsed = false, seconds = false } = {}) {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || (kind === 'date' && n < 1)) return null;
   const all = Math.round(n * 86400), day = Math.floor(all / 86400), sec = all - day * 86400;
@@ -137,13 +141,17 @@ export function serialDate(n, { date1904 = false, kind = 'date', elapsed = false
     if (elapsed) return clock(Math.floor(all / 3600), Math.floor(all % 3600 / 60), all % 60);
     return clock(Math.floor(sec / 3600), Math.floor(sec % 3600 / 60), sec % 60);
   }
+  if (kind === 'datetime' && day === 0 && !date1904) return clock(Math.floor(sec / 3600), Math.floor(sec % 3600 / 60), sec % 60);
   if (day > LAST) return null;
   const date = date1904 ? ymd(Date.UTC(1904, 0, 1) + day * DAY) : day === 60 ? '1900-02-29' : ymd(Date.UTC(1899, 11, day > 60 ? 30 : 31) + day * DAY);
   return kind === 'datetime' ? `${date} ${clock(Math.floor(sec / 3600), Math.floor(sec % 3600 / 60), sec % 60)}` : date;
 }
-// The text of a string item (<si>, <is>): every <t> of it, not those of its phonetic reading (<rPh>, Japanese).
+// The text of a string item (<si>, <is>): every <t> of it, not those of its phonetic reading (<rPh>, Japanese). Excel
+// writes a character XML cannot hold (a carriage return, a control character) as _xHHHH_, and a typed "_x" as _x005F_x:
+// each is read back once.
 const RPH = new RegExp(`<((?:[\\w.-]+:)?)rPh(?=[\\s/>])${ATTRS}(?:\\/>|>[\\s\\S]*?<\\/\\1rPh\\s*>)`, 'g');
-const runs = xml => bodies(String(xml).replace(RPH, ''), 't').map(xmlDecode).join('');
+const unx = t => t.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+const runs = xml => unx(bodies(String(xml).replace(RPH, ''), 't').map(xmlDecode).join(''));
 // What the style of each cell (its s, an index into cellXfs) shows: a date or time kind, or null for a number. A format
 // of numFmts wins over the built-in one of the same id; a numFmt of a conditional format (dxfs) is not one of them.
 function styleKinds(xml) {
@@ -167,7 +175,10 @@ export function xlsxText(parts) {
     if (t === 's') return /^\d+$/.test(v) ? shared[+v] ?? '' : '';
     if (t === 'inlineStr') return runs(body(c.body, 'is'));
     if (t === 'b') return v === '' ? '' : /^(1|true)$/i.test(v) ? 'TRUE' : 'FALSE';
-    if (t === 'str' || t === 'e' || t === 'd' || v === '') return v;
+    // openpyxl and pandas write a formula without the value it gives (Excel works that out when it saves the file): it
+    // reads as its formula, so that a total is not an empty cell.
+    if (v === '') { const f = xmlDecode(body(c.body, 'f')); return f ? '=' + f : ''; }
+    if (t === 'str' || t === 'e' || t === 'd') return v;
     const kind = kinds[Number(c.attrs.s || 0)];
     return (kind && serialDate(Number(v), { date1904, ...kind })) ?? v;
   };
@@ -216,13 +227,13 @@ export function pptxText(parts) {
 
 const CHANGES = 'This document has tracked changes, marked [inserted: …] and [deleted: …].';
 const TOKEN = /<(\/?)(?:[\w.-]+:)?([\w.-]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|([^<]+)/g;
-// The body of the document in its order: the end of a paragraph a line end, a tab a tab, a line break a line end. In a
-// table the paragraphs of a cell are joined by a space, the cells by a tab and the rows by a line end. Field codes
-// (instrText) are left out, but not what the field shows; the second copy Word writes of a text box for older programs
-// (mc:Fallback) too. Tracked changes are marked: what was inserted '[inserted: …]', what was deleted '[deleted: …]'
-// (moved text as deleted where it was and inserted where it went), and the text then starts with a line that says so.
-export function docxText(parts) {
-  const pk = reader(parts), xml = pk.get(mainPart(pk, 'word/document.xml'));
+// A part of a Word file (the document, a footnote) in its order: the end of a paragraph a line end, a tab a tab, a line
+// break a line end. In a table the paragraphs of a cell are joined by a space, the cells by a tab and the rows by a line
+// end. Field codes (instrText) are left out, but not what the field shows; the second copy Word writes of a text box for
+// older programs (mc:Fallback) too. Tracked changes are marked: what was inserted '[inserted: …]', what was deleted
+// '[deleted: …]' (moved text as deleted where it was and inserted where it went). A reference to a footnote or an
+// endnote leaves the mark note(kind, id) gives where it stands. Gives { text, marked }: marked, a change was marked.
+function wordText(xml, note = () => '') {
   const root = { k: 'root', text: '' }, stack = [root];
   let mode = null, skip = 0, tabs = 0, marked = false;
   const top = () => stack[stack.length - 1];
@@ -239,8 +250,8 @@ export function docxText(parts) {
   // An end tag closes what is still open inside its element too; one with nothing to close is left alone.
   const closeTo = k => { if (stack.some((f, i) => i > 0 && f.k === k)) { while (top().k !== k) closeTop(); closeTop(); } };
   const KIND = new Map([['p', 'p'], ['tbl', 'tbl'], ['tr', 'tr'], ['tc', 'tc'], ['ins', 'ins'], ['moveTo', 'ins'], ['del', 'del'], ['moveFrom', 'del']]);
-  for (const m of xml.matchAll(TOKEN)) {
-    const [, end, name, , shut, chars] = m;
+  for (const m of String(xml).matchAll(TOKEN)) {
+    const [, end, name, at, shut, chars] = m;
     if (chars !== undefined) { if (mode === 'keep' && !skip) put(top(), xmlDecode(chars)); continue; }
     if (name === undefined) continue;                     // a comment, the XML declaration, CDATA
     if (name === 'Fallback') { if (!shut) skip += end ? -1 : 1; if (skip < 0) skip = 0; continue; }
@@ -251,6 +262,7 @@ export function docxText(parts) {
     if (end) { if (KIND.has(name)) closeTo(KIND.get(name)); continue; }
     if ((name === 'tab' || name === 'ptab') && !tabs) put(top(), '\t');
     else if (name === 'br' || name === 'cr') put(top(), '\n');
+    else if (name === 'footnoteReference' || name === 'endnoteReference') put(top(), note(name.slice(0, -9), attrs('<x ' + at + '>').id || ''));
     else if (KIND.has(name)) {
       const k = KIND.get(name), f = k === 'tbl' ? { k, rows: [] } : k === 'tr' ? { k, cells: [] } : k === 'tc' ? { k, paras: [] } : { k, text: '' };
       stack.push(f);
@@ -258,7 +270,33 @@ export function docxText(parts) {
     }
   }
   while (stack.length > 1) closeTop();
-  const text = root.text.replace(/\n{3,}/g, '\n\n').trim();
+  return { text: root.text.replace(/\n{3,}/g, '\n\n').trim(), marked };
+}
+// The text of the document, then its footnotes and its endnotes ('## Footnotes', a line '1. …' each), numbered in the
+// order the text names them, the number in the text where each stands ('[footnote 1]'); one the text does not name
+// follows the others. The separators Word writes among them say nothing. A document with tracked changes, in its text or
+// in its notes, starts with a line that says so.
+export function docxText(parts) {
+  const pk = reader(parts), name = mainPart(pk, 'word/document.xml'), rels = relsOf(pk, name), dir = name.slice(0, name.lastIndexOf('/') + 1);
+  const named = { footnote: new Map(), endnote: new Map() };
+  const number = (kind, id) => { const m = named[kind]; if (!m.has(id)) m.set(id, m.size + 1); return m.get(id); };
+  const main = wordText(pk.get(name), (kind, id) => `[${kind} ${number(kind, id)}]`);
+  let marked = main.marked;
+  const out = [main.text];
+  for (const kind of ['footnote', 'endnote']) {
+    const r = typed(rels, kind + 's'), part = r && pk.key(r.target) ? r.target : dir + kind + 's.xml', lines = [];
+    for (const n of els(pk.get(part), kind)) {
+      if (/separator|continuationNotice/i.test(n.attrs.type || '')) continue;
+      const t = wordText(n.body), text = t.text.split('\n').map(l => l.trim()).filter(Boolean).join(' ');
+      if (!text) continue;
+      marked = marked || t.marked;
+      lines.push([number(kind, n.attrs.id || ''), text]);
+    }
+    if (!lines.length) continue;
+    lines.sort((a, b) => a[0] - b[0]);
+    out.push(`## ${kind === 'footnote' ? 'Footnotes' : 'Endnotes'}\n${lines.map(([i, t]) => `${i}. ${t}`).join('\n')}`);
+  }
+  const text = out.filter(Boolean).join('\n\n');
   return marked ? `${CHANGES}\n${text}` : text;
 }
 
