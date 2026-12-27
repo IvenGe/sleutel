@@ -384,7 +384,8 @@ test('the buttons of a row name its chat: Open in Archived chats and Storage, Co
   await settings('data');
   await seen('the shared link', () => !!document.querySelector('#setShares .pn-row'));
   assert.deepEqual(await names('setArchived', 'Fern care'), ['Open Fern care', 'Options for Fern care']);
-  assert.deepEqual(await names('setShares', 'Moss'), ['Copy link to Moss', 'Stop sharing Moss']);
+  // On purpose since a link can be updated: Update link joins the ⋯ of a link to a chat, and the two buttons stay.
+  assert.deepEqual(await names('setShares', 'Moss'), ['Copy link to Moss', 'Stop sharing Moss', 'Options for Moss']);
   await settings('storage');
   await row('setStorage', 'Fern care').waitFor(); await row('setStorage', 'Moss').waitFor();
   assert.deepEqual(await names('setStorage', 'Fern care'), ['Open Fern care', 'Options for Fern care']);

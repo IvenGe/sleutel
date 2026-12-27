@@ -409,7 +409,8 @@ test('a link from before lifetimes lives until it is stopped, and the sweep leav
   clock.set(AT + 3650 * DAY); shares.tick();
   assert.equal(JSON.stringify([...files.disk]), before);
   const res = serve(shares, '/share/' + id); assert.equal(res.status, 200); assert.ok(res.text.includes('still here'));
-  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ id, title: 'Old', chatId: 'chat-1', at }]);
+  // On purpose since the list says when a link was last opened: it was, just now.
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ id, title: 'Old', chatId: 'chat-1', at, lastOpened: AT + 3650 * DAY }]);
   assert.equal((await call(shares, 'DELETE', '/share/' + id, { account: account() })).status, 200);
   assert.equal(serve(shares, '/share/' + id).status, 404);
 });
@@ -446,4 +447,206 @@ test('the sweep goes on past a folder that fails, and logs it', async () => {
   const broken = createShares({ dir: '/data/shares', files: f2, now: c2.now, log: (...a) => l2.push(a.join(' ')), dirs: () => { throw new Error('EIO: no folders'); }, at: dir => fakeAccount(f2, dir) });
   broken.tick(); other.tick();
   assert.equal(f2.disk.has('/data/shares/bad_0123456789abcdef.ended.json'), false); assert.match(l2.join('\n'), /EIO: no folders/);
+});
+
+/* ---- updating a link, and when it was last opened ---- */
+
+// The note of when a link was last opened, next to its copy.
+const OPENED = id => `/data/shares/${id}.opened.json`;
+// Update link: a PUT of the chat as the page has it now, by ann or by the one whose folder is dir.
+const update = (shares, account, id, body, dir = '/users/ann') => call(shares, 'PUT', '/share/' + id, { account: account(dir), body });
+// All that is on the disk, to see that a refused update wrote nothing.
+const everything = files => JSON.stringify([...files.disk].sort(([a], [b]) => a.localeCompare(b)));
+// The chat of chat() later on: its answer was asked again (the old one is gone) and a question and its answer came.
+const later = (more = {}) => chat({ title: 'Trip to Rome and Naples', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Roscioli.', model: 'claude-y' },
+  { role: 'user', text: 'And in Naples?' }, { role: 'assistant', text: 'Try Sorbillo.', model: 'claude-y' }], ...more });
+// A route called by hand, with a body that takes its time: during() runs while it comes, before the route has it.
+async function slowCall(shares, method, pathname, { account, body, during }) {
+  const { createRouter } = require('../../lib/http'), router = createRouter();
+  for (const route of shares.routes) router.add(...route);
+  const route = router.find(method, pathname), out = {};
+  await route.handler({ account, match: route.match, body: async () => { during(); return body; }, reply: (status, b) => { out.status = status; out.body = b; } });
+  return out;
+}
+
+test('PUT /share/:id puts a new copy under the same address and keeps its first day and its end', async () => {
+  const { shares, files, clock, account } = setup();
+  const r = await make(shares, account, { ttl: 'week' });
+  clock.tick(DAY);
+  const u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 200);
+  assert.deepEqual(u.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY });
+  assert.deepEqual(files.disk.get(`/data/shares/${r.id}.json`), { at: AT, updatedAt: AT + DAY, endsAt: AT + WEEK, owner: 'ann', chat: { title: 'Trip to Rome and Naples', messages: [
+    { role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Roscioli.', files: [], model: 'claude-y' },
+    { role: 'user', text: 'And in Naples?', files: [], model: '' }, { role: 'assistant', text: 'Try Sorbillo.', files: [], model: 'claude-y' }] } });
+  // The same address shows the chat as it is now, and not the answer that is gone; its first day and its end stay.
+  const page = serve(shares, r.url);
+  assert.equal(page.status, 200); assert.ok(page.text.includes('Try Sorbillo.')); assert.ok(page.text.includes('Try Roscioli.')); assert.equal(page.text.includes('Da Enzo'), false);
+  assert.ok(page.text.includes('Shared with Sleutel · 15 January 2026')); assert.ok(page.text.includes('This link works until 22 January 2026.'));
+  const line = { id: r.id, title: 'Trip to Rome and Naples', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, updatedAt: AT + DAY };
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [line]);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ ...line, lastOpened: AT + DAY }]);      // opened just now
+  // Again a day later: the update is of that moment; the end still does not move.
+  clock.tick(DAY);
+  assert.deepEqual((await update(shares, account, r.id, { chat: chat() })).body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + 2 * DAY });
+  assert.ok(serve(shares, r.url).text.includes('Try Da Enzo.'));
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [{ ...line, title: 'Trip to Rome', updatedAt: AT + 2 * DAY }]);
+  // A link until stopped stays one: no end is added.
+  const none = await make(shares, account, { ttl: 'none' });
+  const n = await update(shares, account, none.id, { chat: later() });
+  assert.deepEqual(n.body, { id: none.id, url: none.url, updatedAt: AT + 2 * DAY });
+  assert.equal(Object.hasOwn(files.disk.get(`/data/shares/${none.id}.json`), 'endsAt'), false);
+  assert.equal(Object.hasOwn(files.disk.get('/users/ann/shares.json').list[1], 'endsAt'), false);
+});
+
+test('only the one who shared it can update a link, and only while it works', async () => {
+  const { shares, files, clock, account } = setup();
+  const r = await make(shares, account, { ttl: 'day' });
+  let before = everything(files);
+  const bobs = await update(shares, account, r.id, { chat: later() }, '/users/bob');
+  assert.equal(bobs.status, 404); assert.deepEqual(bobs.body, { error: 'Not found' }); assert.equal(everything(files), before);
+  // From the moment it ends, before the sweep and after it: the address says so to anyone (GET /share/:id), and so
+  // does an update.
+  clock.set(r.endsAt); before = everything(files);
+  for (const dir of ['/users/ann', '/users/bob']) {
+    const u = await update(shares, account, r.id, { chat: later() }, dir);
+    assert.equal(u.status, 410, dir); assert.deepEqual(u.body, { error: 'This link has ended.' }); assert.equal(everything(files), before);
+  }
+  shares.tick(); before = everything(files);
+  assert.deepEqual(files.disk.get(`/data/shares/${r.id}.ended.json`), { endsAt: r.endsAt });
+  const swept = await update(shares, account, r.id, { chat: later() });
+  assert.equal(swept.status, 410); assert.deepEqual(swept.body, { error: 'This link has ended.' }); assert.equal(everything(files), before);
+  // It ends while the body of the update comes: what counts is the moment the body is there.
+  const soon = await make(shares, account, { ttl: 'day' });
+  clock.set(soon.endsAt - 1); before = everything(files);
+  const late = await slowCall(shares, 'PUT', '/share/' + soon.id, { account: account(), body: { chat: later() }, during: () => clock.set(soon.endsAt) });
+  assert.equal(late.status, 410); assert.deepEqual(late.body, { error: 'This link has ended.' }); assert.equal(everything(files), before);
+  // A link that was stopped (here, or on another device) is not there any more.
+  const stopped = await make(shares, account);
+  assert.equal((await call(shares, 'DELETE', '/share/' + stopped.id, { account: account() })).status, 200);
+  before = everything(files);
+  const gone = await update(shares, account, stopped.id, { chat: later() });
+  assert.equal(gone.status, 404); assert.deepEqual(gone.body, { error: 'Not found' }); assert.equal(everything(files), before);
+  assert.equal((await call(shares, 'PUT', '/share/short', { account: account(), body: { chat: later() } })).found, false);
+});
+
+test('a link is updated only with its own chat, and not once that chat is deleted', async () => {
+  const { shares, files, account } = setup();
+  const r = await make(shares, account), loose = await make(shares, account, { c: chat({ id: undefined }) });
+  let before = everything(files);
+  for (const c of [later({ id: 'chat-2' }), later({ id: undefined }), later({ id: 12 })]) {
+    const u = await update(shares, account, r.id, { chat: c });
+    assert.equal(u.status, 409, JSON.stringify(c.id)); assert.deepEqual(u.body, { error: 'This link is of another chat.' }); assert.equal(everything(files), before);
+  }
+  for (const c of [later(), later({ id: undefined })]) {
+    const u = await update(shares, account, loose.id, { chat: c });
+    assert.equal(u.status, 409); assert.deepEqual(u.body, { error: 'This link belongs to no chat, so it cannot be updated.' }); assert.equal(everything(files), before);
+  }
+  // A device that has not heard of the delete yet: its link stays as it was (the delete takes it back).
+  files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-1': 7 } }); before = everything(files);
+  const u = await update(shares, account, r.id, { chat: later() });
+  assert.equal(u.status, 409); assert.deepEqual(u.body, { error: 'This chat was deleted, so it cannot be shared.' }); assert.equal(everything(files), before);
+});
+
+test('an update is cut to size as a new link is, refused as a new link is, and keeps nothing else the browser sent', async () => {
+  const { shares, files, clock, account } = setup();
+  const r = await make(shares, account);
+  clock.tick(60e3);
+  const big = { id: 'chat-1', title: 't'.repeat(500), secret: 'dropped', messages: Array.from({ length: 600 }, (x, n) => ({ role: n ? 'system' : 'user', text: 'x'.repeat(n ? 5 : 250000), files: Array.from({ length: 30 }, () => 'f'.repeat(300)), model: 'm'.repeat(200), thinking: 'dropped' })) };
+  const u = await update(shares, account, r.id, { chat: big, at: 1, endsAt: AT + 3650 * DAY, updatedAt: 2, owner: 'eve', ttl: 'none', id: 'x'.repeat(20) });
+  assert.deepEqual(u.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + 60e3 });
+  const copy = files.disk.get(`/data/shares/${r.id}.json`), fresh = await make(shares, account, { c: big });
+  assert.deepEqual({ ...copy, chat: null }, { at: AT, updatedAt: AT + 60e3, endsAt: AT + WEEK, owner: 'ann', chat: null });
+  assert.deepEqual(copy.chat, files.disk.get(`/data/shares/${fresh.id}.json`).chat);          // as a new link of the same chat is kept
+  assert.equal(copy.chat.title.length, 120); assert.equal(copy.chat.messages.length, 500); assert.equal(copy.chat.messages[0].text.length, 200000);
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list[0], { id: r.id, title: 't'.repeat(120), chatId: 'chat-1', at: AT, endsAt: AT + WEEK, updatedAt: AT + 60e3 });
+  assert.equal(files.disk.has('/data/shares/' + 'x'.repeat(20) + '.json'), false);
+  // Refused as a new link is, before the list of links is read: nothing is written.
+  let reads = 0; const read = files.readText; files.readText = f => { if (f === '/users/ann/shares.json') reads++; return read(f); };
+  const before = everything(files);
+  for (const [body, error] of [[{}, 'Nothing to share'], [{ chat: {} }, 'Nothing to share'], [{ chat: { id: 'chat-1', messages: [] } }, 'Nothing to share'], [{ chat: { id: 'chat-1', messages: 'text' } }, 'Nothing to share'],
+    [{ chat: { id: 'chat-1', messages: [{ role: 'user', text: 'fine' }, null] } }, 'Every message of a shared chat has to be an object.'], [{ chat: { id: 'chat-1', messages: ['text'] } }, 'Every message of a shared chat has to be an object.']]) {
+    const v = await update(shares, account, r.id, body);
+    assert.equal(v.status, 400, JSON.stringify(body)); assert.deepEqual(v.body, { error }); assert.equal(v.bodyReads, 1);
+  }
+  assert.equal(reads, 0); assert.equal(everything(files), before);
+});
+
+test('opening a link notes when, at most once a minute, and nothing about who', async () => {
+  const { shares, files, clock, logged, account } = setup();
+  const r = await make(shares, account);
+  // What a request of a visitor carries (an address, a browser, a sign-in): the page is never given it.
+  const WHO = { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Firefox/150.0', 'x-forwarded-for': '203.0.113.7', 'cf-connecting-ip': '203.0.113.7', 'cf-access-authenticated-user-email': 'eve@example.com', referer: 'https://mail.example.com/' };
+  const visit = () => { const res = fakeRes(); res.req = { headers: WHO, socket: { remoteAddress: '203.0.113.7' } }; shares.publicPage.serve(res, r.url); return res; };
+  let notes = 0; const write = files.writeJson; files.writeJson = (f, v) => { if (f.endsWith('.opened.json')) notes++; return write(f, v); };
+  clock.tick(5e3);
+  assert.equal(visit().status, 200);
+  assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 5e3 }); assert.equal(notes, 1);
+  for (let i = 1; i < 30; i++) { clock.set(AT + 5e3 + i * 1900); assert.equal(visit().status, 200); }      // 30 opens within the same minute
+  assert.equal(notes, 1); assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 5e3 });
+  clock.set(AT + 65e3); visit();                                                                              // a minute after the note
+  assert.equal(notes, 2); assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT + 65e3 });
+  const line = (await call(shares, 'GET', '/shares', { account: account() })).body.shares[0];
+  assert.deepEqual(line, { id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, lastOpened: AT + 65e3 });
+  assert.equal(Object.hasOwn(files.disk.get('/users/ann/shares.json').list[0], 'lastOpened'), false);       // the list as stored stays as it was
+  // A link that is not there, and one that ended, note nothing.
+  const ended = await make(shares, account, { ttl: 'day' });
+  assert.equal(serve(shares, '/share/' + 'z'.repeat(20)).status, 404);
+  clock.set(ended.endsAt); assert.equal(serve(shares, ended.url).status, 410);
+  assert.equal(files.disk.has(OPENED('z'.repeat(20))), false); assert.equal(files.disk.has(OPENED(ended.id)), false); assert.equal(notes, 2);
+  // A note the disk refuses is logged, and the page is shown all the same.
+  files.writeJson = (f, v) => { if (f.endsWith('.opened.json')) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); return write(f, v); };
+  clock.tick(2 * 60e3);
+  const res = visit();
+  assert.equal(res.status, 200); assert.ok(res.text.includes('Try Da Enzo.'));
+  assert.equal(logged.length, 1); assert.match(logged[0], /EIO/);
+  // Nothing anywhere holds who opened it: the notes hold a time and nothing else.
+  for (const [f, v] of files.disk) for (const what of ['203.0.113.7', 'Firefox', 'eve@', 'mail.example']) assert.equal(JSON.stringify(v).includes(what), false, `${f} holds ${what}`);
+  for (const l of logged) for (const what of ['203.0.113.7', 'Firefox', 'eve@', 'mail.example']) assert.equal(l.includes(what), false, l);
+  assert.deepEqual(Object.keys(files.disk.get(OPENED(r.id))), ['at']);
+});
+
+test('what the server keeps in memory of the opens stays small, and a link opened within the minute is still noted once', () => {
+  const { shares, files, clock } = setup(), copy = { at: AT, owner: 'ann', chat: { title: 'Many', messages: [{ role: 'user', text: 'hi', files: [], model: '' }] } };
+  const id = n => 'link_' + String(n).padStart(15, '0');
+  for (let n = 0; n < 1001; n++) files.disk.set(`/data/shares/${id(n)}.json`, copy);
+  let notes = 0; const write = files.writeJson; files.writeJson = (f, v) => { if (f.endsWith('.opened.json')) notes++; return write(f, v); };
+  for (let n = 0; n < 999; n++) serve(shares, '/share/' + id(n));                 // 999 links opened at the same moment
+  clock.tick(30e3); serve(shares, '/share/' + id(999));                             // and one half a minute later: 1000 kept
+  clock.tick(31e3); serve(shares, '/share/' + id(1000));                            // the 999 are older than a minute now and go
+  assert.equal(notes, 1001);
+  clock.tick(1e3); serve(shares, '/share/' + id(999));                              // 32 s after its note: still not again
+  assert.equal(notes, 1001);
+  serve(shares, '/share/' + id(0)); assert.equal(notes, 1002);                     // a minute after its note: again
+  // A clock that went back notes the open at the time it gives now.
+  clock.set(AT - 3e3); serve(shares, '/share/' + id(0));
+  assert.equal(notes, 1003); assert.deepEqual(files.disk.get(OPENED(id(0))), { at: AT - 3e3 });
+});
+
+test('a link that was never opened has no lastOpened', async () => {
+  const { shares, files, account } = setup();
+  const r = await make(shares, account), other = await make(shares, account, { c: chat({ id: 'chat-2' }) });
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => Object.hasOwn(x, 'lastOpened')), [false, false]);
+  // A note that is damaged (written by hand) gives no time either.
+  for (const note of [{ at: 'soon' }, { at: null }, [], 'text', null, {}]) {
+    files.disk.set(OPENED(r.id), note);
+    const [line] = (await call(shares, 'GET', '/shares', { account: account() })).body.shares;
+    assert.deepEqual(line, { id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK }, JSON.stringify(note));
+  }
+  assert.equal(files.disk.has(OPENED(other.id)), false);
+});
+
+test('Stop sharing, a deleted chat and the sweep take the note along', async () => {
+  const { shares, files, clock, account } = setup();
+  const stopped = await make(shares, account), deleted = await make(shares, account, { c: chat({ id: 'chat-2' }) }), ends = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-3' }) });
+  const kept = await make(shares, account, { c: chat({ id: 'chat-4' }) });
+  for (const r of [stopped, deleted, ends, kept]) { assert.equal(serve(shares, r.url).status, 200); assert.deepEqual(files.disk.get(OPENED(r.id)), { at: AT }); }
+  const of = id => [...files.disk.keys()].filter(f => f.includes(id)).sort();
+  assert.equal((await call(shares, 'DELETE', '/share/' + stopped.id, { account: account() })).status, 200);
+  assert.deepEqual(of(stopped.id), []);
+  assert.equal(shares.dropChat(account(), 'chat-2'), 1);
+  assert.deepEqual(of(deleted.id), []);
+  clock.set(ends.endsAt); shares.tick();
+  assert.deepEqual(of(ends.id), [`/data/shares/${ends.id}.ended.json`]);
+  assert.deepEqual(of(kept.id), [`/data/shares/${kept.id}.json`, OPENED(kept.id)]);
 });
