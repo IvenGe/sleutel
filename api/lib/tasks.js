@@ -253,8 +253,14 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
     }
     if (changed) saveTasks(dir, tasks);
   }
-  // "running" is only true while this process runs the task. After a restart in the middle of a run the list would say it for good.
-  const shown = (dir, t) => (t.lastResult === 'running' && !runningTasks.has(dir + ':' + t.id) ? { ...t, lastResult: 'error: ' + RESTARTED } : t);
+  // "running", and the mark of a run (running), are only true while this process runs the task. After a restart in the
+  // middle of a run the list would say it for good, and a mark that no round settles (NO_SCHEDULER, a chat the disk keeps
+  // refusing) would keep the page waiting for a run that no longer goes on. What is stored stays: the round settles it.
+  const shown = (dir, t) => {
+    if (runningTasks.has(dir + ':' + t.id) || (t.lastResult !== 'running' && !own(t, 'running'))) return t;
+    const { running, ...rest } = t;
+    return t.lastResult === 'running' ? { ...rest, lastResult: 'error: ' + RESTARTED } : rest;
+  };
 
   const routes = [
     ['GET', '/tasks', ({ account: a, reply }) => reply(200, { tasks: tasksOf(a.dir).map(t => shown(a.dir, t)), now: now() })],

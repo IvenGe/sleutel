@@ -1049,3 +1049,23 @@ test('a history written by hand or damaged is kept tidy: the last ten runs, each
   const t = stored()[0];
   assert.deepEqual([t.lastResult.length, t.runs.at(-1).error.length], ['error: '.length + 400, 400]);
 });
+
+// The mark of a run (running) is in what GET /tasks gives only while this server runs the task. A mark that no run of
+// this process has (left by a run a restart cut off, with no round to settle it: NO_SCHEDULER, or a chat the disk keeps
+// refusing) would keep the page waiting for a run that no longer goes on, and keep the mark off Scheduled tasks.
+test('GET /tasks shows the mark of a run only while this server runs it; one left by a run that was cut off is left out', async () => {
+  const { tasks, store, stored, account, hold } = setup();
+  const was = { at: NOON - 60000, began: NOON - 60000, tries: 1 };
+  store([task({ lastResult: 'error: Bad key.', running: was }), task({ id: 'task-2', lastResult: 'running', running: { ...was, hand: true } }), task({ id: 'task-3', lastResult: 'ok' })]);
+  const get = async () => (await call(tasks, 'GET', '/tasks', { account: account() })).body.tasks;
+  assert.deepEqual((await get()).map(t => [t.id, t.lastResult, Object.hasOwn(t, 'running')]),
+    [['task-1', 'error: Bad key.', false], ['task-2', 'error: The server was restarted before the task ended.', false], ['task-3', 'ok', false]]);
+  assert.deepEqual(stored().map(t => t.running), [was, { ...was, hand: true }, undefined]);      // only what is shown: the round settles the mark
+  const go = hold();
+  await call(tasks, 'POST', '/tasks/task-3/run', { account: account() });                      // while it does run, it says so
+  const busy = (await get()).find(t => t.id === 'task-3');
+  assert.deepEqual([busy.lastResult, busy.running], ['running', { at: NOON, began: NOON, tries: 1, hand: true }]);
+  go(); await settled();
+  const done = (await get()).find(t => t.id === 'task-3');
+  assert.deepEqual([done.lastResult, Object.hasOwn(done, 'running')], ['ok', false]);
+});
