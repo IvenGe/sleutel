@@ -20,6 +20,9 @@ let app, ui, page;
 before(async () => {
   app = await stack(); ui = await open(app); page = ui.page;
   await page.route(/^http:\/\/localhost:\d+\//, r => r.abort('connectionrefused'));
+  // The AIs the tests restore by their address (box.example.com, lab2.example.com) are asked for their models once they
+  // are here: that goes nowhere outside this machine.
+  await page.route(/^https:\/\/[^/]*\.example\.com\//, r => r.abort('connectionrefused'));
   await ui.use('anthropic', 'claude-haiku-5-5');
   await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); });
 });
@@ -341,6 +344,34 @@ test('the token and the key go to the connector and the AI that are here under a
   const now = await S();
   assert.deepEqual([now.connectors.find(c => c.id === 'k-mine').token, now.keys['own-mine1']], ['TOKEN-A2', 'sk-test-A-box']);
   await ui.sl(([w]) => { const sl = window.__sl, S = sl.S; S.connectors = w.connectors; S.services = w.services; delete S.keys['own-mine1']; sl.saveSettings(); }, [was]);
+  await ui.sl(async () => (await import('/app/core/settings.js')).placeServices());
+});
+
+// Seen failing before round 2 of the fix of part B (6b77bd4): the summary had no group 'AI addresses'. The address came
+// in with the settings, marked as not confirmed on this device only (and so left out of the vault and of its addrSig),
+// while every other device of the account took it readable from the server.
+test('the key of an AI comes only with its address, which comes only when ticked on its own, and the vault then vouches for it', async () => {
+  const zip = await sealedZip({ S: { keys: { 'own-lab2': 'sk-test-LAB2-key' }, connectors: [] },
+    settings: { version: 1, services: [{ id: 'own-lab2', name: 'Lab two', base: 'https://lab2.example.com/v1' }] } });
+  const st = () => ui.sl(async () => {
+    const S = window.__sl.S, r = await import('/app/core/sync-rules.js'), sealed = r.sealedSecrets(S);
+    return { services: (S.services || []).map(x => x.id), key: S.keys['own-lab2'] || '', marked: '_unconfirmed' in S, sealed: (sealed.services || []).map(x => x.id), vouched: r.addressSig(S) === sealed.addrSig };
+  });
+  const was = await st();
+  await choose(zip);
+  const s = await summary();
+  assert.deepEqual(s.checks, [['AI addresses', false], ['Keys and passwords', false]]);
+  // Keys only: the key has no AI here to go to, and stays out with its address.
+  await restoreWith(/^1 key for a service that is not here was left out\.$/);
+  assert.deepEqual(await st(), was);
+  // Both ticked: the address comes in as one typed here, the key goes to it, and the vault seals the address with the
+  // signature that tells every other device of the account it is one this person chose.
+  await choose(zip);
+  await summary();
+  await page.check('#ed-rsAddresses');
+  await restoreWith(/^Restored: 1 AI address, keys for Lab two\.$/);
+  assert.deepEqual(await st(), { services: [...was.services, 'own-lab2'], key: 'sk-test-LAB2-key', marked: false, sealed: [...was.sealed, 'own-lab2'], vouched: true });
+  await ui.sl(() => { const sl = window.__sl, S = sl.S; S.services = (S.services || []).filter(x => x.id !== 'own-lab2'); delete S.keys['own-lab2']; sl.saveSettings(); });
   await ui.sl(async () => (await import('/app/core/settings.js')).placeServices());
 });
 

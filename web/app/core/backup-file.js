@@ -278,22 +278,10 @@ export const WHY = {
   secretsPass: 'Type the passphrase of this backup.',
   passwordsOff: 'Saved passwords need encryption: turn it on in Settings › Security, then restore again.',
   secretsMore: 'The keys and passwords of this backup hold more than the summary says, so they cannot be restored.',
-  // The question once a restore brought addresses (newAddresses), and again at a later start while they wait (u: those
-  // this device has not confirmed, core/sync-rules.js unconfirmedOf; services: S.services, for their names).
-  addresses: (u, services) => ({ title: 'Send to the addresses of this backup?',
-    text: `The backup names ${addressWords(u, services)}. Until you say so, this device sends them no key and nothing of your chats.` }),
-  addressesAgain: (u, services) => ({ title: 'Send to the addresses of your settings?',
-    text: `Your settings name ${addressWords(u, services)}, which you have not confirmed yet. Until you do, this device sends them no key and nothing of your chats.` }),
+  // Under the addresses of a backup (n of them), which are never ticked at first: what ticking them lets happen.
+  addresses: n => (n === 1 ? 'Once it is here, Sleutel asks it for its models and can send it your messages: tick this only if you know this address.'
+    : 'Once they are here, Sleutel asks them for their models and can send them your messages: tick this only if you know these addresses.'),
 };
-// The addresses of u in the words of the question (ui/lock.js askAddresses says them so).
-function addressWords(u, services) {
-  const list = [...(isText(u.localUrl) && u.localUrl ? [`${u.localUrl} as the address of your local model`] : [])];
-  for (const [id, base] of Object.entries(isObj(u.services) ? u.services : {})) {
-    const s = (Array.isArray(services) ? services : []).find(x => isObj(x) && x.id === id);
-    list.push(`${base} as the address of ${quoted(String((s && s.name) || '').trim() || hostOf(base))}`);
-  }
-  return every(list);
-}
 
 /* ---- the manifest ---- */
 const HEX64 = /^[0-9a-f]{64}$/, isSize = n => Number.isSafeInteger(n) && n >= 0;
@@ -597,11 +585,11 @@ const nameOk = (v, max) => textUpTo(v, max, 1) && !TURNS.test(v);
 // that has none. S is not changed (applySettings changes it). Gives the plan: the items of each list, texts, theme, look,
 // hide, kept (the names of the prompts, skills and agents here that the backup has otherwise: they stay as they are, and
 // the summary says so, as every device makes the default ones itself and a backup's edited one would else seem here),
-// agentsOn (Multi-agent is on here: an agent added takes part at once), pricesHeld, unread, over and todo (whether
-// there is anything to add).
+// agentsOut (the names of the agents that did not fit), agentsOn (Multi-agent is on here: an agent added takes part at
+// once), pricesHeld, unread, over and todo (whether there is anything to add).
 export function planSettings(j, S, { envOk = () => null, newId = () => String(Date.now()), chats = null, now = Date.now() } = {}) {
   const out = { memory: [], prompts: [], skills: [], connectors: [], agents: [], environments: [], services: [], texts: {}, theme: null, look: {}, hide: [], kept: [],
-    agentsOn: false, pricesHeld: false, unread: 0, over: 0, todo: false };
+    agentsOut: [], agentsOn: false, pricesHeld: false, unread: 0, over: 0, todo: false };
   if (j === null || j === undefined) return out;
   if (!isObj(j)) { out.unread++; return out; }
   const objs = v => (Array.isArray(v) ? v.filter(isObj) : []);
@@ -668,7 +656,8 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
     if (!agentOk(x)) return null;
     if (agentHere.has(x.name)) return agentHere.get(x.name).role !== x.role ? { [KEPT]: quoted(x.name) } : false;
     if (roles.has(`${x.name}\n${x.role}`)) return false;
-    if (agents.length + out.agents.length >= AGENTS_MAX) return OVER;
+    // Named (agentsOut), not only counted: the person can tell which of their agents stayed out, and make room for one.
+    if (agents.length + out.agents.length >= AGENTS_MAX) { if (!out.agentsOut.includes(quoted(x.name))) out.agentsOut.push(quoted(x.name)); return false; }
     roles.add(`${x.name}\n${x.role}`);
     return { id: x.id, name: x.name, role: x.role, model: x.model || '' };
   }, (h, x) => (agentOk(x) && (x.name !== h.name || x.role !== h.role) ? quoted(String(h.name || '')) : ''));
@@ -733,19 +722,23 @@ export function planSettings(j, S, { envOk = () => null, newId = () => String(Da
       }
     }
   }
-  out.todo = ['memory', 'prompts', 'skills', 'connectors', 'agents', 'environments', 'services', 'hide'].some(k => out[k].length)
-    || Object.keys(out.texts).length > 0 || !!out.theme || Object.keys(out.look).length > 0;
+  out.todo = todoOf(out);
   return out;
 }
-// The addresses a restore of the settings (p: planSettings') brings: the local model and the AIs added by address, in
-// the shape of core/sync-rules.js unconfirmedOf ({ localUrl, services: { id: base } }). Nothing vouches for them, as for
-// the addresses a device takes from settings that no passphrase sealed: features/backup.js marks them so, and no key,
-// no chat and no question for models goes to them (core/settings.js ready) until the person says so.
-export function newAddresses(p) {
-  const out = {};
-  if (isObj(p) && isObj(p.texts) && isText(p.texts.localUrl) && p.texts.localUrl) out.localUrl = p.texts.localUrl;
-  if (isObj(p) && Array.isArray(p.services) && p.services.length) out.services = Object.fromEntries(p.services.map(x => [x.id, x.base]));
-  return out;
+// Whether a plan of planSettings has anything to add.
+const todoOf = p => ['memory', 'prompts', 'skills', 'connectors', 'agents', 'environments', 'services', 'hide'].some(k => p[k].length)
+  || Object.keys(p.texts).length > 0 || !!p.theme || Object.keys(p.look).length > 0;
+// A plan of planSettings (p) in two plans of its shape: addresses, the addresses it brings (the AIs added by their
+// address, the model on your own computer), and settings, all the rest. Once here, an address is asked for its models
+// and gets messages and keys, on this device and, through the server, on every other device of the account; nothing
+// vouches for one from a file, whatever account it says it is of. So the addresses come in only when they are ticked on
+// their own (summaryOf, never at first), and then as an address typed here: no device holds one the person did not
+// choose. p is not changed.
+export function splitAddresses(p) {
+  const { localUrl, ...texts } = p.texts;
+  const settings = { ...p, services: [], texts };
+  const addresses = { ...planSettings(null, {}), services: p.services, texts: localUrl ? { localUrl } : {} };
+  return { settings: { ...settings, todo: todoOf(settings) }, addresses: { ...addresses, todo: todoOf(addresses) } };
 }
 // The plan of planSettings put into the settings S: each item added after those of its list, each text and the theme set,
 // the look joined. Gives the keys of S that changed (for core/events.js 'settings-replaced').
@@ -1023,12 +1016,13 @@ function scriptsOf(e) {
 }
 // What of the settings of a backup stays out, and why, said also when nothing else comes (summaryOf's nothing).
 const asideOf = p => [...(p.pricesHeld ? ['Your prices: not from the backup, as your monthly budget here is counted with them.'] : []),
-  ...(p.kept && p.kept.length ? [`Kept as they are here, though the backup has them otherwise: ${namesOf(p.kept)}.`] : [])];
-// The group of the settings (plan: planSettings'): a note of its own for each kind of setting, and what acts by itself in
-// full: every fact of the memory (more than five in a fold), the role of every agent, the instructions for every chat,
-// the prices, the address of the local model and of every AI and connector, what an environment reaches and runs, every
-// name.
-function settingsGroup(p) {
+  ...(p.kept && p.kept.length ? [`Kept as they are here, though the backup has them otherwise: ${namesOf(p.kept)}.`] : []),
+  ...(p.agentsOut && p.agentsOut.length ? [`Agents: ${p.agentsOut.length} did not fit, as at most ${AGENTS_MAX} take part: ${every(p.agentsOut)}.`] : [])];
+// The group of the settings (p: the settings of splitAddresses): a note of its own for each kind of setting, and what
+// acts by itself in full: every fact of the memory (more than five in a fold), the role of every agent, the instructions
+// for every chat, the prices, the address of every connector, what an environment reaches and runs, every name. more:
+// the backup's addresses are to add, in a group of their own; then this group does not say the settings are here.
+function settingsGroup(p, more = false) {
   const notes = [], n = list => list.length;
   if (n(p.memory)) {
     const facts = p.memory.map(x => quoted(x.text));
@@ -1046,20 +1040,27 @@ function settingsGroup(p) {
     notes.push(`Environments: ${n(p.environments)} to add: ${p.environments.map(e => `${quoted(e.name)} with ${reachOf(e)}, which asks ${ASKS[e.approve] || ASKS['']}`).join('; ')}.`);
     notes.push(...p.environments.flatMap(scriptsOf));
   }
-  if (n(p.services)) notes.push(`AIs added by address: ${n(p.services)} to add: ${every(p.services.map(s => `${quoted(s.name || hostOf(s.base))} at ${s.base}`))}.`);
   if (p.texts.system) notes.push('Your instructions for every chat, from the backup as yours are empty here:', p.texts.system);
-  if (p.texts.localUrl) notes.push(`The model on your own computer: ${p.texts.localUrl}, from the backup as none is set here.`);
   if (p.texts.name) notes.push('Your name: from the backup, as it is empty here.');
   if (p.texts.prices) notes.push('Your prices: from the backup, as they are empty here:', p.texts.prices);
   if (p.theme || Object.keys(p.look).length) notes.push(`Appearance: from the backup${p.theme ? ` (${THEME_WORDS[p.theme]})` : ''}.`);
   if (n(p.hide)) notes.push(`Words to always hide: ${n(p.hide)} to add.`);
   const aside = asideOf(p);
   notes.push(...aside);
-  // Nothing to add: 'here already' only when nothing of the backup stays out for another reason.
-  if (!p.todo) notes.unshift(aside.length ? 'Settings: nothing of this backup to add.' : 'Settings: those of this backup are here already.');
+  // Nothing to add: 'here already' only when nothing of the backup stays out for another reason, or comes in its group.
+  if (!p.todo && !more) notes.unshift(aside.length ? 'Settings: nothing of this backup to add.' : 'Settings: those of this backup are here already.');
   if (p.unread) notes.push(`${count(p.unread, 'setting')} Sleutel could not read ${p.unread === 1 ? 'is' : 'are'} left out.`);
   if (p.over) notes.push(`${count(p.over, 'setting')} did not fit and ${p.over === 1 ? 'is' : 'are'} left out.`);
   return { id: 'rsSettings', label: 'Settings', todo: p.todo, notes };
+}
+// The group of the addresses (p: the addresses of splitAddresses, when there are any to add): each in full, and what
+// ticking them lets happen. Never ticked at first (NEVER).
+function addressesGroup(p) {
+  const n = p.services.length + (p.texts.localUrl ? 1 : 0), notes = [];
+  if (p.services.length) notes.push(`AIs added by address: ${p.services.length} to add: ${every(p.services.map(s => `${quoted(s.name || hostOf(s.base))} at ${s.base}`))}.`);
+  if (p.texts.localUrl) notes.push(`The model on your own computer: ${p.texts.localUrl}, from the backup as none is set here.`);
+  notes.push(WHY.addresses(n));
+  return { id: 'rsAddresses', label: 'AI addresses', todo: true, notes };
 }
 // The group of the scheduled tasks (t: planTasks', or { why: 'server' } without an account, { why: 'locked' } with
 // encryption on), or null when the backup holds none.
@@ -1095,16 +1096,19 @@ function secretsGroup({ readable, counts, canKeep }) {
 // The groups a backup of another account (or one made without an account) starts with unticked: what they bring acts on
 // every chat, or on its own on the server, and the fingerprint of an account proves nothing.
 const UNSURE = ['rsSettings', 'rsTasks'];
-// The group that starts unticked whatever the account: it needs the passphrase of the backup, typed once it is ticked.
-const NEVER = ['rsSecrets'];
+// The groups that start unticked whatever the account: the keys and passwords need the passphrase of the backup, typed
+// once they are ticked; the addresses get messages and keys once here, and nothing in a file vouches for them.
+const NEVER = ['rsSecrets', 'rsAddresses'];
 // The summary of a restore before anything changes (plan: planRestore's), as data the page draws: head, one group per
 // kind of thing the backup holds ({ id, label, todo, lines } whose lines are one note, or for the settings { id, label,
 // todo, notes }, each a note of its own or { fold, lines }; a group with nothing to do has no checkbox, and its lines say
 // so), notes, whether there is anything to do at all, and the groups ticked at first (ticked). madeAt, mine: when the
 // backup was made and whether with this account; skipped: what readChatsFile left out; left: the projects and files
 // readProjects left out; missing: the names of the attached files the backup does not hold; room: a large backup without
-// an account; settings: planSettings' plan, when the backup holds settings; tasks: see tasksGroup, when it holds tasks;
-// secrets: see secretsGroup, when it holds keys and passwords. nothing: what the page says when there is nothing to do.
+// an account; settings: planSettings' plan, when the backup holds settings (its addresses are a group of their own,
+// splitAddresses, and the group of the rest is left out when it has nothing to say); tasks: see tasksGroup, when it
+// holds tasks; secrets: see secretsGroup, when it holds keys and passwords. nothing: what the page says when there is
+// nothing to do.
 export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], room = false, settings = null, tasks = null, secrets = null } = {}) {
   const by = (list, a, why) => list.filter(x => x.action === a && (why === undefined || x.why === why)).length;
   const groups = [], chats = plan.chats || [], projects = plan.projects || [];
@@ -1130,7 +1134,12 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
       groups.push({ id: 'rsProjects', label: 'Projects', todo: true, lines: [words, ...(leftProjects ? [leftProjects] : [])] });
     } else groups.push({ id: 'rsProjects', label: 'Projects', todo: false, lines: [...(same ? [`Projects: ${same === 1 ? '1 is' : `${same} are`} here already.`] : []), ...(leftProjects ? [leftProjects] : [])] });
   }
-  if (settings) groups.push(settingsGroup(settings));
+  const split = settings && splitAddresses(settings), rest = split && split.settings, addressesToo = !!split && split.addresses.todo;
+  if (split) {
+    const mainGroup = settingsGroup(rest, addressesToo);
+    if (mainGroup.todo || mainGroup.notes.length) groups.push(mainGroup);
+    if (addressesToo) groups.push(addressesGroup(split.addresses));
+  }
   const tg = tasks && tasksGroup(tasks);
   if (tg) groups.push(tg);
   const sg = secrets && secretsGroup(secrets);
@@ -1140,7 +1149,7 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
     ...(room ? [WHY.room] : []), WHY.last];
   const unsure = !mine && groups.some(g => g.todo && UNSURE.includes(g.id));
   // With nothing to do, what the page says: what of the settings stays out and why, and why the keys and passwords do.
-  const told = [...(settings && !settings.todo ? asideOf(settings) : []), ...(sg && !sg.todo && sg.lines[0] !== HOLDS_NONE ? [sg.lines.join(' ')] : [])];
+  const told = [...(rest && !rest.todo && !addressesToo ? asideOf(rest) : []), ...(sg && !sg.todo && sg.lines[0] !== HOLDS_NONE ? [sg.lines.join(' ')] : [])];
   return { head: `Backup made on ${madeWords(madeAt)} ${mine ? 'with this account' : 'with another account, or without one'}.${unsure ? ' ' + WHY.unsure : ''}`, groups, notes,
     todo: groups.some(g => g.todo), ticked: groups.filter(g => g.todo && !NEVER.includes(g.id) && (mine || !UNSURE.includes(g.id))).map(g => g.id),
     nothing: told.length ? `${told.join(' ')} Everything else in this backup is here already.` : WHY.nothing };
@@ -1150,11 +1159,12 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
 // the server, the scheduled tasks the server did not take, and of the keys and passwords: whose keys came (keys: their
 // names, so that a key that came from a backup is seen), the saved passwords that came (saved), those that need
 // encryption here (savedOut), the keys of services that are not here (keysNowhere), and the sandbox secrets left out as
-// secrets of their names are here (secretsHere). Never a value.
-export function resultLine({ added = 0, updated = 0, projects = 0, projectFiles = 0, settings = false, tasks = 0, lost = [], notCopied = [], kbHere = 0, tasksFailed = false,
+// secrets of their names are here (secretsHere). addresses: how many addresses of AIs came. Never a value.
+export function resultLine({ added = 0, updated = 0, projects = 0, projectFiles = 0, settings = false, addresses = 0, tasks = 0, lost = [], notCopied = [], kbHere = 0, tasksFailed = false,
   keys = [], saved = 0, savedOut = 0, keysNowhere = 0, secretsHere = 0 } = {}) {
   const parts = [added ? `${count(added, 'chat')} added` : '', updated ? `${updated} brought up to date` : '', projects ? count(projects, 'project') : '', projectFiles ? count(projectFiles, 'project file') : '',
-    settings ? 'settings' : '', tasks ? `${count(tasks, 'scheduled task')} (switched off)` : '', keys.length ? `keys for ${every(keys)}` : '', saved ? count(saved, 'saved password') : ''].filter(Boolean);
+    settings ? 'settings' : '', addresses ? count(addresses, 'AI address', 'AI addresses') : '', tasks ? `${count(tasks, 'scheduled task')} (switched off)` : '',
+    keys.length ? `keys for ${every(keys)}` : '', saved ? count(saved, 'saved password') : ''].filter(Boolean);
   const gone = [...new Set(lost)], kept = [...new Set(notCopied)];
   // Nothing came in: 'everything is here' only when nothing was left out for another reason, said after it.
   const lines = [parts.length ? `Restored: ${parts.join(', ')}.` : tasksFailed || savedOut || keysNowhere || secretsHere ? '' : WHY.nothing,
