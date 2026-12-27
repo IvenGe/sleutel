@@ -3,7 +3,7 @@
 import { el } from '../core/dom.js';
 import { I } from '../core/icons.js';
 import { PROVIDERS } from '../core/providers.js';
-import { chatCost, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText } from '../core/prices.js';
+import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -74,10 +74,11 @@ export async function askBudget() {
   return yes;
 }
 // What a chat cost so far, as a line of its menu (main.js setChatMenu): it opens Usage & costs. No line while the chat
-// cost less than $0.001, so the menu of a chat that cost nothing worth saying stays as it was.
+// cost less than $0.001, so the menu of a chat that cost nothing worth saying stays as it was. When a part of it is an
+// estimate, as the line under such a reply says, the menu says "about" too.
 export function costEntry(c) {
-  const v = chatCost(c, S.prices, S.models);
-  return v >= 0.001 ? { label: 'Cost of this chat', sub: `${priceText(v)} so far`, icon: I.coin, dialog: true, run: openCosts } : null;
+  const { sum: v, rough } = chatTotal(c, S.prices, S.models);
+  return v >= 0.001 ? { label: 'Cost of this chat', sub: `${priceText(v, rough)} so far`, icon: I.coin, dialog: true, run: openCosts } : null;
 }
 // The line between the person's own prices and the default ones in the Prices editor.
 const PRICES_BELOW = '# Your own prices go above this line; the default prices follow. Only your own lines are saved: a default line you change becomes one of them.';

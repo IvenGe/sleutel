@@ -544,6 +544,21 @@ export async function runAssistant(chat, opts = {}) {
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
   emit('reply-done', chat.id);           // last, so that what hears it comes after the rest of the reply
 }
+// The reply m in a chat as the chat holds it now: m itself, or the copy of it that Retry or a switch of versions keeps in
+// the versions of its answer (chat/versions.js stripV keeps the same blocks); null when it is no longer there.
+function replyIn(chat, m) {
+  let found = null;
+  const look = list => {
+    for (const x of Array.isArray(list) ? list : []) {
+      if (found) return;
+      if (!x || typeof x !== 'object') continue;
+      if (x === m || x.content === m.content) { found = x; return; }
+      if (Array.isArray(x.versions)) x.versions.forEach(look);
+    }
+  };
+  look(chat.messages);
+  return found;
+}
 async function nameChat(chat) {
   chat.titled = true;
   // A branch keeps its name, which says where it came from: the model would name it after the first message, as the
@@ -562,13 +577,15 @@ async function nameChat(chat) {
     const question = `User message:\n${first}\n\nStart of the reply:\n${reply}\n\nTitle:`;
     const { text, usage } = await ask(p, { model: small, system: sys, text: question, room: 30, quick: true });
     if (usage) addSpend(p, small, usage);                    // the name is a request of its own, and costs as one
-    // The reply the chat was named after keeps what the name took, for what the chat cost (core/prices.js chatCost).
-    if (usage && (usage.in || usage.out)) last.titleUsage = { provider: p, model: small, in: usage.in || 0, out: usage.out || 0, ...(usage.cr > 0 ? { cr: usage.cr } : {}), ...(usage.cw > 0 ? { cw: usage.cw } : {}) };
+    // The name goes on the chat as it is now, found by its id: it may have been deleted meanwhile.
+    const c = app.chats.find(x => x.id === id);
+    // The reply the chat was named after keeps what the name took, for what the chat cost (core/prices.js chatCost). It is
+    // found as the chat holds it now: Retry may have made it an earlier version meanwhile, a copy with the same blocks.
+    const holder = c && usage && (usage.in || usage.out) ? replyIn(c, last) : null;
+    if (holder) holder.titleUsage = { provider: p, model: small, in: usage.in || 0, out: usage.out || 0, ...(usage.cr > 0 ? { cr: usage.cr } : {}), ...(usage.cw > 0 ? { cw: usage.cw } : {}) };
     // The first line of the answer, without the quotes and the full stop around it.
     const t = text.trim().split('\n')[0].trim().replace(/^["'“”]+|["'“”.]+$/g, '').slice(0, 70);
-    // The name goes on the chat as it is now, found by its id: it may have been deleted meanwhile. A name given by hand
-    // while the model was thinking of one is kept.
-    const c = app.chats.find(x => x.id === id);
+    // A name given by hand while the model was thinking of one is kept.
     if (t && c && c.title === was) {
       c.title = unmaskText(c, t); saveChats(); renderList();
       // The bar above the conversation shows the name when this chat is the one on screen; another chat may be open by

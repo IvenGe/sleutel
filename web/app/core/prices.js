@@ -6,24 +6,27 @@ import { PROVIDERS } from './providers.js';
 
 // Per million tokens in dollars: input / output, and the price of input read from a cache as a third number. The Claude
 // lines are by version, from the model and price table of Anthropic's claude-api reference (December 2026), and its
-// prices of reading the cache. Claude Mythos 5.1 and 5.2 cost what Claude Fable 5.1 and 5.2 cost, as that table lists.
-// Claude Opus 5.6 and Sonnet 5.6 have no line of their own yet: they are priced by their family, as an estimate.
+// prices of reading the cache. Claude Mythos 5.1 and 5.2 cost what Claude Fable 5.1 and 5.2 cost, and Claude Opus 5.6 and
+// Sonnet 5.6 what Opus 5.5 and Sonnet 5.5 cost (cache reads $0.20 and $0.10), as that table lists.
 export const PRICE_DEFAULT = `# Price per million tokens in dollars: input / output, and the price of cached input as a third number.
 # The first line whose name the model's id holds wins, unless a digit or a later version follows the name there
 # (claude-opus-5 takes claude-opus-5-20260101 but not claude-opus-5-5; gpt-5 takes gpt-5.1 but not gpt-50): put specific
 # names first. A version without a line of its own takes the line of its family.
-# Claude by version (Anthropic's prices of December 2026; Mythos 5.1 and 5.2 at the prices of Fable 5.1 and 5.2).
+# Claude by version (Anthropic's prices of December 2026; Mythos 5.1 and 5.2 at the prices of Fable 5.1 and 5.2, Opus 5.6
+# and Sonnet 5.6 at those of Opus 5.5 and Sonnet 5.5).
 # Claude Haiku 5.5 costs 0.5 / 2.5 for a request over 100K tokens: the lower price is used, and the reply says "about".
 claude-fable-5-2 = 8 / 40 / 0.2
 claude-mythos-5-2 = 8 / 40 / 0.2
 claude-fable-5-1 = 10 / 50 / 0.25
 claude-mythos-5-1 = 10 / 50 / 0.25
 claude-fable-5 = 10 / 50 / 1
+claude-opus-5-6 = 4 / 20 / 0.2
 claude-opus-5-5 = 4 / 20 / 0.2
 claude-opus-5 = 5 / 25 / 0.5
 claude-opus-4-8 = 5 / 25 / 0.5
 claude-opus-4-7 = 5 / 25 / 0.5
 claude-opus-4-6 = 5 / 25 / 0.5
+claude-sonnet-5-6 = 2 / 10 / 0.1
 claude-sonnet-5-5 = 2 / 10 / 0.1
 claude-sonnet-5 = 2 / 10 / 0.2
 claude-sonnet-4-6 = 3 / 15 / 0.3
@@ -73,20 +76,24 @@ deepseek = 0.28 / 0.42`;
 // largest request as usage.top when it was that long (chat/send.js, features/council.js); longPrompt(model) says from
 // how many tokens on, 0 for a model without such a price.
 const LONGER = { 'claude-haiku-5-5': 1e5 };
-export const longPrompt = model => { const id = String(model || '').toLowerCase(), x = Object.entries(LONGER).find(([name]) => holds(id, name)); return x ? x[1] : 0; };
+export const longPrompt = model => { const id = idOf(model), x = Object.entries(LONGER).find(([name]) => holds(id, name)); return x ? x[1] : 0; };
 // The family lines of Claude: a model priced by one of them has no line of its own, so its price is an estimate.
 const FAMILY = new Set(['fable', 'mythos', 'opus', 'sonnet', 'haiku', 'claude']);
 
 const LINE = /^\s*([^#=]+?)\s*=\s*([\d.]+)\s*\/\s*([\d.]+)(?:\s*\/\s*([\d.]+))?/;
 const flat = line => String(line).replace(/\s+/g, '').toLowerCase();
+// A model id, or the name of a line, as the lines are matched: in lower case, and a version of Claude written with a dot
+// (OpenRouter's anthropic/claude-opus-5.5) as Anthropic writes it (claude-opus-5-5), so that it takes the line of its
+// version and not the line of claude-opus-5. The dots of other names stay (gpt-5.1, gemini-3.8-flash).
+const idOf = v => String(v || '').toLowerCase().replace(/(claude-[a-z]+-\d+)\.(\d+)/g, '$1-$2');
 const linesOf = text => String(text || '').split('\n').map(text => {
   const x = text.match(LINE);
-  return x && { name: x[1].toLowerCase(), input: +x[2], output: +x[3], ...(x[4] != null ? { cached: +x[4] } : {}), text };
+  return x && { name: idOf(x[1]), input: +x[2], output: +x[3], ...(x[4] != null ? { cached: +x[4] } : {}), text };
 }).filter(Boolean);
 const DEFAULTS = linesOf(PRICE_DEFAULT), KNOWN = new Set([...String(PRICE_DEFAULT).split('\n'), ...String(OLD_DEFAULT).split('\n')].map(flat));
 const OLD = new Set(String(OLD_DEFAULT).split('\n').map(flat));
 // Whether the name of a line counts for a model: the id holds it, and no digit follows it there. A name that ends in a
-// version number is not taken by a later version either (claude-opus-5 not by claude-opus-5-6), but by a dated id of
+// version number is not taken by a later version either (claude-opus-5 not by claude-opus-5-7), but by a dated id of
 // its own version (claude-opus-5-20260101, a number of more than two digits).
 function holds(id, name) {
   for (let at = id.indexOf(name); at >= 0; at = id.indexOf(name, at + 1)) {
@@ -97,7 +104,7 @@ function holds(id, name) {
   }
   return false;
 }
-const lineFor = (lines, model) => { const id = String(model || '').toLowerCase(); return lines.find(l => holds(id, l.name)) || null; };
+const lineFor = (lines, model) => { const id = idOf(model); return lines.find(l => holds(id, l.name)) || null; };
 // The person's own lines of a text: what is no line of the default tables, and no comment. The Prices editor saves these.
 export const ownLines = text => String(text || '').split('\n').filter(l => LINE.test(l) && !KNOWN.has(flat(l))).map(l => l.trim()).join('\n');
 // Whether a service is spoken to in Anthropic's format, which reads its cache at a tenth of the input price by default and
@@ -160,15 +167,15 @@ export function replyCost(m, own = '', listed = null) {
   for (const p of parts) { const v = knownCost(p.prov, p.model, p.u, own, listed); if (v == null) return null; sum += v; }
   return sum;
 }
-// Whether the price of a reply is an estimate: a part of it priced by the family of its model, or a request of a model
-// that costs more for a long prompt that was that long (usage.top).
-export function roughCost(m, own = '', listed = null) {
-  return (partsOf(m) || []).some(p => {
-    if (priceOf(p.prov, p.model, own, listed)[2] === 'family') return true;
-    const limit = longPrompt(p.model);
-    return !!limit && count(p.u.top) > limit;
-  });
+// Whether the price of tokens of a model is an estimate: it is priced by the family of the model, or the model costs more
+// for a long prompt and a request was that long (u.top).
+function rough(prov, model, u, own, listed) {
+  if (priceOf(prov, model, own, listed)[2] === 'family') return true;
+  const limit = longPrompt(model);
+  return !!limit && count(u && u.top) > limit;
 }
+// Whether the price of a reply is an estimate: one of its parts is.
+export const roughCost = (m, own = '', listed = null) => (partsOf(m) || []).some(p => rough(p.prov, p.model, p.u, own, listed));
 // Every message of a chat, also those of its versions that are not shown (an earlier answer, the conversation after an
 // earlier form of an edited question), each once.
 function eachMessage(list, visit) {
@@ -178,21 +185,24 @@ function eachMessage(list, visit) {
     if (Array.isArray(m.versions)) m.versions.forEach((tail, k) => { if (k !== m.vi) eachMessage(tail, visit); });
   }
 }
-// What a chat cost so far, in dollars: every reply of every version, every answer of another model to compare with
-// (features/compare.js keeps what each asked), and the request that named the chat (chat/send.js nameChat). What has no
-// known price, and the replies of scheduled tasks, are left out.
-export function chatCost(chat, own = '', listed = null) {
-  let sum = 0;
-  const add = v => { if (v != null) sum += v; };
+// What a chat cost so far, in dollars (sum), and whether that is an estimate (rough: a part of it is): every reply of
+// every version, every answer of another model to compare with (features/compare.js keeps what each asked), and the
+// request that named the chat (chat/send.js nameChat). What has no known price, the replies of scheduled tasks and the
+// messages a branch copied from the chat it came from (chat/versions.js branchOf marks them: they were paid for there)
+// are left out.
+export function chatTotal(chat, own = '', listed = null) {
+  let sum = 0, est = false;
+  const add = (prov, model, u) => { const v = knownCost(prov, model, u, own, listed); if (v == null) return; sum += v; est = est || rough(prov, model, u, own, listed); };
   eachMessage(chat && chat.messages, m => {
-    if (m.role !== 'assistant' || m.task) return;
-    for (const p of partsOf(m, true) || []) add(knownCost(p.prov, p.model, p.u, own, listed));
-    for (const c of Array.isArray(m.compare) ? m.compare : []) if (c && used(c.usage)) add(knownCost(c.prov, c.model, c.usage, own, listed));
+    if (m.role !== 'assistant' || m.task || m.copied) return;
+    for (const p of partsOf(m, true) || []) add(p.prov, p.model, p.u);
+    for (const c of Array.isArray(m.compare) ? m.compare : []) if (c && used(c.usage)) add(c.prov, c.model, c.usage);
     const t = m.titleUsage;
-    if (t && used(t)) add(knownCost(t.provider, t.model, t, own, listed));
+    if (t && used(t)) add(t.provider, t.model, t);
   });
-  return sum;
+  return { sum, rough: est };
 }
+export const chatCost = (chat, own = '', listed = null) => chatTotal(chat, own, listed).sum;
 export const money = v => '$' + (v < 0.995 ? v.toFixed(v < 0.1 ? 3 : 2) : v < 100 ? v.toFixed(2) : Math.round(v));
 // A price as the line under a reply and the menu of a chat say it: under $0.001 as that, an estimate with "about".
 export const priceText = (v, rough = false) => v < 0.001 ? 'under $0.001' : (rough ? 'about ' : '') + money(v);

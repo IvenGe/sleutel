@@ -33,6 +33,8 @@ test('a Claude model is priced by its version first, then by its family', async 
   assert.deepEqual(p('claude-fable-5-20260601'), [10, 50], 'a dated id of Fable 5, not Fable 5.2');
   assert.deepEqual(p('claude-mythos-5-2'), [8, 40]);
   assert.deepEqual(p('claude-mythos-5-1'), [10, 50]);
+  assert.deepEqual(p('claude-opus-5-6'), [4, 20], 'Opus 5.6 at the price of Opus 5.5, as the table lists it');
+  assert.deepEqual(p('claude-sonnet-5-6'), [2, 10], 'Sonnet 5.6 at the price of Sonnet 5.5, as the table lists it');
   assert.deepEqual(p('claude-sonnet-5-5'), [2, 10]);
   assert.deepEqual(p('claude-sonnet-5'), [2, 10]);
   assert.deepEqual(p('claude-sonnet-4-6'), [3, 15]);
@@ -43,11 +45,13 @@ test('a Claude model is priced by its version first, then by its family', async 
   assert.equal(priceOf('anthropic', 'claude-sonnet-5')[3], 0.2);
   assert.equal(priceOf('anthropic', 'claude-fable-5-2')[3], 0.2);
   assert.deepEqual(priceOf('anthropic', 'claude-opus-5-5'), [4, 20, 'default', 0.2]);
+  assert.deepEqual(priceOf('anthropic', 'claude-opus-5-6'), [4, 20, 'default', 0.2], 'a line of its own: no estimate');
+  assert.deepEqual(priceOf('anthropic', 'claude-sonnet-5-6'), [2, 10, 'default', 0.1]);
   // A version without a line of its own is priced by its family, and says it is an estimate.
   assert.deepEqual(priceOf('anthropic', 'claude-sonnet-9'), [3, 15, 'family', 0.3]);
-  assert.deepEqual(p('claude-opus-5-6'), [5, 25], 'Opus 5.6 has no line: the family line of Opus, not the line of Opus 5');
-  assert.equal(priceOf('anthropic', 'claude-opus-5-6')[2], 'family');
-  assert.deepEqual(p('claude-sonnet-5-6'), [3, 15], 'Sonnet 5.6 has no line: the family line of Sonnet, not the line of Sonnet 5');
+  assert.deepEqual(p('claude-opus-5-7'), [5, 25], 'Opus 5.7 has no line: the family line of Opus, not the line of Opus 5');
+  assert.equal(priceOf('anthropic', 'claude-opus-5-7')[2], 'family');
+  assert.deepEqual(p('claude-sonnet-5-7'), [3, 15], 'Sonnet 5.7 has no line: the family line of Sonnet, not the line of Sonnet 5');
   // The lines of the other services stay as they were.
   assert.deepEqual(priceOf('gemini', 'gemini-3.8-flash'), [0.83, 4.13, 'default', 0.83]);
   assert.deepEqual(priceOf('openai', 'gpt-6-sol').slice(0, 3), [1.25, 10, 'default']);
@@ -71,6 +75,28 @@ test('the lines a person wrote win, but a copy of an old default table does not 
   assert.equal(ownLines([OLD_DEFAULT, PRICE_DEFAULT, 'kimi = 0.3 / 9', '# a note'].join('\n')), 'kimi = 0.3 / 9');
   assert.equal(ownLines(`  claude-opus-5-5 =  4 / 20 / 0.2 \n${PRICE_DEFAULT}`), '', 'a default line with other spaces');
   assert.equal(ownLines(''), '');
+});
+
+// OpenRouter writes the versions of Claude with a dot (anthropic/claude-opus-5.5): such an id takes the line of its
+// version, as claude-opus-5-5 does, when the list of the service gives no price for it, and not the line of Opus 5.
+test('a Claude id with a dot in its version takes the line of that version', async () => {
+  const { priceOf, longPrompt, roughCost } = await load();
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5.5'), [4, 20, 'default', 0.2]);
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-haiku-5.5'), [0.1, 0.5, 'default', 0.01]);
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-sonnet-5.6').slice(0, 3), [2, 10, 'default']);
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5.7').slice(0, 3), [5, 25, 'family'], 'a version without a line: its family, as an estimate');
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5').slice(0, 3), [5, 25, 'default']);
+  assert.equal(longPrompt('anthropic/claude-haiku-5.5'), 1e5, 'Claude Haiku 5.5 costs more for a long prompt there too');
+  assert.equal(roughCost(r({ provider: 'openrouter', model: 'anthropic/claude-haiku-5.5', usage: { in: 2e5, out: 5, top: 2e5 } })), true);
+  // A line of the person's names the id as the service writes it, or as Anthropic does: both count.
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5.5', 'anthropic/claude-opus-5.5 = 3 / 15').slice(0, 3), [3, 15, 'yours']);
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5.5', 'claude-opus-5-5 = 3 / 15').slice(0, 3), [3, 15, 'yours']);
+  assert.deepEqual(priceOf('anthropic', 'claude-opus-5-5', 'claude-opus-5.5 = 3 / 15').slice(0, 3), [3, 15, 'yours']);
+  // The price the service lists still wins over the default lines, and the dots of other services stay as they are.
+  const listed = { openrouter: [{ id: 'anthropic/claude-opus-5.5', price: [4.5, 22] }] };
+  assert.deepEqual(priceOf('openrouter', 'anthropic/claude-opus-5.5', '', listed).slice(0, 3), [4.5, 22, 'listed']);
+  assert.deepEqual(priceOf('openai', 'gpt-5.1', 'gpt-5 = 1 / 8').slice(0, 3), [1, 8, 'yours']);
+  assert.deepEqual(priceOf('gemini', 'gemini-3.8-flash').slice(0, 3), [0.83, 4.13, 'default']);
 });
 
 test('cached input: the third number, else a tenth of the input at Anthropic and the input price elsewhere', async () => {
@@ -130,10 +156,11 @@ test('what a reply cost: its own tokens and those of its agents, by model', asyn
   near(replyCost(r({ usage: { in: 1e6, cr: 9e5, out: 0 } })), (1e5 * 2 + 9e5 * 0.2) / 1e6, 'cached');
   // An estimate: a version priced by its family, or Claude Haiku 5.5 with a request over 100K tokens (dearer there).
   assert.equal(roughCost(r({ usage: M })), false);
-  assert.equal(roughCost(r({ model: 'claude-opus-5-6', usage: M })), true, 'priced by its family');
+  assert.equal(roughCost(r({ model: 'claude-opus-5-7', usage: M })), true, 'priced by its family');
+  assert.equal(roughCost(r({ model: 'claude-opus-5-6', usage: M })), false, 'Opus 5.6 has a line of its own');
   assert.equal(roughCost(r({ model: 'claude-haiku-5-5', usage: { in: 3e5, out: 5 } })), false, 'three requests of 100K');
   assert.equal(roughCost(r({ model: 'claude-haiku-5-5', usage: { in: 3e5, out: 5, top: 150000 } })), true, 'one request over 100K');
-  assert.equal(roughCost(r({ usage: M, agents: { n: 1, in: 1, out: 1, by: { 'anthropic::claude-sonnet-5-6': { in: 1, out: 1, n: 1 } } } })), true, 'an agent priced by its family');
+  assert.equal(roughCost(r({ usage: M, agents: { n: 1, in: 1, out: 1, by: { 'anthropic::claude-sonnet-5-7': { in: 1, out: 1, n: 1 } } } })), true, 'an agent priced by its family');
 });
 
 test('what a chat cost: every version, every answer of another model, and its name', async () => {
@@ -149,6 +176,32 @@ test('what a chat cost: every version, every answer of another model, and its na
   near(chatCost({ id: 'c3', messages: [] }), 0, 'nothing');
   // A reply of before with agents that were not counted by model: its own tokens count, its agents cannot.
   near(chatCost({ id: 'c4', messages: [q('One'), r({ usage: M, agents: { n: 3, in: 30, out: 15 } })] }), 12, 'agents of before');
+  // A branch: the messages it copied were paid for in the chat it came from (chat/versions.js branchOf marks them), so
+  // only what it asked itself counts, also in an earlier answer of a copied question.
+  const copied = { ...r({ usage: M, titleUsage: { provider: 'anthropic', model: 'claude-haiku-5-5', in: 1e6, out: 0 } }), copied: true };
+  const branch = { id: 'b1', branchOf: 'c1', messages: [{ ...q('One'), copied: true }, copied, q('Two'), r({ usage: { in: 1e6, out: 0 } })] };
+  near(chatCost(branch), 2, 'only the reply asked in the branch');
+  near(chatCost({ id: 'b2', messages: [{ ...q('One'), copied: true }, copied] }), 0, 'a branch that asked nothing');
+  const retried = { ...r({ usage: { in: 1e6, out: 0 } }), versions: [[copied], [r({ usage: { in: 1e6, out: 0 } })]], vi: 1 };
+  near(chatCost({ id: 'b3', messages: [{ ...q('One'), copied: true }, retried] }), 2, 'Retry of a copied reply: the new version counts, the copy not');
+});
+
+test('what a chat cost, and whether that is an estimate', async () => {
+  const { chatTotal, chatCost } = await load();
+  const exact = { id: 'c1', messages: [q('One'), r({ usage: M })] };
+  assert.deepEqual(chatTotal(exact), { sum: 12, rough: false });
+  assert.equal(chatCost(exact), 12);
+  // A reply priced by the family of its model, an agent so priced, an answer to compare with, a hidden version, or a
+  // request of Claude Haiku 5.5 over 100K tokens: the total is an estimate.
+  const family = r({ model: 'claude-opus-5-7', usage: M });
+  assert.equal(chatTotal({ id: 'c2', messages: [q('One'), r({ usage: M }), q('Two'), family] }).rough, true, 'a reply');
+  assert.equal(chatTotal({ id: 'c3', messages: [q('One'), r({ usage: M, agents: { n: 1, in: 1, out: 1, by: { 'anthropic::claude-sonnet-5-7': { in: 1, out: 1, n: 1 } } } })] }).rough, true, 'an agent');
+  assert.equal(chatTotal({ id: 'c4', messages: [q('One'), r({ usage: M, compare: [{ id: 'k', prov: 'anthropic', model: 'claude-sonnet-9', text: 'x', usage: M }] })] }).rough, true, 'an answer to compare with');
+  assert.equal(chatTotal({ id: 'c5', messages: [q('One'), { ...r({ usage: M }), versions: [[family], [r({ usage: M })]], vi: 1 }] }).rough, true, 'a hidden version');
+  assert.equal(chatTotal({ id: 'c6', messages: [q('One'), r({ model: 'claude-haiku-5-5', usage: { in: 2e5, out: 5, top: 2e5 } })] }).rough, true, 'a long prompt');
+  // What is left out of the total does not make it an estimate: a reply of a scheduled task, a copy in a branch, a guess.
+  assert.equal(chatTotal({ id: 'c7', messages: [q('One'), r({ usage: M }), q('Two'), { ...family, task: 't1' }, q('Three'), { ...family, copied: true }] }).rough, false);
+  assert.deepEqual(chatTotal({ id: 'c8', messages: [] }), { sum: 0, rough: false });
 });
 
 test('which models cost more for a long prompt', async () => {

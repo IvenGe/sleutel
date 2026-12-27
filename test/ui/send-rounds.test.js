@@ -530,6 +530,66 @@ test('over the budget, Send asks first, once a day', async () => {
   } finally { await ui.sl(() => { window.__sl.S.spend = { days: {}, budget: 0 }; window.__sl.saveSettings(); }); }
 });
 
+// A branch starts with copies of the messages of its chat, which were paid for there: what the branch cost so far is
+// only what it asked itself. The line under a copied reply still says what that reply cost.
+test('a branch has cost nothing until it asks something itself', async () => {
+  app.model.script(q => q.stream ? { text: 'Dear.', usage: { in: 1000000, out: 100000 } } : null);
+  const n = await go(ANTHROPIC, {}, 'say: Dear.');
+  await ended(n);
+  const first = await ui.sl(() => window.__sl.current().id);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$3.00 so far']);
+  const last = shown().last(); await last.hover();
+  await last.getByRole('button', { name: 'Branch from here' }).first().click();
+  await page.waitForFunction(id => window.__sl.current() && window.__sl.current().id !== id && window.__sl.current().branchOf === id, first, { timeout: 10000 });
+  const lines = await menuLines();
+  assert.equal(costLine(lines), null, JSON.stringify(lines));
+  assert.match(await shown().last().locator('.usage').innerText(), / · \$3\.00$/);
+  // A question of its own: that reply counts, the copy not.
+  app.model.script(q => q.stream ? { text: 'Cheaper.', usage: { in: 1000000, out: 0 } } : null);
+  await ui.say('say: Cheaper.'); await ended(2);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$2.00 so far']);
+  // The chat it came from still counts its own reply.
+  await ui.sl(id => window.__sl.openChat(id), first);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$3.00 so far']);
+});
+
+// The chat is named after its first reply in a request of its own, which may still be on its way when Retry is chosen:
+// what the name took stays in what the chat cost, with the first reply, now a version of it.
+test('Retry while the chat is being named keeps what the name cost', async () => {
+  await set({ autoTitle: true });
+  app.model.script(q => q.stream ? { text: 'Dear.', usage: { in: 1000000, out: 0 } } : q.body.model === 'claude-haiku-5-5' ? { text: 'Slow title', usage: { in: 1000000, out: 0 } } : null);
+  let release; const gate = new Promise(r => { release = r; });
+  const naming = async route => { const b = route.request().postDataJSON() || {}; if (!b.stream && b.model === 'claude-haiku-5-5') await gate; return route.fallback(); };
+  await page.route(/\/messages$/, naming);
+  try {
+    const n = await go(ANTHROPIC, {}, 'say: Dear.');
+    await ended(n);
+    const last = shown().last(); await last.hover(); await last.getByRole('button', { name: 'Retry', exact: true }).click();
+    await ended(n);
+    release();
+    await page.waitForFunction(() => window.__sl.current().title === 'Slow title', null, { timeout: 10000 });
+    // Two replies of $2.00 and the name, a million tokens of Claude Haiku 5.5 at $0.10.
+    assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$4.10 so far']);
+  } finally { release(); await page.unroute(/\/messages$/, naming); }
+});
+
+// When a part of what the chat cost is an estimate (a version of Claude without a price of its own, priced by its
+// family), the menu says "about", as the line under that reply does.
+test('the chat menu says about when a part of the total is an estimate', async () => {
+  await ui.use(...ANTHROPIC);
+  await ui.sl(() => {
+    const sl = window.__sl, q = text => ({ role: 'user', content: [{ type: 'text', text }] });
+    const r = (model, usage) => ({ role: 'assistant', provider: 'anthropic', model, content: [{ type: 'text', text: 'Done.' }], usage });
+    const chat = { id: 'rough-total', title: 'Estimate', pinned: false, createdAt: Date.now(), updatedAt: Date.now(),
+      messages: [q('One'), r('claude-sonnet-5', { in: 1000000, out: 0 }), q('Two'), r('claude-sonnet-9', { in: 1000000, out: 0 })] };
+    sl.app.chats = sl.app.chats.filter(c => c.id !== chat.id); sl.app.chats.push(chat); sl.saveChats(); sl.openChat(chat.id);
+  });
+  assert.match(await shown().last().locator('.usage').innerText(), / · about \$3\.00$/);
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', 'about $5.00 so far']);
+  await ui.sl(() => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'rough-total'); c.messages.splice(2); sl.saveChats(); sl.renderAll(); });
+  assert.deepEqual(costLine(await menuLines()), ['Cost of this chat', '$2.00 so far'], 'nothing priced as an estimate');
+});
+
 // Extreme saving: the local model writes notes on the earlier conversation, and brings them up to date as it grows. Notes
 // that hold a question which was edited away are never sent: they are made anew from the conversation as it is now.
 const ROUTE = { text: '{"model":"claude-sonnet-5","web":false,"reason":"a long text"}' };

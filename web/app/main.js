@@ -249,8 +249,9 @@ setReplyAfter([comparePart]);                   // after the row of buttons unde
 // the names the local model found (with what it read of what goes along with the messages), and its computers with the
 // main one in envId, which older pages read, and when each was switched (their sandboxes are new: the branch is a chat
 // of its own); the copied
-// messages lose the answers of Compare models.
-setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen', 'computers', 'envId', 'computersAt'], drop: ['compare'] });
+// messages lose the answers of Compare models and what the name of the first chat took, and are marked as copies: they
+// were paid for in the chat they came from (core/prices.js chatCost leaves them out of what the branch cost).
+setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen', 'computers', 'envId', 'computersAt'], drop: ['compare', 'titleUsage'], mark: ['copied'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setWelcome({ starters: [filesEntry, projectEntry, computerEntry], sandbox: sbxLoad });     // the welcome of an account without chats: what it starts with
 setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, shareEntries, downloadEntries, maskPanelEntry, costEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
