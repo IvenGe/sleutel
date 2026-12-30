@@ -1088,3 +1088,24 @@ test('two unlabelled uploads that overlap both become proposals, though each ope
   assert.deepEqual(proposals(files).map(p => [p.kind, p.id]), [['chat', 'chat-of-the-phone'], ['del', 'chat-old'], ['chat', 'chat-of-the-laptop']]);
   assert.deepEqual(files.disk.get(INDEX), { rev: 1000, chats: { 'chat-old': 1000 }, deleted: {} });
 });
+
+// The owner of the site (OWNER_EMAIL, lib/owner.js) is told so by /me, and nobody else: every other answer stays exactly
+// as it was, without an owner key. The check is the one server.js builds from the settings (config.js trims OWNER_EMAIL
+// and puts it in lower case; the address of a sign-in comes in lower case and is never trimmed).
+test('/me says owner only to the owner', async () => {
+  const readConfig = require('../../lib/config'), { ownerCheck } = require('../../lib/owner');
+  const checkOf = env => ownerCheck(readConfig({ DEV_EMAIL: 'dev@example.test', ...env }).ownerEmail);
+  const me = async (isOwner, email) => { const { storage, account } = setup(isOwner ? { isOwner } : {}); return (await call(storage, 'GET', '/me', { account: account(), email })).body; };
+  const plain = email => ({ email, sync: 1, maxChat: null, maxBody: null, lock: '', trash: { plain: 0 } });
+  const set = checkOf({ OWNER_EMAIL: ' Owner@Example.Test ' });
+  assert.deepEqual(await me(set, 'owner@example.test'), { ...plain('owner@example.test'), owner: true });
+  assert.deepEqual(await me(set, 'bob@example.test'), plain('bob@example.test'), 'no owner key for anyone else');
+  assert.deepEqual(await me(set, ' owner@example.test'), plain(' owner@example.test'), 'an address with a space around it is another account');
+  for (const email of ['owner@example.test', 'bob@example.test']) {
+    assert.deepEqual(await me(checkOf({}), email), plain(email), 'without OWNER_EMAIL nobody is the owner');
+    assert.deepEqual(await me(null, email), plain(email), 'a storage given no check names nobody');
+  }
+  // Under DEV_EMAIL every request is the dev: the owner only when OWNER_EMAIL names that same address.
+  assert.deepEqual(await me(checkOf({ OWNER_EMAIL: 'owner@example.test' }), 'dev@example.test'), plain('dev@example.test'));
+  assert.deepEqual(await me(checkOf({ DEV_EMAIL: 'Owner@Example.Test', OWNER_EMAIL: 'owner@example.test' }), 'owner@example.test'), { ...plain('owner@example.test'), owner: true });
+});

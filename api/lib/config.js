@@ -28,6 +28,17 @@ function siteLimit(v) {
   return Math.min(Number.MAX_SAFE_INTEGER, Number(m[1]) * 1e6 + Number((m[2] || '').padEnd(2, '0')) * 1e4);
 }
 
+// OWNER_EMAIL: the one address that sees the people of the site and a check of the server (lib/owner.js), trimmed and in
+// lower case as the sign-in gives addresses; null for no owner (not set or empty). A value that is not one address would
+// name nobody, or someone else (a list, a typo): the server refuses to start, and the value is not repeated, as it is an
+// address and the log is read by more than the owner.
+function ownerEmail(v) {
+  const t = String(v == null ? '' : v).trim().toLowerCase();
+  if (!t) return null;
+  if (!/^[^\s@,;]+@[^\s@,;]+$/.test(t)) throw new Error('OWNER_EMAIL is one e-mail address, as owner@example.test, or empty for no owner.');
+  return t;
+}
+
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
   // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
@@ -54,6 +65,8 @@ module.exports = function readConfig(env) {
     // What each person may spend a month on the key of the site, in micro-dollars (null: no limit), and the file that
     // gives some addresses a limit of their own (SITE_ANTHROPIC_LIMITS_FILE, '' for none; install.sh mounts /owner/limits).
     siteLimit: siteLimit(env.SITE_ANTHROPIC_LIMIT), limitsFile: env.SITE_ANTHROPIC_LIMITS_FILE || '',
+    // The owner of the site (OWNER_EMAIL, null for none), who alone gets GET /owner/people and /owner/health.
+    ownerEmail: ownerEmail(env.OWNER_EMAIL),
     scheduler: !env.NO_SCHEDULER,
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },

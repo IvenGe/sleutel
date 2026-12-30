@@ -37,6 +37,7 @@ const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
 const createTrash = require('./lib/trash');
 const createPaired = require('./lib/paired');
+const { createOwner, ownerCheck } = require('./lib/owner');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -66,9 +67,10 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // chat over MAX_CHAT_MB it sends is skipped and logged. A pull of the page of Release 1 says when this process started,
 // and comes in pages of PAGE_MB (config.sync.page). GET /me tells the page the largest body (MAX_BODY_MB) and chat. A
 // trash entry removed for good (the plain ones, when the lock is turned on) no longer keeps the files of its chat:
-// they are settled as after a delete (chat-files.js: what is due goes, the rest at its time).
+// they are settled as after a delete (chat-files.js: what is due goes, the rest at its time). /me tells the owner of the
+// site (OWNER_EMAIL) that they are, and nobody else.
 const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
-  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id) });
+  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id), isOwner: ownerCheck(config.ownerEmail) });
 // The trash of deleted chats, for the page's Trash: listed, fetched to restore one, deleted for good (/api/v2/trash, served
 // to every account although version 2 is not: SYNC-DESIGN 3.4, design gap a). What was deleted TRASH_DAYS ago goes, and
 // past TRASH_MAX_MB the oldest (config.trash); the files of a chat whose entry went are settled as after its delete.
@@ -106,6 +108,19 @@ const clientVersion = (() => {
 const paired = createPaired({ dataDir: config.dataDir, files, mayEnter: auth.mayEnter, record: audit.record, now, random: n => crypto.randomBytes(n), log,
   later: (fn, ms) => setTimeout(fn, ms), cancelLater: t => clearTimeout(t), clientVersion,
   limits: createPaired.limitsOf(createLimiter, now) });
+// The owner of the site (OWNER_EMAIL): the people, with what each spent on the site's Claude key this month, and a check
+// of the server (lib/owner.js), for the owner alone. It asks the runner what runs for each account as sandbox.js asks it
+// (with the runner's token), and waits five seconds at most: a runner that does not answer leaves the counts out.
+const runnerStatus = config.runnerUrl ? async folder => {
+  try {
+    const r = await webFetch(config.runnerUrl + '/status', { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': config.runnerToken },
+      body: JSON.stringify({ owner: folder }), signal: AbortSignal.timeout(5000) });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+} : null;
+const owner = createOwner({ ownerEmail: config.ownerEmail, dirs: accounts.dirs, emailOf: accounts.emailOf, metaOf: accounts.metaOf, ledger, limitOf: limits.limitOf,
+  siteKey: !!config.siteKeys.anthropic, siteLimit: config.siteLimit, limitsInfo: () => ({ ...limits.info(), badLines: limits.badLines() }), runnerStatus,
+  dataDir: config.dataDir, statfs: dir => fs.promises.statfs(dir), minFree: config.files.minFree, started, clientVersion, now, log });
 
 // The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
 // collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the
@@ -121,7 +136,7 @@ if (!collect) log('the garbage of large bodies is left to the collector of garba
 
 // Every part brings its own routes. A new part is one more name in this list.
 const router = createRouter();
-for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles, paired]) for (const route of part.routes) router.add(...route);
+for (const part of [auth, storage, trash, kb, pages, tasks, spend, shares, audit, sandbox, chatFiles, paired, owner]) for (const route of part.routes) router.add(...route);
 // What is answered without signing in is decided here, in plain sight: the pages of shared chats, and the requests of
 // paired devices (/api/client/, each signed by the device's own key), nothing else.
 const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBody: createBodyReader(config.maxBody, { collect }), findRoute: router.find, publicPages: [shares.publicPage],
@@ -129,12 +144,10 @@ const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBo
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
 // 60), and 30 lists of models, which the page asks for when it loads. Each message is counted by the meter. What the
-// road last heard of Anthropic (a 2xx, an error of key, limit or load, no connection) is kept here with its moment,
-// for a check of the server: never a body, a header or the key.
-const road = { lastOk: null, lastError: null };
-const seen = e => { if (e.ok) road.lastOk = now(); else road.lastError = { at: now(), ...(e.status ? { status: e.status } : { reason: e.reason }) }; };
+// road last heard of Anthropic (a 2xx, an error of key, limit or load, no connection) goes to the owner's check of the
+// server with its moment (owner.seen): never a body, a header or the key.
 const claude = createClaudeRoute({ http, https, key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
-  allowed: createLimiter({ max: config.anthropicPerMinute, now }), listings: createLimiter({ max: 30, now }), meter, seen });
+  allowed: createLimiter({ max: config.anthropicPerMinute, now }), listings: createLimiter({ max: 30, now }), meter, seen: owner.seen });
 for (const route of claude.routes) router.add(...route);
 
 // Links of chats that were deleted while a delete did not take its links along yet (older servers) are taken back
@@ -160,7 +173,8 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
   process.exit(0);
 });
 http.createServer(listener(handle, log)).listen(config.port, () => {
-  console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
+  // The owner is said to be set, never by their address: the log is read by more than the owner.
+  console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}${config.ownerEmail ? '; an owner is set (OWNER_EMAIL)' : ''}`);
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour. In the same
   // hour, paired devices unseen for 180 days are unpaired (paired.sweep).
   chatFiles.sweep().catch(e => log(e));

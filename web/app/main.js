@@ -60,6 +60,7 @@ import { researchEntry, toolsNote, webPill, webSearchEntry, webToolsSettings } f
 import { compareCommand, compareEntry, comparePill, compareSettings } from './features/compare.js';
 import './features/python.js';
 import { costEntry, costsCommand, costsSettings } from './features/costs.js';
+import { isOwner, ownerSettings } from './features/owner.js';
 import { tasksCommand, tasksSettings } from './features/tasks.js';
 import { shareCommand, sharesSettings } from './features/shares.js';
 import './sandbox/envs.js';
@@ -203,7 +204,9 @@ setSettingsPages([
       ['On the server', 'ss-storServer', () => !!SYNC.account()]], parts: [storageSettings] }] },
   { id: 'account', group: DATA, label: 'Account', icon: I.globe, desc: 'E-mail, sync, sign out', when: () => SYNC.on(),
     intro: 'Your account and sync between devices.',
-    sections: [{ heading: 'Account', parts: ['acctField'] }] },
+    sections: [{ heading: 'Account', parts: ['acctField'] },
+      // For the owner of the site only (OWNER_EMAIL): the people and a check of the server, a box of its own.
+      { heading: null, titles: [['People', 'ss-ownerPeople', isOwner], ['Server check', 'ss-ownerHealth', isOwner]], parts: [ownerSettings], when: isOwner }] },
 ]);
 // What is painted again when another chat is opened or the open one changes, in this order.
 setPainters([dropPrivate, renderList, renderThread, renderChips, renderModes, syncSend, paintPrivate, paintPlan, paintCanvas]);

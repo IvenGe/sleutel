@@ -11,7 +11,7 @@ test('with only DEV_EMAIL set, everything else has its default (a body: 40 MB at
   assert.deepEqual(readConfig({ DEV_EMAIL: 'Dev@Example.com' }), {
     port: 8787, dataDir: '/data', team: '', auds: [], allowed: [], devEmail: 'dev@example.com', runnerUrl: '', runnerToken: '', maxBody: 40 * 1024 * 1024,
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
-    siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, siteLimit: null, limitsFile: '', scheduler: true,
+    siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, siteLimit: null, limitsFile: '', ownerEmail: null, scheduler: true,
     files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY },
     sync: { old: 'auto', maxChat: 32 * MB, maxProposals: 256 * MB, page: 16 * MB }, trash: { days: 60, maxBytes: 1024 * MB } });
 });
@@ -19,13 +19,13 @@ test('with only DEV_EMAIL set, everything else has its default (a body: 40 MB at
 test('every variable is read', () => {
   const c = readConfig({ PORT: '9000', DATA_DIR: '/srv/sleutel', CF_TEAM_DOMAIN: 'https://team.example.com//', CF_ACCESS_AUD: ' aud-1, aud-2 ,,', ALLOWED_EMAILS: 'Ann@Example.com , bob@example.com',
     RUNNER_URL: 'http://runner:8790/', RUNNER_TOKEN: 'secret', MAX_BODY_MB: '5', BASE_ANTHROPIC: 'http://mock/anthropic/v1', BASE_OPENAI: 'http://mock/openai/v1', BASE_DEEPSEEK: 'http://mock/deepseek',
-    SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', SITE_ANTHROPIC_LIMIT: '20', SITE_ANTHROPIC_LIMITS_FILE: '/owner/limits', NO_SCHEDULER: '1',
+    SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', SITE_ANTHROPIC_LIMIT: '20', SITE_ANTHROPIC_LIMITS_FILE: '/owner/limits', OWNER_EMAIL: ' Owner@Example.Test ', NO_SCHEDULER: '1',
     FILES_MAX_MB: '100', FILES_PART_MB: '4', FILES_QUOTA_MB: '500', FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0', SYNC_OLD: 'closed', MAX_CHAT_MB: '10', PROPOSALS_MAX_MB: '64', PAGE_MB: '4',
     TRASH_DAYS: '30', TRASH_MAX_MB: '500' });
   assert.deepEqual(c, {
     port: 9000, dataDir: '/srv/sleutel', team: 'https://team.example.com', auds: ['aud-1', 'aud-2'], allowed: ['ann@example.com', 'bob@example.com'], devEmail: '',
     runnerUrl: 'http://runner:8790', runnerToken: 'secret', maxBody: 5 * 1024 * 1024,
-    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, siteLimit: 20e6, limitsFile: '/owner/limits', scheduler: false,
+    bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, siteLimit: 20e6, limitsFile: '/owner/limits', ownerEmail: 'owner@example.test', scheduler: false,
     files: { maxFile: 100 * MB, part: 4 * MB, quota: 500 * MB, minFree: 0, graceMs: 0 }, sync: { old: 'closed', maxChat: 10 * MB, maxProposals: 64 * MB, page: 4 * MB },
     trash: { days: 30, maxBytes: 500 * MB } });
 });
@@ -34,7 +34,7 @@ test('only these variables are looked at', () => {
   const seen = new Set();
   readConfig(new Proxy({ DEV_EMAIL: 'dev@example.com' }, { get(target, name) { seen.add(name); return target[name]; } }));
   assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL',
-    'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'MAX_CHAT_MB', 'NO_SCHEDULER',
+    'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'MAX_CHAT_MB', 'NO_SCHEDULER', 'OWNER_EMAIL',
     'PAGE_MB', 'PORT', 'PROPOSALS_MAX_MB', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_LIMIT', 'SITE_ANTHROPIC_LIMITS_FILE', 'SITE_ANTHROPIC_PER_MINUTE', 'SYNC_OLD', 'TRASH_DAYS', 'TRASH_MAX_MB']);
 });
 
@@ -114,4 +114,19 @@ test('SITE_ANTHROPIC_LIMIT is dollars a month per person, empty for none, and an
 test('the file of limits is named by SITE_ANTHROPIC_LIMITS_FILE', () => {
   const file = v => readConfig({ DEV_EMAIL: 'd@example.com', SITE_ANTHROPIC_LIMITS_FILE: v }).limitsFile;
   assert.deepEqual([undefined, '', '/owner/limits'].map(file), ['', '', '/owner/limits']);
+});
+
+// The owner of the site (lib/owner.js): the one address that sees the people and a check of the server. Trimmed and in
+// lower case here, as the sign-in gives addresses; empty is no owner. Anything that is not one address would name nobody,
+// or someone else, so the server refuses to start; the line it says does not repeat the value, which is an address.
+test('OWNER_EMAIL names the owner, trimmed and in lower case; empty is no owner; anything but one address stops the start, without saying it', () => {
+  const owner = v => readConfig({ DEV_EMAIL: 'd@example.com', OWNER_EMAIL: v }).ownerEmail;
+  assert.deepEqual([undefined, '', '  '].map(owner), [null, null, null]);
+  assert.deepEqual(['owner@example.test', ' Owner@Example.Test ', 'OWNER@EXAMPLE.TEST\t', 'first.last+site@sub.example.test'].map(owner),
+    ['owner@example.test', 'owner@example.test', 'owner@example.test', 'first.last+site@sub.example.test']);
+  const why = { message: 'OWNER_EMAIL is one e-mail address, as owner@example.test, or empty for no owner.' };
+  for (const v of ['someone', 'someone@', '@elsewhere.test', 'one@example.test, two@example.test', 'one@example.test;two@example.test', 'one@exa mple.test', 'a@b@c', 'one example.test']) {
+    assert.throws(() => owner(v), why, v);
+    try { owner(v); } catch (e) { assert.ok(!e.message.includes(v.trim()), 'the value is not repeated: ' + v); }
+  }
 });

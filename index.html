@@ -1679,6 +1679,14 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .filter-chip[data-key="filter:clear"]{border-color:transparent;text-decoration:underline;text-underline-offset:2px}
 @media (forced-colors:active){.filter-chip.is-on{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}}
 @media (pointer:coarse){.filter-chip{height:40px;padding:0 14px;border-radius:20px;font-size:13px} .filter-chip:focus-visible{border-radius:20px}}
+/* ==== owner ==== */
+/* Settings › Account for the owner of the site (features/owner.js): the people, and the checks of the server. A long
+   address breaks rather than widening the dialog; the spend under the name on a phone (the lists of Settings do that);
+   a line that could not be read is muted, as an empty list is. */
+#setOwner .set-list .pn-main b{overflow-wrap:anywhere}
+#setOwner .pn-col{overflow-wrap:anywhere}
+#setOwner .set-row-desc{overflow-wrap:anywhere}
+#settings .owner-failed{margin:10px 0 0;color:var(--muted);font-size:13.5px}
 </style>
 </head>
 <body>
@@ -1965,6 +1973,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 <link rel="modulepreload" href="/app/features/compare.js">
 <link rel="modulepreload" href="/app/features/python.js">
 <link rel="modulepreload" href="/app/features/costs.js">
+<link rel="modulepreload" href="/app/features/owner.js">
 <link rel="modulepreload" href="/app/features/tasks.js">
 <link rel="modulepreload" href="/app/features/task-runs.js">
 <link rel="modulepreload" href="/app/features/shares.js">

@@ -109,7 +109,7 @@ requires a valid Cloudflare Access token. Write requests must also send
 | Route | Purpose |
 |---|---|
 | `GET /api/health` | Health check |
-| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`) |
+| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`); `owner: true` for the owner of the site alone (`OWNER_EMAIL`), and no such key for anyone else |
 | `GET /api/sync`, `POST /api/batch` | Fetch and upload chats: in pages of `PAGE_MB`, each upload and delete on the revision it was made on (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
 | `GET /api/v2/trash`, `POST /api/v2/trash/fetch`, `POST /api/v2/trash/drop` | The trash of deleted chats: the list (newest first), the chats named to restore (one is put back with an upload on its delete's revision), and Delete for good (see [Sync](#sync-of-chats-settings-and-projects)) |
@@ -122,6 +122,8 @@ requires a valid Cloudflare Access token. Write requests must also send
 | `GET /share/:id` | Public shared-chat page (needs a Cloudflare Access *Bypass* rule for `/share` and `/icons`). Its footer says until when the link works. An open is noted for the owner's list as a time and nothing else. From the moment a link ends it answers 410 with a page that says 'This link has ended', and nothing of the chat; 30 days later the address is one that does not exist (404). |
 | `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
 | `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |
+| `GET /api/owner/people` | For the owner of the site only (403 `owner only` for everyone else): this month (`month`) and a row per account, `{ email, createdAt, seenAt, spent, limit, requests, bytes, sandboxes }`: what they spent on the site's Claude key this month and their limit in dollars, the answers counted, the size of their folder (null while it is counted) and the sandboxes the runner says run for them (null when it did not answer in five seconds); see [The owner of the site](#the-owner-of-the-site) |
+| `GET /api/owner/health` | For the owner of the site only (403 for everyone else): a check of the server, `{ at, claude, runner, disk, data, backup, versions }`: the road to Claude (key set, limit, the file of limits, its last answer and its last error), the runner, the free disk, the size of the data, the nightly copy and when the API started; no address, key or path |
 
 Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
 `ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
@@ -134,7 +136,8 @@ server wrote readable under encryption are sent again, sealed, by the next devic
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and
-`SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)), `DATA_DIR`,
+`SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)),
+`OWNER_EMAIL` (the one address that sees the people and a check of the server, see [The owner of the site](#the-owner-of-the-site)), `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
 - `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
@@ -705,6 +708,41 @@ that block wins when both are there. With `SITE_ANTHROPIC_KEY` set the block is 
 browser sends (a hand-made block passes on its cookies, the token of Cloudflare Access among them, unless it
 clears them) and limits the calls per person. At the end of every run the installer says how Claude is included,
 or that it is not.
+
+### The owner of the site
+
+The person who runs the server can see who uses it and whether it is healthy, in *Settings › Account*. Add their
+address to `/etc/sleutel/api.env` and run `bash install.sh`:
+
+```
+OWNER_EMAIL=owner@example.test
+```
+
+One address, without anything around it (it is trimmed and read in lower case); anything else (a list, a typo)
+stops the API from starting, with a line that says so without repeating the value. Without it nobody is the owner. The
+log says that an owner is set, never the address, and no answer of the API holds it but the owner's own list of people.
+
+Whoever Cloudflare Access lets in under that address is the owner: give the application a sign-in method that proves
+the address, such as the one-time PIN to the mailbox, or a provider that gives verified addresses only. An address
+that only looks like it (with a plus part, a dot at its end, a letter of another alphabet that looks the same) is
+another account, and never the owner.
+
+What the owner sees, and nobody else (everyone else gets 403 from `/api/owner/people` and `/api/owner/health`, and
+their page never asks):
+
+- *People*: a row per account on the server: the address, what they spent on the site's Claude key this month (in
+  UTC) and their limit, how much they keep on the server, the day they were last here, and the sandboxes that run for
+  them right now. The sizes are counted at most every ten minutes, in one walk of the data folder that follows no
+  link; the runner is asked for at most five seconds.
+- *Server check*: whether Claude is included and what the road to it last heard (an answer, or Anthropic refusing
+  the key, a limit of its account, an error or no connection), the limit and whether the file of limits can be read
+  (with the numbers of the lines it cannot read), whether the runner answers and what runs, the free space of the data
+  disk (a warning under `FILES_MIN_FREE_MB` and a gigabyte more), the size of the data folder, the nightly copy, and
+  since when the API runs. *Check again* asks once more. Which version of the page runs is said by *General › This app*.
+
+It never shows a key, the settings, the titles or messages of chats, the names of files, the commands that ran in a
+sandbox, the addresses people come from, or a path on the server. Tell the people who use the site that its owner
+sees what they spend on Claude, what they keep on the server and when they were last there.
 
 ### The page
 
