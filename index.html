@@ -1579,8 +1579,9 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 .find-count{flex:none;padding:0 6px;font-size:12.5px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .find-prev svg{transform:rotate(180deg)}
 /* The marks: every match on a ground of the warning amber, the current one in that amber with the ground's own colour as
-   its letters (7.8:1 in dark, 5.4:1 in light; the words on the lighter ground keep their colour, at 7 to 10:1). */
-::highlight(sl-find){background-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+   its letters (7.8:1 in dark, 5.4:1 in light). The words on the lighter ground take the colour of the text, at 7 to
+   10:1: their own colour (code, a comment, a quote) would fall under 4.5:1 there. */
+::highlight(sl-find){background-color:color-mix(in srgb,var(--warn) 30%,transparent);color:var(--text)}
 ::highlight(sl-find-now){background-color:var(--warn);color:var(--bg)}
 /* A browser without the Custom Highlight API: the message of the current match is outlined. */
 .msg.is-find-now{outline:2px solid var(--warn);outline-offset:6px;border-radius:var(--r-m)}

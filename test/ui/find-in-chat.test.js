@@ -491,6 +491,50 @@ test('on a phone the bar is under the title, its buttons 40 px high, a result op
   } finally { await phone.close(); }
 });
 
+// The contrast of the words under a mark, read from a picture of it: the commonest colour is the ground of the mark, and
+// the letters are the colour that stands out most from it (the full colour of a letter's stem, past its soft edges).
+const readsAt = (p, png) => p.evaluate(async b64 => {
+  const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+  const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+  const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, cv.width, cv.height).data, seen = new Map();
+  for (let i = 0; i < d.length; i += 4) { const k = d[i] << 16 | d[i + 1] << 8 | d[i + 2]; seen.set(k, (seen.get(k) || 0) + 1); }
+  const lum = k => [k >> 16, (k >> 8) & 255, k & 255].map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; })
+    .reduce((s, x, i) => s + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const ground = lum([...seen].sort((a, b) => b[1] - a[1])[0][0]);
+  let best = 1;
+  for (const k of seen.keys()) { const l = lum(k); best = Math.max(best, (Math.max(l, ground) + 0.05) / (Math.min(l, ground) + 0.05)); }
+  return Math.round(best * 100) / 100;
+}, png.toString('base64'));
+
+test('every word under a mark reads at 4.5:1 or more in light and dark, also in highlighted code and a quote', async () => {
+  const text = ['> A quoted apple from the old book.', '', `${FENCE}python`, 'fruit = "apple"  # apple', 'def apple(): pass', FENCE].join('\n');
+  await put('Marked colours', [{ role: 'user', content: [{ type: 'text', text: 'Which apple colours?' }] },
+    { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }]);
+  await until('the code coloured', () => page.evaluate(() => !!document.querySelector('#thread .hljs-comment')));
+  const theme = await page.evaluate(() => { const r = document.documentElement; r.dataset.motion = 'reduce'; return r.dataset.theme; });
+  try {
+    await toTop(); await page.focus('#input'); await page.keyboard.press('Control+f'); await page.keyboard.type('apple');
+    await counted('1 of 5');
+    for (const look of ['light', 'dark']) {
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, look); await sleep(200);
+      const marks = await page.evaluate(() => [...CSS.highlights.get('sl-find')].map(r => {
+        const b = r.getBoundingClientRect(), p = r.startContainer.parentElement;
+        return { where: p.closest('blockquote') ? 'quote' : p.className || p.tagName, x: b.x, y: b.y, width: b.width, height: b.height };
+      }));
+      assert.deepEqual(marks.map(m => m.where), ['bubble', 'quote', 'hljs-string', 'hljs-comment', 'hljs-title function_']);
+      for (const m of marks) {
+        const png = await page.screenshot({ clip: { x: Math.ceil(m.x) + 1, y: Math.ceil(m.y) + 1, width: Math.floor(m.width) - 3, height: Math.floor(m.height) - 3 } });
+        const ratio = await readsAt(page, png);
+        assert.ok(ratio >= 4.5, `${look}: the marked word in ${m.where} reads at ${ratio}:1`);
+      }
+    }
+  } finally {
+    await page.evaluate(t => { const r = document.documentElement; r.dataset.theme = t; delete r.dataset.motion; }, theme);
+    await page.focus('.find-bar input'); await page.keyboard.press('Escape');
+  }
+});
+
 test('Ctrl+F in the canvas is the browser’s own find, which looks there', async () => {
   const id = await fresh('walnut');
   await ui.sl(id => {
