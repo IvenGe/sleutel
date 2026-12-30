@@ -16,7 +16,7 @@ import { setSide } from './theme.js';
 // the ring may be read while the modules load, so what comes from ui/ is read only inside the functions below. The
 // listeners at the end are added at load, as in ui/thread.js: core/events.js is no part of the ring.
 
-// More matches than this are not marked: the count says 1,000+, and moving goes round the first thousand.
+// More matches than this are not marked: the count says 1,000+, and moving goes round the thousand marked (collect).
 const FIND_MAX = 1000;
 // What Find leaves out of a message: buttons and the head of a code block (its file name, its tools), formulas drawn by
 // KaTeX, text for screen readers only, what is hidden, and scripts and styles. What a closed details holds besides its
@@ -25,9 +25,10 @@ const SKIP = 'button, .code-head, .code-tools, .katex, .sr, [hidden], [aria-hidd
 
 let bar = null, field = null, count = null, said = null, wait = 0;
 // While Find is open: the chat it was opened in, what was typed (q) and its words (terms), the matches in reading order
-// (each { range, node, data, at, k }: the text node and the text it had, the place of its message in #thread and its
-// number in that message), the current one (now, -1 for none), what had the focus when Find opened (back), and whether
-// the first match is still to be gone to once the chat is drawn whole (toFirst). null while Find is closed.
+// (each { range, node, data, at, k, m }: the text node and the text it had, the place of its message in #thread, its
+// number in that message, and the message), the current one (now, -1 for none), what had the focus when Find opened
+// (back), and whether the first match is still to be gone to once the chat is drawn whole (toFirst). null while Find is
+// closed.
 let shown = null;
 // The places of the words in each text node, kept while its text and the words stay the same: a draw that keeps a
 // message keeps its text nodes, so a redraw of a long chat does not fold all of it again.
@@ -100,42 +101,70 @@ function hitsOf(n, key) {
   return hits;
 }
 // The matches as the page shows them now, in reading order. A word cut by an element (bold in its middle) is not found:
-// each text node is searched on its own.
-function collect() {
+// each text node is searched on its own. Past FIND_MAX places the thousand marked are those from where one reads (from),
+// on to the end and then from the top: a chat opens at its end, and the first thousand from the top would leave the
+// places in sight out of reach of Enter. fromTop: the first thousand all the same, for a result of the list, which
+// opens at the first match from the top.
+function collect(fromTop = false) {
   const out = [], c = current(), th = $('thread');
   if (!shown.terms.length || !c) return out;
   const key = shown.terms.join('\u0000'), kids = th.children;
-  for (let at = 0; at < kids.length && out.length < FIND_MAX; at++) {
-    const root = rootOf(kids[at], c.messages[at]);
-    if (!root) continue;
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
-    let k = 0;
-    for (let n = walk.nextNode(); n && out.length < FIND_MAX; n = walk.nextNode()) {
-      if (n.nodeType !== Node.TEXT_NODE) continue;
-      for (const [s, e] of hitsOf(n, key)) {
-        if (out.length >= FIND_MAX) break;
-        const range = new Range(); range.setStart(n, s); range.setEnd(n, e);
-        out.push({ range, node: n, data: n.data, at, k: k++ });
+  const pass = (start, end) => {
+    for (let at = start; at < end && out.length < FIND_MAX; at++) {
+      const root = rootOf(kids[at], c.messages[at]);
+      if (!root) continue;
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
+      let k = 0;
+      for (let n = walk.nextNode(); n && out.length < FIND_MAX; n = walk.nextNode()) {
+        if (n.nodeType !== Node.TEXT_NODE) continue;
+        for (const [s, e] of hitsOf(n, key)) {
+          if (out.length >= FIND_MAX) break;
+          const range = new Range(); range.setStart(n, s); range.setEnd(n, e);
+          out.push({ range, node: n, data: n.data, at, k: k++, m: c.messages[at] });
+        }
       }
     }
-  }
-  return out;
+  };
+  pass(0, kids.length);
+  if (out.length < FIND_MAX || fromTop) return out;
+  const from = readFrom(c, kids);
+  // The thousand from the top hold all of the message one reads (they go past it): they are the ones marked.
+  if (out[out.length - 1].at > from) return out;
+  out.length = 0; pass(from, kids.length); pass(0, from);
+  return out.sort((a, b) => a.at - b.at || a.k - b.k);
+}
+// Where one reads: the message of the current match (found by itself, as messages before it may have gone or come back),
+// else the first message in sight in the conversation.
+function readFrom(c, kids) {
+  const was = shown.matches[shown.now];
+  if (was) { const i = c.messages.indexOf(was.m); return i >= 0 ? i : Math.min(was.at, kids.length - 1); }
+  const top = $('scroll').getBoundingClientRect().top;
+  let i = 0;
+  while (i < kids.length - 1 && kids[i].getBoundingClientRect().bottom <= top) i++;
+  return i;
 }
 // A change in the page without a draw (formulas drawn once KaTeX came, a Python result painted into its box) can leave
 // a mark without its word: such a mark is out of the page, empty, or in a text that changed.
 const stale = () => shown.matches.some(x => !x.node.isConnected || x.node.data !== x.data || x.range.collapsed);
-// The current match found again in matches made anew: by the place of its message and its number in it, else the next
-// one after it, else the last.
+// The current match found again in matches made anew: by its message and its number in it, else the next one after it,
+// else the last. The message is found by itself, where a draw kept it (also when a Delete message before it, or its
+// Undo, moved it), else by its place: a newer copy of the chat from another device brings new messages. went: 0 when it
+// was found again, 1 when the one after it took its place, -1 when the last one did.
 function placeAgain(was, list) {
-  if (!list.length) return -1;
-  if (!was) return 0;
-  let i = list.findIndex(x => x.at === was.at && x.k === was.k);
-  if (i < 0) i = list.findIndex(x => x.at > was.at || (x.at === was.at && x.k > was.k));
-  return i < 0 ? list.length - 1 : i;
+  if (!list.length) return { i: -1, went: 0 };
+  if (!was) return { i: 0, went: 0 };
+  const c = current(), mine = c ? c.messages.indexOf(was.m) : -1, at = mine >= 0 ? mine : was.at;
+  let i = list.findIndex(x => x.at === at && x.k === was.k);
+  if (i >= 0) return { i, went: 0 };
+  i = list.findIndex(x => x.at > at || (x.at === at && x.k > was.k));
+  return i < 0 ? { i: list.length - 1, went: -1 } : { i, went: 1 };
 }
-function refresh() {
+function refresh(fromTop = false) {
   const was = shown.matches[shown.now];
-  shown.matches = collect(); shown.now = placeAgain(was, shown.matches);
+  shown.matches = collect(fromTop);
+  const { i, went } = placeAgain(was, shown.matches);
+  shown.now = i;
+  return went;
 }
 // The first match for words looked for anew: from where the current match was (words typed on), else from the top of
 // what the conversation shows, as a browser's find goes from where one reads.
@@ -247,7 +276,7 @@ export function openFind(text, { from = '' } = {}) {
   else {
     const was = shown.matches[shown.now], at = !list && was && !was.range.collapsed ? was.range.cloneRange() : null;
     shown.q = q; shown.terms = termsOf(q); keepWords();
-    shown.matches = collect();
+    shown.matches = collect(list);
     shown.now = list ? (shown.matches.length ? 0 : -1) : firstFrom(at);
   }
   if (list && !shown.matches.length && !c._slim) { closeFind(false); return false; }
@@ -282,10 +311,13 @@ function picked() {
 // is looked for first, as a browser's find has it at once; matches whose words went from the page are made anew first.
 export function findStep(dir) {
   if (!shown) return;
+  let went = 0;
   if (wait) { clearTimeout(wait); wait = 0; query(); }
-  else if (stale()) refresh();
+  else if (stale()) went = refresh();
   const n = shown.matches.length;
-  if (n) shown.now = shown.now < 0 ? (dir > 0 ? 0 : n - 1) : (shown.now + (dir < 0 ? -1 : 1) + n) % n;
+  // The current match went from the page (Edit message put its box there): the match that took its place is already
+  // the next one that way, which the person has not seen yet.
+  if (n && went !== dir) shown.now = shown.now < 0 ? (dir > 0 ? 0 : n - 1) : (shown.now + (dir < 0 ? -1 : 1) + n) % n;
   paint(); toView(); tell();
 }
 // Closes Find and takes its marks away. back: Esc or Close give the focus to what had it when Find opened, when that is
@@ -320,8 +352,9 @@ export function paintFind() {
   if (!shown) return;
   const c = current();
   if ($('thread').dataset.chat !== shown.chat || !c || !c.messages.length) { closeFind(false); return; }
-  refresh();
-  if (shown.toFirst && shown.matches.length && !c._slim) { shown.toFirst = false; shown.now = 0; paint(); toView(); tell(); return; }
+  const first = shown.toFirst && !c._slim;
+  refresh(first);
+  if (first && shown.matches.length) { shown.toFirst = false; shown.now = 0; paint(); toView(); tell(); return; }
   paint(); tell();
 }
 // The line of the menu of a chat (main.js, right after Archive), which the title's menu and the palette's This chat

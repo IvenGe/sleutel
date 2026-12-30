@@ -535,6 +535,71 @@ test('every word under a mark reads at 4.5:1 or more in light and dark, also in 
   }
 });
 
+test('past a thousand places, Find marks those where one reads: a long chat opened at its end goes on from there', async () => {
+  const say = (i, text) => (i % 2 ? { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' } : { role: 'user', content: [{ type: 'text', text }] });
+  const long = Array.from({ length: 800 }, (_, i) => say(i, i % 2 ? `Reply ${i}: the apple and another apple and a third apple.` : `Question ${i}?`));
+  long[797] = say(797, 'Reply 797: the very last apple, the one read now.');
+  await put('Long apples', long);
+  await page.waitForFunction(() => document.getElementById('thread').children.length === 800);
+  assert.equal(await page.evaluate(() => { const s = document.getElementById('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; }), true, 'open at its end');
+  const lastMarked = () => page.evaluate(() => [...CSS.highlights.get('sl-find')].some(r => document.getElementById('thread').children[797].contains(r.startContainer)));
+  await page.focus('#input'); await page.keyboard.press('Control+f'); await page.keyboard.type('apple');
+  await until('the count', async () => / of 1,000\+$/.test((await state()).count));
+  let s = await state();
+  assert.ok(s.at >= 780, 'the first match where one reads, not at the top: in message ' + s.at);
+  assert.equal(s.all, 1000);
+  assert.equal(await lastMarked(), true, 'the last reply is marked');
+  await inView();
+  // Enter goes on to the last reply; a draw keeps the marks where one reads.
+  for (let i = 0; i < 40 && (await state()).at !== 797; i++) await page.keyboard.press('Enter');
+  s = await state();
+  assert.deepEqual([s.at, s.word], [797, 'apple']);
+  await renderAll();
+  s = await state();
+  assert.deepEqual([s.at, s.all, s.good], [797, 1000, true]);
+  assert.equal(await lastMarked(), true);
+  await page.keyboard.press('Escape');
+});
+
+test('Enter after Edit message took the place of the current match goes to the match after it, not past it', async () => {
+  await fresh('rowan'); await toTop(); await page.focus('#input');
+  await page.keyboard.press('Control+f'); await page.keyboard.type('apple'); await counted('1 of 10');
+  await page.keyboard.press('Enter'); await counted('2 of 10');
+  assert.equal((await state()).at, 2);
+  // Edit message puts its box in the place of question 2, without a draw.
+  const q = page.locator('#thread > *').nth(2);
+  await q.hover(); await q.locator('button[aria-label="Edit message"]').click();
+  await page.waitForSelector('#thread > .edit-box textarea');
+  await page.focus('.find-bar input'); await page.keyboard.press('Enter');
+  await counted('2 of 9');
+  assert.deepEqual([(await state()).at, (await state()).good], [5, true]);
+  await page.keyboard.press('Shift+Enter'); await counted('1 of 9');
+  assert.equal((await state()).at, 1);
+  await page.keyboard.press('Escape');
+  await page.locator('#thread > .edit-box button', { hasText: /^Cancel$/ }).click();
+});
+
+test('Delete message of an earlier question, and its Undo, keep the mark on the same match', async () => {
+  const id = await fresh('medlar'); await toTop(); await page.focus('#input');
+  await page.keyboard.press('Control+f'); await page.keyboard.type('apple'); await counted('1 of 10');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Enter');
+  await counted('5 of 10');
+  assert.equal((await state()).at, 13);
+  // Question 4 goes with its reply 5, which says apple once: reply 13 is message 11 now, and still the current match.
+  await page.click(`#msgdel-${id}-4`);
+  await page.waitForSelector('#toast.is-on .toast-undo');
+  await counted('4 of 9');
+  let s = await state();
+  assert.deepEqual([s.at, s.good], [11, true]);
+  assert.match(s.status, /^4 of 9: Prune the apple in late winter\./);
+  await page.click('#toast .toast-undo');
+  await counted('5 of 10');
+  s = await state();
+  assert.deepEqual([s.at, s.good], [13, true]);
+  assert.match(s.status, /^5 of 10: Prune the apple in late winter\./);
+  await page.focus('.find-bar input'); await page.keyboard.press('Escape');
+});
+
 test('Ctrl+F in the canvas is the browser’s own find, which looks there', async () => {
   const id = await fresh('walnut');
   await ui.sl(id => {
