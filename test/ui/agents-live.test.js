@@ -727,3 +727,74 @@ test('the line under a reply whose final answer failed still counts the requests
   assert.equal(await answer().locator('.msg-error').innerText(), "Anthropic's API had a problem. Choose Retry to send the message again.");
   assert.deepEqual(await answer().locator('.usage').allInnerTexts(), ['Claude Sonnet 5, agents: 3 requests, 30 tokens in, 15 out · under $0.001']);
 });
+
+// An agent only talks the question over. It gets what you wrote yourself and what Sleutel remembers for you, but not the
+// hints for what this app can save, show or run, nor research mode: only the final answer writes files, pictures and code
+// and searches the web, and each request of an agent is shorter without them.
+test('an agent gets your own instructions, your skills and what is remembered, and none of the hints for files, pictures, code or research', async () => {
+  const OWN = ['Answer in plain words.', '# Skill: Short\nKeep it short.', 'Works in a bakery'];
+  const HINTS = [/This chat app saves files for the user/, /Running code: the user can run/, /This app also shows pictures live/];
+  const settings = { system: 'Answer in plain words.', fileHint: true, council: { on: true, rounds: 1 }, memory: { on: true, items: [{ id: 'm1', text: 'Works in a bakery', at: 1 }] },
+    skills: [{ id: 'k1', name: 'Short', instructions: 'Keep it short.', on: true }] };
+  const final = () => app.model.requests.filter(r => !agentOf(r) && r.stream);
+  await fresh({ set: settings });
+  app.model.script(panelists);
+  await ui.say('Should we open a second shop?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent().map(agentOf).sort(), PANEL);
+  for (const r of sent()) {
+    for (const t of OWN) assert.ok(sysOf(r).includes(t), `${agentOf(r)} is told: ${t}`);
+    for (const h of HINTS) assert.doesNotMatch(sysOf(r), h, agentOf(r));
+  }
+  assert.equal(final().length, 1);
+  for (const t of OWN) assert.ok(sysOf(final()[0]).includes(t), `the final answer is told: ${t}`);
+  for (const h of HINTS) assert.match(sysOf(final()[0]), h);
+  // research mode: the final answer is told, the agents are not
+  await fresh({ set: { ...settings, research: true } });
+  app.model.script(panelists);
+  await ui.say('Should we open a third shop?');
+  await ui.reply(/The final answer\./);
+  assert.equal(sent().length, 3);
+  for (const r of sent()) assert.ok(!sysOf(r).includes('Research mode is on.'), agentOf(r));
+  assert.equal(final().length, 1);
+  assert.ok(sysOf(final()[0]).includes('Research mode is on.'));
+});
+
+// A new agent starts on the small model of the chat model's service, so that a discussion costs less, and the help under
+// its role says so. With Mix AI services on it takes its turn in the mix instead; with that small model as the chat model,
+// or on a service without a small model, it has no model of its own either.
+test("a new agent answers on the small model of the chat model's service, unless Mix AI services is on", async () => {
+  const BASE = 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.';
+  const help = () => ui.page.locator('#editor p.help').innerText();
+  const modelOf = name => ui.sl(n => (window.__sl.S.council.agents.find(a => a.name === n) || {}).model, name);
+  const add = async name => {
+    await ui.page.fill('#ed-name', name); await ui.page.fill('#ed-role', `Look at it as a ${name.toLowerCase()} would.`);
+    await ui.page.click('#edSave');
+    assert.equal(await toast(), 'Agent saved');
+  };
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await help(), `${BASE} A new agent answers on Claude Haiku 5.5, the small model of Anthropic, so that a discussion costs less: choose another model in its menu.`);
+  await add('Lawyer');
+  assert.equal(await modelOf('Lawyer'), 'anthropic::claude-haiku-5-5');
+  await plus('Multi-agent');
+  assert.equal(await item('Lawyer').innerText(), 'Lawyer\nClaude Haiku 5.5 · Anthropic');
+  await shut();
+  app.model.script(panelists);
+  await ui.say('Can we sign this?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(seats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: anthropic, claude-sonnet-5', 'Lawyer: anthropic, claude-haiku-5-5', 'Pragmatist: anthropic, claude-sonnet-5']);
+  // with Mix AI services on, a new agent takes its turn in the mix
+  await fresh({ set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await help(), BASE);
+  await add('Poet');
+  assert.equal(await modelOf('Poet'), '');
+  // with the small model as the chat model there is nothing cheaper to start on
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await ui.use('anthropic', 'claude-haiku-5-5');
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await help(), BASE);
+  await add('Editor');
+  assert.equal(await modelOf('Editor'), '');
+});

@@ -1897,6 +1897,52 @@ test('a question the router keeps on your computer is not sent to the cloud by t
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: anthropic, claude-haiku-5-5', 'Pragmatist: anthropic, claude-sonnet-5']);
 });
 
+// Save tokens sends a question it thinks easy to a cheaper cloud model; the agents without a model of their own discuss it
+// there too, as the reply is written there. An agent with a model of its own keeps it, as you chose it for that agent.
+test('a question the router sends to a cheaper cloud model is discussed on that model by every agent without a model of its own', async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  // + › Multi-agent says so, unless Mix AI services is on, where such an agent takes its turn in the mix
+  const note = async () => { await plus('Multi-agent'); const t = await ui.page.locator('.menu .menu-note').innerText(); await shut(); return t; };
+  const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks\./;
+  assert.match(await note(), FOLLOWS);
+  await ui.sl(() => { window.__sl.S.council.mix = true; });
+  assert.doesNotMatch(await note(), FOLLOWS);
+  await ui.sl(() => { const S = window.__sl.S; S.council.mix = false; S.council.agents[1].model = 'anthropic::claude-sonnet-5'; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the boiling point of water?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-haiku-5-5', 'Critic: anthropic, claude-sonnet-5', 'Pragmatist: anthropic, claude-haiku-5-5']);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-haiku-5-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | a short lookup', 'Analyst | Claude Haiku 5.5 · Anthropic', 'Critic | Claude Sonnet 5 · Anthropic',
+    'Pragmatist | Claude Haiku 5.5 · Anthropic', 'Final answer | Claude Haiku 5.5 · Anthropic']);
+  // 'Ask … instead' is offered only under a reply the local model wrote (features/save-tokens.js askCloud). Retry asks the
+  // router again, and the discussion follows its new choice
+  assert.equal(await answer().locator('.msg-actions button', { hasText: /^Ask / }).count(), 0);
+  app.model.requests.length = 0;
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'a hard question') : panelists(r));
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), PANEL.map(who => `${who}: anthropic, claude-sonnet-5`));
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-sonnet-5']);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | a hard question');
+});
+
+// The agents that follow the cloud route are on a service: under the mask they get placeholders and the mask's rules,
+// as any agent on a service does.
+test("under the mask, agents that follow the cloud route get placeholders and the mask's rules", async () => {
+  await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
+  await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|voorbeeld/), []);
+  const agents = sent('agent');
+  assert.deepEqual(agents.map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`));
+  for (const r of agents) {
+    assert.match(sysOf(r), /Privacy: some values in this conversation are replaced by placeholders/, agentOf(r));
+    assert.equal(r.said, '⟦NAME-1⟧ mails ⟦EMAIL-1⟧, right?', agentOf(r));
+  }
+});
+
 test('under the mask a name that the local model would hide is not sent to the cloud by the agents', async () => {
   await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));

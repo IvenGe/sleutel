@@ -18,9 +18,16 @@ export function ownTexts(chat) {
   return [S.system, ...(memoryFacts(chat) ? S.memory.items.map(x => x.text) : []), pr ? [pr.name, pr.instructions].filter(Boolean).join('\n') : '',
     ...S.skills.filter(k => k.on && k.instructions.trim()).map(k => `${k.name}\n${k.instructions}`)].filter(t => t && String(t).trim());
 }
-export function systemText(chat, lean, latest) {
+// The part of the instructions that the person wrote, or Sleutel remembered for them (the texts of ownTexts): their own,
+// what is remembered, the project's and the skills'. The agents of a discussion get only this (features/council.js runCouncil):
+// they talk the question over, and the hints below are for the final answer, which saves files, shows pictures, runs
+// code and searches the web.
+export function ownSystem(chat) {
   const pr = chat && projectById(chat.projectId), skills = S.skills.filter(k => k.on && k.instructions.trim());
   return [S.system.trim(), memoryFacts(chat), pr && pr.instructions && pr.instructions.trim() ? `# Project: ${pr.name}\n${pr.instructions.trim()}` : '',
-    ...skills.map(k => `# Skill: ${k.name}\n${k.instructions.trim()}`), S.research ? RESEARCH_HINT : '', !lean || WANTS_PY.test(latest || '') ? CODE_HINT : '', S.fileHint && (!lean || WANTS_FILE.test(latest || '')) ? FILE_HINT : '', S.fileHint && (!lean || WANTS_VISUAL.test(latest || '')) ? VISUAL_HINT : '',
+    ...skills.map(k => `# Skill: ${k.name}\n${k.instructions.trim()}`)].filter(Boolean).join('\n\n');
+}
+export function systemText(chat, lean, latest) {
+  return [ownSystem(chat), S.research ? RESEARCH_HINT : '', !lean || WANTS_PY.test(latest || '') ? CODE_HINT : '', S.fileHint && (!lean || WANTS_FILE.test(latest || '')) ? FILE_HINT : '', S.fileHint && (!lean || WANTS_VISUAL.test(latest || '')) ? VISUAL_HINT : '',
     lean ? 'Keep the answer as short as completeness allows. No preamble, no repeating the question, no closing offers.' : ''].filter(Boolean).join('\n\n');
 }
