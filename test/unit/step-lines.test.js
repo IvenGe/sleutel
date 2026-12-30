@@ -345,3 +345,21 @@ test('the screen of a device: Ran 1 command and used the screen of “Laptop” 
   assert.strictEqual(holding([screen({ done: false, ask: 'hold' })]), true);
   assert.strictEqual(holding([screen({ done: false })]), false);
 });
+
+// Stopped by the person once the device had the actions (sandbox/tool.js marks them stopped: they may have clicked or
+// typed in part): the line above the steps says so, as their rows do (ui/steps.js 'Stopped on “Laptop”'), never that
+// the screen could not be used. Device-control fix round 3a, round 2.
+test('steps stopped on the screen of a device say so in the line above them, as their rows do', async () => {
+  const { summary } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
+  assert.strictEqual(summary([screen({ stopped: true }), screen({ stopped: true })]), 'Stopped on the screen of “Laptop”');
+  assert.strictEqual(summary([screen(), screen({ stopped: true })]), 'Used the screen of “Laptop” once, 1 action stopped');
+  assert.strictEqual(summary([screen({ stopped: true }), screen({ error: 'Not done' })]), 'Stopped on the screen of “Laptop”, 1 action not done');
+  assert.strictEqual(summary([screen(), screen({ stopped: true }), screen({ stopped: true }), screen({ error: 'Not done' })]), 'Used the screen of “Laptop” once, 2 actions stopped, 1 action not done');
+  assert.strictEqual(summary([think(), screen({ stopped: true })]), 'Stopped on the screen of “Laptop”, thought it through');
+  // With commands the line says both at once, the screen part after the commands.
+  const laptopCmd = cmd({ computer: 'pd-1', computerName: 'Laptop' });
+  assert.strictEqual(summary([laptopCmd, screen({ stopped: true })]), 'Ran 1 command and stopped on the screen of “Laptop”');
+  assert.strictEqual(summary([laptopCmd, screen({ error: 'Not done' })]), 'Ran 1 command and could not use the screen of “Laptop”');
+  assert.strictEqual(summary([laptopCmd, screen(), screen({ stopped: true })]), 'Ran 1 command and used the screen of “Laptop” once, 1 action stopped');
+});

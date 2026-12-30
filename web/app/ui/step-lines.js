@@ -22,18 +22,21 @@ const CMD_GROUPS = [
 ];
 // The screen of a paired device (sandbox/tool.js, design device-control 1.7): the uses of it that went through, on the one
 // device whose screen the reply had; with commands the line says both at once ('Ran 1 command and used the screen of
-// “Laptop” 7 times').
+// “Laptop” 7 times'). Those stopped once the device had them (the reply was stopped: sandbox/tool.js marks them stopped)
+// may have clicked or typed in part, so the line says they were stopped, as their rows do (ui/steps.js), never that the
+// screen could not be used. The words start in lower case: screenSum gives the capital when they come first.
 const usedScreen = st => !!st.done && !st.error && !st.skipped && !st.stopped;
 function screens(mine) {
   const name = (mine.find(x => x.computerName) || {}).computerName, on = name ? `the screen of “${name}”` : 'the screen of the device';
-  const used = mine.filter(usedScreen).length, missed = mine.length - used;
-  if (!used) return `Could not use ${on}`;
-  return `used ${on} ${used === 1 ? 'once' : `${used} times`}${missed ? `, ${plural(missed, 'action')} not done` : ''}`;
+  const used = mine.filter(usedScreen).length, stopped = mine.filter(x => x.stopped).length, notDone = mine.length - used - stopped;
+  const rest = `${used && stopped ? `, ${plural(stopped, 'action')} stopped` : ''}${notDone ? `, ${plural(notDone, 'action')} not done` : ''}`;
+  if (used) return `used ${on} ${used === 1 ? 'once' : `${used} times`}${rest}`;
+  return stopped ? `stopped on ${on}${rest}` : `could not use ${on}`;
 }
 const screenSum = (mine, all) => all.some(x => x.t === 'cmd') ? '' : (s => s[0].toUpperCase() + s.slice(1))(screens(mine));
 function commands(mine, all = []) {
   const shots = all.filter(x => x.t === 'screen');
-  return commandsOnly(mine) + (shots.length ? ` and ${screens(shots).replace(/^Could not use/, 'could not use')}` : '');
+  return commandsOnly(mine) + (shots.length ? ` and ${screens(shots)}` : '');
 }
 // While a screen step works, waits for the page's OK (a screenshot held for Send under the privacy mask), or the device
 // asks: as for a command (commandsHold).

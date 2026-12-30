@@ -544,9 +544,12 @@ test('Stop while the device asks: the steps say Stopped on “Laptop”, also dr
   open();
   assert.equal(laptop.jobs.length - jobs, 1);
   assert.deepEqual(await labelsNow(), ['Stopped on “Laptop”', 'Stopped on “Laptop”']);
+  // The line above the steps, read first, says what the rows say: the device had them and may have done a part.
+  assert.equal(await headLine(), 'Stopped on the screen of “Laptop”');
   assert.deepEqual((await lastSteps()).map(st => [st.stopped, st.done]), [[true, true], [true, true]]);
   await drawnAnew();
   assert.deepEqual(await labelsNow(), ['Stopped on “Laptop”', 'Stopped on “Laptop”']);
+  assert.equal(await headLine(), 'Stopped on the screen of “Laptop”');
 });
 
 test('Stop while the page asks, or while a screenshot waits for Send: what the device did says so, the rest Not done', async t => {
