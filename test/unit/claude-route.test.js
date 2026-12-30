@@ -197,3 +197,21 @@ test('on a site without a road, Claude is not ready without a key of one\'s own,
   assert.deepEqual(out.own, [true, OWN_KEY, ANTHROPIC, true, '']);
   assert.equal(out.ownSaid, 'went on');
 });
+
+// The site's own 503 on its road to Claude (api/lib/ledger.js): it could not read, just now, the file of limits or what was
+// used this month. That is no busy Anthropic, which was never asked: siteSays tells it apart, so that explain() gives the
+// server's sentence under the reply and the wait before the next try names the site (chat/send.js); Anthropic's own 503
+// and every other service keep the words of a busy service.
+test('a 503 with the site\'s own words on the road to Claude is the site\'s, not a busy Anthropic', async () => {
+  const { siteSays, explain } = await load('chat/api.js');
+  const LIMITS = 'The server could not read the spending limits of Claude on this site just now. Try again in a moment.';
+  const MONTH = 'The server could not read what you used of Claude this month just now. Try again in a moment.';
+  const e = (status, message, provider = 'anthropic') => Object.assign(new Error(message), { status, provider });
+  for (const m of [LIMITS, MONTH]) {
+    assert.deepEqual([siteSays(e(503, m)), siteSays(e(503, m, undefined), 'anthropic')], [true, true], m);
+    assert.equal(explain(e(503, m)), m);
+  }
+  assert.deepEqual([siteSays(e(503, 'Service Unavailable')), siteSays(e(503, LIMITS, 'openai')), siteSays(e(429, LIMITS)), siteSays(e(529, LIMITS)), siteSays(null)],
+    [false, false, false, false, false]);
+  assert.equal(explain(e(503, 'Service Unavailable')), "Anthropic's servers are busy right now. Wait a moment, then choose Retry.");
+});

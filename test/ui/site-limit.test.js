@@ -95,3 +95,29 @@ test('while the server cannot read its file of limits, the reply says so with Re
   assert.equal(messagesAt(anthropic).filter(x => x.stream).length, 1);
   assert.deepEqual(ui.errors.filter(e => !/status of 503/.test(e)), []);
 });
+
+// While the reply waits for the next try (retry-after 30), its step names the site and what it could not read, not a busy
+// Anthropic that was never asked: chat/send.js asks siteSays of chat/api.js. Stop ends the wait at once, and nothing
+// reached Anthropic. todo until the merge applies the send.js line of this package (linesForMerge): send.js is not among
+// the files of the package.
+const SEND_LINE = 'needs the send.js line of linesForMerge (package CARRY A)';
+test('while the server cannot read its file of limits, the wait before the next try names the site, not a busy Anthropic', { todo: SEND_LINE }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-limits-')), file = path.join(dir, 'limits');
+  opened.push({ close: async () => fs.rmSync(dir, { recursive: true, force: true }) });
+  fs.mkdirSync(file);
+  const { ui, anthropic } = await visit('20', { SITE_ANTHROPIC_LIMITS_FILE: file });
+  await ui.sl(() => { window.__sl.PATIENCE.busy = [2000]; });        // one wait; the server's retry-after makes it 30 s
+  await ui.say('say: Hello while the limits are unread.');
+  try {
+    await ui.page.waitForFunction(() => { const c = window.__sl.current(), m = c && c.messages[c.messages.length - 1];
+      return !!m && m.pending && (m.steps || []).some(st => st.t === 'route' && !st.done); }, null, { timeout: 15000, polling: 50 });
+    const steps = await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return m.steps.filter(st => st.t === 'route').map(st => [st.label, st.reason]); });
+    assert.deepEqual(steps, [['This site is trying again', 'The server could not read the spending limits of Claude on this site just now. Waiting 30 s, attempt 2 of 4']]);
+    await ui.page.waitForFunction(() => document.getElementById('thread').innerText.includes('This site is trying again'), null, { timeout: 5000 });
+    assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /busy|Anthropic answered/);
+  } finally {
+    if (await ui.page.getAttribute('#send', 'aria-label') === 'Stop reply') await ui.page.click('#send');
+  }
+  await ui.reply(/You stopped this reply\./, 5000);
+  assert.deepEqual(messagesAt(anthropic), [], 'no message reached Anthropic');
+});

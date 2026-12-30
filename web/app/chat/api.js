@@ -123,6 +123,10 @@ function retryAfterOf(res) {
   const at = Date.parse(t);
   return /[a-z]/i.test(t) && !isNaN(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : null;
 }
+// Whether a 503 on the site's road to Claude is the server's own sentence (api/lib/ledger.js: it could not read, just now,
+// the file of limits or what was used this month), not a busy Anthropic, which was never asked: explain() gives that
+// sentence, and the wait before the next try names the site (send.js).
+export const siteSays = (e, p) => !!e && e.status === 503 && (p || e.provider) === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '');
 export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
@@ -146,7 +150,7 @@ export function explain(e, p) {
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
   // file of limits): the server's sentence says so, with Retry under it, not a busy Anthropic (api/lib/ledger.js).
-  if (e.status === 503 && p === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '')) return e.message;
+  if (siteSays(e, p)) return e.message;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
   if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
