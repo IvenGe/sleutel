@@ -98,6 +98,34 @@ function claudeCheck(c, at) {
   }
   return ['Claude on this site', ok, words.join(' ')];
 }
+// The nightly copy (api/lib/backup.js state), in UTC as the server names and makes the copies: when the last good one was
+// made and when the next is due, or why the last one stopped (and then it needs a look), or why none is made.
+function utcWords(t) {
+  const d = new Date(t), two = n => String(n).padStart(2, '0');
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCFullYear()}, ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`;
+}
+// The next copy, by the server's moment (at): later today, in the coming night (before 06:00 the next day), tomorrow, or a day.
+function nextWords(next, at) {
+  if (!Number.isFinite(next) || !Number.isFinite(at)) return '';
+  if (next <= at) return 'The next one is made in a moment.';
+  const hour = `${String(new Date(next).getUTCHours()).padStart(2, '0')}:00 UTC`, days = Math.floor(next / 86400e3) - Math.floor(at / 86400e3);
+  if (days === 0) return `Next today at ${hour}.`;
+  if (days === 1) return `Next ${new Date(next).getUTCHours() < 6 ? 'tonight' : 'tomorrow'} at ${hour}.`;
+  return `Next on ${dayWords(new Date(next).toISOString())} at ${hour}.`;
+}
+function copyCheck(b, at) {
+  if (!b.set) return [true, 'Not set up on this server.'];
+  if (b.why === 'inside') return [false, 'BACKUP_DIR is inside the data folder, so no copy is made.'];
+  const last = b.last && typeof b.last === 'object' && Number.isFinite(b.last.at) ? b.last : null;
+  const failed = b.lastError && typeof b.lastError === 'object' && Number.isFinite(b.lastError.at) ? b.lastError : null;
+  if (failed && !(last && last.at >= failed.at)) {
+    const why = failed.why === 'disk' ? 'the disk was too full' : `it could not be made (${failed.why})`;
+    return [false, `The last copy stopped ${utcWords(failed.at)}: ${why}.${last ? ' The copies before it are kept.' : ''}`];
+  }
+  const kept = `${b.keep} ${b.keep === 1 ? 'is' : 'are'} kept`, next = nextWords(b.next, at);
+  const line = last ? `Last copy ${utcWords(last.at)}${typeof last.bytes === 'number' ? ` (${sizeWords(last.bytes)})` : ''}; ${kept}.` : `No copy yet; ${kept}.`;
+  return [true, next ? `${line} ${next}` : line];
+}
 function checksOf(h) {
   const r = h.runner || {}, d = h.disk || {}, data = h.data || {}, b = h.backup || {}, v = h.versions || {};
   const runner = !r.set ? [true, 'Not installed on this server.']
@@ -110,7 +138,7 @@ function checksOf(h) {
     ['Sandbox computer', ...runner],
     ['Free disk', ...disk],
     ['Data', true, typeof data.bytes === 'number' ? `${sizeWords(data.bytes)} in the data folder.` : 'Being counted.'],
-    ['Nightly copy', true, b.set ? 'Set up on this server.' : 'Not set up on this server.'],
+    ['Nightly copy', ...copyCheck(b, h.at)],
     ['Versions', true, Number.isFinite(v.started) ? `API running since ${momentWords(v.started)}; ${client}.` : `The API did not say when it started; ${client}.`],
   ];
 }

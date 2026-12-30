@@ -2,7 +2,9 @@ FROM node:22-alpine
 WORKDIR /app
 COPY server.js .
 COPY lib ./lib
-RUN mkdir -p /data && chown node:node /data
+# The data, and the nightly copies of it (install.sh mounts the volume sleutel_backups here and sets BACKUP_DIR): an empty
+# named volume takes the owner of the image's folder, so the API can write its first copy.
+RUN mkdir -p /data /backups && chown node:node /data /backups
 # The version of the Sleutel client this checkout goes with (its clients/VERSION, which install.sh gives as this
 # argument), where server.js reads it. It is part of the image, not a setting of the container, so that install.sh,
 # which keeps the settings of the running API for the next one, never carries an older version on.

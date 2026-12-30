@@ -254,3 +254,26 @@ test('the health says what the route last heard, the disk, the data and the vers
   assert.deepEqual([h.claude.key, h.claude.limit, h.claude.limitsFile, h.backup], [false, null, { set: false, readable: true, lines: 0, bad: 0, badLines: [] }, { set: true, keep: 14 }]);
   assert.ok(!JSON.stringify([h0, h]).includes('@'), 'no address');
 });
+
+// The nightly copy (lib/backup.js) as the health says it: not set up, a folder for the copies inside the data folder,
+// the last good copy with the next time, and the last failure; never a path or an address.
+test('the health tells the nightly copy', async () => {
+  const { createBackup } = require('../../lib/backup');
+  const dataDir = dataFolder({ [OWNER]: { spent: 1e6, n: 1, more: { 'chats/c1.json': '{"title":"a chat"}' } } });
+  const clock = fakeClock(NOW);
+  let room = Infinity;
+  const copies = dir => createBackup({ dataDir, dir, keep: 14, hour: 2, reserve: 2048 * MB + GiB, now: clock.now, log: () => {}, free: () => room });
+  const of = async b => { await b.tick(); return (await health(site(dataDir, { clock, backupState: b.state }).owner)).backup; };
+  assert.deepEqual(await of(copies('')), { set: false }, 'without BACKUP_DIR');
+  const inside = await of(copies(path.join(dataDir, 'copies')));
+  assert.deepEqual([inside.set, inside.why, inside.last], [true, 'inside', null]);
+  const dir = dataDir + '-copies', b = copies(dir);
+  const made = await of(b);
+  assert.deepEqual(made, { set: true, keep: 14, hour: 2, why: null, lastError: null, next: Date.UTC(2026, 11, 31, 2),
+    last: { name: '2026-12-30', ...JSON.parse(fs.readFileSync(path.join(dir, '2026-12-30', 'backup.json'), 'utf8')) } });
+  assert.deepEqual([made.last.at, made.last.files, made.last.copied], [NOW, 3, 3]);
+  room = 0; clock.set(Date.UTC(2026, 11, 31, 2, 1));
+  const failed = await of(b);
+  assert.deepEqual([failed.last.name, failed.lastError, failed.next], ['2026-12-30', { at: Date.UTC(2026, 11, 31, 2, 1), why: 'disk' }, Date.UTC(2027, 0, 1, 2)]);
+  for (const h of [inside, made, failed]) assert.ok(!/[/@]/.test(JSON.stringify(h)), JSON.stringify(h));
+});

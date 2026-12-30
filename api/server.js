@@ -38,6 +38,7 @@ const createChatFiles = require('./lib/chat-files');
 const createTrash = require('./lib/trash');
 const createPaired = require('./lib/paired');
 const { createOwner, ownerCheck } = require('./lib/owner');
+const { createBackup } = require('./lib/backup');
 
 let config;
 try { config = readConfig(process.env); } catch (e) { console.error(e.message); process.exit(1); }
@@ -108,9 +109,13 @@ const clientVersion = (() => {
 const paired = createPaired({ dataDir: config.dataDir, files, mayEnter: auth.mayEnter, record: audit.record, now, random: n => crypto.randomBytes(n), log,
   later: (fn, ms) => setTimeout(fn, ms), cancelLater: t => clearTimeout(t), clientVersion,
   limits: createPaired.limitsOf(createLimiter, now) });
+// The nightly copy of the data folder into BACKUP_DIR (lib/backup.js; install.sh gives /backups, a volume of its own):
+// BACKUP_KEEP copies, from BACKUP_HOUR (UTC) on, never taking the disk under what the file store keeps free and a gigabyte.
+const backup = createBackup({ dataDir: config.dataDir, ...config.backup, reserve: config.files.minFree + 1024 ** 3, free: fileStore.free, now, log });
 // The owner of the site (OWNER_EMAIL): the people, with what each spent on the site's Claude key this month, and a check
-// of the server (lib/owner.js), for the owner alone. It asks the runner what runs for each account as sandbox.js asks it
-// (with the runner's token), and waits five seconds at most: a runner that does not answer leaves the counts out.
+// of the server with the nightly copy (lib/owner.js), for the owner alone. It asks the runner what runs for each account
+// as sandbox.js asks it (with the runner's token), and waits five seconds at most: a runner that does not answer leaves
+// the counts out.
 const runnerStatus = config.runnerUrl ? async folder => {
   try {
     const r = await webFetch(config.runnerUrl + '/status', { method: 'POST', headers: { 'content-type': 'application/json', 'x-runner-token': config.runnerToken },
@@ -120,7 +125,7 @@ const runnerStatus = config.runnerUrl ? async folder => {
 } : null;
 const owner = createOwner({ ownerEmail: config.ownerEmail, dirs: accounts.dirs, emailOf: accounts.emailOf, metaOf: accounts.metaOf, ledger, limitOf: limits.limitOf,
   siteKey: !!config.siteKeys.anthropic, siteLimit: config.siteLimit, limitsInfo: () => ({ ...limits.info(), badLines: limits.badLines() }), runnerStatus,
-  dataDir: config.dataDir, statfs: dir => fs.promises.statfs(dir), minFree: config.files.minFree, started, clientVersion, now, log });
+  dataDir: config.dataDir, statfs: dir => fs.promises.statfs(dir), minFree: config.files.minFree, started, clientVersion, backupState: backup.state, now, log });
 
 // The garbage a large body leaves (its bytes, its text, what was parsed and written of it: several times its size) is
 // collected as soon as it was handled (http.js createBodyReader: collect). V8 sizes its heap by the memory of the
@@ -160,9 +165,10 @@ trash.cleanUp();
 paired.start();
 // Every half minute: a round of the scheduled tasks (not with NO_SCHEDULER), the clean-up of the trash once its hour
 // has come (also with NO_SCHEDULER: that stops the tasks, not the trash), the shared links a delete could not take
-// back yet (shares.retry), and the sweep of shared links that ended once its ten minutes have come (shares.tick, also
-// with NO_SCHEDULER; the first tick after a start sweeps).
-setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); shares.tick(); }, 30000);
+// back yet (shares.retry), the sweep of shared links that ended once its ten minutes have come (shares.tick, also
+// with NO_SCHEDULER; the first tick after a start sweeps), and the nightly copy once its hour has come (also with
+// NO_SCHEDULER: a copy of the data is no task of a person).
+setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); shares.tick(); backup.tick().catch(e => log(e)); }, 30000);
 // A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
 // what the answers in flight have cost so far (meter.endAll counts each as cut off) and what the ledger has not written
 // yet, then when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
@@ -175,6 +181,12 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
 http.createServer(listener(handle, log)).listen(config.port, () => {
   // The owner is said to be set, never by their address: the log is read by more than the owner.
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}${config.ownerEmail ? '; an owner is set (OWNER_EMAIL)' : ''}`);
+  // Said once at the start: an update turns the copies on by itself on every server that updates itself.
+  const b = config.backup;
+  if (b.dir && b.keep > 0) console.log(`nightly copies of the data at ${String(b.hour).padStart(2, '0')}:00 UTC into ${b.dir}, ${b.keep} kept (BACKUP_KEEP=0 turns them off)`);
+  // The nightly copy: now when its hour has come and today's is not there (after a restart, or the first start), then
+  // from the interval above.
+  backup.tick().catch(e => log(e));
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour. In the same
   // hour, paired devices unseen for 180 days are unpaired (paired.sweep).
   chatFiles.sweep().catch(e => log(e));

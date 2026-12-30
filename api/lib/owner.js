@@ -33,8 +33,9 @@ function ownerCheck(ownerEmail) {
 // SITE_ANTHROPIC_LIMIT in micro-dollars or null; limitsInfo(): how the file of limits stands. runnerStatus(owner): the
 // runner's /status of the owner of a folder (its name), or null; none without RUNNER_URL. dataDir: DATA_DIR, walked with
 // fsp (fs.promises) for the sizes and asked statfs(dir) for its disk; minFree: what the file store keeps free (FILES_MIN_FREE_MB).
-// started: when this API process started; clientVersion: clients/VERSION. backupState(): the nightly copy (none before it
-// is there). now: the clock; after(ms): a promise kept ms later; log: never told an address, a path or a key.
+// started: when this API process started; clientVersion: clients/VERSION. backupState(): the nightly copy as lib/backup.js
+// state() says it ({ set: false } without one; no path in it). now: the clock; after(ms): a promise kept ms later; log:
+// never told an address, a path or a key.
 function createOwner({ ownerEmail, dirs, emailOf, metaOf, ledger, limitOf, siteKey = false, siteLimit = null, limitsInfo = () => null, runnerStatus = null,
   dataDir, statfs, minFree = 0, started, clientVersion = 'none', backupState = () => ({ set: false }), now, log = () => {}, fsp = fs.promises, after = sleep }) {
   const isOwner = ownerCheck(ownerEmail);

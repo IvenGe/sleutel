@@ -13,7 +13,8 @@ test('with only DEV_EMAIL set, everything else has its default (a body: 40 MB at
     bases: { anthropic: 'https://api.anthropic.com/v1', openai: 'https://api.openai.com/v1', deepseek: 'https://api.deepseek.com' },
     siteKeys: { anthropic: undefined }, anthropicPerMinute: 60, siteLimit: null, limitsFile: '', ownerEmail: null, scheduler: true,
     files: { maxFile: 256 * MB, part: 8 * MB, quota: 2048 * MB, minFree: 2048 * MB, graceMs: 7 * DAY },
-    sync: { old: 'auto', maxChat: 32 * MB, maxProposals: 256 * MB, page: 16 * MB }, trash: { days: 60, maxBytes: 1024 * MB } });
+    sync: { old: 'auto', maxChat: 32 * MB, maxProposals: 256 * MB, page: 16 * MB }, trash: { days: 60, maxBytes: 1024 * MB },
+    backup: { dir: '', keep: 14, hour: 2 } });
 });
 
 test('every variable is read', () => {
@@ -21,19 +22,19 @@ test('every variable is read', () => {
     RUNNER_URL: 'http://runner:8790/', RUNNER_TOKEN: 'secret', MAX_BODY_MB: '5', BASE_ANTHROPIC: 'http://mock/anthropic/v1', BASE_OPENAI: 'http://mock/openai/v1', BASE_DEEPSEEK: 'http://mock/deepseek',
     SITE_ANTHROPIC_KEY: 'site-key', SITE_ANTHROPIC_PER_MINUTE: '5', SITE_ANTHROPIC_LIMIT: '20', SITE_ANTHROPIC_LIMITS_FILE: '/owner/limits', OWNER_EMAIL: ' Owner@Example.Test ', NO_SCHEDULER: '1',
     FILES_MAX_MB: '100', FILES_PART_MB: '4', FILES_QUOTA_MB: '500', FILES_MIN_FREE_MB: '0', FILES_GRACE_DAYS: '0', SYNC_OLD: 'closed', MAX_CHAT_MB: '10', PROPOSALS_MAX_MB: '64', PAGE_MB: '4',
-    TRASH_DAYS: '30', TRASH_MAX_MB: '500' });
+    TRASH_DAYS: '30', TRASH_MAX_MB: '500', BACKUP_DIR: '/backups', BACKUP_KEEP: '7', BACKUP_HOUR: '23' });
   assert.deepEqual(c, {
     port: 9000, dataDir: '/srv/sleutel', team: 'https://team.example.com', auds: ['aud-1', 'aud-2'], allowed: ['ann@example.com', 'bob@example.com'], devEmail: '',
     runnerUrl: 'http://runner:8790', runnerToken: 'secret', maxBody: 5 * 1024 * 1024,
     bases: { anthropic: 'http://mock/anthropic/v1', openai: 'http://mock/openai/v1', deepseek: 'http://mock/deepseek' }, siteKeys: { anthropic: 'site-key' }, anthropicPerMinute: 5, siteLimit: 20e6, limitsFile: '/owner/limits', ownerEmail: 'owner@example.test', scheduler: false,
     files: { maxFile: 100 * MB, part: 4 * MB, quota: 500 * MB, minFree: 0, graceMs: 0 }, sync: { old: 'closed', maxChat: 10 * MB, maxProposals: 64 * MB, page: 4 * MB },
-    trash: { days: 30, maxBytes: 500 * MB } });
+    trash: { days: 30, maxBytes: 500 * MB }, backup: { dir: '/backups', keep: 7, hour: 23 } });
 });
 
 test('only these variables are looked at', () => {
   const seen = new Set();
   readConfig(new Proxy({ DEV_EMAIL: 'dev@example.com' }, { get(target, name) { seen.add(name); return target[name]; } }));
-  assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL',
+  assert.deepEqual([...seen].sort(), ['ALLOWED_EMAILS', 'BACKUP_DIR', 'BACKUP_HOUR', 'BACKUP_KEEP', 'BASE_ANTHROPIC', 'BASE_DEEPSEEK', 'BASE_OPENAI', 'CF_ACCESS_AUD', 'CF_TEAM_DOMAIN', 'DATA_DIR', 'DEV_EMAIL',
     'FILES_GRACE_DAYS', 'FILES_MAX_MB', 'FILES_MIN_FREE_MB', 'FILES_PART_MB', 'FILES_QUOTA_MB', 'MAX_BODY_MB', 'MAX_CHAT_MB', 'NO_SCHEDULER', 'OWNER_EMAIL',
     'PAGE_MB', 'PORT', 'PROPOSALS_MAX_MB', 'RUNNER_TOKEN', 'RUNNER_URL', 'SITE_ANTHROPIC_KEY', 'SITE_ANTHROPIC_LIMIT', 'SITE_ANTHROPIC_LIMITS_FILE', 'SITE_ANTHROPIC_PER_MINUTE', 'SYNC_OLD', 'TRASH_DAYS', 'TRASH_MAX_MB']);
 });
@@ -129,4 +130,15 @@ test('OWNER_EMAIL names the owner, trimmed and in lower case; empty is no owner;
     assert.throws(() => owner(v), why, v);
     try { owner(v); } catch (e) { assert.ok(!e.message.includes(v.trim()), 'the value is not repeated: ' + v); }
   }
+});
+
+// The nightly copy of the data folder (lib/backup.js): where (BACKUP_DIR; none without it), how many are kept (0: no copy
+// is made at all) and from which hour of the day in UTC. install.sh sets BACKUP_DIR=/backups; an API started by hand
+// makes no copy unless it is told where.
+test('BACKUP_DIR names the folder of the nightly copies, BACKUP_KEEP how many (0: none), BACKUP_HOUR the UTC hour', () => {
+  const backup = env => readConfig({ DEV_EMAIL: 'd@example.com', ...env }).backup;
+  assert.deepEqual(backup({}), { dir: '', keep: 14, hour: 2 }, 'no folder: no copy');
+  assert.deepEqual([undefined, '', '/backups', '/srv/copies'].map(v => backup({ BACKUP_DIR: v }).dir), ['', '', '/backups', '/srv/copies']);
+  assert.deepEqual([undefined, '', 'many', '-3', '0', '1', '14', '30.5', '365', '1000'].map(v => backup({ BACKUP_KEEP: v }).keep), [14, 14, 14, 0, 0, 1, 14, 30, 365, 365], '0 to 365; 0 turns them off');
+  assert.deepEqual([undefined, '', 'night', '-1', '0', '2', '23', '24', '99'].map(v => backup({ BACKUP_HOUR: v }).hour), [2, 2, 2, 0, 0, 2, 23, 23, 23], 'an hour of the day, 0 to 23');
 });

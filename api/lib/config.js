@@ -79,6 +79,10 @@ module.exports = function readConfig(env) {
     // (TRASH_DAYS, at least 1) and how much an account's trash keeps in bytes (TRASH_MAX_MB, at least 1); past that the
     // oldest go first.
     trash: { days: whole(env.TRASH_DAYS, 60, 1), maxBytes: whole(env.TRASH_MAX_MB, 1024, 1) * MB },
+    // The nightly copy of the data folder (lib/backup.js): the folder of the copies (BACKUP_DIR; '' for none, and then no
+    // copy is made: install.sh gives /backups, a volume of its own), how many stay (BACKUP_KEEP, 0 to 365; 0 turns them
+    // off) and from which hour of the day in UTC (BACKUP_HOUR, 0 to 23; 2 is 03:00 in Brussels in winter).
+    backup: { dir: env.BACKUP_DIR || '', keep: whole(env.BACKUP_KEEP, 14, 0, 365), hour: whole(env.BACKUP_HOUR, 2, 0, 23) },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

@@ -1608,6 +1608,33 @@ test('the owner gets the people and the health', async () => {
   } finally { runner.answer = kept; await app.stop(); }
 });
 
+// The nightly copy (lib/backup.js): with BACKUP_HOUR=0 every moment of the day is past its hour, so the API copies its data
+// folder as soon as it listens, says once where and when, and the owner's check tells the copy. BACKUP_KEEP=0 makes none.
+test('the API makes its nightly copy at its start once the hour has come, says where and when once, and the owner\'s health tells it', async () => {
+  const copies = fs.mkdtempSync(path.join(tmp, 'copies-')), today = new Date().toISOString().slice(0, 10);
+  const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', OWNER_EMAIL: 'owner@example.test', BACKUP_DIR: copies, BACKUP_HOUR: '0' });
+  try {
+    const owner = who(app, 'owner@example.test');
+    await ok(owner.get('/me'));
+    await until(() => fs.existsSync(path.join(copies, today, 'backup.json')), 'the copy of today');
+    const said = app.log.join('').split('\n').filter(l => /nightly copies of the data/.test(l));
+    assert.deepEqual(said, [`nightly copies of the data at 00:00 UTC into ${copies}, 14 kept (BACKUP_KEEP=0 turns them off)`]);
+    const made = JSON.parse(fs.readFileSync(path.join(copies, today, 'backup.json'), 'utf8'));
+    const health = await ok(owner.get('/owner/health'));
+    const day = new Date(made.at), tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
+    assert.deepEqual(health.backup, { set: true, keep: 14, hour: 0, last: { name: today, ...made }, lastError: null, next: tomorrow, why: null });
+    assert.ok(!/[/@]/.test(JSON.stringify(health.backup)), 'no path, no address');
+  } finally { await app.stop(); }
+  // Turned off: nothing is made and nothing said, not even the folder.
+  const off = path.join(tmp, 'copies-off-' + Date.now());
+  const quiet = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', OWNER_EMAIL: 'owner@example.test', BACKUP_DIR: off, BACKUP_HOUR: '0', BACKUP_KEEP: '0' });
+  try {
+    assert.deepEqual((await ok(who(quiet, 'owner@example.test').get('/owner/health'))).backup, { set: false });
+    assert.ok(!fs.existsSync(off));
+    assert.ok(!quiet.log.join('').includes('nightly copies'));
+  } finally { await quiet.stop(); }
+});
+
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {
   const p = who(), id = 'task-' + 'x'.repeat(59);      // the longest id there is
   await save(p, [task(id, { enabled: false, prompt: 'say: By hand. ' + p.email })]);

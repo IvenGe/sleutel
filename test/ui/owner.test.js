@@ -6,6 +6,7 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { stack, open, done } = require('./lib');
@@ -26,7 +27,8 @@ function plant(app, email, cost) {
 let owner = null;
 async function ownerSite() {
   if (owner) return owner;
-  const app = await stack({ owner: true, env: { SITE_ANTHROPIC_LIMIT: '20' } }); opened.push({ close: () => app.stop() });
+  // No nightly copy here (whatever BACKUP_DIR the shell has): the tests of it below make their own.
+  const app = await stack({ owner: true, env: { SITE_ANTHROPIC_LIMIT: '20', BACKUP_DIR: '' } }); opened.push({ close: () => app.stop() });
   plant(app, FRIEND, 3.2e6);
   return (owner = app);
 }
@@ -129,4 +131,48 @@ test('someone who is not the owner sees no such rows, and the page never asks th
   assert.equal(await ui.page.getByText(FRIEND).count(), 0, 'nothing of the other account');
   assert.deepEqual(asked, []);
   assert.deepEqual(ui.errors, []);
+});
+
+// The nightly copy (api/lib/backup.js), each in a stack of its own with a folder for the copies of the test's own, outside
+// the data folder, and BACKUP_HOUR=0: every moment of the day is past the hour, so the API copies at its start.
+async function copySite(env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-copies-'));
+  const app = await stack({ owner: true, env: { BACKUP_DIR: dir, BACKUP_HOUR: '0', ...env } });
+  opened.push({ close: async () => { await app.stop(); fs.rmSync(dir, { recursive: true, force: true }); } });
+  return { app, dir };
+}
+const utc = t => { const d = new Date(t); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`; };
+async function nightlyRow(app) {
+  const ui = await open(app); opened.push(ui);
+  await account(ui);
+  await ui.page.waitForSelector('#ss-ownerHealth', { state: 'visible', timeout: 20000 });
+  const by = Object.fromEntries((await checks(ui)).map(c => [c.name, c]));
+  assert.deepEqual(ui.errors, []);
+  return by['Nightly copy'];
+}
+
+test('the Nightly copy row says when the last copy was made, and why the last one failed', async () => {
+  const { app, dir } = await copySite({});
+  const today = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 100 && !fs.existsSync(path.join(dir, today, 'backup.json')); i++) await new Promise(r => setTimeout(r, 100));
+  const made = JSON.parse(fs.readFileSync(path.join(dir, today, 'backup.json'), 'utf8'));
+  const row = await nightlyRow(app);
+  // At 00:00 UTC the next copy is in the coming night.
+  assert.match(row.line, new RegExp(`^Last copy ${utc(made.at)} \\(\\d+(\\.\\d)? (GB|MB|kB)\\); 14 are kept\\. Next tonight at 00:00 UTC\\.$`));
+  assert.equal(row.badge, 'OK');
+  // A disk with less room than what the file store keeps free: the copy stops before it starts, and the row says so.
+  const full = await copySite({ FILES_MIN_FREE_MB: String(1024 * 1024 * 1024) });
+  for (let i = 0; i < 50 && !full.app.apiLog.join('').includes('nightly copy of the data stopped'); i++) await new Promise(r => setTimeout(r, 100));
+  assert.match(full.app.apiLog.join(''), /the nightly copy of the data stopped \(disk\); the copies before it are kept/);
+  const failed = await nightlyRow(full.app);
+  assert.match(failed.line, /^The last copy stopped \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC: the disk was too full\.$/);
+  assert.equal(failed.badge, 'Check');
+  assert.deepEqual(fs.readdirSync(full.dir), [], 'no copy and no part of one');
+  // A folder for the copies inside the data folder (a data folder of the test's own here): no copy, and the row says why.
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-data-'));
+  opened.push({ close: async () => fs.rmSync(data, { recursive: true, force: true }) });
+  const inside = await copySite({ DATA_DIR: data, BACKUP_DIR: path.join(data, 'copies') });
+  const none = await nightlyRow(inside.app);
+  assert.deepEqual([none.line, none.badge], ['BACKUP_DIR is inside the data folder, so no copy is made.', 'Check']);
+  assert.ok(!fs.existsSync(path.join(data, 'copies')));
 });

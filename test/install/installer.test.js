@@ -957,3 +957,50 @@ test('with a hand-made /anthropic/ location the closing line says that Claude is
     assert.equal(lines[at + 1].trim(), NOTE);
   } finally { fresh.remove(); }
 });
+
+/* ---------------- the nightly copy of the data (README: Nightly copy of the data) ---------------- */
+// The API copies its data folder once a night into a volume of its own, mounted at /backups. install.sh makes the volume
+// and passes BACKUP_DIR on every run; the owner turns the copies off (BACKUP_KEEP=0) or moves them (BACKUP_HOUR) in
+// /etc/sleutel/api.env, which the run keeps.
+const backupSetting = w => envOf(w, 'sleutel_api').filter(e => e.startsWith('BACKUP_DIR='));
+const keptLine = r => (/^kept from .*$/m.exec(r.out) || [''])[0];
+const newestCopy = w => fs.readdirSync(w.backups).filter(d => /^sleutel-\d+-\d+$/.test(d)).sort().pop();
+
+test('the API gets a volume for the nightly copies at /backups, and a second run on a running server neither makes it twice nor passes BACKUP_DIR twice', async () => {
+  const fresh = world();
+  try {
+    let r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(fresh.state().volumes.filter(v => v === 'sleutel_backups'), ['sleutel_backups']);
+    const api = fresh.state().containers.sleutel_api;
+    assert.ok(api.volumes.includes('sleutel_backups:/backups'), api.volumes.join(' '));
+    assert.ok(api.volumes.includes('sleutel_data:/data'), 'the data stays where it was');
+    assert.deepEqual(backupSetting(fresh), ['BACKUP_DIR=/backups']);
+    r = await fresh.install([]);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(fresh.state().volumes.filter(v => v === 'sleutel_backups'), ['sleutel_backups'], 'made once');
+    assert.equal(fresh.state().containers.sleutel_api.volumes.filter(v => v === 'sleutel_backups:/backups').length, 1);
+    assert.deepEqual(backupSetting(fresh), ['BACKUP_DIR=/backups']);
+    assert.doesNotMatch(keptLine(r), /BACKUP_DIR/, 'not also kept from the container: ' + keptLine(r));
+    const settings = fs.readFileSync(path.join(fresh.backups, newestCopy(fresh), 'api.env'), 'utf8');
+    assert.doesNotMatch(settings, /^BACKUP_DIR=/m, 'the run passes it itself');
+    // The update's own copy of the data is of sleutel_data alone, never of the nightly copies.
+    const tar = lines(r).find(l => /--entrypoint tar/.test(l));
+    assert.ok(tar && !/sleutel_backups/.test(tar), tar);
+  } finally { fresh.remove(); }
+});
+
+test('BACKUP_KEEP=0 in api.env is kept', async () => {
+  const fresh = world();
+  try {
+    let r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    fs.writeFileSync(path.join(fresh.etc, 'api.env'), 'BACKUP_KEEP=0\nBACKUP_HOUR=4\n');
+    for (let run = 0; run < 2; run++) {
+      r = await fresh.install([]);
+      assert.equal(r.code, 0, r.out);
+      const env = envOf(fresh, 'sleutel_api');
+      assert.deepEqual(env.filter(e => /^BACKUP_/.test(e)).sort(), ['BACKUP_DIR=/backups', 'BACKUP_HOUR=4', 'BACKUP_KEEP=0'], 'run ' + (run + 1));
+    }
+  } finally { fresh.remove(); }
+});

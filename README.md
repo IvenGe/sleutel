@@ -138,6 +138,7 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and
 `SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)),
 `OWNER_EMAIL` (the one address that sees the people and a check of the server, see [The owner of the site](#the-owner-of-the-site)), `DATA_DIR`,
+`BACKUP_DIR`, `BACKUP_KEEP` and `BACKUP_HOUR` (the nightly copy of the data folder, see [Nightly copy of the data](#nightly-copy-of-the-data)),
 `DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
 - `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
@@ -737,12 +738,63 @@ their page never asks):
 - *Server check*: whether Claude is included and what the road to it last heard (an answer, or Anthropic refusing
   the key, a limit of its account, an error or no connection), the limit and whether the file of limits can be read
   (with the numbers of the lines it cannot read), whether the runner answers and what runs, the free space of the data
-  disk (a warning under `FILES_MIN_FREE_MB` and a gigabyte more), the size of the data folder, the nightly copy, and
-  since when the API runs. *Check again* asks once more. Which version of the page runs is said by *General › This app*.
+  disk (a warning under `FILES_MIN_FREE_MB` and a gigabyte more), the size of the data folder, the nightly copy (when
+  the last one was made and the next is due, or why the last one stopped), and since when the API runs. *Check again* asks once more. Which version of the page runs is said by *General › This app*.
 
 It never shows a key, the settings, the titles or messages of chats, the names of files, the commands that ran in a
 sandbox, the addresses people come from, or a path on the server. Tell the people who use the site that its owner
 sees what they spend on Claude, what they keep on the server and when they were last there.
+
+### Nightly copy of the data
+
+Once a night the API copies its data folder, with the chats, settings, projects, files and ledgers of every account,
+into a volume of its own, `sleutel_backups`, which install.sh makes and mounts at `/backups` (`BACKUP_DIR=/backups`).
+An update turns the copies on by itself on a server that updates itself; the API's log says once at its start where
+and when they are made.
+
+- **When**: once a day from `BACKUP_HOUR` on, in UTC (default 2: 03:00 in Brussels in winter, 04:00 in summer). A
+  copy that did not work is not tried again that day; after a restart it is tried once more.
+- **Where**: the copy of 30 December 2026 is the folder `/backups/2026-12-30`. It is written as `2026-12-30.part`
+  and gets its name only once every file and folder of it is on the disk, with its `backup.json` (when it was made,
+  how long it took, how many files were copied or linked, and their bytes): a copy with a name is whole. What a
+  restart or a power cut left of a copy is taken away when the API starts again.
+- **How many**: the newest `BACKUP_KEEP` copies stay (default 14, at most 365); older ones go. Nothing else in the
+  folder is ever touched. A file that did not change since the copy before is a hard link to it, so 14 copies take
+  little more room than one and what changed. Left out: writes under way (`*.<pid>.<ms>.tmp`), uploads under way
+  (`<file>.up`, as the update's own copy leaves them out) and files being removed (`*.gone`); a link in the data
+  folder is not followed.
+- **A full disk**: a copy never takes the disk under `FILES_MIN_FREE_MB` and a gigabyte. Under that it does not
+  start, or stops on the way, leaves nothing of itself and keeps the copies before it. The copies hold what people
+  deleted, so when the disk gets that low between two nights the oldest copies give way to the data, one at most
+  every ten minutes; the newest always stays. The owner's *Server check* says when the last copy was made, or why
+  the last one stopped, and the log says it too, by a code and never by a path.
+- **Off, or at another hour**: `BACKUP_KEEP=0` (or `BACKUP_HOUR=4`) in `/etc/sleutel/api.env`, then `bash install.sh`.
+  A `BACKUP_DIR` that is the data folder, inside it or around it makes no copy at all, and the check says so. An API
+  started by hand without `BACKUP_DIR` makes none.
+
+The copies lie on the same disk as the data (`/var/lib/docker/volumes/sleutel_backups/_data`), so a disk that fails
+takes them along. Copy that folder to another machine now and then, as privately as the server itself: it holds every
+person's chats, files and settings. What a person deletes stays in the copies for up to `BACKUP_KEEP` days, and in the
+update's own copies in `/root/plugin-updates`. The download a person makes in Sleutel itself is another thing, and of
+their own data only.
+
+A copy is made while the server runs. Put it back only while `sleutel_api` is stopped (see above, under the API): when
+it starts again, each account is repaired at its first request as after a crash, and each page sends again what the
+server lost. Put back with `cp -a`, never with links (`cp -l`, `cp -al`, `rsync --link-dest`, `ln`): the copies share
+their files, and the sandbox log is appended in place, so a linked file would change every copy with it. One person's
+folder (`users/<32 hex>`, the start of the sha256 of their address) can be put back alone; a whole copy takes everyone
+back to that night.
+
+```
+docker stop sleutel_api
+# one person:
+docker run --rm --user 0 --network none --entrypoint sh -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api \
+  -c 'rm -rf /data/users/<32 hex> && cp -a /backups/2026-12-30/users/<32 hex> /data/users/'
+# or everyone:
+docker run --rm --user 0 --network none --entrypoint sh -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api \
+  -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && cp -a /backups/2026-12-30/. /data/ && rm /data/backup.json'
+docker start sleutel_api
+```
 
 ### The page
 
