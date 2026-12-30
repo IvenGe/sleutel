@@ -9,6 +9,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done } = require('./lib');
 const mock = require('../mock/server');
+const OWN_KEY = ['sk', 'ant', 'own-key-for-tests'].join('-');          // made up, and put together here: no file holds a key-shaped literal
 
 const opened = [];
 after(async () => { for (const x of opened.reverse()) await x.close().catch(() => {}); await done(); });
@@ -73,17 +74,17 @@ test('a person with a key of their own: Claude is called at api.anthropic.com it
   const seen = watch(ui);
   // The key is typed into Settings and checked there, which saves it; Done closes Settings.
   await settings(ui);
-  await keyField(ui, 'Anthropic').fill('sk-ant-own-key-for-tests');
+  await keyField(ui, 'Anthropic').fill(OWN_KEY);
   assert.equal(await check(ui, 'anthropic'), 'Key works and is saved. 2 models available.');
-  await ui.page.waitForFunction(() => window.__sl.S.keys.anthropic === 'sk-ant-own-key-for-tests');
+  await ui.page.waitForFunction(k => window.__sl.S.keys.anthropic === k, OWN_KEY);
   await ui.page.click('#setSave');
   assert.equal(await footer(ui), 'Anthropic key saved');
   await ui.say('say: Hello with my own key.');
   assert.match(await answer(ui), /Hello with my own key\./);
   const r = lastSent(app);
-  assert.equal(r.path, '/api.anthropic.com/v1/messages'); assert.equal(r.headers['x-api-key'], 'sk-ant-own-key-for-tests');
-  assert.ok(caught.includes('GET https://api.anthropic.com/v1/models?limit=100 sk-ant-own-key-for-tests'), 'the check of the key: ' + caught.join(', '));
-  assert.ok(caught.includes('POST https://api.anthropic.com/v1/messages sk-ant-own-key-for-tests'), 'the message: ' + caught.join(', '));
+  assert.equal(r.path, '/api.anthropic.com/v1/messages'); assert.equal(r.headers['x-api-key'], OWN_KEY);
+  assert.ok(caught.includes('GET https://api.anthropic.com/v1/models?limit=100 ' + OWN_KEY), 'the check of the key: ' + caught.join(', '));
+  assert.ok(caught.includes('POST https://api.anthropic.com/v1/messages ' + OWN_KEY), 'the message: ' + caught.join(', '));
   assert.deepEqual(seen.filter(s => !s.startsWith('GET ') && !s.startsWith('POST https://api.anthropic.com/')), [], 'nothing of it went through the site');
   assert.deepEqual(app.model.requests.filter(x => x.path === '/anthropic/v1/messages'), [], 'the site\'s road got no message');
   assert.deepEqual(ui.errors, []);

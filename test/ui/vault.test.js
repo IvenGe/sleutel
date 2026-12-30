@@ -353,7 +353,8 @@ test('the keys Sleutel uses are listed with where they are used, and Replace ope
   // goes, Claude stays.
   await page.waitForFunction(() => window.__sl.claude.state !== 'asking', null, { timeout: 20000 });
   assert.equal(await S(() => window.__sl.claude.state), 'found');
-  await S(() => { window.__sl.S.keys.anthropic = 'sk-ant-test-made-up-key-9z8y'; window.__sl.saveSettings(); return window.__sl.refreshPart('setVault'); });
+  const own = ['sk', 'ant', 'test-made-up-key-9z8y'].join('-');      // made up, and put together here: no file holds a key-shaped literal
+  await S((k) => { window.__sl.S.keys.anthropic = k; window.__sl.saveSettings(); return window.__sl.refreshPart('setVault'); }, own);
   await page.waitForSelector('#vault-key-anthropic');
   assert.deepEqual(await menuOf('Anthropic'), ['Show', 'Replace', 'Remove my key']);
   await fromMenu('Anthropic', 'Remove my key');

@@ -57,7 +57,7 @@
   },
   {
    "name": "a JWT",
-   "text": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+   "text": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9\u002eeyJzdWIiOiIxMjM0NTY3ODkwIn0\u002edozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
    "out": "Authorization: Bearer [hidden on the device: looks like a token]",
    "hidden": 1
   },

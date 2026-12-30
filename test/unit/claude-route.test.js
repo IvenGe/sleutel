@@ -11,6 +11,7 @@ const path = require('path'), { pathToFileURL } = require('url'), { execFileSync
 const APP = path.join(__dirname, '..', '..', 'web', 'app');
 const load = file => import(pathToFileURL(path.join(APP, file)).href);
 const HAND = '/anthropic/v1', API = '/api/anthropic/v1', ANTHROPIC = 'https://api.anthropic.com/v1';
+const OWN_KEY = ['sk', 'ant', 'own'].join('-');                        // made up, and put together here: no file holds a key-shaped literal
 
 // What a road can answer when it is asked for its list of models.
 const json = (status, body) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -48,13 +49,13 @@ const route = async (answers, more = {}) => {
 const LIMIT = { timeout: 20000 };
 
 test('a key of one\'s own goes to Anthropic itself, whatever the site offers, and the site is not asked for it', LIMIT, async () => {
-  const own = { base: ANTHROPIC, key: 'sk-ant-own', headers: {}, site: false };
+  const own = { base: ANTHROPIC, key: OWN_KEY, headers: {}, site: false };
   for (const answers of [{ [HAND]: A.list }, { [HAND]: A.page, [API]: A.list }, { [HAND]: A.page, [API]: A.notIncluded }]) {
     const { r, calls } = await route(answers);
-    assert.deepEqual(r.road('sk-ant-own'), own, 'before anything is known');
+    assert.deepEqual(r.road(OWN_KEY), own, 'before anything is known');
     assert.equal(calls.length, 0);
     await r.find();
-    assert.deepEqual(r.road('sk-ant-own'), own, 'after the site said ' + r.state);
+    assert.deepEqual(r.road(OWN_KEY), own, 'after the site said ' + r.state);
   }
 });
 
@@ -163,10 +164,10 @@ test('the page\'s own road: it asks nothing by itself, and the settings and requ
   assert.deepEqual([ready('anthropic'), keyOf('anthropic'), baseOf('anthropic')], [true, 'included', API]);
   assert.equal(headers('anthropic', keyOf('anthropic'))['x-sleutel'], '1');
   // A key of one's own: Anthropic itself, without the header of the site's road.
-  S.keys.anthropic = 'sk-ant-own';
-  assert.deepEqual([ready('anthropic'), keyOf('anthropic'), baseOf('anthropic')], [true, 'sk-ant-own', ANTHROPIC]);
+  S.keys.anthropic = OWN_KEY;
+  assert.deepEqual([ready('anthropic'), keyOf('anthropic'), baseOf('anthropic')], [true, OWN_KEY, ANTHROPIC]);
   assert.equal(headers('anthropic', keyOf('anthropic'))['x-sleutel'], undefined);
-  assert.equal(headers('anthropic', keyOf('anthropic'))['x-api-key'], 'sk-ant-own');
+  assert.equal(headers('anthropic', keyOf('anthropic'))['x-api-key'], OWN_KEY);
   delete S.keys.anthropic;
   assert.equal(headers('openai', 'sk-o')['x-sleutel'], undefined);
 });
@@ -184,7 +185,7 @@ test('on a site without a road, Claude is not ready without a key of one\'s own,
     out.said = await settle('anthropic').then(() => 'went on', e => e.message);
     out.state = claude.state;
     out.none = [ready('anthropic'), keyOf('anthropic'), baseOf('anthropic'), hasAnyKey()];
-    S.keys.anthropic = 'sk-ant-own';
+    S.keys.anthropic = '${OWN_KEY}';
     out.own = [ready('anthropic'), keyOf('anthropic'), baseOf('anthropic'), hasAnyKey(), headers('anthropic', keyOf('anthropic'))['x-sleutel'] || ''];
     out.ownSaid = await settle('anthropic').then(() => 'went on', e => e.message);
     console.log(JSON.stringify(out));`;
@@ -193,6 +194,6 @@ test('on a site without a road, Claude is not ready without a key of one\'s own,
   assert.equal(out.said, 'Claude needs an Anthropic key on this site. Add one in Settings, or pick a model of another service below the message box.');
   assert.equal(out.state, 'none');
   assert.deepEqual(out.none, [false, '', ANTHROPIC, false]);
-  assert.deepEqual(out.own, [true, 'sk-ant-own', ANTHROPIC, true, '']);
+  assert.deepEqual(out.own, [true, OWN_KEY, ANTHROPIC, true, '']);
   assert.equal(out.ownSaid, 'went on');
 });

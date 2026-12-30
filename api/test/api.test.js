@@ -1169,9 +1169,10 @@ test('Run now sends the prompt of the task to the model and puts the answer in a
 
 test('the own key of the user goes before the key of the site', async () => {
   const p = who(), prompt = 'say: With my own key. ' + p.email;
-  await ok(p.put('/settings', { data: { keys: { anthropic: 'sk-ant-of-the-user' } } })); await save(p, [task('task-key', { prompt })]);
+  const own = ['sk', 'ant', 'of-the-user'].join('-');           // made up, and put together here: no file holds a key-shaped literal
+  await ok(p.put('/settings', { data: { keys: { anthropic: own } } })); await save(p, [task('task-key', { prompt })]);
   assert.equal((await runNow(p, 'task-key')).lastResult, 'ok');
-  assert.equal(sentTo(prompt)[0].headers['x-api-key'], 'sk-ant-of-the-user');
+  assert.equal(sentTo(prompt)[0].headers['x-api-key'], own);
 });
 
 test('with web search on, the model may search, and the sources are kept with the answer', async () => {

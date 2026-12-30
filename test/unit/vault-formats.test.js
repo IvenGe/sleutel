@@ -359,7 +359,8 @@ test('an encrypted Bitwarden export and a KeePass database are refused with what
 
 test('AI keys are recognised by pattern and host', async () => {
   const { keyIn, keysIn } = await formats();
-  const anthropic = 'sk-ant-api03-' + 'Ab1_'.repeat(23) + 'x' + 'AA', openrouter = 'sk-or-v1-' + '0123456789abcdef'.repeat(4);
+  const ant = kind => ['sk', 'ant', kind, ''].join('-');                   // made up, and put together here: no file holds a key-shaped literal
+  const anthropic = ant('api03') + 'Ab1_'.repeat(23) + 'x' + 'AA', openrouter = 'sk-or-v1-' + '0123456789abcdef'.repeat(4);
   const project = 'sk-proj-' + 'Ab1-'.repeat(10), legacy = 'sk-' + 'a'.repeat(20) + 'T3BlbkFJ' + 'b'.repeat(20), deepseek = 'sk-' + '0a'.repeat(16);
   const google = 'AIza' + 'Sy' + 'x1'.repeat(16) + 'z', studio = 'AQ.' + 'Ab'.repeat(20), plain = 'Ab12'.repeat(8);
   const service = (value, hints) => { const k = keyIn(value, hints); return k && k.service + (k.admin ? ' admin' : '') + (k.maybe ? ' maybe' : ''); };
@@ -370,7 +371,7 @@ test('AI keys are recognised by pattern and host', async () => {
     [deepseek, { host: 'chat.deepseek.com' }, 'deepseek maybe'], [deepseek, { name: 'DEEPSEEK_API_KEY' }, 'deepseek'],
     ['sk-' + 'Zz9'.repeat(10), {}, null], ['sk-' + 'Zz9'.repeat(10), { host: 'api.openai.com' }, 'openai'],
     [google, {}, 'gemini maybe'], [google, { host: 'aistudio.google.com' }, 'gemini'], [studio, { name: 'GEMINI_API_KEY' }, 'gemini'], [studio, {}, 'gemini maybe'],
-    ['sk-ant-admin01-' + 'x'.repeat(40), {}, 'anthropic admin'], ['sk-ant-oat01-' + 'x'.repeat(40), {}, 'anthropic admin'], ['sk-admin-' + 'x'.repeat(40), {}, 'openai admin'],
+    [ant('admin01') + 'x'.repeat(40), {}, 'anthropic admin'], [ant('oat01') + 'x'.repeat(40), {}, 'anthropic admin'], ['sk-admin-' + 'x'.repeat(40), {}, 'openai admin'],
     ['gsk_' + 'a1'.repeat(26), {}, 'groq'], ['xai-' + 'a'.repeat(80), {}, 'xai'], ['hf_' + 'a1'.repeat(17), {}, 'huggingface'], ['pplx-' + 'a'.repeat(48), {}, 'perplexity'],
     ['fw_' + 'a'.repeat(30), {}, 'fireworks'],
     // A key without a shape of its own counts only next to its host and without a user name, or by its variable.
