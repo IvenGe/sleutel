@@ -16,6 +16,7 @@ import { renderAll } from '../ui/navigation.js';
 import { extOf, officeText, readAs } from '../ui/attachments.js';
 import { heldStep, maskOn, pdfText, readForNames } from './mask.js';
 import { htmlToText } from './links.js';
+import { indexDoc, kbSearch } from './kb-index.js';
 import { openPlusMenu } from '../ui/plusmenu.js';
 
 // The text of each file is kept in this browser (IndexedDB) and on the server; the project only lists the files. Both
@@ -352,33 +353,17 @@ export async function openKnowledge(pr, anchor) {
 export const projectFilesEntry = ({ project }) => project && { label: 'Project files', sub: `Files Sleutel searches in ${project.name}`, icon: I.doc, right: project.kb && project.kb.length ? String(project.kb.length) : '', menu: true, run: () => openKnowledge(project) };
 // The / command that opens the same files.
 export const filesCommand = { name: 'files', note: 'files of this project', run: ({ project }) => { if (project) openKnowledge(project); else toast('Open a chat in a project first'); } };
-const KB_STOP = new Set('de het een en van in op te dat die is zijn voor met als aan er niet om ook maar bij of uit dan nog wel naar door over tot je ik we wij u hij zij ze wat hoe wie waar welke kan moet heeft hebben was worden wordt the a an and of to in is are for on with as at by be or this that it from not what how who which can le la les et des du un une est pour dans que qui sur pas der die das und ist nicht'.split(' '));
-const kbTokens = t => (t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]{2,}/gu) || []).filter(w => !KB_STOP.has(w)).map(w => w.length > 5 ? w.replace(/(en|es|s|e)$/, '') : w);
-function kbChunks(text) {
-  const out = [], paras = text.replace(/\r/g, '').split(/\n\s*\n/); let cur = '';
-  const push = () => { if (cur.trim()) out.push(cur.trim()); cur = ''; };
-  for (let p of paras) {
-    while (p.length > 1600) { const cut = p.lastIndexOf('. ', 1400); const at = cut > 600 ? cut + 1 : 1400; if (cur) push(); out.push(p.slice(0, at).trim()); p = p.slice(at); }
-    if (cur.length + p.length > 1400) push();
-    cur += (cur ? '\n\n' : '') + p;
-  }
-  push(); return out;
-}
-const kbIndex = new Map();   // file id -> its passages with word counts
+// The index of each file (features/kb-index.js indexDoc), by file id: made once, and anew when the file under that id
+// has another text (a copy from a restore or from another device). It holds the text of the files, so it is forgotten
+// at a lock and at a sign-out.
+const kbIndex = new Map();
 function kbIndexed(doc) {
-  if (kbIndex.has(doc.id)) return kbIndex.get(doc.id);
-  const parts = kbChunks(doc.text).map((text, k) => { const tf = new Map(); const toks = kbTokens(text); toks.forEach(w => tf.set(w, (tf.get(w) || 0) + 1)); return { text, part: k + 1, tf, len: toks.length || 1, name: doc.name }; });
-  kbIndex.set(doc.id, parts); return parts;
+  const had = kbIndex.get(doc.id);
+  if (had && had.of === doc.text) return had;
+  const idx = indexDoc(doc); kbIndex.set(doc.id, idx); return idx;
 }
-function kbSearch(docs, q, budget = 10000, max = 8) {
-  const parts = docs.flatMap(kbIndexed), qt = [...new Set(kbTokens(q))];
-  if (!parts.length || !qt.length) return [];
-  const N = parts.length, avg = parts.reduce((n, p) => n + p.len, 0) / N, df = new Map(qt.map(w => [w, parts.filter(p => p.tf.has(w)).length]));
-  const scored = parts.map(p => ({ p, score: qt.reduce((s, w) => { const f = p.tf.get(w) || 0; if (!f) return s; const idf = Math.log(1 + (N - df.get(w) + 0.5) / (df.get(w) + 0.5)); return s + idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * p.len / avg)); }, 0) })).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
-  const pick = []; let used = 0;
-  for (const x of scored) { if (pick.length >= max || used + x.p.text.length > budget) continue; pick.push(x.p); used += x.p.text.length; }
-  return pick;
-}
+on('keys-emptied', () => kbIndex.clear());
+on('leaving', () => kbIndex.clear());
 export async function knowledgeNote(chat, history, step, queue, prov, signal) {
   const pr = projectById(chat.projectId); if (!pr || !pr.kb || !pr.kb.length) return '';
   const st = step({ t: 'route', label: 'Searching the project files', reason: '' });
@@ -388,7 +373,7 @@ export async function knowledgeNote(chat, history, step, queue, prov, signal) {
   else {
     const total = docs.reduce((n, d) => n + d.text.length, 0);
     if (total <= 14000) picked = docs.map(d => ({ name: d.name, text: d.text, part: 0 }));
-    else { const users = history.filter(m => m.role === 'user'), q = users.slice(-2).map(plainText).join('\n'); picked = kbSearch(docs, q); }
+    else { const users = history.filter(m => m.role === 'user'), q = users.slice(-2).map(plainText).join('\n'); picked = kbSearch(docs.map(kbIndexed), q); }
     st.label = picked.length ? `Used ${picked.length} passage${picked.length > 1 ? 's' : ''} from the project files` : 'Nothing in the project files matched';
     st.reason = [...new Set(picked.map(p => p.name))].join(', ').slice(0, 180);
   }

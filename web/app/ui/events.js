@@ -9,7 +9,7 @@ import { confirmDialog, toast } from './toast.js';
 import { closeMenu } from './menu.js';
 import { setSide } from './theme.js';
 import { submit } from '../chat/send.js';
-import { renderList } from './sidebar.js';
+import { searchSoon } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
@@ -29,7 +29,19 @@ function wireSidebar() {
   $('openSide').addEventListener('click', () => setSide(false));
   $('backdrop').addEventListener('click', () => setSide(true));
   $('newChat').addEventListener('click', newChat);
-  $('search').addEventListener('input', renderList);
+  // The list follows the box SEARCH_MS after the last key (ui/sidebar.js searchSoon), and at once when it is emptied.
+  // Enter draws it at once, and so does ArrowDown, which then goes on into the results: to the first chat found.
+  const box = $('search');
+  box.addEventListener('input', () => searchSoon());
+  box.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return;
+    if (e.key === 'Enter') searchSoon(true);
+    else if (e.key === 'ArrowDown') {
+      searchSoon(true);
+      const first = $('chatList').querySelector('.chat-item .chat-link[data-key^="chat:"]');
+      if (first) { e.preventDefault(); first.focus(); }
+    }
+  });
 }
 // Opening and closing the Settings dialog. Every change in it is saved as it is made, so Done only closes it, as X and
 // Esc do. Esc goes first to a field that puts back its saved value, and to a menu that is open.

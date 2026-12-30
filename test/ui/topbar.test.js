@@ -104,6 +104,7 @@ test('Rename from the title shows the sidebar and its name box', async () => {
   assert.equal(await title(), 'Tulips in spring'); assert.equal(await sideClosed(), false);
   // A list that shows other chats now (a search): it shows the open chat again, with the box.
   await page.fill('#search', 'Roses');
+  await page.waitForSelector('#chatList[aria-busy="false"]', { state: 'attached' });     // the list is drawn 150 ms after the last key
   assert.equal(await page.locator('#chatList .chat-item.is-active').count(), 0);
   await page.click('#topTitleBtn'); await page.getByRole('menuitem', { name: 'Rename' }).click();
   await renameBox();

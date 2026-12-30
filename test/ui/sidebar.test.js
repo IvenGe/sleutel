@@ -97,8 +97,14 @@ const namings = re => app.model.requests.filter(r => !r.stream && /^User message
 const told = r => typeof r.body.system === 'string' ? r.body.system : (r.body.system || []).map(b => b.text).join('\n\n');   // what the model was told besides the conversation
 const lines = r => r.body.messages.map(m => typeof m.content === 'string' ? m.content : m.content.map(b => b.text || '').join(''));
 
-// The sidebar as a person reads it: the names under each heading (Projects, Pinned, Chats, ...), from the top.
-const sidebar = (u = ui) => u.page.evaluate(() => {
+// The list is drawn and no draw waits: a search draws it 150 ms after the last key (ui/sidebar.js searchSoon), and
+// #chatList says aria-busy="true" until then.
+const listDrawn = (u = ui) => u.page.waitForSelector('#chatList[aria-busy="false"]', { state: 'attached' });
+// Types this in the search box (fills it) and waits until the list shows what it finds.
+async function search(text, u = ui) { await u.page.fill('#search', text); await listDrawn(u); }
+// The sidebar as a person reads it: the names under each heading (Projects, Pinned, Chats, ...), from the top, once the
+// list is drawn.
+const sidebar = async (u = ui) => { await listDrawn(u); return u.page.evaluate(() => {
   const out = {}; let names = null;
   const nameOf = l => [...l.childNodes].filter(n => !(n.classList && (n.classList.contains('chat-tags') || n.classList.contains('chat-snip')))).map(n => n.textContent).join('');
   for (const e of document.querySelectorAll('#chatList > *')) {
@@ -106,7 +112,7 @@ const sidebar = (u = ui) => u.page.evaluate(() => {
     else if (e.matches('.chat-item') && names) names.push(e.querySelector('.chat-link') ? nameOf(e.querySelector('.chat-link')) : '(being renamed)');
   }
   return out;
-});
+}); };
 // The names of all chats in the list, and everything in the list as text (names, labels, headings, buttons).
 const listed = async (u = ui) => Object.entries(await sidebar(u)).filter(([head]) => head !== 'Projects').flatMap(([, names]) => names);
 const whole = (u = ui) => u.page.evaluate(() => [...document.querySelectorAll('#chatList > *')].map(e => e.innerText.replace(/\s+/g, ' ').trim()));
@@ -206,7 +212,7 @@ async function plain(u = ui) {
     await u.page.click('#newChat'); await u.page.fill('#input', '');
     if (await u.page.getAttribute('#send', 'aria-label') === 'Stop reply') { await u.page.click('#send'); await seen(u, 'the reply of an earlier test to stop', () => document.getElementById('send').getAttribute('aria-label') === 'Send message'); }
   }
-  if (s.search) await u.page.fill('#search', '');
+  if (s.search) await search('', u);
   if (s.label) await u.page.click('#chatList .label-chip.is-on');
   if (s.project) await u.page.click('#chatList .chat-link[title="Show all chats"]');
   if (s.archive) await u.page.click('#chatList .archive-toggle');
@@ -502,7 +508,7 @@ test('an archived chat leaves the list and the screen, and is kept under Archive
 test('an archived chat is still found by searching, and marked as archived', async () => {
   await chat('Nettle'); await chat('Nightshade'); await menu('Nettle', 'Archive');
   assert.equal(await top(), 'Nightshade');                          // the chat that is open stays open
-  await ui.page.fill('#search', 'nettle');
+  await search('nettle');
   assert.deepEqual((await sidebar())['1 result'], ['Nettle']);
   assert.equal(await link('Nettle').getAttribute('title'), 'Nettle (archived)');
 });
@@ -563,32 +569,32 @@ test('a label that no chat has any more leaves the row above the list, and the w
 
 test('search finds chats by a word in their name and marks it; an empty box brings the list back', async () => {
   await chat('Saffron threads'); await chat('Sage');
-  await ui.page.fill('#search', 'saff');
+  await search('saff');
   const s = await sidebar();
   assert.deepEqual(s['1 result'], ['Saffron threads']); assert.equal(s.Chats, undefined);
   assert.deepEqual(await link('Saffron threads').locator('.chat-title mark').allInnerTexts(), ['Saff']);
-  await ui.page.fill('#search', '');
+  await search('');
   const names = await listed();
   assert.ok(names.includes('Saffron threads') && names.includes('Sage'), names.join(', '));
 });
 
 test('search finds chats by words in their messages and shows the place, whatever the capitals and accents', async () => {
   await say('say: Answer for Recipes, the crème brûlée needs a blowtorch'); await titled('Recipes');
-  await ui.page.fill('#search', 'blowtorch');
+  await search('blowtorch');
   assert.deepEqual((await sidebar())['1 result'], ['Recipes']);
   const place = link('Recipes').locator('.chat-snip');
   assert.match(await place.innerText(), /^….* the crème brûlée needs a blowtorch$/);
   assert.deepEqual(await place.locator('mark').allInnerTexts(), ['blowtorch']);
-  await ui.page.fill('#search', 'CREME Brulee');
+  await search('CREME Brulee');
   assert.deepEqual((await sidebar())['1 result'], ['Recipes']);
   assert.deepEqual(await place.locator('mark').allInnerTexts(), ['crème', 'brûlée']);
 });
 
 test('every word of a search has to be there, in the name or in a message', async () => {
   await say('say: Answer for Timetable, the ferry leaves at noon'); await titled('Timetable');
-  await ui.page.fill('#search', 'timetable ferry');
+  await search('timetable ferry');
   assert.deepEqual((await sidebar())['1 result'], ['Timetable']);
-  await ui.page.fill('#search', 'timetable helicopter');
+  await search('timetable helicopter');
   assert.deepEqual(Object.keys(await sidebar()), ['Projects']);
   assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “timetable helicopter”.');
 });
@@ -597,7 +603,7 @@ test('chats with the word in their name come before chats that only mention it',
   await chat('Umbrella stand');
   await ui.page.click('#newChat'); await say('say: Answer for Weather, take an umbrella'); await titled('Weather');
   await ask('say: And again: an umbrella, an umbrella');            // used last, and the word is there more often
-  await ui.page.fill('#search', 'umbrella');
+  await search('umbrella');
   assert.deepEqual((await sidebar())['2 results'], ['Umbrella stand', 'Weather']);
 });
 
@@ -605,7 +611,7 @@ test('names and messages are shown as text in the results, never as HTML', async
   await say('say: Answer for Markup, with <b>bold</b> and <u>lines</u> inside'); await titled('Markup');
   await menu('Markup', 'Rename'); await ui.page.fill('.chat-rename', '<i>Markup</i> & more'); await ui.page.press('.chat-rename', 'Enter');
   assert.ok((await listed()).includes('<i>Markup</i> & more')); assert.equal(await top(), '<i>Markup</i> & more');
-  await ui.page.fill('#search', 'markup inside');
+  await search('markup inside');
   const found = ui.page.locator('#chatList .chat-item .chat-link').last();
   assert.equal(await found.locator('.chat-title').innerText(), '<i>Markup</i> & more');
   assert.match(await found.locator('.chat-snip').innerText(), /with <b>bold<\/b> and <u>lines<\/u> inside/);
@@ -615,19 +621,19 @@ test('names and messages are shown as text in the results, never as HTML', async
 test('search marks the word that was found, also in Korean and when an accent is a character of its own', async () => {
   await say('say: Answer for Seoul, 서울 여행 계획 for next year'); await titled('Seoul');
   await ui.page.click('#newChat'); await say('say: Answer for Cafe, we met Ame\u0301lie at the station'); await titled('Cafe');
-  await ui.page.fill('#search', '여행');
+  await search('여행');
   assert.deepEqual(await link('Seoul').locator('.chat-snip mark').allInnerTexts(), ['여행']);
-  await ui.page.fill('#search', 'amelie');
+  await search('amelie');
   assert.deepEqual(await link('Cafe').locator('.chat-snip mark').allInnerTexts(), ['Ame\u0301lie']);
 });
 
 test('#label in the search box finds the chats with that label, also by its first letters', async () => {
   await chat('Vines'); await label('Vines', 'climber'); await chat('Violets');
-  await ui.page.fill('#search', '#clim');
+  await search('#clim');
   assert.deepEqual((await sidebar())['1 result'], ['Vines']);
-  await ui.page.fill('#search', '#climber vines');
+  await search('#climber vines');
   assert.deepEqual((await sidebar())['1 result'], ['Vines']);
-  await ui.page.fill('#search', '#climber violets');
+  await search('#climber violets');
   assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “#climber violets”.');
 });
 
@@ -660,9 +666,9 @@ test('choosing a project shows only its chats, and a new chat goes into it', asy
   await chat('Roses');
   assert.deepEqual((await sidebar())['Chats in Garden'], ['Roses']);
   assert.equal(await top(), 'Garden / Roses');
-  await ui.page.fill('#search', 'answer');                          // the search looks in this project only, and says so
+  await search('answer');                                           // the search looks in this project only, and says so
   assert.deepEqual((await sidebar())['1 result in Garden'], ['Roses']);
-  await ui.page.fill('#search', '');
+  await search('');
   await link('Garden').click();                                     // the project once more: all chats again
   const names = await listed();
   assert.ok(names.includes('Roses') && names.includes('Outsider'), names.join(', '));
@@ -825,7 +831,7 @@ test('a private chat is gone as soon as another chat is opened', async () => {
   await link('Bystander').click();
   assert.doesNotMatch(await ui.page.getAttribute('#main', 'class'), /is-private/); assert.ok(await ui.page.isHidden('#privTag'));
   assert.match(await thread(), /Answer for Bystander/);
-  await ui.page.fill('#search', 'vanishing');
+  await search('vanishing');
   assert.equal(await ui.page.locator('#chatList .list-empty').last().innerText(), 'No chats match “vanishing”.');
 });
 

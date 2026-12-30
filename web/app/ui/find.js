@@ -56,19 +56,53 @@ function snippet(texts, folded, title, terms) {
   while (e < text.length && loose(text[e])) e++;
   return (s ? '…' : '') + markHtml(text.slice(s, e).replace(/\s+/g, ' ').trim(), terms) + (e < text.length ? '…' : '');
 }
+// How often word t is in x, counted as x.split(t) counts it: each search goes on after the word it found, so that 'aaa'
+// is once in 'aaaa'. indexOf makes no array of the pieces, which split made for every message at every key. A word that
+// folds to nothing (an accent typed on its own: parseQuery keeps it) keeps the count split gave it, since the loop
+// would not move on.
+function countOf(x, t) {
+  if (!t) return x.split('').length - 1;
+  let n = 0;
+  for (let i = x.indexOf(t); i >= 0; i = x.indexOf(t, i + t.length)) n++;
+  return n;
+}
 // All words in the title counts most; after that, how often the words are in the messages.
 const scoreOf = (title, folded, terms) => (terms.every(t => title.includes(t)) ? 4 : 0)
-  + terms.reduce((n, t) => n + folded.reduce((m, x) => m + (x.split(t).length - 1), 0), 0) / 50;
+  + terms.reduce((n, t) => n + folded.reduce((m, x) => m + countOf(x, t), 0), 0) / 50;
+// The folded texts of the messages, kept from one search to the next, so that a key typed folds only what changed: the
+// folding (lower case, the accents taken off) of every message at every key is what made a large account slow. Kept
+// per message object (a WeakMap, so a message that is gone takes its fold along), with the text it was folded from:
+// a fold is used only while textOf gives that same text again (a string compare), so a change is never missed. Not by
+// id and updatedAt: a version switch, Delete message and its Undo, a Python result and a merge that keeps the larger
+// updatedAt change what a message says without a new updatedAt. Something that is no object is folded every time.
+// folds counts the folds made (for the tests); clear() forgets every fold (ui/search.js: at a lock, when chats are
+// deleted and at a sign-out).
+export function foldCache() {
+  let kept = new WeakMap();
+  const cache = {
+    folds: 0,
+    of(m, text) {
+      if (m === null || typeof m !== 'object') { cache.folds++; return fold(text); }
+      const had = kept.get(m);
+      if (had && had[0] === text) return had[1];
+      const f = fold(text); cache.folds++; kept.set(m, [text, f]);
+      return f;
+    },
+    clear() { kept = new WeakMap(); },
+  };
+  return cache;
+}
 // The chats of list that match what was typed, best first, with a snippet per chat (snips: chat id -> HTML).
-// textOf gives the text of a message that is searched. Without words to find, the newest chat comes first.
-export function findChats(list, raw, textOf) {
+// textOf gives the text of a message that is searched; cache (foldCache) keeps their folds between searches. Titles are
+// folded each time: they are short. Without words to find, the newest chat comes first.
+export function findChats(list, raw, textOf, cache = null) {
   const { tags, terms } = parseQuery(raw);
   const snips = new Map(); let out = list.slice().sort((a, b) => b.updatedAt - a.updatedAt);
   if (tags.length) out = out.filter(c => hasLabels(c, tags));
   if (terms.length) {
-    const scored = [];
+    const scored = [], folding = cache ? (m, t) => cache.of(m, t) : (m, t) => fold(t);
     for (const c of out) {
-      const title = fold(c.title), texts = c.messages.map(m => textOf(m)), folded = texts.map(fold);
+      const title = fold(c.title), texts = c.messages.map(m => textOf(m)), folded = c.messages.map((m, i) => folding(m, texts[i]));
       if (!terms.every(t => title.includes(t) || folded.some(x => x.includes(t)))) continue;
       const snip = snippet(texts, folded, title, terms); if (snip !== null) snips.set(c.id, snip);
       scored.push({ c, score: scoreOf(title, folded, terms) });
