@@ -406,4 +406,57 @@ test('the screen step\'s head is not marked as a discussion', async () => {
   assert.equal(await headLine(), 'Used the screen of “Laptop” once');
 });
 
+// The page's own questions come on top of the device's (design 2.5, 2.6): Ask in Sleutel too set to Before every command
+// and action asks once for the actions of a turn, before the device sees them; Skip sends nothing; Run all covers the
+// device for the rest of the reply. The reach question asks for an action after the chat read a sandbox's output, in
+// every mode.
+test('the page asks on top: Before every command and action asks once for the actions of a turn, Skip sends nothing, Run all covers the reply; the reach question asks after a sandbox\'s output', async t => {
+  const asks = async v => { assert.equal((await api('POST', '/paired/asks', { id: laptop.id, pageAsks: v })).status, 200); await ui.sl(() => window.__sl.ensureDevices({ fresh: true })); };
+  t.after(() => asks('never'));
+  await asks('always');
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  const question = () => reply().locator('.cmd-ask');
+  rounds([{ tools: [member('left_click', { coordinate: [10, 20] }), member('type', { text: 'hi' })] }, { text: 'Not then.' }]);
+  let from = sent().length, jobs = laptop.jobs.length;
+  await say('click and type');
+  await question().waitFor({ timeout: 15000 });
+  assert.equal(await question().count(), 1, 'one question for the two actions');
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it uses the screen of “Laptop”.');
+  // Each action as the device will do it, what is typed in full: the person approves what goes to their computer.
+  assert.deepEqual(await question().locator('ol li').allInnerTexts(), ['Click at 10, 20', 'Type 2 characters: hi']);
+  assert.equal(await reply().locator('.step.is-screen .step-row .step-label').first().innerText(), 'Wants to use the screen of “Laptop”');
+  assert.equal(laptop.jobs.length, jobs, 'nothing is sent before the answer');
+  assert.ok(await marked((await chatNow()).id), 'the chat waits for your OK in the list');
+  await button('Skip', question()).click();
+  await ended();
+  assert.equal(laptop.jobs.length, jobs, 'Skip sends nothing to the device');
+  assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]), [
+    ['The user looked at these actions on “Laptop” and chose not to do them. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.', true],
+    [LATER, true]]);
+  assert.deepEqual(await stepRows(), [{ label: 'Skipped on “Laptop”', sub: 'at 10, 20' }, { label: 'Not done on “Laptop”', sub: '2 characters' }]);
+  // Run all in this reply: the next turn's actions go without a question.
+  rounds([{ tools: [member('left_click', { coordinate: [10, 20] })] }, { tools: [member('screenshot')] }, { text: 'Done.' }]);
+  jobs = laptop.jobs.length;
+  await say('click, then look');
+  await question().waitFor({ timeout: 15000 });
+  await button('Run all in this reply', question()).click();
+  await ended();
+  assert.equal(laptop.jobs.length, jobs + 2);
+  assert.equal(await question().count(), 0);
+  // No, the device asks: the reach question still asks for an action after the chat read the sandbox's output.
+  await asks('never');
+  await newChat(['', laptop.id]);
+  rounds([{ tools: [{ name: 'run_command', input: { command: 'cat notes.txt', timeout_seconds: 60, computer: 'Default' } }] }, { tools: [member('screenshot')] }, { text: 'Seen.' }]);
+  jobs = laptop.jobs.length; from = sent().length;
+  await say('read the notes, then look');
+  await question().waitFor({ timeout: 30000 });
+  assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks first, because this action runs on “Laptop” (your own computer) after this chat read the output of “Default” (open internet), so what came from there could act on your computer.');
+  assert.equal(laptop.jobs.length, jobs);
+  await button('Run', question()).click();
+  await ended();
+  assert.equal(laptop.jobs.length, jobs + 1);
+  assert.deepEqual(laptop.jobs.slice(-1)[0].tainted, ['sandbox']);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

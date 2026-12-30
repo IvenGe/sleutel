@@ -207,6 +207,7 @@ const whereNow = e => e && !envById(e.id) ? `“${envName(e)}” was deleted, so
 // from Settings, and every drawing has the same.
 export function sandboxAskEl(st) {
   if (uiOf(st).hold) return holdEl(st);
+  if (st.t === 'screen') return screenAskEl(st);
   const u = uiOf(st), w = el('div', u.device ? 'cmd-ask cmd-device' : 'cmd-ask'), why = el('span');
   if (!u.askId) u.askId = 'ask-' + uid();
   why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
@@ -253,6 +254,39 @@ export function sandboxAskEl(st) {
   w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
   firstDrawn(u, [why, where, masked, many, hidden].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
+  return w;
+}
+// The page's question before the actions of a turn on the screen of a paired device (design device-control 2.5, 2.6),
+// under the first of their steps: why it asks, each action as the device will do it, and Run, Skip, Run all and When to
+// ask… as under a command. What is typed is shown in full, with the characters that are hard to see marked: the person
+// approves what goes to their computer. It lives in the page's memory (uiOf(st).acts), never in the stored chat.
+function screenAskEl(st) {
+  const u = uiOf(st), w = el('div', 'cmd-ask cmd-device screen-ask'), why = el('span'), acts = u.acts || [], many = acts.length > 1;
+  if (!u.askId) u.askId = 'ask-' + uid();
+  why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
+  why.textContent = st.ask === true ? `Sleutel asks before it uses the screen of “${st.computerName || 'the device'}”.`
+    : `Sleutel asks first, because ${many ? 'these actions' : 'this action'} ${many ? String(st.ask).replace(/^runs /, 'run ') : st.ask}.`;
+  const list = el('ol', 'screen-acts');
+  for (const a of acts) list.appendChild(el('li')).textContent = commandAsShown(a);
+  w.append(why, list);
+  const hard = acts.reduce((n, a) => n + hardToSee(a), 0);
+  if (hard) w.appendChild(el('p', 'sbx-context')).textContent = `What is typed holds ${hard} character${hard === 1 ? '' : 's'} that ${hard === 1 ? 'is' : 'are'} hard to see; ${hard === 1 ? 'it is' : 'they are'} shown as ⟦U+…⟧.`;
+  const go = v => () => {
+    if (!u.answer) return;
+    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
+    u.answer(v);
+    if (next) next.querySelector('button').focus({ preventScroll: true });
+  };
+  // When to ask… opens the device's Ask in Sleutel too, in its row of Paired devices (paired/settings.js).
+  const how = u.how = pbtn('When to ask…', () => {
+    openSettingsAt('pairedOpts-' + u.device);
+    $('settings').addEventListener('close', () => { if (u.answer && u.how.isConnected && !document.querySelector('dialog[open]')) u.how.focus(); }, { once: true });
+  }, 'btn-link');
+  const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
+  if (u.allOn) all.title = `Does the further commands and actions of this reply on “${u.allOn}” without asking`;
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, how);
+  keepFocus(w, u);
+  firstDrawn(u, [why.textContent, ...acts.map((a, i) => `${i + 1}. ${commandAsShown(a)}`)].join(' '));
   return w;
 }
 /* ---- commands that run without asking (sandbox/allow.js) ---- */
@@ -1116,6 +1150,27 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
   if (noAnswers(msg, key) >= 2) return all({ label: `No answer on “${named}”`, line: 'Not sent: nobody answered there twice in this reply', error: true,
     text: `Not sent: the device “${called}” did not answer twice in this reply, so Sleutel asks it nothing more now. Tell the user.` });
   const pin = pinOf(chat, offer.keys); if (pin) Object.assign(chat, pin);
+  // The page's questions on top of the device's (§2.5, §2.6), once for the actions of this turn, under the first of
+  // their steps, before the device sees anything: Ask in Sleutel too set to Before every command and action, and the
+  // reach question in every mode and after Run all. Before risky commands reads the device risk list of commands
+  // (paired/risk.js), which says nothing about clicks and typing: it adds no question here. The page never answers the
+  // device's own question: Run only lets the job go to the device, which asks as its terms say.
+  const crossing = askReach(chat, at), why = crossing ? crossing.text : d.pageAsks === 'always' ? true : '';
+  if (why && (crossing || !allowed(msg, key))) {
+    const k0 = send[0], first = sts[k0];
+    Object.assign(uiOf(first), { allOn: offer.several ? named : '', device: d.id, acts: send.map(k => describe(jobStep(chat, steps[k]), { name: named }).ask) });
+    Object.assign(first, { ask: why, label: `Wants to use the screen of “${named}”` });
+    const answer = await answerOf(chat, first, signal, queue);
+    first.label = `Using the screen of “${named}”`;
+    if (answer === 'all') allow(msg, key);
+    if (answer === 'skip') {
+      first.skipped = true;
+      return all({ label: `Skipped on “${named}”`, line: 'You chose not to do these actions', error: true,
+        text: `The user looked at ${send.length > 1 ? 'these actions' : 'this action'} on “${called}” and chose not to do ${send.length > 1 ? 'them' : 'it'}. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.` });
+    }
+    if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
+    queue();
+  }
   // Typing with the real values put back makes later output of this device wait for Send under the mask (§5.2).
   if (maskOn(chat, p) && send.some(k => steps[k].action === 'type' && unmaskText(chat, steps[k].text) !== steps[k].text)) holdOf(msg).back.add(key);
   const job = jobOf(send.map(k => jobStep(chat, steps[k])), space);

@@ -1500,7 +1500,8 @@ dialog.palette[open]{display:flex;flex-direction:column}
 /* The screen of a paired device in a reply (ui/steps.js drawScreen): a screenshot is shown in its step while the page
    holds it, as wide as the step at most and never taller than most of the window, with the note under it that it is not
    kept; an action that failed says so in the colour of an error, as a command does. Under the privacy mask the question
-   Send / Don't send / Send all screenshots of this reply comes under the picture it is about (sandbox/tool.js). */
+   Send / Don't send / Send all screenshots of this reply comes under the picture it is about (sandbox/tool.js). The
+   page's own question before the actions of a turn lists them, numbered, each on its lines as typed. */
 .screen-body{white-space:normal;font-size:13px}
 .screen-shot{margin:6px 0 0;display:flex;flex-direction:column;gap:4px}
 .screen-shot img{display:block;max-width:100%;max-height:60vh;width:auto;height:auto;border:1px solid var(--line);border-radius:var(--r-m);background:var(--surface-2)}
@@ -1508,6 +1509,8 @@ dialog.palette[open]{display:flex;flex-direction:column}
 .screen-body .cmd-exit{display:block;margin-top:6px;color:var(--faint);font-size:12px}
 .screen-body .cmd-exit.is-bad{color:var(--danger)}
 .screen-body .cmd-note{display:block;margin-top:4px;color:var(--muted);font-size:12px}
+.screen-acts{flex-basis:100%;margin:0;padding-left:22px;color:var(--text);font-size:13px}
+.screen-acts li{white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* ==== sandbox-after ==== */
 /* A command that waits for an OK (ui/steps.js stepEl, sandbox/tool.js sandboxAskEl): its step is shown whole, not cut at
