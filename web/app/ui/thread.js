@@ -42,8 +42,9 @@ export function paintTop() {
 
 // What the last draw put on the screen, so that the next one can keep what did not change (renderThread({ keep: true })):
 // the chat it drew (the object: a pull that brings a change puts a new one in the list, core/sync.js), the key of that
-// chat and of the context of the draw (ui/drawn.js), and for each message its element with the keys it was drawn with.
-// Only the last draw is held: a message that went lets go of its element.
+// chat and of the context of the draw (ui/drawn.js), and for each message its element with the keys it was drawn with
+// and the large strings its key met (its pictures). Only the last draw is held: a message that went lets go of its
+// element and of those.
 let shownChat = null, shownKey = '', shownCtx = '', kept = new Map();
 // The epoch of what the drawing reads outside the chat: it goes up when that changed, and the next draw makes everything
 // anew. The settings are written after every reply with usage (features/costs.js addSpend), so a write raises it only
@@ -85,15 +86,17 @@ export function renderThread(opts = {}) {
   const noMath = !(window.katex && typeof window.katex.renderToString === 'function' && document.querySelector('link[rel="stylesheet"][href$="/katex.min.css"]'));
   // First what stays: the element of a message with the same head key, also when what stands under its text is to be
   // made anew (a box drawn as plain text has no such part, and is drawn anew then). A reply that is still being written
-  // has no key: its toJSON (chat/send.js keptAs) is not for the drawing.
+  // has no key: its toJSON (chat/send.js keptAs) is not for the drawing. What the last key of a message met (mem) goes
+  // with its element: a large picture is then compared whole with the one drawn.
   const had = may ? kept : new Map(), now = new Map(), plan = [], wanted = new Set();
   if (c) c.messages.forEach((m, i) => {
     const mine = keeps && !!m && typeof m === 'object' && !m.pending && typeof m.toJSON !== 'function';
-    const head = mine ? headKey(m, i) : '', tail = mine ? tailKey(c, i) : '', was = mine ? had.get(m) : null;
+    const was = mine ? had.get(m) : null, mem = { met: was ? was.met : null };
+    const head = mine ? headKey(m, i, mem) : '', tail = mine ? tailKey(c, i) : '';
     const stays = !!was && was.head === head && !wanted.has(was.node) && (was.tail === tail || typeof was.node._tailFrom === 'number')
       && !(noMath && was.node.querySelector('code.math-src'));
     if (stays) wanted.add(was.node);
-    plan.push({ m, i, head, tail, mine, node: stays ? was.node : null, fresh: stays && was.tail !== tail });
+    plan.push({ m, i, head, tail, mine, met: mem.met, node: stays ? was.node : null, fresh: stays && was.tail !== tail });
   });
   // Then each message in its place, in order. A message drawn anew is put in the thread before the next one is drawn, as
   // before (features/python.js keeps the boxes of a code that is in the page, so a reply that holds the code of an earlier
@@ -114,7 +117,7 @@ export function renderThread(opts = {}) {
     if (!node) node = drawn(c, p.m, p.i);
     // One that is out of the page (the question an edit box stands for) or out of order is put before the cursor.
     if (at === node) at = at.nextSibling; else th.insertBefore(node, at);
-    if (p.mine) now.set(p.m, { node, head: p.head, tail: p.tail });
+    if (p.mine) now.set(p.m, { node, head: p.head, tail: p.tail, met: p.met });
   }
   while (at) { const next = at.nextSibling; at.remove(); at = next; }
   if (keeps) { shownChat = c; shownKey = key; shownCtx = ctx; kept = now; } else { shownChat = null; shownKey = ''; kept = new Map(); }

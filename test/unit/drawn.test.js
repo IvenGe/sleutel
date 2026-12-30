@@ -168,3 +168,29 @@ test('settingsKey changes with the settings the drawing reads, and holds no part
   };
   for (const [what, change] of Object.entries(written)) { const x = base(); change(x); is(settingsKey(x), key, `${what} leaves the key as it is`); }
 });
+
+test('a picture changed in place outside the three parts changes the key of that message from one draw to the next', async () => {
+  const { headKey } = await load();
+  // ui/thread.js gives each message what its last key met (mem), and keeps it with the element for the next draw.
+  const places = {
+    'content[].source.data': [(m, s) => { m.content.push({ type: 'image', fileName: 'p.png', source: { type: 'base64', media_type: 'image/png', data: s } }); }, m => m.content[1].source, 'data'],
+    'images[k].data': [(m, s) => { m.images['#abc'].data = s; }, m => m.images['#abc'], 'data'],
+    'runs[k].imgs': [(m, s) => { m.runs.k1.imgs = ['data:image/png;base64,' + s]; }, m => m.runs.k1.imgs, 0],
+  };
+  for (const [where, [put, holderOf, k]] of Object.entries(places)) {
+    const withPicture = () => { const m = full(); put(m, big()); return m; };
+    const m = withPicture(), mem = {}, first = headKey(m, 1, mem);
+    is(first, headKey(withPicture(), 1), `${where}: the first key is the one without mem, as of a copy`);
+    is(headKey(m, 1, mem), first, `${where}: drawn again unchanged, the same key`);
+    // One letter at a quarter of the string: not in its first, middle or last part, and the same length.
+    const holder = holderOf(m), quarter = Math.floor(holder[k].length / 4);
+    holder[k] = at(holder[k], quarter, 'B');
+    const second = headKey(m, 1, mem);
+    assert.notStrictEqual(second, first, `${where}: the changed picture changes the key`);
+    is(headKey(m, 1, mem), second, `${where}: and then stays the same`);
+    assert.ok(second.length < 2000, `${where}: the key stays short (${second.length} characters)`);
+    // Changed back, it is again another picture than the one drawn last.
+    holder[k] = at(holder[k], quarter, 'A');
+    assert.notStrictEqual(headKey(m, 1, mem), second, `${where}: changed back, the key changes again`);
+  }
+});

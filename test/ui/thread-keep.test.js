@@ -3,11 +3,14 @@
 // a reply that starts or ends, a click in the list, a pill, Undo or a version switch draw only the messages that changed.
 // A message that is the same, at the same place, among the same messages, keeps its element, and with it a preview frame
 // that runs, a picture that was loaded, an open step and the focus; the reply before the last gets only its notes and its
-// row of buttons made anew. A newer copy of the chat from another device, a private chat, a lock and saved settings draw
-// everything anew, as before. Elements are marked with data-keep: a mark that is still there is the same element.
+// row of buttons made anew. A newer copy of the chat from another device, a private chat, a lock, saved settings and a
+// switch of the theme draw everything anew, as before; so do a message with another picture, however alike, and one that
+// shows a formula as written while KaTeX is not in. Elements are marked with data-keep: a mark that is still there is the
+// same element.
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/thread-keep.test.js
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const zlib = require('zlib');
 const { stack, open, done, sleep } = require('./lib');
 const probe = require('./sync-probe');
 
@@ -242,6 +245,35 @@ test('an open edit box keeps what was typed, the cursor and the focus through a 
   assert.deepEqual(await texts(), ['A reply.']);
   await page.press('#thread > .edit-box textarea', 'Escape');
   assert.equal(await editBox(), null);
+});
+
+// A picture of one pixel with a long comment in it, as base64: over 4,096 characters, as the bytes of a photo are, and
+// under what goes to the server's file store (core/stored-rules.js INLINE_MAX), so that it stays in the chat.
+function png(comment) {
+  const chunk = (type, data) => {
+    const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8);
+    b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b;
+  };
+  const head = Buffer.alloc(13); head.writeUInt32BE(1, 0); head.writeUInt32BE(1, 4); head[8] = 8; head[9] = 6;   // 1 by 1, RGBA
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('tEXt', Buffer.from('Comment\0' + comment, 'latin1')),
+    chunk('IDAT', zlib.deflateSync(Buffer.from([0, 200, 120, 40, 255]))), chunk('tEXt', Buffer.from('Software\0' + 'x'.repeat(60), 'latin1')),
+    chunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
+
+test('a picture changed in place is drawn anew, also when it starts, ends and has its middle as the one before', async () => {
+  // Two pictures of the same length that differ only a quarter of the way in: the parts of a large string ui/drawn.js
+  // writes in the key (its first, middle and last 64 characters) are the same in both.
+  const a = png('a'.repeat(60000)), b = png('a'.repeat(15000) + 'b' + 'a'.repeat(44999)), mid = Math.floor(a.length / 2);
+  assert.deepEqual([b.length, b.slice(0, 64), b.slice(mid - 32, mid + 32), b.slice(-64)], [a.length, a.slice(0, 64), a.slice(mid - 32, mid + 32), a.slice(-64)]);
+  assert.notEqual(a, b);
+  const question = { role: 'user', content: [{ type: 'image', fileName: 'dot.png', source: { type: 'base64', media_type: 'image/png', data: a } }, { type: 'text', text: 'What is this?' }] };
+  await put([question, reply('A dot.')]);
+  await mark();
+  await renderAll();
+  assert.deepEqual(await marks(), ['0', '1'], 'unchanged, both stay');
+  await ui.sl(b => { window.__sl.current().messages[0].content[0].source.data = b; window.__sl.renderAll(); }, b);
+  assert.deepEqual(await marks(), [null, '1'], 'the question with the other picture is drawn anew, the reply stays');
+  assert.equal(await msg(0).locator('img').first().evaluate((img, part) => img.src.includes(part), b.slice(20000, 20200)), true, 'with the other picture');
 });
 
 test('formulas that waited for KaTeX are drawn once it can be had, at a draw a minute later', { skip: process.env.SLEUTEL_NO_CDN === '1' && 'SLEUTEL_NO_CDN=1: KaTeX is not loaded' }, async () => {
