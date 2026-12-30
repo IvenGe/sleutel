@@ -231,3 +231,39 @@ test('scoreOf counts every place of a word as before', async () => {
   assert.deepStrictEqual(order([e(1), f(2)], accent), ['e', 'f']);
   assert.deepStrictEqual(findChats([e(1)], accent + ' abc', textOf).terms, ['', 'abc'], 'and the search ends');
 });
+
+test('hitsIn gives the places of every word in the text as written', async () => {
+  // Find in a chat (ui/findbar.js) marks these places in the text nodes of the page: [start, end] in the text as it
+  // stands there, in reading order, so that a word folded to find it is marked whole, accents and all.
+  const { fold, hitsIn } = await load();
+  const words = (text, hits) => hits.map(([s, e]) => text.slice(s, e));
+  const t1 = 'Café crème and CAFE';
+  assert.deepStrictEqual(hitsIn(t1, ['cafe']), [[0, 4], [15, 19]]);
+  assert.deepStrictEqual(words(t1, hitsIn(t1, ['creme', 'cafe'])), ['Café', 'crème', 'CAFE'], 'in reading order, whatever the order of the words');
+  // A Greek word ends in ς, which counts as σ: a word typed with σ or with ς is found and marked whole.
+  const t2 = 'ο λόγος μου';
+  assert.deepStrictEqual(hitsIn(t2, ['λογοσ']), [[2, 7]]);
+  assert.deepStrictEqual(words(t2, hitsIn(t2, ['λογοσ'])), ['λόγος']);
+  // A Korean syllable falls apart into its letters when folded; the place is the syllables as written.
+  const t3 = '서울 여행 계획';
+  assert.deepStrictEqual(hitsIn(t3, [fold('여행')]), [[3, 5]]);
+  // An accent written as a character of its own belongs to the letter before it, and so to the word.
+  const t4 = 'we met Ame\u0301lie today';
+  assert.deepStrictEqual(words(t4, hitsIn(t4, ['amelie'])), ['Ame\u0301lie']);
+  assert.deepStrictEqual(hitsIn('cafe\u0301', ['cafe']), [[0, 5]]);
+  // A character outside the common range takes two places in the text.
+  assert.deepStrictEqual(hitsIn('I 😀 apple', ['apple']), [[5, 10]]);
+  // Places that overlap are marked once: the first from the left, and of two that start together the longer one.
+  assert.deepStrictEqual(words('pineapple apple', hitsIn('pineapple apple', ['apple', 'pineapple'])), ['pineapple', 'apple']);
+  assert.deepStrictEqual(hitsIn('apple pie', ['app', 'apple']), [[0, 5]]);
+  assert.deepStrictEqual(hitsIn('aaaa', ['aa']), [[0, 2], [2, 4]]);
+  assert.deepStrictEqual(hitsIn('aaaaa', ['aaa']), [[0, 3]]);
+  // At most max, the first ones.
+  assert.deepStrictEqual(hitsIn('apple apple apple', ['apple'], 2), [[0, 5], [6, 11]]);
+  assert.deepStrictEqual(hitsIn('apple apple', ['apple'], 0), []);
+  // Nothing to find: no word, a word that folds to nothing (an accent typed on its own), no text, a word not there.
+  assert.deepStrictEqual(hitsIn('apple', []), []);
+  assert.deepStrictEqual(hitsIn('apple', ['', fold('\u0301')]), []);
+  assert.deepStrictEqual(hitsIn(null, ['apple']), []);
+  assert.deepStrictEqual(hitsIn('pear', ['apple']), []);
+});

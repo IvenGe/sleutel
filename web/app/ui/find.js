@@ -1,5 +1,6 @@
 // Finding chats by what is typed in the search box: which chats match, in which order, where the words are marked,
-// and how labels are read. Nothing here touches the page, so it is tested without one (test/unit/find.test.js).
+// and how labels are read; and where words are in a text, for Find in a chat. Nothing here touches the page, so it is
+// tested without one (test/unit/find.test.js).
 import { esc } from '../core/dom.js';
 
 // Lower case and without accents, so that "cafe" finds "Café". A Greek word ends in ς where a letter folded on its own
@@ -36,6 +37,27 @@ export function markHtml(text, terms) {
   hits.sort((a, b) => a[0] - b[0]); let out = '', at = 0;
   for (const [s, e] of hits) { if (s < at) continue; out += esc(text.slice(at, s)) + '<mark>' + esc(text.slice(s, e)) + '</mark>'; at = e; }
   return out + esc(text.slice(at));
+}
+// The places of the words that were looked for in a text, as [start, end] in the text as written, in reading order and
+// at most max: Find in a chat (ui/findbar.js) marks them in the text nodes of the page. The words are walked side by
+// side from the left, each found again after its last place (as markHtml does), so that the first max come out without
+// finding every place of every word first; of two places that overlap the first stays, and of two that start at the
+// same letter the longer one.
+export function hitsIn(text, terms, max = Infinity) {
+  const words = [...new Set((terms || []).filter(Boolean))];
+  if (!words.length || !(max > 0)) return [];
+  text = String(text ?? '');
+  const { f, from, to } = foldPlaces(text), next = words.map(t => f.indexOf(t)), out = [];
+  let end = 0;
+  while (out.length < max) {
+    let k = -1;
+    for (let j = 0; j < words.length; j++) if (next[j] >= 0 && (k < 0 || next[j] < next[k] || (next[j] === next[k] && words[j].length > words[k].length))) k = j;
+    if (k < 0) break;
+    const t = words[k], i = next[k], s = from[i];
+    if (s >= end) { end = to[i + t.length - 1]; out.push([s, end]); }
+    next[k] = f.indexOf(t, i + t.length);
+  }
+  return out;
 }
 // What was typed: words to find in a chat (terms) and, written as #label, the start of labels it must have (tags).
 export function parseQuery(raw) {

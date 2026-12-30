@@ -1567,6 +1567,33 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 /* The line above Start and Continue of a work plan (features/plan.js paintPlan): what the steps still to do ask, and
    what they cost by the steps done. Quiet, as the line of why the plan paused above it. */
 .plan-cost{font-size:12.5px;color:var(--muted);margin:8px 0 0;line-height:1.4}
+/* ==== perf-find ==== */
+/* Find in this chat (ui/findbar.js): a bar right under the title, above the conversation, so that it never scrolls away;
+   as wide as the conversation on a computer, as wide as the screen on a phone. The count is for the eye (a status line
+   says it to a screen reader). Previous match is the chevron of Next turned upward. */
+.find-bar{flex:none;display:flex;align-items:center;gap:2px;width:min(47rem,calc(100% - 24px));margin:0 auto 6px;padding:3px 4px 3px 12px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface)}
+.find-bar[hidden],.main.is-home .find-bar{display:none}
+.find-bar:focus-within{border-color:var(--accent)}
+.find-field{flex:1;min-width:0;height:var(--h-s);border:0;background:transparent;color:var(--text);font:inherit;font-size:14px}
+.find-field:focus-visible{outline:0}
+.find-count{flex:none;padding:0 6px;font-size:12.5px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.find-prev svg{transform:rotate(180deg)}
+/* The marks: every match on a ground of the warning amber, the current one in that amber with the ground's own colour as
+   its letters (7.8:1 in dark, 5.4:1 in light; the words on the lighter ground keep their colour, at 7 to 10:1). */
+::highlight(sl-find){background-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+::highlight(sl-find-now){background-color:var(--warn);color:var(--bg)}
+/* A browser without the Custom Highlight API: the message of the current match is outlined. */
+.msg.is-find-now{outline:2px solid var(--warn);outline-offset:6px;border-radius:var(--r-m)}
+/* Forced colours take the bar's accent border away, which marks the box that has the focus: an outline does instead. */
+@media (forced-colors:active){
+  ::highlight(sl-find){background-color:Mark;color:MarkText}
+  ::highlight(sl-find-now){background-color:Highlight;color:HighlightText}
+  .find-bar{border-color:CanvasText}
+  .find-bar:has(.find-field:focus-visible){outline:2px solid Highlight;outline-offset:1px}
+  .msg.is-find-now{outline-color:Highlight}
+}
+@media (max-width:820px){.find-bar{width:auto;margin:0 0 6px;border-width:1px 0;border-radius:0}}
+@media (pointer:coarse){.find-bar .icon-btn{width:40px;height:40px} .find-field{height:40px}}
 </style>
 </head>
 <body>
@@ -1818,6 +1845,7 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 <link rel="modulepreload" href="/app/ui/chat-menu.js">
 <link rel="modulepreload" href="/app/ui/find.js">
 <link rel="modulepreload" href="/app/ui/search.js">
+<link rel="modulepreload" href="/app/ui/findbar.js">
 <link rel="modulepreload" href="/app/ui/message.js">
 <link rel="modulepreload" href="/app/ui/message-delete.js">
 <link rel="modulepreload" href="/app/ui/message-parts.js">
