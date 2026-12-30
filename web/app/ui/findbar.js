@@ -100,11 +100,15 @@ function hitsOf(n, key) {
   memo.set(n, { data: n.data, key, hits });
   return hits;
 }
+// The elements and text nodes of a message in reading order, without what Find leaves out (looks).
+const walkIn = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
 // The matches as the page shows them now, in reading order. A word cut by an element (bold in its middle) is not found:
-// each text node is searched on its own. Past FIND_MAX places the thousand marked are those from where one reads (from),
-// on to the end and then from the top: a chat opens at its end, and the first thousand from the top would leave the
-// places in sight out of reach of Enter. fromTop: the first thousand all the same, for a result of the list, which
-// opens at the first match from the top.
+// each text node is searched on its own. Past FIND_MAX places the thousand marked are those around where one reads
+// (from): up to half of them above that message, the rest from there on to the end and then from the top. A chat opens
+// at its end, where the first thousand from the top would leave the places in sight out of reach of Enter; and the
+// replies just above the one read are in sight too, where a window that started at it would leave them unmarked and
+// out of reach of Shift+Enter, also after every redraw, which takes the window to the current match again. fromTop:
+// the first thousand all the same, for a result of the list, which opens at the first match from the top.
 function collect(fromTop = false) {
   const out = [], c = current(), th = $('thread');
   if (!shown.terms.length || !c) return out;
@@ -113,7 +117,7 @@ function collect(fromTop = false) {
     for (let at = start; at < end && out.length < FIND_MAX; at++) {
       const root = rootOf(kids[at], c.messages[at]);
       if (!root) continue;
-      const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
+      const walk = walkIn(root);
       let k = 0;
       for (let n = walk.nextNode(); n && out.length < FIND_MAX; n = walk.nextNode()) {
         if (n.nodeType !== Node.TEXT_NODE) continue;
@@ -127,10 +131,24 @@ function collect(fromTop = false) {
   };
   pass(0, kids.length);
   if (out.length < FIND_MAX || fromTop) return out;
-  const from = readFrom(c, kids);
-  // The thousand from the top hold all of the message one reads (they go past it): they are the ones marked.
-  if (out[out.length - 1].at > from) return out;
-  out.length = 0; pass(from, kids.length); pass(0, from);
+  const from = readFrom(c, kids), half = FIND_MAX / 2, first = out.findIndex(x => x.at >= from);
+  // The thousand from the top hold all above the message one reads and half of them or more from it on: they are the
+  // ones marked.
+  if (first >= 0 && out.length - first >= half) return out;
+  // Else the thousand start as far up as at most half of them lie above the message one reads; the rest lie from that
+  // message on (to the end, then from the top). The places counted are kept (hitsOf): the passes after it do not search
+  // those messages again.
+  const placesIn = at => {
+    const root = rootOf(kids[at], c.messages[at]);
+    if (!root) return 0;
+    const walk = walkIn(root);
+    let n = 0;
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) if (t.nodeType === Node.TEXT_NODE) n += hitsOf(t, key).length;
+    return n;
+  };
+  let s = from;
+  for (let above = 0; s > 0; s--) { const n = placesIn(s - 1); if (above + n > half) break; above += n; }
+  out.length = 0; pass(s, kids.length); pass(0, s);
   return out.sort((a, b) => a.at - b.at || a.k - b.k);
 }
 // Where one reads: the message of the current match (found by itself, as messages before it may have gone or come back),

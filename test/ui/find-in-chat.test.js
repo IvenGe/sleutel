@@ -561,6 +561,51 @@ test('past a thousand places, Find marks those where one reads: a long chat open
   await page.keyboard.press('Escape');
 });
 
+test('past a thousand places, the replies just above where one reads are marked too, and Shift+Enter reaches them, also after a redraw', async () => {
+  const say = (i, text) => (i % 2 ? { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' } : { role: 'user', content: [{ type: 'text', text }] });
+  const long = Array.from({ length: 800 }, (_, i) => say(i, i % 2 ? `Reply ${i}: the apple and another apple and a third apple.` : `Question ${i}?`));
+  long[797] = say(797, 'Reply 797: the very last apple, the one read now.');
+  await put('Long apples above', long);
+  await page.waitForFunction(() => document.getElementById('thread').children.length === 800);
+  // The places of the messages in sight that hold the word but have no mark on it, and the marks in one message.
+  const unmarked = () => page.evaluate(() => {
+    const th = document.getElementById('thread'), s = document.getElementById('scroll').getBoundingClientRect();
+    const marked = new Set([...CSS.highlights.get('sl-find')].map(r => r.startContainer.parentElement.closest('#thread > *')));
+    return [...th.children].map((n, i) => [n, i, n.getBoundingClientRect()])
+      .filter(([n, , b]) => b.bottom > s.top && b.top < s.bottom && /apple/.test(n.textContent) && !marked.has(n)).map(([, i]) => i);
+  });
+  const marks = at => page.evaluate(at => [...CSS.highlights.get('sl-find')].filter(r => document.getElementById('thread').children[at].contains(r.startContainer)).length, at);
+  await page.focus('#input'); await page.keyboard.press('Control+f'); await page.keyboard.type('apple');
+  await until('the count', async () => / of 1,000\+$/.test((await state()).count));
+  await inView();
+  let s = await state();
+  const at = s.at;
+  assert.ok(at >= 780, 'the first match where one reads: in message ' + at);
+  assert.deepEqual(await unmarked(), [], 'every place in sight is marked');
+  // The match before is the one just above: in the same reply, or the last of the reply before it.
+  await page.keyboard.press('Shift+Enter');
+  s = await state();
+  assert.ok(s.at === at || s.at === at - 2, `Shift+Enter from message ${at} went to message ${s.at}`);
+  // On to the last reply, then a redraw (the end of a reply, news of a sync): the replies above it keep their marks.
+  for (let i = 0; i < 40 && (await state()).at !== 797; i++) await page.keyboard.press('Enter');
+  assert.equal((await state()).at, 797);
+  await renderAll();
+  assert.deepEqual([await marks(793), await marks(795), await marks(797)], [3, 3, 1], 'the marks after renderAll');
+  await inView();
+  assert.deepEqual(await unmarked(), [], 'every place in sight is marked after renderAll');
+  await page.keyboard.press('Shift+Enter');
+  assert.deepEqual([(await state()).at, (await state()).word], [795, 'apple'], 'Shift+Enter after renderAll');
+  await fullDraw();
+  assert.deepEqual([await marks(793), await marks(795)], [3, 3], 'the marks after a full draw');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Enter');
+  assert.equal((await state()).at, 793);
+  // A screen higher up the places are marked as well.
+  await inView();
+  await page.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop -= s.clientHeight; });
+  assert.deepEqual(await unmarked(), [], 'every place in sight a screen higher up is marked');
+  await page.keyboard.press('Escape');
+});
+
 test('Enter after Edit message took the place of the current match goes to the match after it, not past it', async () => {
   await fresh('rowan'); await toTop(); await page.focus('#input');
   await page.keyboard.press('Control+f'); await page.keyboard.type('apple'); await counted('1 of 10');
