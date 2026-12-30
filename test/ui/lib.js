@@ -48,21 +48,23 @@ function aheadClock(dir) {
 // settings for the API. Scheduled tasks, which the API runs itself, go to the pretend models too. clientVersion: the
 // release of the Sleutel client the server and its page name (test/mock/server.js; app.model.clientVersion(v) changes
 // it later, for the page from its next load), none when it is not given, as the repository says. clock: a clock of
-// test/helpers/api-proc.js makeClock, which the API then reads its time from (a test moves it with clock.set).
+// test/helpers/api-proc.js makeClock, which the API then reads its time from (a test moves it with clock.set). owner:
+// true makes the file's own account the owner of the site (OWNER_EMAIL, api/lib/owner.js); without it there is none,
+// whatever OWNER_EMAIL the shell that runs the tests has.
 async function stack(opts = {}) {
   for (let tries = 1; ; tries++) {
     try { return await stackOnce(opts); }
     catch (e) { if (e.code !== 'EADDRINUSE' || tries === 3) throw e; }
   }
 }
-async function stackOnce({ repo = ROOT, env = {}, clientVersion = null, clock = null } = {}) {
+async function stackOnce({ repo = ROOT, env = {}, clientVersion = null, clock = null, owner = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-ui-')), [apiPort, webPort] = await twoPorts();
   const email = `test-${path.basename(dataDir).slice(-6).toLowerCase()}@example.com`, web = `http://127.0.0.1:${webPort}`;
   const log = [];
   const api = spawn(process.execPath, [...(clock ? ['--require', clock.script] : []), path.join(repo, 'api', 'server.js')], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: String(apiPort), DATA_DIR: dataDir, DEV_EMAIL: email, RUNNER_URL: process.env.SLEUTEL_RUNNER_URL || '', RUNNER_TOKEN: process.env.SLEUTEL_RUNNER_TOKEN || '',
       BASE_ANTHROPIC: web + '/anthropic/v1', BASE_OPENAI: web + '/openai/v1', BASE_DEEPSEEK: web + '/deepseek', SITE_ANTHROPIC_KEY: 'site-key-for-tests',
-      ...(clock ? { SLEUTEL_TEST_CLOCK: clock.file } : {}), ...env } });
+      OWNER_EMAIL: owner ? email : '', ...(clock ? { SLEUTEL_TEST_CLOCK: clock.file } : {}), ...env } });
   api.stdout.on('data', d => log.push(String(d))); api.stderr.on('data', d => log.push(String(d)));
   for (let i = 0; i < 100 && await get(apiPort, '/api/health') !== 200; i++) await sleep(100);
   if (await get(apiPort, '/api/health') !== 200) { api.kill(); throw new Error('the Sleutel API did not start:\n' + log.join('')); }

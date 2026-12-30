@@ -329,7 +329,8 @@ const FILE = '/files/chat-0001/' + 'F'.repeat(22);
 const ROUTES = [['GET', '/me'], ['GET', '/sync?since=0'], ['PUT', '/settings'], ['PUT', '/projects'], ['POST', '/batch'], ['GET', '/kb'], ['GET', '/kb/doc-0001'], ['PUT', '/kb/doc-0001'], ['DELETE', '/kb/doc-0001'],
   ['POST', '/fetch'], ['GET', '/tasks'], ['PUT', '/tasks'], ['POST', '/tasks/task-0001/run'], ['GET', '/spend'], ['DELETE', '/spend'], ['GET', '/shares'], ['POST', '/share'], ['PUT', '/share/' + 'x'.repeat(20)], ['DELETE', '/share/' + 'x'.repeat(20)], ['GET', '/sandbox/audit'], ['DELETE', '/sandbox/audit'],
   ['POST', '/sandbox/run'], ['POST', '/sandbox/file'], ['POST', '/sandbox/log'], ['POST', '/sandbox/stop'], ['POST', '/sandbox/status'],
-  ['GET', '/files'], ['PUT', FILE], ['PUT', FILE + '/0'], ['POST', FILE + '/done'], ['GET', FILE], ['DELETE', FILE], ['DELETE', '/files/chat-0001'], ['GET', '/nothing'], ['POST', '/nothing']];
+  ['GET', '/files'], ['PUT', FILE], ['PUT', FILE + '/0'], ['POST', FILE + '/done'], ['GET', FILE], ['DELETE', FILE], ['DELETE', '/files/chat-0001'], ['GET', '/owner/people'], ['GET', '/owner/health'],
+  ['GET', '/nothing'], ['POST', '/nothing']];
 
 test('with DEV_EMAIL set, every request is that person, token or not', async () => {
   assert.deepEqual(await signedIn(me(dev)), { email: 'dev@example.com' });      // set as Dev@Example.com: addresses are kept in lower case
@@ -1545,6 +1546,93 @@ test('DELETE /spend does not give back what the site\'s key paid: the limit stil
     assert.equal(t.lastResult, `error: This month's spending limit for Claude on this site is reached ($0.01 of $0.01). The task runs again from 1 ${month} (UTC), or add an Anthropic API key of your own.`);
     assert.equal(model.requests.slice(before).filter(x => x.said === 'say: Over the limit.').length, 0);
   } finally { await app.stop(); }
+});
+
+/* ---------------- the owner of the site ---------------- */
+// OWNER_EMAIL names the owner (lib/owner.js): only they get the people and the check of the server. Everyone else gets
+// 403 and nothing more, whether an owner is set or not, and /me says nothing of an owner to them.
+test('the owner routes answer 403 to a signed-in person who is not the owner, and the public health check stays { ok: true }', async () => {
+  const other = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', OWNER_EMAIL: 'owner@example.test' });
+  try {
+    for (const app of [main, other]) {
+      const p = who(app);
+      for (const route of ['/owner/people', '/owner/health']) {
+        const r = await p.get(route);
+        assert.deepEqual([r.status, r.json], [403, { error: 'owner only' }], route); assert.equal(r.headers['cache-control'], 'no-store');
+      }
+      assert.equal('owner' in await ok(p.get('/me')), false, '/me says nothing of an owner');
+      const h = await call(app, 'GET', '/api/health');
+      assert.deepEqual([h.status, h.json], [200, { ok: true }]);
+    }
+    await until(() => /listening/.test(other.log.join('')), 'the start line');
+    assert.match(other.log.join(''), /an owner is set \(OWNER_EMAIL\)/);
+    assert.ok(!other.log.join('').includes('owner@example.test'), 'the log names no address');
+    assert.doesNotMatch(main.log.join(''), /an owner is set/);
+  } finally { await other.stop(); }
+});
+
+test('the owner gets the people and the health', async () => {
+  const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', RUNNER_URL: runner.url, RUNNER_TOKEN: 'runner-secret', SITE_ANTHROPIC_KEY: 'site-key-for-tests',
+    SITE_ANTHROPIC_LIMIT: '20', OWNER_EMAIL: ' Owner@Example.Test ' });
+  const owner = who(app, 'owner@example.test'), friend = who(app, 'friend@example.test'), kept = runner.answer;
+  // The runner says what runs for each owner (the name of a folder): one sandbox for the friend.
+  runner.answer = seen => (seen.route === '/status' ? { json: { ok: true, images: [{ key: 'base', title: 'Base' }], sandboxes: seen.body.owner === friend.owner ? [{ state: 'running', box: 'b' }] : [] } } : kept ? kept(seen) : null);
+  try {
+    assert.equal((await ok(owner.get('/me'))).owner, true);
+    assert.equal('owner' in await ok(friend.get('/me')), false);
+    const said = await call(app, 'POST', '/api/anthropic/v1/messages', { model: 'claude-opus-5-5', max_tokens: 100, messages: [{ role: 'user', content: 'answer: ' + JSON.stringify({ text: 'Counted.', usage: { in: 2000, out: 300 } }) }] },
+      { token: friend.token, headers: { 'anthropic-version': '2023-06-01' } });
+    assert.equal(said.status, 200, said.text);
+    const before = runner.asked.length;
+    const people = await ok(owner.get('/owner/people'));
+    assert.equal(people.month, new Date().toISOString().slice(0, 7));
+    const row = e => people.people.find(p => p.email === e);
+    assert.deepEqual(people.people.map(p => p.email), ['friend@example.test', 'owner@example.test'], 'the one who spent first');
+    assert.deepEqual([row('friend@example.test').requests, row('friend@example.test').limit, row('friend@example.test').sandboxes], [1, 20, 1]);
+    assert.ok(row('friend@example.test').spent > 0 && row('friend@example.test').spent < 1, String(row('friend@example.test').spent));
+    assert.deepEqual([row('owner@example.test').spent, row('owner@example.test').requests, row('owner@example.test').sandboxes], [0, 0, 0]);
+    for (const p of people.people) assert.ok(p.bytes > 0 && typeof p.createdAt === 'string' && /^\d{4}-\d\d-\d\d$/.test(p.seenAt), JSON.stringify(p));
+    const asked = runner.asked.slice(before).filter(x => x.route === '/status');
+    assert.deepEqual(asked.map(x => [x.token, Object.keys(x.body)]).sort(), [['runner-secret', ['owner']], ['runner-secret', ['owner']]], 'with the token, and only the owner');
+    assert.deepEqual(asked.map(x => x.body.owner).sort(), [friend.owner, owner.owner].sort());
+    const health = await ok(owner.get('/owner/health'));
+    assert.deepEqual([health.claude.key, health.claude.limit, health.claude.lastError, typeof health.claude.lastOk], [true, 20, null, 'number']);
+    assert.deepEqual(health.claude.limitsFile, { set: false, readable: true, lines: 0, bad: 0, badLines: [] });
+    assert.deepEqual(health.runner, { set: true, reachable: true, images: ['base'], running: 1 });
+    assert.ok(health.disk.free > 0 && health.disk.total >= health.disk.free && typeof health.disk.low === 'boolean', JSON.stringify(health.disk));
+    assert.ok(health.data.counted && health.data.bytes > 0, JSON.stringify(health.data));
+    assert.deepEqual(health.backup, { set: false });
+    assert.ok(Number.isFinite(health.versions.started) && /^(none|\d+\.\d+\.\d+)$/.test(health.versions.client), JSON.stringify(health.versions));
+    assert.ok(!JSON.stringify(health).includes('@'), 'the health names nobody');
+    for (const route of ['/owner/people', '/owner/health']) assert.equal((await friend.get(route)).status, 403, route);
+  } finally { runner.answer = kept; await app.stop(); }
+});
+
+// The nightly copy (lib/backup.js): with BACKUP_HOUR=0 every moment of the day is past its hour, so the API copies its data
+// folder as soon as it listens, says once where and when, and the owner's check tells the copy. BACKUP_KEEP=0 makes none.
+test('the API makes its nightly copy at its start once the hour has come, says where and when once, and the owner\'s health tells it', async () => {
+  const copies = fs.mkdtempSync(path.join(tmp, 'copies-')), today = new Date().toISOString().slice(0, 10);
+  const app = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', OWNER_EMAIL: 'owner@example.test', BACKUP_DIR: copies, BACKUP_HOUR: '0' });
+  try {
+    const owner = who(app, 'owner@example.test');
+    await ok(owner.get('/me'));
+    await until(() => fs.existsSync(path.join(copies, today, 'backup.json')), 'the copy of today');
+    const said = app.log.join('').split('\n').filter(l => /nightly copies of the data/.test(l));
+    assert.deepEqual(said, [`nightly copies of the data at 00:00 UTC into ${copies}, 14 kept (BACKUP_KEEP=0 turns them off)`]);
+    const made = JSON.parse(fs.readFileSync(path.join(copies, today, 'backup.json'), 'utf8'));
+    const health = await ok(owner.get('/owner/health'));
+    const day = new Date(made.at), tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
+    assert.deepEqual(health.backup, { set: true, keep: 14, hour: 0, last: { name: today, ...made }, lastError: null, next: tomorrow, why: null });
+    assert.ok(!/[/@]/.test(JSON.stringify(health.backup)), 'no path, no address');
+  } finally { await app.stop(); }
+  // Turned off: nothing is made and nothing said, not even the folder.
+  const off = path.join(tmp, 'copies-off-' + Date.now());
+  const quiet = await api({ CF_TEAM_DOMAIN: cf.team, CF_ACCESS_AUD: 'aud-one', OWNER_EMAIL: 'owner@example.test', BACKUP_DIR: off, BACKUP_HOUR: '0', BACKUP_KEEP: '0' });
+  try {
+    assert.deepEqual((await ok(who(quiet, 'owner@example.test').get('/owner/health'))).backup, { set: false });
+    assert.ok(!fs.existsSync(off));
+    assert.ok(!quiet.log.join('').includes('nightly copies'));
+  } finally { await quiet.stop(); }
 });
 
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {

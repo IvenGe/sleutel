@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs or updates Sleutel on the VPS:
-#   sleutel_api      chats, settings and projects per Cloudflare Access e-mail (volume sleutel_data)
+#   sleutel_api      chats, settings and projects per Cloudflare Access e-mail (volume sleutel_data), and a copy of
+#                    them each night (volume sleutel_backups; README: "Nightly copy of the data")
 #   sleutel_runner   runs the model's commands in sandbox containers; the only one with the Docker socket
 #   sleutel_egress   the way out for sandboxes with a limited network: only the hosts on their list
 #   sandbox images   sleutel-sandbox ("base") and sleutel-sandbox-dev ("dev": Go, Node.js 22, PostgreSQL 16)
@@ -461,7 +462,7 @@ if exists sleutel_api; then
   # A name that was given twice has its last value, and one that was made empty (NAME= in api.env) is not kept.
   last() { awk -F= '{ if (!($1 in v)) order[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) if (v[order[i]] != order[i] "=") print v[order[i]] }'; }
   envs sleutel_api | last | grep -vxF -f <(envs "$(docker inspect sleutel_api --format '{{.Image}}')"; echo 'PATH=') \
-    | grep -vE '^(PATH|HOSTNAME|HOME|NODE_VERSION|YARN_VERSION|RUNNER_URL|RUNNER_TOKEN|SITE_ANTHROPIC_LIMITS_FILE)=' > "$KEPT" || true
+    | grep -vE '^(PATH|HOSTNAME|HOME|NODE_VERSION|YARN_VERSION|RUNNER_URL|RUNNER_TOKEN|SITE_ANTHROPIC_LIMITS_FILE|BACKUP_DIR)=' > "$KEPT" || true
 else
   # No container to ask (it was removed by hand, or by a run of an older version of this script that failed): the
   # copy that the last run kept of these settings is used, so that the AUD tag, the list of allowed addresses and
@@ -622,6 +623,10 @@ install -d -m 755 -o 1000 -g 1000 "$EGRESS"
 chown -R 1000:1000 "$EGRESS"
 docker volume create sleutel_probe >/dev/null      # lets the runner see how full the disk with Docker's volumes is
 docker volume create sleutel_data >/dev/null
+# The nightly copies of the data, which the API makes itself (BACKUP_DIR=/backups below; BACKUP_KEEP=0 in api.env turns
+# them off). A volume of their own, so that no copy is ever inside the data it copies; it is on the same disk, so the
+# README says to copy it elsewhere now and then. The update's own copy of the data (copy_data) is of sleutel_data alone.
+docker volume create sleutel_backups >/dev/null
 # What each person may spend on the site's key of Claude a month (README: Claude included): a file of the owner's in a
 # folder that the API reads read-only at /owner, a folder because an editor that saves by renaming would leave a file
 # mounted alone at its old version. The example is written only when there is no file at all. Every run gives the file
@@ -673,8 +678,8 @@ docker run -d --name sleutel_runner --restart unless-stopped --network sleutel_i
 STARTED+=(sleutel_api)
 docker run -d --name sleutel_api --restart unless-stopped --network "$NET" \
   --cap-drop ALL --security-opt no-new-privileges \
-  -v sleutel_data:/data -v "$ETC/owner":/owner:ro \
-  "${API_FILES[@]/#/--env-file=}" -e RUNNER_URL=http://sleutel_runner:8790 -e RUNNER_TOKEN -e SITE_ANTHROPIC_LIMITS_FILE=/owner/limits \
+  -v sleutel_data:/data -v sleutel_backups:/backups -v "$ETC/owner":/owner:ro \
+  "${API_FILES[@]/#/--env-file=}" -e RUNNER_URL=http://sleutel_runner:8790 -e RUNNER_TOKEN -e SITE_ANTHROPIC_LIMITS_FILE=/owner/limits -e BACKUP_DIR=/backups \
   --memory 512m -e NODE_OPTIONS=--max-old-space-size=384 sleutel-api >/dev/null
 docker network connect sleutel_internal sleutel_api
 

@@ -28,6 +28,17 @@ function siteLimit(v) {
   return Math.min(Number.MAX_SAFE_INTEGER, Number(m[1]) * 1e6 + Number((m[2] || '').padEnd(2, '0')) * 1e4);
 }
 
+// OWNER_EMAIL: the one address that sees the people of the site and a check of the server (lib/owner.js), trimmed and in
+// lower case as the sign-in gives addresses; null for no owner (not set or empty). A value that is not one address would
+// name nobody, or someone else (a list, a typo): the server refuses to start, and the value is not repeated, as it is an
+// address and the log is read by more than the owner.
+function ownerEmail(v) {
+  const t = String(v == null ? '' : v).trim().toLowerCase();
+  if (!t) return null;
+  if (!/^[^\s@,;]+@[^\s@,;]+$/.test(t)) throw new Error('OWNER_EMAIL is one e-mail address, as owner@example.test, or empty for no owner.');
+  return t;
+}
+
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
   // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
@@ -54,6 +65,8 @@ module.exports = function readConfig(env) {
     // What each person may spend a month on the key of the site, in micro-dollars (null: no limit), and the file that
     // gives some addresses a limit of their own (SITE_ANTHROPIC_LIMITS_FILE, '' for none; install.sh mounts /owner/limits).
     siteLimit: siteLimit(env.SITE_ANTHROPIC_LIMIT), limitsFile: env.SITE_ANTHROPIC_LIMITS_FILE || '',
+    // The owner of the site (OWNER_EMAIL, null for none), who alone gets GET /owner/people and /owner/health.
+    ownerEmail: ownerEmail(env.OWNER_EMAIL),
     scheduler: !env.NO_SCHEDULER,
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
@@ -66,6 +79,10 @@ module.exports = function readConfig(env) {
     // (TRASH_DAYS, at least 1) and how much an account's trash keeps in bytes (TRASH_MAX_MB, at least 1); past that the
     // oldest go first.
     trash: { days: whole(env.TRASH_DAYS, 60, 1), maxBytes: whole(env.TRASH_MAX_MB, 1024, 1) * MB },
+    // The nightly copy of the data folder (lib/backup.js): the folder of the copies (BACKUP_DIR; '' for none, and then no
+    // copy is made: install.sh gives /backups, a volume of its own), how many stay (BACKUP_KEEP, 0 to 365; 0 turns them
+    // off) and from which hour of the day in UTC (BACKUP_HOUR, 0 to 23; 2 is 03:00 in Brussels in winter).
+    backup: { dir: env.BACKUP_DIR || '', keep: whole(env.BACKUP_KEEP, 14, 0, 365), hour: whole(env.BACKUP_HOUR, 2, 0, 23) },
   };
   if (!config.devEmail && (!config.team || !config.auds.length)) throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required (or DEV_EMAIL for local testing).');
   return config;

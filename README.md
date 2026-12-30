@@ -109,7 +109,7 @@ requires a valid Cloudflare Access token. Write requests must also send
 | Route | Purpose |
 |---|---|
 | `GET /api/health` | Health check |
-| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`) |
+| `GET /api/me` | Signed-in e-mail; for the page's sync also which sync the server speaks (`sync: 1`), the largest chat and request body in bytes (`maxChat`, `maxBody`), the account's lock (`lock`, its fingerprint) and how many deleted chats in its trash are not encrypted (`trash.plain`); `owner: true` for the owner of the site alone (`OWNER_EMAIL`), and no such key for anyone else |
 | `GET /api/sync`, `POST /api/batch` | Fetch and upload chats: in pages of `PAGE_MB`, each upload and delete on the revision it was made on (see [Sync](#sync-of-chats-settings-and-projects)) |
 | `PUT /api/settings`, `PUT /api/projects` | Store settings / projects, on the revision they were made on; the lock of the settings changes only with the word for it |
 | `GET /api/v2/trash`, `POST /api/v2/trash/fetch`, `POST /api/v2/trash/drop` | The trash of deleted chats: the list (newest first), the chats named to restore (one is put back with an upload on its delete's revision), and Delete for good (see [Sync](#sync-of-chats-settings-and-projects)) |
@@ -122,6 +122,8 @@ requires a valid Cloudflare Access token. Write requests must also send
 | `GET /share/:id` | Public shared-chat page (needs a Cloudflare Access *Bypass* rule for `/share` and `/icons`). Its footer says until when the link works. An open is noted for the owner's list as a time and nothing else. From the moment a link ends it answers 410 with a page that says 'This link has ended', and nothing of the chat; 30 days later the address is one that does not exist (404). |
 | `POST /api/sandbox/{run,file,log,stop,status}` | Proxy to the sandbox runner (120 commands a minute per user) |
 | `GET/DELETE /api/sandbox/audit` | The user's log of what ran on the server |
+| `GET /api/owner/people` | For the owner of the site only (403 `owner only` for everyone else): this month (`month`) and a row per account, `{ email, createdAt, seenAt, spent, limit, requests, bytes, sandboxes }`: what they spent on the site's Claude key this month and their limit in dollars, the answers counted, the size of their folder (null while it is counted) and the sandboxes the runner says run for them (null when it did not answer in five seconds); see [The owner of the site](#the-owner-of-the-site) |
+| `GET /api/owner/health` | For the owner of the site only (403 for everyone else): a check of the server, `{ at, claude, runner, disk, data, backup, versions }`: the road to Claude (key set, limit, the file of limits, its last answer and its last error), the runner, the free disk, the size of the data, the nightly copy and when the API started; no address, key or path |
 
 Scheduled tasks run only for people who can still sign in: not for an address that is no longer in
 `ALLOWED_EMAILS` (when that list is set), and not for someone who has not opened Sleutel for 30 days. Their tasks
@@ -134,7 +136,9 @@ server wrote readable under encryption are sent again, sealed, by the next devic
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
 `SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and
-`SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)), `DATA_DIR`,
+`SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)),
+`OWNER_EMAIL` (the one address that sees the people and a check of the server, see [The owner of the site](#the-owner-of-the-site)), `DATA_DIR`,
+`BACKUP_DIR`, `BACKUP_KEEP` and `BACKUP_HOUR` (the nightly copy of the data folder, see [Nightly copy of the data](#nightly-copy-of-the-data)),
 `DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
 - `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
@@ -705,6 +709,98 @@ that block wins when both are there. With `SITE_ANTHROPIC_KEY` set the block is 
 browser sends (a hand-made block passes on its cookies, the token of Cloudflare Access among them, unless it
 clears them) and limits the calls per person. At the end of every run the installer says how Claude is included,
 or that it is not.
+
+### The owner of the site
+
+The person who runs the server can see who uses it and whether it is healthy, in *Settings › Account*. Add their
+address to `/etc/sleutel/api.env` and run `bash install.sh`:
+
+```
+OWNER_EMAIL=owner@example.test
+```
+
+One address, without anything around it (it is trimmed and read in lower case); anything else (a list, a typo)
+stops the API from starting, with a line that says so without repeating the value. Without it nobody is the owner. The
+log says that an owner is set, never the address, and no answer of the API holds it but the owner's own list of people.
+
+Whoever Cloudflare Access lets in under that address is the owner: give the application a sign-in method that proves
+the address, such as the one-time PIN to the mailbox, or a provider that gives verified addresses only. An address
+that only looks like it (with a plus part, a dot at its end, a letter of another alphabet that looks the same) is
+another account, and never the owner.
+
+What the owner sees, and nobody else (everyone else gets 403 from `/api/owner/people` and `/api/owner/health`, and
+their page never asks):
+
+- *People*: a row per account on the server: the address, what they spent on the site's Claude key this month (in
+  UTC) and their limit, how much they keep on the server, the day they were last here, and the sandboxes that run for
+  them right now. The sizes are counted at most every ten minutes, in one walk of the data folder that follows no
+  link; the runner is asked for at most five seconds (on a server with many accounts not every one may fit in that
+  time: their sandboxes are then not known, and the check says the runner answers but could not count them all).
+- *Server check*: whether Claude is included and what the road to it last heard (an answer, or Anthropic refusing
+  the key, a limit of its account, an error or no connection), the limit and whether the file of limits can be read
+  (with the numbers of the lines it cannot read), whether the runner answers and what runs, the free space of the data
+  disk (a warning under `FILES_MIN_FREE_MB` and a gigabyte more), the size of the data folder, the nightly copy (when
+  the last one was made and the next is due, or why the last one stopped), and since when the API runs. *Check again* asks once more. Which version of the page runs is said by *General › This app*.
+
+It never shows a key, the settings, the titles or messages of chats, the names of files, the commands that ran in a
+sandbox, the addresses people come from, or a path on the server. Tell the people who use the site that its owner
+sees what they spend on Claude, what they keep on the server and when they were last there.
+
+### Nightly copy of the data
+
+Once a night the API copies its data folder, with the chats, settings, projects, files and ledgers of every account,
+into a volume of its own, `sleutel_backups`, which install.sh makes and mounts at `/backups` (`BACKUP_DIR=/backups`).
+An update turns the copies on by itself on a server that updates itself; the API's log says once at its start where
+and when they are made.
+
+- **When**: once a day from `BACKUP_HOUR` on, in UTC (default 2: 03:00 in Brussels in winter, 04:00 in summer). A
+  copy that did not work is not tried again that day; after a restart it is tried once more.
+- **Where**: the copy of 30 December 2026 is the folder `/backups/2026-12-30`. It is written as `2026-12-30.part`
+  and gets its name only once every file and folder of it is on the disk, with its `backup.json` (when it was made,
+  how long it took, how many files were copied or linked, their bytes, and `seq`, its place in the order the copies
+  were made): a copy with a name is whole. A copy that goes is renamed `2026-12-30.gone` first, so a stop while it is
+  taken away leaves no copy with a name that is not whole either. What a restart or a power cut left of a copy
+  (`.part` or `.gone`) is taken away when the API starts again.
+- **How many**: the `BACKUP_KEEP` copies made last stay (default 14, at most 365); older ones go. Newest means made
+  last, by `seq` and not by the name: a copy made while the clock was set ahead for a moment (a server that starts
+  before its clock is put right) is not kept longer for its name, and no copy is linked to it once a newer one is
+  made. Nothing else in the folder is ever touched. A file that did not change since the copy before is a hard link
+  to it, so 14 copies take little more room than one and what changed. Left out: writes under way
+  (`*.<pid>.<ms>.tmp`), uploads under way (`<file>.up`, as the update's own copy leaves them out) and files being
+  removed (`*.gone`); a link in the data folder is not followed.
+- **A full disk**: a copy never takes the disk under `FILES_MIN_FREE_MB` and a gigabyte, also not with one file
+  larger than that gigabyte (the free space is looked at before such a file is copied). Under that it does not
+  start, or stops on the way, leaves nothing of itself and keeps the copies before it. The copies hold what people
+  deleted, so when the disk gets that low between two nights the oldest copies give way to the data, one at most
+  every ten minutes; the one made last always stays. The owner's *Server check* says when the last copy was made,
+  or why the last one stopped, and the log says it too, by a code and never by a path.
+- **Off, or at another hour**: `BACKUP_KEEP=0` (or `BACKUP_HOUR=4`) in `/etc/sleutel/api.env`, then `bash install.sh`.
+  A `BACKUP_DIR` that is the data folder, inside it or around it makes no copy at all, and the check says so. An API
+  started by hand without `BACKUP_DIR` makes none.
+
+The copies lie on the same disk as the data (`/var/lib/docker/volumes/sleutel_backups/_data`), so a disk that fails
+takes them along. Copy that folder to another machine now and then, as privately as the server itself: it holds every
+person's chats, files and settings. What a person deletes stays in the copies for up to `BACKUP_KEEP` days, and in the
+update's own copies in `/root/plugin-updates`. The download a person makes in Sleutel itself is another thing, and of
+their own data only.
+
+A copy is made while the server runs. Put it back only while `sleutel_api` is stopped (see above, under the API): when
+it starts again, each account is repaired at its first request as after a crash, and each page sends again what the
+server lost. Put back with `cp -a`, never with links (`cp -l`, `cp -al`, `rsync --link-dest`, `ln`): the copies share
+their files, and the sandbox log is appended in place, so a linked file would change every copy with it. One person's
+folder (`users/<32 hex>`, the start of the sha256 of their address) can be put back alone; a whole copy takes everyone
+back to that night.
+
+```
+docker stop sleutel_api
+# one person:
+docker run --rm --user 0 --network none --entrypoint sh -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api \
+  -c 'rm -rf /data/users/<32 hex> && cp -a /backups/2026-12-30/users/<32 hex> /data/users/'
+# or everyone:
+docker run --rm --user 0 --network none --entrypoint sh -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api \
+  -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && cp -a /backups/2026-12-30/. /data/ && rm /data/backup.json'
+docker start sleutel_api
+```
 
 ### The page
 

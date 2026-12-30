@@ -228,6 +228,8 @@ function createLimits({ file = '', siteLimit = null, statFile, readFile, now, lo
     // For the owner's check of the server: whether a file is set, whether its last read worked, how many addresses it
     // names and how many of its lines are neither.
     info() { try { look(); } catch {} return { set: !!file, readable, lines: lines.size, bad: bad.length }; },
+    // The numbers of the first 20 lines that are neither, for the same check: the owner wrote the file and finds them by it.
+    badLines() { try { look(); } catch {} return bad.slice(0, 20); },
   };
 }
 

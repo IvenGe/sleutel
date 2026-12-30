@@ -115,7 +115,9 @@ function bufferOf(pieces) {
 // files on the server that its trash kept. oldDeleted(account, id): told of every chat an old page deleted, once its
 // batch was taken (its del a proposal: the record stays), for what the person was told goes with it at once: today's
 // page says the chat's shared link stops working too, so its public links go (server.js: shares.dropChat).
-module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {}, oldDeleted = () => {} }) {
+// isOwner(email): is this the owner of the site (OWNER_EMAIL, owner.js ownerCheck)? /me says so to them alone.
+module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {}, oldDeleted = () => {},
+  isOwner = () => false }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
@@ -462,11 +464,12 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     // Who signed in, which sync this server speaks (1: Release 1; 2 comes with version 2, 3.7), the largest chat and the
     // largest body in bytes (null: none), the account's lock (its fingerprint, '' without one) and how many of its trash
     // entries are plain, which turning the lock on removes (6.4). Any page asks it, today's too: it is no request of an
-    // old page (oldSeen), and changes nothing.
+    // old page (oldSeen), and changes nothing. The owner of the site is told so (owner: true), so that their page shows
+    // the people and the check of the server; for everyone else the answer is as it always was, without that key.
     ['GET', '/me', ({ email, account: a, reply }) => {
       const s = settingsData(files.readHead(a.blob('settings')));
       return reply(200, { email, sync: 1, maxChat: Number.isFinite(maxChat) ? maxChat : null, maxBody: Number.isFinite(maxBody) && maxBody > 0 ? maxBody : null,
-        lock: lockOf(s).fp, trash: { plain: plainCount(a) } });
+        lock: lockOf(s).fp, trash: { plain: plainCount(a) }, ...(isOwner(email) ? { owner: true } : {}) });
     }],
     ['GET', '/sync', ({ account: a, query, reply, res }) => {
       const since = Math.max(0, parseInt(query.get('since') || '0', 10) || 0), { label, by } = whoSent('/sync', query, null, {});
