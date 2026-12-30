@@ -107,8 +107,10 @@ requires a valid Cloudflare Access token. Write requests must also send
 `x-sleutel: 1` and a JSON content type, as a CSRF guard. An address with a character that looks like another, which
 lower case or NFKC would turn into someone else's (the Kelvin sign for K, a fullwidth letter, a ligature such as ﬁ, a
 capital outside A to Z such as İ), is refused at sign-in with words that say so, stops the API from starting when it is
-in `ALLOWED_EMAILS`, `OWNER_EMAIL` or `DEV_EMAIL`, and makes its line of the file of limits a bad one; every other
-address is read in lower case as before, so no account moves.
+in `ALLOWED_EMAILS`, `OWNER_EMAIL` or `DEV_EMAIL` (write a capital such as Å or É there in lower case before you update),
+and makes its line of the file of limits a bad one: the address that line was read as before, in lower case, has the
+limit 0 until it is put right, unless it has a line of its own. Every other address is read in lower case as before,
+so no account moves.
 
 | Route | Purpose |
 |---|---|

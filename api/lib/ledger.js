@@ -154,17 +154,20 @@ const ADDRESS = /^[^\s@,;=]+@[^\s@,;=]+$/;
 // The lines of a file of limits: 'address = dollars' or 'address = none' (no limit), # for a comment, blank lines.
 // The address is trimmed and in lower case, and the last line of an address wins. A line that names an address but no
 // amount ('= $5', a second '=', nothing after it) gives that address 0 until it is put right, so that a typo never lifts
-// a limit; a line that names no address is passed over, as is one whose address holds a character that looks like
-// another (auth.js addressOf: U+212A KELVIN SIGN + ate@ would be kate@ in lower case, and no sign-in gives it now).
+// a limit; a line that names no address is passed over. A line whose address holds a character that looks like another
+// (auth.js addressOf: U+212A KELVIN SIGN + ate@ would be kate@ in lower case, and no sign-in gives it now; a capital
+// outside A to Z) is a bad line whose amount is nobody's: the address the server read it as before, in lower case, keeps
+// its own line, and without one has the limit 0 until it is put right, so that the update never lifts that limit.
 // Gives { lines: Map address -> micro-dollars or null, bad: [line numbers] }.
 function parseLimits(text) {
-  const lines = new Map(), bad = [];
+  const lines = new Map(), bad = [], before = new Set();
   String(text).split(/\r?\n/).forEach((raw, i) => {
     const t = raw.replace(/(^|\s)#.*$/, '').trim();
     if (!t) return;
     const eq = t.indexOf('='), left = (eq < 0 ? t : t.slice(0, eq)).trim(), right = eq < 0 ? null : t.slice(eq + 1).trim();
-    const name = addressOf(left.split(/\s+/)[0].replace(/[:;,]+$/, ''));      // 'friend@example.test: 5' still names friend
-    if (name === null || !ADDRESS.test(name)) { bad.push(i + 1); return; }
+    const word = left.split(/\s+/)[0].replace(/[:;,]+$/, ''), name = addressOf(word);      // 'friend@example.test: 5' still names friend
+    if (name === null) { const was = addressOf(word.toLowerCase()); if (was !== null && ADDRESS.test(was)) before.add(was); bad.push(i + 1); return; }
+    if (!ADDRESS.test(name)) { bad.push(i + 1); return; }
     if (left.toLowerCase() === name && right !== null && !right.includes('=')) {
       if (/^none$/i.test(right)) { lines.set(name, null); return; }
       const m = AMOUNT.exec(right);
@@ -172,6 +175,7 @@ function parseLimits(text) {
     }
     lines.set(name, 0); bad.push(i + 1);
   });
+  for (const was of before) if (!lines.has(was)) lines.set(was, 0);
   return { lines, bad };
 }
 

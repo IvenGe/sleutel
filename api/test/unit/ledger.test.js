@@ -635,14 +635,16 @@ test('a scheduled task in flight when the API stops is counted at the most its r
 
 // A line whose address holds a character that looks like another (lib/auth.js addressOf) names nobody who can sign in:
 // lower case would make U+212A KELVIN SIGN + ate@ kate@ and lift or lower kate's limit by a line that is not hers, and a
-// fullwidth letter or a ligature is the plain address to NFKC. Such a line is bad, as one that names no address: told by its
-// number, and the plain address keeps its own line or SITE_ANTHROPIC_LIMIT.
+// fullwidth letter or a ligature is the plain address to NFKC. Such a line is bad: told by its number, its amount is
+// nobody's, and the plain address keeps its own line. Without one, the address the server read such a line as before (in
+// lower case: keeper@ for U+212A EEPER@) has the limit 0 until it is put right, as for any bad line, so that the update
+// never lifts the limit of that person.
 test('a line of the file of limits whose address looks like another is a bad line, and gives the plain address nothing', () => {
   const { limits, logs } = limitsOn(['kate@example.test = 5', '\u212Aate@example.test = none', 'ann@example.test = 3', '\uFF41nn@example.test = none', 'bob@example.test = 2',
     '\u212AEEPER@EXAMPLE.TEST = 0', '\uFB01ona@example.test = 9', '\u0130da@example.test = 1', 'Ren\u00E9e@Example.Test = 4'].join('\n'));
   assert.deepEqual(['kate@example.test', 'ann@example.test', 'bob@example.test', 'keeper@example.test', 'fiona@example.test', 'ida@example.test', 'i\u0307da@example.test', 'ren\u00E9e@example.test'].map(limits.limitOf),
-    [5e6, 3e6, 2e6, 20e6, 20e6, 20e6, 20e6, 4e6]);
-  assert.deepEqual(limits.info(), { set: true, readable: true, lines: 4, bad: 5 });
+    [5e6, 3e6, 2e6, 0, 20e6, 20e6, 0, 4e6]);
+  assert.deepEqual(limits.info(), { set: true, readable: true, lines: 5, bad: 5 });
   assert.deepEqual(limits.badLines(), [2, 4, 6, 7, 8]);
   // Asked for such an address (no sign-in gives one now, an account from before may hold one), no line is its line: it is
   // not kate's, and it has the limit 0, as the address of a bad line; also without a file of limits.
@@ -693,4 +695,20 @@ test('while a set file of limits could not be read since the start, a message ge
   // Without a file of limits, nothing of this: everyone has SITE_ANTHROPIC_LIMIT, read from nowhere.
   const { ledger, clock } = setup(), plain = createLimits({ file: '', siteLimit: 0, now: clock.now });
   assert.equal(createMeter({ ledger, limitOf: plain.limitOf, now: clock.now }).begin(ANN_CTX, { length: 100 }).refused.type, 'monthly_limit_error');
+});
+
+// A capital outside A to Z (\u00C9, \u00C5, \u00DC in a domain) is refused at sign-in now, and its line is a bad one. On 5dbb3b2
+// the server read such a line in lower case, as the line of ren\u00E9e@ or \u00E5sa@: that person keeps no amount of it, but has the
+// limit 0 until the line is put right, never SITE_ANTHROPIC_LIMIT or no limit, which would lift what the owner wrote.
+// Where the address has a line of its own, that line counts, wherever it is; a fullwidth line names nobody who signed
+// in before either (its lower case is no plain address), and the look-alike itself has the limit 0.
+test('a line with a capital outside A to Z or a look-alike gives the address it was read as before the limit 0, and lifts no limit', () => {
+  for (const siteLimit of [null, 20e6]) {
+    const { limits, logs } = limitsOn(['REN\u00C9E@example.test = 5', '\u00C5SA@example.test = none', 'kate@B\u00DCCHER.example = 2', '\u212Aeeper@example.test = 3',
+      'kip@example.test = 6', '\u212Aip@example.test = 1', '\u212Ain@example.test = 1', 'kin@example.test = 4', '\uFF4Bit@example.test = 1'].join('\n'), { siteLimit });
+    assert.deepEqual(['ren\u00E9e@example.test', '\u00E5sa@example.test', 'kate@b\u00FCcher.example', 'keeper@example.test', 'kip@example.test', 'kin@example.test', 'kit@example.test', '\uFF4Bit@example.test', 'other@example.test'].map(limits.limitOf),
+      [0, 0, 0, 0, 6e6, 4e6, siteLimit, 0, siteLimit], String(siteLimit));
+    assert.deepEqual(limits.badLines(), [1, 2, 3, 4, 6, 7, 9]);
+    assert.match(logs.join('\n'), /limit 0 until it is put right/); assert.doesNotMatch(logs.join('\n'), /@/);
+  }
 });

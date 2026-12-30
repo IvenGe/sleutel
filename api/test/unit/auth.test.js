@@ -282,3 +282,28 @@ test('addressOf: the address as the server keeps it, or null for one that looks 
   for (const [what, email] of Object.entries(LOOKS)) assert.equal(addressOf(email), null, what);
   assert.deepEqual([undefined, null, 5, {}].map(addressOf), [null, null, null, null]);
 });
+
+// What addressOf keeps is read again (ledger.js limitOf, mayEnter, the check of the owner, config.js): it must read the
+// same, or the sign-in and those disagree. A capital A to Z before a combining mark that NFKC joins only to the lower-case
+// letter (J and a caron: U+01F0 is a small j with a caron, and there is no capital one) passes NFKC as it is written, and
+// its lower case does not; the lower case of U+0130 that an account of before kept (i and a combining dot) is a look-alike
+// of i. Both are refused, as is a lone surrogate: the hash of an account folder writes each as U+FFFD, so that three
+// addresses would share one folder.
+test('what addressOf keeps reads the same again, and an i with a combining dot or a lone surrogate is refused', async () => {
+  const { addressOf } = createAuth;
+  const joined = ['J\u030C@example.test', 'H\u0331@example.test', 'T\u0308@example.test', 'W\u030A@example.test', 'Y\u030A@example.test'];
+  for (const e of [...joined, 'i\u0307da@example.test', 'kate\uD800@example.test', 'kate\uDC00@example.test']) assert.equal(addressOf(e), null, JSON.stringify(e));
+  for (let L = 0x41; L <= 0x5A; L++) for (let m = 0x300; m <= 0x36F; m++) {
+    const e = String.fromCharCode(L, m) + '@example.test', a = addressOf(e);
+    if (a !== null) assert.equal(addressOf(a), a, JSON.stringify(e));
+  }
+  // U+FFFD itself is a character as any other: its address keeps its folder, now its own.
+  assert.equal(addressOf('kate\uFFFD@example.test'), 'kate\uFFFD@example.test');
+  const { clock, who, auth } = setup();
+  for (const email of [...joined, 'i\u0307da@example.test', 'kate\uD800@example.test']) await assert.rejects(who(token(clock, { email })), lookAlike, JSON.stringify(email));
+  // An account made before with the lower case of U+0130 (a sign-in as \u0130da@ kept i and a combining dot) cannot come
+  // in, so that its scheduled tasks no longer run on the site's key and its devices are refused.
+  assert.equal(auth.mayEnter('i\u0307da@example.test'), false);
+  assert.equal(auth.mayEnter('j\u030C@example.test'), false);
+  assert.equal(auth.mayEnter('ida@example.test'), true);
+});

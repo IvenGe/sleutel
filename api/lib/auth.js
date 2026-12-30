@@ -12,10 +12,15 @@ const crypto = require('crypto');
 // Lower case would make such an address the one of someone else: K-sign + ate@ is kate@, her folder, her line of the file
 // of limits (ledger.js), her place on ALLOWED_EMAILS and the owner's rights if she is the owner (owner.js, config.js).
 // An accented lower-case letter (e with acute) is kept by NFKC and by lower case, and is read as before.
+// What it keeps is read again (limitOf, mayEnter, the check of the owner) and must read the same: its lower case must be
+// what NFKC keeps too (J and a caron passes NFKC, j and a caron is U+01F0), and holds no i with a combining dot (what the
+// lower case of U+0130 kept for an account of before, a look-alike of i). A lone surrogate is refused as well: the hash of
+// an account folder writes every one as U+FFFD, so that kate, a surrogate and @ would share the folder of another address.
 function addressOf(email) {
-  if (typeof email !== 'string' || email.normalize('NFKC') !== email) return null;
+  if (typeof email !== 'string' || !email.isWellFormed() || email.normalize('NFKC') !== email) return null;
   for (const c of email) if (c.toLowerCase() !== c && (c < 'A' || c > 'Z')) return null;
-  return email.toLowerCase();
+  const low = email.toLowerCase();
+  return low.normalize('NFKC') === low && !low.includes('i\u0307') ? low : null;
 }
 // What the sign-in of such an address is told (app.js answers with these words). Status 403: the address is refused, it
 // is not a sign-in that went wrong, and signing in again changes nothing.

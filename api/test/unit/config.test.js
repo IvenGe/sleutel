@@ -148,9 +148,12 @@ test('BACKUP_DIR names the folder of the nightly copies, BACKUP_KEEP how many (0
 // sign-in is, and one such address stops the start. The words do not repeat the value: it is an address, and the log is
 // read by more than the owner. Every other address is read in lower case as before.
 const LOOKS = ['\u212Aate@example.test', '\u212AATE@EXAMPLE.TEST', '\uFF4Bate@example.test', '\uFF2Bate@example.test', 'kate@ex\uFF41mple.test', '\uFB01ona@example.test', '\u0130da@example.test',
-  'rene\u0301e@example.test', 'REN\u00C9E@example.test'];
+  'rene\u0301e@example.test', 'REN\u00C9E@example.test', '\u00C5sa@example.test', '\u00C9milie@example.test', 'kate@B\u00DCCHER.example', 'J\u030C@example.test', 'i\u0307da@example.test',
+  'kate\uD800@example.test'];
 test('OWNER_EMAIL, DEV_EMAIL or ALLOWED_EMAILS with an address that looks like others stops the start, without saying it', () => {
-  const plain = 'holds characters that look like others (as the Kelvin sign for K, a fullwidth letter or a ligature). Write it in plain letters.';
+  // The words name a capital outside A to Z too: to the owner \u00C5 is a plain letter, and a setting that started the API
+  // before (\u00C5sa@ in ALLOWED_EMAILS) stops it now, so the words say what to change.
+  const plain = 'holds characters that look like others (as the Kelvin sign for K, a fullwidth letter, a ligature or a capital outside A to Z, such as \u00C9). Write it in plain letters, and such a capital in lower case.';
   const stops = (env, message, v) => {
     assert.throws(() => readConfig(env), { message }, v);
     try { readConfig(env); } catch (e) { for (const part of v.split('@')) assert.ok(!e.message.includes(part), 'the value is not repeated: ' + v); }
