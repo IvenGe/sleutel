@@ -169,7 +169,8 @@ export function wireMic() {
   b.setAttribute('aria-label', 'Talk hands-free'); b.title = 'Talk hands-free: Sleutel listens, answers aloud and listens again';
   b.addEventListener('click', tapHandsFree);
   mic.after(b);
-  // Typing in the box while it listens takes the box back.
+  // Typing in the box while it listens takes the box back. While the reply is read no recognizer writes in it: what is
+  // typed then stays, and Send or Enter sends it by the round (byHand).
   $('input').addEventListener('input', () => { if (hands && (hands.phase === 'listening' || hands.phase === 'stopping')) endHands('typed'); });
   on('reply-done', replyDone);
   on('settings-replaced', paintHandsFree);
@@ -234,7 +235,9 @@ function tapHandsFree() {
 }
 // Send or Enter while it listens: what the box holds goes now, the way of the round, so that the recognizer stops first
 // and the reply is read aloud; while the recognizer stops, the round's own send is on its way. A message that went past
-// the round left it listening through the reply, which was not read, and nothing more was written or sent. A reply that is
+// the round left it listening through the reply, which was not read, and nothing more was written or sent. Send or Enter
+// after typing while the reply is read aloud goes by the round too: past it the old reply was read on over the new one,
+// the new one was not read, and a recognizer could listen while it was written. A reply that is
 // being written keeps Send as its Stop, and a file still being read keeps Enter waiting (ui/events.js); with Plan mode
 // turned on meanwhile hands-free ends, and the message goes as a plan. These come before the send of ui/events.js, and
 // are wired at the first tap, so after the Enter of the / list (features/prompts.js): a line chosen there still runs (it
@@ -247,10 +250,14 @@ function wireByHand() {
   $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) byHand(e); }, true);
 }
 function byHand(e) {
-  const h = hands; if (!h || (h.phase !== 'listening' && h.phase !== 'stopping') || e.defaultPrevented || app.streaming || readingHere()) return;
-  if (h.phase === 'listening' && !$('input').value.trim() && !app.pendingFiles.length) return;
+  const h = hands, between = !!h && (h.phase === 'reading' || h.phase === 'waiting');
+  if (!h || (h.phase !== 'listening' && h.phase !== 'stopping' && !between) || e.defaultPrevented || app.streaming || readingHere()) return;
+  if (h.phase !== 'stopping' && !$('input').value.trim() && !app.pendingFiles.length) return;
   if (S.planMode) { endHands('plan'); return; }
   e.preventDefault(); e.stopImmediatePropagation();
+  // Typed while the reply is read aloud (or the moment after it): the reading stops and the box goes by the round. The
+  // phase is 'stopping' before the reading ends, so that its end starts no listening of its own.
+  if (between) { clearTimeout(h.againT); h.phase = 'stopping'; stopReading(); h.now = true; send(h); return; }
   if (h.phase !== 'listening') return;
   clearTimeout(h.pauseT); h.talking = false; h.now = true;
   pauseOver(h);
@@ -298,7 +305,10 @@ const pauseAgain = h => { clearTimeout(h.pauseT); h.pauseT = setTimeout(() => pa
 function pauseOver(h) {
   if (hands !== h || h.phase !== 'listening') return;
   h.pauseT = 0;
-  if (!h.now && (h.talking || !beyond(h))) return;
+  // Send or Enter makes the box go as it is, but not while the person speaks: a send held after the press (a reply began,
+  // a file is still being read) would otherwise go mid-sentence, and the rest of the sentence become a message of its own.
+  // byHand ends the talking at the press itself.
+  if (h.talking || (!h.now && !beyond(h))) return;
   // A reply that is being written (in any chat, a Retry too) would be stopped by a send, and a file still being read would
   // be left out (Send and Enter wait for it too): it waits, listening, and the tick looks again.
   if (app.streaming || readingHere()) { h.held = true; return; }
@@ -422,11 +432,13 @@ const placeBar = () => { const home = topDialog() || document.body; if (bar && b
 // in the list), and one that opens under a button at the top starts where the bar is (on a phone the menu of the chat's
 // title): while the bar shows, such a menu starts under the bar. One that opened under its button moves down whole where
 // the window has room for it; any other keeps its foot where it was, next to its button, and scrolls. A room too small
-// for a few lines leaves it where ui/menu.js put it, as that does with a menu over its button. The list of what a merge
+// for two lines (TWO, about two lines of a phone's menu) leaves it where ui/menu.js put it, as that does with a menu over
+// its button. A floor of a few lines left a menu over Stop in a short window (a phone on its side with the browser's
+// bars shown), where a menu two lines high reaches all of its lines by scrolling. The list of what a merge
 // kept aside (ui/asides.js), under its chip next to the title, moves down whole where the window has room for it; it is
 // placed anew each time it opens. ui/menu.js places a menu as it opens and again when its button moves, and the bar
 // comes, moves into a dialog and grows with its words: each time they are looked at again.
-const GAP = 6, EDGE = 8, FEW = 130;
+const GAP = 6, EDGE = 8, TWO = 88;
 let menuWatch = null;
 const keptAside = () => { const p = bar && bar.parentNode === document.body ? $('asidePop') : null; return p && !p.hidden ? [p] : []; };
 function clearOfBar() {
@@ -439,7 +451,7 @@ function clearOfBar() {
     const button = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
     const under = !!button && button.getBoundingClientRect().bottom <= r.top + 1;
     const room = (under ? Math.min(innerHeight - EDGE, top + r.height) : Math.floor(r.bottom)) - top;
-    if (room < r.height && room < FEW) continue;
+    if (room < r.height && room < TWO) continue;
     m.style.top = top + 'px';
     if (room < r.height) m.style.maxHeight = room + 'px';
     // The line that has the focus stays in sight, and the menu's soft edge says again whether more lines are below
