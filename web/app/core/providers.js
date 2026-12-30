@@ -25,6 +25,8 @@
 //                  always there, and named in the menus only once it can be used
 //   own            added by the person by its address (S.services): it can be used for as long as it is there, with
 //                  the key it was given, if any (S.keys[its id])
+//   pictures       of a service added by its address: the person's switch This model can see pictures (chat/vision.js)
+//   toolset        the models that take Anthropic's computer toolset for the screen of a paired device (paired/actions.js)
 
 const JSON_BODY = { 'content-type': 'application/json' };
 const bearer = key => key ? { ...JSON_BODY, 'authorization': 'Bearer ' + key } : { ...JSON_BODY };   // a local server often wants no key at all
@@ -40,9 +42,12 @@ const versionOf = id => parseFloat((/-(\d+(?:\.\d+)?)/.exec(id) || [])[1]) || 0;
 const OPENROUTER_FIRST = [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro' }];
 // A price per token as dollars per million tokens; none where the list gives none (or -1, for a price that varies).
 const perMillion = x => { const n = parseFloat(x); return isFinite(n) && n >= 0 ? Math.round(n * 1e6 * 1000) / 1000 : null; };
+// Whether a model sees pictures, where the catalog says what it takes (architecture.input_modalities): kept with the
+// model the person took, for chat/vision.js. A catalog that says nothing adds nothing, so such a model sees none.
+const picturesOf = m => (m.architecture && Array.isArray(m.architecture.input_modalities) ? { pictures: m.architecture.input_modalities.includes('image') } : {});
 export const fromCatalog = m => {
   const price = m.pricing ? [perMillion(m.pricing.prompt), perMillion(m.pricing.completion)] : [null];
-  return { id: m.id, name: String(m.name || m.id).replace(/^[^:]{1,40}:\s*/, ''), ...(price.every(x => x !== null) ? { price } : {}) };
+  return { id: m.id, name: String(m.name || m.id).replace(/^[^:]{1,40}:\s*/, ''), ...(price.every(x => x !== null) ? { price } : {}), ...picturesOf(m) };
 };
 export const PROVIDERS = {
   // Claude without a key of one's own goes through this site, when the site offers that: core/claude-route.js.
@@ -50,6 +55,17 @@ export const PROVIDERS = {
     prefer: /sonnet/, dflt: /^claude-haiku-5-5/, small: /haiku/,
     fallback: [{ id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' }, { id: 'claude-sonnet-5', name: 'Claude Sonnet 5' }, { id: 'claude-opus-5', name: 'Claude Opus 5' }, { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5' }],
     format: 'anthropic', serverTools: 'anthropic', lengthSetting: 'Longest Claude reply', listQuery: '?limit=100',
+    // The models that take the computer toolset (computer_toolset_20260801, GA, no beta header), from the newest
+    // claude-api reference: Opus 5, 5.5 and 5.6 (shared/model-migration.md:1996; tool-use-concepts.md:425), Sonnet 5, 5.5
+    // and 5.6 (model-migration.md:1282, :2184), Haiku 5.5 (:2337), Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 (:2468;
+    // platform-availability.md:40). Opus 5.5 and later, Sonnet 5.5 and later, Haiku 5.5, Fable 5.2 and Mythos 5.2 take no
+    // other computer tool on the Claude API (error-codes.md:200-201). Sonnet 4.6 sends the beta computer_20251124 and
+    // Haiku 4.5 computer_20250124 (model-migration.md:2188-2189, :2337); for Opus 4.5 to 4.7 the design read only the
+    // beta computer_20251124: these get the neutral screen tool. The reference says nothing of the toolset on Opus 4.8,
+    // Fable 5, Mythos 5 and Mythos Preview; the design counts them in, and a toolset refused with a 400 is sent again
+    // with the screen tool and remembered for that model (paired/actions.js toolsetRefused), so a wrong guess costs one
+    // refused request.
+    toolset: /^claude-(fable|mythos|opus-5|sonnet-5|haiku-5|opus-4-8)/,
     headers: key => ({ ...JSON_BODY, 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }) },
   openai: { name: 'OpenAI', about: 'GPT models, pictures and speech to text.', host: 'api.openai.com', base: 'https://api.openai.com/v1', hint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys',
     prefer: /-sol$|^chat-latest$/, small: /luna|nano|mini/,
@@ -108,7 +124,7 @@ export function addressOf(v) {
 export const OWN_ID = /^own-[a-z0-9]{4,12}$/;
 const ownOk = s => !!s && typeof s === 'object' && OWN_ID.test(s.id) && typeof s.base === 'string' && addressOf(s.base) === s.base;
 const ownProvider = s => ({ name: String(s.name || '').trim().slice(0, 60) || new URL(s.base).host, host: new URL(s.base).host, base: s.base, hint: '',
-  prefer: /./, small: /$^/, fallback: [], format: 'chat', headers: bearer, quietEnd: true, extra: true, own: true });
+  prefer: /./, small: /$^/, fallback: [], format: 'chat', headers: bearer, quietEnd: true, extra: true, own: true, pictures: s.pictures === true });
 // Puts the services the person added among the providers, in place of the ones that were there: PROVIDERS, PIDS and
 // ALL are the same objects after this, so every module that imported them sees the change.
 export function setOwnServices(list) {
