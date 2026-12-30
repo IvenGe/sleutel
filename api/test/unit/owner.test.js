@@ -282,3 +282,18 @@ test('the health tells the nightly copy', async () => {
   assert.deepEqual([failed.last.name, failed.lastError, failed.next], ['2026-12-30', { at: Date.UTC(2026, 11, 31, 2, 1), why: 'disk' }, Date.UTC(2027, 0, 1, 2)]);
   for (const h of [inside, made, failed]) assert.ok(!/[/@]/.test(JSON.stringify(h)), JSON.stringify(h));
 });
+
+// A runner that refuses some statuses at once (an error for them, or a runner that goes away halfway) is not taken for
+// one that answers: only statuses cut off by the five seconds are taken for a slow runner.
+test('a runner that refuses some statuses at once is not said to answer', async () => {
+  const emails = Array.from({ length: 6 }, (_, i) => `person-${i}@example.test`);
+  const dataDir = dataFolder(Object.fromEntries(emails.map(e => [e, { spent: 1e6, n: 1 }])));
+  let i = 0;
+  const half = site(dataDir, { runner: async () => (i++ % 2 ? null : status(1)) });
+  const h1 = (await health(half.owner)).runner;
+  assert.deepEqual([h1.reachable, h1.running], [false, null], 'half the statuses refused: ' + JSON.stringify(h1));
+  let j = 0;
+  const gone = site(dataDir, { runner: async () => (j++ === 0 ? status(1) : null) });
+  const h2 = (await health(gone.owner)).runner;
+  assert.deepEqual([h2.reachable, h2.running], [false, null], 'gone after the first status: ' + JSON.stringify(h2));
+});

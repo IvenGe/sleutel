@@ -75,7 +75,12 @@ function createBackup({ dataDir, dir, keep, hour, reserve, now, log = () => {}, 
   // What a copy stopped in the middle left (a restart, a power cut): only one API runs on the data folder (install.sh
   // stops the one before it first), so a part that is there and not of this round is a leftover.
   async function leftovers() {
-    for (const e of await entries()) if (e.isDirectory() && PART.test(e.name)) await fsp.rm(path.join(dir, e.name), { recursive: true, force: true });
+    for (const e of await entries()) {
+      if (!e.isDirectory() || !PART.test(e.name)) continue;
+      // One that cannot be taken away is never taken for a copy: it is said, and the copy of the day is still made.
+      try { await fsp.rm(path.join(dir, e.name), { recursive: true, force: true }); }
+      catch (r) { log(`what a nightly copy left could not be taken away (${codeOf(r)})`); }
+    }
   }
   // The whole copy made last and what its backup.json says, for the owner's check after a restart.
   async function readLast() {

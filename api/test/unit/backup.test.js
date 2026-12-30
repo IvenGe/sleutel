@@ -520,3 +520,18 @@ test('a folder sync that fails after the rename leaves the copy counted, and the
   c.clock.set(at(31)); await c.backup.tick();
   assert.deepEqual(names(p.copies), ['2026-12-31'], 'the next night the copies before go');
 });
+
+// What a copy left that cannot be taken away (a folder the API can no longer write, a file made immutable by hand) is
+// never taken for a copy: it is said, and the copy of every later night is still made, also after a restart.
+test('a leftover that cannot be taken away does not stop the copies of the nights after it', async () => {
+  const p = place(), c = copier(p, { keep: 1, clock: fakeClock(at(29)) });
+  await c.backup.tick();
+  c.fsp.hooks.rm = async f => { if (/^\d{4}-\d{2}-\d{2}(\.gone)?$/.test(path.basename(f))) throw fail('EACCES', f); };
+  for (const d of [30, 31]) { c.clock.set(at(d)); await c.backup.tick(); }
+  assert.ok(names(p.copies).includes('2026-12-31'), 'the copy of the 31st is made: ' + names(p.copies));
+  assert.equal(c.backup.state().last.name, '2026-12-31');
+  const again = copier(p, { keep: 1, clock: fakeClock(at(31, 9)), fsp: c.fsp });
+  await again.backup.tick();
+  assert.equal(again.backup.state().last && again.backup.state().last.name, '2026-12-31', 'after a restart the check says the last whole copy');
+  for (const l of [...c.logs, ...again.logs]) assert.ok(!l.includes('/'), l);
+});

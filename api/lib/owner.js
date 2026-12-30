@@ -102,7 +102,7 @@ function createOwner({ ownerEmail, dirs, emailOf, metaOf, ledger, limitOf, siteK
     round = (async () => {
       const counts = new Map(names.map(n => [n, null])), images = new Set();
       if (!runnerStatus) return { set: false, reachable: false, images: [], running: null, counts };
-      let over = false, missed = 0, sum = 0;
+      let over = false, missed = 0, refused = 0, sum = 0;
       const late = after(RUNNER_MS).then(() => { over = true; return null; }), queue = [...names];
       const ask = async name => {
         let s;
@@ -115,13 +115,14 @@ function createOwner({ ownerEmail, dirs, emailOf, metaOf, ledger, limitOf, siteK
         for (let name; (name = queue.shift()) !== undefined;) {
           const n = over ? null : await ask(name);
           counts.set(name, n);
-          if (n === null) missed++; else sum += n;
+          if (n === null) { missed++; if (!over) refused++; } else sum += n;
         }
       };
       await Promise.all(Array.from({ length: Math.min(AT_ONCE, names.length) }, worker));
-      // The runner answers when any status came: with many accounts or a slow Docker not every one fits in the round. What
-      // runs is summed only when every account was counted.
-      const reachable = names.length > missed;
+      // The runner answers when any status came and none was refused before the five seconds were over: with many
+      // accounts or a slow Docker not every one fits in the round, but a status refused at once (an error for that account,
+      // a runner that went away halfway) is no slowness. What runs is summed only when every account was counted.
+      const reachable = names.length > missed && refused === 0;
       return { set: true, reachable, images: [...images].sort(), running: reachable && missed === 0 ? sum : null, counts };
     })().finally(() => { round = null; });
     return round;
