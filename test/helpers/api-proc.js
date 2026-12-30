@@ -21,7 +21,8 @@ const EMAIL = 'me@example.com';
 const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: EMAIL, CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '', SITE_ANTHROPIC_PER_MINUTE: '',
   BASE_ANTHROPIC: 'http://127.0.0.1:9/anthropic/v1', BASE_OPENAI: 'http://127.0.0.1:9/openai/v1', BASE_DEEPSEEK: 'http://127.0.0.1:9/deepseek',
   SYNC_V2: '', SYNC_OLD: '', MAX_CHAT_MB: '', PAGE_MB: '', TRASH_DAYS: '', TRASH_MAX_MB: '', PROPOSALS_MAX_MB: '',
-  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '' };
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '',
+  SITE_ANTHROPIC_LIMIT: '', SITE_ANTHROPIC_LIMITS_FILE: '' };
 
 // Loaded into an API before the server when the test sets its clock: that process reads the time from a file.
 const CLOCK = `'use strict';
