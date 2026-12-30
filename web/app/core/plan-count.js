@@ -53,21 +53,24 @@ export function pausedWhy(kind, { used, limit, step, month, budget, cause } = {}
 export const pausedToast = (kind, limit, used = 0) => kind === 'budget' ? 'Work plan paused: this month is over your budget'
   : used > limit ? `Work plan paused after ${used} requests, past your limit of ${limit}` : `Work plan paused at your limit of ${limit} requests`;
 // The toast when a plan is done. A run that went past its limit on the way, or with its last step, says so here, as no
-// pause came to say it.
+// pause came to say it. used counts the last run only, from its Start or Continue (a plan that paused had runs before
+// it), so the toast says it is that run's count, not the plan's.
 export const finishedToast = (steps, { used = 0, limit = Infinity, cause } = {}) =>
-  `Work plan finished: ${n(steps, 'step')}${used > limit ? `, after ${used} requests, ${past(limit, cause)}` : ''}`;
+  `Work plan finished: ${n(steps, 'step')}${used > limit ? `. Its last run asked ${used} requests, ${past(limit, cause)}` : ''}`;
 
 // The line of a plan that waits for Start or Continue: the steps to do and their requests, and their price when the steps
 // done tell it (price: dollars, or null). Under $0.001 it says nothing of a price, as the menu of a chat does not either.
 // extra: 1 when the first step's answer has a new chat named, a request of its own. Then where the run pauses: after each
 // step while this month is over the budget (over), else at the limit when the steps left ask more than it, or past it
-// after the first step when that one alone asks more. What the steps' commands will ask no line can know.
+// after the first step when that one alone asks more. One step left that alone asks more than the limit goes all the
+// same, and the line says so before Continue. What the steps' commands will ask no line can know.
 export function costLine({ left, per, price = null, limit = Infinity, over = false, extra = 0 }) {
   if (!(left >= 1)) return '';
   const about = typeof price === 'number' && Number.isFinite(price) && price >= 0.001 ? `, about ${money(price)}` : '';
   const k = stepsInRun({ left, per, limit, extra }), asks = k * per + extra;
   const pause = over && left > 1 ? " This month's costs are over your budget, so it pauses after each step."
-    : k < left ? ` It pauses after ${n(k, 'step')} (${n(asks, 'request')}), ${asks > limit ? past(limit, 'first') : `at your limit of ${limit}`}.` : '';
+    : k < left ? ` It pauses after ${n(k, 'step')} (${n(asks, 'request')}), ${asks > limit ? past(limit, 'first') : `at your limit of ${limit}`}.`
+    : asks > limit ? ` It goes ${past(limit, 'first')}.` : '';
   const why = [per > 1 ? `${per} a step, with Multi-agent` : '', extra ? 'one to name the chat' : ''].filter(Boolean).join(', and ');
   return `${n(left, 'step')} to do: ${n(left * per + extra, 'request')}${why ? ` (${why})` : ''}${about}.${pause}`;
 }

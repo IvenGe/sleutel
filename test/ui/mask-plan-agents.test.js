@@ -1409,7 +1409,7 @@ test('a step that runs more rounds of commands than the one before can take a ru
     assert.equal(await planLine(), 'Five parts · 5 of 5 done');
     assert.deepEqual(asked().slice(12), ['step 4', 'step 5', ...Array(9).fill('chat')]);
     assert.equal(ran.length, 17);
-    assert.equal(await toast(), 'Work plan finished: 5 steps, after 11 requests, past your limit of 10, as a step ran commands');
+    assert.equal(await toast(), 'Work plan finished: 5 steps. Its last run asked 11 requests, past your limit of 10, as a step ran commands');
   } finally { await ui.page.unroute('**/api/sandbox/run', computer); }
 });
 

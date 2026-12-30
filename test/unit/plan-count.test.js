@@ -127,12 +127,18 @@ test('a run that went past its limit says so, and why, also when the plan finish
   assert.equal(finishedToast(3), 'Work plan finished: 3 steps');
   assert.equal(finishedToast(1, { used: 1, limit: 10 }), 'Work plan finished: 1 step');
   assert.equal(finishedToast(4, { used: 10, limit: 10, cause: 'commands' }), 'Work plan finished: 4 steps');
-  assert.equal(finishedToast(4, { used: 16, limit: 10, cause: 'commands' }), 'Work plan finished: 4 steps, after 16 requests, past your limit of 10, as a step ran commands');
-  assert.equal(finishedToast(1, { used: 17, limit: 10, cause: 'first' }), 'Work plan finished: 1 step, after 17 requests, past your limit of 10, as the first step of a run always goes');
+  // the count is that of the last run only (a plan that paused and went on had runs before it), and the toast says so
+  assert.equal(finishedToast(4, { used: 16, limit: 10, cause: 'commands' }), 'Work plan finished: 4 steps. Its last run asked 16 requests, past your limit of 10, as a step ran commands');
+  assert.equal(finishedToast(1, { used: 17, limit: 10, cause: 'first' }), 'Work plan finished: 1 step. Its last run asked 17 requests, past your limit of 10, as the first step of a run always goes');
   // the line: a first step that alone asks more than the limit goes all the same, and the line says it passes the limit
   assert.equal(costLine({ left: 3, per: 16, limit: 10 }), '3 steps to do: 48 requests (16 a step, with Multi-agent). It pauses after 1 step (16 requests), past your limit of 10, as the first step of a run always goes.');
   assert.equal(costLine({ left: 3, per: 10, limit: 10, extra: 1 }), '3 steps to do: 31 requests (10 a step, with Multi-agent, and one to name the chat). It pauses after 1 step (11 requests), past your limit of 10, as the first step of a run always goes.');
   assert.equal(costLine({ left: 3, per: 10, limit: 10 }), '3 steps to do: 30 requests (10 a step, with Multi-agent). It pauses after 1 step (10 requests), at your limit of 10.');
+  // one step left that alone asks more than the limit: the line says it goes past it, before Continue, not only the toast after
+  assert.equal(costLine({ left: 1, per: 13, limit: 10 }), '1 step to do: 13 requests (13 a step, with Multi-agent). It goes past your limit of 10, as the first step of a run always goes.');
+  assert.equal(costLine({ left: 1, per: 10, limit: 10, extra: 1 }), '1 step to do: 11 requests (10 a step, with Multi-agent, and one to name the chat). It goes past your limit of 10, as the first step of a run always goes.');
+  assert.equal(costLine({ left: 1, per: 10, limit: 10 }), '1 step to do: 10 requests (10 a step, with Multi-agent).', 'at the limit: nothing passed');
+  assert.equal(costLine({ left: 1, per: 13, limit: 10, over: true }), '1 step to do: 13 requests (13 a step, with Multi-agent). It goes past your limit of 10, as the first step of a run always goes.');
   // whatever the count, a text never says the run is at a limit it passed
   for (const limit of [10, 20, 40]) for (let used = 0; used <= 3 * limit; used++) for (const cause of ['commands', 'first', undefined]) {
     const texts = [pausedWhy('limit', { used, limit, step: 2, cause }), pausedToast('limit', limit, used), finishedToast(3, { used, limit, cause })];
@@ -142,5 +148,7 @@ test('a run that went past its limit says so, and why, also when the plan finish
   for (let per = 1; per <= 30; per++) for (const extra of [0, 1]) for (const limit of [10, 20]) {
     const line = costLine({ left: 5, per, limit, extra }), m = /It pauses after \d+ steps? \((\d+) requests?\), (at|past) your limit/.exec(line);
     if (m) assert.equal(m[2], +m[1] > limit ? 'past' : 'at', line);
+    const one = costLine({ left: 1, per, limit, extra });
+    assert.equal(/It goes past your limit of \d+/.test(one), per + extra > limit, one);
   }
 });

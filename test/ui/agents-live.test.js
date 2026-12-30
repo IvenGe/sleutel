@@ -303,7 +303,7 @@ test('a screen reader is told who is answering, each round and how the discussio
   assert.deepEqual(all.filter((t, i) => t === all[i - 1]), [], 'each news is told once');
   assert.deepEqual(all.filter(t => /\d:\d\d|Stop/.test(t)), [], 'neither the clock nor Stop');
   // the thread drawn again later tells nothing more
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   await new Promise(r => setTimeout(r, 300));
   assert.equal((await told()).length, all.length);
 });
