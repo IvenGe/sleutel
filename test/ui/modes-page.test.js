@@ -113,7 +113,7 @@ test('Settings › Modes: a section for each mode, with the switches and choices
   assert.deepEqual(await rows('setPlan'), [
     'Work plan | Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too. | switch off',
     '  Let me check the plan first | You start the steps yourself, after editing them if you like. | switch off (disabled)',
-    "  Pause after | The plan pauses before it asks more requests than this in one go, and when this month's costs are over your budget (Usage & costs). Continue goes on. | select 40 requests (disabled)"]);
+    "  Pause after | The plan pauses before it would ask more requests than this in one go, and when this month's costs are over your budget (Usage & costs). A step is never cut short, so one that runs commands can go past it. Continue goes on. | select 40 requests (disabled)"]);
   assert.deepEqual(await rows('setCompare'), [
     'Compare models | Other models answer the same question, under the reply. | switch off',
     'Compare with | Up to 2 models. | select None, select None']);

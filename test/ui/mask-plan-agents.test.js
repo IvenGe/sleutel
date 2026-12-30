@@ -1376,6 +1376,60 @@ test('with six agents the menus count the five that take part', async () => {
   await shut();
 });
 
+// A step is never cut short, and the rounds of commands of its answer are known only once it is done: the run reckons
+// the next step to ask as much as the step before. A step that runs more rounds than that takes the run past its limit,
+// and the plan then says it passed the limit and why: in the pause, or in the toast when the plan finishes.
+test('a step that runs more rounds of commands than the one before can take a run past its limit, and the plan says so', async () => {
+  await fresh({ set: { planMode: true, planReview: true, planLimit: 10, sandbox: { on: true } } });
+  const ran = [], computer = async route => { const b = route.request().postDataJSON(); ran.push(b.command);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: `ran: ${b.command}\n`, stderr: '', ms: 12, gen: 'g1', up: 'u1' }) }); };
+  await ui.page.route('**/api/sandbox/run', computer);
+  try {
+    // the answer of step 3 runs a command in 8 rounds, one after the other, and that of step 5 in 9; the others run none
+    const rounds = [0, 0, 8, 0, 9];
+    let at = 0, round = 0;
+    app.model.script(planner(r => {
+      if (!r.stream || kind(r) !== 'chat') return null;
+      if (stepOf(r)) { at = stepOf(r); round = 0; }
+      return round < rounds[at - 1] ? { tools: [{ name: 'run_command', input: { command: `echo step ${at} round ${++round}`, timeout_seconds: 60 } }] } : { text: 'Result of this step.' };
+    }, { title: 'Five parts', steps: [1, 2, 3, 4, 5].map(n => ({ title: 'Part ' + n })) }));
+    await ui.say('Write five parts.');
+    await planIs(/0 of 5 done · not started$/);
+    await planButton('Start').click();
+    await planIs(/(· paused|5 of 5 done)$/);
+    // steps 1 and 2 ask one each; step 3, reckoned to ask one as well, asks 9: 11, past the limit of 10
+    assert.equal(await planLine(), 'Five parts · 3 of 5 done · paused');
+    assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3', ...Array(8).fill('chat')]);
+    assert.equal(ran.length, 8);
+    assert.equal(await panel().locator('.plan-why').innerText(), 'Paused after 11 requests, past your limit of 10, as a step ran commands (Settings › Modes › Work plan). Continue goes on with step 4.');
+    assert.equal(await toast(), 'Work plan paused after 11 requests, past your limit of 10');
+    // Continue: step 4 asks one, and step 5, reckoned from it to ask one too, asks 10: the plan finishes past the limit
+    await planButton('Continue').click();
+    await planIs(/(· paused|5 of 5 done)$/);
+    assert.equal(await planLine(), 'Five parts · 5 of 5 done');
+    assert.deepEqual(asked().slice(12), ['step 4', 'step 5', ...Array(9).fill('chat')]);
+    assert.equal(ran.length, 17);
+    assert.equal(await toast(), 'Work plan finished: 5 steps, after 11 requests, past your limit of 10, as a step ran commands');
+  } finally { await ui.page.unroute('**/api/sandbox/run', computer); }
+});
+
+// The first step of a run always goes, so that Continue always goes on: one that alone asks more than the limit (here 4
+// agents in 3 rounds, 13 requests) takes the run past it. Start says so, and so does the pause.
+test('a step that alone asks more than the limit goes all the same, and the plan says it passes the limit', async () => {
+  const four = Array.from({ length: 4 }, (_, i) => ({ id: 'four' + i, name: 'Agent ' + (i + 1), role: `Think as number ${i + 1}.`, model: '' }));
+  await fresh({ set: { planMode: true, planReview: true, planLimit: 10, council: { on: true, rounds: 3, agents: four } } });
+  app.model.script(planner(agentsAnswer));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/0 of 3 done · not started$/);
+  assert.equal(await planCost(), '3 steps to do: 39 requests (13 a step, with Multi-agent). It pauses after 1 step (13 requests), past your limit of 10, as the first step of a run always goes.');
+  await planButton('Start').click();
+  await planIs(/1 of 3 done · paused$/);
+  assert.deepEqual(asked().filter(k => k !== 'agent'), ['plan', 'step 1']);
+  assert.equal(sent('agent').length, 12);
+  assert.equal(await panel().locator('.plan-why').innerText(), 'Paused after 13 requests, past your limit of 10, as the first step of a run always goes (Settings › Modes › Work plan). Continue goes on with step 2.');
+  assert.equal(await toast(), 'Work plan paused after 13 requests, past your limit of 10');
+});
+
 test('/plan, /agents and /compare in the message box switch those on and off', async () => {
   await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
   // The list of commands closes itself a moment after the message box lost the focus, which for a test can be

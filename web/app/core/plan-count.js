@@ -11,8 +11,9 @@ const n = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
 // (commandRounds, counted once the step is done).
 export const perStep = ({ on, agents, rounds }) => on ? agents * rounds + 1 : 1;
 // The requests a reply asked after its first: a reply that ran commands asked its model once more, with the whole
-// conversation, after every round of them. A round runs one command or more, so one is counted for every command: never
-// fewer than went out, so that a run pauses early rather than late.
+// conversation, after every round of them. A reply does not record its rounds, and a round runs one command or more, so
+// one is counted for every command: never fewer than went out, and two commands of one round count as two. This counts a
+// step once it is done; it cannot hold a run to its limit, as a step is never cut short (runPlan).
 export const commandRounds = m => m && m.role === 'assistant' && Array.isArray(m.steps) ? m.steps.filter(st => st && st.t === 'cmd').length : 0;
 
 // The requests a run of a plan may ask before it pauses (Settings › Modes › Work plan › Pause after). A value that is not
@@ -37,24 +38,36 @@ export function mayAsk({ first, used, per, limit, over }) {
   if (used + per > limit) return 'limit';
   return over ? 'budget' : '';
 }
+// A run can go past its limit, as a step is never cut short: then what the plan says names the limit as passed, never as
+// reached, and why when it is known. cause 'commands': a step ran more rounds of commands than the step before, from which
+// the next step is reckoned; 'first': the first step of a run always goes, so that Continue always goes on, also one that
+// alone asks more than the limit; none: the limit was lowered during the run.
+const PAST = { commands: ', as a step ran commands', first: ', as the first step of a run always goes' };
+const past = (limit, cause) => `past your limit of ${limit}${PAST[cause] || ''}`;
 // Why a plan paused, in its panel, and the toast at that moment. step: the step Continue asks next.
-export function pausedWhy(kind, { used, limit, step, month, budget } = {}) {
+export function pausedWhy(kind, { used, limit, step, month, budget, cause } = {}) {
   return kind === 'budget'
     ? `Paused: this month's costs, ${money(month)}, are over your budget of ${money(budget)} (Usage & costs). Continue goes on with step ${step}.`
-    : `Paused after ${used} requests, at your limit of ${limit} (Settings › Modes › Work plan). Continue goes on with step ${step}.`;
+    : `Paused after ${used} requests, ${used > limit ? past(limit, cause) : `at your limit of ${limit}`} (Settings › Modes › Work plan). Continue goes on with step ${step}.`;
 }
-export const pausedToast = (kind, limit) => kind === 'budget' ? 'Work plan paused: this month is over your budget' : `Work plan paused at your limit of ${limit} requests`;
+export const pausedToast = (kind, limit, used = 0) => kind === 'budget' ? 'Work plan paused: this month is over your budget'
+  : used > limit ? `Work plan paused after ${used} requests, past your limit of ${limit}` : `Work plan paused at your limit of ${limit} requests`;
+// The toast when a plan is done. A run that went past its limit on the way, or with its last step, says so here, as no
+// pause came to say it.
+export const finishedToast = (steps, { used = 0, limit = Infinity, cause } = {}) =>
+  `Work plan finished: ${n(steps, 'step')}${used > limit ? `, after ${used} requests, ${past(limit, cause)}` : ''}`;
 
 // The line of a plan that waits for Start or Continue: the steps to do and their requests, and their price when the steps
 // done tell it (price: dollars, or null). Under $0.001 it says nothing of a price, as the menu of a chat does not either.
 // extra: 1 when the first step's answer has a new chat named, a request of its own. Then where the run pauses: after each
-// step while this month is over the budget (over), else at the limit when the steps left ask more than it.
+// step while this month is over the budget (over), else at the limit when the steps left ask more than it, or past it
+// after the first step when that one alone asks more. What the steps' commands will ask no line can know.
 export function costLine({ left, per, price = null, limit = Infinity, over = false, extra = 0 }) {
   if (!(left >= 1)) return '';
   const about = typeof price === 'number' && Number.isFinite(price) && price >= 0.001 ? `, about ${money(price)}` : '';
-  const k = stepsInRun({ left, per, limit, extra });
+  const k = stepsInRun({ left, per, limit, extra }), asks = k * per + extra;
   const pause = over && left > 1 ? " This month's costs are over your budget, so it pauses after each step."
-    : k < left ? ` It pauses after ${n(k, 'step')} (${n(k * per + extra, 'request')}), at your limit of ${limit}.` : '';
+    : k < left ? ` It pauses after ${n(k, 'step')} (${n(asks, 'request')}), ${asks > limit ? past(limit, 'first') : `at your limit of ${limit}`}.` : '';
   const why = [per > 1 ? `${per} a step, with Multi-agent` : '', extra ? 'one to name the chat' : ''].filter(Boolean).join(', and ');
   return `${n(left, 'step')} to do: ${n(left * per + extra, 'request')}${why ? ` (${why})` : ''}${about}.${pause}`;
 }

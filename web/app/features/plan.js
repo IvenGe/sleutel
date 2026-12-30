@@ -13,7 +13,7 @@ import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce, onCountChange, requestsPerStep } from './council.js';
 import { pastBudget, replyPrice } from './costs.js';
-import { commandRounds, costLine, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
+import { commandRounds, costLine, finishedToast, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
 import { PROVIDERS } from '../core/providers.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -158,38 +158,47 @@ async function askStep(c, i) {
 // is not paused for the budget, as Send does not ask about it either. The pause comes before anything of the step is
 // asked or written, and says why; Continue is a new run, so it goes on with that step. The settings are read at every
 // step: one changed during a run counts from the next step. What a step asks beyond its count is known only once it is
-// done (the rounds of commands of its answer, the name of a new chat): it is counted then, and the next step is reckoned
-// to run as many rounds, so that the run still pauses before it passes the limit.
+// done (the rounds of commands of its answer, the name of a new chat): it is counted then. The next step is reckoned to
+// ask as much as the step before, and one more when it would have a new chat named. A step is never cut short, so a run
+// can still go past its limit: with a step that runs more rounds of commands than the step before, and with its first
+// step, which goes whatever it asks. The pause, or the toast when the plan finishes, then says it passed the limit and
+// why (core/plan-count.js). Holding the limit inside a step would need chat/send.js to end the rounds of a reply there.
 async function runPlan(chat, asked = 0) {
   const id = chat.id;
   let c = planChat(id); if (!c || planRunning || app.streaming) return;
   c.plan.state = 'running'; c.plan.hidden = false; delete c.plan.why; planRunning = id; saveChats(); paintPlan();
-  let used = asked, first = true, took = 0;                         // took: what the step before asked, rounds included
+  // took: what the step before asked, rounds included; ran: the rounds of commands of this run; opened: what the run had
+  // asked once its first step was done, without the rounds of that step
+  let used = asked, first = true, took = 0, ran = 0, opened = 0;
+  const cause = limit => used - ran <= limit ? 'commands' : opened > limit ? 'first' : '';    // why used passed the limit
   try {
     for (;;) {
       c = planChat(id);
       const p = c && c.plan, i = p && p.state === 'running' ? p.steps.findIndex(s => s.status !== 'done') : -1;
       if (i < 0) break;
       const per = requestsPerStep(), limit = limitOf(S.planLimit), month = (PROVIDERS[S.provider] || {}).onDevice ? null : pastBudget();
-      const kind = mayAsk({ first, used, per: Math.max(per, took), limit, over: !!month });
+      const naming = namesChat(c);
+      const kind = mayAsk({ first, used, per: Math.max(per, took) + (naming ? 1 : 0), limit, over: !!month });
       if (kind) {
         p.state = 'paused';
-        p.why = { step: i + 1, text: pausedWhy(kind, { used, limit, step: i + 1, ...month }), pause: true };
-        toast(pausedToast(kind, limit));
+        p.why = { step: i + 1, text: pausedWhy(kind, { used, limit, step: i + 1, cause: cause(limit), ...month }), pause: true };
+        toast(pausedToast(kind, limit, used));
         break;
       }
+      const opening = first;
       first = false; used += per;                                    // counted as it is asked: the tries inside a reply add nothing
       p.steps[i].status = 'running';
-      const naming = namesChat(c);
       await askStep(c, i);
       // the reply is the last message of the chat it was asked in; nameChat marks that chat as named when it asks
       const rounds = commandRounds(c.messages[c.messages.length - 1]);
-      used += rounds + (naming && c.titled ? 1 : 0); took = per + rounds;
+      used += naming && c.titled ? 1 : 0;
+      if (opening) opened = used;
+      used += rounds; ran += rounds; took = per + rounds;
       if (!settleStep(id)) break;
     }
     c = planChat(id);
-    const p = c && c.plan;
-    if (p && p.steps.every(s => s.status === 'done')) { p.state = 'done'; delete p.why; toast(`Work plan finished: ${p.steps.length} steps`); }
+    const p = c && c.plan, limit = limitOf(S.planLimit);
+    if (p && p.steps.every(s => s.status === 'done')) { p.state = 'done'; delete p.why; toast(finishedToast(p.steps.length, { used, limit, cause: cause(limit) })); }
     else if (p && p.state === 'running') p.state = 'paused';
   } finally { planRunning = null; saveChats(); renderAll(); }
 }
@@ -365,7 +374,7 @@ function fillPlan(box) {
   box.appendChild(settingRow({ name: 'Let me check the plan first', desc: 'You start the steps yourself, after editing them if you like.', sub: on,
     control: switchEl({ id: 'planReview', checked: !!S.planReview, onChange: v => saveSetting(PLAN_REVIEW, v) }) }).row);
   box.appendChild(settingRow({ name: 'Pause after', sub: on,
-    desc: "The plan pauses before it asks more requests than this in one go, and when this month's costs are over your budget (Usage & costs). Continue goes on.",
+    desc: "The plan pauses before it would ask more requests than this in one go, and when this month's costs are over your budget (Usage & costs). A step is never cut short, so one that runs commands can go past it. Continue goes on.",
     control: selectEl({ id: 'planLimit', value: limitOf(S.planLimit), options: PLAN_LIMITS.map(k => [k, `${k} requests`]), onChange: v => saveSetting(PLAN_LIMIT, v) }) }).row);
 }
 export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview', 'planLimit'], fill: fillPlan };

@@ -71,7 +71,7 @@ test('the line says where the plan pauses', async () => {
   const { costLine } = await load();
   assert.equal(costLine({ left: 10, per: 7, limit: 40 }), '10 steps to do: 70 requests (7 a step, with Multi-agent). It pauses after 5 steps (35 requests), at your limit of 40.');
   assert.equal(costLine({ left: 6, per: 4, limit: 10 }), '6 steps to do: 24 requests (4 a step, with Multi-agent). It pauses after 2 steps (8 requests), at your limit of 10.');
-  assert.equal(costLine({ left: 3, per: 16, limit: 10 }), '3 steps to do: 48 requests (16 a step, with Multi-agent). It pauses after 1 step (16 requests), at your limit of 10.');
+  assert.equal(costLine({ left: 3, per: 16, limit: 10 }), '3 steps to do: 48 requests (16 a step, with Multi-agent). It pauses after 1 step (16 requests), past your limit of 10, as the first step of a run always goes.');
   assert.equal(costLine({ left: 2, per: 4, limit: 10 }), '2 steps to do: 8 requests (4 a step, with Multi-agent).', 'all of it within the limit: no pause to speak of');
   assert.equal(costLine({ left: 3, per: 1, over: true }), "3 steps to do: 3 requests. This month's costs are over your budget, so it pauses after each step.");
   assert.equal(costLine({ left: 3, per: 7, limit: 10, over: true }), "3 steps to do: 21 requests (7 a step, with Multi-agent). This month's costs are over your budget, so it pauses after each step.", 'the budget says more than the limit');
@@ -110,4 +110,37 @@ test('a paused plan says why and what Continue does', async () => {
   assert.equal(pausedWhy('budget', { step: 2, month: 2, budget: 1 }), "Paused: this month's costs, $2.00, are over your budget of $1.00 (Usage & costs). Continue goes on with step 2.");
   assert.equal(pausedToast('limit', 10), 'Work plan paused at your limit of 10 requests');
   assert.equal(pausedToast('budget', 40), 'Work plan paused: this month is over your budget');
+});
+
+// A step is never cut short, so a run can go past its limit: with a step that runs more rounds of commands than the step
+// before (from which the next step is reckoned), or with its first step, which always goes. What the plan says then
+// names the limit as passed, and why, and never says the run is at it.
+test('a run that went past its limit says so, and why, also when the plan finishes', async () => {
+  const { pausedWhy, pausedToast, finishedToast, costLine } = await load();
+  assert.equal(pausedWhy('limit', { used: 11, limit: 10, step: 4, cause: 'commands' }), 'Paused after 11 requests, past your limit of 10, as a step ran commands (Settings › Modes › Work plan). Continue goes on with step 4.');
+  assert.equal(pausedWhy('limit', { used: 16, limit: 10, step: 2, cause: 'first' }), 'Paused after 16 requests, past your limit of 10, as the first step of a run always goes (Settings › Modes › Work plan). Continue goes on with step 2.');
+  assert.equal(pausedWhy('limit', { used: 20, limit: 10, step: 5 }), 'Paused after 20 requests, past your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 5.', 'a limit lowered during the run: no cause to name');
+  assert.equal(pausedWhy('limit', { used: 10, limit: 10, step: 3, cause: 'commands' }), 'Paused after 10 requests, at your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 3.', 'at the limit: nothing passed');
+  assert.equal(pausedToast('limit', 10, 11), 'Work plan paused after 11 requests, past your limit of 10');
+  assert.equal(pausedToast('limit', 10, 10), 'Work plan paused at your limit of 10 requests');
+  assert.equal(pausedToast('budget', 10, 30), 'Work plan paused: this month is over your budget');
+  assert.equal(finishedToast(3), 'Work plan finished: 3 steps');
+  assert.equal(finishedToast(1, { used: 1, limit: 10 }), 'Work plan finished: 1 step');
+  assert.equal(finishedToast(4, { used: 10, limit: 10, cause: 'commands' }), 'Work plan finished: 4 steps');
+  assert.equal(finishedToast(4, { used: 16, limit: 10, cause: 'commands' }), 'Work plan finished: 4 steps, after 16 requests, past your limit of 10, as a step ran commands');
+  assert.equal(finishedToast(1, { used: 17, limit: 10, cause: 'first' }), 'Work plan finished: 1 step, after 17 requests, past your limit of 10, as the first step of a run always goes');
+  // the line: a first step that alone asks more than the limit goes all the same, and the line says it passes the limit
+  assert.equal(costLine({ left: 3, per: 16, limit: 10 }), '3 steps to do: 48 requests (16 a step, with Multi-agent). It pauses after 1 step (16 requests), past your limit of 10, as the first step of a run always goes.');
+  assert.equal(costLine({ left: 3, per: 10, limit: 10, extra: 1 }), '3 steps to do: 31 requests (10 a step, with Multi-agent, and one to name the chat). It pauses after 1 step (11 requests), past your limit of 10, as the first step of a run always goes.');
+  assert.equal(costLine({ left: 3, per: 10, limit: 10 }), '3 steps to do: 30 requests (10 a step, with Multi-agent). It pauses after 1 step (10 requests), at your limit of 10.');
+  // whatever the count, a text never says the run is at a limit it passed
+  for (const limit of [10, 20, 40]) for (let used = 0; used <= 3 * limit; used++) for (const cause of ['commands', 'first', undefined]) {
+    const texts = [pausedWhy('limit', { used, limit, step: 2, cause }), pausedToast('limit', limit, used), finishedToast(3, { used, limit, cause })];
+    for (const t of texts.slice(0, 2)) assert.match(t, used > limit ? /past your limit of \d+/ : /at your limit of \d+/, t);
+    if (used > limit) assert.match(texts[2], /, past your limit of \d+/, texts[2]); else assert.equal(texts[2], 'Work plan finished: 3 steps');
+  }
+  for (let per = 1; per <= 30; per++) for (const extra of [0, 1]) for (const limit of [10, 20]) {
+    const line = costLine({ left: 5, per, limit, extra }), m = /It pauses after \d+ steps? \((\d+) requests?\), (at|past) your limit/.exec(line);
+    if (m) assert.equal(m[2], +m[1] > limit ? 'past' : 'at', line);
+  }
 });
