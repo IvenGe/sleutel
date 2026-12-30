@@ -1530,3 +1530,8 @@ Wed Dec 30 10:55:36 UTC 2026
 - Builds running: PLAN-AGENTS B (wf_d6a7b52d-dad, in repair), CANVAS-VOICE B (wf_f994cfd5-7a9). After them: OWNER planning (phase 4).
 - OWNER planning started: wf_094c9951-1cb (task wqffbl9wp), plan -> check -> security check against merge/pfB; script /root/.claude/projects/-home-user-sleutel/dfc5f678-5af5-5022-b951-ec85671c999b/workflows/scripts/plan-owner-wf_094c9951-1cb.js. Save its result as pkg-args/owner.checked.json.
 - MAIN = 3641bd0 (PERF-FIND B): merge/pfB full check lint 0e/4w, arch 10, unit 1021, api 1033/3s, runner 465, install 129, ui 1922/0/1. Privacy scan of the diff clean. Pushed main + eloquent.
+- PLAN-AGENTS B done (wf_d6a7b52d-dad): pkg-plan-agents 48bc7ec agents-route, repairs f896b9b 6fb188b (noDearer by price). Recheck-2: should closed; nit (Haiku 5.5 long-prompt price) and recheck-1 nit (Save tokens sentence with a local chat model) cured in the merge.
+- merge/paB (branch merge-paB) from main 3641bd0: 851c17d merge (clean) + uncommitted cure: council.js dearerWhenLong (a conversation past a pick's longPrompt stays on the chat model) and follows needs !onDevice && ready('local'); 2 new tests in mask-plan-agents (failed first, pass now). Approved: mixLine text 'Paused while Privacy mask is on: an agent without a model of its own uses your chat model'. Browser files running (bkalzld7m).
+- OWNER plan saved: pkg-args/owner.checked.json (steps ledger-count, site-limit, owner-rows, nightly-copy; lenses money-and-limits, owner-only-and-backup; questions a-f settled with the plan defaults).
+- OWNER A started: wf_404624bf-cf8 (task wldr1d693), worktree pkg/owner from 3641bd0, baseline pkg-args/baseline-3641.txt.
+- Builds running: CANVAS-VOICE B (wf_f994cfd5-7a9), OWNER A (wf_404624bf-cf8).
