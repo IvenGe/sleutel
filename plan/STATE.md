@@ -1535,3 +1535,5 @@ Wed Dec 30 10:55:36 UTC 2026
 - OWNER plan saved: pkg-args/owner.checked.json (steps ledger-count, site-limit, owner-rows, nightly-copy; lenses money-and-limits, owner-only-and-backup; questions a-f settled with the plan defaults).
 - OWNER A started: wf_404624bf-cf8 (task wldr1d693), worktree pkg/owner from 3641bd0, baseline pkg-args/baseline-3641.txt.
 - Builds running: CANVAS-VOICE B (wf_f994cfd5-7a9), OWNER A (wf_404624bf-cf8).
+- MAIN = 38b050c (PLAN-AGENTS B): merge/paB full check lint 0e/4w, arch 10, unit 1021, api 1033/3s, runner 465, install 129, ui 1933/0/1. Privacy scan of the diff clean. Pushed main + eloquent. PLAN-AGENTS package done (A+B). Carry: (1) the step-1 note 'one question costs about N requests' counts every agent, not at most five (pre-existing); (2) mixed seats under a cloud route keep their mix turn (plan default, owner decision).
+- Builds running: CANVAS-VOICE B (wf_f994cfd5-7a9, base 98c9ee1), OWNER A (wf_404624bf-cf8, base 3641bd0). Next: OWNER B (owner-rows, nightly-copy; lens owner-only-and-backup) when a slot frees.
