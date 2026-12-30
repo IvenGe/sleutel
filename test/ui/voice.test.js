@@ -664,6 +664,73 @@ test('under the mask with no voice here, a reply read on its own keeps the Undo 
   }
 });
 
+test('no menu lies over Stop: a long one starts under the bar and keeps its foot by its button', async () => {
+  // The open menu: where it is, whether it scrolls, whether its last line can be scrolled into sight, and what is at the
+  // centre of its button (a click there closes it).
+  const menu = () => page.evaluate(() => {
+    const m = document.querySelector('.menu'); if (!m) return null;
+    const r = m.getBoundingClientRect(), v = document.getElementById('voiceBar'), bar = v ? v.getBoundingClientRect() : { bottom: NaN };
+    const a = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]'), ar = a && a.getBoundingClientRect();
+    const at = ar && document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+    const lines = m.querySelectorAll('[role^="menuitem"]'), last = lines[lines.length - 1];
+    const keep = m.scrollTop; m.scrollTop = m.scrollHeight; const lr = last.getBoundingClientRect(); m.scrollTop = keep;
+    return { under: r.top >= bar.bottom, foot: Math.round(r.bottom), button: ar ? Math.round(ar.top) : null, buttonFree: !!a && !!at && a.contains(at),
+      scrolls: m.scrollHeight > m.clientHeight, lastSeen: lr.top >= r.top - 1 && lr.bottom <= r.bottom + 1, id: a ? a.id : '' };
+  });
+  const shut = async () => { await page.keyboard.press('Escape'); await until(async () => !(await menu()), 'the menu to close'); };
+  const side = closed => page.evaluate(async c => (await import('/app/ui/theme.js')).setSide(c), closed);
+  const wasClosed = await page.evaluate(() => document.getElementById('app').classList.contains('side-closed'));
+  await chat('say: Apples are red.', /Apples are red/);
+  await tap();
+  for (const [w, h] of [[1280, 900], [390, 844], [280, 640]]) {
+    await page.setViewportSize({ width: w, height: h });
+    if (w < 820) await side(true);                           // a phone shows the list of chats only when asked
+    // The + menu reaches up to the top of the window (on a computer beside its button, on a phone above it).
+    await page.click('#attach');
+    await until(async () => !!(await menu()), 'the + menu');
+    assert.equal(await stopOnTop(), 'stop', `the + menu at ${w} wide`);
+    const plus = await menu();
+    assert.deepEqual([plus.under, plus.buttonFree, plus.lastSeen], [true, true, true], `the + menu at ${w} wide: ${JSON.stringify(plus)}`);
+    if (w < 820) assert.ok(plus.foot <= plus.button, `on a phone it ends above its button: ${JSON.stringify(plus)}`);
+    // ui/menu.js places it again when its button moves: it stays clear of the bar.
+    await page.evaluate(() => document.dispatchEvent(new Event('scroll')));
+    await sleep(100);
+    assert.equal(await stopOnTop(), 'stop', `the + menu placed again at ${w} wide`);
+    await shut();
+  }
+  // On a phone the menu of the chat's title opens under the title, where the bar is: it moves down whole.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('#topTitleBtn');
+  await until(async () => !!(await menu()), 'the menu of the title');
+  assert.equal(await stopOnTop(), 'stop', 'the menu of the title');
+  assert.deepEqual([(await menu()).under, (await menu()).scrolls], [true, false], 'all of it under the bar');
+  await shut();
+  // So does the list of what a merge kept aside, which opens under its chip next to the title.
+  const asides = list => S(list => { const sl = window.__sl, c = sl.current(); c.asides = list; sl.saveChats(); sl.renderAll(); }, list);
+  await asides([{ id: 'a1', path: 'title', value: 'An older name', at: Date.now(), why: 'merge' }]);
+  await page.click('#asideChip');
+  await until(() => page.evaluate(() => !document.getElementById('asidePop').hidden), 'the list kept aside');
+  assert.equal(await stopOnTop(), 'stop', 'the list kept aside');
+  assert.equal(await page.evaluate(() => document.getElementById('asidePop').getBoundingClientRect().top >= document.getElementById('voiceBar').getBoundingClientRect().bottom), true);
+  await page.keyboard.press('Escape');
+  await asides([]);
+  await page.click('#voiceBar button');
+  await toasted('Hands-free ended.');
+  // A reading that starts while a menu is open: the bar comes, and the menu makes room for it.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.click('#attach');
+  await until(async () => !!(await menu()), 'the + menu');
+  await page.evaluate(async () => { window.__holdReading = true; const { speak } = await import('/app/features/voice.js'); const c = window.__sl.current(); speak(c.messages[c.messages.length - 1]); });
+  await says('Reading aloud…');
+  assert.equal(await stopOnTop(), 'stop', 'the bar that came while the menu was open');
+  assert.equal((await menu()).under, true);
+  await shut();
+  await page.click('#voiceBar button');
+  await until(async () => !(await bar()), 'the bar to go');
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await side(wasClosed);
+});
+
 // Last of the file: it turns encryption on.
 test('reading stops when another chat opens, a new chat starts or Sleutel locks', async () => {
   const a = await chat('say: Apples are red. Pears are green.', /Pears are green/);

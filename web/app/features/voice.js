@@ -416,7 +416,55 @@ const opened = [];
 const isModal = d => { try { return d.matches(':modal'); } catch { return true; } };
 const topDialog = () => { for (let i = opened.length - 1; i >= 0; i--) if (opened[i].isConnected && opened[i].open && isModal(opened[i])) return opened[i]; return null; };
 const usable = n => { const d = topDialog(); return !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])') && (!d || d.contains(n)); };
-const placeBar = () => { const home = topDialog() || document.body; if (bar && bar.parentNode !== home) home.appendChild(bar); };
+const placeBar = () => { const home = topDialog() || document.body; if (bar && bar.parentNode !== home) { home.appendChild(bar); watchMenus(); } };
+// Menus stand over the bar (ui/menu.js, z-index 50 to its 47), so that no line of a menu is ever under it; and no menu
+// lies over Stop either. A long menu reaches up to the top of the window (the + menu, and on a phone the menu of a chat
+// in the list), and one that opens under a button at the top starts where the bar is (on a phone the menu of the chat's
+// title): while the bar shows, such a menu starts under the bar. One that opened under its button moves down whole where
+// the window has room for it; any other keeps its foot where it was, next to its button, and scrolls. A room too small
+// for a few lines leaves it where ui/menu.js put it, as that does with a menu over its button. The list of what a merge
+// kept aside (ui/asides.js), under its chip next to the title, moves down whole where the window has room for it; it is
+// placed anew each time it opens. ui/menu.js places a menu as it opens and again when its button moves, and the bar
+// comes, moves into a dialog and grows with its words: each time they are looked at again.
+const GAP = 6, EDGE = 8, FEW = 130;
+let menuWatch = null;
+const keptAside = () => { const p = bar && bar.parentNode === document.body ? $('asidePop') : null; return p && !p.hidden ? [p] : []; };
+function clearOfBar() {
+  if (!bar || !bar.parentNode) return;
+  const b = bar.getBoundingClientRect(), top = Math.ceil(b.bottom) + GAP;
+  for (const m of [...bar.parentNode.querySelectorAll(':scope > .menu'), ...keptAside()]) {
+    const r = m.getBoundingClientRect();
+    if (!r.height || r.top >= b.bottom || r.bottom <= b.top || r.right <= b.left || r.left >= b.right) continue;
+    if (!m.classList.contains('menu')) { if (top + r.height <= innerHeight - EDGE) m.style.top = top + 'px'; continue; }
+    const button = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
+    const under = !!button && button.getBoundingClientRect().bottom <= r.top + 1;
+    const room = (under ? Math.min(innerHeight - EDGE, top + r.height) : Math.floor(r.bottom)) - top;
+    if (room < r.height && room < FEW) continue;
+    m.style.top = top + 'px';
+    if (room < r.height) m.style.maxHeight = room + 'px';
+    // The line that has the focus stays in sight, and the menu's soft edge says again whether more lines are below
+    // (ui/menu.js draws it as the menu scrolls).
+    const f = m.contains(document.activeElement) ? document.activeElement : null;
+    if (f && f.offsetTop + f.offsetHeight > m.scrollTop + m.clientHeight) m.scrollTop = f.offsetTop + f.offsetHeight - m.clientHeight;
+    m.dispatchEvent(new Event('scroll'));
+  }
+}
+// While the bar shows: a menu that comes into the box the bar is in (the page, or the dialog it stands in), each time
+// such a menu is placed again (its style), and the list kept aside as it opens and is placed.
+function watchMenus() {
+  if (menuWatch) menuWatch.disconnect();
+  menuWatch = null;
+  const home = bar && bar.parentNode; if (!home) return;
+  const watch = m => menuWatch.observe(m, { attributes: true, attributeFilter: ['style', 'hidden'] });
+  menuWatch = new MutationObserver(records => {
+    for (const r of records) for (const n of r.addedNodes || []) if (n.nodeType === 1 && n.classList.contains('menu')) watch(n);
+    clearOfBar();
+  });
+  menuWatch.observe(home, { childList: true });
+  home.querySelectorAll(':scope > .menu').forEach(watch);
+  if (home === document.body && $('asidePop')) watch($('asidePop'));
+  clearOfBar();
+}
 function followDialogs() {
   opened.push(...document.querySelectorAll('dialog[open]'));
   new MutationObserver(records => {
@@ -443,15 +491,16 @@ function paintBar() {
     b.append(state, stop); placeBar();
     // A live region is read when its text changes: the words come a frame after the bar is in the page.
     b.dataset.fresh = '1';
-    requestAnimationFrame(() => { if (bar !== b) return; delete b.dataset.fresh; state.textContent = hands ? hands.words : 'Reading aloud…'; });
+    requestAnimationFrame(() => { if (bar !== b) return; delete b.dataset.fresh; state.textContent = hands ? hands.words : 'Reading aloud…'; clearOfBar(); });
   }
   placeBar();
   const stop = bar.querySelector('button'), state = bar.querySelector('[role="status"]');
   stop.setAttribute('aria-label', name); stop.title = name;
-  if (!bar.dataset.fresh && state.textContent !== words) state.textContent = words;
+  if (!bar.dataset.fresh && state.textContent !== words) { state.textContent = words; clearOfBar(); }
 }
 function dropBar() {
   const b = bar; bar = null;
+  if (menuWatch) { menuWatch.disconnect(); menuWatch = null; }
   const had = b.contains(document.activeElement), from = barFrom;
   b.remove(); barFrom = null;
   if (!had) return;
