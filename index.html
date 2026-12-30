@@ -1594,6 +1594,20 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 }
 @media (max-width:820px){.find-bar{width:auto;margin:0 0 6px;border-width:1px 0;border-radius:0}}
 @media (pointer:coarse){.find-bar .icon-btn{width:40px;height:40px} .find-field{height:40px}}
+/* The filters under the search box (ui/sidebar.js filterRow): a row under the label chips, in their look, that wraps onto
+   more lines in a narrow list. A chip that is on has the fill of a label chosen; the date chip has a chevron, as it opens
+   a menu; Clear filters only takes away, so it has no edge, only a line under its words. A chip keeps its round ends
+   when it has the focus. Forced colours take the fill away, which is all that shows a chip is on: Highlight does then.
+   On a touch screen the chips are 40 px high. */
+.filter-row{display:flex;flex-wrap:wrap;gap:5px;padding:4px 8px 2px}
+.filter-chip{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--line);font-size:12px;color:var(--muted);white-space:nowrap}
+.filter-chip:hover{color:var(--text)}
+.filter-chip:focus-visible{border-radius:12px}
+.filter-chip.is-on{background:var(--accent-soft);border-color:var(--accent);color:var(--text)}
+.filter-chip svg{flex:none;margin-right:-3px}
+.filter-chip[data-key="filter:clear"]{border-color:transparent;text-decoration:underline;text-underline-offset:2px}
+@media (forced-colors:active){.filter-chip.is-on{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}}
+@media (pointer:coarse){.filter-chip{height:40px;padding:0 14px;border-radius:20px;font-size:13px} .filter-chip:focus-visible{border-radius:20px}}
 </style>
 </head>
 <body>

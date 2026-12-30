@@ -1,6 +1,6 @@
 // Finding chats by what is typed in the search box: which chats match, in which order, where the words are marked,
-// and how labels are read; and where words are in a text, for Find in a chat. Nothing here touches the page, so it is
-// tested without one (test/unit/find.test.js).
+// how labels are read and what the filters under the box let through; and where words are in a text, for Find in a
+// chat. Nothing here touches the page, so it is tested without one (test/unit/find.test.js).
 import { esc } from '../core/dom.js';
 
 // Lower case and without accents, so that "cafe" finds "Café". A Greek word ends in ς where a letter folded on its own
@@ -133,13 +133,31 @@ export function findChats(list, raw, textOf, cache = null) {
   }
   return { list: out, terms, tags, snips };
 }
+// The filters of the row under the search box (ui/sidebar.js): { files, archived, since }. files: only chats with an
+// attached file; archived: only archived chats; since: only chats used in the past week, month or year ('' for any
+// time). They are kept in this page only (app.filters), so a new one each time: changing one leaves the next as it is.
+export const noFilters = () => ({ files: false, archived: false, since: '' });
+const SINCE_DAYS = { week: 7, month: 30, year: 365 }, DAY = 864e5;
+export const filtersOn = f => !!f && !!(f.files || f.archived || SINCE_DAYS[f.since]);
+// A file is a block with a fileName (ui/message-parts.js questionFiles shows those), also one kept on the server or
+// shortened away: its name stays. Only the versions the chat shows count (chat.messages): the other versions of an
+// answer are not what the person sees in it.
+const hasFiles = c => (c.messages || []).some(m => !!m && Array.isArray(m.content) && m.content.some(b => !!b && typeof b === 'object' && !!b.fileName));
+// The chats of list that every filter that is on lets through, in the same order; the list given is left as it was.
+// since counts back from now by when a chat was last used (updatedAt): a chat without one is in no time.
+export function filterChats(list, f, now) {
+  const days = f ? SINCE_DAYS[f.since] : 0, from = days ? now - days * DAY : 0;
+  return list.filter(c => !(f && f.files && !hasFiles(c)) && !(f && f.archived && !c.archived) && !(days && !(c.updatedAt >= from)));
+}
 // Which of the found chats the list shows, and under which headings. pool: the chats found, best first; searching:
-// something was typed; labelFilter: the label that was clicked; inProject: the project whose chats are listed (a search
-// in it says so in its heading: "1 result in Garden").
+// something was typed, or a filter is on; labelFilter: the label that was clicked; inProject: the project whose chats are
+// listed (a search in it says so in its heading: "1 result in Garden"); onlyArchived: the Archived filter, which keeps
+// only the archived chats, in the one group of a search.
 // Gives { list: the chats shown, archived: the archived chats among the found ones, groups: [[heading, chats], ...] }.
 // A search shows archived chats between the others; without one they are a group of their own, shown when asked for.
-export function groupChats(pool, { searching, labelFilter, showArchived, inProject }) {
+export function groupChats(pool, { searching, labelFilter, showArchived, inProject, onlyArchived }) {
   if (labelFilter) pool = pool.filter(c => (c.labels || []).includes(labelFilter));
+  if (onlyArchived) { pool = pool.filter(c => c.archived); searching = true; }
   const archived = pool.filter(c => c.archived), list = searching ? pool : pool.filter(c => !c.archived);
   const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}${inProject ? ` in ${inProject.name}` : ''}`, list]]
     : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];

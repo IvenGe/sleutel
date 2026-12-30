@@ -5,13 +5,15 @@ import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
-import { findChats, foldCache, labelsFrom, labelsOf, markHtml } from './find.js';
+import { findChats, foldCache, labelsFrom, labelsOf, markHtml, noFilters } from './find.js';
 import { renderList } from './sidebar.js';
 import { openEditor } from './editor.js';
 import { toast } from './toast.js';
 import { openFind } from './findbar.js';
 
 app.labelFilter = null; app.showArchived = false;
+// The filters of the row under the search box (ui/sidebar.js filterRow): in this page only, as the label clicked is.
+app.filters = noFilters();
 // The folded text of every message searched, kept from one search to the next (ui/find.js foldCache), for the list and
 // the palette of Ctrl+K alike: a key typed folds only the messages whose text changed. It is what was said in the chats,
 // so it is forgotten at a lock, when chats are deleted and at a sign-out.

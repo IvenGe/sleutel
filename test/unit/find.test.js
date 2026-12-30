@@ -267,3 +267,68 @@ test('hitsIn gives the places of every word in the text as written', async () =>
   assert.deepStrictEqual(hitsIn(null, ['apple']), []);
   assert.deepStrictEqual(hitsIn('pear', ['apple']), []);
 });
+
+test('filterChats keeps the chats with files, the archived ones, and those used since a time', async () => {
+  // The filter row under the search box (ui/sidebar.js). A chat has files when a message of the versions shown holds a
+  // block with a fileName (an attachment, also one kept on the server or shortened away: its name stays); the other
+  // versions of an answer are not what the chat shows. The time is by updatedAt, counted back from now.
+  const { filterChats } = await load();
+  const DAY = 864e5, now = Date.UTC(2026, 11, 30);
+  const file = name => ({ role: 'user', content: [{ type: 'text', text: 'see the file' }, { type: 'text', fileName: name, text: '…' }] });
+  const plain = { role: 'user', content: [{ type: 'text', text: 'no file' }] };
+  const a = chat('a', 'A', now - 2 * DAY, [], { messages: [file('plan.pdf'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }] });
+  const b = chat('b', 'B', now - 10 * DAY, [], { archived: true, messages: [plain] });
+  const c = chat('c', 'C', now - 40 * DAY, [], { messages: [plain, { role: 'assistant', content: [{ type: 'image', fileName: 'shot.png', stored: { fid: 'x' } }] }] });
+  const d = chat('d', 'D', now - 400 * DAY, [], { archived: true, messages: [plain, { role: 'assistant', content: [{ type: 'text', text: 'now' }], versions: [[{ role: 'assistant', content: [{ type: 'text', fileName: 'old.txt', text: 'then' }] }]] }] });
+  const e = chat('e', 'E', now, ['only text', 'a reply in text']);                        // messages with text instead of content
+  const list = [a, b, c, d, e], before = list.map(x => x.id);
+  const ids = f => filterChats(list, f, now).map(x => x.id);
+  assert.deepStrictEqual(ids({ files: false, archived: false, since: '' }), ['a', 'b', 'c', 'd', 'e'], 'no filter keeps them all');
+  assert.deepStrictEqual(ids({ files: true, archived: false, since: '' }), ['a', 'c'], 'a file in another version of an answer does not count');
+  assert.deepStrictEqual(ids({ files: false, archived: true, since: '' }), ['b', 'd']);
+  assert.deepStrictEqual(ids({ files: false, archived: false, since: 'week' }), ['a', 'e']);
+  assert.deepStrictEqual(ids({ files: false, archived: false, since: 'month' }), ['a', 'b', 'e']);
+  assert.deepStrictEqual(ids({ files: false, archived: false, since: 'year' }), ['a', 'b', 'c', 'e']);
+  assert.deepStrictEqual(ids({ files: true, archived: false, since: 'month' }), ['a'], 'every filter that is on must hold');
+  assert.deepStrictEqual(ids({ files: true, archived: true, since: '' }), []);
+  // A week is seven days to the millisecond: a chat used exactly seven days ago is still in it, a moment earlier not.
+  const edge = [chat('x', 'X', now - 7 * DAY), chat('y', 'Y', now - 7 * DAY - 1), chat('z', 'Z', undefined)];
+  assert.deepStrictEqual(filterChats(edge, { since: 'week' }, now).map(x => x.id), ['x'], 'a chat without updatedAt is not in any time');
+  assert.deepStrictEqual(filterChats(edge, { since: 'decade' }, now).map(x => x.id), ['x', 'y', 'z'], 'a time it does not know filters nothing');
+  assert.deepStrictEqual(filterChats(edge, null, now).map(x => x.id), ['x', 'y', 'z']);
+  // Odd messages do not stop it: a message that is no object, content that is no list, a block that is null.
+  const odd = chat('o', 'O', now, [], { messages: [null, { role: 'user', content: 'text' }, { role: 'user', content: [null, 'x', { type: 'text', text: 'y' }] }] });
+  assert.deepStrictEqual(filterChats([odd], { files: true }, now), []);
+  // The list given is left as it was, and so are its chats.
+  const out = filterChats(list, { files: false, archived: false, since: '' }, now);
+  assert.notStrictEqual(out, list);
+  assert.deepStrictEqual(list.map(x => x.id), before);
+  assert.deepStrictEqual(out.map(x => x.id), before);
+});
+
+test('filtersOn says whether a filter is on', async () => {
+  const { filtersOn, noFilters } = await load();
+  assert.strictEqual(filtersOn(noFilters()), false);
+  assert.deepStrictEqual(noFilters(), { files: false, archived: false, since: '' });
+  assert.notStrictEqual(noFilters(), noFilters(), 'a new one each time, so that changing one leaves the next as it is');
+  assert.strictEqual(filtersOn({ files: true, archived: false, since: '' }), true);
+  assert.strictEqual(filtersOn({ files: false, archived: true, since: '' }), true);
+  for (const since of ['week', 'month', 'year']) assert.strictEqual(filtersOn({ files: false, archived: false, since }), true, since);
+  assert.strictEqual(filtersOn({ files: false, archived: false, since: 'decade' }), false, 'a time it does not know is no filter');
+  assert.strictEqual(filtersOn(null), false);
+  assert.strictEqual(filtersOn(undefined), false);
+  assert.strictEqual(filtersOn({}), false);
+});
+
+test('groupChats with only archived gives one group of archived chats with its count', async () => {
+  const { groupChats } = await load();
+  const a = chat('a', 'A', 1, [], { pinned: true }), b = chat('b', 'B', 2, [], { archived: true }), c = chat('c', 'C', 3, [], { archived: true, labels: ['work'] });
+  const names = r => r.groups.map(([name, items]) => [name, items.map(x => x.id)]);
+  const r = groupChats([c, b, a], { searching: true, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true });
+  assert.deepStrictEqual(names(r), [['2 results', ['c', 'b']]]);
+  assert.deepStrictEqual([r.list.map(x => x.id), r.archived.map(x => x.id)], [['c', 'b'], ['c', 'b']]);
+  assert.deepStrictEqual(names(groupChats([c, b, a], { searching: true, labelFilter: 'work', showArchived: false, inProject: { name: 'Trip' }, onlyArchived: true })), [['1 result in Trip', ['c']]], 'with a label and in a project');
+  assert.deepStrictEqual(names(groupChats([c, b, a], { searching: false, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true })), [['2 results', ['c', 'b']]], 'only archived is a search of its own: one group with its count');
+  assert.deepStrictEqual(groupChats([a], { searching: true, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true }).groups, [], 'no archived chat, no group');
+  assert.deepStrictEqual(names(groupChats([c, b, a], { searching: true, labelFilter: null, showArchived: false, inProject: null, onlyArchived: false })), [['3 results', ['c', 'b', 'a']]], 'without it, as before');
+});
