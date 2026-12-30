@@ -22,7 +22,7 @@ const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: EMAIL, CF_TEAM_DOMAIN: 
   BASE_ANTHROPIC: 'http://127.0.0.1:9/anthropic/v1', BASE_OPENAI: 'http://127.0.0.1:9/openai/v1', BASE_DEEPSEEK: 'http://127.0.0.1:9/deepseek',
   SYNC_V2: '', SYNC_OLD: '', MAX_CHAT_MB: '', PAGE_MB: '', TRASH_DAYS: '', TRASH_MAX_MB: '', PROPOSALS_MAX_MB: '',
   FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '',
-  SITE_ANTHROPIC_LIMIT: '', SITE_ANTHROPIC_LIMITS_FILE: '' };
+  SITE_ANTHROPIC_LIMIT: '', SITE_ANTHROPIC_LIMITS_FILE: '', OWNER_EMAIL: '', BACKUP_DIR: '', BACKUP_KEEP: '', BACKUP_HOUR: '' };
 
 // Loaded into an API before the server when the test sets its clock: that process reads the time from a file.
 const CLOCK = `'use strict';
