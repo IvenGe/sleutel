@@ -7,19 +7,35 @@ import { current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { openMenu } from '../ui/menu.js';
-import { explain } from '../chat/api.js';
+import { askStream, explain } from '../chat/api.js';
 import { copyText, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
-import { markSeen, maskOn, readAll, readForNames, unmaskText } from './mask.js';
-import { askOnce } from './council.js';
+import { markSeen, MASK_HINT, maskMessages, maskOn, maskText, noteSent, readAll, readForNames, unmaskText } from './mask.js';
+import { addSpend } from './costs.js';
 import { openKeyFor } from '../ui/settings.js';
 
 let canvasView = 'edit';
 // The chats whose canvas Sleutel is rewriting now, by id: each chat its own, so that another chat can be used meanwhile.
-const busy = new Set();
+// Each with its rewrite: stop, the Stop of its request; text, what came so far, as the canvas would take it; sel and full,
+// the selected part it rewrites (or null) of the text it was asked on; code, whether that is code; said, whether the line
+// that says it is being rewritten was said; origin, the canvas it was asked on (originOf); gone, that this canvas was
+// replaced meanwhile, which stopped it. The canvas of the chat shows it from here, also when the chat is opened again.
+const busy = new Map();
+// A rewrite that did not end whole, by the id of its chat: it never takes the place of the canvas, which says so and
+// waits with what came until it is kept or discarded (Keep what came, Discard). kind: 'stopped', 'cut' (the length
+// limit), 'refused' (the service ended it) or 'broke'; line: what the canvas says of it; text: what came; sel, at, count,
+// full: the selected part, the version shown and the count of versions when it was asked, and the text it was asked on;
+// why: the change asked for; title: the title of the canvas then, which was read for names with it; origin: the canvas
+// it was asked on (originOf); seen: whether all that went out under the mask was read for names (markSeen). It lives in
+// this page only, not saved and not synced: gone with a reload, a lock, the chat, its canvas replaced, or the next change
+// asked in the chat.
+const held = new Map();
 // A chat by its id, as it is now: news from the server puts a new copy of a chat in the place of the one that was drawn.
 const chatById = id => app.chats.find(c => c.id === id);
+// Which canvas a chat holds: the time of its first version, which a new canvas sets (newCanvas, here or on another device)
+// and which versions added, given way to or cut off keep. A rewrite lands only in the canvas it was asked on.
+const originOf = cv => (cv && cv.versions && cv.versions[0] && cv.versions[0].at) || 0;
 const versions = n => `${n} version${n === 1 ? '' : 's'}`;
 const viewOf = cv => cv.kind === 'doc' && cv.versions[cv.vi].text ? 'view' : 'edit';
 
@@ -130,7 +146,7 @@ function canvasFlush() {
 // cursor, the focus and the scroll stay as they are (a reply in another chat, news from the server). Its look is all of
 // that but the version shown.
 let shown = '';
-const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id)].join('\u0001');
+const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id), held.has(id)].join('\u0001');
 const sigOf = (id, cv) => { const v = cv.versions[cv.vi]; return [lookOf(id, cv), cv.vi, cv.versions.length, v.note, v.text].join('\u0001'); };
 // When the canvas is drawn again, what its boxes hold must not be lost: the cursor and the scroll in its text, the
 // change request being typed (for the same chat), and the control that had the focus.
@@ -139,7 +155,9 @@ function keepOf(box, id) {
   const mine = n => !!n && n.dataset.chat === id, at = n => [n.selectionStart, n.selectionEnd, n.selectionDirection];
   const text = mine(t) ? { focus: f === t, sel: at(t), top: t.scrollTop } : null;
   const ask = mine(q) ? { focus: f === q, value: q.value, sel: at(q) } : null;
-  const key = box.contains(f) && f.dataset.key && mine(box.querySelector('.cv-head')) ? f.dataset.key : '';
+  const ours = box.contains(f) && mine(box.querySelector('.cv-head'));
+  const key = ours && f.dataset.key ? f.dataset.key : '', kept = ours && f.dataset.held ? f.dataset.held : '';
+  const go = ours && f === box.querySelector('.cv-foot button');
   return () => {
     const t2 = box.querySelector('#cvText'), q2 = box.querySelector('.cv-foot textarea');
     if (text && t2) { t2.scrollTop = text.top; if (text.focus) { t2.focus({ preventScroll: true }); t2.setSelectionRange(...text.sel); } }
@@ -148,10 +166,18 @@ function keepOf(box, id) {
     const k = key && box.querySelector(`.cv-head [data-key="${key}"]`), other = { prev: 'next', next: 'prev' }[key];
     const to = k && !k.disabled ? k : other ? box.querySelector(`.cv-head [data-key="${other}"]:not(:disabled)`) : null;
     if (to) to.focus({ preventScroll: true });
+    // Keep what came or Discard, and the button of the change request (Apply change, or Stop while it is rewritten).
+    const h = kept && box.querySelector(`.cv-held [data-held="${kept}"]`), g = go && box.querySelector('.cv-foot button');
+    if (h || g) (h || g).focus({ preventScroll: true });
   };
 }
 export function paintCanvas() {
   canvasFlush();
+  // What was held for a chat, or its canvas, that is gone goes too: a lock empties the chats without a word; a canvas
+  // replaced (here, or on another device) is not the one it was asked on. A rewrite of a canvas that was replaced has no
+  // place to land: it stops, quietly, and its pane goes. A chat that is gone keeps its rewrite (a lock gives it back).
+  for (const [k, h] of [...held]) { const x = chatById(k); if (!x || originOf(x.canvas) !== h.origin) held.delete(k); }
+  for (const [k, j] of [...busy]) { const x = chatById(k); if (x && originOf(x.canvas) !== j.origin) { j.gone = true; busy.delete(k); j.stop.abort(); } }
   const box = $('canvas'), c = current(), cv = c && c.canvas;
   paintButton(cv);
   if (!cv || !cv.open) { box.hidden = true; box.textContent = ''; shown = ''; return; }
@@ -235,20 +261,163 @@ export function paintCanvas() {
     }
     body.appendChild(ta);
   }
-  if (busy.has(id)) { const bz = el('div', 'cv-busy'); bz.innerHTML = '<span class="live-dot"></span>&nbsp; Sleutel is rewriting…'; body.appendChild(bz); }
-  const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this… (select text to change only that part)'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', 'Apply change'); go.title = 'Apply change';
+  // A rewrite that did not end whole stands above the text; one on its way lies over it, as it is written.
+  const job = busy.get(id), kept = held.get(id);
+  if (kept) { body.classList.add('has-held'); body.prepend(heldPane(id, kept, cv.kind === 'code')); }
+  if (job) body.appendChild(livePane(job));
+  // While Sleutel rewrites the canvas the button of the change request is its Stop, and Enter starts nothing.
+  const stopping = !!job, name = stopping ? 'Stop the change' : 'Apply change';
+  const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', stopping ? I.stop : I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this… (select text to change only that part)'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', name); go.title = name;
   ask.dataset.chat = id;
   const send = () => { const q = ask.value.trim(); if (q) canvasAsk(q, ask); };
-  ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
-  go.addEventListener('click', send); foot.append(ask, go);
+  ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy.has(id)) send(); } });
+  go.addEventListener('click', () => { const j = busy.get(id); if (j) j.stop.abort(); else send(); }); foot.append(ask, go);
   const note = el('div', 'cv-note'); note.id = 'cvNote';
   note.textContent = 'Changes are saved as versions. The chat knows what is in the canvas.' + (cv.kind === 'code' ? ' Tab indents; press Esc, then Tab, to move on.' : '');
   box.append(head, body, foot, note);
+  const pre = job && body.querySelector('.cv-live pre'); if (pre) fillLive(pre, job);
   keep();
 }
-// Sleutel rewrites the canvas of the open chat, or the selected part of it. The new version goes into the canvas of the
-// chat it was asked in, also when another chat is open by the time the answer comes, or the chat came anew from the
-// server meanwhile. ask: the box of the request, emptied once the request is on its way.
+// The pane of a rewrite on its way, over the text box (which stays usable under it: the keyboard goes back into the box
+// from the change request): a line that says so, and the text as it comes. A live region is read when its text changes,
+// so its words go in a frame after it is in the page, once for each rewrite. The pane takes no focus of its own.
+const WRITING = 'Sleutel is rewriting…';
+function livePane(job) {
+  const pane = el('div', 'cv-busy cv-live'), line = el('div', 'cv-live-head'), state = el('span'), pre = el('pre', job.code ? 'is-code' : '');
+  line.innerHTML = '<span class="live-dot"></span>'; state.setAttribute('role', 'status'); line.appendChild(state);
+  // The text is busy while it comes in; the line that says so is not, so that it is read.
+  pre.setAttribute('aria-busy', 'true');
+  pane.append(line, pre);
+  if (job.said) state.textContent = WRITING;
+  else requestAnimationFrame(() => { if (state.isConnected) { state.textContent = WRITING; job.said = true; } });
+  return pane;
+}
+// The text of a rewrite in its pane: for a selected part the text around it, with the new part marked. It follows the end
+// of what is new while the person has not scrolled it up (to within 40 px of where it was put).
+function fillLive(pre, job) {
+  const follow = pre._to == null || pre.scrollTop >= pre._to - 40;
+  if (job.sel) { const mark = el('mark', 'cv-new'); mark.textContent = job.text; pre.replaceChildren(job.full.slice(0, job.sel[0]), mark, job.full.slice(job.sel[1])); }
+  else pre.textContent = job.text;
+  if (!follow || !pre.isConnected) return;
+  const mark = pre.querySelector('mark');
+  pre.scrollTop = mark ? mark.offsetTop + mark.offsetHeight - pre.clientHeight + 8 : pre.scrollHeight;
+  pre._to = pre.scrollTop;
+}
+// The pane on screen follows its rewrite at most once a frame, and only while the canvas on screen is that of its chat.
+let framed = 0;
+function drawLive() {
+  if (framed) return;
+  framed = requestAnimationFrame(() => {
+    framed = 0;
+    const box = $('canvas'), head = box.querySelector('.cv-head'), job = head && busy.get(head.dataset.chat), pre = box.querySelector('.cv-live pre');
+    if (job && pre) fillLive(pre, job);
+  });
+}
+// The pane of a rewrite that did not end whole, at the top of the canvas, above the text: what the canvas says of it (read
+// once, as the line of a rewrite on its way is), what came, and Keep what came (described by that line) and Discard.
+function heldPane(id, h, code) {
+  const pane = el('div', 'cv-held'), line = el('p', 'cv-held-line'), came = el('pre', code ? 'is-code' : ''), row = el('div', 'cv-held-do');
+  line.id = 'cvHeld'; line.setAttribute('role', 'status'); came.textContent = h.text;
+  const button = (cls, label, what, run) => { const b = el('button', cls); b.type = 'button'; b.textContent = label; b.dataset.held = what; b.addEventListener('click', run); row.appendChild(b); return b; };
+  button('btn btn-small btn-primary', 'Keep what came', 'keep', () => keepHeld(id)).setAttribute('aria-describedby', 'cvHeld');
+  button('btn btn-small', 'Discard', 'discard', () => dropHeld(id));
+  pane.append(line, came, row);
+  if (h.said) line.textContent = h.line;
+  else requestAnimationFrame(() => { if (line.isConnected) { line.textContent = h.line; h.said = true; } });
+  return pane;
+}
+// Keep what came: it becomes a version, as a whole rewrite does, noted as stopped or cut off. Discard lets go of it. Both
+// draw the canvas again, with the focus in its change request.
+function keepHeld(id) {
+  canvasFlush();
+  const h = held.get(id), to = chatById(id); held.delete(id);
+  if (h && to && to.canvas && originOf(to.canvas) === h.origin) {
+    land(to, h, h.sel ? h.full.slice(0, h.sel[0]) + h.text + h.full.slice(h.sel[1]) : h.text, `${h.why} (${h.kind === 'stopped' ? 'stopped' : 'cut off'})`);
+    toast('Canvas updated');
+  }
+  paintCanvas(); focusIn(id, false);
+}
+function dropHeld(id) { held.delete(id); paintCanvas(); focusIn(id, false); }
+// The focus in the canvas of this chat, while it is the one on screen: on Keep what came when something is held and
+// keep says so, else in the change request. Not when the focus went elsewhere meanwhile.
+function focusIn(id, keep) {
+  const box = $('canvas'), head = box.querySelector('.cv-head'), f = document.activeElement;
+  if (!head || head.dataset.chat !== id || (f && f !== document.body && !box.contains(f))) return;
+  const to = (keep && box.querySelector('.cv-held [data-held="keep"]')) || box.querySelector('.cv-foot textarea');
+  if (to) to.focus({ preventScroll: true });
+}
+// What came of a rewrite, as the canvas takes it, so far or whole: the values the privacy mask hid put back, and the
+// start of a placeholder that is not whole yet left out (as chat/send.js keptAs does); a code fence around all of it
+// taken off, or, while no fence closed it yet, the line that opens one; and the <<< >>> that the request put around it.
+// how: asked, the text it was asked on (the selected part, or the whole text); doc, whether the canvas is a document;
+// part, whether the text is not whole (so far, or stopped, cut off or broken off): then what came of a marker in half
+// goes as well, a fence that only began to open or to close, and half of the closing >>> after an opening <<<.
+function cleaned(chat, raw, { asked = '', doc = false, part = false } = {}) {
+  let t = unmaskText(chat, raw || '').replace(/⟦[A-Z]*-?\d*$/, '');
+  // A fence is the text's own, not one put around it, when the text it was asked on starts with a fence as well, or, in
+  // a document, when it names a language that is not that of a document (a block of code the document starts with).
+  const around = open => !/^```/.test(asked) && (!doc || /^```(md|markdown|te?xt|plain)?$/i.test(open.trim()));
+  const whole = t.match(/^(```[\w.-]*)\s*\n([\s\S]*?)\n```\s*$/), open = t.match(/^(```[\w.-]*)[ \t]*\n/);
+  if (whole && around(whole[1])) t = whole[2];
+  else if (open && !/\n```/.test(t) && around(open[1])) { t = t.slice(open[0].length); if (part) t = t.replace(/\n`{1,2}$/, ''); }
+  else if (part && /^```[\w.-]*[ \t]*$/.test(t) && around(t)) t = '';
+  const echoed = /^<<</.test(t);
+  t = t.replace(/^<<<\n?|\n?>>>$/g, '');
+  return part && echoed ? t.replace(/\n>{1,2}$/, '') : t;
+}
+// The question of a rewrite, streamed (chat/api.js askStream). Under the privacy mask it is masked as an agent's question
+// is (features/council.js askModel): what it holds is counted, the instructions are masked with the hint of the mask,
+// and they are noted with the very request that goes (features/mask.js noteSent). What it took is counted
+// (features/costs.js addSpend), also of a rewrite that was stopped or broke off once it took tokens. While it is on its
+// way app.asking counts it: Lock when idle (ui/lock.js) waits for it, as a lock would drop an answer that is paid for.
+async function rewriteAsk(chat, text, system, signal, onText) {
+  const prov = S.provider, model = S.model, masked = maskOn(chat, prov);
+  if (masked) maskText(chat, text);
+  const sys = masked ? [maskText(chat, system), MASK_HINT].join('\n\n') : system;
+  const spend = u => { if (u && (u.in || u.out)) { try { addSpend(prov, model, u); } catch {} } };
+  app.asking++;
+  try {
+    const got = await askStream(prov, { model, system: sys, messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+      mask: part => { if (masked) noteSent(chat, sys); return maskMessages(chat, prov, part); }, room: 16000, signal }, onText);
+    spend(got.usage);
+    return got;
+  } catch (e) { spend(e.usage); throw e; }
+  finally { app.asking--; }
+}
+// A version that a rewrite makes lands in the canvas of its chat as it is now. The versions after the one it was asked on
+// give way to it, as they do for typing, while that version is still the one shown and no version came meanwhile. When
+// another version was looked at, or the canvas came anew from the server with other versions, none is removed: the new
+// one goes after the last one. What the service wrote under the mask, while all that went out was read, holds no name
+// the mask does not know: it is not read for names again (features/mask.js markSeen); not when no local model read. The
+// title marked so is the one that was read with the request: one that came from another device meanwhile is read with
+// the next message.
+function land(to, { at, count, full, seen, title }, next, why) {
+  if (seen) markSeen(to, [title, next]);
+  const now = to.canvas;
+  if (now.vi === at && now.versions.length === count && now.versions[at].text === full) canvasSave(to, next, why);
+  else if (now.versions[now.versions.length - 1].text !== next) addVersion(to, next, why);
+}
+// What the canvas says of a rewrite that did not end whole. A break in the words of explain() when the service said why
+// (an HTTP status, an error event of the stream); a connection that dropped, a stream that ended early and one that went
+// silent are a TypeError, with no answer of the service, of which explain() would say it could not be reached.
+const ENDS = {
+  stopped: 'Stopped. The canvas is as it was.',
+  cut: 'The rewrite reached the length limit and was cut off. The canvas is as it was.',
+  refused: 'The service ended the rewrite before it was done. The canvas is as it was.',
+};
+const brokeLine = e => {
+  if (e.name === 'TypeError') return 'The rewrite broke off: the connection dropped or the service went silent. The canvas is as it was.';
+  const said = explain(e, S.provider);
+  return `The rewrite broke off. ${said}${/[.!?]$/.test(said) ? '' : '.'} The canvas is as it was.`;
+};
+// Sleutel rewrites the canvas of the open chat, or the selected part of it, in view: the text comes in over the canvas as
+// it is written, and the canvas keeps its own text until the rewrite is whole; only then is it a new version. Stop (the
+// button of the change request) ends it. A rewrite that was stopped, cut off at the length limit, refused or broke off
+// never takes the place of the canvas: what came is held (held) until the person keeps or discards it; when nothing came
+// a toast says what happened. The rewrite and what it held belong to the chat it was asked in, also when another chat is
+// open by the time it ends or the chat came anew from the server meanwhile: every write looks the chat up again, and does
+// nothing when it is gone or holds another canvas than the one it was asked on (paintCanvas stops it then). ask: the box
+// of the request, emptied once the request is on its way.
 async function canvasAsk(q, ask) {
   canvasFlush();
   const c = current(); if (!c || !c.canvas || busy.has(c.id)) return;
@@ -257,26 +426,43 @@ async function canvasAsk(q, ask) {
   const sel = ta && ta.dataset.chat === id && ta.selectionEnd > ta.selectionStart ? [ta.selectionStart, ta.selectionEnd] : null;
   const part = sel ? full.slice(sel[0], sel[1]) : '';
   if (ask) ask.value = '';
-  busy.add(id); paintCanvas();
+  held.delete(id);
+  const origin = originOf(cv), title = cv.title, how = { asked: sel ? part : full, doc: cv.kind !== 'code' };
+  const job = { stop: new AbortController(), text: '', sel, full, code: cv.kind === 'code', said: false, origin, gone: false };
+  const signal = job.stop.signal, why = q.slice(0, 80), now = () => chatById(id) || c;
+  // The chat as it is now, while it still holds the canvas this rewrite was asked on.
+  const ours = () => { const x = chatById(id); return x && originOf(x.canvas) === origin ? x : null; };
+  busy.set(id, job); paintCanvas();
+  let masked = false, stopped = false;
+  const hold = (kind, line, text) => held.set(id, { kind, line, text, sel, at, count, full, why, title, origin, seen: masked && readAll(signal), said: false });
   try {
     const sys = `You edit a ${cv.kind === 'code' ? `code file${cv.lang ? ` (${cv.lang})` : ''}` : 'document written in Markdown'} for the user. Apply the user's instruction exactly and keep everything else the same.\nReply with ONLY the ${sel ? 'new version of the selected part' : 'complete new version of the whole text'}: no explanation, no greeting, no code fences around it.`;
     const msg = sel ? `Instruction: ${q}\n\nThe whole text, for context:\n<<<\n${full}\n>>>\n\nThe selected part to change:\n<<<\n${part}\n>>>` : `Instruction: ${q}\n\nThe text:\n<<<\n${full}\n>>>`;
-    const masked = maskOn(c, S.provider), reading = new AbortController().signal, note = masked ? await readForNames(c, reading, { texts: [q, ...canvasWords(c)] }) : '';
-    let out = await askOnce(c, { messages: [{ role: 'user', content: [{ type: 'text', text: msg }] }] }, S.provider, S.model, sys, undefined, 16000);
-    out = unmaskText(c, out).replace(/^```[\w.-]*\s*\n([\s\S]*?)\n```\s*$/, '$1').replace(/^<<<\n?|\n?>>>$/g, '');
+    // Stop ends the reading for names too: it reads under the signal of this rewrite.
+    masked = maskOn(c, S.provider);
+    const note = masked ? await readForNames(c, signal, { texts: [q, ...canvasWords(c)] }) : '';
+    const got = await rewriteAsk(c, msg, sys, signal, t => { job.text = cleaned(now(), t, { ...how, part: true }); drawLive(); });
+    const out = cleaned(now(), got.text, { ...how, part: !!got.stop }), to = ours(); if (!to) return;
+    // Cut off at the length limit, or refused: the canvas stays as it was.
+    if (got.stop) { const kind = got.stop === 'max_tokens' ? 'cut' : 'refused'; if (out.trim()) hold(kind, ENDS[kind], out); else toast(ENDS[kind]); return; }
     if (!out.trim()) throw new Error('The model returned nothing.');
-    const to = chatById(id); if (!to || !to.canvas) return;
-    const next = sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out;
-    // What the service wrote under the mask, while all that went out was read, holds no name the mask does not know: the
-    // new version is not read for names again (features/mask.js markSeen). Not when no local model read at all.
-    if (masked && readAll(reading)) markSeen(to, [to.canvas.title, next]);
-    // The versions after the one the change was asked on give way to the new one, as they do for typing, while that version
-    // is still the one shown and no version came meanwhile. When another version was looked at, or the canvas came anew
-    // from the server with other versions, none is removed: the new version goes after the last one.
-    const now = to.canvas, why = q.slice(0, 80);
-    if (now.vi === at && now.versions.length === count && now.versions[at].text === full) canvasSave(to, next, why);
-    else if (now.versions[now.versions.length - 1].text !== next) addVersion(to, next, why);
+    land(to, { at, count, full, title, seen: masked && readAll(signal) }, sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out, why);
     toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
-  } catch (e) { toast(e.message ? explain(e, S.provider) : 'The change did not work'); }
-  finally { busy.delete(id); paintCanvas(); }
+  } catch (e) {
+    stopped = signal.aborted;
+    const to = ours(); if (!to) return;
+    const text = cleaned(to, e.text || '', { ...how, part: true });
+    if (text.trim()) hold(stopped ? 'stopped' : 'broke', stopped ? ENDS.stopped : brokeLine(e), text);
+    else if (stopped) toast('The change was stopped. The canvas is as it was.');
+    // A connection that broke off once the service had answered (chat/api.js askStream e.came) was not a service that
+    // could not be reached, which is what explain() says of a TypeError.
+    else toast(e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work');
+  } finally {
+    // A rewrite stopped because its canvas was replaced is already out of busy, where the next one may stand by now.
+    if (busy.get(id) === job) busy.delete(id);
+    paintCanvas();
+    // After Stop the button is drawn anew: the focus goes to Keep what came (its line is heard with it), or to the
+    // change request. A rewrite that ended by itself, or stopped because its canvas was replaced, moves no focus.
+    if (stopped && !job.gone) focusIn(id, true);
+  }
 }

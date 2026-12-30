@@ -1191,12 +1191,14 @@ test('on a touch screen a tap at the end of a pill’s text opens its menu, and 
   } finally { await ctx.close(); }
 });
 
-// The buttons under the message box stay on one row on a phone: the + and the microphone on the left, the model and the
-// send button on the right. A long model name is cut short with an ellipsis instead of pushing the send button onto a
-// row of its own, and only where the row is too narrow for all of it: "Claude Sonnet 5.5 Medium" fits whole at 390 px.
-// On a touch screen every button is at least 40 px high. Below 340 px the effort is left off the button (the model menu
-// and the button's name for a screen reader still say it), so that the name keeps a few letters. Each width opens in a
-// browser of its own whose calls to the server all fail, so it changes nothing for the other tests.
+// The buttons under the message box stay on one row on a phone: the +, the microphone and hands-free on the left (this
+// test browser can both listen and read aloud, so hands-free shows), the model and the send button on the right. A long
+// model name is cut short with an ellipsis instead of pushing the send button onto a row of its own, and only where the
+// row is too narrow for all of it: with hands-free next to the microphone "Claude Sonnet 5.5 Medium" is cut on every phone
+// width here (at 412 px it keeps 91 px) and whole on a computer. On a touch screen every button is at least 40 px high.
+// Below 340 px the effort is left off the button (the model menu and the button's name for a screen reader still say
+// it), so that the name keeps a letter or two (16 px at 280 px). Each width opens in a browser of its own whose calls to
+// the server all fail, so it changes nothing for the other tests.
 test('on a phone the send button stays at the right end of the row next to a long model name', async () => {
   const WIDTHS = [280, 320, 360, 390, 412, 1280], where = [];
   for (const width of WIDTHS) {
@@ -1215,20 +1217,20 @@ test('on a phone the send button stays at the right end of the row next to a lon
         const name = document.getElementById('modelName'), effort = document.getElementById('effortName'), btn = document.getElementById('modelBtn');
         name.textContent = 'Claude Sonnet 5.5';
         const box = id => document.getElementById(id).getBoundingClientRect(), mid = b => Math.round(b.top + b.height / 2);
-        const attach = box('attach'), mic = box('mic'), model = box('modelBtn'), send = box('send'), row = document.querySelector('.composer-row').getBoundingClientRect();
-        return { width, oneRow: [mid(mic), mid(model), mid(send)].every(m => Math.abs(m - mid(attach)) <= 3),
+        const attach = box('attach'), mic = box('mic'), talk = box('handsFree'), model = box('modelBtn'), send = box('send'), row = document.querySelector('.composer-row').getBoundingClientRect();
+        return { width, oneRow: [mid(mic), mid(talk), mid(model), mid(send)].every(m => Math.abs(m - mid(attach)) <= 3),
           sendLast: send.left >= model.right && Math.round(row.right - send.right) <= 16,
-          sizes: [attach.width, attach.height, mic.width, mic.height, send.width, send.height, model.height],
+          sizes: [attach.width, attach.height, mic.width, mic.height, talk.width, talk.height, send.width, send.height, model.height],
           effort: effort.offsetWidth > 0 && effort.scrollWidth <= effort.clientWidth + 1, named: /effort Medium/.test(btn.getAttribute('aria-label')),
           nameWidth: Math.round(name.getBoundingClientRect().width), nameCut: name.scrollWidth > name.clientWidth + 1 };
       }, width));
     } finally { await ctx.close(); }
   }
-  const want = w => ({ width: w, oneRow: true, sendLast: true, sizes: w < 821 ? [40, 40, 40, 40, 40, 40, 40] : [32, 32, 32, 32, 34, 34, 32],
-    effort: w >= 340, named: true, nameCut: w < 390 });
+  const want = w => ({ width: w, oneRow: true, sendLast: true, sizes: w < 821 ? [40, 40, 40, 40, 40, 40, 40, 40, 40] : [32, 32, 32, 32, 32, 32, 34, 34, 32],
+    effort: w >= 340, named: true, nameCut: w < 821 });
   assert.deepEqual(where.map(({ nameWidth, ...w }) => w), WIDTHS.map(want));
-  // Even on the narrowest phone the name keeps a few letters.
-  assert.ok(where[0].nameWidth >= 40, `the name is ${where[0].nameWidth} px wide at 280 px`);
+  // Even on the narrowest phone the name keeps a letter or two.
+  assert.ok(where[0].nameWidth >= 16, `the name is ${where[0].nameWidth} px wide at 280 px`);
 });
 
 // The start screen says how to open the / list, and, with a pointer that can hover, which key shows the shortcuts: the

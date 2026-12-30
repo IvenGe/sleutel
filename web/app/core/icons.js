@@ -34,6 +34,7 @@ export const I = {
   codeIco: svg('<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/>', 15),
   mic: svg('<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3"/>', 18),
   speaker: svg('<path d="M4.5 9.5h3l4-3.5v12l-4-3.5h-3z"/><path d="M15 9a4 4 0 0 1 0 6M17.5 6.5a7.5 7.5 0 0 1 0 11"/>', 15),
+  talk: svg('<rect x="10" y="4" width="4" height="9" rx="2"/><path d="M7.5 11.5a4.5 4.5 0 0 0 9 0M12 16v3.5M4.5 9a4 4 0 0 0 0 6M19.5 9a4 4 0 0 1 0 6"/>', 18),
   left: svg('<path d="m14 7-5 5 5 5"/>', 15, 2), right: svg('<path d="m10 7 5 5-5 5"/>', 15, 2),
   canvasIco: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M12.5 4.5v15M15 9h3M15 12h3"/>', 15),
   slashIco: svg('<path d="m15 4-6 16"/>', 17),
