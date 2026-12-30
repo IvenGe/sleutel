@@ -34,20 +34,42 @@ const SHAPES = [
   ['a JWT', new RegExp(`${START}eyJ${KEY}{7,}\\.${KEY}{10,}\\.${KEY}{10,}`)],                         // three parts of 10 or more
 ];
 
+// The lines of a file as [number, text], read a part (PART bytes) at a time, never the whole file at once. A line longer
+// than LONG is given in pieces of the same number, each with the last TAIL bytes of the one before it, so that a key that
+// crosses from one piece to the next is still read whole (a key is far shorter than TAIL). A key in that overlap is seen
+// twice: scan() keeps one of the two.
+const PART = 1 << 20, LONG = 4 << 20, TAIL = 1024;
+function* linesOf(fd) {
+  const buf = Buffer.alloc(PART);
+  let rest = Buffer.alloc(0), n = 1;
+  for (let got; (got = fs.readSync(fd, buf, 0, PART, null)) > 0;) {
+    let chunk = rest.length ? Buffer.concat([rest, buf.subarray(0, got)]) : buf.subarray(0, got), at;
+    while ((at = chunk.indexOf(10)) >= 0) { yield [n++, chunk.subarray(0, at).toString('utf8')]; chunk = chunk.subarray(at + 1); }
+    if (chunk.length > LONG) { yield [n, chunk.toString('utf8')]; chunk = chunk.subarray(chunk.length - TAIL); }
+    rest = Buffer.from(chunk);
+  }
+  if (rest.length) yield [n, rest.toString('utf8')];
+}
+
 // What is found in the files, as 'file:line: what (the first 10 characters…)'; never the whole value, which may be real.
+// A binary is told by a NUL byte in its first 8000 bytes, read before anything else: a big one (a disk image that is not
+// ignored) is left without reading the rest.
 function scan(root, files) {
-  const found = [];
+  const found = new Set();
   for (const f of files) {
     const p = path.join(root, f);
     let st; try { st = fs.lstatSync(p); } catch { continue; }                   // in the index, but deleted in the tree
     if (!st.isFile()) continue;                                                  // a link or a submodule
-    const bytes = fs.readFileSync(p);
-    if (bytes.subarray(0, 8000).includes(0)) continue;                           // a binary
-    bytes.toString('utf8').split('\n').forEach((line, i) => {
-      for (const [what, shape] of SHAPES) { const m = shape.exec(line); if (m) found.push(`${f}:${i + 1}: ${what} (${m[0].slice(0, 10)}…)`); }
-    });
+    const fd = fs.openSync(p, 'r');
+    try {
+      const head = Buffer.alloc(8000), got = fs.readSync(fd, head, 0, head.length, 0);
+      if (head.subarray(0, got).includes(0)) continue;                           // a binary
+      for (const [n, line] of linesOf(fd)) {
+        for (const [what, shape] of SHAPES) { const m = shape.exec(line); if (m) found.add(`${f}:${n}: ${what} (${m[0].slice(0, 10)}…)`); }
+      }
+    } finally { fs.closeSync(fd); }
   }
-  return found;
+  return [...found];
 }
 
 // The files git keeps, and the new ones not ignored (not added yet: a check before the commit finds them). null without a
@@ -149,7 +171,8 @@ test('the patterns that recognize keys, placeholders and too short values are no
 // add is found before it is committed (a check run before the commit), and .env or node_modules/ stay out. Without a .git
 // there is no list (a copy of the files: the test is skipped); a .git that git cannot read (another owner, a broken link)
 // fails with git's own words, never a skip that a planted key would pass.
-test('the list of files holds new files not added yet, never ignored ones, and a checkout git cannot read fails', () => {
+test('the list of files holds new files not added yet, never ignored ones, and a checkout git cannot read fails', (t) => {
+  try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch { return t.skip('git is not installed'); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-git-')), bare = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-none-'));
   try {
     const git = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'pipe' });
@@ -166,4 +189,37 @@ test('the list of files holds new files not added yet, never ignored ones, and a
     fs.writeFileSync(path.join(bare, '.git'), 'gitdir: ' + path.join(bare, 'nowhere') + '\n');
     assert.throws(() => tracked(bare), /not a git repository/);
   } finally { for (const d of [dir, bare]) fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+// A file is read in parts, never whole: a big binary that is not ignored (a disk image) is told by its first 8000 bytes
+// and left, and a big text file is read a part at a time, with the line of a key still right where it crosses from one
+// part to the next or sits at the end of a very long line.
+test('a big file is read in parts: a big binary is left after its head, and a key in a big text file keeps its line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-big-'));
+  try {
+    const key = ['sk', 'ant', 'api03', 'Q'.repeat(24)].join('-');
+    fs.closeSync(fs.openSync(path.join(dir, 'disk.raw'), 'w'));
+    fs.truncateSync(path.join(dir, 'disk.raw'), 2 ** 31 + 1);                   // zeros, sparse: past what one read can hold
+    const filler = 'x'.repeat(99) + '\n';                                       // 100 bytes a line
+    const before = Math.floor((1 << 20) / 100);                                 // the key crosses the end of the first MiB
+    const text = filler.repeat(before) + ' '.repeat((1 << 20) - before * 100 - 10) + key + '\n' + filler.repeat(3);
+    fs.writeFileSync(path.join(dir, 'big.txt'), text);
+    fs.writeFileSync(path.join(dir, 'long.txt'), 'first\n' + 'z '.repeat(3 << 20) + key + '\n');
+    assert.deepEqual(scan(dir, ['disk.raw', 'big.txt', 'long.txt']), [
+      `big.txt:${before + 1}: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`,
+      `long.txt:2: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`,
+    ]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Without git (a copy of the files on a machine that has none), the tests that need it are skipped, not failed.
+test('without git the tests that need it are skipped, not failed', () => {
+  const none = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-path-'));
+  const { NODE_TEST_CONTEXT, ...env } = process.env;                             // the run of its own reports as one, in TAP
+  try {
+    const out = execFileSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=the list of files holds new files', __filename],
+      { env: { ...env, PATH: none }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.match(out, /# SKIP git is not installed/);
+    assert.match(out, /# fail 0/);
+  } finally { fs.rmSync(none, { recursive: true, force: true }); }
 });
