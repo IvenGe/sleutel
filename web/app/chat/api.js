@@ -144,6 +144,9 @@ export function explain(e, p) {
   // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
   if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
+  // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
+  // file of limits): the server's sentence says so, with Retry under it, not a busy Anthropic (api/lib/ledger.js).
+  if (e.status === 503 && p === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '')) return e.message;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
   if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;

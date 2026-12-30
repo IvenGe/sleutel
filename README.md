@@ -673,7 +673,10 @@ within five seconds of a save, and must be able to read it as group 1000: every 
 and mode 640 again (on many servers group 1000 is that of the first login user, who can then read the addresses in it
 too). A line it cannot read gives its address the limit 0 until it is put right, so that a typo never lifts a limit;
 the log names its line number. While the file is there but the API cannot read it, the limits it read before stay;
-when it has read none since it started, everyone has the limit 0 until it can, and the log says so. A file that is away
+when it has read none since it started, everyone has the limit 0 until it can, and the log says so; a message then
+gets 503 with `The server could not read the spending limits of Claude on this site just now. Try again in a moment.`
+(the page asks again 30 seconds later, three times, then shows these words under the reply with Retry), and a scheduled
+task fails with the same words, not those of a limit reached, and runs at its next time. A file that is away
 for a moment (an editor that saves by renaming it) keeps the limits read before for five seconds; one that is gone for
 longer gives everyone `SITE_ANTHROPIC_LIMIT`. A limit is per address: where Cloudflare Access lets in a whole domain, or anyone with
 a one-time PIN, every new address (also `friend+1@example.test`) gets `SITE_ANTHROPIC_LIMIT`. To keep the key to the

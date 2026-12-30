@@ -650,3 +650,47 @@ test('a line of the file of limits whose address looks like another is a bad lin
   assert.deepEqual(['\u212Aate@example.test', 'kate@example.test'].map(createLimits({ file: '', siteLimit: null, now: () => 0 }).limitOf), [0, null]);
   assert.match(logs.join('\n'), /\b2, 4, 6, 7, 8\b/); assert.doesNotMatch(logs.join('\n'), /@/);
 });
+
+// A file of limits that is set and has not been readable since the start (or since it was gone) gives every address the
+// limit 0, so that a read that failed never lifts a limit (createLimits). The meter then says what is wrong: a message
+// gets 503 with words of its own and is asked again in 30 seconds, a task fails with words of its own and runs at its
+// next time; neither is told it reached this month's limit ($0.00 of $0.00, and a wait of weeks). The owner's list
+// still reads the limit 0. Once the file has been read, a read that fails keeps the limits read before, as always.
+const UNREAD_LIMITS = 'The server could not read the spending limits of Claude on this site just now. Try again in a moment.';
+const TASK_UNREAD_LIMITS = 'The server could not read the spending limits of Claude on this site just now.';
+test('while a set file of limits could not be read since the start, a message gets 503 and a task its own words, never the words of a limit reached', () => {
+  const ask = { model: 'claude-sonnet-5', bytes: 30, web: false };
+  const friend = { email: 'friend@example.test', account: { dir: DIR } }, owner = { email: 'owner@example.test', account: { dir: '/data/users/0wner' } };
+  for (const refuseStat of [false, true]) {
+    const L = limitsOn(KEPT, { siteLimit: null }), { ledger } = setup({ clock: L.clock });
+    L.s.refuse = 'EACCES';
+    const limits = refuseStat ? createLimits({ file: LIMITS, siteLimit: null, now: L.clock.now, statFile: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }, readFile: () => '' }) : L.limits;
+    const meter = createMeter({ ledger, limitOf: limits.limitOf, now: L.clock.now });
+    for (const ctx of [friend, owner, { email: 'nobody@example.test', account: { dir: DIR } }])
+      assert.deepEqual(meter.begin(ctx, { length: 100 }).refused, { status: 503, type: 'api_error', message: UNREAD_LIMITS, headers: { 'retry-after': '30' } }, ctx.email);
+    assert.equal(meter.task(DIR, 'friend@example.test', ask), TASK_UNREAD_LIMITS);
+    assert.equal(meter.task(DIR, 'owner@example.test', ask), TASK_UNREAD_LIMITS);
+    assert.deepEqual([ledger.month(DIR).n, meter.held(DIR)], [0, 0], 'a refusal counts and holds nothing');
+    // The owner's list of people asks limitOf alone, and reads the limit 0 as before.
+    assert.deepEqual(['friend@example.test', 'owner@example.test'].map(e => limits.limitOf(e)), [0, 0]);
+    if (refuseStat) continue;
+    // Readable again: the limits of the file count at once.
+    L.s.refuse = null; L.clock.tick(5000);
+    let m = meter.begin(friend, { length: 100 }); assert.equal(m.refused, undefined); m.end();
+    m = meter.begin(owner, { length: 100 }); assert.equal(m.refused, undefined); m.end();
+    // Read once, a read that fails keeps the limits read before: friend's $7.50 stands, and at it the month's words come.
+    L.s.refuse = 'EACCES'; L.write(KEPT.replace('= 7.50', '= 1'), { mtimeMs: L.clock.now() + 1, ino: 9 }); L.clock.tick(5000);
+    m = meter.begin(friend, { length: 100 }); assert.equal(m.refused, undefined); m.end();
+    spend(ledger, 7.5);
+    assert.deepEqual(meter.begin(friend, { length: 100 }).refused, { status: 429, type: 'monthly_limit_error', message: words('$7.50', '$7.50', 'February'), headers: { 'retry-after': String((Date.UTC(2026, 1, 1) - L.clock.now()) / 1000) } });
+    assert.match(meter.task(DIR, 'friend@example.test', ask), /^This month's spending limit for Claude on this site is reached \(\$7\.50 of \$7\.50\)/);
+    // Gone for good and then refused: no limits are known any more, and the words say so again.
+    L.s.refuse = null; L.disk.delete(LIMITS); L.clock.tick(5000); limits.limitOf('friend@example.test'); L.clock.tick(5000);
+    assert.equal(limits.limitOf('friend@example.test'), null, 'gone: SITE_ANTHROPIC_LIMIT, here none');
+    L.write('friend@example.test = 2'); L.s.refuse = 'EACCES'; L.clock.tick(5000);
+    assert.equal(meter.begin(friend, { length: 100 }).refused.message, UNREAD_LIMITS);
+  }
+  // Without a file of limits, nothing of this: everyone has SITE_ANTHROPIC_LIMIT, read from nowhere.
+  const { ledger, clock } = setup(), plain = createLimits({ file: '', siteLimit: 0, now: clock.now });
+  assert.equal(createMeter({ ledger, limitOf: plain.limitOf, now: clock.now }).begin(ANN_CTX, { length: 100 }).refused.type, 'monthly_limit_error');
+});

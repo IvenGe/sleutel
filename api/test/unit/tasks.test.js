@@ -1142,3 +1142,33 @@ test('a task that only what is in flight would take past the limit fails as a fa
   assert.deepEqual([asked.length, uses.length, t.lastResult], [1, 2, 'ok']);
   assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4, tries: 2 }]);
 });
+
+// While a set file of limits could not be read since the start, the meter's task check (lib/ledger.js, as server.js
+// wires it into mayUse) gives a sentence of its own: the run fails with it and is not asked again five minutes later,
+// as with the sentence of a limit reached, but it says what is wrong and is never taken for a limit reached ($0.00 of
+// $0.00, and a run from the 1st). At its next time, with the file read, the task runs.
+test('a task while the file of limits could not be read since the start fails with words that say so, and runs at its next time', async () => {
+  const { createLedger, createMeter, createLimits } = require('../../lib/ledger');
+  const { fakeTimers } = require('./fakes');
+  const WORDS = 'The server could not read the spending limits of Claude on this site just now.';
+  const clock = fakeClock(NOON), timers = fakeTimers(clock), file = { refuse: true };
+  const ledger = createLedger({ files: fakeFiles(), now: clock.now, later: timers.later, cancel: timers.cancel, log: () => {} });
+  const limits = createLimits({ file: '/owner/limits', siteLimit: 20e6, now: clock.now, statFile: () => ({ mtimeMs: 1, size: 30, ino: 7 }),
+    readFile: () => { if (file.refuse) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); return 'ann@example.test = 5'; } });
+  const meter = createMeter({ ledger, limitOf: limits.limitOf, now: clock.now });
+  const { tasks, store, stored, files, asked, uses, clock: c } = limited((dir, keys, service, ask) => meter.task(dir, 'ann@example.test', ask));
+  c.set(NOON);
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0, 'the model is not asked');
+  let t = stored()[0];
+  assert.deepEqual([t.lastResult, Object.hasOwn(t, 'retryAt'), t.runs], ['error: ' + WORDS, false, [{ at: NOON, took: 0, in: 0, out: 0, error: WORDS }]]);
+  assert.equal(chatAt(files).messages[1].error, 'The scheduled task could not run: ' + WORDS);
+  assert.ok(t.nextRun > NOON, 'its next time is set');
+  c.set(NOON + RETRY); await tasks.tick(); await settled();
+  assert.deepEqual([asked.length, uses.length], [0, 1], 'not asked again five minutes later');
+  file.refuse = false; clock.set(t.nextRun); c.set(t.nextRun);
+  await tasks.tick(); await settled();
+  t = stored()[0];
+  assert.deepEqual([asked.length, uses.length, t.lastResult], [1, 2, 'ok']);
+});

@@ -5,16 +5,17 @@
 // /anthropic/ block), so the page reaches Claude through the API's own road; Anthropic is a pretend one.
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs'), os = require('os'), path = require('path');
 const { stack, open, done } = require('./lib');
 const mock = require('../mock/server');
 
 const opened = [];
 after(async () => { for (const x of opened.reverse()) await x.close().catch(() => {}); await done(); });
-// A site whose API reaches a pretend Anthropic of its own, with this limit, and a tab on it.
-async function visit(limit) {
+// A site whose API reaches a pretend Anthropic of its own, with this limit, and a tab on it. env: more of the API's.
+async function visit(limit, env = {}) {
   const anthropic = await mock.start({ apiPort: 9 });
   opened.push({ close: () => anthropic.close() });
-  const app = await stack({ env: { SITE_ANTHROPIC_LIMIT: limit, BASE_ANTHROPIC: anthropic.url + 'api.anthropic.com/v1' } }); opened.push({ close: () => app.stop() });
+  const app = await stack({ env: { SITE_ANTHROPIC_LIMIT: limit, BASE_ANTHROPIC: anthropic.url + 'api.anthropic.com/v1', ...env } }); opened.push({ close: () => app.stop() });
   app.model.handMade(false);
   const ui = await open(app); opened.push(ui);
   await ui.reload();
@@ -61,4 +62,36 @@ test('under the limit the reply comes as always', async () => {
   assert.equal(messagesAt(anthropic).filter(x => x.stream).length, 1);
   assert.equal(await ui.page.locator('#thread .msg-error').count(), 0);
   assert.deepEqual(ui.errors, []);
+});
+
+// A file of limits that is set and that the server could not read since it started gives everyone the limit 0 (lib/ledger.js
+// createLimits). The page then says what the server says: it could not read the limits just now. That is an error note
+// with Retry under the reply, not the note of a month's limit reached with a button for a key of one's own; and once the
+// file can be read, Retry brings the reply.
+test('while the server cannot read its file of limits, the reply says so with Retry, not the limit note, and Retry goes once it can', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-limits-')), file = path.join(dir, 'limits');
+  opened.push({ close: async () => fs.rmSync(dir, { recursive: true, force: true }) });
+  fs.mkdirSync(file);                   // a folder where the file should be: the server sees it and cannot read it (EISDIR)
+  const { ui, anthropic } = await visit('20', { SITE_ANTHROPIC_LIMITS_FILE: file });
+  // The server asks for another try in 30 seconds (retry-after), which the page waits for three times before the note
+  // stands, as for any busy service (chat/stream.js busyWait). Here the note stands at once.
+  await ui.sl(() => { window.__sl.PATIENCE.busy = []; });
+  const seen = streamed(ui);
+  await ui.say('say: Hello while the limits are unread.');
+  await ui.reply();
+  const last = () => ui.page.locator('.msg-assistant').last();
+  assert.equal(await last().locator('.msg-error').innerText(), 'The server could not read the spending limits of Claude on this site just now. Try again in a moment.');
+  assert.equal(await last().locator('.msg-error-box').count(), 0, 'no button next to the note');
+  assert.equal(await last().getByRole('button', { name: 'Add your own key' }).count(), 0);
+  assert.equal(await last().getByRole('button', { name: 'Retry' }).count(), 1);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(messagesAt(anthropic), [], 'no message reached Anthropic');
+  // The file is put right; the server looks at it again at most every five seconds.
+  fs.rmdirSync(file); fs.writeFileSync(file, 'nobody@example.test = 5\n');
+  await ui.page.waitForTimeout(5500);
+  await last().getByRole('button', { name: 'Retry' }).click();
+  assert.match(await ui.reply(/Hello while the limits are unread\./), /Hello while the limits are unread\./);
+  assert.equal(await ui.page.locator('#thread .msg-error').count(), 0);
+  assert.equal(messagesAt(anthropic).filter(x => x.stream).length, 1);
+  assert.deepEqual(ui.errors.filter(e => !/status of 503/.test(e)), []);
 });

@@ -708,3 +708,29 @@ test('a whole answer that breaks off part way is counted at the most of the tabl
   await until(() => c.n() === 2, 'the whole answer in the ledger');
   assert.deepEqual(c.ledger.month(ANN).by['claude-opus-5-5'], row('claude-opus-5-5', { in: 30000, out: 12000 }));
 });
+
+// A file of limits that is set and could not be read since the start (lib/ledger.js createLimits) gives everyone the limit
+// 0, and the meter says so: the message gets 503 with the server's own words and is asked again in 30 seconds, not 429
+// with the words of a month's limit reached at $0.00 and a wait until the next 1st. Anthropic is asked nothing; the count
+// of tokens and the list of models still answer. Once the file can be read, the message goes.
+test('while the file of limits could not be read since the start, a message gets 503 with words that say so, and nothing reaches Anthropic', LIMIT, async () => {
+  const { createLimits } = require('../../lib/ledger');
+  const up = await anthropic((req, res) => req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":12,"data":[]}'); }));
+  const clock = fakeClock(), files = fakeFiles(), timers = fakeTimers(clock), file = { refuse: true };
+  const ledger = createLedger({ files, now: clock.now, later: timers.later, cancel: timers.cancel, log: () => {} });
+  const limits = createLimits({ file: '/owner/limits', siteLimit: 20e6, now: clock.now, statFile: () => ({ mtimeMs: 1, size: 30, ino: 7 }),
+    readFile: () => { if (file.refuse) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); return 'ann@example.com = 5'; } });
+  const s = await site({ upstream: up.url, meter: createMeter({ ledger, limitOf: limits.limitOf, now: clock.now }) });
+  const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  assert.equal(r.status, 503);
+  assert.deepEqual(own(r.headers), { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'retry-after': '30' });
+  assert.deepEqual(r.json, { type: 'error', error: { type: 'api_error', message: 'The server could not read the spending limits of Claude on this site just now. Try again in a moment.' } });
+  assert.equal(up.seen.length, 0, 'nothing reached Anthropic');
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages/count_tokens', { headers: PAGE, body: '{"model":"claude-opus-5-5"}' })).status, 200);
+  assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  assert.equal(ledger.month(ANN).n, 0, 'a refusal counts nothing');
+  file.refuse = false; clock.tick(5000);
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM })).status, 200);
+  assert.deepEqual(up.seen.map(x => x.url), ['/v1/messages/count_tokens', '/v1/models', '/v1/messages']);
+  clean(s);
+});

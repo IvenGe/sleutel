@@ -62,8 +62,9 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
     if (method === 'POST' && length !== undefined && !(+length <= cap)) return failed(res, 413, 'request_too_large', 'This request is larger than this site lets through.');
     if (!may(email)) return failed(res, 429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.', { 'retry-after': '60' });
     const m = metered && meter ? metering(ctx, length) : null;
-    // Over the person's limit this month (or eight of their messages in flight, or a ledger that cannot be read): the
-    // meter's words, and nothing reaches Anthropic.
+    // Over the person's limit this month (or eight of their messages in flight, or a ledger that cannot be read, or a
+    // file of limits that could not be read since the start: 503 with retry-after 30): the meter's words, and nothing
+    // reaches Anthropic.
     const no = m && m.refused;
     if (no && typeof no === 'object') return failed(res, no.status, no.type, no.message, no.headers);
     const headers = { 'x-api-key': key, 'accept-encoding': 'identity' };

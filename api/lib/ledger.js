@@ -175,6 +175,10 @@ function parseLimits(text) {
   return { lines, bad };
 }
 
+// What limitOf gives the meter while a file of limits is set and none of its lines are known: no read of it worked since
+// the start (or since it was gone).
+const LIMITS_UNKNOWN = Symbol('the file of limits could not be read');
+
 // The limit of each person on the site's key a month, in micro-dollars, null for none: the line of the file of limits for
 // their address (SITE_ANTHROPIC_LIMITS_FILE; file '' for none), else siteLimit (SITE_ANTHROPIC_LIMIT). statFile(f) and
 // readFile(f): the disk (fs.statSync, fs.readFileSync). The file is looked at at most every everyMs, and read again only
@@ -182,6 +186,9 @@ function parseLimits(text) {
 // is no lines; one that cannot be read keeps the lines of the last read that worked, and while no lines of it are known
 // (since the start, or since it was gone) everyone has the limit 0: a read that failed never lifts a limit. log gets
 // line numbers and error codes, never the text of a line or an address: the file is a list of the people of the site.
+// limitOf(email, ask): while no lines are known of a file that is set and cannot be read, it gives 0 (the owner's list of
+// people reads that limit), or LIMITS_UNKNOWN when ask is LIMITS_UNKNOWN: the meter asks so, to say what is wrong instead
+// of a limit reached.
 function createLimits({ file = '', siteLimit = null, statFile, readFile, now, log = () => {}, everyMs = 5000 }) {
   let lines = new Map(), bad = [], readable = true, lookedAt = null, sig = null, there = null, refusedSaid = null, known = false, awaySince = null;
   const WHAT = 'the file of limits (SITE_ANTHROPIC_LIMITS_FILE)';
@@ -224,9 +231,9 @@ function createLimits({ file = '', siteLimit = null, statFile, readFile, now, lo
     // with a space around it is another account). One that looks like others (auth.js addressOf; no sign-in gives one
     // now, an account from before may hold one) has no line of its own (parseLimits), takes none of the plain address
     // it would be in lower case, and has the limit 0, as an address of a bad line.
-    limitOf(email) {
+    limitOf(email, ask) {
       try { look(); } catch {}
-      if (file && !readable && !known) return 0;
+      if (file && !readable && !known) return ask === LIMITS_UNKNOWN ? LIMITS_UNKNOWN : 0;
       const key = addressOf(email);
       if (key === null && typeof email === 'string') return 0;
       return lines.has(key) ? lines.get(key) : siteLimit;
@@ -261,6 +268,10 @@ const HELD = "Your other answers from Claude through this site are still running
 const TASK_HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
 const UNREAD = 'The server could not read what you used of Claude this month just now. Try again in a moment.';
 const TASK_UNREAD = 'The server could not read what was used of Claude this month just now.';
+// While the file of limits cannot be read and none of its lines are known, everyone has the limit 0 (createLimits): a
+// message and a task are told that, not that this month's limit is reached at $0.00, and the message is asked again soon.
+const LIMITS_UNREAD = 'The server could not read the spending limits of Claude on this site just now. Try again in a moment.';
+const TASK_LIMITS_UNREAD = 'The server could not read the spending limits of Claude on this site just now.';
 
 // The meter of the road to Claude (claude-route.js) on a ledger. limitOf(email): the person's limit a month in
 // micro-dollars, null for none (createLimits). begin(ctx, { length }) for every message (ctx as a route gets it, with
@@ -274,11 +285,12 @@ const TASK_UNREAD = 'The server could not read what was used of Claude this mont
 // throws. m.piece answers 'stop' when this piece of a stream takes the month past the limit, by what the streams in flight
 // said they used (a guess never stops one), while more than one of the person's messages is in flight: the road cuts that
 // stream off. endAll() ends what is in flight (the signal handler, before the ledger's flush). task(dir, email, ask) is
-// the same for a scheduled task.
+// the same for a scheduled task. While the file of limits cannot be read and none of its lines are known (limitOf gives
+// LIMITS_UNKNOWN), a message gets 503 with LIMITS_UNREAD and retry-after 30, and a task the sentence TASK_LIMITS_UNREAD.
 function createMeter({ ledger, limitOf = () => null, now }) {
   // Every message in flight; per account folder, its messages in flight; every scheduled task in flight.
   const open = new Set(), flying = new Map(), runs = new Set();
-  const limitFor = email => { let l; try { l = limitOf(email); } catch { return null; } return typeof l === 'number' && Number.isFinite(l) && l >= 0 ? l : null; };
+  const limitFor = email => { let l; try { l = limitOf(email, LIMITS_UNKNOWN); } catch { return null; } return l === LIMITS_UNKNOWN ? l : typeof l === 'number' && Number.isFinite(l) && l >= 0 ? l : null; };
   // What the person's messages and tasks in flight hold: each message what it may have cost so far, each task its most.
   const held = dir => { let sum = ledger.held(dir); for (const rec of flying.get(dir) || []) sum += rec.hold; return sum; };
   // What the person's streams in flight cost so far by what their answers said they used, without the guesses.
@@ -297,6 +309,7 @@ function createMeter({ ledger, limitOf = () => null, now }) {
   }
   function begin(ctx, { length } = {}) {
     const dir = ctx && ctx.account && ctx.account.dir, limit = dir ? limitFor(ctx.email) : null;
+    if (limit === LIMITS_UNKNOWN) return refused({ status: 503, type: 'api_error', message: LIMITS_UNREAD, headers: { 'retry-after': '30' } });
     if (limit !== null) { const why = refusal(dir, limit); if (why) return refused(why); }
     // What the message holds from its start: its input at the most of the table, a token for every three bytes.
     const rec = { hold: Number.isFinite(length) && length >= 0 ? Math.ceil(length / 3) * TOP.input : UNKNOWN_LENGTH };
@@ -355,15 +368,17 @@ function createMeter({ ledger, limitOf = () => null, now }) {
   }
   // A scheduled task of the account in dir on the site's key (tasks.js mayUse). ask: { model, bytes (of its instructions
   // and question), web }. Gives the sentence the run fails with when a limit applies and this month's cost plus what the
-  // person has in flight is at or over it (or the ledger cannot be read), else { end(e) }. Until end it holds the most the
-  // run may cost: its instructions and question at a token for three bytes, 8,000 tokens out and, with the web, 5 searches
-  // and 100,000 tokens of what they bring in, at the price of its model (the most of the table for one it does not know).
+  // person has in flight is at or over it (or the ledger, or a file of limits of which no line is known, cannot be read),
+  // else { end(e) }. Until end it holds the most the run may cost: its instructions and question at a token for three
+  // bytes, 8,000 tokens out and, with the web, 5 searches and 100,000 tokens of what they bring in, at the price of its
+  // model (the most of the table for one it does not know).
   // end(e) lets it go; a run that ran into the clock of models.js (e.timedOut) adds that most to the ledger, as Anthropic
   // may have made and billed the whole answer. An answer is counted where it is spent (server.js spent). Past the limit
   // by what is in flight alone, it gives an Error with status 429 instead of the sentence: a failure that passes, so
   // that the run is asked again a while later (tasks.js passing), when what holds may be over.
   function task(dir, email, ask = {}) {
     const limit = limitFor(email), model = keyOf(ask.model), web = ask.web !== false;
+    if (limit === LIMITS_UNKNOWN) return TASK_LIMITS_UNREAD;
     const most = { in: Math.min(MOST_IN, Math.ceil(whole(ask.bytes) / 3)) + (web ? TASK_FOUND : 0), out: TASK_OUT, searches: web ? TASK_SEARCHES : 0 };
     if (limit !== null) {
       let spent; try { spent = ledger.spent(dir); } catch { return TASK_UNREAD; }
