@@ -402,6 +402,100 @@ test('a held result goes with a reload and a lock', async () => {
   } finally { app.model.script(null); }
 });
 
+// The chat comes anew from the server (news from another device): its canvas with another title, or another canvas.
+const pull = (id, to) => S(([id, to]) => {
+  const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id), x = JSON.parse(JSON.stringify(sl.app.chats[i]));
+  if (to.canvas) x.canvas = { ...to.canvas, versions: to.canvas.versions.map(v => ({ ...v, at: Date.now() })) };
+  if (to.title) x.canvas.title = to.title;
+  sl.app.chats[i] = x; sl.renderAll();
+}, [id, to]);
+const BUDGET = { title: 'budget.py', kind: 'code', lang: 'python', file: 'budget.py', open: true, vi: 0, versions: [{ text: 'total = 1', note: 'Start' }] };
+const asking = () => S(() => window.__sl.app.asking);
+
+test('a rewrite of a canvas that was replaced meanwhile stops without landing, and what it held goes', async () => {
+  const id = await chat('say: The chat whose canvas is replaced.');
+  await trees(id); await editMode();
+  app.model.script(r => asks(r) ? { text: LONG, pace: 60 } : null);
+  try {
+    // Another device replaced the canvas while it streams: the rewrite of the old text stops, and nothing lands.
+    await noToast();
+    await change('Make it longer');
+    await until(async () => ((await liveText()) || '').length > 0, 'the start of the answer');
+    await page.focus('#cvText');
+    await pull(id, { canvas: BUDGET });
+    await until(async () => !(await lives()) && await asking() === 0, 'the rewrite to stop', 5000);
+    await sleep(300);
+    assert.deepEqual(await canvasOf(id), { vi: 0, texts: ['total = 1'], notes: ['Start'] });
+    assert.equal(await helds(), 0);
+    assert.deepEqual(await goName(), ['Apply change', 'Apply change']);
+    assert.equal(await toastText(), '');
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'cvText', 'the focus stays in the text');
+    // What a stopped rewrite held goes when another device replaces the canvas.
+    await trees(id); await editMode();
+    await change('Say it shorter');
+    await until(async () => ((await liveText()) || '').length > 60, 'some of the answer');
+    await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
+    await until(async () => await helds() === 1, 'what came, held');
+    await pull(id, { canvas: BUDGET });
+    assert.equal(await helds(), 0);
+    assert.deepEqual((await canvasOf(id)).texts, ['total = 1']);
+  } finally { app.model.script(null); }
+  // Also when it is replaced here, by the Canvas button of a block in the reply (a canvas of one version goes without a question).
+  const here = await chat('say: A script.\n\n```python\nprint(1)\n```');
+  await S(id => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === id); c.canvas = { title: 'Notes', kind: 'doc', lang: '', file: '', open: true, vi: 0, versions: [{ text: 'Trees grow slowly.', at: Date.now(), note: 'Start' }] }; sl.saveChats(); sl.renderAll(); }, here);
+  await editMode();
+  app.model.script(r => asks(r) ? { text: LONG, pace: 60 } : null);
+  try {
+    await change('Say it longer');
+    await until(async () => ((await liveText()) || '').length > 60, 'some of the answer');
+    await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
+    await until(async () => await helds() === 1, 'what came, held');
+  } finally { app.model.script(null); }
+  await page.locator('#thread button[title="Open in the canvas to edit with Sleutel"]').last().click();
+  await until(async () => (await canvasOf(here)).texts[0] === 'print(1)', 'the canvas replaced');
+  assert.equal(await helds(), 0);
+  assert.deepEqual((await canvasOf(here)).texts, ['print(1)']);
+});
+
+test('under the privacy mask a title that came anew while a rewrite was on its way is read before it goes', async () => {
+  const was = await S(() => { const S = window.__sl.S; return JSON.stringify({ mask: S.mask, localUrl: S.localUrl, provider: S.provider, model: S.model }); });
+  await S(() => { const S = window.__sl.S; S.mask = { ...S.mask, on: true, detect: true }; window.__sl.saveSettings(); });
+  await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-sonnet-5');
+  const NAMES = ['Sofie Janssens', 'Jan Peeters'];
+  const kind = r => /^List the personal names/.test(sysOf(r.body)) ? 'names' : asks(r) ? 'change' : 'other';
+  let answer = { text: LONG, pace: 60 };
+  app.model.script(r => kind(r) === 'names' ? { text: JSON.stringify(NAMES.filter(n => JSON.stringify(r.body).includes(n))) } : kind(r) === 'change' ? answer : null);
+  const leaked = () => app.model.requests.filter(r => r.provider !== 'local' && NAMES.some(n => JSON.stringify(r.body).includes(n))).map(kind);
+  try {
+    const id = await chat('say: Hi.');
+    await S(id => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === id); c.canvas = { open: true, title: 'Plain notes', kind: 'doc', lang: '', file: '', vi: 0, versions: [{ text: 'Trees grow slowly.', at: Date.now(), note: 'Start' }] }; sl.saveChats(); sl.renderAll(); }, id);
+    await editMode();
+    // Stopped and held; another device names a person in the title; Keep what came; then a message with the canvas open.
+    await change('Make it longer');
+    await until(async () => ((await liveText()) || '').length > 60, 'some of the answer');
+    await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
+    await until(async () => await helds() === 1, 'what came, held');
+    await pull(id, { title: 'Letter to Sofie Janssens' });
+    await heldButton('Keep what came').click();
+    app.model.requests.length = 0;
+    await ui.say('say: Thanks.'); await ui.reply(/Thanks\./);
+    assert.deepEqual(leaked(), [], 'the title that came meanwhile was read for names before it went');
+    // A whole rewrite while another device renames the canvas.
+    answer = { text: 'Trees grow slowly and well.', pace: 300 };
+    await change('Make it warmer');
+    await until(async () => ((await liveText()) || '').length > 0, 'the start of the answer');
+    await pull(id, { title: 'Notes for Jan Peeters' });
+    await ended();
+    assert.equal((await canvasOf(id)).texts.at(-1), 'Trees grow slowly and well.');
+    app.model.requests.length = 0;
+    await ui.say('say: Thanks again.'); await ui.reply(/Thanks again\./);
+    assert.deepEqual(leaked(), [], 'the title renamed during the rewrite was read for names before it went');
+  } finally {
+    app.model.script(null);
+    await S(was => { const S = window.__sl.S, w = JSON.parse(was); S.mask = w.mask; S.localUrl = w.localUrl; S.provider = w.provider; S.model = w.model; window.__sl.saveSettings(); }, was);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
