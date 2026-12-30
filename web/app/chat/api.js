@@ -98,12 +98,18 @@ export async function askStream(p, q, onText = () => {}) {
   const ends = { max_tokens: 'max_tokens', model_context_window_exceeded: 'max_tokens', refusal: 'refusal', insufficient_system_resource: 'refusal' };
   return { text: splitThink(raw).text, usage, stop: ends[stop] || '' };
 }
-// An error answer as an Error: its message, status and provider, and retryAfter, the seconds a busy service asked to
-// wait (chat/stream.js busyWait), when its retry-after header can be read.
+// An error answer as an Error: its message, status and provider, its type when the service named one (error.type, a
+// short word: monthly_limit_error is the site's own limit of Claude, which explain() says as the server words it), and
+// retryAfter, the seconds a busy service asked to wait (chat/stream.js busyWait), when its retry-after header can be read.
 export async function apiError(res, p) {
-  let detail = '';
-  try { const got = await res.json(), j = Array.isArray(got) ? got[0] : got; detail = j?.error?.message || j?.message || ''; } catch {}      // Google answers some errors as a list of one
+  let detail = '', type = null;
+  try {
+    const got = await res.json(), j = Array.isArray(got) ? got[0] : got;      // Google answers some errors as a list of one
+    detail = j?.error?.message || j?.message || '';
+    if (typeof j?.error?.type === 'string' && j.error.type.length <= 64) type = j.error.type;
+  } catch {}
   const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p;
+  if (type) e.type = type;
   const wait = retryAfterOf(res); if (wait != null) e.retryAfter = wait;
   return e;
 }
@@ -135,6 +141,8 @@ export function explain(e, p) {
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
+  // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
+  if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
@@ -142,10 +150,12 @@ export function explain(e, p) {
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
-// 'model' (another model), 'local' (the local model and its address), or '' when Retry is all there is. It reads the
-// text a reply keeps, so replies saved before get their step as well, and what is stored stays as it was.
+// 'model' (another model), 'local' (the local model and its address), 'limit' (the site's monthly limit of Claude: a key
+// of one's own), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved before get their
+// step as well, and what is stored stays as it was.
 export function errorKindOf(text) {
   const t = String(text || '');
+  if (/^You reached this month's spending limit for Claude on this site/.test(t)) return 'limit';
   if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
   if (/^This model is not available for your key\.|^This AI service is no longer set up/.test(t)) return 'model';
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';

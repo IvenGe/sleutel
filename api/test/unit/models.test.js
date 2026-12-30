@@ -223,3 +223,14 @@ test('ask: a failure carries what a task needs to know of it: the number of the 
   await failed(setup().models.ask({}, 'openai', 'm', '', 'Hi', false), none);
   await failed(ask(setup({}, { bases: { anthropic: BASES.anthropic } }).models), none);
 });
+
+test('an answer of Claude that searched the web says how many searches', async () => {
+  const content = [{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'news' } }, { type: 'text', text: 'Found.' }];
+  assert.deepEqual(FORMATS.messages.answer({ content, usage: { input_tokens: 10, output_tokens: 5, server_tool_use: { web_search_requests: 3 } } }).usage, { in: 10, out: 5, searches: 3 });
+  // None, or what is no count: the usage stays as it was, so that what reads it sees nothing new.
+  for (const tool of [{ web_search_requests: 0 }, {}, { web_search_requests: '2' }, { web_search_requests: -1 }, null]) {
+    assert.deepEqual(FORMATS.messages.answer({ content, usage: { input_tokens: 10, output_tokens: 5, server_tool_use: tool } }).usage, { in: 10, out: 5 }, JSON.stringify(tool));
+  }
+  const { models } = setup({ content, usage: { input_tokens: 7, output_tokens: 2, server_tool_use: { web_search_requests: 1 } } });
+  assert.deepEqual((await models.ask({}, 'anthropic', 'claude-sonnet-5', '', 'search: news', true)).usage, { in: 7, out: 2, searches: 1 });
+});

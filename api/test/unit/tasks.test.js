@@ -1069,3 +1069,76 @@ test('GET /tasks shows the mark of a run only while this server runs it; one lef
   const done = (await get()).find(t => t.id === 'task-3');
   assert.deepEqual([done.lastResult, Object.hasOwn(done, 'running')], ['ok', false]);
 });
+
+/* ---- the monthly limit of the site's key (server.js mayUse, lib/ledger.js meter.task) ---- */
+// A task on the site's key asks mayUse right before the model: null (go on as before), a sentence (the run fails with it,
+// as a failure that would fail again), or { end }, which the run calls once the model answered or failed.
+const OVER = "This month's spending limit for Claude on this site is reached ($20.00 of $20.00). The task runs again from 1 February (UTC), or add an Anthropic API key of your own.";
+function limited(mayUse, more = {}) {
+  const x = setup(more), uses = [];
+  const tasks = createTasks({ files: x.files, userDirs: () => x.dirs, accountAt: dir => fakeAccount(x.files, dir), settingsOf: dir => x.s.settings[dir] || {}, ask: async (...a) => { x.asked.push(a); const r = typeof x.s.answer === 'function' ? await x.s.answer(...a) : x.s.answer; if (r instanceof Error) throw r; return r; },
+    services: ['anthropic', 'openai', 'deepseek'], now: x.clock.now, log: (...a) => x.logged.push(a), spent: (dir, e) => x.spends.push([dir, e]),
+    mayUse: (...a) => { uses.push(a); return mayUse(...a); } });
+  return { ...x, tasks, uses };
+}
+
+test('a task on the site\'s key over the limit is not asked, fails with the sentence and is not asked again five minutes later', async () => {
+  const { tasks, store, stored, files, asked, uses, clock } = limited(() => OVER);
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0, 'the model is not asked');
+  assert.deepEqual(uses.map(([dir, keys, service, ask]) => [dir, keys, service, ask.model, ask.web]), [[ANN, {}, 'anthropic', 'claude-x', true]]);
+  const t = stored()[0];
+  assert.deepEqual([t.lastResult, Object.hasOwn(t, 'retryAt'), t.runs], ['error: ' + OVER, false, [{ at: NOON, took: 0, in: 0, out: 0, error: OVER }]]);
+  assert.equal(chatAt(files).messages[1].error, 'The scheduled task could not run: ' + OVER);
+  clock.set(NOON + RETRY); await tasks.tick(); await settled();
+  assert.equal(asked.length, 0); assert.equal(uses.length, 1);
+});
+
+test('a task with a key of its own is never held back', async () => {
+  // The rule of server.js: only a task on Anthropic without a key of its own is on the site's key.
+  const rule = (dir, keys, service) => (service === 'anthropic' && !(keys && keys.anthropic) ? OVER : null);
+  const { tasks, asked } = limited(rule, { settings: { keys: { anthropic: 'sk-own-key' } } });
+  assert.equal((await tasks.runTask(ANN, task())).ok, true);
+  assert.equal(asked.length, 1);
+  assert.equal((await tasks.runTask(ANN, task({ provider: 'openai', model: 'gpt-x' }))).ok, true);      // another service: not the site's key of Claude
+});
+
+test('the end mayUse gives is called once after ask, with what ask threw (timedOut kept), also when the answer cannot be saved', async () => {
+  const ends = [];
+  let x;
+  const use = () => ({ end: e => ends.push({ e, asked: x.asked.length, spent: x.spends.length }) });
+  x = limited(use);
+  assert.equal((await x.tasks.runTask(ANN, task())).ok, true);
+  assert.deepEqual(ends, [{ e: null, asked: 1, spent: 0 }], 'after the answer, before it is counted');
+  // What is held is the most of the run: its instructions and question, counted in bytes.
+  const [, , , system, prompt] = x.asked[0];
+  assert.equal(x.uses[0][3].bytes, Buffer.byteLength(system) + Buffer.byteLength(prompt));
+  ends.length = 0;
+  x = limited(use, { answer: passing({ timedOut: true }) });
+  await x.tasks.runTask(ANN, task());
+  assert.equal(ends.length, 1); assert.equal(ends[0].e.timedOut, true); assert.equal(ends[0].asked, 1);
+  ends.length = 0;
+  x = limited(use); refuse(x.files, '/chats/');
+  await assert.rejects(x.tasks.runTask(ANN, task()), /ENOSPC/);
+  assert.deepEqual(ends, [{ e: null, asked: 1, spent: 0 }]);
+  // An end that throws does not stop the run.
+  x = limited(() => ({ end() { throw new Error('the meter broke'); } }));
+  assert.equal((await x.tasks.runTask(ANN, task())).ok, true);
+});
+
+test('a task that only what is in flight would take past the limit fails as a failure that passes: it is not asked now, and asked again five minutes later', async () => {
+  const HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
+  let n = 0;
+  const { tasks, store, stored, files, asked, uses, clock } = limited(() => (n++ === 0 ? Object.assign(new Error(HELD), { status: 429 }) : null));
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0, 'the model is not asked');
+  let t = stored()[0];
+  assert.deepEqual([t.retryAt, t.retryOf, t.lastResult], [NOON + RETRY, NOON, 'error: ' + HELD]);
+  assert.equal(files.disk.has(ANN + '/chats/tasktask-1.json'), false, 'the first try writes nothing into the chat');
+  clock.set(NOON + RETRY); await tasks.tick(); await settled();
+  t = stored()[0];
+  assert.deepEqual([asked.length, uses.length, t.lastResult], [1, 2, 'ok']);
+  assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4, tries: 2 }]);
+});

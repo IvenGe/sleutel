@@ -177,3 +177,25 @@ test('a service that sent nothing, also after asking again, is said in plain wor
   assert.equal(explain(Object.assign(new Error('Overloaded'), { status: 529 }), 'anthropic'), "Anthropic's servers are busy right now. Wait a moment, then choose Retry.");
   assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429, retryAfter: 30 }), 'openai'), 'Rate or spending limit reached. Slow down.');
 });
+
+// The monthly limit of the site's key (api/lib/ledger.js): the API answers 429 of type monthly_limit_error with a
+// sentence that says it all. The page keeps the type, says the sentence as it is, offers a key of one's own, and does not
+// wait for it as for a busy service ('spending' in it, and a retry-after of days).
+const LIMITED = "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 January (UTC). To go on before then, add an Anthropic API key of your own in Settings.";
+test('a 429 of the monthly limit of the site keeps its type, says its sentence as it is and offers a key of one\'s own', async () => {
+  const { apiError, explain, errorKindOf } = await loadApi(), { busyOf, busyWait } = await load();
+  const answer = (status, type, message, headers = {}) => new Response(JSON.stringify({ type: 'error', error: { type, message } }), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const e = await apiError(answer(429, 'monthly_limit_error', LIMITED, { 'retry-after': '172800' }), 'anthropic');
+  assert.deepEqual([e.message, e.status, e.type, e.retryAfter], [LIMITED, 429, 'monthly_limit_error', 172800]);
+  assert.equal(explain(e, 'anthropic'), LIMITED);
+  assert.equal(errorKindOf(explain(e, 'anthropic')), 'limit');
+  assert.equal(busyOf(e), false); assert.equal(busyWait(e, 0), null);
+  // Every other 429 says what it said before, also the busy one of the site's road.
+  const busy = await apiError(answer(429, 'rate_limit_error', 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.', { 'retry-after': '10' }), 'anthropic');
+  assert.deepEqual([busy.type, busyOf(busy), busyWait(busy, 0)], ['rate_limit_error', true, 10000]);
+  assert.equal(explain(busy, 'anthropic'), 'Rate or spending limit reached. Too many answers from Claude at once through this site. Wait for one to finish, then try again.');
+  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429 }), 'openai'), 'Rate or spending limit reached. Slow down.');
+  assert.equal(errorKindOf('Rate or spending limit reached. Slow down.'), '');
+  // A type that is no short word is not kept.
+  for (const type of [7, 'x'.repeat(65), null]) assert.equal('type' in await apiError(answer(429, type, 'No.'), 'anthropic'), false, String(type));
+});

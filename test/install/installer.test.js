@@ -885,3 +885,75 @@ test('a page that does not load the scripts is refused before its scripts are co
     assert.equal(fs.readFileSync(path.join(w.site, 'version.json'), 'utf8'), version, 'version.json still names the page that is there');
   } finally { fs.rmSync(copy, { recursive: true, force: true }); }
 });
+
+/* ---------------- the limits of the site's key per person (README: Claude included) ---------------- */
+// The API reads the file of limits from a folder of /etc/sleutel that is mounted read-only (an editor that saves by
+// renaming would leave a mounted file at its old version). Every run gives the file its owner, group and mode again, so
+// that the API (user 1000) can read it; the text is the owner's and is never touched.
+const ROOT_RUN = process.getuid() === 0;      // as another user the tests stub chown and install's -o and -g: only the modes tell then
+const limitsSetting = w => envOf(w, 'sleutel_api').filter(e => e.startsWith('SITE_ANTHROPIC_LIMITS_FILE='));
+
+test('the API reads the limits from /etc/sleutel/owner, and a second run keeps the file, gives it group 1000 and mode 640 again and passes the setting once', async () => {
+  const fresh = world();
+  try {
+    let r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    const dir = path.join(fresh.etc, 'owner'), file = path.join(dir, 'limits');
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o750);
+    const example = fs.readFileSync(file, 'utf8');
+    assert.deepEqual(example.split('\n').filter(l => l.trim() && !/^\s*#/.test(l)), [], 'the example is comments only: nobody has a limit of their own yet');
+    assert.match(example, /owner@example\.test = none/); assert.match(example, /friend@example\.test = 5/);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+    if (ROOT_RUN) { assert.deepEqual([fs.statSync(dir).uid, fs.statSync(dir).gid, fs.statSync(file).uid, fs.statSync(file).gid], [0, 1000, 0, 1000]); }
+    const api = fresh.state().containers.sleutel_api;
+    assert.ok(api.volumes.includes(`${dir}:/owner:ro`), api.volumes.join(' '));
+    assert.deepEqual(limitsSetting(fresh), ['SITE_ANTHROPIC_LIMITS_FILE=/owner/limits']);
+    // The owner writes the file, and an editor saves it readable for root alone.
+    fs.writeFileSync(file, 'friend@example.test = 5\n'); fs.chmodSync(file, 0o600); if (ROOT_RUN) fs.chownSync(file, 0, 0);
+    r = await fresh.install([]);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'friend@example.test = 5\n', 'the text is never written over');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+    if (ROOT_RUN) assert.equal(fs.statSync(file).gid, 1000);
+    assert.deepEqual(limitsSetting(fresh), ['SITE_ANTHROPIC_LIMITS_FILE=/owner/limits'], 'passed once, not also as a setting kept from the container');
+    assert.doesNotMatch(/^kept from .*$/m.exec(r.out) ? /^kept from .*$/m.exec(r.out)[0] : '', /SITE_ANTHROPIC_LIMITS_FILE/);
+    assert.ok(fresh.state().containers.sleutel_api.volumes.includes(`${dir}:/owner:ro`));
+    // A file the owner took away is put back as the example on the next run.
+    fs.rmSync(file); r = await fresh.install([]);
+    assert.equal(r.code, 0, r.out); assert.equal(fs.readFileSync(file, 'utf8'), example);
+  } finally { fresh.remove(); }
+});
+
+test('a limits file that is a link is left as it is', async () => {
+  const fresh = world();
+  try {
+    let r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    const file = path.join(fresh.etc, 'owner', 'limits'), target = path.join(fresh.dir, 'limits-elsewhere');
+    fs.writeFileSync(target, 'friend@example.test = 5\n', { mode: 0o600 }); fs.chmodSync(target, 0o600);
+    fs.rmSync(file); fs.symlinkSync(target, file);
+    r = await fresh.install([]);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(fs.lstatSync(file).isSymbolicLink(), 'still a link');
+    assert.equal(fs.statSync(target).mode & 0o777, 0o600, 'what it leads to was not changed');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'friend@example.test = 5\n');
+    assert.equal(r.out.split('\n').filter(l => /limits .*is a link/.test(l)).length, 1, 'said once:\n' + r.out);
+  } finally { fresh.remove(); }
+});
+
+test('with a hand-made /anthropic/ location the closing line says that Claude is not counted and not limited', async () => {
+  const fresh = world();
+  try {
+    let r = await fresh.install(['aud-1']);
+    assert.equal(r.code, 0, r.out);
+    const NOTE = 'not counted and not limited: take it out to count and limit Claude (README: Claude included)';
+    assert.ok(!r.out.includes(NOTE), 'nothing to say without the block');
+    const vhost = fs.readFileSync(fresh.conf, 'utf8');
+    fs.writeFileSync(fresh.conf, vhost.replace('    location /api/ {', '    location /anthropic/ {\n        proxy_pass https://api.anthropic.com/;\n    }\n    location /api/ {'));
+    r = await fresh.install([]);
+    assert.equal(r.code, 0, r.out);
+    const lines = r.out.split('\n'), at = lines.findIndex(l => /^ {2}Claude: included through the hand-made \/anthropic\/ route/.test(l));
+    assert.ok(at > -1, r.out);
+    assert.equal(lines[at + 1].trim(), NOTE);
+  } finally { fresh.remove(); }
+});

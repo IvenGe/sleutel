@@ -825,3 +825,20 @@ test('a chat named __proto__ (or constructor) stays listed through the repair at
   createAccounts({ dir: '/data/users', files, now: clock.now }).open('ann@example.com');
   assert.deepEqual(Object.keys(indexOf(files).chats).sort(), listed, 'and after the next restart');
 });
+
+// Who a folder was made for, for the limit of a scheduled task on the site's key (server.js mayUse) and the owner's list
+// of people: meta.json as it is, and its address. Nothing for a folder without one, or with one that holds no note.
+test('metaOf and emailOf give what a folder was made for, and nothing for a folder without meta.json', () => {
+  const { accounts, files } = setup(), dir = folderOf('ann@example.com');
+  accounts.open('ann@example.com');
+  assert.deepEqual(accounts.metaOf(dir), { email: 'ann@example.com', createdAt: '2023-11-14T22:13:20.000Z', seenAt: '2023-11-14' });
+  assert.equal(accounts.emailOf(dir), 'ann@example.com');
+  assert.equal(accounts.metaOf('/data/users/none'), null); assert.equal(accounts.emailOf('/data/users/none'), '');
+  for (const kept of [[], 'text', 7, null]) {
+    files.disk.set('/data/users/odd/meta.json', kept);
+    assert.equal(accounts.metaOf('/data/users/odd'), null, JSON.stringify(kept)); assert.equal(accounts.emailOf('/data/users/odd'), '', JSON.stringify(kept));
+  }
+  files.disk.set('/data/users/odd/meta.json', { createdAt: '2023-11-14T22:13:20.000Z', email: 5 });
+  assert.deepEqual(accounts.metaOf('/data/users/odd'), { createdAt: '2023-11-14T22:13:20.000Z', email: 5 }); assert.equal(accounts.emailOf('/data/users/odd'), '');
+  assert.equal(files.disk.has('/data/users/none/meta.json'), false, 'nothing is written by a look');
+});

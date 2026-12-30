@@ -314,6 +314,11 @@ module.exports = function createAccounts({ dir: usersDir, files, now, mayEnter =
     return isObject(data) ? data : {};
   };
 
-  return { open, at, dirs, activeDirs, settingsOf, change };
+  // What a folder was made for: its meta.json as it is (null without one, or when it holds no note), and the address in
+  // it ('' without one). The limit of a scheduled task on the site's key is that of this address (server.js mayUse).
+  const metaOf = dir => { const meta = files.readJson(metaFile(dir), null); return isObject(meta) ? meta : null; };
+  const emailOf = dir => { const meta = metaOf(dir); return meta && typeof meta.email === 'string' ? meta.email : ''; };
+
+  return { open, at, dirs, activeDirs, settingsOf, change, metaOf, emailOf };
 };
 module.exports.createChange = createChange;
