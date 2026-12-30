@@ -3,7 +3,7 @@
 import { el } from '../core/dom.js';
 import { I } from '../core/icons.js';
 import { PROVIDERS } from '../core/providers.js';
-import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText } from '../core/prices.js';
+import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText, replyCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -18,6 +18,10 @@ if (!S.spend || typeof S.spend !== 'object' || !S.spend.days) S.spend = { days: 
 // (OpenRouter), else from the default prices, by version first and family second. [in, out, how, cached]: how is what the
 // line under the model in the table says.
 const priceOf = (prov, model) => pricedAs(prov, model, S.prices, S.models);
+// What one reply cost, by the same prices as the costs here, so that what a work plan says its steps cost (features/plan.js)
+// agrees with this page; null where the line under the reply names no price: a model no line prices, or all of it on
+// this computer.
+export const replyPrice = m => replyCost(m, S.prices, S.models);
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // What the tokens of a model (k: 'provider::model') cost: r is { in, out, n } with cr and cw, the input read from a cache
 // and written to it, where there was any; a record of before has neither and counts as input that was not cached.

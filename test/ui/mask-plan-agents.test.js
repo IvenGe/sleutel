@@ -1118,6 +1118,69 @@ test('every step of a plan is discussed by the agents, and no second answer is a
   assert.equal(await ui.page.locator('.cmp').count(), 0);
 });
 
+// The line above Start or Continue says what the steps still to do ask: a request for each step, and with Multi-agent on
+// one more for every agent in every round. A screen reader hears it with the button.
+const planCost = () => panel().locator('.plan-cost').innerText();
+test('Start says what the steps will ask, and they ask just that: 3 steps with 3 agents in 2 rounds are 21 requests, 22 with the plan', async () => {
+  await fresh({ set: { planMode: true, planReview: true, council: { on: true, rounds: 2 } } });
+  app.model.script(planner(r => agentOf(r) ? { text: `${agentOf(r)} thinks.` } : null));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/not started$/);
+  assert.deepEqual(asked(), ['plan']);
+  assert.equal(await planCost(), '3 steps to do: 21 requests (7 a step, with Multi-agent).');
+  assert.equal(await planButton('Start').getAttribute('aria-describedby'), 'planCost');
+  // the line follows Multi-agent at once, though nothing else draws the panel when it is switched in its menu
+  await plus('Multi-agent', 'Multi-agent discussion'); await shut();
+  assert.equal(await planCost(), '3 steps to do: 3 requests.');
+  await plus('Multi-agent', 'Multi-agent discussion'); await shut();
+  assert.equal(await planCost(), '3 steps to do: 21 requests (7 a step, with Multi-agent).');
+  assert.deepEqual(await planButtons(), ['Start', 'Edit steps', 'Cancel']);
+  await planButton('Start').click();
+  await planIs(/3 of 3 done$/);
+  assert.equal(app.model.requests.length, 22);
+  assert.deepEqual(asked(), ['plan', ...[1, 2, 3].flatMap(n => [...Array(6).fill('agent'), 'step ' + n])]);
+  assert.equal(await panel().locator('.plan-cost').count(), 0);                         // nothing is left to ask
+});
+
+test('Continue says what the steps still to do will cost, by what the finished steps cost', async () => {
+  for (const local of [false, true]) {
+    await fresh({ local, set: { planMode: true } });
+    if (local) await ui.use('local', 'local-test-model');
+    let broken = true;
+    // A million tokens in and a tenth of that out: with Claude Sonnet 5 at $2 and $10 a million, $3.00 a step.
+    app.model.script(planner(r => breaks(2, () => broken)(r) || (stepOf(r) && r.stream ? { text: `Result of step ${stepOf(r)}.`, usage: { in: 1000000, out: 100000 } } : null)));
+    await ui.say('Write a book in three chapters.');
+    await planIs(/1 of 3 done · paused$/);
+    // on this computer nothing is said of a price, as it costs nothing
+    assert.equal(await planCost(), local ? '2 steps to do: 2 requests.' : '2 steps to do: 2 requests, about $6.00.', local ? 'local' : 'Claude');
+    assert.equal(await planButton('Continue').getAttribute('aria-describedby'), 'planWhy planCost');
+    assert.equal(await panel().locator('.plan-why#planWhy').innerText(), 'Step 2 failed. Continue asks for it again.');
+    broken = false;
+    await planButton('Continue').click();
+    await planIs(/3 of 3 done$/);
+  }
+});
+
+test('the menus say what a plan and a discussion ask', async () => {
+  const note = () => ui.page.locator('.menu .menu-note').innerText();
+  await fresh();
+  await plus('Work plan');
+  assert.match(await note(), /a plan of 10 steps costs about 11 requests\./);
+  await shut();
+  await fresh({ set: { council: { on: true, rounds: 2 } } });
+  await plus('Work plan');
+  assert.match(await note(), /a plan of 10 steps costs about 71 requests, as Multi-agent discusses every step\./);
+  await shut();
+  await fresh({ set: { planMode: true } });
+  await plus('Multi-agent');
+  assert.match(await note(), /With Work plan on, every step is discussed too: a plan of 10 steps costs about 71 requests\./);
+  await shut();
+  await fresh({ set: { planMode: false } });
+  await plus('Multi-agent');
+  assert.doesNotMatch(await note(), /With Work plan on/);
+  await shut();
+});
+
 test('/plan, /agents and /compare in the message box switch those on and off', async () => {
   await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
   // The list of commands closes itself a moment after the message box lost the focus, which for a test can be

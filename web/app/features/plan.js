@@ -11,7 +11,9 @@ import { retry, runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
-import { askOnce } from './council.js';
+import { askOnce, onCountChange, requestsPerStep } from './council.js';
+import { replyPrice } from './costs.js';
+import { costLine } from '../core/plan-count.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -83,6 +85,19 @@ const SHORT = { max_tokens: 'reached the length limit and was cut off', refusal:
 function unfinished(m) {
   if (!m || m.role !== 'assistant' || m.pending) return 'got no reply';
   return m.error ? 'failed' : m.stopped ? 'was stopped' : SHORT[m.stopReason] || (answerOf(m).trim() ? '' : 'came back empty');
+}
+// What the steps still to do will cost, measured, never fetched: the average price of the replies of this plan that
+// finished a step (after the last plan in the chat, each the reply right after the question of its step), times the
+// steps left. Only the version that finished the step counts, as Retry keeps an earlier one under it. null before a
+// step is done, and when the price of one of them is not known (a model no line prices, all of it on this computer),
+// so that the line says no price rather than a wrong one.
+function priceLeft(c, left) {
+  const ms = c.messages, from = ms.map(m => !!m.planMsg).lastIndexOf(true);
+  if (from < 0) return null;
+  const prices = [];
+  for (let i = from + 1; i < ms.length - 1; i++) if (ms[i].role === 'user' && ms[i].planStep && !unfinished(ms[i + 1])) prices.push(replyPrice(ms[i + 1]));
+  if (!prices.length || prices.some(v => v == null)) return null;
+  return prices.reduce((a, v) => a + v, 0) / prices.length * left;
 }
 // The chat with this id while it has a plan. A sync may have put a new copy of a chat in place of the one a step was
 // asked in, so a chat is looked up by its id each time, and never kept.
@@ -227,7 +242,8 @@ export function paintPlan() {
   x.addEventListener('click', () => { again(q => { q.hidden = true; })(); if (!$('planBtn').hidden) $('planBtn').focus(); });
   head.append(h, x); body.appendChild(head);
   const sub = el('p', 'plan-sub'); sub.textContent = `${p.title} · ${done} of ${n} done${stateWords(p, mine)}`; body.appendChild(sub);
-  if (p.why && p.state === 'paused' && !mine) { const why = el('p', 'plan-why'); why.textContent = p.why.text; body.appendChild(why); }
+  const why = p.why && p.state === 'paused' && !mine;
+  if (why) { const w = el('p', 'plan-why'); w.id = 'planWhy'; w.textContent = p.why.text; body.appendChild(w); }
   const ul = el('ul', 'plan-steps');
   let first = 0;
   const lastDone = p.steps.map(s => s.status).lastIndexOf('done');
@@ -240,7 +256,7 @@ export function paintPlan() {
   });
   if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.dataset.key = 'more'; less.textContent = 'Fold finished steps'; less.addEventListener('click', again(q => { q.showAll = false; })); ul.appendChild(less); }
   body.appendChild(ul);
-  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.dataset.key = label; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); };
+  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.dataset.key = label; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); return k; };
   // A plan that is taken away takes its panel along: the focus goes to the message box (on a phone nowhere, so that its
   // keyboard stays down).
   const drop = () => { const cc = planChat(c.id) || c; delete cc.plan; saveChats(); renderAll(); if (!isSmall()) $('input').focus(); };
@@ -248,9 +264,16 @@ export function paintPlan() {
     if (p.state === 'running') b('Pause after this step', '', () => { again(q => { q.state = 'paused'; })(); toast('The plan pauses when this step is finished'); });
     else b('Keep going', 'btn-primary', again(q => { q.state = 'running'; }));
   } else if (p.state !== 'done') {
-    b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
+    const go = b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
     b('Edit steps', '', () => editPlan(planChat(c.id) || c));
     b(p.state === 'draft' ? 'Cancel' : 'Stop plan', '', drop);
+    // Above the buttons, what Start or Continue will ask, and what that costs by the steps done. A screen reader hears it
+    // with the button, after why the plan paused.
+    const left = p.steps.filter(s => s.status !== 'done').length, line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left) });
+    if (line) {
+      const cost = el('p', 'plan-cost'); cost.id = 'planCost'; cost.textContent = line; body.appendChild(cost);
+      go.setAttribute('aria-describedby', why ? 'planWhy planCost' : 'planCost');
+    }
   } else b('Remove plan', '', drop);
   body.appendChild(acts);
   box.append(fold, body);
@@ -259,6 +282,9 @@ export function paintPlan() {
     if (to) to.focus({ preventScroll: true });
   }
 }
+// What a step asks changes with Multi-agent, which draws nothing of the plan itself (features/council.js): the line above
+// Start or Continue is drawn again at once. A registration: nothing is drawn while the module loads.
+onCountChange(paintPlan);
 // The button that shows how far a plan is while its panel is put away brings the panel back. Its name says what it does;
 // its text says how far the plan is, and a screen reader reads that text too, as its description.
 export function wirePlanButton() {
@@ -287,7 +313,12 @@ export function openPlanMenu() {
   subMenu([
     { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, on: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },
     { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, on: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
-  ], { note: 'Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about 11 requests. Small requests are simply answered.' });
+  ], { note: planNoteText() });
+}
+// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step.
+function planNoteText() {
+  const per = requestsPerStep();
+  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. Small requests are simply answered.`;
 }
 // Its part of Settings (Modes › Work plan): the same two switches as its menu.
 const PLAN_ON = { label: 'Work plan', el: { id: 'planOn' }, get: () => !!S.planMode, set: v => { S.planMode = !!v; renderModes(); } };
@@ -295,7 +326,7 @@ const PLAN_REVIEW = { label: 'Let me check the plan first', el: { id: 'planRevie
 function fillPlan(box) {
   box.textContent = '';
   const on = switchEl({ id: 'planOn', checked: !!S.planMode, onChange: v => saveSetting(PLAN_ON, v) });
-  box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. About 11 requests for 10 steps.', control: on }).row);
+  box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too.', control: on }).row);
   box.appendChild(settingRow({ name: 'Let me check the plan first', desc: 'You start the steps yourself, after editing them if you like.', sub: on,
     control: switchEl({ id: 'planReview', checked: !!S.planReview, onChange: v => saveSetting(PLAN_REVIEW, v) }) }).row);
 }

@@ -1563,6 +1563,10 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 @media (forced-colors:active){.set-tab-name .tab-mark{forced-color-adjust:none;background:CanvasText}}
 #panel .task-runs{margin:10px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:13.5px}
 #panel li.task-bad{color:var(--danger)}
+/* ==== plan-agents ==== */
+/* The line above Start and Continue of a work plan (features/plan.js paintPlan): what the steps still to do ask, and
+   what they cost by the steps done. Quiet, as the line of why the plan paused above it. */
+.plan-cost{font-size:12.5px;color:var(--muted);margin:8px 0 0;line-height:1.4}
 </style>
 </head>
 <body>
@@ -1746,6 +1750,7 @@ body:has(.drop-zone:not([hidden])) iframe{pointer-events:none}
 <link rel="modulepreload" href="/app/core/storage.js">
 <link rel="modulepreload" href="/app/core/providers.js">
 <link rel="modulepreload" href="/app/core/prices.js">
+<link rel="modulepreload" href="/app/core/plan-count.js">
 <link rel="modulepreload" href="/app/core/claude-route.js">
 <link rel="modulepreload" href="/app/core/app.js">
 <link rel="modulepreload" href="/app/core/settings.js">

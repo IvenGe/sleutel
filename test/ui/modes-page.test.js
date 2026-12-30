@@ -111,7 +111,7 @@ test('Settings › Modes: a section for each mode, with the switches and choices
   assert.deepEqual(await page.evaluate(() => [...document.querySelector('#settings .set-sec:not([hidden])').querySelectorAll(':scope > .set-section')].filter(x => !x.hidden)
     .map(x => x.querySelector(':scope > .set-section-head .set-section-title').textContent)), ['Work plan', 'Multi-agent', 'Compare models', 'Save tokens', 'Privacy mask']);
   assert.deepEqual(await rows('setPlan'), [
-    'Work plan | Big requests become a plan of steps, done one by one. About 11 requests for 10 steps. | switch off',
+    'Work plan | Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too. | switch off',
     '  Let me check the plan first | You start the steps yourself, after editing them if you like. | switch off (disabled)']);
   assert.deepEqual(await rows('setCompare'), [
     'Compare models | Other models answer the same question, under the reply. | switch off',
