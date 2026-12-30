@@ -54,6 +54,27 @@ function png(w, h, rgb = [40, 90, 160]) {
   PNGS.set(key, out);
   return out;
 }
+// A picture that does not compress, as large as a busy screenshot: random bytes on every few rows (every), the other rows
+// one colour. Made once per size and spacing.
+function noisyPng(w, h, every = 3) {
+  const key = ['noise', w, h, every].join(',');
+  if (PNGS.has(key)) return PNGS.get(key);
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  const rows = Array.from({ length: h }, (_, y) => { const row = Buffer.alloc(1 + w * 3); if (y % every === 0) crypto.randomFillSync(row, 1); else row.fill(200, 1); return row; });
+  const out = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+  PNGS.set(key, out);
+  return out;
+}
+// A JPEG of w×h as its frame header says, filled with comments to about bytes, in base64: its size and its header are
+// those of a client's picture, its pixels are none a browser draws (a test that uses it counts what goes where). before:
+// the comments come before the frame header, as far into the file as they reach.
+function jpeg(w, h, bytes, { before = false } = {}) {
+  const seg = (marker, body) => { const len = Buffer.alloc(2); len.writeUInt16BE(body.length + 2); return Buffer.concat([Buffer.from([0xff, marker]), len, body]); };
+  const sof = seg(0xc0, Buffer.from([8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]));
+  const fill = [];
+  for (let left = Math.max(0, bytes - 40); left > 0; left -= 65537) fill.push(seg(0xfe, Buffer.alloc(Math.min(65533, Math.max(1, left - 4)), 0x20)));
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), ...(before ? [...fill, sof] : [sof, ...fill]), Buffer.from([0xff, 0xd9])]).toString('base64');
+}
 // How a batch goes (vectors/batch.json): the steps decide allows run; at the first step that asks, one question covers
 // it and every later step that asks; a No (or no answer) ends the batch there; a refused step stops it. A step refused
 // before the first that asks stops the batch before any question. Gives { question: [step indexes], steps: ['done' |
@@ -178,7 +199,7 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
   return dev;
 }
 
-module.exports = { fakeDevice, newKey, sign, png, batchOf, screenResult };
+module.exports = { fakeDevice, newKey, sign, png, noisyPng, jpeg, batchOf, screenResult };
 
 if (require.main === module) {
   const [url, code, name = 'Laptop'] = process.argv.slice(2);

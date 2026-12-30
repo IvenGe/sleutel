@@ -9,7 +9,9 @@ const path = require('path'), { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname, '..', '..');
 const run = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'paired', 'run.js')).href);
 const actions = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'paired', 'actions.js')).href);
-const PIC = { type: 'image/png', data: 'iVBORw0KGgo=', w: 1456, h: 819 };
+const { png } = require('../helpers/fake-device');
+// Real pictures: the page reads the size of a picture from its bytes, and sends none whose size is not the one it says.
+const PIC = { type: 'image/png', data: png(1456, 819), w: 1456, h: 819 };
 const CTX = { name: 'Laptop', shown: 'Laptop', toolset: false, at: t => `T${t}` };
 const click = (x, y) => ({ action: 'left_click', kind: 'input', coordinate: [x, y] });
 const typed = text => ({ action: 'type', kind: 'input', text });
@@ -29,7 +31,7 @@ test('a screenshot and a batch that ran: the picture with its words, OK or Done.
   assert.deepStrictEqual(out.map(o => o.label), ['Clicked on “Laptop”', 'Typed on “Laptop”', 'Pressed keys on “Laptop”', 'Looked where the pointer is on “Laptop”', 'Looked at the screen of “Laptop”']);
   assert.ok(out.every(o => o.error === false));
   // A zoom brings its picture too, and says that the coordinates stay those of the last screenshot.
-  const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...PIC, w: 800, h: 600 } }] }, CTX);
+  const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...PIC, data: png(800, 600), w: 800, h: 600 } }] }, CTX);
   assert.strictEqual(z.text, 'A closer look at 0, 0 to 400, 300 of the screen of “Laptop”, 800×600. Coordinates stay those of the last screenshot.');
   assert.deepStrictEqual([z.picture.w, z.px], [800, undefined], 'a zoom does not change the space of the coordinates');
   // A screenshot without its picture did not come back.
@@ -120,4 +122,23 @@ test('which devices show their screen, the clearing setting of §4.3 and its ref
   assert.strictEqual(clearingRefused(500, 'context_management'), false);
   assert.deepStrictEqual([SHOTS_MAX, SHOTS_UNCLEARED], [50, 25]);
   assert.strictEqual(capText(50), 'Not done: this reply has taken 50 screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.');
+});
+
+// The device says the size of each picture, in whose pixels the next coordinates are (design 4.4); the bytes say the size
+// it really has. A picture whose bytes do not agree, or that is no picture of its type, is not sent: Claude refuses a
+// screenshot over its limits in the middle of a reply (claude-api shared/vision-coordinates.md:44), and the coordinates
+// would be off. Not an error: the device did the step and the later ones, which keep what they came to.
+test('a picture whose bytes are not the size the device gave, or no picture at all, is not sent; the later steps keep theirs', async () => {
+  const { screenOutcomes } = await run();
+  const big = { type: 'image/png', data: png(1920, 1080), w: 1456, h: 819 };
+  const [one, two] = screenOutcomes([shot, click(5, 5)], { status: 'done', decision: 'once', steps: [{ status: 'done', image: big }, { status: 'done' }] }, CTX);
+  assert.deepStrictEqual(one, { text: 'Not sent: the screenshot from “Laptop” says it is 1456×819, but its picture is 1920×1080. Tell the user that the Sleutel client sent a screenshot whose size is wrong. The other actions of this turn went as their results say.',
+    error: false, picture: null, label: 'No picture from “Laptop”', line: '', note: 'Not sent: the picture is not the size the device gave' });
+  assert.deepStrictEqual([two.text, two.error, two.label], ['Done.', false, 'Clicked on “Laptop”']);
+  const [bad] = screenOutcomes([shot], { status: 'done', decision: 'once', image: { type: 'image/png', data: 'iVBORw0KGgo=', w: 1456, h: 819 } }, CTX);
+  assert.deepStrictEqual([bad.text, bad.error, bad.picture, bad.label, bad.note], ['Not sent: the screenshot from “Laptop” is no picture Sleutel can read. Tell the user that the Sleutel client sent a screenshot that cannot be read. The other actions of this turn went as their results say.',
+    false, null, 'No picture from “Laptop”', 'Not sent: Sleutel cannot read the picture']);
+  // A closer look the same; its words say it was a closer look.
+  const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...big, w: 800, h: 600 } }] }, CTX);
+  assert.deepStrictEqual([z.text, z.error, z.picture], ['Not sent: the closer look from “Laptop” says it is 800×600, but its picture is 1920×1080. Tell the user that the Sleutel client sent a screenshot whose size is wrong. The other actions of this turn went as their results say.', false, null]);
 });

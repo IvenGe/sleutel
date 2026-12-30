@@ -69,3 +69,21 @@ test('a screenshot Claude takes as it is: within 1568 pixels a side and 1568 vis
   assert.equal(pictureFits('openai', 1920, 1080), true);
   assert.equal(pictureFits('gemini', 4000, 3000), true);
 });
+
+// The size a picture really has, from its bytes (the page sends none whose size is not the one the device gave): a PNG's
+// header (IHDR), a JPEG's frame header (SOF), also far into the file.
+test('imageSize reads the size from the bytes of a PNG or a JPEG, and null from anything else', async () => {
+  const { imageSize } = await load('chat/vision.js');
+  const { png, jpeg } = require('../helpers/fake-device');
+  assert.deepEqual(imageSize('image/png', png(1456, 819)), [1456, 819]);
+  assert.deepEqual(imageSize('image/png', png(1920, 1080)), [1920, 1080]);
+  assert.deepEqual(imageSize('image/jpeg', jpeg(1456, 819, 2000)), [1456, 819]);
+  assert.deepEqual(imageSize('image/jpeg', jpeg(800, 600, 300000, { before: true })), [800, 600], 'a frame header past the first part read');
+  assert.equal(imageSize('image/jpeg', png(10, 10)), null, 'a PNG said to be a JPEG');
+  assert.equal(imageSize('image/png', jpeg(10, 10, 100)), null, 'a JPEG said to be a PNG');
+  assert.equal(imageSize('image/png', 'iVBORw0KGgo='), null, 'a PNG signature without its header');
+  assert.equal(imageSize('image/jpeg', '/9j/'), null, 'a JPEG start without a frame');
+  assert.equal(imageSize('image/png', '!!!!'), null, 'no base64');
+  assert.equal(imageSize('image/gif', 'R0lGODlhAQABAAAAACw='), null, 'another type');
+  assert.equal(imageSize('image/png', ''), null);
+});

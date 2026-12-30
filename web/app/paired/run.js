@@ -4,6 +4,7 @@
 // what it answered. sandbox/tool.js runs the call (the page's own question, the steps, the privacy mask) with these.
 import { kindOf, seenBefore } from '../core/computers.js';
 import { describe, LATER } from './actions.js';
+import { imageSize } from '../chat/vision.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 async function post(route, body, signal) {
@@ -222,11 +223,24 @@ function stepRefusal(s, step, k, ctx) {
 }
 const pictureOf = i => (i && typeof i === 'object' && typeof i.data === 'string' && i.data && Number.isInteger(i.w) && Number.isInteger(i.h) ? { type: i.type, data: i.data, w: i.w, h: i.h } : null);
 const at2 = p => `${p[0]}, ${p[1]}`;
+// A picture whose bytes are not of the size the device gave (chat/vision.js imageSize), or no picture of its type, is not
+// sent: the service could refuse the whole request for it, and the coordinates of the next actions would be off. It is
+// no error: the device did this step and the later ones, which keep what they came to (an error would have Claude's
+// toolset told that they were not executed).
+function wrongPicture(pic, step, ctx) {
+  const real = imageSize(pic.type, pic.data), what = step.action === 'zoom' ? 'the closer look' : 'the screenshot', after = 'The other actions of this turn went as their results say.';
+  if (real && real[0] === pic.w && real[1] === pic.h) return null;
+  const said = (text, note) => ({ text, error: false, picture: null, label: `No picture from “${ctx.shown}”`, line: '', note });
+  return real ? said(`Not sent: ${what} from “${ctx.name}” says it is ${pic.w}×${pic.h}, but its picture is ${real[0]}×${real[1]}. Tell the user that the Sleutel client sent a screenshot whose size is wrong. ${after}`, 'Not sent: the picture is not the size the device gave')
+    : said(`Not sent: ${what} from “${ctx.name}” is no picture Sleutel can read. Tell the user that the Sleutel client sent a screenshot that cannot be read. ${after}`, 'Not sent: Sleutel cannot read the picture');
+}
 function doneOf(s, step, ctx, image) {
   const { name } = ctx, d = describe(step, { name: ctx.shown }), ok = text => ({ text, error: false, picture: null, label: d.label, line: '' });
   if (step.action === 'screenshot' || step.action === 'zoom') {
     const pic = pictureOf(image);
     if (!pic) return { text: `Not done: the device “${name}” sent no picture. Take a new screenshot.`, error: true, picture: null, label: `No picture from “${ctx.shown}”`, line: 'The device sent no picture' };
+    const wrong = wrongPicture(pic, step, ctx);
+    if (wrong) return wrong;
     if (step.action === 'zoom') return { ...ok(`A closer look at ${at2(step.region)} to ${at2(step.region.slice(2))} of the screen of “${name}”, ${pic.w}×${pic.h}. Coordinates stay those of the last screenshot.`), picture: pic };
     return { text: `Screenshot of “${name}”, ${pic.w}×${pic.h}.`, error: false, picture: pic, px: [pic.w, pic.h], label: d.label, line: '' };
   }
