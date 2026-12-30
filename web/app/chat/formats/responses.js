@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, parseArgs, pretty, same, showCommand, withTurn } from './shared.js';
+import { commandStep, dataUrl, joinTurns, leaveOutOld, parseArgs, pictureParts, pretty, resultText, same, SHOT_LEFT_OUT, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the parts of both in their order.
 const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
@@ -10,6 +10,11 @@ const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !
   : { role: 'user', content: m.content.filter(b => b.type !== 'text' || b.text.trim()).map(b => b.type === 'text' ? { type: 'input_text', text: b.text }
       : b.type === 'image' ? { type: 'input_image', image_url: dataUrl(b.source) }
       : { type: 'input_file', filename: b.fileName || 'document.pdf', file_data: dataUrl(b.source) }) }).filter(m => m.content.length), (a, b) => ({ role: a.role, content: [...a.content, ...b.content] }));
+
+// The pictures of a round come as Chat Completions sends them (shared.js pictureParts): a user item after the round's
+// outputs, with input_image as inputOf gives a picture of the person's. Pictures inside function_call_output are said to
+// work, but the documentation the design was checked against does not have them, so they wait for that (design 4.3).
+const asText = text => ({ type: 'input_text', text }), asImage = image_url => ({ type: 'input_image', image_url });
 
 // Of the input of a response, what was read from the cache.
 const cachedIn = u => (u && u.input_tokens_details && u.input_tokens_details.cached_tokens) || 0;
@@ -33,6 +38,7 @@ function start(ctx) {
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
   let readDone = 0, roundRead = 0;                   // of the input, what was read from the cache, the same way
   let ended = false;                                 // the response of this round said it is done (completed, or incomplete and why)
+  const shots = [];                                  // the pictures the rounds brought, oldest first, as they stand in the input
   return {
     url: ctx.base + '/responses', headers: ctx.headers, variants,
     body: variant => ({ ...body, ...variant.fields }),
@@ -70,9 +76,11 @@ function start(ctx) {
       return { id: f.call_id, name: f.name, input, st: f.st };
     }),
     answer(calls, results, text) {
+      const parts = pictureParts(calls, results, asText, asImage);
       body.input.push(...(text ? [{ role: 'assistant', content: text }] : []),
         ...wanted.map(f => ({ type: 'function_call', call_id: f.call_id, name: f.name, arguments: f.arguments || '{}' })),
-        ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: results[k] })));
+        ...calls.map((c, k) => ({ type: 'function_call_output', call_id: c.id, output: resultText(results[k]) })), ...(parts.length ? [{ role: 'user', content: parts }] : []));
+      shots.push(...parts.filter(p => p.type === 'input_image')); leaveOutOld(shots, asText(SHOT_LEFT_OUT));
       wanted = []; inDone += roundIn; outDone += roundOut; readDone += roundRead; roundIn = roundOut = roundRead = 0; ended = false;
     },
     paused: () => false,

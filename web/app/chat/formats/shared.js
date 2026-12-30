@@ -1,5 +1,5 @@
-// What the three request formats have in common: reading the arguments of a tool call, showing them, and a file
-// as a data URL.
+// What the three request formats have in common: reading the arguments of a tool call, showing them, a file as a data
+// URL, and a tool's result that brings pictures.
 export const same = x => x;
 export const pretty = v => { try { return JSON.stringify(typeof v === 'string' ? JSON.parse(v) : v, null, 2).slice(0, 3000); } catch { return String(v || '').slice(0, 3000); } };
 // The arguments of a tool call as the model wrote them. What is no JSON counts as no arguments at all.
@@ -8,6 +8,37 @@ export const parseArgs = text => { let input = {}; try { input = JSON.parse(text
 export const commandStep = () => ({ t: 'cmd', command: '' });
 export const showCommand = (st, input, unmask) => { st.command = unmask(String(input.command || '')); };
 export const dataUrl = source => `data:${source.media_type};base64,${source.data}`;
+
+// The result of a tool call, as the page hands it to answer(): a text, as every result has always been, or, for the
+// screen of a paired device (design device-control 4.3), { text, images: [{ type, data, w, h, of }], error }: of is the
+// device as the model knows it, error says the action failed or was not allowed. A text goes out as it always has.
+const isPicture = i => !!i && typeof i === 'object' && typeof i.type === 'string' && typeof i.data === 'string' && i.data !== '';
+export const picturesOf = r => (r && typeof r === 'object' && Array.isArray(r.images) ? r.images.filter(isPicture) : []);
+export const textOf = r => (r && typeof r === 'object' ? (typeof r.text === 'string' ? r.text : '') : r);
+export const failed = r => !!r && typeof r === 'object' && r.error === true;
+// The formats that cannot put a picture in a tool's result (Chat Completions, and Responses as far as its documentation
+// goes) send it in one user message after the round's results (design device-control 4.3): the result says so
+// (resultText), and each picture comes after the words that say which call it is for (pictureParts, with the part
+// shapes of the format: text(words), image(data URL)).
+export const PICTURE_FOLLOWS = '(The screenshot follows in the next message.)';
+export const pictureCaption = (img, id) => `Screenshot${img.of ? ` from “${img.of}”` : ''}, ${img.w}×${img.h}, for the call ${id}.`;
+export const resultText = r => (!r || typeof r !== 'object' ? r : textOf(r) + (picturesOf(r).length ? '\n' + PICTURE_FOLLOWS : ''));
+export const pictureParts = (calls, results, text, image) =>
+  calls.flatMap((c, k) => picturesOf(results[k]).flatMap(i => [text(pictureCaption(i, c.id)), image(`data:${i.type};base64,${i.data}`)]));
+// Every round sends the rounds before it again, so screenshots pile up. The chat formats keep the newest few and say of
+// the older ones that they were left out (Chat Completions and Responses have no check on the history that a changed
+// earlier part would break; Anthropic's has, and clears old results at Anthropic instead).
+export const SHOTS_KEPT = 3;
+export const SHOT_LEFT_OUT = '[An earlier screenshot, left out.]';
+export function leaveOutOld(parts, asText) {
+  parts.slice(0, Math.max(0, parts.length - SHOTS_KEPT)).forEach(p => { if (p.type !== asText.type) { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, asText); } });
+}
+// What every call of Claude's computer toolset after a failed one in the same turn gets (design device-control 4.4: the
+// calls of a turn run in order, and at the first failure the later ones are not run). The newest claude-api reference
+// gives this rule with its exact words for the browser toolset only (shared/tool-use-concepts.md:437, "Not executed: an
+// earlier action in this turn failed."); for the computer toolset it points to the live page, which the design read, so
+// these are the design's words.
+export const TOOLSET_LATER = 'Not executed: an earlier computer action in this turn failed.';
 // Turns that alternate: two neighbouring messages of the same role become one, join(earlier, later) making it (a new
 // object; the list it came from is not changed). A service wants the person and the model to take turns, and a reply
 // that came to nothing (stopped or failed before its first word) is left out of what is sent: the questions around it

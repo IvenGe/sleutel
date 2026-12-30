@@ -1,7 +1,7 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, joinTurns, pretty, same, showCommand, withTurn } from './shared.js';
+import { commandStep, failed, joinTurns, picturesOf, pretty, same, showCommand, textOf, TOOLSET_LATER, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the blocks of both in their order.
 const messagesOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
@@ -31,6 +31,29 @@ function marked(messages, noteAt) {
   if (k < 0) return messages;
   const copy = content.slice(); copy[k] = { ...content[k], cache_control: EPHEMERAL };
   return messages.map((m, i) => i === at ? { ...m, content: copy } : m);
+}
+
+// The result of one call as a tool_result block. A text goes as it always has. A result with pictures carries them as
+// image blocks before its text; one that failed says is_error. A call of a member of Claude's computer toolset echoes
+// the toolset's name on its result: the newest claude-api reference says "return one tool_result per call ..., each
+// echoing "toolset_name": "computer"" (shared/tool-use-concepts.md:425) and "a result that omits it is rejected"
+// (shared/model-migration.md:1999).
+function resultOf(c, r) {
+  const head = { type: 'tool_result', tool_use_id: c.id, ...(c.toolset ? { toolset_name: c.toolset } : {}) };
+  if (!r || typeof r !== 'object') return { ...head, content: r };
+  const pics = picturesOf(r), text = textOf(r);
+  return { ...head, ...(failed(r) ? { is_error: true } : {}), content: pics.length
+    ? [...pics.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: i.data } })), ...(text ? [{ type: 'text', text }] : [])] : text };
+}
+// The calls of a turn of the computer toolset run in order, and the API wants every call after the first that failed
+// answered as not run, with is_error and the exact text (TOOLSET_LATER), whatever the page made of it.
+function resultsOf(calls, results) {
+  let broke = false;
+  return calls.map((c, k) => {
+    if (c.toolset && broke) return { type: 'tool_result', tool_use_id: c.id, toolset_name: c.toolset, is_error: true, content: TOOLSET_LATER };
+    if (c.toolset && failed(results[k])) broke = true;
+    return resultOf(c, results[k]);
+  });
 }
 
 // Adaptive thinking at the effort that was asked, then at a lower one, then the effort without thinking, then neither.
@@ -116,10 +139,11 @@ function start(ctx) {
     },
     complete: () => !!stop,
     // A tool call counts only when the model stopped to have it run.
-    calls: () => stop !== 'tool_use' ? [] : blocks.filter(b => b && b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step })),
+    // A call of a member of the computer toolset says which toolset it is of (its block's toolset_name).
+    calls: () => stop !== 'tool_use' ? [] : blocks.filter(b => b && b.type === 'tool_use')
+      .map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step, ...(b.toolset_name ? { toolset: b.toolset_name } : {}) })),
     answer(calls, results) {
-      earlier.push({ role: 'assistant', content: carry.concat(kept()) },
-        { role: 'user', content: calls.map((c, k) => ({ type: 'tool_result', tool_use_id: c.id, content: results[k] })) });
+      earlier.push({ role: 'assistant', content: carry.concat(kept()) }, { role: 'user', content: resultsOf(calls, results) });
       carry = []; next();
     },
     paused: () => stop === 'pause_turn',
