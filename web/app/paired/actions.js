@@ -183,3 +183,37 @@ export function describe(step, { name = 'the device', app = '' } = {}) {
   const where = step.coordinate ? `at ${at(step.coordinate)}${held}` : `where the pointer is${held}`;
   return said(`${did} ${on}`, where + inApp, `${does} ${where}${atApp}`);
 }
+
+// Whether a device, as it last reported (paired/api.js), shows its screen to Sleutel: it can see the screen or use the
+// mouse and keyboard, and its terms do not have both off (design 1.4; core/computers.js screenOf). The report is a
+// description only: the device decides each job itself. A client that says what it can do (report.can) and names
+// neither (the Linux client of P4, commands only) shows none.
+export function showsScreen(d) {
+  const r = d && d.report;
+  if (!r || typeof r !== 'object' || !r.terms || typeof r.terms !== 'object') return false;
+  if (Array.isArray(r.can) && !r.can.some(k => k === 'screen' || k === 'input')) return false;
+  return ['screen', 'input'].some(k => ['ask', 'allow'].includes(r.terms[k]));
+}
+
+// Old screenshots at Anthropic (design 4.3): every round sends the rounds before it again, so a reply with the screen
+// clears old tool results at the service, which keeps the history the page sends as it was: an earlier tool_result
+// trimmed on this side breaks the check of preserved thinking, and the reference names this clearing as the way to do it
+// (claude-api shared/preserved-thinking-migration/causes.md:47; shared/cost-optimization.md:138).
+// The newest reference keeps the beta and the edit as the design read them (shared/tool-use-concepts.md:447-451:
+// context-management-2025-06-27, clear_tool_uses_20250919, exclude_tools; the trigger, keep and clear_at_least as
+// csharp/claude-api/README.md:33 has them). Clearing rewrites the cached beginning of the request (cost-optimization.md
+// :138: set the trigger high, clear in a few large batches), so it starts at 40,000 tokens (about 20 screenshots and the
+// toolset) and clears 6,000 at the least. Opus 5.6 and Sonnet 5.6 are not warned before results are cleared
+// (tool-use-concepts.md:451), so what commands print, and the text of a screen, stay: exclude lists those of the tools of
+// the reply.
+export function clearingFor(exclude) {
+  return { edits: [{ type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 40000 }, keep: { type: 'tool_uses', value: 8 },
+    clear_at_least: { type: 'input_tokens', value: 6000 }, exclude_tools: exclude.slice() }] };
+}
+// A request whose clearing the service refused (a model or a road without the beta, as the site's Claude route that
+// passes only the betas it knows, api/lib/claude-route.js): a 400 whose words name it. The reference gives no words for
+// that, so any 400 that names the setting, its edit or its beta counts; the reply is then sent again without it.
+export const clearingRefused = (status, message) => status === 400 && /context[_ -]management|clear_tool_uses|exclude_tools/i.test(String(message || ''));
+// Cleared screenshots still count toward a request's limits, so a reply takes at most 50; without the clearing, 25.
+export const SHOTS_MAX = 50, SHOTS_UNCLEARED = 25;
+export const capText = n => `Not done: this reply has taken ${n} screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.`;

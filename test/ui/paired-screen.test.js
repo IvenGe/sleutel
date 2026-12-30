@@ -1,0 +1,409 @@
+'use strict';
+// The screen of a paired device in a chat: the model looks at it and uses its mouse and keyboard (web/app/paired/,
+// sandbox/tool.js, chat/formats, ui/steps.js; design device-control 1.7, 2.3, 4.3-4.6, 5.3, build step P5). The device is
+// a pretend Sleutel client (test/helpers/fake-device.js) that speaks the client protocol to this file's API and answers
+// screenshot and batch jobs as clients/protocol/vectors/batch.json says, with real pictures: it runs nothing. The model
+// is the mock (test/mock/server.js), which knows Claude's computer toolset (toolset_name) and refuses it, or the clearing
+// of old results, when a test asks. The sandbox next to a device is played by page.route, so no runner is used:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/paired-screen.test.js
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { stack, open, done, sleep, aheadClock } = require('./lib');
+const { fakeDevice, png } = require('../helpers/fake-device');
+
+const STATUS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'unit', 'fixtures', 'sandbox-hint-status.txt'), 'utf8'));
+let app, ui, page, clock, dir, script = null;
+const devices = [];
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-screen-'));
+  clock = aheadClock(dir);
+  app = await stack({ clientVersion: '0.4.0', clock });
+  ui = await open(app); page = ui.page;
+  await page.route('**/api/sandbox/**', route => {
+    const what = new URL(route.request().url()).pathname.split('/').pop();
+    if (what === 'status') return route.fulfill({ json: STATUS });
+    if (what === 'run') return route.fulfill({ json: { stdout: 'from the sandbox\n', stderr: '', exit: 0, ms: 5, gen: 'g1', up: 'u1', files: [] } });
+    return route.fulfill({ json: { ok: true } });
+  });
+  // Claude's list of models, with older ones that take only the screen tool (Sonnet 4.6) and one the toolset rule counts
+  // in on a guess (Opus 4.8), so that the page can pick them as a person would.
+  await page.route('**/anthropic/v1/models*', route => route.fulfill({ json: { data: ['claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-opus-4-8']
+    .map(id => ({ id, display_name: id, type: 'model', max_input_tokens: 1000000 })) } }));
+  app.model.script(req => req.stream && script ? script(req) : null);
+  await ui.sl(async () => { const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
+});
+after(async () => {
+  for (const d of devices) await d.stop().catch(() => {});
+  if (ui) await ui.close(); if (app) await app.stop(); await done();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  script = null;
+  for (const d of devices) d.answer = ANSWER;
+  if (!page) return;
+  await page.evaluate(() => { const send = document.getElementById('send'); if (send.getAttribute('aria-label') === 'Stop reply') send.click(); });
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  await ui.sl(() => { const S = window.__sl.S; S.mask.on = false; S.sandbox.on = true; S.toolsetOk = {}; window.__sl.saveSettings(); });
+});
+
+/* ---- the API and the devices ---- */
+async function api(method, route, body) {
+  const r = await fetch(`http://127.0.0.1:${app.apiPort}/api${route}`, { method, headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+async function until(fn, what, ms = 15000) {
+  for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(50); }
+}
+// A computer that lets Sleutel ask for its screen and its mouse and keyboard, as the client reports it.
+const SEEING = { terms: { commands: 'ask', screen: 'ask', input: 'ask', files: 'off' }, paused: false, locked: false, shell: 'bash', workdir: '~/Sleutel', can: ['commands', 'screen', 'input'], screen: [1920, 1080] };
+// What a device answers when the test says nothing else: a command ran, and every screen job is allowed (a standing
+// grant, so nothing is asked) with screenshots of 1456×819 (as the client fits them, design 4.4).
+const ANSWER = (job, dev) => job.act.do === 'run' ? { status: 'done', decision: 'once', output: { text: `ran ${job.act.command}\n`, exit: 0, ms: 12 } }
+  : dev.screen(job, { decide: () => ({ result: 'allow', via: 'standing' }) });
+async function paired({ name, report = SEEING } = {}) {
+  const d = fakeDevice({ url: app.url, name, os: 'linux', osText: 'Ubuntu 24.04', client: '0.4.0', can: ['commands', 'screen', 'input'], report: JSON.parse(JSON.stringify(report)) });
+  devices.push(d);
+  d.answer = ANSWER;
+  const code = (await api('POST', '/paired/code', {})).json.code;
+  assert.equal((await d.pair(code)).status, 200);
+  assert.equal((await api('POST', '/paired/confirm', { id: d.id })).status, 200);
+  d.start({ answer: (job, dev) => d.answer(job, dev), onCancel: () => ({ status: 'stopped', decision: null }) });
+  await until(async () => (await api('GET', '/paired')).json.devices.some(x => x.id === d.id && x.online), `${name} online`);
+  await ui.sl(() => window.__sl.ensureDevices({ fresh: true }));
+  return d;
+}
+
+/* ---- the page and the model ---- */
+const sent = () => app.model.requests.filter(r => r.stream);
+const told = r => { const b = r.body, s = b.system || b.instructions || (b.messages && b.messages[0] && b.messages[0].role === 'system' ? b.messages[0].content : ''); return Array.isArray(s) ? s.map(x => x.text || '').join('\n') : String(s); };
+const names = r => (r.body.tools || []).map(t => t.name || (t.function && t.function.name) || t.type);
+const reply = () => page.locator('.msg-assistant').last();
+const ended = async (ms = 60000) => {
+  await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot'), null, { timeout: ms, polling: 50 });
+  return ui.last();
+};
+const say = async text => { const n = await page.locator('.msg-assistant').count(); await ui.say(text); await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 }); };
+const ask = async (text, ms) => { await say(text); return ended(ms); };
+// The model answers in rounds: each request of the reply gets the next answer, then the mock's own rule.
+const rounds = list => { const left = list.slice(); script = req => req.results.length || left.length === list.length ? left.shift() || null : null; };
+const member = (name, input = {}) => ({ name, input, toolset: 'computer' });
+const screen = (action, more = {}) => ({ name: 'screen', input: { action, ...more } });
+const chatNow = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.current())));
+const lastSteps = async () => (await chatNow()).messages.slice(-1)[0].steps.filter(s => s.t === 'screen');
+// The tool results of a request to Claude, as blocks.
+const resultsOf = r => r.body.messages.slice(-1)[0].content.filter(b => b.type === 'tool_result');
+const newChat = async keys => {
+  await page.click('#newChat');
+  await ui.sl(list => { const sl = window.__sl; for (const k of sl.computersOf(null)) sl.switchComputer(null, k, false); for (const k of list) sl.switchComputer(null, k, true); }, keys);
+};
+const button = (name, within = page) => within.getByRole('button', { name, exact: true });
+const marked = async id => await page.locator(`#chatList [data-key="chat:${id}"] .chat-wait`).count() > 0;
+const headLine = () => reply().locator('.steps-head .step-label').evaluate(n => n.firstChild.textContent.trim());
+const stepRows = () => reply().evaluate(m => [...m.querySelectorAll('.step')].filter(s => s.classList.contains('is-screen'))
+  .map(s => ({ label: (s.querySelector('.step-row .step-label') || {}).textContent, sub: (s.querySelector('.step-row .step-sub') || {}).textContent || '' })));
+const TOOLSET = { type: 'computer_toolset_20260801', configs: { left_mouse_down: { enabled: false }, left_mouse_up: { enabled: false }, hold_key: { enabled: false } } };
+const LATER = 'Not executed: an earlier computer action in this turn failed.';
+const SHOT = png(1456, 819);
+
+let laptop, desk;
+test('Claude gets the toolset entry with the three members off, and no screen tool', async () => {
+  laptop = await paired({ name: 'Laptop' });
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  const from = sent().length;
+  await ask('say: hello');
+  const req = sent().slice(from).pop();
+  assert.deepEqual((req.body.tools || []).filter(t => t.type), [TOOLSET]);
+  assert.deepEqual(names(req), ['run_command', 'computer_toolset_20260801'], 'no tool called screen beside it');
+  assert.ok(told(req).includes('\n- You can see the screen of “Laptop” and use its mouse and keyboard with the computer tools (screenshot, clicks, typing). Screenshots are at most 1456×819 pixels; give coordinates in the pixels of the last screenshot.'), told(req));
+  // The toolset needs no beta header (claude-api shared/tool-use-concepts.md:425); the one header is the clearing's.
+  assert.equal(req.headers['anthropic-beta'], 'context-management-2025-06-27');
+});
+
+test('an older Claude model gets the screen tool and no toolset', async () => {
+  await ui.use('anthropic', 'claude-sonnet-4-6');
+  await newChat([laptop.id]);
+  const from = sent().length;
+  await ask('say: hello');
+  const req = sent().slice(from).pop();
+  assert.equal(req.body.model, 'claude-sonnet-4-6');
+  assert.deepEqual(names(req), ['run_command', 'screen']);
+  const tool = req.body.tools.find(t => t.name === 'screen');
+  assert.equal(tool.description, 'See the screen of “Laptop” (the user\'s own computer) and use its mouse and keyboard. Coordinates are pixels of the last screenshot, origin top left. Actions you ask for in one turn run in order; the user may be asked on the device first.');
+  assert.deepEqual(tool.input_schema.properties.action.enum, ['screenshot', 'zoom', 'cursor_position', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'mouse_move', 'scroll', 'type', 'key', 'wait']);
+  assert.ok(told(req).includes('and use its mouse and keyboard with the screen tool. Screenshots'), told(req));
+});
+
+test('a toolset refused with 400 is sent again with the screen tool and remembered in this browser for that model', async () => {
+  await ui.use('anthropic', 'claude-opus-4-8');
+  await newChat([laptop.id]);
+  script = req => ({ refuseToolset: true, text: 'Fine.' });
+  const from = sent().length;
+  const text = await ask('look at my screen');
+  const mine = sent().slice(from);
+  assert.equal(mine.length, 2, 'the refused request and the one sent again');
+  assert.deepEqual(names(mine[0]), ['run_command', 'computer_toolset_20260801']);
+  assert.deepEqual(names(mine[1]), ['run_command', 'screen']);
+  assert.ok(told(mine[1]).includes('with the screen tool'), 'the instructions say the tool it has now');
+  assert.match(text, /Fine\./);
+  assert.deepEqual(await ui.sl(() => window.__sl.S.toolsetOk), { 'claude-opus-4-8': false });
+  // The next reply asks with the screen tool at once, also after a reload: this browser remembers it.
+  const id = (await chatNow()).id;
+  await ui.reload();
+  await ui.sl(k => window.__sl.openChat(k), id);
+  await ui.use('anthropic', 'claude-opus-4-8');
+  assert.deepEqual(await ui.sl(() => window.__sl.S.toolsetOk), { 'claude-opus-4-8': false });
+  const next = sent().length;
+  await ask('and again');
+  assert.deepEqual(sent().slice(next).map(names), [['run_command', 'screen']]);
+  // Another model that takes the toolset still gets it (and takes it: the mock refuses nothing now).
+  script = null;
+  await ui.use('anthropic', 'claude-sonnet-5');
+  const other = sent().length;
+  await ask('say: once more');
+  assert.deepEqual(sent().slice(other).map(names), [['run_command', 'computer_toolset_20260801']]);
+});
+
+test('OpenAI gets the screen tool; DeepSeek gets neither', async () => {
+  await ui.use('openai', 'gpt-6-sol');
+  await newChat([laptop.id]);
+  let from = sent().length;
+  await ask('say: hello');
+  const gpt = sent().slice(from).pop();
+  assert.equal(gpt.format, 'chat');
+  assert.deepEqual(names(gpt), ['run_command', 'screen']);
+  assert.match(gpt.body.tools[1].function.description, /^See the screen of “Laptop” \(the user's own computer\)/);
+  await ui.use('deepseek', 'deepseek-flash');
+  from = sent().length;
+  await ask('say: hello');
+  const ds = sent().slice(from).pop();
+  assert.deepEqual(names(ds), ['run_command']);
+  assert.ok(told(ds).includes('\n- Only commands: the model of this chat cannot see pictures, so the screen is not used.\n'), told(ds));
+  assert.doesNotMatch(told(ds), /You can see the screen/);
+  // The Computer menu says it on the device's line.
+  await page.click('#attach');
+  await page.locator('.menu button', { hasText: 'Computer' }).first().click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.menu button')].some(b => /^Laptop/.test(b.innerText)), null, { polling: 50 });
+  const line = await page.locator('.menu button').filter({ hasText: /^Laptop/ }).first().innerText();
+  assert.match(line, /Your Linux computer · online · commands, screen and mouse ask on the device · screen not used: this model cannot see pictures$/);
+  await page.keyboard.press('Escape');
+});
+
+test('a screenshot: the step shows the picture, and after a reload says it was not kept; nothing of it is in the stored chat', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  rounds([{ tools: [member('screenshot')] }, { text: 'I see your desktop.' }]);
+  const from = sent().length, jobs = laptop.jobs.length;
+  await ask('what is on my screen?');
+  const [job] = laptop.jobs.slice(jobs);
+  assert.deepEqual([job.act, job.from, job.to], [{ do: 'screenshot' }, 'model', 'Anthropic']);
+  // The model got the picture inside the result, with its words, as a call of the toolset.
+  const [result] = resultsOf(sent().slice(from)[1]);
+  assert.deepEqual(result, { type: 'tool_result', tool_use_id: result.tool_use_id, toolset_name: 'computer',
+    content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: SHOT } }, { type: 'text', text: 'Screenshot of “Laptop”, 1456×819.' }], cache_control: { type: 'ephemeral' } });
+  // The step shows it while the page is open, and says it is not kept.
+  assert.deepEqual(await stepRows(), [{ label: 'Looked at the screen of “Laptop”', sub: '' }]);
+  const shown = await reply().locator('.step.is-screen img').getAttribute('src');
+  assert.equal(shown, 'data:image/png;base64,' + SHOT);
+  assert.equal(await reply().locator('.step.is-screen .screen-note').textContent(), 'Not kept: this picture is not saved in the chat.');
+  // Nothing of the picture is in the chat as kept, here or on the server.
+  const chat = await chatNow();
+  assert.ok(!JSON.stringify(chat).includes(SHOT.slice(0, 200)), 'the stored chat holds no picture');
+  const [st] = chat.messages.slice(-1)[0].steps;
+  assert.deepEqual([st.t, st.act, st.computer, st.computerName, st.px, st.done], ['screen', 'screenshot', laptop.id, 'Laptop', [1456, 819], true]);
+  await ui.sl(async () => { await window.__sl.sync.push(); });
+  const onServer = [];
+  const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else onServer.push(fs.readFileSync(f, 'latin1')); } };
+  walk(app.dataDir);
+  assert.ok(onServer.some(t => t.includes('Looked at the screen of')), 'the chat went to the server');
+  assert.ok(!onServer.some(t => t.includes(SHOT.slice(0, 200))), 'and no picture with it');
+  // After a reload the step says that the picture was not kept.
+  await ui.reload();
+  await ui.sl(id => window.__sl.openChat(id), chat.id);
+  await page.waitForFunction(() => document.querySelectorAll('.msg-assistant .step.is-screen').length > 0, null, { polling: 50 });
+  assert.deepEqual(await stepRows(), [{ label: 'Looked at the screen of “Laptop” (1456×819); the picture was not kept.', sub: '' }]);
+  assert.equal(await reply().locator('.step.is-screen img').count(), 0);
+});
+
+test('under the mask: Send, Don\'t send and Send all screenshots of this reply', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  await ui.sl(() => { const sl = window.__sl; sl.S.mask.on = true; sl.saveSettings(); sl.renderModes(); });
+  rounds([{ tools: [member('screenshot')] }, { tools: [member('screenshot')] }, { tools: [member('screenshot'), member('screenshot')] }, { text: 'Done looking.' }]);
+  const from = sent().length;
+  await say('look three times');
+  const held = () => reply().locator('.screen-hold').last();
+  const question = async () => {
+    await held().waitFor({ timeout: 15000 });
+    return held().innerText();
+  };
+  assert.match(await question(), /^Send this screenshot to Anthropic\? The privacy mask cannot hide what is in a picture\./);
+  const chat = await chatNow();
+  assert.ok(await marked(chat.id), 'the chat waits for your OK in the list');
+  assert.equal(await held().locator('..').locator('img').count(), 1, 'the question shows the picture it is about');
+  await button('Send', held()).click();
+  await question();
+  await button('Don\'t send', held()).click();
+  await question();
+  await button('Send all screenshots of this reply', held()).click();
+  await ended();
+  const mine = sent().slice(from);
+  assert.equal(mine.length, 4);
+  // Sent: the picture. Not sent: the words that say why, which are no error. Send all: both of the next round, unasked.
+  assert.deepEqual(resultsOf(mine[1])[0].content.map(b => b.type), ['image', 'text']);
+  const kept = resultsOf(mine[2])[0];
+  assert.equal(kept.content, '[The screenshot was not sent: the privacy mask is on, and the user chose not to send pictures of their screen. Ask them, or work with commands.]');
+  assert.equal(kept.is_error, undefined);
+  assert.deepEqual(resultsOf(mine[3]).map(r => r.content.map(b => b.type)), [['image', 'text'], ['image', 'text']]);
+  assert.equal(await reply().locator('.screen-hold').count(), 0);
+  assert.ok(!await marked(chat.id));
+  const notes = await reply().locator('.step.is-screen .cmd-note').allTextContents();
+  assert.deepEqual(notes, ['Not sent to Anthropic: you chose not to send it']);
+});
+
+test('one question on the device per batch; a No ends the batch with the exact texts', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  let open; const gate = new Promise(r => { open = r; });
+  // The click is allowed without asking; the typing asks, and the one question covers the typing, the key and the screenshot.
+  laptop.answer = (job, dev) => dev.screen(job, { decide: (s, i) => (i === 0 ? { result: 'allow', via: 'standing' } : { result: 'ask' }), answer: 'no', gate });
+  rounds([{ tools: [member('left_click', { coordinate: [412, 300] }), member('type', { text: 'hello world' }), member('key', { text: 'Return' }), member('screenshot')] }, { text: 'You said no.' }]);
+  const from = sent().length, jobs = laptop.jobs.length, questions = laptop.questions.length;
+  await say('type hello');
+  await page.waitForFunction(() => /Asking on “Laptop”…/.test((document.querySelector('.msg-assistant:last-of-type .steps-head') || {}).textContent || ''), null, { timeout: 15000, polling: 50 });
+  assert.ok(await marked((await chatNow()).id), 'the chat waits for your OK in the list');
+  open();
+  await ended();
+  const mine = laptop.jobs.slice(jobs);
+  assert.equal(mine.length, 1, 'one job for the four actions');
+  assert.deepEqual(mine[0].act, { do: 'batch', steps: [{ action: 'left_click', coordinate: [412, 300] }, { action: 'type', text: 'hello world' }, { action: 'key', text: 'Return' }, { action: 'screenshot' }] });
+  assert.deepEqual(laptop.questions.slice(questions), [{ job: mine[0].id, steps: [1, 2, 3] }], 'one question on the device');
+  const results = resultsOf(sent().slice(from)[1]);
+  assert.deepEqual(results.map(r => [r.content, !!r.is_error, r.toolset_name]), [['OK', false, 'computer'],
+    ['The user did not allow this on the device “Laptop”. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.', true, 'computer'],
+    [LATER, true, 'computer'], [LATER, true, 'computer']]);
+  assert.deepEqual(await stepRows(), [{ label: 'Clicked on “Laptop”', sub: 'at 412, 300' }, { label: 'Not allowed on “Laptop”', sub: '11 characters' },
+    { label: 'Not done on “Laptop”', sub: 'Return' }, { label: 'Not done on “Laptop”', sub: '' }]);
+  // The typed text is in the job, never in what the chat keeps.
+  assert.ok(!JSON.stringify(await chatNow()).includes('hello world'));
+  // The neutral tool says it in its own words.
+  await ui.use('anthropic', 'claude-sonnet-4-6');
+  laptop.answer = (job, dev) => dev.screen(job, { decide: (s, i) => (i === 0 ? { result: 'allow', via: 'standing' } : { result: 'ask' }), answer: 'no' });
+  rounds([{ tools: [screen('left_click', { coordinate: [1, 2] }), screen('type', { text: 'abc' }), screen('key', { text: 'Return' })] }, { text: 'No then.' }]);
+  const again = sent().length;
+  await ask('type abc');
+  assert.deepEqual(sent().slice(again)[1].results, ['Done.', 'The user did not allow this on the device “Laptop”. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.',
+    'Not done: an earlier action in this turn was not allowed.']);
+});
+
+test('a changed app stops the batch with its text, and the model is told to take a new screenshot', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = (job, dev) => dev.screen(job, { decide: (s, i) => (i === 1 ? { result: 'refuse', reason: 'changed' } : { result: 'ask' }), answer: 'once', texts: { 1: 'Terminal' } });
+  rounds([{ tools: [member('type', { text: 'ls' }), member('key', { text: 'Return' }), member('screenshot')] }, { text: 'The screen changed.' }]);
+  const from = sent().length;
+  await ask('list the files');
+  const req = sent().slice(from)[1];
+  assert.deepEqual(resultsOf(req).map(r => [r.content, !!r.is_error]), [['OK', false],
+    ['Stopped before step 2: the app in front on “Laptop” is now “Terminal”, not the one the user allowed. Take a new screenshot; the next actions ask again.', true], [LATER, true]]);
+  assert.deepEqual((await stepRows()).map(r => r.label), ['Typed on “Laptop”', 'The screen changed on “Laptop”', 'Not done on “Laptop”']);
+  assert.ok(told(req).includes('When the device says the screen changed, take a new screenshot before you go on.'));
+});
+
+test('one screen per reply: the other device is commands only, in the text and the menu', async () => {
+  desk = await paired({ name: 'Desk' });
+  await ui.use('anthropic', 'claude-sonnet-5');
+  // Desk first, Laptop last: Laptop is the main computer, and its screen is the one offered.
+  await newChat(['', desk.id, laptop.id]);
+  rounds([{ tools: [member('screenshot')] }, { text: 'Seen.' }]);
+  const from = sent().length, onDesk = desk.jobs.length, onLaptop = laptop.jobs.length;
+  await ask('look');
+  const req = sent().slice(from)[0], hint = told(req);
+  assert.deepEqual((req.body.tools || []).filter(t => t.type), [TOOLSET], 'one toolset entry, for one screen');
+  const section = name => hint.slice(hint.indexOf(`## Device “${name}”`)).split('\n## ')[0];
+  assert.match(section('Laptop'), /\n- You can see the screen of “Laptop” and use its mouse and keyboard with the computer tools/);
+  assert.match(section('Desk'), /\n- Only commands: the screen of this device is not used in this reply\./);
+  assert.doesNotMatch(section('Desk'), /You can see the screen/);
+  assert.deepEqual([desk.jobs.length - onDesk, laptop.jobs.length - onLaptop], [0, 1], 'the screenshot was taken on Laptop');
+  // The menu says it on Desk's line, and nothing of it on Laptop's.
+  await page.click('#attach');
+  await page.locator('.menu button', { hasText: 'Computer' }).first().click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.menu button')].some(b => /^Desk/.test(b.innerText)), null, { polling: 50 });
+  const lineOf = async n => (await page.locator('.menu button').filter({ hasText: new RegExp('^' + n) }).first().innerText()).replace(/\s*\n\s*/g, ' | ');
+  assert.equal(await lineOf('Desk'), 'Desk | Your Linux computer · online · commands, screen and mouse ask on the device · only commands: the screen of “Laptop” is used');
+  assert.equal(await lineOf('Laptop'), 'Laptop | Your Linux computer · online · commands, screen and mouse ask on the device');
+  await page.keyboard.press('Escape');
+});
+
+test('the Anthropic request carries the beta header context-management-2025-06-27 and the clearing setting of §4.3, with run_command excluded; a refusal of it falls back to the cap', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  let from = sent().length;
+  await ask('say: hello');
+  const req = sent().slice(from).pop();
+  assert.equal(req.headers['anthropic-beta'], 'context-management-2025-06-27');
+  assert.deepEqual(req.body.context_management, { edits: [{ type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 40000 }, keep: { type: 'tool_uses', value: 8 },
+    clear_at_least: { type: 'input_tokens', value: 6000 }, exclude_tools: ['run_command'] }] });
+  // Refused (as a route that leaves the beta header out would make it): sent again without it, and at most 25 screenshots.
+  laptop.answer = (job, dev) => dev.screen(job, { decide: () => ({ result: 'allow', via: 'standing' }), size: [64, 36] });
+  const five = Array.from({ length: 5 }, () => member('screenshot'));
+  const answers = [...Array.from({ length: 5 }, () => ({ tools: five })), { tools: [member('screenshot')] }, { text: 'Enough.' }];
+  script = req => req.body.context_management ? { refuseClearing: true } : (req.results.length || answers.length === 7 ? answers.shift() || null : null);
+  from = sent().length;
+  await ask('look a lot', 120000);
+  const mine = sent().slice(from);
+  assert.ok(mine[0].body.context_management, 'the first request had it');
+  assert.ok(mine.slice(1).every(r => !r.body.context_management && !r.headers['anthropic-beta']), 'every request after the refusal goes without it');
+  assert.deepEqual(mine[mine.length - 1].results, ['Not done: this reply has taken 25 screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.']);
+});
+
+test('a reply may take at most 50 screenshots, then the cap\'s text', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = (job, dev) => dev.screen(job, { decide: () => ({ result: 'allow', via: 'standing' }), size: [64, 36] });
+  const ten = Array.from({ length: 10 }, () => member('screenshot'));
+  rounds([...Array.from({ length: 5 }, () => ({ tools: ten })), { tools: [member('screenshot'), member('left_click', { coordinate: [1, 1] })] }, { text: 'Enough.' }]);
+  const from = sent().length, jobs = laptop.jobs.length;
+  await ask('look fifty times', 120000);
+  const mine = sent().slice(from);
+  assert.equal(mine.length, 7);
+  const shots = laptop.jobs.slice(jobs).flatMap(j => j.act.do === 'screenshot' ? [j] : j.act.steps.filter(s => s.action === 'screenshot'));
+  assert.equal(shots.length, 50, 'the device took 50');
+  assert.deepEqual(resultsOf(mine[6]).map(r => [r.content, !!r.is_error]), [
+    ['Not done: this reply has taken 50 screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.', true], [LATER, true]]);
+  assert.equal(laptop.jobs.length - jobs, 5, 'the click after the refused screenshot was not sent either');
+});
+
+test('a reply with a screen may take 80 rounds', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  // A held button is refused in the page (paired/actions.js), so these rounds cost no job on the device.
+  script = () => ({ tools: [member('left_mouse_down')] });
+  const from = sent().length, jobs = laptop.jobs.length;
+  await ask('keep going', 180000);
+  const mine = sent().slice(from);
+  assert.equal(mine.length, 82);
+  assert.deepEqual(mine[80].results, ['Not done: Sleutel does not hold a button or a key between actions. Use left_click_drag to drag, and keys joined with + (ctrl+s) for a combination.']);
+  assert.deepEqual(mine[81].results, ['Not run: the limit of 80 rounds of commands and screen actions for one reply was reached. Give your answer now with what you have.']);
+  assert.equal(laptop.jobs.length, jobs);
+});
+
+test('the screen step\'s head is not marked as a discussion', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  let open; const gate = new Promise(r => { open = r; });
+  laptop.answer = (job, dev) => dev.screen(job, { decide: () => ({ result: 'ask' }), answer: 'once', gate });
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] })] }, { text: 'Clicked.' }]);
+  await say('click');
+  await page.waitForFunction(() => /Asking on “Laptop”…/.test((document.querySelector('.msg-assistant:last-of-type .steps-head') || {}).textContent || ''), null, { timeout: 15000, polling: 50 });
+  const head = reply().locator('.steps-head');
+  assert.equal(await head.evaluate(h => h.classList.contains('is-discussion')), false, 'while the device asks');
+  assert.equal(await reply().locator('.step-stop').count(), 0, 'no Stop of a discussion beside the line');
+  open();
+  await ended();
+  assert.equal(await head.evaluate(h => h.classList.contains('is-discussion') || h.hasAttribute('aria-label')), false, 'once it is done');
+  assert.equal(await headLine(), 'Used the screen of “Laptop” once');
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

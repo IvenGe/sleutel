@@ -39,7 +39,7 @@ import { startCompare } from '../features/compare.js';
 import { addSpend, askBudget, overBudget } from '../features/costs.js';
 import { longPrompt } from '../core/prices.js';
 import { sandboxReady } from '../sandbox/api.js';
-import { devicesRead, filesGoTo, fitRequest, mergeSaid, noteOf, SANDBOX_MAX_ROUNDS, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
+import { devicesRead, filesGoTo, fitRequest, mergeSaid, noteOf, roundsFor, sandboxCalls, sandboxHint, sandboxOffer } from '../sandbox/tool.js';
 import { openKeyFor } from '../ui/settings.js';
 
 // What a message without a model says: where the models of that service come from, and where its connection is checked.
@@ -286,7 +286,7 @@ export async function runAssistant(chat, opts = {}) {
     // The files are on the computer only when a sandbox is switched on: a paired device gets none (sandbox/tool.js). The
     // offer of the reply is asked first, so that a sandbox that is back after the server said it had none takes them
     // whole, and one that does not answer now takes none (sandbox/tool.js filesGoTo).
-    const offer = computer ? await sandboxOffer(chat, prov) : null;
+    const offer = computer ? await sandboxOffer(chat, prov, model) : null;
     const filesThere = computer && filesGoTo(chat, offer);
     let fitSize = 0, fitSt = null, fitSaid = null;
     const fitSay = said => { if (!fitSt) fitSt = step({ t: 'route', label: 'Made smaller to send it in one request', reason: '' }); fitSaid = mergeSaid(fitSaid, said); fitSt.reason = noteOf(fitSaid); fitSt.done = true; queue(); };
@@ -343,7 +343,10 @@ export async function runAssistant(chat, opts = {}) {
     // From here the request format of the service does the talking (chat/formats): it writes the requests of every
     // round of this reply, reads what comes back and reports it to "reply".
     const effort = routed ? capEffort(S.effort, level) : S.effort;      // a reply the local model writes keeps level 3, which caps nothing
-    const tools = offer ? offer.tools : [];             // the offer says which tools go (sandbox/tool.js offerNow)
+    let tools = offer ? offer.tools : [];               // the offer says which tools go (sandbox/tool.js offerNow)
+    // A reply with the screen of a paired device clears old tool results at the service (Claude: sandbox/tool.js
+    // offer.clearing); the other formats leave out what they do not know.
+    let clear = offer && offer.clearing ? offer.clearing() : null;
     // The tokens of the reply so far: in, out, and what of the input was read from a cache and written to it (cr, cw),
     // kept only when there was any. On a model that costs more for a long prompt, the prompt of the largest request is
     // kept as top when it was that long (core/prices.js longPrompt): in grows by the prompt of each request.
@@ -383,7 +386,7 @@ export async function runAssistant(chat, opts = {}) {
     const since = askedAt.has(chat.id) ? Date.now() - askedAt.get(chat.id) : Infinity;
     const startWire = () => format.start({ provider: PROVIDERS[prov], base: baseOf(prov), headers: headers(prov, keyOf(prov)), model, messages: sendChat.messages,
       // What the model received is noted for the panel of what the chat hides (features/mask.js openMaskPanel), as sent.
-      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, turn, since, searches, connectors, tools, maxTokens: S.maxTokens, reply });
+      mask: part => { if (maskOn(chat, prov)) noteSent(chat, sys); return maskMessages(chat, prov, part); }, unmask: t => unmaskText(chat, t), system: sys, turn, since, searches, connectors, tools, clear, maxTokens: S.maxTokens, reply });
     let wire = startWire();
     // Not every model knows every effort level. Try the full request first, then simpler ones, and remember what worked.
     let tries = wire.variants(effort);
@@ -405,6 +408,14 @@ export async function runAssistant(chat, opts = {}) {
         if (res.ok) { askedAt.set(chat.id, Date.now()); return res; }
         const said = res.status === 400 ? await res.clone().json().catch(() => null) : null;
         const err = await apiError(res, prov);
+        // A first request refused for what the screen of a paired device added (Claude's computer toolset, or the clearing
+        // of old results) goes again without it (sandbox/tool.js offer.refusedBy): a wrong guess costs one request.
+        const fell = firstRound && offer && offer.refusedBy ? offer.refusedBy(res.status, err.message, model) : null;
+        if (fell) {
+          if (fell.hint) sys = sys.split(fell.hint[0]).join(fell.hint[1]);
+          tools = offer.tools; clear = offer.clearing();
+          dog.poke(); wire = startWire(); tries = wire.variants(effort); vi = Math.min(vi, tries.length - 1); vi--; continue;
+        }
         // Too large for the service, or for a site on the way that takes less: made smaller again, to half of what went,
         // before the reply starts. When nothing more can be left out, the error stands.
         if (err.status === 413 && firstRound && fitSize > 2e4) {
@@ -505,13 +516,13 @@ export async function runAssistant(chat, opts = {}) {
       const calls = tools.length ? wire.calls() : [];
       if (calls.length) {
         toolRounds++;
-        const limit = toolRounds > SANDBOX_MAX_ROUNDS;
+        const most = roundsFor(offer), limit = toolRounds > most;
         const results = await sandboxCalls(chat, prov, calls, offer, controller.signal, queue, msg, { limit });
         wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
         delete msg.stopReason; drops = busy = 0;
         if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
         keepSoFar(chat);
-        if (limit && toolRounds > SANDBOX_MAX_ROUNDS + 1) break;
+        if (limit && toolRounds > most + 1) break;
         continue;
       }
       // A long search turn can pause; hand the work so far back and let the model continue.

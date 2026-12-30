@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, leaveOutOld, parseArgs, pictureParts, pretty, resultText, same, SHOT_LEFT_OUT, showCommand, withTurn } from './shared.js';
+import { commandStep, dataUrl, isScreenName, joinTurns, leaveOutOld, parseArgs, pictureParts, pretty, resultText, same, SHOT_LEFT_OUT, showCommand, stepFor, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the parts of both in their order.
 const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
@@ -56,7 +56,7 @@ function start(ctx) {
         if (it.type === 'mcp_call') { st.input = pretty(it.arguments); st.output = String(it.output || '').slice(0, 4000); st.error = it.error ? 'error' : ''; }
         st.done = true; reply.repaint();
       }
-      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.step(commandStep()); reply.repaint(); }
+      else if (t === 'response.output_item.added' && ev.item && ev.item.type === 'function_call') { byId[ev.item.id] = reply.step(stepFor(ev.item.name)); reply.repaint(); }
       else if (t === 'response.output_item.done' && ev.item && ev.item.type === 'function_call') wanted.push({ call_id: ev.item.call_id, name: ev.item.name, arguments: ev.item.arguments || '{}', st: byId[ev.item.id] });
       else if (t === 'response.output_text.annotation.added') { if (ev.annotation && ev.annotation.type === 'url_citation') reply.source(ev.annotation); }
       else if (t === 'response.completed' || t === 'response.incomplete') {
@@ -72,7 +72,8 @@ function start(ctx) {
     // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
     calls: () => wanted.map(f => {
       const input = parseArgs(f.arguments);
-      if (f.st) showCommand(f.st, input, ctx.unmask); else f.st = reply.step(commandStep());
+      if (!f.st) f.st = reply.step(isScreenName(f.name) ? stepFor(f.name) : commandStep());
+      else if (f.st.t === 'cmd') showCommand(f.st, input, ctx.unmask);
       return { id: f.call_id, name: f.name, input, st: f.st };
     }),
     answer(calls, results, text) {

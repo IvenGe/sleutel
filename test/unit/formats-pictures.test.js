@@ -153,3 +153,51 @@ test('chat formats: pictures older than the newest 3 become a text', async () =>
   const kept = claude.first().messages.filter(m => m.role === 'user').slice(1).map(m => m.content[0].content[0].source.data);
   same(kept, [1, 2, 3, 4, 5].map(n => PNG(n).data));
 });
+
+// What step a call of the screen gets (design device-control 4.4, stepFor): a member of Claude's computer toolset, or the
+// screen tool, is a step of the screen (t: 'screen'), a run_command one of a command, in each format. Chat Completions
+// learns the name in pieces, so its step is one of the screen once the name is whole.
+test('a call of the screen is a screen step in every format; run_command stays a command step', async () => {
+  const { FORMATS, PROVIDERS, stepFor } = await loadAll();
+  same(stepFor('run_command'), { t: 'cmd', command: '' });
+  same(stepFor('screenshot', 'computer'), { t: 'screen', act: 'screenshot' });
+  same(stepFor('screen'), { t: 'screen', act: '' });
+  const a = began(FORMATS.anthropic, PROVIDERS.anthropic);
+  feed(a.wire, A.start(), member(0, 'toolu_1', 'left_click', '{"coordinate":[1,2]}'), A.block(1, { type: 'tool_use', id: 'toolu_2', name: 'run_command', input: {} }, A.json('{"command":"ls"}')),
+    A.block(2, { type: 'tool_use', id: 'toolu_3', name: 'screen', input: {} }, A.json('{"action":"screenshot"}')), A.end('tool_use', 9));
+  same(a.seen.steps.map(s => [s.t, s.act, s.command]), [['screen', 'left_click', undefined], ['cmd', undefined, 'ls'], ['screen', '', undefined]]);
+  const c = began(FORMATS.chat, PROVIDERS.openai);
+  feed(c.wire, C.d({ tool_calls: [C.call(0, 'call_1', 'scr', '')] }), C.d({ tool_calls: [C.call(0, null, 'een', '{"action":"screenshot"}')] }),
+    C.d({ tool_calls: [C.call(1, 'call_2', 'run_command', '{"command":"ls"}')] }), C.d({}, 'tool_calls'));
+  c.wire.calls();
+  same(c.seen.steps.map(s => [s.t, s.command]), [['screen', undefined], ['cmd', 'ls']]);
+  const r = began(FORMATS.responses, PROVIDERS.openai, { searches: 1 });
+  feed(r.wire, R.added({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'screen', arguments: '' }),
+    R.done({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'screen', arguments: '{"action":"screenshot"}' }), R.completed(10, 3));
+  r.wire.calls();
+  same(r.seen.steps.map(s => [s.t, s.command]), [['screen', undefined]]);
+});
+
+// Claude's computer toolset is one tools entry with a type and no name (claude-api shared/tool-use-concepts.md:425),
+// which goes as it is; and a reply that offers the screen clears old tool results at Anthropic (§4.3: beta
+// context-management-2025-06-27 with clear_tool_uses_20250919, tool-use-concepts.md:451), which the format sends when it
+// is handed the setting (ctx.clear). Without it, and with connectors, the request is what it was.
+test('Anthropic: the toolset entry goes as it is, and the clearing setting with its beta header', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const TOOLSET = { type: 'computer_toolset_20260801', configs: { left_mouse_down: { enabled: false }, left_mouse_up: { enabled: false }, hold_key: { enabled: false } } };
+  const CLEAR = { edits: [{ type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 40000 }, keep: { type: 'tool_uses', value: 8 }, clear_at_least: { type: 'input_tokens', value: 6000 }, exclude_tools: ['run_command'] }] };
+  const { wire, first } = began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN, TOOLSET], clear: CLEAR });
+  const body = first();
+  same(body.tools, [{ name: 'run_command', description: 'Runs a command.', input_schema: RUN.parameters }, TOOLSET]);
+  same(body.context_management, CLEAR);
+  same(Object.keys(body), ['model', 'stream', 'tools', 'context_management', 'thinking', 'output_config', 'max_tokens', 'messages']);
+  same(wire.headers, { ...HEADERS, 'anthropic-beta': 'context-management-2025-06-27' });
+  // With connectors as well (a reply with a device has none, but the format does not know that): both betas.
+  const both = began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN], clear: CLEAR, connectors: [{ name: 'notes', url: 'https://notes.test/mcp' }] });
+  same(both.wire.headers['anthropic-beta'], 'mcp-client-2025-11-20,context-management-2025-06-27');
+  // Without the setting: no field and no header, as before.
+  const plain = began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN] });
+  assert.equal('context_management' in plain.first(), false);
+  same(plain.wire.headers, HEADERS);
+  same(began(FORMATS.anthropic, PROVIDERS.anthropic, { tools: [RUN], connectors: [{ name: 'notes', url: 'https://notes.test/mcp' }] }).wire.headers, { ...HEADERS, 'anthropic-beta': 'mcp-client-2025-11-20' });
+});

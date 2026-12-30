@@ -6,6 +6,14 @@ export const pretty = v => { try { return JSON.stringify(typeof v === 'string' ?
 export const parseArgs = text => { let input = {}; try { input = JSON.parse(text || '{}'); } catch {} return input; };
 // A call of a tool that the page runs is shown as a command, with the private values the mask took out put back.
 export const commandStep = () => ({ t: 'cmd', command: '' });
+// A call of the screen of a paired device is a step of the screen (design device-control 4.4; ui/steps.js draws it): a
+// member of Claude's computer toolset (its block says toolset_name), named by its action, or the neutral screen tool,
+// whose action is in its input (sandbox/tool.js fills it in); any other call is a command, as before.
+export const isScreenName = (name, toolset) => !!toolset || name === 'screen' || name === 'screen_text';
+export const stepFor = (name, toolset) => isScreenName(name, toolset) ? { t: 'screen', act: toolset ? String(name || '') : '' } : commandStep();
+// A step made as a command before the name of its call was whole (Chat Completions sends it in pieces) becomes one of the
+// screen once it is.
+export const asScreenStep = st => { if (st && st.t === 'cmd') { st.t = 'screen'; st.act = ''; delete st.command; } return st; };
 export const showCommand = (st, input, unmask) => { st.command = unmask(String(input.command || '')); };
 export const dataUrl = source => `data:${source.media_type};base64,${source.data}`;
 

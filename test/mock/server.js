@@ -40,8 +40,13 @@
 //
 // A test can take over with script(fn): fn gets every request ({ provider, format, path, body, stream, headers, said,
 // results, tools, web }; format is 'anthropic', 'chat' or 'responses')
-// and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input }],
-// error: { status, message, type, code }, usage: { in, out }, hang, pace, tooLong }. An error's type and code go in the
+// and may return an answer: { text, slow, think, search: { query, results: [{ url, title }] }, tools: [{ name, input, toolset }],
+// error: { status, message, type, code }, usage: { in, out }, hang, pace, tooLong, refuseToolset, refuseClearing }. A tool
+// with toolset is a call of a member of Claude's computer toolset: its block carries toolset_name (the member is the
+// name, as claude-api shared/tool-use-concepts.md says). refuseToolset answers a request that offers the toolset
+// (computer_toolset_20260801) with the API's 400 for a tool type a model does not take, and the rest of the answer to
+// one that does not; refuseClearing does the same for a request that asks to clear old tool results (context_management),
+// as the API does without its beta header. An error's type and code go in the
 // body as each kind of service writes them (Anthropic: error.type; the others: error.type and error.code). tooLong
 // refuses the request as longer than the model's context window, in the words and the form of its kind (Anthropic: 400
 // invalid_request_error "prompt is too long: <n> tokens > <window> maximum"; OpenAI and the chat-completions kinds: 400
@@ -121,7 +126,8 @@ const FORMATS = {
     read(body) {
       const msgs = body.messages || [], last = msgs[msgs.length - 1] || {}, blocks = Array.isArray(last.content) ? last.content : [];
       return { said: lastText(last.content), results: blocks.filter(b => b.type === 'tool_result').map(b => textOf(b.content)),
-        tools: (body.tools || []).map(t => t.name).filter(Boolean), web: (body.tools || []).some(t => /^web_search/.test(t.type || '')) };
+        tools: (body.tools || []).map(t => t.name).filter(Boolean), web: (body.tools || []).some(t => /^web_search/.test(t.type || '')),
+        toolset: (body.tools || []).some(t => t && t.type === 'computer_toolset_20260801') };
     },
     fail: (res, e) => json(res, e.status, { type: 'error', error: { type: e.type || (e.status === 429 ? 'rate_limit_error' : e.status === 529 ? 'overloaded_error' : 'api_error'), message: e.message } }, busy(e)),
     tooLong: (res, n, most) => json(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: `prompt is too long: ${n} tokens > ${most} maximum` } }),
@@ -147,7 +153,7 @@ const FORMATS = {
         if (a.search) a.search.results.forEach(r => ev({ type: 'content_block_delta', index: i, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: r.url, title: r.title, cited_text: r.title } } }));
         ev({ type: 'content_block_stop', index: i }); i++;
       }
-      (a.tools || []).forEach(t => block({ type: 'tool_use', id: 'toolu_' + (++state.n), name: t.name, input: {} }, [{ type: 'input_json_delta', partial_json: JSON.stringify(t.input) }]));
+      (a.tools || []).forEach(t => block({ type: 'tool_use', id: 'toolu_' + (++state.n), name: t.name, input: {}, ...(t.toolset ? { toolset_name: t.toolset } : {}) }, [{ type: 'input_json_delta', partial_json: JSON.stringify(t.input) }]));
       ev({ type: 'message_delta', delta: { stop_reason: a.tools ? 'tool_use' : 'end_turn' }, usage: { output_tokens: u.out } });
       ev({ type: 'message_stop' }); res.end();
     },
@@ -250,7 +256,12 @@ async function model(req, res, to, state, log) {
   if (log && body.stream) fs.writeFileSync(log, JSON.stringify(body, null, 1));
   const seen = { provider: to.provider, format: to.what, path: req.url, body, stream: !!body.stream, headers: req.headers, ...format.read(body) };
   state.requests.push(seen);
-  const a = decide(seen, state);
+  let a = decide(seen, state);
+  // A model that does not take the toolset, or a request without the beta header of the clearing, in the API's words
+  // (claude-api shared/error-codes.md:134, :200: "'<model>' does not support tool types: <type>.").
+  if (a.refuseToolset && seen.toolset) return format.fail(res, { status: 400, type: 'invalid_request_error', message: `'${body.model}' does not support tool types: computer_toolset_20260801.` });
+  if (a.refuseClearing && body.context_management) return format.fail(res, { status: 400, type: 'invalid_request_error', message: 'context_management: Extra inputs are not permitted' });
+  if (a.refuseToolset || a.refuseClearing) { const { refuseToolset, refuseClearing, ...rest } = a; a = Object.keys(rest).length ? rest : decide({ ...seen }, { ...state, script: null }); }
   if (a.error) return format.fail(res, a.error);
   if (a.tooLong) { const most = windowOf(to.provider, body.model); return format.tooLong(res, tooLongTokens(a, body, most), most); }
   if (!body.stream) return format.whole(res, body, a);

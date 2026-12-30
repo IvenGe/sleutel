@@ -14,13 +14,17 @@ import { openEditor } from '../ui/editor.js';
 import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForNames, unmaskText } from '../features/mask.js';
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
-import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
+import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, screenOf, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
 import { PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, cleanHost, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, HOST_RULE, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
-import { offerText } from '../paired/hint.js';
+import { offerText, SCREEN_TOOLS } from '../paired/hint.js';
 import { deviceById, deviceName, deviceState, ensureDevices, isDeviceKey } from '../paired/registry.js';
-import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, tainted } from '../paired/run.js';
+import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, screenOutcomes, SHOT_WORDS, tainted } from '../paired/run.js';
+import { batchesOf, capText, clearingFor, clearingRefused, describe, isScreenCall, jobOf, LATER, normalize, outside, screenTool, SHOTS_MAX, SHOTS_UNCLEARED, showsScreen, TOOLSET,
+  toolsetFor, toolsetRefused } from '../paired/actions.js';
+import { saveSettings } from '../core/save.js';
+import { pictureFits, seesPictures } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, untilText } from '../paired/words.js';
 import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
@@ -30,6 +34,9 @@ import { placeLine, replacedLine } from './words.js';
 export { FIT, fitRequest, mergeSaid, noteOf } from './fit.js';            // send.js makes a message that is too large fit with it
 
 export const SANDBOX_MAX_ROUNDS = 30;
+// A reply that offers the screen of a paired device takes more rounds (design device-control 4.3): a look, a click, a
+// look again, each a round of its own.
+export const SCREEN_MAX_ROUNDS = 80;
 // What the model is told (sandbox/hint.js), from what this page knows: the environments of the computers, what the
 // server offers, the sandbox secrets of each environment and the privacy mask.
 export { RUN_TOOL } from './hint.js';
@@ -61,18 +68,65 @@ function usedName(chat, k) {
 // While the server has no sandbox, or its sandbox does not answer (down: sandbox/api.js sbxDown, unless sandboxOffer
 // knows better), no sandbox is offered: the model would only try commands that cannot run. offerOf keeps Default and
 // falls back to the last computer whatever it is told, so they are left out after it; a paired device still works.
-function offerNow(chat, prov, masking, down = sbxDown) {
+// The screen of a reply (design device-control 1.4, 4.4, 4.5): of its computers, the one device whose screen and mouse it
+// offers (core/computers.js screenOf: the main computer when it is a device that shows its screen, else the last one
+// switched on that does), when the model of the reply sees pictures (chat/vision.js); screens: every device of the reply
+// that shows its screen (the others of them are commands only); toolset: Claude's computer toolset entry for a model that
+// takes it (paired/actions.js toolsetFor, less the models this browser saw refuse it), else null and the screen tool.
+// model: the model of the reply, as an id; for a catalog service the page's entry of it says whether it sees pictures.
+export function screenPlan(keys, prov, model) {
+  const entry = ((S.models && S.models[prov]) || []).find(m => m && m.id === model) || model;
+  const sees = seesPictures(prov, entry, PROVIDERS[prov]);
+  const shows = k => isDevice(k) && deviceState(k) === 'paired' && showsScreen(deviceById(k));
+  const screens = (keys || []).filter(shows), key = sees ? screenOf(keys, k => (isDevice(k) ? { net: 'device', screen: shows(k) } : null)) : null;
+  return { key, sees, screens, toolset: key ? toolsetFor(prov, model, PROVIDERS[prov], S.toolsetOk) : null };
+}
+function offerNow(chat, prov, masking, down = sbxDown, model) {
   const most = sbxInfo && sbxInfo.limits && sbxInfo.limits.perUser;
   let keys = offerOf(chatComputers(chat), k => isDevice(k) ? deviceCan(k) : !!envOfKey(k), Number.isFinite(most) ? most : undefined);
   if (down) keys = keys.filter(isDevice);
   if (!keys.length) return null;
   const envs = keys.map(envOfKey), raw = keys.map((k, i) => isDevice(k) ? usedName(chat, k) || 'device' : envName(envs[i])), used = chat ? usedIn(chat) : [];
   const earlier = used.filter(k => !keys.includes(k)).map(k => usedName(chat, k)).filter(Boolean);
-  const list = keys.map((k, i) => isDevice(k) ? { name: raw[i], device: deviceById(k) || { id: k, os: '', report: null, unpaired: deviceState(k) === 'unpaired' } } : { e: envs[i], name: raw[i], net: envNet(envs[i]), keys: secretNames(envs[i], sbxNew()) });
+  const p = prov === undefined ? S.provider : prov, plan = screenPlan(keys, p, model === undefined ? (p === S.provider ? S.model : '') : model);
+  // A device that shows its screen says whether its screen is the one of this reply (paired/hint.js).
+  const screenOfKey = k => plan.screens.includes(k) ? { screen: k === plan.key ? 'this' : plan.sees ? 'other' : 'blind' } : {};
+  const list = keys.map((k, i) => isDevice(k) ? { name: raw[i], device: deviceById(k) || { id: k, os: '', report: null, unpaired: deviceState(k) === 'unpaired' }, ...screenOfKey(k) }
+    : { e: envs[i], name: raw[i], net: envNet(envs[i]), keys: secretNames(envs[i], sbxNew()) });
   const { names, tool, hint } = offerText(list,
-    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, prov === undefined ? S.provider : prov), earlier, mask: masking ? t => maskText(chat, t) : null, until: untilText });
-  return { keys, main: keys[keys.length - 1], tool, tools: [tool], hint, names, shown: namesFor(raw), envs, several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0,
-    devices: keys.filter(isDevice) };
+    { info: sbxNew() ? sbxInfo : null, has: sbxHas, masked: maskOn(chat, p), earlier, mask: masking ? t => maskText(chat, t) : null, until: untilText, toolset: !!plan.toolset });
+  // The screen tool names the device as the model knows it (masked under the privacy mask, as in the text). Claude's
+  // toolset names none: it is one entry for the one screen of the reply. cap: the screenshots the reply may take
+  // (lowered by chat/send.js when the service refuses to clear old ones).
+  const screen = plan.key ? { key: plan.key, name: names[keys.indexOf(plan.key)], toolset: !!plan.toolset, cap: SHOTS_MAX, clear: true } : null;
+  const offer = { keys, main: keys[keys.length - 1], tool, tools: [tool, ...(screen ? [plan.toolset || screenTool(screen.name)] : [])], hint, names, shown: namesFor(raw), envs,
+    several: keys.length > 1, multi: keys.length > 1 || earlier.length > 0, devices: keys.filter(isDevice), screen };
+  // A model that refused the toolset (chat/send.js, paired/actions.js toolsetRefused) gets the screen tool in its place for
+  // the rest of the reply, and the text says the tool it has.
+  offer.withoutToolset = () => {
+    if (!screen || !screen.toolset) return false;
+    screen.toolset = false;
+    offer.tools = offer.tools.map(t => t === TOOLSET ? screenTool(screen.name) : t);
+    offer.hint = offer.hint.split(SCREEN_TOOLS.toolset).join(SCREEN_TOOLS.screen);
+    return true;
+  };
+  // Clearing old tool results at the service, for a reply with a screen (design 4.3; paired/actions.js clearingFor): the
+  // tools whose results stay are the commands of the reply (and the text of a screen, once a device offers it).
+  offer.clearing = () => screen && screen.clear ? clearingFor(offer.tools.map(t => t.name).filter(n => ['run_command', 'screen_text', 'device_files'].includes(n))) : null;
+  // A first request of the reply that the service refused for what the screen added (chat/send.js sends it again then):
+  // the toolset, which this browser then remembers for that model (S.toolsetOk, a setting that stays in this browser,
+  // core/sync-rules.js) and replaces with the screen tool (hint: the text before and after, for the instructions); or the
+  // clearing, without which the reply takes at most 25 screenshots. Else null: the refusal stands.
+  offer.refusedBy = (status, message, model) => {
+    if (screen && screen.toolset && toolsetRefused(status, message)) {
+      S.toolsetOk = { ...(S.toolsetOk && typeof S.toolsetOk === 'object' ? S.toolsetOk : {}), [model]: false }; saveSettings();
+      const before = offer.hint; offer.withoutToolset();
+      return { hint: [before, offer.hint] };
+    }
+    if (screen && screen.clear && clearingRefused(status, message)) { screen.clear = false; screen.cap = SHOTS_UNCLEARED; return { clearing: true }; }
+    return null;
+  };
+  return offer;
 }
 // Whether the attached files of a chat are on a computer of its next reply: they go to its sandboxes (/workspace/data),
 // never to a paired device (design device-control 4.2), so with only devices switched on they are on none
@@ -100,7 +154,7 @@ export function sandboxHint(chat, prov) { const o = offerNow(chat, prov, false);
 // that fails again leaves it out: one slower than the wait says nothing new, and a sandbox that did not answer once is
 // offered as before (a command that cannot run then says why). A server that said it has no sandbox at all is believed
 // until it says otherwise.
-export async function sandboxOffer(chat, prov) {
+export async function sandboxOffer(chat, prov, model) {
   const devices = chatComputers(chat).some(isDevice) ? Promise.race([ensureDevices({ fresh: true }), new Promise(r => setTimeout(r, 2500))]) : null;
   let down = '';
   if (sbxInfo && !sbxDown) sbxLoad();
@@ -109,7 +163,7 @@ export async function sandboxOffer(chat, prov) {
     down = answered || sbxDown === 'none' ? sbxDown : '';
   }
   if (devices) await devices;
-  return offerNow(chat, prov, maskOn(chat, prov), down);
+  return offerNow(chat, prov, maskOn(chat, prov), down, model);
 }
 // The computer a call names (input.computer), as a key of the offer: without one, the main one. A name is looked up as
 // it was sent, then with the private values of the mask put back, then without case; one that names no computer of
@@ -294,6 +348,7 @@ function firstDrawn(u, said) {
 // The question under a command on a paired device whose output waits for an OK under the privacy mask (design
 // device-control 5.2): it shows the output above it, says why the mask cannot vouch for it, and sends it only on Send.
 function holdEl(st) {
+  if (uiOf(st).hold === 'screen') return shotHoldEl(st);
   const u = uiOf(st), w = el('div', 'cmd-ask cmd-hold'), why = el('span'), ask = el('p', 'sbx-context');
   why.textContent = u.hold === 'putBack' ? HOLD_WORDS.putBack : HOLD_WORDS.encoded;
   ask.textContent = HOLD_WORDS.ask(u.service);
@@ -305,6 +360,24 @@ function holdEl(st) {
   };
   w.append(why, ask, pbtn('Send', go('send'), 'btn btn-primary'), pbtn('Don\'t send', go('no')), pbtn('Send all of this reply', go('all')));
   keepFocus(w, u);
+  return w;
+}
+// The question under a screenshot of a paired device that waits for Send under the privacy mask (design device-control
+// 5.3): the picture is above it in its step; it goes out only on Send.
+function shotHoldEl(st) {
+  const u = uiOf(st), w = el('div', 'cmd-ask cmd-hold screen-hold'), why = el('span');
+  if (!u.askId) u.askId = 'ask-' + uid();
+  why.id = u.askId; w.setAttribute('role', 'group'); w.setAttribute('aria-labelledby', why.id);
+  why.textContent = SHOT_WORDS.ask(u.service);
+  const go = v => () => {
+    if (!u.answer) return;
+    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
+    u.answer(v);
+    if (next) next.querySelector('button').focus({ preventScroll: true });
+  };
+  w.append(why, pbtn('Send', go('send'), 'btn btn-primary'), pbtn('Don\'t send', go('no')), pbtn('Send all screenshots of this reply', go('all')));
+  keepFocus(w, u);
+  firstDrawn(u, why.textContent);
   return w;
 }
 // The thread is drawn anew for every change of the reply and for news from the server, and the question with it. A
@@ -416,6 +489,9 @@ const WITH_PLACEHOLDERS = 'Ran with placeholders for private values (privacy mas
 const CUT_OFF = 'The server kept only the first part of the output';
 /* ---- the commands of a round ---- */
 export const LIMIT_TEXT = `Not run: the limit of ${SANDBOX_MAX_ROUNDS} command rounds for one reply was reached. Give your answer now with what you have.`;
+const SCREEN_LIMIT_TEXT = `Not run: the limit of ${SCREEN_MAX_ROUNDS} rounds of commands and screen actions for one reply was reached. Give your answer now with what you have.`;
+// The rounds a reply may take: more when it offers a screen (chat/send.js).
+export const roundsFor = offer => offer && offer.screen ? SCREEN_MAX_ROUNDS : SANDBOX_MAX_ROUNDS;
 // What each reply read of the computers: seen, the computers whose output came back in a round that has ended; ok, per
 // computer, the computers whose output the person's Run or Run all on the question about it (askReach) covered. In
 // memory only, by reply. before: the computers whose output earlier replies of the chat read, from its stored steps
@@ -496,9 +572,21 @@ function askReach(chat, at) {
 // step and no file list is still being written when the reply ends, and only then gives the stop on. Past the limit of
 // rounds every call is answered without running, and its step is done at once.
 export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg, { limit = false } = {}) {
-  if (limit) { calls.forEach(c => { if (c.st) c.st.done = true; }); queue(); return calls.map(() => LIMIT_TEXT); }
+  if (limit) {
+    calls.forEach(c => { if (!c.st) return; if (isScreenCall(c)) Object.assign(asScreen(c.st, offer), { label: `Not done on “${c.st.computerName || 'the device'}”`, error: 'Past the most rounds one reply may take' }); c.st.done = true; });
+    queue(); return calls.map(() => offer && offer.screen ? SCREEN_LIMIT_TEXT : LIMIT_TEXT);
+  }
   const reach = readBy(chat, msg), round = { got: new Set() }, results = new Array(calls.length), groups = new Map();
   calls.forEach((c, i) => {
+    // A call of the screen goes to the one device whose screen the reply offers (design device-control 1.4); without one
+    // it runs nothing.
+    if (isScreenCall(c)) {
+      if (!offer.screen) { results[i] = noScreen(c, queue); return; }
+      if (c.st) asScreen(c.st, offer);
+      if (!groups.has(offer.screen.key)) groups.set(offer.screen.key, []);
+      groups.get(offer.screen.key).push(i);
+      return;
+    }
     const asked = c.name === RUN_TOOL.name && c.input ? c.input.computer : undefined, key = computerFor(chat, offer, asked);
     if (key === null) { results[i] = noComputer(chat, prov, offer, c, asked, queue); return; }
     // Each step says its computer from the start of the round, also while it waits for an earlier one there.
@@ -512,11 +600,15 @@ export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg,
   const ctl = new AbortController(), stop = () => ctl.abort();
   if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
   try {
+    // The calls of one computer run in their order. Consecutive calls of the screen are one batch, which the device asks
+    // one question for (paired/actions.js batchesOf; design 2.3); a command between them runs on its own, as always.
     const settled = await Promise.allSettled([...groups].map(async ([key, list]) => {
       try {
-        for (const i of list) {
-          if (calls[i].st) delete calls[i].st.queued;
-          results[i] = await runOn(chat, prov, calls[i], ctl.signal, queue, msg, { key, offer, reach, round });
+        for (const part of batchesOf(list.map(i => calls[i]))) {
+          const idx = part.calls.map(j => list[j]);
+          idx.forEach(i => { if (calls[i].st) delete calls[i].st.queued; });
+          if (part.screen) (await onScreen(chat, prov, idx.map(i => calls[i]), ctl.signal, queue, msg, { key, offer, reach, round })).forEach((r, k) => { results[idx[k]] = r; });
+          else results[idx[0]] = await runOn(chat, prov, calls[idx[0]], ctl.signal, queue, msg, { key, offer, reach, round });
         }
       } catch (e) { stop(); throw e; }
     }));
@@ -529,6 +621,19 @@ export async function sandboxCalls(chat, prov, calls, offer, signal, queue, msg,
     round.got.forEach(k => reach.seen.add(k));
   }
   return results;
+}
+// The step of a call of the screen: one of the screen, on its device (formats/shared.js makes it so when the name is
+// known in time; a call the model made otherwise gets it here).
+function asScreen(st, offer) {
+  if (st.t !== 'screen') { st.t = 'screen'; st.act = st.act || ''; }
+  delete st.command;
+  if (offer && offer.screen) Object.assign(st, { computer: offer.screen.key, computerName: offer.shown[offer.keys.indexOf(offer.screen.key)] });
+  return st;
+}
+// A call of the screen in a reply that offers none (no device shows its screen, or the model cannot see pictures).
+function noScreen(c, queue) {
+  Object.assign(asScreen(c.st || {}), { label: 'No screen in this reply', error: 'No device shows its screen in this reply', done: true }); queue();
+  return { text: 'Not done: no screen is offered in this reply. Use the tools you have.', error: true };
 }
 // A call that names no computer of the offer runs nothing: the model is told which there are, by their names as it knows
 // them (under the privacy mask masked, also the one name of a single computer), and can try again.
@@ -947,6 +1052,123 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   }
   st.done = true; queue();
   return maskOutput(chat, prov, msg, st, signal, queue)(toModel);
+}
+/* ---- the screen of a paired device (design device-control 1.7, 2.3, 4.3-4.6, 5.3; build step P5) ---- */
+// The device decides whether a screenshot is taken or a click is done (it asks there, as its terms say); the page sends
+// one batch job for the consecutive screen calls of a round and hands each call its part of the result. What it keeps
+// per reply, in memory: how many screenshots it took (the cap), whether Send all screenshots of this reply was chosen;
+// per chat and device: the size of the last screenshot, in whose pixels the next coordinates are (the job's space).
+const SHOTS = new WeakMap();             // reply -> { n: screenshots taken, all: Send all screenshots of this reply }
+const shotsOf = msg => { let h = SHOTS.get(msg); if (!h) SHOTS.set(msg, h = { n: 0, all: false }); return h; };
+const SPACE = new Map();                 // chat id | device key -> [w, h] of its last screenshot
+const SPACE_MAX = 50;
+const spaceKey = (chat, key) => `${chat.id}|${key}`;
+const keepSpace = (chat, key, px) => { SPACE.delete(spaceKey(chat, key)); SPACE.set(spaceKey(chat, key), px); if (SPACE.size > SPACE_MAX) SPACE.delete(SPACE.keys().next().value); };
+// What a step of the job is, as it goes to the device: typed text with the real values of the privacy mask's
+// placeholders put back, as a command's (the device's files and apps hold the real values; §5.2), and nothing of the
+// page's own (its kind).
+const jobStep = (chat, n) => n.action === 'type' ? { ...n, text: unmaskText(chat, n.text) } : n;
+async function onScreen(chat, prov, cs, signal, queue, msg, at) {
+  const { key, offer } = at, i = offer.keys.indexOf(key), called = offer.names[i], named = offer.shown[i], toolset = !!(offer.screen && offer.screen.toolset);
+  const sts = cs.map(c => asScreen(c.st || (c.st = {}), offer)), steps = cs.map(c => normalize(c)), results = new Array(cs.length);
+  const service = (PROVIDERS[prov === undefined ? S.provider : prov] || {}).name || '', p = prov === undefined ? S.provider : prov;
+  // Each step says what it is from the start: the action, where, how many characters (never what is typed).
+  sts.forEach((st, k) => {
+    const n = steps[k];
+    Object.assign(st, { act: n && n.action ? n.action : String(cs[k].name || ''), done: false, label: `Using the screen of “${named}”`, sub: n && !n.error ? describe(n, { name: named }).sub : '' });
+  });
+  queue();
+  // A step ends with what it came to: its label, the line under it when it failed, and what the model gets (a text, or
+  // { text, images, error }: formats/shared.js).
+  const end = (k, o) => {
+    const st = sts[k];
+    Object.assign(st, { label: o.label, done: true }); delete st.deviceAsks;
+    if (o.error) st.error = o.line || 'Not done'; else delete st.error;
+    if (o.note) st.note = [st.note, o.note].filter(Boolean).join(' · ');
+    results[k] = o.error ? { text: o.text, error: true } : o.picture ? { text: o.text, images: [{ ...o.picture, of: called }] } : o.text;
+  };
+  const later = from => { for (let k = from; k < cs.length; k++) if (results[k] === undefined) end(k, { text: toolset ? LATER.toolset : LATER.screen, error: true, label: `Not done on “${named}”`, line: 'An earlier action of this turn did not go through' }); };
+  const fail = (k, text, label = `Not done on “${named}”`, line = text.replace(/^Not done: /, '')) => { end(k, { text, error: true, label, line }); at.round.screenBroke = true; later(k + 1); };
+  const finish = () => { queue(); return results; };
+  // The calls of a turn run in order, and none after one that failed (design 4.4): the toolset's rule, kept for the
+  // screen tool as well, also across the batches a command between them made.
+  if (at.round.screenBroke) { later(0); return finish(); }
+  // What the page refuses itself, before the device sees anything: a call that is no action, a point outside the last
+  // screenshot, a screenshot past the cap.
+  const space = SPACE.get(spaceKey(chat, key)), shots = shotsOf(msg), cap = offer.screen.cap || SHOTS_MAX, send = [];
+  let looks = 0;
+  for (let k = 0; k < cs.length; k++) {
+    const n = steps[k], look = !!n && (n.action === 'screenshot' || n.action === 'zoom');
+    const why = !n ? 'Not done: this is no action of the screen tool.' : n.error ? n.error : outside(n, space) || (look && shots.n + looks >= cap ? capText(cap) : '');
+    if (why) { fail(k, why); break; }
+    if (look) looks++;
+    send.push(k);
+  }
+  if (!send.length) return finish();
+  const all = (o, from = 0) => { end(send[from], o); at.round.screenBroke = true; later(0); return finish(); };
+  if (deviceState(key) === 'unknown') await ensureDevices();
+  if (deviceState(key) === 'unknown') return all({ label: `Not done on “${named}”`, line: 'Sleutel could not reach the list of your paired devices', error: true,
+    text: `Not done: Sleutel could not reach the list of the user's paired devices, so nothing was sent to “${called}”. Try again in a moment.` });
+  const d = deviceById(key), words = { name: called, shown: named, at: atText };
+  const refused = r => { const no = refusalOf(r, words); return { label: no.label, line: no.error, text: no.text, error: true }; };
+  if (!d || deviceState(key) === 'unpaired') return all(refused({ status: 'refused', reason: 'unpaired' }));
+  if (d.state === 'cloned') return all(refused({ status: 'refused', reason: 'cloned' }));
+  if (noAnswers(msg, key) >= 2) return all({ label: `No answer on “${named}”`, line: 'Not sent: nobody answered there twice in this reply', error: true,
+    text: `Not sent: the device “${called}” did not answer twice in this reply, so Sleutel asks it nothing more now. Tell the user.` });
+  const pin = pinOf(chat, offer.keys); if (pin) Object.assign(chat, pin);
+  // Typing with the real values put back makes later output of this device wait for Send under the mask (§5.2).
+  if (maskOn(chat, p) && send.some(k => steps[k].action === 'type' && unmaskText(chat, steps[k].text) !== steps[k].text)) holdOf(msg).back.add(key);
+  const job = jobOf(send.map(k => jobStep(chat, steps[k])), space);
+  let r, waiting = false;
+  const onState = state => {
+    const asks = state === 'asking';
+    if (asks && !waiting) { waiting = true; waitOn(chat.id); renderList(); notifyWaiting(chat.id); }
+    if (!asks && waiting) { waiting = false; waitOff(chat.id); renderList(); }
+    for (const k of send) { if (asks) Object.assign(sts[k], { label: `Waiting for your OK on “${named}”`, deviceAsks: true }); else { sts[k].label = `Using the screen of “${named}”`; delete sts[k].deviceAsks; } }
+    queue();
+  };
+  try {
+    r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: tainted(chat, key), job }, signal, onState);
+  } catch (e) {
+    for (const k of send) { delete sts[k].deviceAsks; sts[k].label = `Using the screen of “${named}”`; }
+    // Stopped once the device had it: it may have done part of it, and the steps say they were stopped there.
+    if (e.name === 'AbortError') { if (e.started) send.forEach(k => { sts[k].stopped = true; }); queue(); throw e; }
+    return all({ label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
+  } finally { if (waiting) { waitOff(chat.id); renderList(); } }
+  if (r && r.status === 'stopped' && signal.aborted) { send.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
+  const outcomes = screenOutcomes(send.map(k => steps[k]), r, { name: called, shown: named, toolset, at: atText });
+  if (outcomes.some(o => o.timeout)) noAnswer(msg, key);
+  const masked = maskOn(chat, p), secrets = allSecrets();
+  for (let j = 0; j < send.length; j++) {
+    const k = send[j], st = sts[k];
+    let o = outcomes[j];
+    // What the device said in words of its own (an app's name, what the OS said) is hidden of saved secrets and, under
+    // the privacy mask, read and masked as an output is before it goes to the service.
+    if (o.words) { const text = hideSecrets(o.text, secrets); o = { ...o, text: masked ? await maskOutput(chat, prov, msg, st, signal, queue)(text) : text }; }
+    if (o.picture) {
+      // Claude takes a screenshot only as it is (chat/vision.js pictureFits); the device fits it, so one too large is
+      // the device's fault, said as such instead of a request the service would refuse.
+      if (!pictureFits(p, o.picture.w, o.picture.h)) { fail(k, `Not done: the screenshot from “${called}” is ${o.picture.w}×${o.picture.h}, larger than this model takes. Tell the user that the Sleutel client sent a screenshot that is too large.`); break; }
+      shots.n++;
+      uiOf(st).picture = `data:${o.picture.type};base64,${o.picture.data}`;
+      if (o.px) { st.px = o.px; keepSpace(chat, key, o.px); }
+      // Under the privacy mask every picture waits for Send (design 5.3): the mask cannot read it.
+      if (masked && !shots.all) {
+        Object.assign(uiOf(st), { hold: 'screen', service: service || 'the service' });
+        st.label = o.label; st.ask = 'hold';
+        let answer;
+        try { answer = await answerOf(chat, st, signal, queue); } finally { uiOf(st).hold = ''; }
+        if (answer === 'all') shots.all = true;
+        if (answer === 'no') { end(k, { ...o, picture: null, text: SHOT_WORDS.kept, note: SHOT_WORDS.note(service || 'the service') }); continue; }
+      }
+      at.round.got.add(key);           // the chat read the screen of this device: later rounds count it (askReach, carriesOut)
+    } else if (!o.error) at.round.got.add(key);
+    // A step that failed ends the turn: the steps after it come back as not done (screenOutcomes says which words).
+    end(k, o);
+    if (o.error) at.round.screenBroke = true;
+  }
+  later(0);
+  return finish();
 }
 // The box and the files a command left in /workspace/out, under the reply. With one computer in play: the box of every
 // answer that has one and the files of every answer with a list, as before. With more: per computer (computerOut: its

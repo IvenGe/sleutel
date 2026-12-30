@@ -1,7 +1,7 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, leaveOutOld, parseArgs, pictureParts, resultText, same, SHOT_LEFT_OUT, showCommand, withTurn } from './shared.js';
+import { asScreenStep, commandStep, dataUrl, isScreenName, joinTurns, leaveOutOld, parseArgs, pictureParts, resultText, same, SHOT_LEFT_OUT, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one: two questions as one list of parts (a text alone becomes a part of its own,
 // so that each question keeps its own part and the last one stays the last part), two replies as one text.
@@ -72,7 +72,8 @@ function start(ctx) {
     // them: that round is asked for again, not run as a command without its input.
     complete: () => !!stop || !!provider.quietEnd || (wanted.length > 0 && wanted.every(c => !c || whole(c.args))),
     calls: () => wanted.filter(Boolean).map(c => {
-      const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask);
+      const input = parseArgs(c.args);
+      if (isScreenName(c.name)) asScreenStep(c.st); else showCommand(c.st, input, ctx.unmask);
       return { id: c.id, name: c.name, input, st: c.st };
     }),
     answer(calls, results, text) {

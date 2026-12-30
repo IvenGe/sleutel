@@ -326,3 +326,22 @@ test('a command whose answer was lost counts as one that may have run', async ()
   assert.strictEqual(summary([lost(), cmd({ exit: undefined, error: 'x' }), cmd({ exit: undefined, error: 'y', stopped: true })]), 'May have run 1 command, could not run 1, stopped 1');
   assert.strictEqual(summary([on('', { exit: undefined, error: 'x', stopped: true, lost: true }), on('q', { exit: undefined, error: 'y', stopped: true, lost: true })]), 'May have run 2 commands on 2 computers');
 });
+
+// The screen of a paired device (design device-control 1.7; build step P5): its steps (t: 'screen', sandbox/tool.js) are
+// counted as uses of the screen, after the commands of the reply; while one runs, while the device asks, and while the
+// page holds a screenshot for Send, the line says so.
+test('the screen of a device: Ran 1 command and used the screen of “Laptop” 7 times; live, asking and held', async () => {
+  const { summary, liveLabel, holding } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
+  const seven = Array.from({ length: 7 }, () => screen());
+  assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), ...seven]), 'Ran 1 command and used the screen of “Laptop” 7 times');
+  assert.strictEqual(summary([think(), screen()]), 'Used the screen of “Laptop” once, thought it through');
+  assert.strictEqual(summary([screen(), screen({ error: 'You did not allow it on the device' }), screen({ error: 'Not done' })]), 'Used the screen of “Laptop” once, 2 actions not done');
+  assert.strictEqual(summary([screen({ error: 'Not done' })]), 'Could not use the screen of “Laptop”');
+  // While the reply is written.
+  assert.strictEqual(liveLabel([screen({ done: false })]), 'Using the screen of “Laptop”…');
+  assert.strictEqual(liveLabel([screen({ done: false, deviceAsks: true })]), 'Asking on “Laptop”…');
+  assert.strictEqual(liveLabel([screen({ done: false, ask: 'hold' })]), 'Waiting for your OK…');
+  assert.strictEqual(holding([screen({ done: false, ask: 'hold' })]), true);
+  assert.strictEqual(holding([screen({ done: false })]), false);
+});

@@ -20,7 +20,30 @@ const CMD_GROUPS = [
   { has: x => x.exit == null && !!x.stopped && !x.lost, first: 'Stopped', rest: 'stopped' },
   { has: x => x.exit == null && !x.error && !x.stopped, first: 'Did not run', rest: 'did not run' },
 ];
-function commands(mine) {
+// The screen of a paired device (sandbox/tool.js, design device-control 1.7): the uses of it that went through, on the one
+// device whose screen the reply had; with commands the line says both at once ('Ran 1 command and used the screen of
+// “Laptop” 7 times').
+const usedScreen = st => !!st.done && !st.error && !st.skipped && !st.stopped;
+function screens(mine) {
+  const name = (mine.find(x => x.computerName) || {}).computerName, on = name ? `the screen of “${name}”` : 'the screen of the device';
+  const used = mine.filter(usedScreen).length, missed = mine.length - used;
+  if (!used) return `Could not use ${on}`;
+  return `used ${on} ${used === 1 ? 'once' : `${used} times`}${missed ? `, ${plural(missed, 'action')} not done` : ''}`;
+}
+const screenSum = (mine, all) => all.some(x => x.t === 'cmd') ? '' : (s => s[0].toUpperCase() + s.slice(1))(screens(mine));
+function commands(mine, all = []) {
+  const shots = all.filter(x => x.t === 'screen');
+  return commandsOnly(mine) + (shots.length ? ` and ${screens(shots).replace(/^Could not use/, 'could not use')}` : '');
+}
+// While a screen step works, waits for the page's OK (a screenshot held for Send under the privacy mask), or the device
+// asks: as for a command (commandsHold).
+function screenHold(mine) {
+  if (mine.some(x => x.ask && !x.done)) return 'Waiting for your OK…';
+  const asking = [...new Set(mine.filter(x => x.deviceAsks && !x.done).map(x => x.computerName))];
+  return asking.length ? `Asking on “${asking[0]}”…` : '';
+}
+const screenLive = (st, mine) => st.done ? '' : `Using ${(mine.find(x => x.computerName) || {}).computerName ? `the screen of “${mine.find(x => x.computerName).computerName}”` : 'the screen'}…`;
+function commandsOnly(mine) {
   const groups = [...CMD_GROUPS.map(g => ({ ...g, of: mine.filter(x => !x.skipped && g.has(x)) })), { first: 'Skipped', rest: 'skipped', of: mine.filter(x => x.skipped) }];
   const i = groups.findIndex(g => g.of.length), lead = groups[i].of;
   const n = new Set(lead.filter(x => typeof x.computer === 'string').map(x => x.computer)).size, where = n > 1 ? ` on ${n} computers` : '';
@@ -128,6 +151,7 @@ const LINES = [
   { t: 'search', sum: mine => `Searched the web${mine.length > 1 ? ` ${mine.length} times` : ''}`, live: unlessDone('Searching the web…'), hold: nothing },
   { t: 'tool', sum: mine => `Used ${plural(mine.length, 'tool')}`, live: unlessDone('Using a tool…'), hold: nothing },
   { t: 'cmd', sum: commands, live: commandsLive, hold: commandsHold, lasting: true },        // commands on several computers run at once
+  { t: 'screen', sum: screenSum, live: screenLive, hold: screenHold, lasting: true },        // the screen of a paired device: a batch of actions
   { t: 'think', sum: () => 'Thought it through', live: unlessDone('Thinking…'), hold: nothing },
 ];
 const ofKind = (steps, k) => steps.filter(x => x.t === k.t);
