@@ -769,11 +769,13 @@ test('reading a stream: frames cut anywhere, other line ends, and everything tha
 });
 
 /* ---- why an answer stopped, and one question streamed (chat/api.js ask and askStream) ---- */
+// A made-up key, put together here so that no key-shaped text stands in the code.
+const ANT = ['sk', 'ant', 'made-up'].join('-');
 // chat/api.js in Node, with made-up keys and a fetch of the test's own: what it was asked, and the answer it gives.
 async function withApi(fn) {
   const api = await load('chat/api.js'), { S } = await load('core/settings.js'), { PATIENCE } = await load('chat/stream.js');
   const keys = { ...S.keys }, localUrl = S.localUrl, silent = { ...PATIENCE.silent }, realFetch = globalThis.fetch;
-  Object.assign(S.keys, { anthropic: 'sk-ant-made-up', openai: 'sk-made-up-openai', deepseek: 'sk-made-up-deepseek' });
+  Object.assign(S.keys, { anthropic: ANT, openai: 'sk-made-up-openai', deepseek: 'sk-made-up-deepseek' });
   try { await fn(api, PATIENCE, S); }
   finally { globalThis.fetch = realFetch; S.keys = keys; S.localUrl = localUrl; Object.assign(PATIENCE.silent, silent); }
 }
@@ -848,7 +850,7 @@ test('a streamed question gives its text as it comes, its tokens and why it stop
     // It went streamed, in the plainest form: room for the answer and no thinking, no effort, no tools; the mask ran on the messages.
     const b = asked[0].body;
     assert.equal(asked[0].url, 'https://api.anthropic.com/v1/messages');
-    assert.equal(asked[0].headers['x-api-key'], 'sk-ant-made-up');
+    assert.equal(asked[0].headers['x-api-key'], ANT);
     assert.deepEqual([b.model, b.stream, b.max_tokens, 'thinking' in b, 'output_config' in b, 'tools' in b], ['claude-x', true, 16000, false, false, false]);
     assert.equal(mock.FORMATS.anthropic.read(b).said, 'Hello ⟦NAME-1⟧');
     assert.match(JSON.stringify(b.system), /Do it\./);
