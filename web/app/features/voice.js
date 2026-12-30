@@ -1,11 +1,15 @@
-// Voice: dictation and reading aloud.
+// Voice: dictation, reading aloud, and talking hands-free (what was said goes after a pause, the reply is read aloud, and
+// Sleutel listens again).
 import { I } from '../core/icons.js';
-import { $ } from '../core/dom.js';
+import { $, el, isSmall } from '../core/dom.js';
+import { on } from '../core/events.js';
+import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { LSK, read } from '../core/storage.js';
-import { answerOf } from '../core/chats.js';
+import { answerOf, current } from '../core/chats.js';
 import { toast } from '../ui/toast.js';
 import { apiError, explain } from '../chat/api.js';
+import { submit } from '../chat/send.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
 import { autosize } from '../ui/composer.js';
@@ -24,7 +28,9 @@ export let speaking = null;
 // one in another language than the reply, gives way to the best voice there is.
 const VOICES = () => LSK('voice.v1');
 const chosen = () => { const c = read(VOICES(), {}); return c && typeof c === 'object' ? c : {}; };
-const allVoices = () => 'speechSynthesis' in window ? speechSynthesis.getVoices() : [];
+// The browser's speech synthesis, when it has one that can read (a browser may have the name without it).
+const synth = () => (window.speechSynthesis && typeof window.speechSynthesis.speak === 'function' ? window.speechSynthesis : null);
+const allVoices = () => synth() ? synth().getVoices() : [];
 const tagOf = v => v.lang.replace('_', '-');
 const sameLang = (v, lang) => tagOf(v).toLowerCase().startsWith(lang.slice(0, 2).toLowerCase());
 const ownVoice = () => { const uri = chosen()[S.voice.lang || '']; return uri ? allVoices().find(v => v.voiceURI === uri) || null : null; };
@@ -37,25 +43,68 @@ function pickVoice(lang) {
 }
 const MASKED = 'Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.';
 const speechText = m => answerOf(m).replace(/```[\s\S]*?```/g, ' (code) ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_>|~]/g, ' ').replace(/\s+/g, ' ').trim();
+// The reading that is going on: { m, chatId, phase: 'wait' (it waits for the voices to read m) or 'read', at, seen,
+// idle, wait }. Every call of speak ends in exactly one endRead(r, how), which hands-free hears: 'done' (read to the end,
+// or the watch below found it over), 'stopped' (Stop reading, a new reading, another chat, Stop in the voice bar),
+// 'masked' (under the privacy mask no voice on this device can read it) or 'none' (nothing to read). Each reading is a
+// record of its own, its token: the end of an earlier one (a late onend after cancel(), of the same reply read again too)
+// ends nothing.
+let reader = null;
+function endRead(r, how) {
+  if (!r || reader !== r) return;
+  reader = null;
+  if (r.wait) { clearTimeout(r.wait.late); const s = synth(); if (s) s.removeEventListener('voiceschanged', r.wait.go); r.wait = null; }
+  if (speaking === r.m) { speaking = null; renderThread(); }
+  paintBar(); heardRead(r.m, how); watchOff();
+}
+// What is read and what waits to be read stop at once.
+function stopReading() {
+  const r = reader; if (!r) return;
+  r.stopping = true;
+  const s = synth(); if (s) try { s.cancel(); } catch { /* a browser that cannot cancel stops at the end of the piece */ }
+  endRead(r, 'stopped');
+}
 export function speak(m, auto, waited) {
-  if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
-  speechSynthesis.cancel();
-  if (speaking === m && !auto) { speaking = null; renderThread(); return; }
-  const text = speechText(m); if (!text) return;
+  const s = synth();
+  if (!s || typeof window.SpeechSynthesisUtterance !== 'function') { toast('This browser cannot read aloud.'); heardRead(m, 'none'); return; }
+  const was = reader;
+  if (was) stopReading(); else s.cancel();
+  if (was && was.m === m && was.phase === 'read' && !auto) return;               // Stop reading, on the reply that is read
+  const r = reader = { m, chatId: app.currentId, phase: 'wait', at: 0, seen: false, idle: 0, wait: null };
+  const text = speechText(m); if (!text) { endRead(r, 'none'); return; }
   // Some voices of a browser send the text to a service to be spoken (in Chrome the Google voices do). Under the privacy
   // mask a reply is read aloud only by a voice on this device, and not at all when there is none.
   const lang = S.voice.lang || guessLang(text), voice = pickVoice(lang);
   // Chrome and Edge know their voices only once they have loaded them, which they start when the page first asks for
   // them: under the mask, where a voice on this device is needed, the first Read aloud waits for them (a moment at most).
-  if (S.mask.on && !voice && !waited && !speechSynthesis.getVoices().length) {
-    const go = () => { clearTimeout(late); speechSynthesis.removeEventListener('voiceschanged', go); speak(m, auto, true); }, late = setTimeout(go, 1500);
-    speechSynthesis.addEventListener('voiceschanged', go); return;
+  // The reading goes on as a reading of its own, so this one ends without a word: the next one ends for both.
+  if (S.mask.on && !voice && !waited && !s.getVoices().length) {
+    const go = () => { if (reader !== r) return; clearTimeout(r.wait.late); s.removeEventListener('voiceschanged', go); r.wait = null; reader = null; speak(m, auto, true); };
+    r.wait = { go, late: setTimeout(go, 1500) };
+    s.addEventListener('voiceschanged', go);
+    holdListening(m); paintBar(); watchOn(); return;
   }
-  if (S.mask.on && !voice) { toast(MASKED); return; }
+  if (S.mask.on && !voice) { toast(MASKED); endRead(r, 'masked'); return; }
   const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
-  speaking = m; renderThread();
-  parts.forEach((p, k) => { const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1; if (k === parts.length - 1) u.onend = () => { if (speaking === m) { speaking = null; renderThread(); } }; speechSynthesis.speak(u); });
+  r.phase = 'read'; r.at = Date.now(); speaking = m; holdListening(m); renderThread(); paintBar(); watchOn();
+  parts.forEach((p, k) => {
+    const u = new SpeechSynthesisUtterance(p); u.lang = lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1;
+    if (k === parts.length - 1) u.onend = u.onerror = () => { if (!r.stopping) endRead(r, 'done'); };
+    s.speak(u);
+  });
 }
+// A browser can leave out the onend of a reading (or of its last piece): once it was seen speaking, a second of silence
+// with nothing waiting ends the reading; one never seen speaking ends 1.5 s after it began.
+function watchReading(r) {
+  const s = synth(); if (!s || r.phase !== 'read') return;
+  const now = Date.now();
+  if (s.speaking || s.pending) { if (s.speaking) r.seen = true; r.idle = 0; return; }
+  if (r.seen) { if (!r.idle) r.idle = now; else if (now - r.idle >= 1000) endRead(r, 'done'); }
+  else if (now - r.at >= 1500) endRead(r, 'done');
+}
+// A reading belongs to the chat it began in: another chat, a new chat, the chat deleted or Sleutel locked stops it.
+const lockAsked = () => { const u = $('unlock'); return !!u && u.open; };
+const readerGone = r => lockAsked() || app.currentId !== r.chatId || !app.chats.some(c => c.id === r.chatId);
 // For the row under a reply (a list that main.js gives to ui/message.js): read the reply aloud, or stop reading it.
 export const speakButton = ({ m, text }) => text && actButton({ icon: I.speaker, on: speaking === m, title: speaking === m ? 'Stop reading' : 'Read aloud',
   label: speaking === m ? 'Stop reading' : 'Read aloud', run: () => speak(m) });
@@ -63,6 +112,7 @@ let dictation = null;
 // The microphone says whether it listens: in its colour, and to a screen reader as a button that is pressed.
 const micOn = on => { const b = $('mic'); if (!b) return; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
 export function toggleDictation() {
+  if (hands) { endHands('user'); return; }               // a tap on the microphone while hands-free is on only ends it
   if (dictation) { dictation.stop(); return; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition, inp = $('input');
   const useOpenAI = S.voice.engine === 'openai' || (!SR && S.voice.engine !== 'browser');
@@ -102,7 +152,282 @@ export function toggleDictation() {
     rec.start(); dictation = rec; micOn(true); toast('Recording… tap the microphone again to stop');
   }).catch(() => toast('Allow the microphone for this site to speak.'));
 }
-export function wireMic() { $('mic').addEventListener('click', toggleDictation); micOn(false); }
+// The dictation that runs stops without a word: hands-free takes over the box.
+function stopDictation() {
+  const d = dictation; if (!d) return;
+  dictation = null; micOn(false);
+  d.onresult = null; d.onend = null;
+  try { d.stop(); } catch { /* it ended already */ }
+}
+export function wireMic() {
+  const mic = $('mic');
+  mic.addEventListener('click', toggleDictation); micOn(false);
+  const b = el('button', 'icon-btn', I.talk);
+  b.id = 'handsFree'; b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+  b.setAttribute('aria-label', 'Talk hands-free'); b.title = 'Talk hands-free: Sleutel listens, answers aloud and listens again';
+  b.addEventListener('click', tapHandsFree);
+  mic.after(b);
+  // Typing in the box while it listens takes the box back.
+  $('input').addEventListener('input', () => { if (hands && (hands.phase === 'listening' || hands.phase === 'stopping')) endHands('typed'); });
+  on('reply-done', replyDone);
+  on('settings-replaced', paintHandsFree);
+  on('chat-opened', check);
+  on('leaving', () => { endHands('left'); stopReading(); });
+  followDialogs();
+  paintHandsFree();
+}
+
+/* ---- Hands-free ---- */
+// A conversation by voice: Sleutel listens, sends what was said once the person pauses (PAUSE after the last word), reads
+// the reply aloud and listens again, until Stop, the button again, or a minute without speech (QUIET). It sends through
+// submit() of chat/send.js, the path of Send, so that a dictated message goes the way of a typed one (the privacy mask,
+// the questions before a send). No recognizer runs while it sends, waits for the reply or reads it: it would hear the
+// reading. It needs the browser's speech recognition and speech synthesis both; whoever chose OpenAI for speech to text
+// does not want the browser to listen. Nothing of it is stored: it ends with the page.
+const PAUSE = 2000, QUIET = 60000, STOP_WAIT = 1500, AGAIN = 400, TICK = 250;
+const START = 'Hands-free: speak, then pause. Sleutel answers aloud and listens again.';
+const ENDS = { user: 'Hands-free ended.', quiet: 'Hands-free ended after a minute without speech.', chat: 'Hands-free ended: another chat was opened.',
+  typed: 'Hands-free ended: you typed in the message box.', notSent: 'Hands-free ended: the message was not sent.', error: 'Hands-free ended: the reply did not come.',
+  stopped: 'Hands-free ended: the reply was stopped.', lock: 'Hands-free ended: Sleutel locked.', mic: 'Allow the microphone for this site to speak.',
+  restart: 'Speech recognition could not start again. Tap hands-free to go on.', plan: 'Hands-free cannot run while Plan mode is on.', left: '', masked: '' };
+const recognition = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+const canTalk = () => !!recognition() && !!synth() && typeof window.SpeechSynthesisUtterance === 'function' && S.voice.engine !== 'openai';
+// hands, while it is on: { chatId (null: the new chat its first send makes), phase, words (what the bar says), rec, base
+// (what the box held when this listening began), start, done, wrote, talking, held, sentAt, sent, round, replied, m, and
+// its timers }. phase: 'listening', 'stopping' (the recognizer ends, so that its last words are in), 'sending', 'answering',
+// 'reading' and 'waiting' (the moment before it listens again).
+let hands = null;
+const pressedOn = on => { const b = $('handsFree'); if (!b) return; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
+// Shown where both can be used, at every width.
+function paintHandsFree() {
+  const b = $('handsFree'); if (!b) return;
+  const can = canTalk();
+  b.hidden = !can;
+  if (!can && hands) endHands('user');
+}
+// A delete that waits for its Undo (the open chat, or anything else) would be made at once by another toast
+// (ui/toast.js toast ends it): an end of hands-free then says nothing.
+const undoShows = () => { const t = $('toast'); return !!t && t.classList.contains('is-on') && t.classList.contains('is-undo'); };
+const say = words => { if (hands) { hands.words = words; paintBar(); } };
+const quiet = r => { if (!r) return; r.onresult = r.onend = r.onerror = r.onspeechstart = r.onspeechend = null; try { r.abort(); } catch { /* it ended already */ } };
+// The words of the box beyond what it held when this listening began.
+const beyond = h => { const now = $('input').value.trim(); return !!now && now !== h.base.trim(); };
+// The chat of the round is the one that is open: a round begun without a chat goes on in the chat its send made.
+const sameChat = h => h.chatId === app.currentId;
+
+function tapHandsFree() {
+  if (hands) { endHands('user'); return; }
+  if (!canTalk()) return;
+  if (S.planMode) { toast(ENDS.plan); return; }
+  stopDictation();
+  stopReading();
+  // Safari on an iPhone reads aloud later only once a tap began a reading: an empty one, inside the tap.
+  try { synth().speak(new SpeechSynthesisUtterance('')); } catch { /* then it reads as it can */ }
+  hands = { chatId: app.currentId, phase: '', words: '', rec: null, base: '', talking: false, held: false, round: 0 };
+  pressedOn(true); watchOn();
+  if (!undoShows()) toast(START);
+  listenOn(true);
+}
+// A new recognizer listens; it writes into the box as dictation does (what the box held, then what was heard) and never
+// moves the focus. fresh: a new listening (the box as it is now is its start, and the quiet minute begins); else one
+// that ended by itself is started again within the same listening. After a reading that came in between (held), the
+// words heard before it still count as new, and go after the pause.
+function listenOn(fresh) {
+  const h = hands; if (!h) return;
+  const inp = $('input'), r = new (recognition())();
+  r.lang = S.voice.lang || navigator.language || 'nl-BE'; r.continuous = true; r.interimResults = true;
+  if (fresh) { if (!h.resume) h.base = inp.value; clearTimeout(h.quietT); h.quietT = setTimeout(() => { if (hands === h && h.phase === 'listening') endHands('quiet'); }, QUIET); }
+  h.rec = r; h.start = inp.value ? inp.value.replace(/\s*$/, ' ') : ''; h.done = ''; h.wrote = inp.value; h.talking = false;
+  r.onresult = e => heard(h, r, e);
+  r.onspeechstart = () => { if (hands === h && h.rec === r) { h.talking = true; pauseAgain(h); } };
+  r.onspeechend = () => { if (hands === h && h.rec === r) { h.talking = false; pauseAgain(h); } };
+  r.onerror = e => {
+    if (hands !== h || h.rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') endHands('mic'); else endHands('other', `Speech recognition stopped (${e.error}).`);
+  };
+  r.onend = () => { if (hands !== h || h.rec !== r) return; if (h.phase === 'stopping') send(h); else if (h.phase === 'listening') listenOn(false); };
+  try { r.start(); } catch { h.rec = null; endHands('restart'); return; }
+  h.phase = 'listening';
+  if (fresh) say('Listening…');
+  if ((h.resume || !fresh) && beyond(h)) pauseAgain(h);
+  h.resume = false;
+}
+function heard(h, r, e) {
+  if (hands !== h || h.rec !== r || (h.phase !== 'listening' && h.phase !== 'stopping') || !sameChat(h)) return;
+  const inp = $('input'); if (inp.value !== h.wrote) return;
+  let live = '';
+  for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) h.done += t; else live += t; }
+  inp.value = h.wrote = h.start + h.done + live; inp.dataset.dictated = 'browser'; autosize();
+  if ((h.done + live).trim()) { clearTimeout(h.quietT); h.quietT = setTimeout(() => { if (hands === h && h.phase === 'listening') endHands('quiet'); }, QUIET); }
+  if (h.phase === 'listening') pauseAgain(h);
+}
+// Each result and each start or end of speech starts the pause again: nothing goes while the person speaks.
+const pauseAgain = h => { clearTimeout(h.pauseT); h.pauseT = setTimeout(() => pauseOver(h), PAUSE); };
+function pauseOver(h) {
+  if (hands !== h || h.phase !== 'listening') return;
+  h.pauseT = 0;
+  if (h.talking || !beyond(h)) return;
+  // A reply that is being written (in any chat, a Retry too) would be stopped by a send: it waits, listening, and the
+  // tick looks again.
+  if (app.streaming) { h.held = true; return; }
+  if (S.planMode) { endHands('plan'); return; }
+  h.held = false; h.phase = 'stopping';
+  const r = h.rec;
+  try { r.stop(); } catch { /* it ended already: its onend sends */ }
+  h.stopT = setTimeout(() => { if (hands === h && h.rec === r && h.phase === 'stopping') send(h); }, STOP_WAIT);
+}
+function send(h) {
+  clearTimeout(h.stopT); quiet(h.rec); h.rec = null;
+  if (!sameChat(h)) return;                                    // the tick ends it
+  if (app.streaming) { h.held = true; listenOn(false); return; }  // a reply began meanwhile: it listens on, and waits
+  if (S.planMode) { endHands('plan'); return; }
+  if (!beyond(h)) { listenOn(false); return; }
+  h.phase = 'sending'; h.sentAt = Date.now(); h.sent = $('input').value.trim(); h.replied = false;
+  const round = ++h.round;
+  say('Sending…');
+  let going; try { going = submit(); } catch (e) { going = Promise.reject(e); }
+  if (app.streaming) answering(h);
+  // submit() ends once the reply is done; when it ended without a reply and the words are still in the box, they did
+  // not go (no key, a question answered Cancel, the budget).
+  Promise.resolve(going).catch(() => {}).then(() => {
+    if (hands !== h || h.round !== round || h.replied || (h.phase !== 'sending' && h.phase !== 'answering')) return;
+    if ($('input').value.trim() === h.sent) endHands('notSent');
+  });
+}
+function answering(h) {
+  const st = app.streaming; if (!st || h.phase !== 'sending') return;
+  if (h.chatId == null) { const c = app.chats.find(x => x.id === st.chatId); if (!c || !(c.createdAt >= h.sentAt)) return; h.chatId = c.id; }
+  if (st.chatId !== h.chatId) return;
+  h.phase = 'answering'; say('Sleutel is answering…');
+}
+// The end of a reply ('reply-done', chat/send.js): a tick later, once the page has drawn it, the reply is read aloud.
+function replyDone(id) {
+  const h = hands; if (!h || (h.phase !== 'sending' && h.phase !== 'answering')) return;
+  if (h.chatId == null ? id !== app.currentId : id !== h.chatId) return;
+  h.chatId = id; h.replied = true;
+  setTimeout(() => {
+    if (hands !== h) return;
+    if (app.streaming && app.streaming.chatId === id) { h.replied = false; h.phase = 'answering'; return; }
+    const c = app.chats.find(x => x.id === id), m = c && c.messages[c.messages.length - 1];
+    if (!c) { endHands('chat'); return; }
+    if (!m || m.role !== 'assistant' || m.error) { endHands('error'); return; }
+    if (m.stopped) { endHands('stopped'); return; }
+    h.phase = 'reading'; h.m = m; say('Reading the reply…');
+    // Read replies aloud automatically began it (chat/send.js), or it waits for the voices: it is not read twice.
+    if (!(reader && reader.m === m)) speak(m, true);
+  }, 0);
+}
+// A reading that begins while it listens (Read aloud on a reply) is waited for, with the recognizer off.
+function holdListening(m) {
+  const h = hands; if (!h) return;
+  if (h.phase === 'listening' || h.phase === 'stopping') { clearTimeout(h.pauseT); clearTimeout(h.stopT); quiet(h.rec); h.rec = null; h.resume = true; }
+  else if (h.phase === 'waiting') clearTimeout(h.againT);
+  else if (h.phase !== 'reading') return;
+  h.phase = 'reading'; h.m = m; say('Reading the reply…');
+}
+// The end of a reading: under the mask with no voice on this device it ends (speak said why); any other end, a reply
+// with nothing to read too, listens again a moment later. Stop reading on the reply skips the reading.
+function heardRead(m, how) {
+  const h = hands; if (!h || h.phase !== 'reading' || h.m !== m) return;
+  if (how === 'masked') { endHands('masked'); return; }
+  h.phase = 'waiting'; h.m = null;
+  h.againT = setTimeout(() => { if (hands === h && h.phase === 'waiting' && sameChat(h)) listenOn(true); }, AGAIN);
+}
+function endHands(why, words = ENDS[why]) {
+  const h = hands; if (!h) return;
+  hands = null;
+  for (const t of [h.pauseT, h.quietT, h.stopT, h.againT]) clearTimeout(t);
+  quiet(h.rec); h.rec = null;
+  stopReading();
+  pressedOn(false); paintBar(); watchOff();
+  if (words && !undoShows()) toast(words);
+}
+// Which end the open chat gives a round: another chat, a new chat, the chat deleted, Sleutel locked ('' while it is
+// still the chat of the round). A round begun without a chat takes the chat its send made.
+function chatEnd(h) {
+  if (lockAsked()) return 'lock';
+  if (h.chatId == null) {
+    if (app.currentId == null) return '';
+    const c = current();
+    if (h.sentAt && c && c.createdAt >= h.sentAt) { h.chatId = c.id; return ''; }
+    return 'chat';
+  }
+  return app.currentId === h.chatId && app.chats.some(c => c.id === h.chatId) ? '' : 'chat';
+}
+// Every 250 ms while hands-free is on or something is read, and when a chat opens: the chat (a reading and a round stop
+// when another one opens), the end of a reading, a reply that began, and a send that waited for another reply.
+function check() {
+  if (hands) { const why = chatEnd(hands); if (why) endHands(why); }
+  if (reader && readerGone(reader)) stopReading();
+}
+function tick() {
+  check();
+  if (reader) watchReading(reader);
+  const h = hands;
+  if (h && h.phase === 'sending' && app.streaming) answering(h);
+  if (h && h.phase === 'listening' && h.held && !app.streaming && !h.pauseT) pauseOver(h);
+  watchOff();
+}
+let ticker = 0;
+function watchOn() { if (!ticker) ticker = setInterval(tick, TICK); }
+function watchOff() { if (ticker && !hands && !reader) { clearInterval(ticker); ticker = 0; } }
+
+/* ---- The voice bar ---- */
+// While hands-free is on or anything is read aloud, a bar at the top of the screen says what goes on and has a Stop that
+// is in reach from anywhere: over the list of chats and the canvas, and in the dialog that is open (Settings, a question,
+// the unlock), which makes the rest of the page inert, as the toast does (ui/toast.js place). Its state is said once as
+// each phase begins. The bar never takes the focus; when it goes while the focus is in it, the focus goes back to where
+// it came into the bar from, else to the hands-free button, else on a computer to the message box (a phone would open
+// its keyboard).
+let bar = null, barFrom = null;
+const opened = [];
+const isModal = d => { try { return d.matches(':modal'); } catch { return true; } };
+const topDialog = () => { for (let i = opened.length - 1; i >= 0; i--) if (opened[i].isConnected && opened[i].open && isModal(opened[i])) return opened[i]; return null; };
+const usable = n => { const d = topDialog(); return !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])') && (!d || d.contains(n)); };
+const placeBar = () => { const home = topDialog() || document.body; if (bar && bar.parentNode !== home) home.appendChild(bar); };
+function followDialogs() {
+  opened.push(...document.querySelectorAll('dialog[open]'));
+  new MutationObserver(records => {
+    for (const r of records) {
+      const d = r.target; if (d.tagName !== 'DIALOG') continue;
+      const at = opened.indexOf(d); if (at >= 0) opened.splice(at, 1);
+      if (d.open) opened.push(d);
+    }
+    placeBar();
+  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  // A dialog taken out of the page with the bar in it gives the bar back.
+  new MutationObserver(placeBar).observe(document.body, { childList: true });
+}
+function paintBar() {
+  if (!hands && !reader) { if (bar) dropBar(); return; }
+  const words = hands ? hands.words : 'Reading aloud…', name = hands ? 'Stop hands-free' : 'Stop reading';
+  if (!bar) {
+    const b = bar = el('div', 'voice-bar'), state = el('span', 'voice-state'), stop = el('button', 'btn btn-small');
+    b.id = 'voiceBar'; b.setAttribute('role', 'region'); b.setAttribute('aria-label', 'Voice');
+    state.setAttribute('role', 'status');
+    stop.type = 'button'; stop.textContent = 'Stop';
+    stop.addEventListener('click', () => { if (hands) endHands('user'); else stopReading(); });
+    b.addEventListener('focusin', e => { if (!b.contains(e.relatedTarget)) barFrom = e.relatedTarget; });
+    b.append(state, stop); placeBar();
+    // A live region is read when its text changes: the words come a frame after the bar is in the page.
+    b.dataset.fresh = '1';
+    requestAnimationFrame(() => { if (bar !== b) return; delete b.dataset.fresh; state.textContent = hands ? hands.words : 'Reading aloud…'; });
+  }
+  placeBar();
+  const stop = bar.querySelector('button'), state = bar.querySelector('[role="status"]');
+  stop.setAttribute('aria-label', name); stop.title = name;
+  if (!bar.dataset.fresh && state.textContent !== words) state.textContent = words;
+}
+function dropBar() {
+  const b = bar; bar = null;
+  const had = b.contains(document.activeElement), from = barFrom;
+  b.remove(); barFrom = null;
+  if (!had) return;
+  const button = $('handsFree');
+  if (usable(from)) from.focus();
+  else if (usable(button)) button.focus();
+  else if (!isSmall() && !topDialog()) $('input').focus();
+}
 
 /* ---- Settings › Voice ---- */
 // What this feature has in Settings: the Voice page, which fillVoice draws in two sections, Reading aloud and Speech
@@ -116,16 +441,17 @@ const VOICE = { label: 'Voice', el: { id: 'voiceName' }, get: () => chosen()[S.v
   set: v => { const c = chosen(), k = S.voice.lang || ''; if (v) c[k] = v; else delete c[k]; try { localStorage.setItem(VOICES(), JSON.stringify(c)); } catch { /* this browser keeps nothing: the best voice reads */ } } };
 const RATES = [[0.8, 'Slow'], [1, 'Normal'], [1.15, 'A bit faster'], [1.3, 'Fast'], [1.5, 'Very fast']];
 const ENGINES = [['auto', 'Automatic'], ['browser', 'Browser'], ['openai', 'OpenAI (your key)']];
-const HELP = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud uses the voices of your browser, and some of them send the text to a service (in Chrome the Google voices do); under the privacy mask only a voice on this device reads aloud.';
+const HELP = 'Tap the microphone next to + to speak. Browser speech recognition is free, but Chrome and Edge send the audio to Google or Microsoft; "OpenAI" uses your own key. Reading aloud uses the voices of your browser, and some of them send the text to a service (in Chrome the Google voices do); under the privacy mask only a voice on this device reads aloud. The hands-free button next to the microphone, where the browser can both listen and read aloud, lets you talk: Sleutel sends what you said after a pause of two seconds, reads the reply aloud and listens again, until you press Stop or say nothing for a minute.';
 // A line that Listen reads in the language it is set to.
 const SAMPLE = { en: 'This is how replies are read aloud.', nl: 'Zo worden antwoorden voorgelezen.', fr: 'Voici comment les réponses sont lues à voix haute.', de: 'So werden Antworten vorgelesen.', es: 'Así se leen las respuestas en voz alta.' };
 function listen() {
-  if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud.'); return; }
+  const s = synth();
+  if (!s) { toast('This browser cannot read aloud.'); return; }
   const own = ownVoice(), lang = S.voice.lang || (own ? tagOf(own) : navigator.language || 'en-US'), voice = pickVoice(lang);
   if (S.mask.on && !voice) { toast(MASKED); return; }
-  speechSynthesis.cancel(); if (speaking) { speaking = null; renderThread(); }
+  if (reader) stopReading(); else s.cancel();
   const u = new SpeechSynthesisUtterance(SAMPLE[lang.slice(0, 2).toLowerCase()] || SAMPLE.en); u.lang = voice ? tagOf(voice) : lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1;
-  speechSynthesis.speak(u);
+  s.speak(u);
 }
 // The voices of this device for the language that is set (all of them for Automatic, with their language). A voice that
 // sends the text to a service says so.
@@ -136,9 +462,9 @@ function voiceOptions() {
 let waiting = false;
 export function fillVoice(box) {
   box.textContent = '';
-  const can = 'speechSynthesis' in window, options = voiceOptions(), mine = VOICE.get();
+  const can = !!synth(), options = voiceOptions(), mine = VOICE.get();
   // Chrome and Edge know their voices only once they have loaded them: the page is drawn again when they are there.
-  if (can && options.length < 2 && !waiting) { waiting = true; speechSynthesis.addEventListener('voiceschanged', () => { waiting = false; refreshPart('setVoice'); }, { once: true }); }
+  if (can && options.length < 2 && !waiting) { waiting = true; synth().addEventListener('voiceschanged', () => { waiting = false; refreshPart('setVoice'); }, { once: true }); }
   const row = o => settingRow(o).row;
   const reading = settingSection({ id: 'voiceRead', title: 'Reading aloud' });
   const pick = selectEl({ id: 'voiceName', value: options.some(([v]) => v === mine) ? mine : '', options, onChange: v => saveSetting(VOICE, v) });
@@ -153,7 +479,7 @@ export function fillVoice(box) {
   const speech = settingSection({ id: 'voiceSpeech', title: 'Speech to text' });
   speech.append(
     row({ name: 'Speech to text', desc: 'Browser: your browser turns speech into text. OpenAI: the recording goes to OpenAI with your key.',
-      control: selectEl({ id: 'voiceEngine', value: ENGINE.get(), options: ENGINES, onChange: v => saveSetting(ENGINE, v) }) }),
+      control: selectEl({ id: 'voiceEngine', value: ENGINE.get(), options: ENGINES, onChange: v => { saveSetting(ENGINE, v); paintHandsFree(); } }) }),
     moreFold(HELP));
   box.append(reading, speech);
 }

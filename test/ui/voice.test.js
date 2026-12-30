@@ -1,0 +1,593 @@
+'use strict';
+// Talking with Sleutel without the hands (features/voice.js): the hands-free button next to the microphone listens, sends
+// what was said after a pause of two seconds, reads the reply aloud and listens again, until Stop or a minute without
+// speech. Reading aloud stops when another chat opens, a new chat starts or Sleutel locks, and the voice bar keeps a Stop
+// in reach from anywhere, in a dialog too. The speech of the browser is stood in for (SPEECH below), and the page has a
+// clock that the tests move on (page.clock), so that a pause or a minute takes no time. With a Sleutel of its own:
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/voice.test.js
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+let app, ui, page;
+
+// What stands in for the speech of the browser, in every tab of a context.
+// - A speech recognition: every recognizer made is in window.__recs; stop() ends it a moment later (onend), abort() too
+//   (onerror 'aborted', then onend). window.__hear([[words, final], …]) is what the last one heard, window.__speech('start'
+//   or 'end') says that someone began or stopped speaking, window.__endRec(error) ends it by itself (Chrome ends one after
+//   a while of silence), and with window.__failStart a start() throws.
+// - A speech synthesis with a queue: speaking and pending are true while it reads. Each piece is read in window.__readMs
+//   (30 ms), or until window.__readDone() while window.__holdReading is set. window.__spoken holds what was read (empty
+//   pieces are left out) and window.__spokenBy the voice of each piece; cancel() empties the queue, counts window.__cancels
+//   and calls no onend. Its voices are window.__voiceList: one on this device, one that sends the text to Google.
+// opts leave the recognition or the synthesis out, as a browser without them.
+const SPEECH = opts => {
+  const o = opts || {};
+  window.__voiceList = [{ voiceURI: 'test-samantha', name: 'Samantha', lang: 'en-US', localService: true, default: true },
+    { voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }];
+  window.__spoken = []; window.__spokenBy = []; window.__cancels = 0; window.__readMs = 30; window.__holdReading = false;
+  const queue = [], listeners = {};
+  let now = null, timer = 0;
+  const synth = { speaking: false, pending: false, paused: false,
+    getVoices: () => window.__voiceList.slice(),
+    speak(u) { if (!u || !u.text) return; queue.push(u); if (!now) next(); else synth.pending = true; },
+    cancel() { window.__cancels++; queue.length = 0; clearTimeout(timer); timer = 0; now = null; synth.speaking = synth.pending = false; },
+    pause() {}, resume() {},
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter(f => f !== fn); },
+    dispatchEvent(e) { (listeners[e.type] || []).slice().forEach(f => f(e)); return true; } };
+  function next() {
+    now = queue.shift() || null; synth.speaking = !!now; synth.pending = queue.length > 0;
+    if (!now) return;
+    window.__spoken.push(now.text.trim()); window.__spokenBy.push(now.voice ? now.voice.name : '');
+    if (!window.__holdReading) timer = setTimeout(end, window.__readMs);
+  }
+  function end() { const u = now; clearTimeout(timer); timer = 0; now = null; if (u && u.onend) u.onend({}); next(); }
+  window.__readDone = () => { while (now) end(); };
+  if (o.synthesis === false) Object.defineProperty(window, 'speechSynthesis', { value: undefined, configurable: true });
+  else {
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text == null ? '' : String(text); this.lang = ''; this.voice = null; this.rate = 1; this.onend = this.onerror = null; } };
+  }
+  window.__recs = []; window.__failStart = false;
+  class Recognition {
+    constructor() { this.lang = ''; this.continuous = false; this.interimResults = false; this.onresult = this.onend = this.onerror = this.onspeechstart = this.onspeechend = null; this.running = false; window.__recs.push(this); }
+    start() { if (window.__failStart) throw new Error('the recognition could not start'); this.running = true; }
+    stop() { if (!this.running) return; this.running = false; setTimeout(() => { if (this.onend) this.onend(); }, 0); }
+    abort() { if (!this.running) return; this.running = false; setTimeout(() => { if (this.onerror) this.onerror({ error: 'aborted' }); if (this.onend) this.onend(); }, 0); }
+  }
+  if (o.recognition === false) for (const k of ['SpeechRecognition', 'webkitSpeechRecognition']) Object.defineProperty(window, k, { value: undefined, configurable: true, writable: true });
+  else window.SpeechRecognition = window.webkitSpeechRecognition = Recognition;
+  const last = () => window.__recs[window.__recs.length - 1];
+  window.__hear = parts => { const r = last(); if (r && r.onresult) r.onresult({ resultIndex: 0, results: parts.map(([t, f]) => Object.assign([{ transcript: t, confidence: 1 }], { isFinal: !!f })) }); };
+  window.__speech = what => { const r = last(), f = r && r['onspeech' + what]; if (f) f({}); };
+  window.__endRec = error => { const r = last(); if (!r || !r.running) return; r.running = false; if (error && r.onerror) r.onerror({ error }); if (r.onend) r.onend(); };
+};
+
+// Every toast as it shows (a toast goes after a few seconds, and the clock is moved on): window.__toasts.
+const TOASTS = () => {
+  const watch = () => {
+    const t = document.getElementById('toast'); if (!t) return;
+    let last = '';
+    window.__toasts = [];
+    new MutationObserver(() => {
+      const text = t.classList.contains('is-on') ? (t.querySelector('.toast-text') || t).textContent : '';
+      if (text && text !== last) window.__toasts.push(text);
+      last = text;
+    }).observe(t, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+};
+
+const PASS = 'correct horse battery staple';
+before(async () => {
+  app = await stack(); ui = await open(app); page = ui.page;
+  await ui.ctx.addInitScript(SPEECH); await ui.ctx.addInitScript(TOASTS);
+  // The page gets a clock that the tests move on where they wait for a pause or a minute (time also runs by itself).
+  await page.clock.install();
+  await ui.reload();
+  await ui.use('anthropic', 'claude-haiku-5-5');
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+const S = (fn, arg) => ui.sl(fn, arg);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async (fn, what, ms = 15000) => { for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(25); } };
+const ff = ms => page.clock.fastForward(ms);
+// The requests for a reply (a name for the chat and the reading for names are not streamed).
+const replies = () => app.model.requests.filter(r => r.stream);
+const pressed = () => page.getAttribute('#handsFree', 'aria-pressed');
+const recs = () => page.evaluate(() => window.__recs.length);
+const running = () => page.evaluate(() => window.__recs.filter(r => r.running).length);
+const hear = parts => page.evaluate(p => window.__hear(p), parts);
+const spoken = () => page.evaluate(() => window.__spoken.slice());
+const cancels = () => page.evaluate(() => window.__cancels);
+const box = () => page.inputValue('#input');
+const toasts = () => page.evaluate(() => window.__toasts.slice());
+const lastToast = () => page.evaluate(() => window.__toasts[window.__toasts.length - 1] || '');
+const toasted = text => until(async () => (await toasts()).includes(text), `the toast "${text}"`);
+const noToasts = () => page.evaluate(() => { window.__toasts.length = 0; });
+const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.tagName : null; });
+// The voice bar: what its state says, the name of its Stop, and whether it stands in a dialog.
+const bar = () => page.evaluate(() => {
+  const b = document.getElementById('voiceBar'); if (!b) return null;
+  const s = b.querySelector('[role="status"]'), stop = b.querySelector('button');
+  return { said: s ? s.textContent : '', stop: stop ? stop.getAttribute('aria-label') : '', inDialog: !!b.closest('dialog') };
+});
+const says = what => until(async () => ((await bar()) || {}).said === what, `the bar to say ${what}`);
+// Every state the bar said, in order, from now on.
+const recordBar = () => page.evaluate(() => {
+  window.__barSaid = []; let last = null;
+  if (window.__barWatch) window.__barWatch.disconnect();
+  window.__barWatch = new MutationObserver(() => {
+    const s = document.querySelector('#voiceBar [role="status"]'), t = s ? s.textContent : '';
+    if (t && t !== last) window.__barSaid.push(t);
+    last = t;
+  });
+  window.__barWatch.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+});
+const barSaid = () => page.evaluate(() => window.__barSaid.slice());
+// Whether the Stop of the bar is what is at its own centre: nothing lies over it.
+const stopOnTop = () => page.evaluate(() => {
+  const b = document.querySelector('#voiceBar button'); if (!b) return 'no bar';
+  const r = b.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return at === b || b.contains(at) ? 'stop' : at ? at.id || String(at.className) || at.tagName : 'nothing';
+});
+const lastUser = () => S(() => { const c = window.__sl.current(); const u = c && c.messages.filter(m => m.role === 'user').pop(); return u ? { text: (u.content.find(b => b.type === 'text') || {}).text, dictated: u.dictated || null } : null; });
+const openChat = id => S(id => window.__sl.openChat(id), id);
+const closeSettings = () => page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+
+// Each test starts with hands-free off, nothing read aloud, no dialog, an empty message box and a new chat.
+async function reset() {
+  await page.evaluate(() => {
+    const b = document.querySelector('#voiceBar button'); if (b) b.click();
+    window.__holdReading = false; window.__readDone(); window.__failStart = false;
+    for (const d of document.querySelectorAll('dialog[open]')) if (d.id !== 'unlock') d.close();
+  });
+  app.model.script(null);
+  await S(() => { const sl = window.__sl, s = sl.S; s.planMode = false; s.voice.autoRead = false; sl.saveSettings(); sl.renderModes(); sl.newChat(); });
+  await page.fill('#input', '');
+  await noToasts();
+}
+// A new chat with one question and its answer; gives its id.
+async function chat(text, re) {
+  await reset();
+  await ui.say(text); await ui.reply(re);
+  return S(() => window.__sl.current().id);
+}
+// Hands-free on, as a tap does it, and listening.
+async function tap() { await page.click('#handsFree'); await says('Listening…'); }
+// Words heard, and the pause after them.
+async function talk(words) { await hear([[words, true]]); await ff(2100); }
+
+test('hands-free is offered only where the browser can listen and read aloud', async () => {
+  await reset();
+  const shape = () => page.evaluate(() => {
+    const b = document.getElementById('handsFree');
+    return b && { after: b.previousElementSibling ? b.previousElementSibling.id : '', pressed: b.getAttribute('aria-pressed'), name: b.getAttribute('aria-label'),
+      title: b.title, shown: !b.hidden && b.getClientRects().length > 0 };
+  });
+  assert.deepEqual(await shape(), { after: 'mic', pressed: 'false', name: 'Talk hands-free', title: 'Talk hands-free: Sleutel listens, answers aloud and listens again', shown: true });
+  // Whoever chose OpenAI for speech to text does not want the browser's recognition to hear them.
+  await S(() => window.__sl.openSettingsTab('voice'));
+  await page.selectOption('#voiceEngine', 'openai');
+  assert.equal((await shape()).shown, false, 'no hands-free with OpenAI for speech to text');
+  await page.selectOption('#voiceEngine', 'auto');
+  assert.equal((await shape()).shown, true, 'hands-free again with Automatic');
+  await closeSettings();
+  // A browser without speech recognition, and one without speech synthesis: no button. Each in a browser of its own
+  // whose calls to the server all fail, so that it changes nothing for the other tests.
+  for (const opts of [{ recognition: false }, { synthesis: false }]) {
+    const ctx = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+      await ctx.addInitScript(SPEECH, opts);
+      await ctx.route(/\/api\//, r => r.abort());
+      const p = await ctx.newPage(); await p.goto(app.url);
+      await p.waitForFunction(() => window.__sl && window.__sl.sync && document.getElementById('mic').getAttribute('aria-pressed') === 'false', null, { timeout: 30000 });
+      assert.equal(await p.evaluate(() => { const b = document.getElementById('handsFree'); return !!b && !b.hidden && b.getClientRects().length > 0; }), false, JSON.stringify(opts));
+    } finally { await ctx.close(); }
+  }
+});
+
+test('a hands-free round: words, a pause, the send, the reply read aloud, and listening again', async () => {
+  await chat('say: Trees are tall.', /Trees are tall/);
+  await page.focus('#input');
+  await recordBar();
+  // The tap moves no focus: a click that comes without one, as a tap of a switch control can.
+  await page.locator('#handsFree').dispatchEvent('click');
+  assert.equal(await pressed(), 'true');
+  await says('Listening…');
+  assert.equal(await running(), 1, 'one recognizer listens');
+  assert.equal(await focused(), 'input', 'the focus stays where it was');
+  await toasted('Hands-free: speak, then pause. Sleutel answers aloud and listens again.');
+  const sent = replies().length;
+  await hear([['say: Trees grow slowly.', true]]);
+  assert.equal(await box(), 'say: Trees grow slowly.');
+  await ff(1900);
+  assert.equal(replies().length, sent, 'nothing is sent before the pause is over');
+  assert.equal(await running(), 1);
+  await ff(200);
+  await until(() => replies().length === sent + 1, 'the message to go');
+  assert.equal(await running(), 0, 'the recognizer stopped before the send');
+  assert.equal(replies()[sent].said, 'say: Trees grow slowly.');
+  assert.deepEqual(await lastUser(), { text: 'say: Trees grow slowly.', dictated: 'browser' });
+  assert.equal(await box(), '');
+  await until(async () => (await spoken()).includes('Trees grow slowly.'), 'the reply to be read aloud');
+  await until(async () => (await barSaid()).includes('Reading the reply…'), 'the bar to say Reading the reply…');
+  await ff(500);
+  await says('Listening…');
+  assert.equal(await running(), 1, 'a new recognizer listens');
+  const said = await barSaid();
+  assert.deepEqual(said.filter(s => s !== 'Sending…'), ['Listening…', 'Sleutel is answering…', 'Reading the reply…', 'Listening…']);
+  assert.equal(await pressed(), 'true');
+  await page.click('#voiceBar button');
+  await toasted('Hands-free ended.');
+
+  // Started on the start screen, the round goes on in the chat its send made.
+  await S(() => window.__sl.newChat());
+  await tap();
+  const before = replies().length;
+  await talk('say: Leaves fall in autumn.');
+  await until(() => replies().length === before + 1, 'the message to go');
+  await until(async () => (await spoken()).includes('Leaves fall in autumn.'), 'the reply to be read aloud');
+  await ff(500);
+  await says('Listening…');
+  assert.equal(await running(), 1);
+  assert.equal(await pressed(), 'true', 'the new chat is the chat of the round');
+  assert.deepEqual(await lastUser(), { text: 'say: Leaves fall in autumn.', dictated: 'browser' });
+  // Stop reading on the reply skips the reading, and it listens again.
+  await page.evaluate(() => { window.__holdReading = true; });
+  await talk('say: Pines stay green.');
+  await until(async () => (await spoken()).includes('Pines stay green.'), 'the reply to be read aloud');
+  const made = await recs();
+  await page.locator('.msg-assistant').last().locator('button[title="Stop reading"]').click();
+  await ff(500);
+  await says('Listening…');
+  assert.deepEqual([await recs(), await running(), await pressed()], [made + 1, 1, 'true']);
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await page.click('#voiceBar button');
+});
+
+test('nothing is sent while the person is still speaking', async () => {
+  await chat('say: Rivers are long.', /Rivers are long/);
+  await tap();
+  const sent = replies().length, words = 'say: Rivers run to the sea and the sea is wide.'.split(' ');
+  // What is heard keeps coming, every 1.5 s for 6 s: never a pause of two seconds.
+  for (let k = 1; k <= 4; k++) { await hear([[words.slice(0, k * 3).join(' '), false]]); await ff(1500); }
+  assert.equal(replies().length, sent, 'nothing sent while words come in');
+  await hear([[words.join(' '), true]]);
+  // Someone speaks without a word heard yet: no send for as long as they speak.
+  await page.evaluate(() => window.__speech('start'));
+  await ff(4000);
+  assert.equal(replies().length, sent, 'nothing sent while someone speaks');
+  await page.evaluate(() => window.__speech('end'));
+  await ff(1900);
+  assert.equal(replies().length, sent);
+  // The reading is held, so that no new recognizer listens yet: what the old one hears comes after the send.
+  await page.evaluate(() => { window.__holdReading = true; });
+  await ff(200);
+  await until(() => replies().length === sent + 1, 'the message to go');
+  await sleep(300);
+  assert.equal(replies().length, sent + 1, 'sent once');
+  assert.equal(replies()[sent].said, words.join(' '), 'the whole text');
+  await hear([['and more words', true]]);
+  assert.equal(await box(), '', 'a result after the send writes nothing');
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await page.click('#voiceBar button');
+});
+
+test('Stop is in reach from anywhere and ends it all', async () => {
+  // A long chat scrolled up.
+  const long = Array.from({ length: 60 }, (_, k) => `Line ${k + 1} of a long answer about trees.`).join('\n\n');
+  await chat('say: ' + long, /Line 60 of a long answer/);
+  await page.evaluate(() => { document.getElementById('scroll').scrollTop = 0; });
+  await tap();
+  assert.equal(await stopOnTop(), 'stop', 'with the chat scrolled up');
+  // With the canvas open.
+  await S(() => { const sl = window.__sl, c = sl.current(); c.canvas = { title: 'Notes', kind: 'doc', lang: '', file: '', open: true, vi: 0, versions: [{ text: 'Trees grow slowly.', at: Date.now(), note: 'Start' }] }; sl.saveChats(); sl.renderAll(); });
+  await page.waitForSelector('#canvas:not([hidden])');
+  assert.equal(await stopOnTop(), 'stop', 'with the canvas open');
+  await S(() => { const sl = window.__sl, c = sl.current(); c.canvas.open = false; sl.saveChats(); sl.renderAll(); });
+  // On a phone, with the list of chats open.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(async () => (await import('/app/ui/theme.js')).setSide(false));
+  assert.equal(await stopOnTop(), 'stop', 'on a phone with the sidebar open');
+  await page.evaluate(async () => (await import('/app/ui/theme.js')).setSide(true));
+  // With Settings open the bar stands in the dialog, and Stop there ends hands-free; the focus stays in Settings.
+  await S(() => window.__sl.openSettingsTab('voice'));
+  await until(async () => ((await bar()) || {}).inDialog, 'the bar in Settings');
+  assert.equal(await stopOnTop(), 'stop', 'on a phone with Settings open');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  assert.equal(await stopOnTop(), 'stop', 'with Settings open');
+  await page.focus('#voiceEngine');
+  await page.click('#voiceBar button');
+  await toasted('Hands-free ended.');
+  assert.equal(await pressed(), 'false');
+  assert.equal(await bar(), null);
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('#settings')), true, 'the focus stays in Settings');
+  await closeSettings();
+
+  // Stop while the reply is read: the recognizer, the reading and the bar go; the focus goes back to the button.
+  await reset();
+  await tap();
+  await page.evaluate(() => { window.__holdReading = true; });
+  await talk('say: Oaks live long.');
+  await until(async () => (await spoken()).includes('Oaks live long.'), 'the reply to be read aloud');
+  const was = await cancels();
+  await page.click('#voiceBar button');
+  await toasted('Hands-free ended.');
+  assert.equal(await running(), 0, 'no recognizer runs');
+  assert.ok(await cancels() > was, 'the reading was cancelled');
+  assert.equal(await pressed(), 'false');
+  assert.equal(await bar(), null);
+  assert.equal(await focused(), 'handsFree');
+  await ff(1000);
+  assert.equal(await running(), 0, 'nothing listens again');
+
+  // The same through the hands-free button, and through the microphone, which starts no dictation then.
+  await reset();
+  await tap();
+  await page.click('#handsFree');
+  await toasted('Hands-free ended.');
+  assert.deepEqual([await pressed(), await bar(), await running()], ['false', null, 0]);
+  await reset();
+  await tap();
+  const made = await recs();
+  await page.click('#mic');
+  await toasted('Hands-free ended.');
+  assert.deepEqual([await pressed(), await bar(), await running(), await recs()], ['false', null, 0, made]);
+  assert.equal(await page.getAttribute('#mic', 'aria-pressed'), 'false', 'no dictation starts');
+});
+
+test('a minute without speech ends hands-free', async () => {
+  await reset();
+  await tap();
+  await ff(30000);
+  const made = await recs();
+  // Chrome ends a recognition by itself after a while of silence: it is started again at once.
+  await page.evaluate(() => window.__endRec('no-speech'));
+  assert.deepEqual([await recs(), await running()], [made + 1, 1]);
+  await ff(29000);
+  assert.equal(await pressed(), 'true', 'still on after 59 s');
+  await ff(2000);
+  await until(async () => (await pressed()) === 'false', 'hands-free to end');
+  await toasted('Hands-free ended after a minute without speech.');
+  assert.deepEqual([await running(), await bar()], [0, null]);
+});
+
+test('what ends a round says why, and what does not end it', async () => {
+  // Typing in the message box.
+  await reset();
+  await tap();
+  await page.type('#input', 'my own words');
+  await toasted('Hands-free ended: you typed in the message box.');
+  assert.deepEqual([await pressed(), await running(), await box()], ['false', 0, 'my own words']);
+
+  // A reply that fails.
+  await reset();
+  await tap();
+  await talk('fail: 500 The pretend model failed.');
+  await toasted('Hands-free ended: the reply did not come.');
+  assert.deepEqual([await pressed(), await running(), await bar()], ['false', 0, null]);
+
+  // Stop reply while it answers.
+  await reset();
+  await tap();
+  await talk('slow: ' + Array.from({ length: 40 }, (_, k) => `word${k}`).join(' '));
+  await says('Sleutel is answering…');
+  await page.click('#send[aria-label="Stop reply"]');
+  await toasted('Hands-free ended: the reply was stopped.');
+  assert.deepEqual([await pressed(), await running()], ['false', 0]);
+
+  // A send that does not go: the question about a key in the message, answered Cancel. The bar stands in the question.
+  await reset();
+  await S(() => { const sl = window.__sl; sl.S.keys.deepseek = 'dictated-key-7788'; sl.saveSettings(); });
+  try {
+    await tap();
+    await talk('say: the key is dictated-key-7788');
+    await page.waitForSelector('#confirm[open]');
+    assert.equal((await bar()).inDialog, true, 'the bar stands in the question');
+    assert.equal(await stopOnTop(), 'stop');
+    await page.click('#cfNo');
+    await toasted('Hands-free ended: the message was not sent.');
+    assert.equal(await box(), 'say: the key is dictated-key-7788', 'the words stay in the box');
+    assert.deepEqual([await pressed(), await running()], ['false', 0]);
+  } finally { await S(() => { const sl = window.__sl; delete sl.S.keys.deepseek; sl.saveSettings(); }); }
+
+  // The microphone is not allowed.
+  await reset();
+  await tap();
+  await page.evaluate(() => window.__endRec('not-allowed'));
+  await toasted('Allow the microphone for this site to speak.');
+  assert.deepEqual([await pressed(), await running()], ['false', 0]);
+
+  // Plan mode on at the tap: nothing starts.
+  await reset();
+  await S(() => { const sl = window.__sl; sl.S.planMode = true; sl.saveSettings(); sl.renderModes(); });
+  const made = await recs();
+  await page.click('#handsFree');
+  await toasted('Hands-free cannot run while Plan mode is on.');
+  assert.deepEqual([await pressed(), await recs(), await bar()], ['false', made, null]);
+
+  // Plan mode turned on while it listens: the words stay in the box, nothing is sent.
+  await reset();
+  await tap();
+  await hear([['say: Plans are good.', true]]);
+  await S(() => { const sl = window.__sl; sl.S.planMode = true; sl.saveSettings(); sl.renderModes(); });
+  const before = replies().length;
+  await ff(2100);
+  await toasted('Hands-free cannot run while Plan mode is on.');
+  assert.deepEqual([await pressed(), await running(), await box(), replies().length], ['false', 0, 'say: Plans are good.', before]);
+
+  // A pause that ends while a reply of another chat is being written: nothing is sent and nothing is stopped; the words
+  // go once that reply is done.
+  const x = await chat('say: Cats sleep a lot.', /Cats sleep/);
+  const long = Array.from({ length: 60 }, (_, k) => `cat${k}`).join(' ');
+  await ui.say('slow: ' + long);
+  await until(() => S(() => !!window.__sl.app.streaming), 'the reply in the other chat to begin');
+  await S(() => window.__sl.newChat());
+  await tap();
+  const asked = replies().length;
+  await talk('say: Dogs bark.');
+  assert.equal(replies().length, asked, 'nothing is sent while another reply is written');
+  assert.equal(await S(() => window.__sl.app.streaming && window.__sl.app.streaming.chatId), x, 'that reply goes on');
+  await until(() => S(() => !window.__sl.app.streaming), 'the other reply to end', 30000);
+  assert.deepEqual(await S(id => { const m = window.__sl.app.chats.find(c => c.id === id).messages.pop(); return [!!m.stopped, !!m.error, (m.content[0].text || '').trim().split(' ').length]; }, x), [false, false, 60]);
+  await until(() => replies().length === asked + 1, 'the words to go');
+  assert.equal(replies()[asked].said, 'say: Dogs bark.');
+  await until(async () => (await spoken()).includes('Dogs bark.'), 'the reply to be read aloud');
+  await page.click('#voiceBar button');
+
+  // The open chat deleted while hands-free is on: it ends without a toast of its own, so that the delete's Undo stays.
+  await chat('say: Owls hunt at night.', /Owls hunt/);
+  await tap();
+  await noToasts();
+  await page.evaluate(async () => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.current()).run(); });
+  await until(async () => (await pressed()) === 'false', 'hands-free to end');
+  assert.equal(await running(), 0);
+  assert.deepEqual(await toasts(), ['Chat deleted']);
+  assert.equal(await page.evaluate(() => document.getElementById('toast').classList.contains('is-undo')), true, 'the Undo is still offered');
+  const gone = await S(() => window.__sl.app.chats.length);
+  await page.click('#toast .toast-undo');
+  await until(async () => (await S(() => window.__sl.app.chats.length)) === gone + 1, 'the chat to come back');
+});
+
+test('under the privacy mask a dictated message goes the way of a typed one', async () => {
+  await reset();
+  await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-haiku-5-5');
+  const sysOf = r => { const b = r.body || {}; return typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || ''; };
+  app.model.script(r => /^List the personal names/.test(sysOf(r)) ? { text: '["Sofie Janssens"]' } : null);
+  await S(() => { const sl = window.__sl; sl.S.mask = { ...(sl.S.mask || {}), on: true }; sl.saveSettings(); });
+  try {
+    await tap();
+    const asked = replies().length;
+    await talk('say: Sofie Janssens plants trees.');
+    await until(() => replies().length === asked + 1, 'the message to go');
+    const r = replies()[asked], raw = JSON.stringify(r.body);
+    assert.equal(raw.includes('Sofie'), false, 'the name is not in the request');
+    assert.match(r.said, /^say: ⟦[A-Z]+-1⟧ plants trees\.$/);
+    assert.deepEqual(await lastUser(), { text: 'say: Sofie Janssens plants trees.', dictated: 'browser' });
+    await ui.reply(/plants trees/);
+    const step = await page.locator('.msg-assistant').last().locator('.step-row').first().evaluate(row => [...row.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | '));
+    assert.match(step, /what you dictated went to your browser's speech service as sound and was not masked/);
+    // Read by the voice on this device.
+    await until(async () => (await spoken()).includes('Sofie Janssens plants trees.'), 'the reply to be read aloud');
+    assert.equal(await page.evaluate(() => window.__spokenBy[window.__spokenBy.length - 1]), 'Samantha');
+    await ff(500);
+    await says('Listening…');
+
+    // While the voices still load (Chrome and Edge give them only once asked), nothing listens, and the reply is read
+    // once: Read replies aloud automatically began it, and hands-free waits for that reading.
+    await S(() => { const sl = window.__sl; sl.S.voice.autoRead = true; sl.saveSettings(); });
+    await page.evaluate(() => { window.__voiceList = []; });
+    const again = replies().length;
+    await talk('say: Sofie Janssens plants more trees.');
+    await until(() => replies().length === again + 1, 'the message to go');
+    await ui.reply(/plants more trees/);
+    await says('Reading the reply…');
+    assert.equal(await running(), 0, 'nothing listens while the voices load');
+    assert.equal((await spoken()).filter(t => t === 'Sofie Janssens plants more trees.').length, 0);
+    await page.evaluate(() => {
+      window.__voiceList = [{ voiceURI: 'test-samantha', name: 'Samantha', lang: 'en-US', localService: true, default: true }, { voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }];
+      speechSynthesis.dispatchEvent(new Event('voiceschanged'));
+    });
+    await until(async () => (await spoken()).includes('Sofie Janssens plants more trees.'), 'the reply to be read aloud');
+    await ff(500);
+    await says('Listening…');
+    assert.equal((await spoken()).filter(t => t === 'Sofie Janssens plants more trees.').length, 1, 'read once');
+    assert.equal(await running(), 1);
+
+    // With no voice on this device: the mask's words, and the end, with nothing listening after it.
+    await S(() => { const sl = window.__sl; sl.S.voice.autoRead = false; sl.saveSettings(); });
+    await page.evaluate(() => { window.__voiceList = [{ voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }]; });
+    await noToasts();
+    await talk('say: Sofie Janssens waters the trees.');
+    await toasted('Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.');
+    await until(async () => (await pressed()) === 'false', 'hands-free to end');
+    const made = await recs();
+    await ff(1000);
+    assert.deepEqual([await running(), await recs(), await bar()], [0, made, null]);
+    assert.equal(await lastToast(), 'Under the privacy mask a reply is read aloud only by a voice on this device, and this browser has none for this language.', 'no toast of its own after it');
+  } finally {
+    app.model.script(null);
+    await S(() => { const sl = window.__sl; sl.S.mask = { ...(sl.S.mask || {}), on: false }; sl.S.voice.autoRead = false; sl.saveSettings(); });
+    await page.evaluate(() => { window.__voiceList = [{ voiceURI: 'test-samantha', name: 'Samantha', lang: 'en-US', localService: true, default: true }, { voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }]; });
+  }
+});
+
+// Last of the file: it turns encryption on.
+test('reading stops when another chat opens, a new chat starts or Sleutel locks', async () => {
+  const a = await chat('say: Apples are red. Pears are green.', /Pears are green/);
+  const b = await chat('say: Plums are blue.', /Plums are blue/);
+  const readButton = () => page.locator('.msg-assistant').last().locator('button[title="Read aloud"], button[title="Stop reading"]').first();
+  await openChat(a);
+  await page.evaluate(() => { window.__holdReading = true; });
+  await page.locator('.msg-assistant').last().locator('button[title="Read aloud"]').click();
+  await until(async () => (await spoken()).includes('Apples are red.'), 'the reply to be read aloud');
+  await says('Reading aloud…');                  // the bar's state comes a frame after the bar, so that it is read out
+  assert.deepEqual(await bar(), { said: 'Reading aloud…', stop: 'Stop reading', inDialog: false });
+  assert.equal(await readButton().getAttribute('title'), 'Stop reading');
+  let was = await cancels();
+  await openChat(b);
+  await sleep(300);
+  assert.ok(await cancels() > was, 'the reading was cancelled');
+  assert.equal(await bar(), null);
+  await openChat(a);
+  assert.equal(await readButton().getAttribute('title'), 'Read aloud', "A's reply says Read aloud again");
+
+  // Hands-free reading in A, then B opened: it ends, and nothing is read or written in B.
+  await tap();
+  await talk('say: Apples grow on trees.');
+  await until(async () => (await spoken()).includes('Apples grow on trees.'), 'the reply to be read aloud');
+  const heard = (await spoken()).length, made = await recs();
+  was = await cancels();
+  await noToasts();
+  await openChat(b);
+  await toasted('Hands-free ended: another chat was opened.');
+  assert.ok(await cancels() > was, 'the reading was cancelled');
+  await ff(1000);
+  assert.deepEqual([await pressed(), await running(), await recs(), (await spoken()).length, await box(), await bar()], ['false', 0, made, heard, '', null]);
+
+  // The same with New chat.
+  await openChat(a);
+  await tap();
+  await talk('say: Apples fall down.');
+  await until(async () => (await spoken()).includes('Apples fall down.'), 'the reply to be read aloud');
+  await noToasts();
+  await S(() => window.__sl.newChat());
+  await ff(300);
+  await toasted('Hands-free ended: another chat was opened.');
+  await ff(1000);
+  assert.deepEqual([await pressed(), await running(), await box(), await bar()], ['false', 0, '', null]);
+
+  // Lock now, with encryption on.
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await S(() => window.__sl.openSettingsTab('security'));
+  await page.click('#lockRow button.btn-primary');
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+  await page.click('#edSave');
+  await toasted('Encryption is on');
+  await closeSettings();
+  await openChat(a);
+  await page.evaluate(() => { window.__holdReading = true; });
+  await tap();
+  await talk('say: Apples keep well.');
+  await until(async () => (await spoken()).includes('Apples keep well.'), 'the reply to be read aloud');
+  await noToasts();
+  was = await cancels();
+  await S(() => window.__sl.openSettingsTab('security'));
+  await page.click('#lockNow');
+  await page.waitForSelector('#unlock[open]');
+  await ff(300);
+  await toasted('Hands-free ended: Sleutel locked.');
+  assert.ok(await cancels() > was, 'the reading was cancelled');
+  assert.deepEqual([await pressed(), await running(), await bar()], ['false', 0, null]);
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+});
+
+test('the page logged no errors', () => {
+  assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+});

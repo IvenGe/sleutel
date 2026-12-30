@@ -1581,6 +1581,20 @@ mark.cv-new{background:color-mix(in srgb,var(--accent) 24%,transparent);color:in
 .cv-held pre.is-code{font:12.5px/1.5 var(--mono);white-space:pre;overflow-wrap:normal}
 .cv-held-do{display:flex;gap:8px;flex-wrap:wrap}
 @media (forced-colors:active){mark.cv-new{forced-color-adjust:none;background:Highlight;color:HighlightText}.cv-held,.cv-live-head{border-color:CanvasText}}
+/* Hands-free (features/voice.js): its button stands next to the microphone, as large, and has the microphone's colour
+   while it is on. The voice bar stands at the top centre while hands-free is on or anything is read aloud: over the list
+   of chats (40), its backdrop (39) and the canvas on a phone (45), under the drop zone (48), the toast (49) and the menus
+   (50); over a preview at full screen (60) as the toast is. In a dialog it stands in the dialog (voice.js). */
+#handsFree{flex:none}
+#handsFree[hidden]{display:none}
+#handsFree.is-on{color:var(--danger);background:var(--danger-soft)}
+.voice-bar{position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:47;display:flex;align-items:center;gap:12px;max-width:calc(100vw - 24px);
+  padding:5px 5px 5px 14px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shadow);font-size:13.5px}
+.voice-state{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.voice-bar .btn{flex:none;border-radius:999px}
+body:has(.vis.is-max) .voice-bar{z-index:61}
+@media (max-width:820px){.voice-bar{top:calc(env(safe-area-inset-top) + 58px)}}
+@media (forced-colors:active){.voice-bar{border-color:CanvasText}}
 </style>
 </head>
 <body>
