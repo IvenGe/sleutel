@@ -817,7 +817,7 @@ test('typed while the reply is read aloud, Send or Enter stops the reading and g
   }
 });
 
-test('in a short window a menu still starts under the bar, about two lines high at the least, and scrolls', async () => {
+test('in a short window a menu still starts under the bar, a line high at the least, and scrolls', async () => {
   // A phone on its side with the browser's bars shown, and a short one upright: a tab of its own that knows touch.
   const phone = await open(app, { viewport: { width: 667, height: 320 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
   const look = () => p.evaluate(() => {
@@ -836,7 +836,8 @@ test('in a short window a menu still starts under the bar, about two lines high 
     await phone.say('say: Apples are red.'); await phone.reply(/Apples are red/);
     await p.tap('#handsFree');
     await p.waitForFunction(() => (document.querySelector('#voiceBar [role="status"]') || {}).textContent === 'Listening…');
-    for (const [w, h] of [[667, 320], [568, 320], [740, 340], [390, 300]]) {
+    // the last three: a common phone on its side with the browser's status and address bars, and lower still
+    for (const [w, h] of [[667, 320], [568, 320], [740, 340], [390, 300], [640, 280], [568, 270], [390, 290]]) {
       await p.setViewportSize({ width: w, height: h });
       for (const sel of ['#attach', '#modelBtn']) {
         await p.tap(sel);
@@ -844,7 +845,7 @@ test('in a short window a menu still starts under the bar, about two lines high 
         await sleep(100);
         const m = await look();
         assert.deepEqual([m.stop, m.under, m.inWindow, m.scrolls, m.focusSeen], ['stop', true, true, true, true], `${sel} at ${w} x ${h}: ${JSON.stringify(m)}`);
-        assert.ok(m.high >= 88, `about two lines of a phone's menu: ${sel} at ${w} x ${h}: ${JSON.stringify(m)}`);
+        assert.ok(m.high >= 48, `a line of a phone's menu at the least: ${sel} at ${w} x ${h}: ${JSON.stringify(m)}`);
         await p.keyboard.press('Escape');
         await until(async () => !(await p.$('.menu')), 'the menu to close');
       }

@@ -432,13 +432,14 @@ const placeBar = () => { const home = topDialog() || document.body; if (bar && b
 // in the list), and one that opens under a button at the top starts where the bar is (on a phone the menu of the chat's
 // title): while the bar shows, such a menu starts under the bar. One that opened under its button moves down whole where
 // the window has room for it; any other keeps its foot where it was, next to its button, and scrolls. A room too small
-// for two lines (TWO, about two lines of a phone's menu) leaves it where ui/menu.js put it, as that does with a menu over
-// its button. A floor of a few lines left a menu over Stop in a short window (a phone on its side with the browser's
-// bars shown), where a menu two lines high reaches all of its lines by scrolling. The list of what a merge
+// for one line (LINE, a line of a phone's menu with its padding) leaves it where ui/menu.js put it, as that does with a
+// menu over its button. A floor of two lines or more left a menu over Stop in a short window (a phone on its side with
+// the browser's bars shown, about 280 px high), where a menu one line high still reaches all of its lines by scrolling,
+// with the focused line in sight. The list of what a merge
 // kept aside (ui/asides.js), under its chip next to the title, moves down whole where the window has room for it; it is
 // placed anew each time it opens. ui/menu.js places a menu as it opens and again when its button moves, and the bar
 // comes, moves into a dialog and grows with its words: each time they are looked at again.
-const GAP = 6, EDGE = 8, TWO = 88;
+const GAP = 6, EDGE = 8, LINE = 48;
 let menuWatch = null;
 const keptAside = () => { const p = bar && bar.parentNode === document.body ? $('asidePop') : null; return p && !p.hidden ? [p] : []; };
 function clearOfBar() {
@@ -451,7 +452,7 @@ function clearOfBar() {
     const button = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
     const under = !!button && button.getBoundingClientRect().bottom <= r.top + 1;
     const room = (under ? Math.min(innerHeight - EDGE, top + r.height) : Math.floor(r.bottom)) - top;
-    if (room < r.height && room < TWO) continue;
+    if (room < r.height && room < LINE) continue;
     m.style.top = top + 'px';
     if (room < r.height) m.style.maxHeight = room + 'px';
     // The line that has the focus stays in sight, and the menu's soft edge says again whether more lines are below
