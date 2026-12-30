@@ -1502,3 +1502,6 @@ Wed Dec 30 10:37:31 UTC 2026
 - Baseline pkg-args/baseline-3c38.txt (main 3c38b21 counts). Worktrees pkg/plan-agents, pkg/perf-find from 3c38b21.
 - Running: PLAN-AGENTS A wf_63657d7d-68b (task w0mtknjek; plan-count, plan-limit; lens counts-and-limits) and PERF-FIND A wf_a0911024-188 (task wn488jvo2; keyed-redraw, fast-search; lens nothing-stale). Full check of merge/bkB on runner2 (watcher bl9ndpzuu).
 - Next: BACKUP B to main when green; then CANVAS-VOICE A (canvas-stream, hands-free; lens canvas-right-chat) when a build slot frees; then the B parts (plan-agents: agents-route; perf-find: find-in-chat, filter-row; canvas-voice: line-marks, preview-pane), then OWNER planning.
+Wed Dec 30 10:55:36 UTC 2026
+- Full check of merge/bkB 84403c8 on runner2: lint 0e/4w, arch 10, unit 986, api 1033/3s, runner 465, install 129, ui 1829/0/1. MAIN = 84403c8 (BACKUP B: settings, tasks, AI addresses, sealed keys and passwords in the backup; local-model key only to its own address). Pushed main + eloquent.
+- Builds running: PLAN-AGENTS A (wf_63657d7d-68b), PERF-FIND A (wf_a0911024-188), both from 3c38b21 (they merge onto 84403c8; BACKUP B touched none of their files). CANVAS-VOICE A next when one finishes.
