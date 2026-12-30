@@ -298,6 +298,8 @@ function serviceLine(p) {
 export function openCouncilMenu(at) {
   const chat = current(), n = S.council.agents.length, r = roundsNow(), svcs = mixServices(chat);
   const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
+  // With Work plan on, the note says what a plan of 10 steps asks with the agents that take part: at most MAX_AGENTS, as
+  // runCouncil and the line of the plan count them. It says so while Multi-agent is off too, for when it is switched on.
   subMenu([
     { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); openCouncilMenu(); } },
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, menu: true, run: openRoundsMenu },
@@ -309,7 +311,7 @@ export function openCouncilMenu(at) {
     ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (n * r + 1) + 1} requests.` : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first

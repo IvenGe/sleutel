@@ -1361,6 +1361,21 @@ test('the request that names a new chat counts too: Start says so, and the plan 
   assert.equal(sent('title').length, 1);
 });
 
+// More than five agents can come together: two devices that each add a fifth to four merge their lists. Five of them
+// take part (runCouncil), and both notes that say what a plan asks count those five.
+test('with six agents the menus count the five that take part', async () => {
+  const note = () => ui.page.locator('.menu .menu-note').innerText();
+  const six = Array.from({ length: 6 }, (_, i) => ({ id: 'six' + i, name: 'Agent ' + (i + 1), role: `Think as number ${i + 1}.`, model: '' }));
+  await fresh({ set: { planMode: true, council: { on: true, rounds: 2, agents: six } } });
+  await plus('Multi-agent');
+  assert.match(await note(), /With Work plan on, every step is discussed too: a plan of 10 steps costs about 111 requests\./);
+  await shut();
+  await fresh({ set: { planMode: true, council: { on: true, rounds: 2, agents: six } } });
+  await plus('Work plan');
+  assert.match(await note(), /a plan of 10 steps costs about 111 requests, as Multi-agent discusses every step\./);
+  await shut();
+});
+
 test('/plan, /agents and /compare in the message box switch those on and off', async () => {
   await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
   // The list of commands closes itself a moment after the message box lost the focus, which for a test can be
