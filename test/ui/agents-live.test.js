@@ -798,3 +798,53 @@ test("a new agent answers on the small model of the chat model's service, unless
   await add('Editor');
   assert.equal(await modelOf('Editor'), '');
 });
+
+// Under the privacy mask Mix AI services is paused, and an agent without a model of its own answers on the chat model. An
+// agent with a model of its own keeps it, also a new agent with the small model it started on once the chat model is on
+// another service: its line names where it answers, and the line of the mix does not say that every agent uses the chat model.
+test('under the mask the line of Mix AI services says that an agent without a model of its own uses the chat model', async () => {
+  await fresh({ set: { keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1 } } });
+  await ui.sl(async () => { await window.__sl.refreshModels(); });
+  await plus('Multi-agent', 'Add an agent');
+  await ui.page.fill('#ed-name', 'Lawyer'); await ui.page.fill('#ed-role', 'Look at it as a lawyer would.');
+  await ui.page.click('#edSave');
+  assert.equal(await toast(), 'Agent saved');
+  await ui.use('openai', 'gpt-6-sol');
+  await ui.sl(() => { const S = window.__sl.S; S.mask.on = true; S.council.mix = true; window.__sl.saveSettings(); });
+  await plus('Multi-agent');
+  assert.equal(await item('Analyst').innerText(), 'Analyst\nChat model: gpt-6-sol · OpenAI');
+  assert.equal(await item('Lawyer').innerText(), 'Lawyer\nClaude Haiku 5.5 · Anthropic');
+  assert.equal(await item('Mix AI services').innerText(), 'Mix AI services\nPaused while Privacy mask is on: an agent without a model of its own uses your chat model');
+  await shut();
+});
+
+// On OpenRouter the small model is found by its name among the models you took from its list, and that is not always a
+// cheaper one: by the prices of its list Gemini 3.8 Flash reads at more than three times the price of Kimi K3.1 Pro. A new
+// agent starts on the small model only when it costs less than the chat model, by the prices of Usage & costs.
+test('a new agent starts on the small model only when that costs less than the chat model', async () => {
+  const BASE = 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.';
+  const help = () => ui.page.locator('#editor p.help').innerText();
+  const modelOf = name => ui.sl(n => (window.__sl.S.council.agents.find(a => a.name === n) || {}).model, name);
+  const add = async name => {
+    await ui.page.fill('#ed-name', name); await ui.page.fill('#ed-role', `Look at it as a ${name.toLowerCase()} would.`);
+    await ui.page.click('#edSave');
+    assert.equal(await toast(), 'Agent saved');
+  };
+  await fresh({ set: { council: { on: true, rounds: 1 } } });
+  await ui.sl(() => {
+    const S = window.__sl.S; S.keys.openrouter = 'sk-or-test';
+    S.models.openrouter = [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }, { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash', price: [0.825, 4.125] }];
+    window.__sl.saveSettings();
+  });
+  await ui.use('openrouter', 'moonshotai/kimi-k3.1-pro');
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await help(), BASE);
+  await add('Lawyer');
+  assert.equal(await modelOf('Lawyer'), '');
+  // with a price of your own for Gemini 3.8 Flash below that of Kimi K3.1 Pro, a new agent starts on it
+  await ui.sl(() => { const S = window.__sl.S; S.prices = 'gemini-3.8-flash = 0.1 / 0.4'; window.__sl.saveSettings(); });
+  await plus('Multi-agent', 'Add an agent');
+  assert.equal(await help(), `${BASE} A new agent answers on Gemini 3.8 Flash, the small model of OpenRouter, so that a discussion costs less: choose another model in its menu.`);
+  await add('Editor');
+  assert.equal(await modelOf('Editor'), 'openrouter::google/gemini-3.8-flash');
+});

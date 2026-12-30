@@ -1897,17 +1897,18 @@ test('a question the router keeps on your computer is not sent to the cloud by t
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: anthropic, claude-haiku-5-5', 'Pragmatist: anthropic, claude-sonnet-5']);
 });
 
+// The note under + › Multi-agent, and its sentence on where the agents answer while Save tokens is on.
+const councilNote = async () => { await plus('Multi-agent'); const t = await ui.page.locator('.menu .menu-note').innerText(); await shut(); return t; };
+const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks, unless that is larger than the chat model\./;
+const agentSeats = () => sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort();
+
 // Save tokens sends a question it thinks easy to a cheaper cloud model; the agents without a model of their own discuss it
 // there too, as the reply is written there. An agent with a model of its own keeps it, as you chose it for that agent.
 test('a question the router sends to a cheaper cloud model is discussed on that model by every agent without a model of its own', async () => {
   await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
-  // + › Multi-agent says so, unless Mix AI services is on, where such an agent takes its turn in the mix
-  const note = async () => { await plus('Multi-agent'); const t = await ui.page.locator('.menu .menu-note').innerText(); await shut(); return t; };
-  const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks\./;
-  assert.match(await note(), FOLLOWS);
-  await ui.sl(() => { window.__sl.S.council.mix = true; });
-  assert.doesNotMatch(await note(), FOLLOWS);
-  await ui.sl(() => { const S = window.__sl.S; S.council.mix = false; S.council.agents[1].model = 'anthropic::claude-sonnet-5'; window.__sl.saveSettings(); });
+  // + › Multi-agent says so (in a mix of two services or more such an agent takes its turn in the mix instead: below)
+  assert.match(await councilNote(), FOLLOWS);
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[1].model = 'anthropic::claude-sonnet-5'; window.__sl.saveSettings(); });
   app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
   await ui.say('What is the boiling point of water?');
   await ui.reply(/The final answer\./);
@@ -1941,6 +1942,74 @@ test("under the mask, agents that follow the cloud route get placeholders and th
     assert.match(sysOf(r), /Privacy: some values in this conversation are replaced by placeholders/, agentOf(r));
     assert.equal(r.said, '⟦NAME-1⟧ mails ⟦EMAIL-1⟧, right?', agentOf(r));
   }
+});
+
+// Save tokens also sends a question up: a hard one, one with a picture, and any question the local model does not answer
+// go to the strongest model it may use. That model writes the reply, but the agents stay on the chat model, so that a
+// discussion never costs more with Save tokens than without it.
+test('a question the router sends to a larger model than the chat model is discussed on the chat model', async () => {
+  const HAIKU = PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`);
+  const onHaiku = async () => {
+    await fresh({ local: true, set: { saveTokens: true, allowed: ['anthropic::claude-haiku-5-5', 'anthropic::claude-sonnet-5'], council: { on: true, rounds: 1 } } });
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  };
+  // a hard question
+  await onHaiku();
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'a hard question') : panelists(r));
+  await ui.say('Prove that there are infinitely many primes.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), HAIKU);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-sonnet-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | a hard question', ...PANEL.map(who => `${who} | Claude Haiku 5.5 · Anthropic`), 'Final answer | Claude Sonnet 5 · Anthropic']);
+  // a picture, which goes to the strongest model without asking the local model
+  await onHaiku();
+  app.model.script(panelists);
+  await attach('dot.png', 'image/png', PNG);
+  await ui.say('What is in this picture?');
+  await ui.reply(/The final answer\./);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | the message has an image');
+  assert.deepEqual(agentSeats(), HAIKU);
+  // a local model that does not answer
+  await onHaiku();
+  app.model.script(r => kind(r) === 'router' ? { error: { status: 500, message: 'down' } } : panelists(r));
+  await ui.say('What is two plus two?');
+  await ui.reply(/The final answer\./);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | the local model did not respond');
+  assert.deepEqual(agentSeats(), HAIKU);
+  // Save tokens allows every model of the chat model's service unless you chose, the largest one among them
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  await ui.sl(() => { const S = window.__sl.S; S.models.anthropic = [...S.models.anthropic, { id: 'claude-opus-5', name: 'Claude Opus 5' }]; delete S.allowed; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'router' ? route('claude-opus-5', 'a hard question') : panelists(r));
+  await ui.say('Design the data model of a bank.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-opus-5']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-sonnet-5`));
+});
+
+// Mix AI services with one service in it mixes nothing (its line says it needs two): an agent without a model of its own
+// answers on the chat model there, and follows the route as it does without the mix. In a mix of two services or more
+// each agent keeps its turn, as + › Multi-agent names it, and the note says nothing about the route.
+test('in a mix of one service the agents follow the route as without the mix, in a mix of two they keep their turns', async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Multi-agent');
+  assert.equal(await item('Mix AI services').innerText(), 'Mix AI services\nNeeds two services: switch on another one below');
+  assert.equal(await item('Analyst').innerText(), 'Analyst\nChat model: Claude Sonnet 5 · Anthropic');
+  await shut();
+  assert.match(await councilNote(), FOLLOWS);
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the capital of Belgium?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`));
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | a short lookup', ...PANEL.map(who => `${who} | Claude Haiku 5.5 · Anthropic`), 'Final answer | Claude Haiku 5.5 · Anthropic']);
+  // OpenAI in the mix too
+  await fresh({ local: true, set: { saveTokens: true, keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1, mix: true } } });
+  await ui.sl(async () => { await window.__sl.refreshModels(); });
+  assert.doesNotMatch(await councilNote(), FOLLOWS);
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the capital of Belgium?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-sol', 'Pragmatist: anthropic, claude-sonnet-5']);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-haiku-5-5']);
 });
 
 test('under the mask a name that the local model would hide is not sent to the cloud by the agents', async () => {
