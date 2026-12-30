@@ -1378,6 +1378,20 @@ test('with six agents the menus count the five that take part', async () => {
   await shut();
 });
 
+// What one question costs is counted the same way: the five agents that take part, two rounds each, and the final
+// answer, in the note of + › Multi-agent and in its row in Settings.
+test('with six agents one question costs what the five that take part ask, in the menu and in Settings', async () => {
+  const six = Array.from({ length: 6 }, (_, i) => ({ id: 'six' + i, name: 'Agent ' + (i + 1), role: `Think as number ${i + 1}.`, model: '' }));
+  await fresh({ set: { council: { on: true, rounds: 2, agents: six } } });
+  await plus('Multi-agent');
+  assert.match(await ui.page.locator('.menu .menu-note').innerText(), /^Each agent makes its own request in every round, so one question costs about 11 requests\. /);
+  await item('Settings').click();
+  await ui.page.waitForFunction(() => document.getElementById('settings').open);
+  assert.equal(await ui.page.locator('#setCouncil [data-row="councilOn"] .set-row-desc').innerText(), 'Several agents discuss, then one final answer. About 11 requests per question; agents on your computer cost nothing.');
+  await ui.sl(() => document.getElementById('setClose').click());
+  await ui.page.waitForFunction(() => !document.getElementById('settings').open);
+});
+
 // A step is never cut short, and the rounds of commands of its answer are known only once it is done: the run reckons
 // the next step to ask as much as the step before. A step that runs more rounds than that takes the run past its limit,
 // and the plan then says it passed the limit and why: in the pause, or in the toast when the plan finishes.
