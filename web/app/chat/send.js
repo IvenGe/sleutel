@@ -13,7 +13,7 @@ import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
 import { maxInputOf, modelList, modelName } from './models.js';
-import { apiError, ask, explain, headers, settle } from './api.js';
+import { apiError, ask, explain, headers, settle, siteSays } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
 import { TURN_LEAD } from './formats/shared.js';
@@ -480,7 +480,11 @@ export async function runAssistant(chat, opts = {}) {
           const wait = busyWait(e, busy);
           if (wait == null) throw e;
           back();
-          const st = step({ t: 'route', label: 'The service is busy, trying again', reason: `${PROVIDERS[prov].name} answered ${e.status}; waiting ${secsOf(wait)} s, attempt ${busy + 2} of 4` });
+          // The site's own 503 (it could not read its file of limits or the month's use just now, chat/api.js siteSays)
+          // names the site and what it could not read: Anthropic was never asked.
+          const own = siteSays(e, prov), secs = secsOf(wait), n = busy + 2;
+          const st = step(own ? { t: 'route', label: 'This site is trying again', reason: `${e.message.replace(/ Try again in a moment\.$/, '')} Waiting ${secs} s, attempt ${n} of 4` }
+            : { t: 'route', label: 'The service is busy, trying again', reason: `${PROVIDERS[prov].name} answered ${e.status}; waiting ${secs} s, attempt ${n} of 4` });
           await pause(wait, controller.signal);
           st.done = true; queue(); busy++;
           round--; continue;

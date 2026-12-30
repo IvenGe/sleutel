@@ -98,10 +98,8 @@ test('while the server cannot read its file of limits, the reply says so with Re
 
 // While the reply waits for the next try (retry-after 30), its step names the site and what it could not read, not a busy
 // Anthropic that was never asked: chat/send.js asks siteSays of chat/api.js. Stop ends the wait at once, and nothing
-// reached Anthropic. todo until the merge applies the send.js line of this package (linesForMerge): send.js is not among
-// the files of the package.
-const SEND_LINE = 'needs the send.js line of linesForMerge (package CARRY A)';
-test('while the server cannot read its file of limits, the wait before the next try names the site, not a busy Anthropic', { todo: SEND_LINE }, async () => {
+// reached Anthropic.
+test('while the server cannot read its file of limits, the wait before the next try names the site, not a busy Anthropic', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-limits-')), file = path.join(dir, 'limits');
   opened.push({ close: async () => fs.rmSync(dir, { recursive: true, force: true }) });
   fs.mkdirSync(file);
