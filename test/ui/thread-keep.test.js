@@ -244,6 +244,75 @@ test('an open edit box keeps what was typed, the cursor and the focus through a 
   assert.equal(await editBox(), null);
 });
 
+test('formulas that waited for KaTeX are drawn once it can be had, at a draw a minute later', { skip: process.env.SLEUTEL_NO_CDN === '1' && 'SLEUTEL_NO_CDN=1: KaTeX is not loaded' }, async () => {
+  // ui/markdown.js loads KaTeX the first time a text has a formula; a load that failed is tried again at the first draw of
+  // such a text a minute later, and KaTeX is in once both of its files are (the script and its stylesheet).
+  assert.equal(await page.evaluate(() => typeof window.katex), 'undefined', 'no test before this one loaded KaTeX');
+  const KATEX = /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/KaTeX\//, refuse = { js: true, css: true };
+  const route = r => { const u = r.request().url(); return (u.endsWith('/katex.min.js') && refuse.js) || (u.endsWith('/katex.min.css') && refuse.css) ? r.abort() : r.fallback(); };
+  await ui.ctx.route(KATEX, route);
+  const lines = ui.errors.length;
+  const drawn = () => page.evaluate(() => document.querySelectorAll('#thread .msg-assistant .prose .katex').length);
+  const loaded = () => page.evaluate(() => !!window.katex && typeof window.katex.renderToString === 'function');
+  const files = () => page.evaluate(() => ({ js: !!document.querySelector('script[src$="/katex.min.js"]'), css: !!document.querySelector('link[href$="/katex.min.css"]') }));
+  // What fn gives once it is true, or at the end of ms.
+  const soon = async (fn, ms = 8000) => { let v; for (const end = Date.now() + ms; !(v = await fn()) && Date.now() < end;) await sleep(150); return v; };
+  const later = s => ui.sl(s => { if (!window.__realNow) window.__realNow = Date.now.bind(Date); Date.now = () => window.__realNow() + s * 1000; }, s);
+  try {
+    await put([user('Area?'), reply('The area is $x^2 + y^2$ here.')]);
+    // Both files refused: the formula shows as written; each file that failed leaves the page.
+    await soon(async () => { const f = await files(); return !f.js && !f.css; });
+    await sleep(300);
+    assert.equal(await drawn(), 0);
+    assert.equal(await page.locator('#thread .msg-assistant .prose code.math-src').count(), 1);
+    // A minute later the script comes and the stylesheet does not: still as written, and KaTeX is not in.
+    refuse.js = false;
+    await later(61);
+    await renderAll();
+    const scriptCame = await soon(loaded);
+    await soon(async () => !(await files()).css);
+    await sleep(300);
+    const asWritten = await drawn() === 0;
+    // Another minute later both come: the formula is drawn.
+    refuse.css = false;
+    await later(122);
+    await renderAll();
+    const atLast = await soon(async () => (await drawn()) > 0);
+    assert.deepEqual({ scriptCame, asWritten, atLast: !!atLast }, { scriptCame: true, asWritten: true, atLast: true });
+  } finally {
+    await ui.ctx.unroute(KATEX, route);
+    await ui.sl(() => { if (window.__realNow) { Date.now = window.__realNow; delete window.__realNow; } });
+    // The browser says so for each file that was refused.
+    const added = ui.errors.splice(lines);
+    ui.errors.push(...added.filter(e => !/^Failed to load resource: net::ERR_FAILED$/.test(e)));
+  }
+});
+
+test('a diagram follows the device from dark to light at the next renderAll', async () => {
+  const was = await ui.sl(() => window.__sl.S.theme);
+  const theme = () => page.evaluate(() => { const f = document.querySelector('#thread .vis-frame'), m = f && /theme:'(\w+)'/.exec(f.srcdoc || ''); return m ? m[1] : null; });
+  try {
+    await ui.sl(() => { window.__sl.S.theme = 'system'; window.__sl.saveSettings(); });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await put([user('Draw it'), reply(`Here:\n\n${FENCE}mermaid\ngraph TD; A-->B\n${FENCE}`)]);
+    assert.equal(await theme(), 'dark');
+    // The device switches to light: the page follows without a change of the settings (ui/theme.js applyTheme).
+    await mark();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await renderAll();
+    assert.equal(await theme(), 'default', 'the diagram is drawn in the light theme');
+    assert.deepEqual(await marks(), [null, null], 'everything is drawn anew once');
+    await mark();
+    await renderAll();
+    assert.deepEqual(await marks(), ['0', '1'], 'and kept after that');
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+    await ui.sl(t => { window.__sl.S.theme = t; window.__sl.saveSettings(); }, was);
+  }
+});
+
 test('the page logged no errors', () => {
   // The still page of the tests above has a script: the browser says it did not run it, before Run scripts.
   const said = /^Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set\.$/;

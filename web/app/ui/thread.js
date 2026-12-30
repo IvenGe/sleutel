@@ -74,8 +74,15 @@ export function renderThread(opts = {}) {
   const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c), boxes = [...th.querySelectorAll(':scope > .edit-box')], focus = focusOn(th, c);
   main.classList.toggle('is-home', !c || !c.messages.length);
   if (settingsAt === null) settingsAt = settingsKey(S);
-  const keeps = !!c && !c.private, key = keeps ? chatKey(c) : '', ctx = JSON.stringify([epoch, S.provider, S.model, ready(S.provider)]);
+  // The theme of the page is part of what is drawn (features/visuals.js draws a diagram in the theme shown), and it
+  // changes without a write of the settings when the device switches between light and dark (ui/theme.js applyTheme).
+  const theme = document.documentElement.dataset.theme || '';
+  const keeps = !!c && !c.private, key = keeps ? chatKey(c) : '', ctx = JSON.stringify([epoch, S.provider, S.model, ready(S.provider), theme]);
   const may = !!opts.keep && keeps && c === shownChat && th.dataset.chat === c.id && key === shownKey && ctx === shownCtx;
+  // While KaTeX is not in (its script and its stylesheet, ui/markdown.js), a formula shows as written, and only a text
+  // drawn again asks for KaTeX again (a load that failed is tried a minute later): a message that shows one is drawn
+  // anew, as before, until KaTeX is there.
+  const noMath = !(window.katex && typeof window.katex.renderToString === 'function' && document.querySelector('link[rel="stylesheet"][href$="/katex.min.css"]'));
   // First what stays: the element of a message with the same head key, also when what stands under its text is to be
   // made anew (a box drawn as plain text has no such part, and is drawn anew then). A reply that is still being written
   // has no key: its toJSON (chat/send.js keptAs) is not for the drawing.
@@ -83,7 +90,8 @@ export function renderThread(opts = {}) {
   if (c) c.messages.forEach((m, i) => {
     const mine = keeps && !!m && typeof m === 'object' && !m.pending && typeof m.toJSON !== 'function';
     const head = mine ? headKey(m, i) : '', tail = mine ? tailKey(c, i) : '', was = mine ? had.get(m) : null;
-    const stays = !!was && was.head === head && !wanted.has(was.node) && (was.tail === tail || typeof was.node._tailFrom === 'number');
+    const stays = !!was && was.head === head && !wanted.has(was.node) && (was.tail === tail || typeof was.node._tailFrom === 'number')
+      && !(noMath && was.node.querySelector('code.math-src'));
     if (stays) wanted.add(was.node);
     plan.push({ m, i, head, tail, mine, node: stays ? was.node : null, fresh: stays && was.tail !== tail });
   });
