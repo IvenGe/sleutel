@@ -90,9 +90,12 @@ function ask(q) {
     // A quick call has always gone out without "stream": false, and with what the provider says makes it quick.
     body: { model: q.model, ...(q.quick ? {} : { stream: false }), ...(q.temperature != null ? { temperature: q.temperature } : {}),
       ...(q.limit ? { max_tokens: q.limit } : {}), messages: [{ role: 'system', content: q.system }, ...asked], ...(q.quick ? q.provider.quick : {}) },
+    // What the answer says, and stop only when it did not end whole, in the words of a stream (start): length is the length limit,
+    // content_filter a refusal.
     read(j) {
-      const u = j.usage || {}, first = j.choices && j.choices[0], cr = cachedIn(u);
-      return { text: (first && first.message && first.message.content) || '', usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0, ...(cr > 0 ? { cr } : {}) } };
+      const u = j.usage || {}, first = j.choices && j.choices[0], cr = cachedIn(u), why = first && first.finish_reason;
+      return { text: (first && first.message && first.message.content) || '', usage: { in: u.prompt_tokens || 0, out: u.completion_tokens || 0, ...(cr > 0 ? { cr } : {}) },
+        ...(why === 'length' ? { stop: 'max_tokens' } : why === 'content_filter' ? { stop: 'refusal' } : {}) };
     },
   };
 }

@@ -1,10 +1,11 @@
-// A request to an AI service: its headers, one question with one whole answer, and what an error from the
-// service means in plain words.
+// A request to an AI service: its headers, one question with one whole answer (or streamed as it is written), and
+// what an error from the service means in plain words.
 import { PROVIDERS } from '../core/providers.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
 import { splitThink } from '../core/message.js';
 import { formatFor } from './formats/index.js';
+import { PATIENCE, readEvents, silence } from './stream.js';
 
 // The headers of a call to p with key. A call to Claude through this site also carries what that road asks for.
 export const headers = (p, key) => p === 'anthropic' ? { ...PROVIDERS[p].headers(key), ...(claude.road(key) || { headers: {} }).headers } : PROVIDERS[p].headers(key);
@@ -22,15 +23,60 @@ export async function settle(p) {
   throw Object.assign(new Error(`${!P ? 'This AI service' : P.onDevice ? 'Your local model' : P.name} is no longer set up in Settings.`), { provider: p });
 }
 // One question to a model of provider p, one whole answer: { text, usage: { in, out } }, the text without the
-// thinking some models write into it. q: see chat/formats/index.js (model, system, text or messages, room, limit,
-// temperature, quick), and signal to give up. An answer that is an error is thrown, as apiError makes it.
+// thinking some models write into it, and stop when the answer did not end whole: 'max_tokens' (cut off at the length
+// limit) or 'refusal' (the service ended it). q: see chat/formats/index.js (model, system, text or messages, room,
+// limit, temperature, quick), and signal to give up. An answer that is an error is thrown, as apiError makes it.
 export async function ask(p, q) {
   await settle(p);
   const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
   const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
   if (!res.ok) throw await apiError(res, p);
   const got = call.read(await res.json());
-  return { text: splitThink(got.text).text, usage: got.usage };
+  return { text: splitThink(got.text).text, usage: got.usage, ...(got.stop ? { stop: got.stop } : {}) };
+}
+// One question to a model of provider p, its answer streamed as it is written (the canvas shows a rewrite as it comes):
+// onText(text) gets the whole text so far, without the thinking some models write into it, each time more came. q as for
+// ask: model, system, messages, mask, room and signal. Gives { text, usage: { in, out, cr, cw }, stop }, stop being
+// 'max_tokens' (cut off at the length limit), 'refusal' (the service ended it) or '' (whole). It goes on the stream of the
+// format (start) in its plainest form: no thinking, no effort, no web search, no tools; and once, with no form tried
+// after another and nothing asked again, as a question is. A watchdog as a reply has (chat/send.js): nothing that came for
+// the silence of the format (PATIENCE.silent, from before the request goes) ends it with 'No answer for <s> s', so that a
+// service gone silent never keeps the canvas busy, nor app.asking up and with it Lock when idle (ui/lock.js). A stream
+// that ended before the answer did is a connection that broke off. Both are a TypeError, as a lost connection is; Stop
+// through q.signal stays an AbortError. Any error once the request went carries what came: e.text and e.usage.
+export async function askStream(p, q, onText = () => {}) {
+  await settle(p);
+  const provider = PROVIDERS[p], format = formatFor(provider);
+  let raw = '', usage = { in: 0, out: 0 }, stop = '';
+  const reply = {
+    text: t => { raw += t; onText(splitThink(raw).text); },
+    step: st => st, repaint() {}, source() {},
+    usage: (tin, tout, kinds = {}) => { usage = { in: tin, out: tout, ...kinds }; },
+    stop: reason => { stop = reason; },
+  };
+  const wire = format.start({ provider, base: baseOf(p), headers: headers(p, keyOf(p)), model: q.model, messages: q.messages, mask: q.mask || (x => x),
+    unmask: t => t, system: q.system || '', turn: '', since: Infinity, searches: 0, connectors: [], tools: [], maxTokens: q.room, reply });
+  const tries = wire.variants('');
+  // The request has a signal of its own, which Stop (q.signal) and the watchdog both abort.
+  const own = new AbortController(), follow = () => own.abort();
+  if (q.signal) { if (q.signal.aborted) own.abort(); else q.signal.addEventListener('abort', follow, { once: true }); }
+  const wait = provider.onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
+  let silent = false;
+  const dog = silence(wait, () => { silent = true; own.abort(); });
+  try {
+    const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[tries.length - 1])), signal: own.signal });
+    if (!res.ok) throw await apiError(res, p);
+    await readEvents(res.body, ev => wire.read(ev), dog.poke);
+    if (!wire.complete() && !own.signal.aborted) throw Object.assign(new Error('The stream ended before the answer was finished.'), { name: 'TypeError' });
+  } catch (err) {
+    const stopped = !!q.signal && q.signal.aborted;
+    const e = silent && !stopped ? Object.assign(new Error(`No answer for ${wait % 1000 ? +(wait / 1000).toFixed(1) : wait / 1000} s`), { name: 'TypeError' }) : err;
+    throw Object.assign(e, { text: splitThink(raw).text, usage });
+  } finally {
+    dog.stop();
+    if (q.signal) q.signal.removeEventListener('abort', follow);
+  }
+  return { text: splitThink(raw).text, usage, stop: stop === 'max_tokens' || stop === 'refusal' ? stop : '' };
 }
 // An error answer as an Error: its message, status and provider, and retryAfter, the seconds a busy service asked to
 // wait (chat/stream.js busyWait), when its retry-after header can be read.

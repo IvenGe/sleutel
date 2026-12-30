@@ -87,9 +87,11 @@ function ask(q) {
     url: q.base + '/responses', headers: q.headers,
     body: { model: q.model, store: false, input: asked, instructions: q.system,
       ...(q.temperature != null ? { temperature: q.temperature } : {}), ...(q.limit ? { max_output_tokens: q.limit } : {}) },
+    // What the answer says, and stop only for a response that is incomplete, by its reason, as a stream says it (start).
     read(j) {
       const u = j.usage || {}, parts = (j.output || []).filter(i => i.type === 'message').flatMap(i => i.content || []), cr = cachedIn(u);
-      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0, ...(cr > 0 ? { cr } : {}) } };
+      return { text: parts.filter(c => c.type === 'output_text').map(c => c.text || '').join(''), usage: { in: u.input_tokens || 0, out: u.output_tokens || 0, ...(cr > 0 ? { cr } : {}) },
+        ...(j.status === 'incomplete' ? { stop: (j.incomplete_details && j.incomplete_details.reason) === 'max_output_tokens' ? 'max_tokens' : 'refusal' } : {}) };
     },
   };
 }
