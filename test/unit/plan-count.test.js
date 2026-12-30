@@ -79,6 +79,31 @@ test('the line says where the plan pauses', async () => {
   assert.equal(costLine({ left: 2, per: 1, price: 6, limit: 40, over: true }), "2 steps to do: 2 requests, about $6.00. This month's costs are over your budget, so it pauses after each step.");
 });
 
+test('the request that names a new chat goes with the first step of a run, and the line counts it', async () => {
+  const { costLine, stepsInRun, mayAsk } = await load();
+  assert.equal(costLine({ left: 12, per: 1, limit: 10, extra: 1 }), '12 steps to do: 13 requests (one to name the chat). It pauses after 9 steps (10 requests), at your limit of 10.');
+  assert.equal(costLine({ left: 3, per: 7, extra: 1 }), '3 steps to do: 22 requests (7 a step, with Multi-agent, and one to name the chat).');
+  assert.equal(costLine({ left: 1, per: 1, price: 6, extra: 1 }), '1 step to do: 2 requests (one to name the chat), about $6.00.');
+  assert.equal(costLine({ left: 0, per: 1, extra: 1 }), '', 'nothing left to do: no line');
+  assert.equal(stepsInRun({ left: 12, per: 1, limit: 10, extra: 1 }), 9);
+  assert.equal(stepsInRun({ left: 12, per: 1, limit: 10 }), 10, 'a chat with a name: the steps alone');
+  assert.equal(stepsInRun({ left: 3, per: 10, limit: 10, extra: 1 }), 1, 'the first step always goes, with the name');
+  // as runPlan counts: the first step and the name together, then each step while the run stays within the limit
+  for (const [left, per, limit] of [[12, 1, 10], [10, 7, 40], [6, 4, 10], [3, 10, 10], [4, 9, 10], [5, 3, 200]]) {
+    let used = 0, first = true, k = 0;
+    while (k < left && !mayAsk({ first, used, per, limit, over: false })) { used += per + (first ? 1 : 0); first = false; k++; }
+    assert.equal(k, stepsInRun({ left, per, limit, extra: 1 }), `${left} steps of ${per} and the name, with a limit of ${limit}`);
+  }
+});
+
+test('a reply that ran commands asked once more for every round of them, counted as one for every command', async () => {
+  const { commandRounds } = await load();
+  assert.equal(commandRounds({ role: 'assistant', steps: [{ t: 'cmd' }, { t: 'route' }, { t: 'cmd' }, { t: 'agent' }, { t: 'search' }] }), 2);
+  assert.equal(commandRounds({ role: 'assistant', content: [] }), 0, 'no steps: no rounds');
+  assert.equal(commandRounds({ role: 'user', planStep: 1, steps: [{ t: 'cmd' }] }), 0, 'a question asked nothing');
+  for (const m of [null, undefined, {}, { role: 'assistant', steps: 'cmd' }, { role: 'assistant', steps: [null, 3] }]) assert.equal(commandRounds(m), 0, JSON.stringify(m));
+});
+
 test('a paused plan says why and what Continue does', async () => {
   const { pausedWhy, pausedToast } = await load();
   assert.equal(pausedWhy('limit', { used: 9, limit: 10, step: 3 }), 'Paused after 9 requests, at your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 3.');

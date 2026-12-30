@@ -5,9 +5,15 @@ import { money } from './prices.js';
 
 const n = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
 // The requests of one step: its reply, and with Multi-agent on one more for every agent in every round before it. The
-// local model's own requests (the router, shortening, reading for names) and the request that names the chat are not
-// counted: they go to no model a plan pays for, or not at every step.
+// local model's own requests (the router, shortening, reading for names) are not counted: they go to no model a plan
+// pays for. Two more are not known from the settings: the request that names a new chat goes with the first answer
+// (extra in the line, and runPlan counts it), and a reply that runs commands asks once more for every round of them
+// (commandRounds, counted once the step is done).
 export const perStep = ({ on, agents, rounds }) => on ? agents * rounds + 1 : 1;
+// The requests a reply asked after its first: a reply that ran commands asked its model once more, with the whole
+// conversation, after every round of them. A round runs one command or more, so one is counted for every command: never
+// fewer than went out, so that a run pauses early rather than late.
+export const commandRounds = m => m && m.role === 'assistant' && Array.isArray(m.steps) ? m.steps.filter(st => st && st.t === 'cmd').length : 0;
 
 // The requests a run of a plan may ask before it pauses (Settings › Modes › Work plan › Pause after). A value that is not
 // one of these (none set yet, or one written by hand or by a device of another version) counts as the default, so that
@@ -20,8 +26,8 @@ export const limitOf = v => {
 };
 // How many steps a run from Start or Continue takes before it pauses at the limit: the first step always goes, even one
 // that alone asks more than the limit, so that Continue always goes on; after it a step goes while the run stays within
-// the limit (mayAsk).
-export const stepsInRun = ({ left, per, limit }) => left > 0 ? Math.min(left, Math.max(1, Math.floor(limit / Math.max(1, per)))) : 0;
+// the limit (mayAsk). extra: what the first step asks on top (the name of a new chat).
+export const stepsInRun = ({ left, per, limit, extra = 0 }) => left > 0 ? Math.min(left, Math.max(1, Math.floor((limit - extra) / Math.max(1, per)))) : 0;
 // Whether a run asks its next step: '' when it does, else why it pauses. used: the requests the run asked so far (the
 // plan's own counts when the run follows it); per: what the next step asks; over: this month's costs are over the budget.
 // When both hold the limit is said, as it is what this run reached; the line above Continue says the budget all the same
@@ -41,13 +47,14 @@ export const pausedToast = (kind, limit) => kind === 'budget' ? 'Work plan pause
 
 // The line of a plan that waits for Start or Continue: the steps to do and their requests, and their price when the steps
 // done tell it (price: dollars, or null). Under $0.001 it says nothing of a price, as the menu of a chat does not either.
-// Then where the run pauses: after each step while this month is over the budget (over), else at the limit when the steps
-// left ask more than it.
-export function costLine({ left, per, price = null, limit = Infinity, over = false }) {
+// extra: 1 when the first step's answer has a new chat named, a request of its own. Then where the run pauses: after each
+// step while this month is over the budget (over), else at the limit when the steps left ask more than it.
+export function costLine({ left, per, price = null, limit = Infinity, over = false, extra = 0 }) {
   if (!(left >= 1)) return '';
   const about = typeof price === 'number' && Number.isFinite(price) && price >= 0.001 ? `, about ${money(price)}` : '';
-  const k = stepsInRun({ left, per, limit });
+  const k = stepsInRun({ left, per, limit, extra });
   const pause = over && left > 1 ? " This month's costs are over your budget, so it pauses after each step."
-    : k < left ? ` It pauses after ${n(k, 'step')} (${n(k * per, 'request')}), at your limit of ${limit}.` : '';
-  return `${n(left, 'step')} to do: ${n(left * per, 'request')}${per > 1 ? ` (${per} a step, with Multi-agent)` : ''}${about}.${pause}`;
+    : k < left ? ` It pauses after ${n(k, 'step')} (${n(k * per + extra, 'request')}), at your limit of ${limit}.` : '';
+  const why = [per > 1 ? `${per} a step, with Multi-agent` : '', extra ? 'one to name the chat' : ''].filter(Boolean).join(', and ');
+  return `${n(left, 'step')} to do: ${n(left * per + extra, 'request')}${why ? ` (${why})` : ''}${about}.${pause}`;
 }

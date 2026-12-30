@@ -13,7 +13,7 @@ import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce, onCountChange, requestsPerStep } from './council.js';
 import { pastBudget, replyPrice } from './costs.js';
-import { costLine, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
+import { commandRounds, costLine, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
 import { PROVIDERS } from '../core/providers.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -103,6 +103,9 @@ function priceLeft(c, left) {
 // The chat with this id while it has a plan. A sync may have put a new copy of a chat in place of the one a step was
 // asked in, so a chat is looked up by its id each time, and never kept.
 const planChat = id => { const c = app.chats.find(x => x.id === id); return c && c.plan ? c : null; };
+// Whether the next answer in this chat has it named, as chat/send.js nameChat does after the first answer: a request of
+// its own to the small model of the service, which the run and the line above Start count.
+const namesChat = c => !c.titled && !!S.autoTitle && !c.branchOf;
 // The question of a step when it ends the chat, alone or with the reply to it.
 function stepAtEnd(c) {
   const n = c.messages.length, last = c.messages[n - 1], q = last && last.role === 'assistant' ? c.messages[n - 2] : last;
@@ -154,19 +157,21 @@ async function askStep(c, i) {
 // the budget (Usage & costs), which Send asks about but the steps do not. A chat model on this computer costs nothing and
 // is not paused for the budget, as Send does not ask about it either. The pause comes before anything of the step is
 // asked or written, and says why; Continue is a new run, so it goes on with that step. The settings are read at every
-// step: one changed during a run counts from the next step.
+// step: one changed during a run counts from the next step. What a step asks beyond its count is known only once it is
+// done (the rounds of commands of its answer, the name of a new chat): it is counted then, and the next step is reckoned
+// to run as many rounds, so that the run still pauses before it passes the limit.
 async function runPlan(chat, asked = 0) {
   const id = chat.id;
   let c = planChat(id); if (!c || planRunning || app.streaming) return;
   c.plan.state = 'running'; c.plan.hidden = false; delete c.plan.why; planRunning = id; saveChats(); paintPlan();
-  let used = asked, first = true;
+  let used = asked, first = true, took = 0;                         // took: what the step before asked, rounds included
   try {
     for (;;) {
       c = planChat(id);
       const p = c && c.plan, i = p && p.state === 'running' ? p.steps.findIndex(s => s.status !== 'done') : -1;
       if (i < 0) break;
       const per = requestsPerStep(), limit = limitOf(S.planLimit), month = (PROVIDERS[S.provider] || {}).onDevice ? null : pastBudget();
-      const kind = mayAsk({ first, used, per, limit, over: !!month });
+      const kind = mayAsk({ first, used, per: Math.max(per, took), limit, over: !!month });
       if (kind) {
         p.state = 'paused';
         p.why = { step: i + 1, text: pausedWhy(kind, { used, limit, step: i + 1, ...month }), pause: true };
@@ -175,7 +180,11 @@ async function runPlan(chat, asked = 0) {
       }
       first = false; used += per;                                    // counted as it is asked: the tries inside a reply add nothing
       p.steps[i].status = 'running';
+      const naming = namesChat(c);
       await askStep(c, i);
+      // the reply is the last message of the chat it was asked in; nameChat marks that chat as named when it asks
+      const rounds = commandRounds(c.messages[c.messages.length - 1]);
+      used += rounds + (naming && c.titled ? 1 : 0); took = per + rounds;
       if (!settleStep(id)) break;
     }
     c = planChat(id);
@@ -291,7 +300,7 @@ export function paintPlan() {
     // A screen reader hears it with the button, after why the plan paused. A budget changed meanwhile shows here at the
     // next drawing; the run itself reads the settings of the moment (runPlan).
     const left = p.steps.filter(s => s.status !== 'done').length, over = !(PROVIDERS[S.provider] || {}).onDevice && !!pastBudget();
-    const line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left), limit: limitOf(S.planLimit), over });
+    const line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left), limit: limitOf(S.planLimit), over, extra: namesChat(c) ? 1 : 0 });
     if (line) {
       const cost = el('p', 'plan-cost'); cost.id = 'planCost'; cost.textContent = line; body.appendChild(cost);
       go.setAttribute('aria-describedby', why ? 'planWhy planCost' : 'planCost');
@@ -337,11 +346,12 @@ export function openPlanMenu() {
     { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, on: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
   ], { note: planNoteText() });
 }
-// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step; and
-// where it pauses (Settings › Modes › Work plan › Pause after).
+// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step; the
+// rounds of commands, which no line can count before a step runs; and where it pauses (Settings › Modes › Work plan ›
+// Pause after).
 function planNoteText() {
   const per = requestsPerStep();
-  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. It pauses at ${limitOf(S.planLimit)} requests, and Continue goes on. Small requests are simply answered.`;
+  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. A step that runs commands asks once more for each round of them. It pauses at ${limitOf(S.planLimit)} requests, and Continue goes on. Small requests are simply answered.`;
 }
 // Its part of Settings (Modes › Work plan): the same two switches as its menu, and the limit of requests a run asks before
 // it pauses, which the line above Start and Continue says at once.

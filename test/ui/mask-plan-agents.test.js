@@ -1301,6 +1301,66 @@ test('a plan pauses when this month is over the budget, and each Continue asks o
   assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
 });
 
+// A step whose answer runs commands asks its model once more for every round of them, each time with the whole
+// conversation. The run counts those rounds once the step is done, and reckons the next step to ask as much, so that it
+// still pauses at its limit. The commands are answered here, as a computer would answer them.
+test('a step whose answer runs commands counts a request for every round of them, and the plan pauses at its limit', async () => {
+  await fresh({ set: { planMode: true, planReview: true, planLimit: 10, sandbox: { on: true } } });
+  const ran = [], computer = async route => { const b = route.request().postDataJSON(); ran.push(b.command);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: `ran: ${b.command}\n`, stderr: '', ms: 12, gen: 'g1', up: 'u1' }) }); };
+  await ui.page.route('**/api/sandbox/run', computer);
+  try {
+    // the answer of every step runs a command in three rounds, one after the other, and then answers: four requests
+    let round = 0;
+    app.model.script(planner(r => {
+      if (!r.stream || kind(r) !== 'chat') return null;
+      round = stepOf(r) ? 1 : round + 1;
+      return round <= 3 ? { tools: [{ name: 'run_command', input: { command: 'echo round ' + round, timeout_seconds: 60 } }] } : { text: 'Result of this step.' };
+    }, { title: 'Four parts', steps: [1, 2, 3, 4].map(n => ({ title: 'Part ' + n })) }));
+    await ui.say('Write four parts.');
+    await planIs(/0 of 4 done · not started$/);
+    assert.equal(await planCost(), '4 steps to do: 4 requests.', 'what a step runs is not known before it runs');
+    await planButton('Start').click();
+    await planIs(/(· paused|4 of 4 done)$/);
+    // two steps of four requests make 8: a third step, reckoned to ask as much, would make 12
+    assert.equal(await planLine(), 'Four parts · 2 of 4 done · paused');
+    assert.deepEqual(asked(), ['plan', 'step 1', 'chat', 'chat', 'chat', 'step 2', 'chat', 'chat', 'chat']);
+    assert.equal(ran.length, 6);
+    assert.equal(await panel().locator('.plan-why').innerText(), 'Paused after 8 requests, at your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 3.');
+    await planButton('Continue').click();
+    await planIs(/4 of 4 done$/);
+    assert.equal(asked().length, 17);
+    assert.equal(ran.length, 12);
+  } finally { await ui.page.unroute('**/api/sandbox/run', computer); }
+  // the line cannot know the rounds before a step runs: the note of + › Work plan says how they count
+  await plus('Work plan');
+  assert.ok((await ui.page.locator('.menu .menu-note').innerText()).includes(' A step that runs commands asks once more for each round of them. '), 'the note of + › Work plan says so');
+  await shut();
+});
+
+// After the first answer of a chat that has no name yet, Sleutel asks the small model of its service for one. That
+// request goes with the first step of a run (from Send, Start or Continue): the line above Start says so, and the run
+// counts it.
+test('the request that names a new chat counts too: Start says so, and the plan pauses at its limit', async () => {
+  await fresh({ set: { planMode: true, planReview: true, autoTitle: true, planLimit: 10 } });
+  app.model.script(planner(null, { title: 'Twelve parts', steps: Array.from({ length: 12 }, (_, i) => ({ title: 'Part ' + (i + 1) })) }));
+  await ui.say('Write twelve parts.');
+  await planIs(/0 of 12 done · not started$/);
+  assert.equal(await planCost(), '12 steps to do: 13 requests (one to name the chat). It pauses after 9 steps (10 requests), at your limit of 10.');
+  await planButton('Start').click();
+  await planIs(/(· paused|12 of 12 done)$/);
+  assert.equal(await planLine(), 'Twelve parts · 9 of 12 done · paused');
+  // the name is asked while the next step goes, so where it comes among the steps may differ
+  assert.deepEqual(asked().filter(k => k !== 'title'), ['plan', ...Array.from({ length: 9 }, (_, i) => 'step ' + (i + 1))]);
+  assert.equal(sent('title').length, 1);
+  assert.equal(await panel().locator('.plan-why').innerText(), 'Paused after 10 requests, at your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 10.');
+  // the chat has its name now: the steps left are counted alone
+  assert.match(await planCost(), /^3 steps to do: 3 requests(, about \$[\d.]+)?\.$/);
+  await planButton('Continue').click();
+  await planIs(/12 of 12 done$/);
+  assert.equal(sent('title').length, 1);
+});
+
 test('/plan, /agents and /compare in the message box switch those on and off', async () => {
   await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
   // The list of commands closes itself a moment after the message box lost the focus, which for a test can be
