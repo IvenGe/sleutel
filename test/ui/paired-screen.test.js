@@ -270,6 +270,9 @@ test('one question on the device per batch; a No ends the batch with the exact t
   laptop.answer = (job, dev) => dev.screen(job, { decide: (s, i) => (i === 0 ? { result: 'allow', via: 'standing' } : { result: 'ask' }), answer: 'no', gate });
   rounds([{ tools: [member('left_click', { coordinate: [412, 300] }), member('type', { text: 'hello world' }), member('key', { text: 'Return' }), member('screenshot')] }, { text: 'You said no.' }]);
   const from = sent().length, jobs = laptop.jobs.length, questions = laptop.questions.length;
+  // The newest line of a batch in the server's activity log (it lists the newest first).
+  const lastBatch = async () => JSON.stringify(((await api('GET', '/sandbox/audit')).json.entries || []).find(e => e.what === 'paired' && e.do === 'batch') || null);
+  const lineBefore = await lastBatch();
   await say('type hello');
   await page.waitForFunction(() => /Asking on “Laptop”…/.test((document.querySelector('.msg-assistant:last-of-type .steps-head') || {}).textContent || ''), null, { timeout: 15000, polling: 50 });
   assert.ok(await marked((await chatNow()).id), 'the chat waits for your OK in the list');
@@ -277,7 +280,12 @@ test('one question on the device per batch; a No ends the batch with the exact t
   await ended();
   const mine = laptop.jobs.slice(jobs);
   assert.equal(mine.length, 1, 'one job for the four actions');
-  assert.deepEqual(mine[0].act, { do: 'batch', steps: [{ action: 'left_click', coordinate: [412, 300] }, { action: 'type', text: 'hello world' }, { action: 'key', text: 'Return' }, { action: 'screenshot' }] });
+  // Each step names its action in do, as the server's activity log reads it (api/lib/audit.js): the log of Settings ›
+  // Computer says what was done in the person's name, and how many characters were typed, never which.
+  assert.deepEqual(mine[0].act, { do: 'batch', steps: [{ do: 'left_click', coordinate: [412, 300] }, { do: 'type', text: 'hello world' }, { do: 'key', text: 'Return' }, { do: 'screenshot' }] });
+  const logged = JSON.parse(await until(async () => { const now = await lastBatch(); return now !== lineBefore && now; }, 'the line of the batch in the log'));
+  assert.deepEqual([logged.acts, logged.typed, logged.status], [['left_click', 'type', 'key', 'screenshot'], 11, 'denied']);
+  assert.ok(!JSON.stringify(logged).includes('hello world'), 'what was typed is not in the log');
   assert.deepEqual(laptop.questions.slice(questions), [{ job: mine[0].id, steps: [1, 2, 3] }], 'one question on the device');
   const results = resultsOf(sent().slice(from)[1]);
   assert.deepEqual(results.map(r => [r.content, !!r.is_error, r.toolset_name]), [['OK', false, 'computer'],
@@ -368,7 +376,7 @@ test('a reply may take at most 50 screenshots, then the cap\'s text', async () =
   await ask('look fifty times', 120000);
   const mine = sent().slice(from);
   assert.equal(mine.length, 7);
-  const shots = laptop.jobs.slice(jobs).flatMap(j => j.act.do === 'screenshot' ? [j] : j.act.steps.filter(s => s.action === 'screenshot'));
+  const shots = laptop.jobs.slice(jobs).flatMap(j => j.act.do === 'screenshot' ? [j] : j.act.steps.filter(s => s.do === 'screenshot'));
   assert.equal(shots.length, 50, 'the device took 50');
   assert.deepEqual(resultsOf(mine[6]).map(r => [r.content, !!r.is_error]), [
     ['Not done: this reply has taken 50 screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.', true], [LATER, true]]);

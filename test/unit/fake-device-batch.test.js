@@ -25,7 +25,7 @@ test('a screenshot is a real PNG of the size asked for; a screen job is answered
   assert.ok(data.length < 6e6, 'within what the server takes');
   const shot = screenResult({ act: { do: 'screenshot' } }, { decide: () => ({ result: 'ask' }), answer: 'once', size: [64, 36] });
   assert.deepStrictEqual({ ...shot, image: { ...shot.image, data: '…' } }, { status: 'done', decision: 'once', image: { type: 'image/png', data: '…', w: 64, h: 36 } });
-  const job = { act: { do: 'batch', steps: [{ action: 'left_click', coordinate: [1, 2] }, { action: 'type', text: 'hi' }, { action: 'screenshot' }] } };
+  const job = { act: { do: 'batch', steps: [{ do: 'left_click', coordinate: [1, 2] }, { do: 'type', text: 'hi' }, { do: 'screenshot' }] } };
   // Allowed: every step done, the screenshot with its picture; the pointer where the test says.
   const all = screenResult(job, { decide: () => ({ result: 'ask' }), answer: 'once', size: [64, 36] });
   assert.deepStrictEqual([all.status, all.decision, all.steps.map(s => s.status), !!all.steps[2].image], ['done', 'once', ['done', 'done', 'done'], true]);

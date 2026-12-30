@@ -129,10 +129,12 @@ export function batchesOf(calls) {
 }
 // The job of a batch (clients/protocol/PROTOCOL.md, act.do): a screenshot alone is the protocol's own screenshot job,
 // which makes a new space; else a batch of its steps, in the pixels of the last screenshot (space: [w, h]) when the page
-// has one. A step goes as the toolset names it; its kind stays here, as the device decides each step's kind itself.
+// has one. A step names its action in do, as the server's activity log reads it (api/lib/audit.js ENTRIES.paired, pinned
+// in api/test/unit/paired.test.js), by the toolset's name of it, with its inputs; its kind stays here, as the device
+// decides each step's kind itself.
 export function jobOf(steps, space) {
   if (steps.length === 1 && steps[0].action === 'screenshot') return { do: 'screenshot' };
-  return { do: 'batch', ...(space ? { space: [space[0], space[1]] } : {}), steps: steps.map(({ kind, ...step }) => step) };
+  return { do: 'batch', ...(space ? { space: [space[0], space[1]] } : {}), steps: steps.map(({ kind, action, ...step }) => ({ do: action, ...step })) };
 }
 
 // Whether a step points outside the last screenshot (space: [w, h]), in whose pixels its coordinates are (4.4): the text

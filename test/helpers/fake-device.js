@@ -71,8 +71,8 @@ function batchOf(decisions, answer) {
   }
   return { question, steps };
 }
-// The steps of a screen job: a screenshot job is one step of its own.
-const stepsOf = job => job.act.do === 'screenshot' ? [{ action: 'screenshot' }] : Array.isArray(job.act.steps) ? job.act.steps : [];
+// The steps of a screen job: a screenshot job is one step of its own. A step of a batch names its action in do.
+const stepsOf = job => job.act.do === 'screenshot' ? [{ do: 'screenshot' }] : Array.isArray(job.act.steps) ? job.act.steps : [];
 // The result a client posts for a screen job (PROTOCOL.md, A result): a screenshot job brings its image; a batch its
 // steps up to the one that ended it (the later ones are not done, and not posted), each screenshot or zoom with its
 // image; the status is done when every step was, else that of the step that ended it.
@@ -89,8 +89,8 @@ function screenResult(job, { decide = () => ({ result: 'allow', via: 'standing' 
   const out = [];
   went.forEach((how, i) => {
     if (how === 'not-done') return;
-    const [status, reason] = how.split(':'), s = steps[i], text = texts[i] || (status === 'done' && s.action === 'cursor_position' ? '412, 300' : undefined);
-    out.push({ status, ...(reason ? { reason } : {}), ...(text ? { text } : {}), ...(status === 'done' && ['screenshot', 'zoom'].includes(s.action) ? { image: image() } : {}) });
+    const [status, reason] = how.split(':'), s = steps[i], text = texts[i] || (status === 'done' && s.do === 'cursor_position' ? '412, 300' : undefined);
+    out.push({ status, ...(reason ? { reason } : {}), ...(text ? { text } : {}), ...(status === 'done' && ['screenshot', 'zoom'].includes(s.do) ? { image: image() } : {}) });
   });
   const end = out.find(x => x.status !== 'done');
   return { status: end ? end.status : 'done', decision: end && end.status !== 'refused' ? null : decision, ...(end && end.reason ? { reason: end.reason } : {}), steps: out };

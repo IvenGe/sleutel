@@ -139,3 +139,17 @@ test('the lines of the activity log about paired devices: what was done, by whic
   assert.deepStrictEqual(ev('something later'), { what: 'something later', parts: ['Laptop'] }, 'a line of a later server');
   assert.deepStrictEqual(logLine({ t: 1, what: 'paired' }), { what: 'A paired device', parts: [] }, 'a line it cannot read');
 });
+
+// A batch that only looked (screenshots, a closer look, where the pointer is, a wait between them) used neither the mouse
+// nor the keyboard: its line says so, as the page names its steps for the server's log (paired/actions.js jobOf, do).
+test('a batch of the activity log that only looked at the screen says so, and one that clicked says the mouse and keyboard', async () => {
+  const { logLine } = await load();
+  const batch = acts => logLine({ t: 1, what: 'paired', dev: 'pd-0123456789abcdef', name: 'Laptop', chat: 'c1', do: 'batch', acts, status: 'done', decision: 'standing' });
+  assert.deepStrictEqual(batch(['screenshot', 'screenshot']), { what: 'Looked at the screen', parts: ['Laptop', 'allowed without asking'] });
+  assert.strictEqual(batch(['zoom', 'wait', 'cursor_position', 'screenshot']).what, 'Looked at the screen');
+  assert.strictEqual(batch(['screenshot', 'left_click']).what, 'Used the mouse and keyboard');
+  assert.strictEqual(batch(['wait']).what, 'Used the mouse and keyboard', 'a wait alone looked at nothing');
+  assert.strictEqual(batch([]).what, 'Used the mouse and keyboard', 'a line of a server that kept no steps');
+  assert.strictEqual(batch(undefined).what, 'Used the mouse and keyboard');
+  assert.strictEqual(logLine({ t: 1, what: 'paired', name: 'Laptop', do: 'batch', acts: ['screenshot', 'type'], typed: 3, status: 'done' }).what, 'Typed 3 characters');
+});

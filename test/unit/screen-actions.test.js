@@ -75,11 +75,12 @@ test('consecutive screen calls of a round are one batch; a run_command splits it
   const many = Array.from({ length: BATCH_MAX + 3 }, (_, i) => member('wait', { duration: 1 }, 'toolu_w' + i));
   assert.equal(BATCH_MAX, 100);
   assert.deepEqual(batchesOf(many).map(b => b.calls.length), [100, 3]);
-  // The job a batch is (clients/protocol/PROTOCOL.md: act.do batch with space and steps): the steps as the toolset names
-  // them, without the kind (the device decides each step's kind itself), in the pixels of the last screenshot.
+  // The job a batch is (clients/protocol/PROTOCOL.md: act.do batch with space and steps): each step names its action in
+  // do, as the server's activity log reads it (api/lib/audit.js ENTRIES.paired), with the toolset's name of the action,
+  // without the kind (the device decides each step's kind itself), in the pixels of the last screenshot.
   const steps = calls.slice(0, 3).map(normalize);
-  assert.deepEqual(jobOf(steps, [1456, 819]), { do: 'batch', space: [1456, 819], steps: [{ action: 'screenshot' }, { action: 'left_click', coordinate: [1, 2] }, { action: 'type', text: 'hi' }] });
-  assert.deepEqual(jobOf(steps.slice(1), null), { do: 'batch', steps: [{ action: 'left_click', coordinate: [1, 2] }, { action: 'type', text: 'hi' }] }, 'before any screenshot the device keeps its own');
+  assert.deepEqual(jobOf(steps, [1456, 819]), { do: 'batch', space: [1456, 819], steps: [{ do: 'screenshot' }, { do: 'left_click', coordinate: [1, 2] }, { do: 'type', text: 'hi' }] });
+  assert.deepEqual(jobOf(steps.slice(1), null), { do: 'batch', steps: [{ do: 'left_click', coordinate: [1, 2] }, { do: 'type', text: 'hi' }] }, 'before any screenshot the device keeps its own');
   assert.deepEqual(jobOf([normalize(member('screenshot'))], [1456, 819]), { do: 'screenshot' }, 'a screenshot alone is the protocol\'s own job, which makes a new space');
   assert.ok(!Object.isFrozen(steps[0]) && steps[0].kind === 'screen', 'the steps it was given are not changed');
 });
