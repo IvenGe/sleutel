@@ -502,6 +502,8 @@ test('while the agents discuss the screen shows who is at work, and stopping end
   const gate = await hold(b => /This is round 2 of 2/.test(bodySys(b)));
   await ui.say('Should we move the office?');
   await until(() => gate.count() === 3, 'the three agents to start round 2');
+  // the page draws the head of round 2 after the third ask has left it: under load that can be a moment later
+  await until(async () => /^Round 2 of 2 /.test(await head()), 'the head of round 2');
   assert.match(await head(), /^Round 2 of 2 · Analyst, Critic and Pragmatist are answering… \d:\d\d$/);
   assert.deepEqual(await steps(), [1, 2].flatMap(() => PANEL.map(who => `${who} | Claude Sonnet 5 · Anthropic`)));
   assert.deepEqual(await states(), [...Array(3).fill('Answered'), ...Array(3).fill('Answering…')]);
