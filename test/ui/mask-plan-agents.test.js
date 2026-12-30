@@ -1899,7 +1899,7 @@ test('a question the router keeps on your computer is not sent to the cloud by t
 
 // The note under + › Multi-agent, and its sentence on where the agents answer while Save tokens is on.
 const councilNote = async () => { await plus('Multi-agent'); const t = await ui.page.locator('.menu .menu-note').innerText(); await shut(); return t; };
-const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks, unless that is larger than the chat model\./;
+const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model\./;
 const agentSeats = () => sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort();
 
 // Save tokens sends a question it thinks easy to a cheaper cloud model; the agents without a model of their own discuss it
@@ -1984,6 +1984,61 @@ test('a question the router sends to a larger model than the chat model is discu
   await ui.reply(/The final answer\./);
   assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-opus-5']);
   assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-sonnet-5`));
+});
+
+// The name of a model says little of its price on some services: every Gemini model has 'mini' in its name, and on
+// OpenRouter Kimi K3.1 Pro and Claude Opus 5 hold no word of size. So the agents follow the model Save tokens picks only
+// when it costs no more than the chat model, by the prices of Usage & costs (yours, the list's, then the default lines),
+// and by the size its name tells only when a price is not known: then only a smaller model is taken to cost less.
+test('a question the router sends to a model that costs more than the chat model is discussed on the chat model, also on Gemini and OpenRouter', async () => {
+  const pick = model => app.model.script(r => kind(r) === 'router' ? route(model, 'the pick') : panelists(r));
+  const ask = async text => { await ui.say(text); await ui.reply(/The final answer\./); };
+  // Gemini 3.8 Flash as the chat model, every Gemini model allowed: Gemini 4 Hydrogen costs more, 3.5 Flash Lite less
+  const onFlash = async (prices = '') => {
+    await fresh({ local: true, set: { saveTokens: true, prices, keys: { gemini: 'AIza-test' }, council: { on: true, rounds: 1 } } });
+    await ui.sl(async () => { delete window.__sl.S.allowed; window.__sl.saveSettings(); await window.__sl.refreshModels(); });
+    await ui.use('gemini', 'gemini-3.8-flash');
+    await ui.page.click('#newChat'); app.model.requests.length = 0;
+  };
+  await onFlash();
+  assert.match(await councilNote(), FOLLOWS);
+  pick('gemini-4-hydrogen');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(sent('chat').map(r => `${r.provider}, ${r.body.model}`), ['gemini, gemini-4-hydrogen']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-3.8-flash`));
+  assert.deepEqual(await steps(), ['Sent to Gemini 4 Hydrogen | the pick', ...PANEL.map(who => `${who} | Gemini 3.8 Flash · Gemini`), 'Final answer | Gemini 4 Hydrogen · Gemini']);
+  await onFlash();
+  pick('gemini-3.5-flash-lite');
+  await ask('What is the capital of Belgium?');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-3.5-flash-lite`));
+  // with a price of your own for Gemini 4 Hydrogen below that of Gemini 3.8 Flash, the agents follow it there
+  await onFlash('gemini-4-hydrogen = 0.5 / 2');
+  pick('gemini-4-hydrogen');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-4-hydrogen`));
+  // OpenRouter: Kimi K3.1 Pro as the chat model, with the models taken from its list
+  const onOpenRouter = async (chat, models) => {
+    await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+    await ui.sl(list => { const S = window.__sl.S; S.keys.openrouter = 'sk-or-test'; S.models.openrouter = list; delete S.allowed; window.__sl.saveSettings(); }, models);
+    await ui.use('openrouter', chat);
+    await ui.page.click('#newChat'); app.model.requests.length = 0;
+  };
+  // by the prices of the list Claude Opus 5 costs more
+  await onOpenRouter('moonshotai/kimi-k3.1-pro', [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }, { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5', price: [5, 25] }]);
+  pick('anthropic/claude-opus-5');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(sent('chat').map(r => `${r.provider}, ${r.body.model}`), ['openrouter, anthropic/claude-opus-5']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, moonshotai/kimi-k3.1-pro`));
+  // a chat model whose price no line knows: a model of the same size is not followed, a smaller one is
+  const UNPRICED = [{ id: 'acme/thinker-large', name: 'Thinker Large' }, { id: 'acme/thinker-small', name: 'Thinker Small' }, { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5' }];
+  await onOpenRouter('acme/thinker-large', UNPRICED);
+  pick('anthropic/claude-opus-5');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, acme/thinker-large`));
+  await onOpenRouter('acme/thinker-large', UNPRICED);
+  pick('acme/thinker-small');
+  await ask('What is the capital of Belgium?');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, acme/thinker-small`));
 });
 
 // Mix AI services with one service in it mixes nothing (its line says it needs two): an agent without a model of its own

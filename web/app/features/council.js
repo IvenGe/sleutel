@@ -141,9 +141,9 @@ function tallied(tally, prov, model, usage) {
 const replyOf = chat => { const m = chat && chat.messages[chat.messages.length - 1]; return m && m.role === 'assistant' && m.pending ? m : null; };
 // Where each agent answers in this discussion. When the local model keeps the question on this computer, nothing of
 // it goes to a service on the internet: an agent that would ask one answers with the local model instead. When it sends
-// the question to a cloud model no larger than the chat model (core/providers.js tierOf), often a cheaper one for an easy
+// the question to a cloud model that costs no more than the chat model (noDearer), often a cheaper one for an easy
 // question, the agents that would answer on the chat model answer on that model too, as the reply is written there
-// ('route'). A larger one (a hard question, a picture, research, a local model that did not answer) writes the reply
+// ('route'). A dearer one (a hard question, a picture, research, a local model that did not answer) writes the reply
 // only: the agents stay on the chat model, so that Save tokens never makes a discussion cost more. An agent with a model
 // of its own, or on its turn in Mix AI services, keeps that model: you chose it for that agent or that service, and
 // + › Multi-agent names it. One whose service cannot read the conversation (DeepSeek and a picture) keeps the chat model,
@@ -151,12 +151,22 @@ const replyOf = chat => { const m = chat && chat.messages[chat.messages.length -
 function seatsOf(agents, sendChat, reply) {
   const P = reply && PROVIDERS[reply.provider];
   const here = !!P && reply.routed === 'local' && !!P.onDevice;
-  const cloud = !!P && reply.routed === 'cloud' && !P.onDevice && !!reply.model && canRead(reply.provider, sendChat) && tierOf(reply.model) <= tierOf(S.model);
+  const cloud = !!P && reply.routed === 'cloud' && !P.onDevice && !!reply.model && canRead(reply.provider, sendChat) && noDearer(reply.provider, reply.model);
   return agents.map((a, i) => {
     const s = agentModel(a, i, sendChat);
     if (here && !PROVIDERS[s.prov].onDevice) return { prov: reply.provider, model: reply.model };
     return cloud && onChatModel(s, sendChat) ? { prov: reply.provider, model: reply.model, how: 'route' } : s;
   });
+}
+// Whether model id of service p costs no more than the chat model, to read and to write, by the prices of Usage & costs
+// (core/prices.js priceOf: yours, then the list's, then the default lines), as for a new agent (newAgentModel). A name
+// says little of the price: every Gemini model has 'mini' in its name, and on OpenRouter Kimi K3.1 Pro and Claude Opus 5
+// are of one size by their names (core/providers.js tierOf). Only where a price is not known does the size decide, and
+// then only a smaller model counts as cheaper: one of the same size can cost far more.
+function noDearer(p, id) {
+  const [a, b, h] = priceOf(p, id, S.prices, S.models), [c, d, k] = priceOf(S.provider, S.model, S.prices, S.models);
+  const known = x => x !== 'guess' && x !== 'none';
+  return known(h) && known(k) ? a <= c && b <= d : tierOf(id) < tierOf(S.model);
 }
 // Whether a seat is that of an agent on the chat model, which follows a cloud route (seatsOf): one without a model of its
 // own, also on its turn in a mix of fewer than two services. Such a mix mixes nothing ('Needs two services'), and its turn
@@ -352,8 +362,8 @@ export function openCouncilMenu(at) {
   // With Work plan on, the note says what a plan of 10 steps asks with the agents that take part: at most MAX_AGENTS, as
   // runCouncil and the line of the plan count them. It says so while Multi-agent is off too, for when it is switched on.
   // With Save tokens on it says that an agent without a model of its own follows the model the local model picks, unless
-  // that is larger than the chat model (seatsOf); not in a mix of two services or more, where such an agent takes its turn
-  // in the mix instead.
+  // that costs more than the chat model (seatsOf, noDearer); not in a mix of two services or more, where such an agent
+  // takes its turn in the mix instead.
   const follows = S.saveTokens && onChatModel(agentModel({ model: '' }, 0, chat), chat);
   subMenu([
     { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); openCouncilMenu(); } },
@@ -366,7 +376,7 @@ export function openCouncilMenu(at) {
     ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''}${follows ? ' With Save tokens on, an agent without a model of its own answers on the model it picks, unless that is larger than the chat model.' : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''}${follows ? ' With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model.' : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
