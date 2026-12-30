@@ -79,7 +79,7 @@ async function summary() {
     checks: [...document.querySelectorAll('#edBody input[type=checkbox]')].map(c => [c.closest('label').textContent.trim(), c.checked]) }));
 }
 const restoreNow = async re => { await page.click('#edSave'); await toast(re); await seen('the summary to close', () => !document.getElementById('editor').open); };
-const S =() => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S)));
+const S = () => ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S)));
 const MADE = /^Backup made on \d{1,2} [A-Z][a-z]+ \d{4} at \d\d:\d\d with this account\.$/;
 const OTHER = /^Backup made on .+ with another account, or without one\. Its settings and scheduled tasks are not ticked: tick them only if you trust where this file comes from\.$/;
 

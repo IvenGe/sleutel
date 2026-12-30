@@ -883,7 +883,8 @@ export async function openSecrets(j, pass) {
 // here once the settings of the backup came), services (the AIs added by their address), items (the saved items here,
 // or null when none can be kept: without encryption), from (the backup's settings.json, which names the address of each
 // of its connectors and AIs) }. Never over what is here: a key only for a service that has none here (built in, or an AI
-// added by its address that is here), the key of the local model only where it is empty, a token only for a connector
+// added by its address that is here), the key of the local model only where it is empty and the local address here is
+// the one the backup names (localUrl here; both empty counts as the same), a token only for a connector
 // here that has none, a saved item only when its id is not here and it is not the same as one here (every field but the
 // id and the time; it gets an id of its own from core/passwords.js), and a sandbox secret not where one of its name here
 // goes to the same environment (sandbox/envs.js runEnv gives a command the later one of a name: the backup's would take
@@ -925,8 +926,12 @@ export function planSecrets(o, here) {
     keys.set(to, key);
     out.names.push(builtIn ? PROVIDERS[p].name : String(added.name || '').trim().slice(0, 60) || hostOf(added.base));
   }
+  // The key of the local model goes, as a key of an AI does, only to the address it was saved for: one whose address
+  // did not come (AI addresses not ticked) or differs here counts as for a service that is not here.
+  const localFor = from && isText(from.localUrl) ? from.localUrl : '', localHere = isText(here.localUrl) ? here.localUrl : '';
   if (o.localKey !== undefined && o.localKey !== '') {
     if (!secretText(o.localKey)) out.unread++;
+    else if (from && localFor !== localHere) out.nowhere++;
     else if (!set(here.localKey)) { out.localKey = o.localKey; out.names.push('the model on your own computer'); }
   }
   for (const [id, token] of Object.entries(isObj(o.tokens) ? o.tokens : {})) {
@@ -1080,13 +1085,15 @@ function tasksGroup(t) {
 // kept here: encryption is on) }): what the sealed part holds, by number only, as nothing of it can be read before the
 // passphrase opens it.
 const HOLDS_NONE = 'Keys and passwords: this backup holds none.';
-function secretsGroup({ readable, counts, canKeep }) {
+// addressesToo: the backup has AI addresses to add (their own group): their keys come only with them (planSecrets).
+function secretsGroup({ readable, counts, canKeep }, addressesToo = false) {
   const group = (todo, lines) => ({ id: 'rsSecrets', label: 'Keys and passwords', todo, lines });
   if (!readable) return group(false, [WHY.secretsUnreadable]);
   const c = isObj(counts) ? counts : {}, keys = isSize(c.keys) ? c.keys : null, pw = isSize(c.saved) ? c.saved : null;
   if (keys === 0 && pw === 0) return group(false, [HOLDS_NONE]);
   const what = keys === null && pw === null ? 'keys and passwords' : [keys ? count(keys, 'key') : '', pw ? count(pw, 'saved password') : ''].filter(Boolean).join(' and ');
   const lines = [`The backup holds ${what}, encrypted.${keys !== 0 ? ' Keys go only where this device has none.' : ''}`];
+  if (addressesToo && keys !== 0) lines.push('The key of an AI added by its address, or of the model on your own computer, comes only with its address, under AI addresses.');
   if (!canKeep && pw !== 0) {
     if (keys === 0) return group(false, [...lines, WHY.passwordsOff]);
     lines.push('Saved passwords need encryption, which is off here: only the keys come back.');
@@ -1142,7 +1149,7 @@ export function summaryOf(plan, { madeAt, mine, skipped, left, missing = [], roo
   }
   const tg = tasks && tasksGroup(tasks);
   if (tg) groups.push(tg);
-  const sg = secrets && secretsGroup(secrets);
+  const sg = secrets && secretsGroup(secrets, addressesToo);
   if (sg) groups.push(sg);
   const names = [...new Set(missing.filter(n => isText(n) && n))];
   const notes = [...(names.length ? [`${count(names.length, 'attached file')} ${names.length === 1 ? 'is' : 'are'} not in this backup: ${namesOf(names)}. ${names.length === 1 ? 'Its chat keeps its name.' : 'Their chats keep their names.'}`] : []),

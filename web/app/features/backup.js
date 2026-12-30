@@ -595,7 +595,7 @@ async function applyRestore(j, v, secrets) {
   if (secrets) {
     if (locked()) { toast(WHY.lockedStop); return; }
     // from: the backup's settings, whatever was ticked, which name the address of each connector and AI the keys are for.
-    const p = planSecrets(secrets, { keys: S.keys, localKey: S.localKey, connectors: S.connectors, services: S.services, items: canKeep() ? listItems() : null, from: backup.settings });
+    const p = planSecrets(secrets, { keys: S.keys, localKey: S.localKey, localUrl: S.localUrl, connectors: S.connectors, services: S.services, items: canKeep() ? listItems() : null, from: backup.settings });
     const keys = applySecrets(p, S), kept = p.saved.length ? putItems(p.saved) || [] : [];
     if (keys.length) saveSettings();
     if (keys.length || kept.length) emit('settings-replaced', false, keys);

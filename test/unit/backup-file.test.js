@@ -1230,6 +1230,22 @@ test('the summary says what the sealed part holds, never ticks it, and the resul
 
 /* ---- what the checkers of part B found (round-trip and hostile-backup lenses) ---- */
 
+// The key of the local model goes to the local address the backup saved it for, as the key of an AI goes only to its
+// address: a backup whose local address did not come (AI addresses not ticked) leaves its key out, so that it never goes
+// to whatever local address is typed here later.
+test('planSecrets: the key of the local model only where the local address is the one of the backup', async () => {
+  const { planSecrets } = await load();
+  const o = { keys: {}, localKey: 'LK-1', tokens: {}, saved: [], unread: 0 };
+  const at = (here, from) => { const p = planSecrets(o, { keys: {}, localKey: '', connectors: [], services: [], items: null, ...here, ...(from === undefined ? {} : { from }) }); return [p.localKey, p.nowhere, p.names]; };
+  assert.deepEqual(at({ localUrl: '' }, { localUrl: 'http://127.0.0.1:11434' }), ['', 1, []], 'the address of the backup did not come');
+  assert.deepEqual(at({ localUrl: 'http://10.0.0.9:8080' }, { localUrl: 'http://127.0.0.1:11434' }), ['', 1, []], 'another address here');
+  assert.deepEqual(at({ localUrl: 'http://127.0.0.1:11434' }, { localUrl: 'http://127.0.0.1:11434' }), ['LK-1', 0, ['the model on your own computer']]);
+  assert.deepEqual(at({ localUrl: '' }, { localUrl: '' }), ['LK-1', 0, ['the model on your own computer']], 'no address in either: as on the device it came from');
+  assert.deepEqual(at({ localUrl: '' }, { name: 'x' }), ['LK-1', 0, ['the model on your own computer']], 'settings without a local address');
+  assert.deepEqual(at({ localUrl: '' }), ['LK-1', 0, ['the model on your own computer']], 'a backup without its settings names no address');
+  assert.deepEqual(at({ localUrl: 'http://127.0.0.1:11434', localKey: 'HERE' }, { localUrl: 'http://127.0.0.1:11434' }), ['', 0, []], 'never over a key here');
+});
+
 test('planSecrets: saved items that differ in a note, a one-time code or an environment all come back, untitled notes too', async () => {
   const { planSecrets } = await load();
   // As the vault of a person holds them: notes with only their text, two notes of one title, one secret given to two
@@ -1425,6 +1441,14 @@ test('splitAddresses: the addresses of a backup come in only when they are ticke
   const here = planSettings({ services: [{ id: 'own-here1', base: 'https://x.example.com/v1' }] }, { ...hereSettings(), services: [{ id: 'own-x', name: 'X', base: 'https://x.example.com/v1' }] }, {});
   assert.deepStrictEqual(summaryOf({ chats: [], projects: [] }, { madeAt: at, mine: true, settings: here }).groups,
     [{ id: 'rsSettings', label: 'Settings', todo: false, notes: ['Settings: those of this backup are here already.'] }]);
+  // With addresses to add, the keys and passwords say that the key of an address comes only with it; without, nothing.
+  const keyed = summaryOf({ chats: [], projects: [] }, { madeAt: at, mine: true, settings: only, secrets: { readable: true, counts: { keys: 2, saved: 0 }, canKeep: true } });
+  assert.deepStrictEqual(keyed.groups.find(g => g.id === 'rsSecrets').lines, ['The backup holds 2 keys, encrypted. Keys go only where this device has none.',
+    'The key of an AI added by its address, or of the model on your own computer, comes only with its address, under AI addresses.']);
+  const unkeyed = summaryOf({ chats: [], projects: [] }, { madeAt: at, mine: true, settings: here, secrets: { readable: true, counts: { keys: 2, saved: 0 }, canKeep: true } });
+  assert.deepStrictEqual(unkeyed.groups.find(g => g.id === 'rsSecrets').lines, ['The backup holds 2 keys, encrypted. Keys go only where this device has none.']);
+  const passwordsOnly = summaryOf({ chats: [], projects: [] }, { madeAt: at, mine: true, settings: only, secrets: { readable: true, counts: { keys: 0, saved: 1 }, canKeep: true } });
+  assert.deepStrictEqual(passwordsOnly.groups.find(g => g.id === 'rsSecrets').lines, ['The backup holds 1 saved password, encrypted.'], 'no keys: nothing to say of them');
   // The result names the addresses that came.
   assert.strictEqual(resultLine({ addresses: 2 }), 'Restored: 2 AI addresses.');
   assert.strictEqual(resultLine({ settings: true, addresses: 1, keys: ['Lab'] }), 'Restored: settings, 1 AI address, keys for Lab.');
