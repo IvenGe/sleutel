@@ -1126,3 +1126,19 @@ test('the end mayUse gives is called once after ask, with what ask threw (timedO
   x = limited(() => ({ end() { throw new Error('the meter broke'); } }));
   assert.equal((await x.tasks.runTask(ANN, task())).ok, true);
 });
+
+test('a task that only what is in flight would take past the limit fails as a failure that passes: it is not asked now, and asked again five minutes later', async () => {
+  const HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
+  let n = 0;
+  const { tasks, store, stored, files, asked, uses, clock } = limited(() => (n++ === 0 ? Object.assign(new Error(HELD), { status: 429 }) : null));
+  store([task({ nextRun: NOON })]);
+  await tasks.tick(); await settled();
+  assert.equal(asked.length, 0, 'the model is not asked');
+  let t = stored()[0];
+  assert.deepEqual([t.retryAt, t.retryOf, t.lastResult], [NOON + RETRY, NOON, 'error: ' + HELD]);
+  assert.equal(files.disk.has(ANN + '/chats/tasktask-1.json'), false, 'the first try writes nothing into the chat');
+  clock.set(NOON + RETRY); await tasks.tick(); await settled();
+  t = stored()[0];
+  assert.deepEqual([asked.length, uses.length, t.lastResult], [1, 2, 'ok']);
+  assert.deepEqual(t.runs, [{ at: NOON, took: 0, in: 3, out: 4, tries: 2 }]);
+});

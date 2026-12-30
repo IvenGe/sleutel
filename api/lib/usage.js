@@ -20,22 +20,33 @@ const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const count = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(MOST, Math.round(v)) : 0);
 const nothing = () => ({ in: 0, out: 0, cr: 0, cw: 0, cw1h: 0, searches: 0, fast: false, geo: false });
 
+// The numbers of one usage, or of one attempt in its list: in is the input read neither from the cache nor written to
+// it, cr what was read from it, cw what was written to it and cw1h the part of cw written for an hour.
+function numbersOf(u) {
+  const made = isObject(u.cache_creation) ? u.cache_creation : {}, tools = isObject(u.server_tool_use) ? u.server_tool_use : {};
+  return { in: count(u.input_tokens), out: count(u.output_tokens), cr: count(u.cache_read_input_tokens), cw: count(u.cache_creation_input_tokens),
+    cw1h: count(made.ephemeral_1h_input_tokens), searches: count(tools.web_search_requests) };
+}
+// A usage that lists its attempts (usage.iterations: a compaction's summary, a declined attempt and its fallback, an
+// advisor's call) counts only the attempt that made the message in its top-level numbers, and an attempt may be of
+// another model: the sum of the list, and whether it is more than that one attempt. null without such a list.
+function attemptsOf(u) {
+  if (!Array.isArray(u.iterations) || !u.iterations.length) return null;
+  const sum = { in: 0, out: 0, cr: 0, cw: 0, cw1h: 0, searches: 0 };
+  for (const it of u.iterations.slice(0, 1000)) if (isObject(it)) { const n = numbersOf(it); for (const k in sum) sum[k] = Math.min(MOST, sum[k] + n[k]); }
+  return { sum, more: !(u.iterations.length === 1 && isObject(u.iterations[0]) && u.iterations[0].type === 'message') };
+}
 // Adds what a usage of Anthropic says to had: each number the larger of the two, because the numbers of a message_delta
-// are totals of the answer so far (adding them would count twice). in is the input read neither from the cache nor
-// written to it, cr what was read from it, cw what was written to it and cw1h the part of cw written for an hour. false
-// when u is no usage.
+// are totals of the answer so far (adding them would count twice), and the larger of the top-level number and the sum
+// of its attempts. false when u is no usage; 'more' when it lists more than the attempt that made the message, so that
+// the answer is priced at the most of the table (its model is not the only one that ran); true otherwise.
 function take(had, u) {
   if (!isObject(u)) return false;
-  const made = isObject(u.cache_creation) ? u.cache_creation : {}, tools = isObject(u.server_tool_use) ? u.server_tool_use : {};
-  had.in = Math.max(had.in, count(u.input_tokens));
-  had.out = Math.max(had.out, count(u.output_tokens));
-  had.cr = Math.max(had.cr, count(u.cache_read_input_tokens));
-  had.cw = Math.max(had.cw, count(u.cache_creation_input_tokens));
-  had.cw1h = Math.max(had.cw1h, count(made.ephemeral_1h_input_tokens));
-  had.searches = Math.max(had.searches, count(tools.web_search_requests));
+  const top = numbersOf(u), all = attemptsOf(u);
+  for (const k of Object.keys(top)) had[k] = Math.max(had[k], top[k], all ? all.sum[k] : 0);
   if (u.speed === 'fast') had.fast = true;                 // fast mode, which costs twice
   if (u.inference_geo === 'us') had.geo = true;            // US-only inference, which costs 1.1 times
-  return true;
+  return all && all.more ? 'more' : true;
 }
 
 // The object after the last "usage": of a text, by matching braces outside strings; null when there is none whole.
@@ -58,7 +69,7 @@ function lastUsage(text) {
 // A stream of events: read line by line as it comes, whatever the pieces (a line, or a character, cut in two).
 function streamReader(now) {
   const decoder = new StringDecoder('utf8'), used = nothing();
-  let pending = '', skipping = false, event = null, model = null, startedAt = null, chars = 0, whole = false, read = false;
+  let pending = '', skipping = false, event = null, model = null, startedAt = null, chars = 0, whole = false, read = false, more = false;
   function line(text) {
     if (text === '') { event = null; return; }                       // the end of an event
     if (text.startsWith('event:')) { event = text.slice(6).trim(); return; }
@@ -69,9 +80,12 @@ function streamReader(now) {
     if (kind === 'message_start' && isObject(ev.message)) {
       if (model === null && typeof ev.message.model === 'string') model = ev.message.model;
       if (startedAt === null) startedAt = now();
-      take(used, ev.message.usage); read = true;
+      if (take(used, ev.message.usage) === 'more') more = true;
+      read = true;
     } else if (kind === 'message_delta') {
-      if (take(used, ev.usage)) whole = read = true;
+      const got = take(used, ev.usage);
+      if (got) whole = read = true;
+      if (got === 'more') more = true;
     } else if (kind === 'content_block_delta' && isObject(ev.delta)) {
       for (const k of WRITTEN) if (typeof ev.delta[k] === 'string') chars += ev.delta[k].length;
     }
@@ -99,7 +113,7 @@ function streamReader(now) {
     result() {
       const ran = startedAt === null ? 0 : Math.max(0, now() - startedAt);
       const out = whole ? used.out : Math.min(MOST_OUT, Math.max(used.out, Math.ceil(chars / 3), Math.ceil(ran / 20)));
-      return { model, usage: { ...used, out }, whole, read };
+      return { model: more ? null : model, usage: { ...used, out }, whole, read };
     },
   };
 }
@@ -128,16 +142,17 @@ function jsonReader() {
         const m = /"model"\s*:\s*"([^"\\]{1,200})"/.exec(head.toString('utf8'));
         model = usage && m ? m[1] : null;
       }
-      const used = nothing();
-      if (!take(used, usage)) return { model: null, usage: { ...used, out: Math.ceil(size / 3) }, whole: false, read: false };
-      return { model, usage: used, whole: true, read: true };
+      const used = nothing(), got = take(used, usage);
+      if (!got) return { model: null, usage: { ...used, out: Math.ceil(size / 3) }, whole: false, read: false };
+      return { model: got === 'more' ? null : model, usage: used, whole: true, read: true };
     },
   };
 }
 
 // The reader of one answer: status and contentType as Anthropic answered, now the clock. piece(buf) is given every piece
 // as it comes; result() says, at any moment, { model, usage: { in, out, cr, cw, cw1h, searches, fast, geo }, whole, read }:
-// whole when the answer gave its totals, read when anything of its usage came. Nothing is counted for a status outside
+// whole when the answer gave its totals, read when anything of its usage came; model null when it is not known, or when
+// the usage lists attempts of more than the answer's model. Nothing is counted for a status outside
 // 200-299 (Anthropic bills no error) or a type that is neither a stream of events nor JSON.
 function createUsage(status, contentType, now = () => 0) {
   const ok = Number.isInteger(status) && status >= 200 && status <= 299, type = typeof contentType === 'string' ? contentType : '';

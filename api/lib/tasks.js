@@ -40,8 +40,10 @@ const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true,
 // ask(keys, service, model, system, prompt, web): asks a model service. services: the names of the services a task may use.
 // spent(dir, { day, provider, model, usage, site }): told of every answer a model gave, for the count of what tasks cost.
 // mayUse(dir, keys, service, { model, bytes, web }): asked right before the model, whether this run may use it: null (yes,
-// as always), a sentence (no: the run fails with it, and is not asked again until its next time), or { end(e) }, called
-// once the model answered (e null) or failed (e what it threw). The monthly limit of the site's key (server.js) answers it.
+// as always), a sentence (no: the run fails with it, and is not asked again until its next time), an Error (not now: the
+// run fails with it as with an error of the model, so one that passes is asked again a while later), or { end(e) },
+// called once the model answered (e null) or failed (e what it threw). The monthly limit of the site's key (server.js)
+// answers it.
 // retryMs: how long after a failure that passes the run is asked once more (the round of the scheduler asks it).
 module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, ask, services, now, log, spent = () => {}, mayUse = () => null, retryMs = 300000 }) {
   const runningTasks = new Set();
@@ -98,9 +100,11 @@ module.exports = function createTasks({ files, userDirs, accountAt, settingsOf, 
         const when = new Date(now()).toLocaleString('en-GB', { timeZone: zoneOf(task), dateStyle: 'full', timeStyle: 'short' });
         const system = [String(set.system || '').trim(), facts, `This is a scheduled task ("${task.title}") that runs automatically at ${when}. Nobody is waiting in the chat to answer questions: do the work completely and write the result for the user to read later.`].filter(Boolean).join('\n\n');
         // A task on the site's key at the person's monthly limit is not asked: the run fails with the sentence, as a
-        // failure that would fail again (a plain Error: passing() is false). One that may go holds what it may cost
-        // until the model answered or failed (use.end), so that thirty tasks pressed at once do not all ask.
+        // failure that would fail again (a plain Error: passing() is false). One that only what is in flight would take
+        // past it gets an Error with status 429, which passes: asked again later. One that may go holds what it may
+        // cost until the model answered or failed (use.end), so that thirty tasks pressed at once do not all ask.
         const may = mayUse(dir, set.keys || {}, task.provider, { model: task.model, bytes: Buffer.byteLength(system) + Buffer.byteLength(String(task.prompt == null ? '' : task.prompt)), web: task.web !== false });
+        if (may instanceof Error) throw may;
         if (typeof may === 'string') throw new Error(may);
         use = may && typeof may.end === 'function' ? may : null;
         result = await ask(set.keys || {}, task.provider, task.model, system, task.prompt, task.web !== false);

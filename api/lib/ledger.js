@@ -176,19 +176,27 @@ function parseLimits(text) {
 // their address (SITE_ANTHROPIC_LIMITS_FILE; file '' for none), else siteLimit (SITE_ANTHROPIC_LIMIT). statFile(f) and
 // readFile(f): the disk (fs.statSync, fs.readFileSync). The file is looked at at most every everyMs, and read again only
 // when its time, its size or its inode changed (an editor that saves by renaming gives a new inode). A file that is gone
-// is no lines; one that cannot be read keeps the lines of the last read that worked. log gets line numbers and error
-// codes, never the text of a line or an address: the file is a list of the people of the site.
+// is no lines; one that cannot be read keeps the lines of the last read that worked, and while no lines of it are known
+// (since the start, or since it was gone) everyone has the limit 0: a read that failed never lifts a limit. log gets
+// line numbers and error codes, never the text of a line or an address: the file is a list of the people of the site.
 function createLimits({ file = '', siteLimit = null, statFile, readFile, now, log = () => {}, everyMs = 5000 }) {
-  let lines = new Map(), bad = [], readable = true, lookedAt = null, sig = null, there = null, refusedSaid = null;
+  let lines = new Map(), bad = [], readable = true, lookedAt = null, sig = null, there = null, refusedSaid = null, known = false, awaySince = null;
   const WHAT = 'the file of limits (SITE_ANTHROPIC_LIMITS_FILE)';
   const gone = () => {
     if (there !== false) log(`${WHAT} is not there: everyone has SITE_ANTHROPIC_LIMIT until it is`);
-    there = false; lines = new Map(); bad = []; readable = true; sig = null; refusedSaid = null;
+    there = false; lines = new Map(); bad = []; readable = true; sig = null; refusedSaid = null; known = false; awaySince = null;
+  };
+  // An editor that saves by renaming (vim does by default) leaves no file for a moment: the lines read before are kept
+  // until it has been away for everyMs, and it is looked at again at each ask meanwhile, so that it is read the moment
+  // it is back and no message goes by SITE_ANTHROPIC_LIMIT in between.
+  const away = t => {
+    if (awaySince === null || t < awaySince) awaySince = t;
+    if (known && t - awaySince < everyMs) lookedAt = null; else gone();
   };
   const refused = e => {
     readable = false;
-    const code = (e && (e.code || e.name)) || 'unknown error';
-    if (refusedSaid !== code) { refusedSaid = code; log(`${WHAT} could not be read: ${code}; the limits read before are kept`); }
+    const code = (e && (e.code || e.name)) || 'unknown error', said = `${code}:${known}`;
+    if (refusedSaid !== said) { refusedSaid = said; log(`${WHAT} could not be read: ${code}; ${known ? 'the limits read before are kept' : 'until it can, everyone has the limit 0'}`); }
   };
   function look() {
     if (!file) return;
@@ -196,13 +204,13 @@ function createLimits({ file = '', siteLimit = null, statFile, readFile, now, lo
     if (lookedAt !== null && t >= lookedAt && t - lookedAt < everyMs) return;      // a clock set back looks again
     lookedAt = t;
     let st;
-    try { st = statFile(file); } catch (e) { if (e && e.code === 'ENOENT') gone(); else refused(e); return; }
-    there = true;
+    try { st = statFile(file); } catch (e) { if (e && e.code === 'ENOENT') away(t); else refused(e); return; }
+    there = true; awaySince = null;
     const now_ = `${st.mtimeMs}:${st.size}:${st.ino}`;
     if (now_ === sig) return;
     let text;
-    try { text = String(readFile(file)); } catch (e) { if (e && e.code === 'ENOENT') gone(); else refused(e); return; }
-    ({ lines, bad } = parseLimits(text)); sig = now_; readable = true; refusedSaid = null;
+    try { text = String(readFile(file)); } catch (e) { if (e && e.code === 'ENOENT') away(t); else refused(e); return; }
+    ({ lines, bad } = parseLimits(text)); sig = now_; readable = true; refusedSaid = null; known = true;
     if (bad.length) {
       const list = bad.slice(0, 20).join(', ') + (bad.length > 20 ? ` and ${bad.length - 20} more` : '');
       log(`${WHAT}: line${bad.length === 1 ? '' : 's'} ${list} ${bad.length === 1 ? 'is' : 'are'} neither "address = dollars" nor "address = none"; an address on such a line has the limit 0 until it is put right`);
@@ -213,6 +221,7 @@ function createLimits({ file = '', siteLimit = null, statFile, readFile, now, lo
     // with a space around it is another account).
     limitOf(email) {
       try { look(); } catch {}
+      if (file && !readable && !known) return 0;
       const key = typeof email === 'string' ? email.toLowerCase() : '';
       return lines.has(key) ? lines.get(key) : siteLimit;
     },
@@ -236,6 +245,12 @@ const firstOf = t => `1 ${MONTHS[new Date(nextFirst(t)).getUTCMonth()]}`;
 const OVER = (spent, limit, t) => `You reached this month's spending limit for Claude on this site: ${dollars(spent)} of ${dollars(limit)}. It starts again on ${firstOf(t)} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
 const TASK_OVER = (spent, limit, t) => `This month's spending limit for Claude on this site is reached (${dollars(spent)} of ${dollars(limit)}). The task runs again from ${firstOf(t)} (UTC), or add an Anthropic API key of your own.`;
 const BUSY = 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.';
+// What the person's other messages and tasks in flight hold is a guess at the most they may cost (a photo holds what text
+// of its size would until its answer says what it used), so past the limit by that alone a message waits for them, as
+// for busy, and a task is asked again a while later. No 'spend' in these words: the page takes a 429 that names
+// spending for a limit that does not pass (chat/stream.js busyOf).
+const HELD = "Your other answers from Claude through this site are still running and may use up the rest of this month's limit. Wait for one to finish, then try again.";
+const TASK_HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
 const UNREAD = 'The server could not read what you used of Claude this month just now. Try again in a moment.';
 const TASK_UNREAD = 'The server could not read what was used of Claude this month just now.';
 
@@ -243,25 +258,29 @@ const TASK_UNREAD = 'The server could not read what was used of Claude this mont
 // micro-dollars, null for none (createLimits). begin(ctx, { length }) for every message (ctx as a route gets it, with
 // email and account.dir; length: its content-length when the caller gave one) gives m. While a limit applies, m.refused
 // is { status, type, message, headers } when the message may not go, and nothing reaches Anthropic: this month's cost
-// plus what the person's messages and tasks in flight hold is at or over the limit (429 monthly_limit_error), eight of
-// their messages are in flight (429 rate_limit_error, which the page waits out), or the ledger cannot be read (503).
-// Otherwise m is told as the message goes: m.sent(bytes) once all of it went to Anthropic, m.answer(status, contentType)
-// when the answer began, m.piece(buf) for each piece of it, m.end() when the call is over however it ended. end adds what
-// the answer used, once, and never throws. m.piece answers 'stop' when this piece of a stream takes the month past the
-// limit while more than one of the person's messages is in flight: the road cuts that stream off. endAll() ends every message in flight
-// as cut off (the signal handler, before the ledger's flush). task(dir, email, ask) is the same for a scheduled task.
+// is at or over the limit (429 monthly_limit_error), what the person's messages and tasks in flight hold takes it there
+// or eight of their messages are in flight (429 rate_limit_error, which the page waits out), or the ledger cannot be
+// read (503). Otherwise m is told as the message goes: m.sent(bytes) once all of it went to Anthropic,
+// m.answer(status, contentType) when the answer began, m.piece(buf) for each piece of it, m.end(all) when the call is
+// over however it ended (all: true when the answer came to its end). end adds what the answer used, once, and never
+// throws. m.piece answers 'stop' when this piece of a stream takes the month past the limit while more than one of the
+// person's messages is in flight: the road cuts that stream off. endAll() ends what is in flight (the signal handler,
+// before the ledger's flush). task(dir, email, ask) is the same for a scheduled task.
 function createMeter({ ledger, limitOf = () => null, now }) {
-  const open = new Set(), flying = new Map();          // every message in flight; per account folder, its messages in flight
+  // Every message in flight; per account folder, its messages in flight; every scheduled task in flight.
+  const open = new Set(), flying = new Map(), runs = new Set();
   const limitFor = email => { let l; try { l = limitOf(email); } catch { return null; } return typeof l === 'number' && Number.isFinite(l) && l >= 0 ? l : null; };
   // What the person's messages and tasks in flight hold: each message what it may have cost so far, each task its most.
   const held = dir => { let sum = ledger.held(dir); for (const rec of flying.get(dir) || []) sum += rec.hold; return sum; };
   const refused = why => ({ refused: why, sent() {}, answer() {}, piece() {}, end() {} });
   // Why a message of the account in dir may not go now, or null. A message is not held against itself: one at $19.99 of
-  // $20.00 goes. Node runs one step at a time, so no other request comes between this check and the message's hold.
+  // $20.00 goes. The month is over only when what was spent says so; what is held only makes it wait. Node runs one step
+  // at a time, so no other request comes between this check and the message's hold.
   function refusal(dir, limit) {
     let spent; try { spent = ledger.spent(dir); } catch { return { status: 503, type: 'api_error', message: UNREAD, headers: {} }; }
-    const total = spent + held(dir), t = now();
-    if (total >= limit) return { status: 429, type: 'monthly_limit_error', message: OVER(total, limit, t), headers: { 'retry-after': String(Math.max(1, Math.ceil((nextFirst(t) - t) / 1000))) } };
+    const t = now();
+    if (spent >= limit) return { status: 429, type: 'monthly_limit_error', message: OVER(spent, limit, t), headers: { 'retry-after': String(Math.max(1, Math.ceil((nextFirst(t) - t) / 1000))) } };
+    if (spent + held(dir) >= limit) return { status: 429, type: 'rate_limit_error', message: HELD, headers: { 'retry-after': '10' } };
     if ((flying.get(dir) || []).size >= MOST_AT_ONCE) return { status: 429, type: 'rate_limit_error', message: BUSY, headers: { 'retry-after': '10' } };
     return null;
   }
@@ -270,17 +289,20 @@ function createMeter({ ledger, limitOf = () => null, now }) {
     if (limit !== null) { const why = refusal(dir, limit); if (why) return refused(why); }
     // What the message holds from its start: its input at the most of the table, a token for every three bytes.
     const rec = { hold: Number.isFinite(length) && length >= 0 ? Math.ceil(length / 3) * TOP.input : UNKNOWN_LENGTH };
-    let sentAt = null, sentBytes = 0, status = null, usage = null, streaming = false, ended = false;
-    // What the message used: what its answer says. When that could not be read, a message that went whole to Anthropic
-    // and got a 2xx or no answer at all is counted at the most of the table: its input as a token for every three bytes
-    // it sent, and its output as the larger of what came and a token for every 20 ms since it went, as Anthropic may
-    // have made and billed the whole answer (a connection that broke, a 504 after a silent wait, a caller who left).
-    // An error answer, and a message that never went whole, cost nothing.
+    let sentAt = null, sentBytes = 0, status = null, usage = null, streaming = false, ended = false, complete = false, came = 0;
+    // What the message used: what its answer says (an answer that is not streamed only when all of it came: in one cut
+    // off part way, what reads as the last usage of its tail may be one in its content, a tool's input, as its own comes
+    // at its end). When that could not be read, a message that went whole to Anthropic and got a 2xx or no answer at all
+    // is counted at the most of the table: its input as a token for every three bytes it sent, and its output as the
+    // larger of what came and a token for every 20 ms since it went, as Anthropic may have made and billed the whole
+    // answer (a connection that broke, a 504 after a silent wait, a caller who left). An error answer, and a message that
+    // never went whole, cost nothing.
     function counted() {
       const r = usage ? usage.result() : null;
-      if (r && r.read) return { model: r.model, usage: r.usage };
+      if (r && r.read && (streaming || complete)) return { model: r.model, usage: r.usage };
       if (sentAt === null || (status !== null && !(status >= 200 && status <= 299))) return null;
-      const out = Math.min(MOST_OUT, Math.max(r ? r.usage.out : 0, Math.ceil(Math.max(0, now() - sentAt) / 20)));
+      const shown = !r ? 0 : r.read ? Math.ceil(came / 3) : r.usage.out;
+      const out = Math.min(MOST_OUT, Math.max(shown, Math.ceil(Math.max(0, now() - sentAt) / 20)));
       return { model: '?', usage: { in: Math.min(MOST_IN, Math.ceil(sentBytes / 3)), out } };
     }
     const m = {
@@ -292,6 +314,7 @@ function createMeter({ ledger, limitOf = () => null, now }) {
       },
       piece(buf) {
         if (!usage || ended) return;
+        came += buf.length;
         usage.piece(buf);
         if (limit === null) return;
         // A stream holds what it has cost so far once its message_start came (as an answer cut off now would be counted),
@@ -304,9 +327,9 @@ function createMeter({ ledger, limitOf = () => null, now }) {
         let spent; try { spent = ledger.spent(dir); } catch { return; }
         if (spent + held(dir) >= limit) return 'stop';
       },
-      end() {
+      end(all) {
         if (ended) return;
-        ended = true; open.delete(m);
+        ended = true; complete = all === true; open.delete(m);
         // In the same step: the hold goes and what was used takes its place.
         const mine = flying.get(dir); if (mine) { mine.delete(rec); if (!mine.size) flying.delete(dir); }
         try { const what = dir && counted(); if (what) ledger.add(dir, what); } catch {}      // a fault of the meter never reaches the road
@@ -322,20 +345,30 @@ function createMeter({ ledger, limitOf = () => null, now }) {
   // run may cost: its instructions and question at a token for three bytes, 8,000 tokens out and, with the web, 5 searches
   // and 100,000 tokens of what they bring in, at the price of its model (the most of the table for one it does not know).
   // end(e) lets it go; a run that ran into the clock of models.js (e.timedOut) adds that most to the ledger, as Anthropic
-  // may have made and billed the whole answer. An answer is counted where it is spent (server.js spent).
+  // may have made and billed the whole answer. An answer is counted where it is spent (server.js spent). Past the limit
+  // by what is in flight alone, it gives an Error with status 429 instead of the sentence: a failure that passes, so
+  // that the run is asked again a while later (tasks.js passing), when what holds may be over.
   function task(dir, email, ask = {}) {
     const limit = limitFor(email), model = keyOf(ask.model), web = ask.web !== false;
     const most = { in: Math.min(MOST_IN, Math.ceil(whole(ask.bytes) / 3)) + (web ? TASK_FOUND : 0), out: TASK_OUT, searches: web ? TASK_SEARCHES : 0 };
     if (limit !== null) {
       let spent; try { spent = ledger.spent(dir); } catch { return TASK_UNREAD; }
-      const total = spent + held(dir);
-      if (total >= limit) return TASK_OVER(total, limit, now());
+      if (spent >= limit) return TASK_OVER(spent, limit, now());
+      if (spent + held(dir) >= limit) return Object.assign(new Error(TASK_HELD), { status: 429 });
     }
     const release = ledger.reserve(dir, costOf(model, most));
-    let done = false;
-    return { end(e) { if (done) return; done = true; release(); if (e && e.timedOut === true) ledger.add(dir, { model, usage: most }); } };
+    // ended(add) once: its hold goes, and add says whether its most is counted.
+    const run = { ended(add) { if (!runs.delete(run)) return; release(); if (add) ledger.add(dir, { model, usage: most }); } };
+    runs.add(run);
+    return { end(e) { run.ended(!!(e && e.timedOut === true)); } };
   }
-  return { begin, task, held, endAll: () => { for (const m of [...open]) m.end(); } };
+  // At a stop every message in flight is ended as cut off, and every task in flight is counted at its most, as Anthropic
+  // may make and bill its answer after this process is gone (the signal handler, before the ledger's flush).
+  function endAll() {
+    for (const m of [...open]) m.end();
+    for (const run of [...runs]) run.ended(true);
+  }
+  return { begin, task, held, endAll };
 }
 
 module.exports = { createLedger, createLimits, createMeter, FILE };

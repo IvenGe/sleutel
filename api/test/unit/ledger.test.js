@@ -196,7 +196,7 @@ test('the meter counts an answer once, when it ends, and an answer whose usage c
   // An answer that was read: what it says it used.
   let m = meter.begin(ctx, {}); m.sent(50); m.answer(200, 'application/json');
   m.piece(Buffer.from(JSON.stringify({ model: 'claude-haiku-5-5', usage: { input_tokens: 400, output_tokens: 30 } })));
-  assert.equal(sum().n, 0); m.end(); m.end();
+  assert.equal(sum().n, 0); m.end(true); m.end(true);      // the road says whole when the answer came to its end
   assert.deepEqual(sum().by['claude-haiku-5-5'], { in: 400, out: 30, cr: 0, cw: 0, n: 1, cost: costOf('claude-haiku-5-5', { in: 400, out: 30 }) });
   // An error answer, and a message that never went whole: nothing.
   m = meter.begin(ctx, {}); m.sent(50); m.answer(529, 'application/json'); m.piece(Buffer.from('{"type":"error"}')); m.end();
@@ -273,9 +273,12 @@ test('a limits file gives each address its own limit, none for no limit, and is 
   assert.match(logs.join('\n'), /EACCES/); assert.doesNotMatch(logs.join('\n'), /\/owner|@/);
   s.refuse = null; clock.tick(5000);
   assert.equal(limits.limitOf('friend@example.test'), 1e6); assert.equal(limits.info().readable, true);
-  // A file that is gone is no lines: everyone has SITE_ANTHROPIC_LIMIT, the owner too. It is told once.
+  // A file that is gone is no lines: everyone has SITE_ANTHROPIC_LIMIT, the owner too, once it has been away for five
+  // seconds (away for a moment, an editor that saves by renaming, it keeps its lines). It is told once.
   disk.delete(LIMITS); clock.tick(5000);
   const before = logs.length;
+  assert.equal(limits.limitOf('friend@example.test'), 1e6, 'away for a moment');
+  clock.tick(5000);
   assert.deepEqual(of(['friend@example.test', 'owner@example.test']), [20e6, 20e6]);
   assert.deepEqual(limits.info(), { set: true, readable: true, lines: 0, bad: 0 });
   clock.tick(5000); limits.limitOf('friend@example.test'); clock.tick(5000); limits.limitOf('friend@example.test');
@@ -297,6 +300,10 @@ function limited({ limit = LIMIT, clock, files } = {}) {
   const s = setup({ clock, files }), asked = [];
   return { ...s, asked, meter: createMeter({ ledger: s.ledger, limitOf: email => { asked.push(email); return limit; }, now: s.clock.now }) };
 }
+// What is held for answers in flight is a guess at the most they cost: past the limit by that alone, a message waits and
+// a task is asked again later, with these words.
+const HELD = "Your other answers from Claude through this site are still running and may use up the rest of this month's limit. Wait for one to finish, then try again.";
+const TASK_HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
 const words = (spent, limit, month) => `You reached this month's spending limit for Claude on this site: ${spent} of ${limit}. It starts again on 1 ${month} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
 const START_OPUS = Buffer.from('event: message_start\ndata: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":1}}}\n\n');
 const PING = Buffer.from('event: ping\ndata: {"type": "ping"}\n\n');
@@ -332,13 +339,13 @@ test('requests at once reserve what they may cost: twenty sent together near the
   const { ledger, meter } = limited();
   spend(ledger, 19.5);
   const twenty = Array.from({ length: 20 }, () => meter.begin(ANN_CTX, { length: 30000 }));      // a token for three bytes at the most of the table: $0.10 each
-  assert.deepEqual(twenty.map(m => (m.refused ? m.refused.type : 'went')), [...Array(5).fill('went'), ...Array(15).fill('monthly_limit_error')]);
+  assert.deepEqual(twenty.map(m => (m.refused ? m.refused.type : 'went')), [...Array(5).fill('went'), ...Array(15).fill('rate_limit_error')], 'what is held makes them wait');
   for (const m of twenty) if (!m.refused) m.end();
   assert.equal(meter.held(DIR), 0);
   // Without a content-length a message holds a dollar.
   const a = meter.begin(ANN_CTX, {});
   assert.equal(a.refused, undefined); assert.equal(meter.held(DIR), 1e6);
-  assert.equal(meter.begin(ANN_CTX, {}).refused.type, 'monthly_limit_error');
+  assert.deepEqual(meter.begin(ANN_CTX, {}).refused.message, HELD);
   a.end();
   assert.equal(ledger.month(DIR).cost, 19.5e6, 'nothing of it went whole to Anthropic: nothing counted');
 });
@@ -353,7 +360,7 @@ test('what a streaming answer has cost so far counts while it runs: a second mes
   assert.equal(a.piece(PING), undefined, 'the one message in flight goes on');
   assert.equal(meter.held(DIR), costOf('claude-opus-5-5', { in: 1000, out: 50000 }));
   b = meter.begin(ANN_CTX, { length: 300 });
-  assert.deepEqual([b.refused.type, b.refused.message], ['monthly_limit_error', words('$20.00', '$20.00', 'February')]);
+  assert.deepEqual([b.refused.type, b.refused.message], ['rate_limit_error', HELD], '$19.00 spent: it waits for the first');
   a.end();
   assert.equal(ledger.month(DIR).cost, 19e6 + costOf('claude-opus-5-5', { in: 1000, out: 50000 }));
   assert.equal(meter.held(DIR), 0);
@@ -395,7 +402,7 @@ test('of several answers streaming past the limit, all but the last are told to 
   assert.equal(json.piece(Buffer.from('{"id":"msg_1","content":[')), undefined, 'past the limit with two in flight');
   s.end();
   assert.equal(json.piece(Buffer.from('{"type":"text","text":"Done."}],"model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":2}}')), undefined);
-  json.end();
+  json.end(true);
   assert.equal(more.ledger.month(DIR).by['claude-opus-5-5'].n, 2, 'both counted');
 });
 
@@ -455,7 +462,8 @@ test('a task over the limit gets its own sentence', () => {
   // A message in flight counts for a task as well.
   const other = limited(); spend(other.ledger, 19.99);
   const m = other.meter.begin(ANN_CTX, { length: 3000 });
-  assert.equal(other.meter.task(DIR, 'ann@example.test', ask), OVER_TASK('February'), '$19.99 spent and $0.01 held');
+  const waits = other.meter.task(DIR, 'ann@example.test', ask);
+  assert.deepEqual([waits instanceof Error, waits.message, waits.status], [true, TASK_HELD, 429], '$19.99 spent and $0.01 held: asked again later');
   m.end();
 });
 
@@ -483,5 +491,102 @@ test('a task holds the most its run may cost until its end, and a run that timed
   const each = costOf('claude-sonnet-5', { in: 1000 + 100000, out: 8000, searches: 5 });
   const thirty = Array.from({ length: 30 }, () => near.meter.task(DIR, 'ann@example.test', ask));
   assert.equal(each, 332000);
-  assert.deepEqual(thirty.map(x => (typeof x === 'string' ? 'refused' : 'went')), [...Array(4).fill('went'), ...Array(26).fill('refused')]);
+  assert.deepEqual(thirty.map(x => (x instanceof Error ? 'waits' : typeof x === 'string' ? 'refused' : 'went')), [...Array(4).fill('went'), ...Array(26).fill('waits')]);
+});
+
+/* ---------------- holds are guesses; answers cut off; a file of limits that cannot be read; a stop ---------------- */
+
+test('what others in flight hold is a guess: past the limit by that alone a message waits (busy), and the month is over only when what was spent says so', () => {
+  // A phone photo as base64 holds $8 at the most of the table until its answer says what it used (about 1,600 tokens).
+  const photo = limited({ limit: 5e6 });
+  const a = photo.meter.begin(ANN_CTX, { length: 2.4e6 });
+  assert.equal(a.refused, undefined, 'a message is not held against itself');
+  const b = photo.meter.begin(ANN_CTX, { length: 2.4e6 });
+  assert.deepEqual(b.refused, { status: 429, type: 'rate_limit_error', message: HELD, headers: { 'retry-after': '10' } }, 'Compare with a photo, nothing spent: it waits');
+  a.end();
+  assert.equal(photo.meter.begin(ANN_CTX, { length: 2.4e6 }).refused, undefined, 'and goes once the other is over');
+  // $16 spent and a long chat in flight: the next one waits too.
+  const words16 = limited(); spend(words16.ledger, 16);
+  words16.meter.begin(ANN_CTX, { length: 1.2e6 });
+  assert.equal(words16.meter.begin(ANN_CTX, { length: 100 }).refused.type, 'rate_limit_error');
+  // Over the limit by what was spent: the month's words, with what was spent (not what is held) as the amount.
+  const over = limited(); spend(over.ledger, 19.9);
+  const c = over.meter.begin(ANN_CTX, { length: 30000 });
+  spend(over.ledger, 0.2);
+  assert.deepEqual(over.meter.begin(ANN_CTX, { length: 100 }).refused.message, words('$20.10', '$20.00', 'February'));
+  c.end();
+  // A task waits as well: its run fails as a failure that passes (429), so that it is asked again five minutes later.
+  const task = limited({ limit: 5e6 });
+  task.meter.begin(ANN_CTX, { length: 2.4e6 });
+  const t = task.meter.task(DIR, 'ann@example.test', { model: 'claude-haiku-5-5', bytes: 500, web: false });
+  assert.ok(t instanceof Error, 'not the month\'s sentence: ' + t);
+  assert.deepEqual([t.message, t.status], [TASK_HELD, 429]);
+  spend(task.ledger, 5);
+  assert.equal(task.meter.task(DIR, 'ann@example.test', { model: 'claude-haiku-5-5', bytes: 500, web: false }), OVER_TASK('February').replace('$20.00 of $20.00', '$5.00 of $5.00'));
+});
+
+test('a whole answer that is not streamed is read by its usage only when all of it came: one cut off part way counts what went and came at the most of the table', () => {
+  const { clock, ledger, meter } = setup(), ctx = { email: 'ann@example.test', account: { dir: DIR } };
+  // A tool's input is JSON the model writes, also keys named usage; the answer's own usage comes at its end.
+  const input = {}; for (let i = 0; i < 20; i++) { input['a' + i] = { usage: { input_tokens: 0, output_tokens: 0 } }; input['p' + i] = 'x'.repeat(4000); }
+  const text = JSON.stringify({ model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 'toolu_1', name: 'report', input }], usage: { input_tokens: 30000, output_tokens: 12000 } });
+  const cut = Buffer.from(text.slice(0, Math.floor(text.length * 0.6)));
+  let m = meter.begin(ctx, {}); m.sent(300); m.answer(200, 'application/json'); clock.tick(1000); m.piece(cut.subarray(0, 9000)); m.piece(cut.subarray(9000)); m.end();
+  const out = Math.ceil(cut.length / 3);
+  assert.ok(out > 50, 'more than a token for every 20 ms');
+  assert.deepEqual(ledger.month(DIR).by['?'], { in: 100, out, cr: 0, cw: 0, n: 1, cost: 100 * TOP.input + out * TOP.output });
+  assert.equal(ledger.month(DIR).by['claude-opus-5-5'], undefined);
+  // The same answer whole: by its own usage.
+  m = meter.begin(ctx, {}); m.sent(300); m.answer(200, 'application/json'); m.piece(Buffer.from(text)); m.end(true); m.end(true);
+  assert.deepEqual(ledger.month(DIR).by['claude-opus-5-5'], { in: 30000, out: 12000, cr: 0, cw: 0, n: 1, cost: costOf('claude-opus-5-5', { in: 30000, out: 12000 }) });
+  // A stream needs no end: its events say what it used as they come.
+  m = meter.begin(ctx, {}); m.sent(300); m.answer(200, 'text/event-stream'); m.piece(START_OPUS); m.end();
+  assert.equal(ledger.month(DIR).by['claude-opus-5-5'].n, 2);
+});
+
+test('a file of limits that cannot be read, and was not read since the start, gives everyone the limit 0 until it can be read', () => {
+  for (const refuseStat of [false, true]) {
+    const { limits, logs, clock, s } = limitsOn(KEPT, { siteLimit: null });
+    s.refuse = 'EACCES';
+    const x = refuseStat ? createLimits({ file: LIMITS, siteLimit: null, now: clock.now, log: (...a) => logs.push(a.map(String).join(' ')), statFile: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }, readFile: () => '' }) : limits;
+    assert.deepEqual(['friend@example.test', 'owner@example.test', 'nobody@example.test'].map(x.limitOf), [0, 0, 0], 'a read that failed never lifts a limit');
+    assert.deepEqual(x.info(), { set: true, readable: false, lines: 0, bad: 0 });
+    assert.match(logs.join('\n'), /EACCES.*limit 0/); assert.doesNotMatch(logs.join('\n'), /@|\/owner/);
+    if (refuseStat) continue;
+    s.refuse = null; clock.tick(5000);
+    assert.deepEqual(['friend@example.test', 'owner@example.test', 'nobody@example.test'].map(limits.limitOf), [7.5e6, null, null]);
+  }
+  // A file that is not there at all is no file: everyone has SITE_ANTHROPIC_LIMIT, as before.
+  const { limits } = limitsOn(undefined, { siteLimit: null });
+  assert.equal(limits.limitOf('friend@example.test'), null);
+});
+
+test('a file of limits away for a moment (an editor that saves by renaming) keeps its limits until it has been away for five seconds', () => {
+  const { limits, clock, s, write, disk, logs } = limitsOn(KEPT, { siteLimit: null });
+  assert.equal(limits.limitOf('friend@example.test'), 7.5e6);
+  clock.tick(5000); disk.delete(LIMITS);
+  assert.equal(limits.limitOf('friend@example.test'), 7.5e6, 'kept while it is away');
+  const stats = s.stats;
+  clock.tick(1000); write(KEPT.replace('= 7.50', '= 9.00'), { ino: 8 });
+  assert.equal(limits.limitOf('friend@example.test'), 9e6, 'looked at again at once, not five seconds later');
+  assert.equal(s.stats, stats + 1);
+  assert.equal(logs.filter(l => /not there/.test(l)).length, 0, 'nothing to tell');
+  // Away for good: after five seconds everyone has SITE_ANTHROPIC_LIMIT, and it is told once.
+  clock.tick(5000); disk.delete(LIMITS);
+  assert.equal(limits.limitOf('friend@example.test'), 9e6);
+  clock.tick(4999); assert.equal(limits.limitOf('friend@example.test'), 9e6);
+  clock.tick(1); assert.equal(limits.limitOf('friend@example.test'), null);
+  assert.equal(logs.filter(l => /not there/.test(l)).length, 1);
+});
+
+test('a scheduled task in flight when the API stops is counted at the most its run may cost, once', () => {
+  const { ledger, meter } = limited(), ask = { model: 'claude-sonnet-5', bytes: 3000, web: true };
+  const most = costOf('claude-sonnet-5', { in: 1000 + 100000, out: 8000, searches: 5 });
+  const t = meter.task(DIR, 'ann@example.test', ask), done = meter.task(DIR, 'ann@example.test', ask);
+  done.end(null);
+  meter.endAll(); ledger.flush();
+  assert.deepEqual(ledger.month(DIR).by['claude-sonnet-5'], { in: 101000, out: 8000, cr: 0, cw: 0, n: 1, cost: most }, 'Anthropic may make and bill its answer after the process is gone');
+  assert.equal(meter.held(DIR), 0);
+  t.end(Object.assign(new Error('The model took too long to answer.'), { timedOut: true })); meter.endAll();
+  assert.equal(ledger.month(DIR).n, 1, 'counted once');
 });

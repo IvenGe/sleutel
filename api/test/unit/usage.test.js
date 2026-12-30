@@ -125,3 +125,33 @@ test('an error status, another content type, null, NaN, negative and string numb
   const odd = createUsage(200, JSON_TYPE, clock.now); odd.piece(Buffer.from('{"model":"m","usage":{"input_tokens":2.6,"output_tokens":1e300}}'));
   assert.deepEqual(odd.result().usage, { ...NONE, in: 3, out: 1e9 });
 });
+
+test('a usage that lists several attempts (a compaction, a declined attempt and its fallback, an advisor) counts all of them, at the most of the table', () => {
+  const clock = fakeClock();
+  // The top-level numbers cover only the attempt that made the message; the list says what each attempt used, and an
+  // attempt may be of another model than the one the answer names.
+  const steps = [{ type: 'compaction', input_tokens: 900000, output_tokens: 4000, cache_read_input_tokens: 100 },
+    { type: 'message', input_tokens: 20000, output_tokens: 500, cache_creation_input_tokens: 60, cache_creation: { ephemeral_1h_input_tokens: 40 }, server_tool_use: { web_search_requests: 1 } }];
+  const usage = { input_tokens: 20000, output_tokens: 500, cache_creation_input_tokens: 60, iterations: steps };
+  const all = { ...NONE, in: 920000, out: 4500, cr: 100, cw: 60, cw1h: 40, searches: 1 };
+  const j = createUsage(200, JSON_TYPE, clock.now); j.piece(Buffer.from(JSON.stringify({ model: 'claude-opus-5-5', usage })));
+  assert.deepEqual(j.result(), { model: null, usage: all, whole: true, read: true }, 'a whole answer: no model, so the most of the table');
+  const big = createUsage(200, JSON_TYPE, clock.now);
+  big.piece(Buffer.from(JSON.stringify({ model: 'claude-opus-5-5', content: [{ type: 'text', text: 'w'.repeat(40000) }], usage })));
+  assert.deepEqual(big.result(), { model: null, usage: all, whole: true, read: true }, 'a large one, read from its tail');
+  const s = createUsage(200, SSE, clock.now);
+  s.piece(Buffer.from(sse([{ type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 20000, output_tokens: 1 } } }, text('Hi.'),
+    { type: 'message_delta', usage: { output_tokens: 500, iterations: steps } }])));
+  assert.deepEqual(s.result(), { model: null, usage: all, whole: true, read: true }, 'a stream, whose totals come in its message_delta');
+  // A list of one attempt that made the message is the answer itself: its model and its numbers.
+  const one = createUsage(200, JSON_TYPE, clock.now);
+  one.piece(Buffer.from(JSON.stringify({ model: 'claude-opus-5-5', usage: { input_tokens: 700, output_tokens: 90, iterations: [{ type: 'message', input_tokens: 700, output_tokens: 90 }] } })));
+  assert.deepEqual(one.result(), { model: 'claude-opus-5-5', usage: { ...NONE, in: 700, out: 90 }, whole: true, read: true });
+  // What is no attempt in the list counts nothing, and never less than the top-level numbers.
+  const odd = createUsage(200, JSON_TYPE, clock.now);
+  odd.piece(Buffer.from(JSON.stringify({ model: 'claude-opus-5-5', usage: { input_tokens: 700, output_tokens: 90, iterations: [null, 'x', { type: 'fallback_message', input_tokens: -5, output_tokens: '9' }] } })));
+  assert.deepEqual(odd.result(), { model: null, usage: { ...NONE, in: 700, out: 90 }, whole: true, read: true });
+  const notList = createUsage(200, JSON_TYPE, clock.now);
+  notList.piece(Buffer.from(JSON.stringify({ model: 'claude-opus-5-5', usage: { input_tokens: 700, output_tokens: 90, iterations: { type: 'compaction' } } })));
+  assert.deepEqual(notList.result(), { model: 'claude-opus-5-5', usage: { ...NONE, in: 700, out: 90 }, whole: true, read: true });
+});

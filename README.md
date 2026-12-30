@@ -641,8 +641,13 @@ the table does not name (one Anthropic serves to invited organisations only) is 
 surcharges Anthropic may bill (the time of code execution) are not counted. An answer that is cut off (Stop, a
 dropped connection) counts its input, and as output the most of what came and a token for every 20 ms since it began,
 as thinking is billed while nothing of it shows; a message that went whole to Anthropic and whose answer was not
-waited for, or broke off before it said what it used, counts its message at a token for every three bytes and its
-time, at the most of the table. An answer Anthropic refused counts nothing.
+waited for, or broke off before it said what it used (an answer that is not streamed says it at its end), counts its
+message at a token for every three bytes, and as output the larger of a token for every three bytes that came and one
+for every 20 ms, at the most of the table. An answer Anthropic refused counts nothing. Of the betas a caller asks for
+(the `anthropic-beta` header), only the one the page uses goes on to Anthropic (`mcp-client-2025-11-20`, for
+connectors): others, such as compaction, server-side fallbacks and the advisor tool, make attempts that the usage of an
+answer leaves out or bills at another model's price. An answer whose usage lists several attempts all the same is
+counted as all of them, at the most of the table.
 
 A limit per person and month is set with `SITE_ANTHROPIC_LIMIT` in `/etc/sleutel/api.env`, in dollars with at most two
 decimals (`SITE_ANTHROPIC_LIMIT=20`; `0`: nobody without a line of their own uses the key; anything that is no amount
@@ -659,7 +664,10 @@ friend@example.test = 5
 within five seconds of a save, and must be able to read it as group 1000: every run of install.sh gives it that group
 and mode 640 again (on many servers group 1000 is that of the first login user, who can then read the addresses in it
 too). A line it cannot read gives its address the limit 0 until it is put right, so that a typo never lifts a limit;
-the log names its line number. A limit is per address: where Cloudflare Access lets in a whole domain, or anyone with
+the log names its line number. While the file is there but the API cannot read it, the limits it read before stay;
+when it has read none since it started, everyone has the limit 0 until it can, and the log says so. A file that is away
+for a moment (an editor that saves by renaming it) keeps the limits read before for five seconds; one that is gone for
+longer gives everyone `SITE_ANTHROPIC_LIMIT`. A limit is per address: where Cloudflare Access lets in a whole domain, or anyone with
 a one-time PIN, every new address (also `friend+1@example.test`) gets `SITE_ANTHROPIC_LIMIT`. To keep the key to the
 people invited, set `SITE_ANTHROPIC_LIMIT=0` and give each of them a line.
 
@@ -670,11 +678,15 @@ a button to add a key of one's own; it does not ask again. A scheduled task on t
 fails with `This month's spending limit for Claude on this site is reached (...)` and the task runs at its next time.
 While a limit applies, what the messages in flight may cost counts at once (a message holds its input at the most of
 the table from its start, and a stream what it has cost so far), so that requests sent together near the limit do not
-all go; at most 8 of a person's messages are in flight at once (the ninth gets 429 and the page waits for it); and of
-several streams that pass the limit together, all but the last are cut off, which the page asks again and then says.
-So a person passes the limit by at most one answer, and by what at most 8 answers that are not streamed cost when they
-run together. A task holds the most its run may cost while it runs, and one that runs into the server's clock of 240 s
-is counted at that most. Without a limit nothing is refused, and everything is counted.
+all go. That hold is a guess (a photo holds what text of its size would, until its answer says what it used), so a
+message that only what the person has in flight would take past the limit is not told the month is over: it gets 429
+`Your other answers from Claude through this site are still running and may use up the rest of this month's limit.`
+with a retry-after of 10 seconds, which the page waits out, and a task is asked again five minutes later. At most 8 of
+a person's messages are in flight at once (the ninth gets 429 and the page waits for it); and of several streams that
+pass the limit together, all but the last are cut off, which the page asks again and then says. So a person passes the
+limit by at most one answer, and by what at most 8 answers that are not streamed cost when they run together. A task
+holds the most its run may cost while it runs, and one that runs into the server's clock of 240 s, or is in flight when
+the API stops, is counted at that most. Without a limit nothing is refused, and everything is counted.
 
 A hand-made `/anthropic/` block of the vhost passes by the API, and so by the count and the limit; the page uses it
 first. Take it out to count and limit Claude: at the end of every run the installer says so when it is there.

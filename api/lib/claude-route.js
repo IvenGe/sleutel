@@ -3,8 +3,9 @@
 // send to api.anthropic.com to /api/anthropic/v1/ instead, and this part passes it on with the key of the site.
 // It holds a secret on behalf of others, so it passes on as little as it can: the three calls the page makes (the
 // list of models, a message, and the count of the tokens of a message that Anthropic refused, to see whether it was
-// longer than the model takes), three headers of the caller, a body no larger than the API takes, and of the answer
-// its status, three headers and the body as it comes. Without a key, everything here is "not included".
+// longer than the model takes), three headers of the caller (of its betas only the one the page uses), a body no larger
+// than the API takes, and of the answer its status, three headers and the body as it comes. Without a key, everything
+// here is "not included".
 // Each message is told to a meter (ledger.js) as it goes, so that what the site's key paid for it is counted per person;
 // the meter sees the answer's pieces after the caller got them and keeps no copy, and nothing it does reaches the call
 // but what it says: a message over the person's monthly limit is refused before it reaches Anthropic, and a stream
@@ -15,6 +16,11 @@
 const UPSTREAM = 'https://api.anthropic.com/v1';
 // The caller's headers that go on. Its cookies, the token of Cloudflare Access and a key of its own stay here.
 const ASKED = ['content-type', 'anthropic-version', 'anthropic-beta'];
+// The betas that go on: the one the page uses (chat/formats/anthropic.js, for connectors). Others make attempts that the
+// usage of the answer leaves out or bills at another model's price (compaction, server-side fallbacks, the advisor
+// tool), so that what the meter counts would be a part of what the site's key paid.
+const BETAS = new Set(['mcp-client-2025-11-20']);
+const betasOf = v => String(v).split(',').map(b => b.trim()).filter(b => BETAS.has(b)).join(',');
 // Anthropic's headers that come back: what a caller needs to read the answer and to know when to try again.
 const ANSWERED = ['content-type', 'retry-after', 'request-id'];
 // What the list of models may be asked with; anything else in its address is left out.
@@ -62,6 +68,7 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
     if (no && typeof no === 'object') return failed(res, no.status, no.type, no.message, no.headers);
     const headers = { 'x-api-key': key, 'accept-encoding': 'identity' };
     for (const h of ASKED) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
+    if (headers['anthropic-beta'] !== undefined) { const b = betasOf(headers['anthropic-beta']); if (b) headers['anthropic-beta'] = b; else delete headers['anthropic-beta']; }
     if (method === 'POST') { if (length !== undefined) headers['content-length'] = length; else headers['transfer-encoding'] = 'chunked'; }
     const to = new URL(base + path);
 
@@ -100,7 +107,9 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
           if (!gone && !res.write(piece)) { answer.pause(); res.once('drain', () => answer.resume()); }
           if (tell(m, 'piece', piece) === 'stop' && !over) { stop('limit'); setImmediate(() => res.destroy()); }
         });
-        answer.on('end', () => { if (!gone) res.end(); tell(m, 'end'); done(); });
+        // Only an answer that came to its end is whole: the meter reads an answer that is not streamed by its usage then
+        // alone, as in one cut off part way what reads as the last usage may be one in its content.
+        answer.on('end', () => { if (!gone) res.end(); tell(m, 'end', true); done(); });
         answer.on('close', () => { if (!answer.complete) { tell(m, 'end'); if (!gone) res.destroy(); done(); } });
         answer.on('error', () => {});
         if (gone && /^\s*text\/event-stream/i.test(type || '')) stop('left');

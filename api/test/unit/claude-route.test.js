@@ -349,7 +349,7 @@ function counting() {
   const spy = [];
   const meter = { begin(ctx, opts) { spy.push(['begin', ctx.email, ctx.account.dir, opts.length]); const m = real.begin(ctx, opts); return {
     sent: n => { spy.push(['sent', n]); m.sent(n); }, answer: (status, type) => { spy.push(['answer', status]); m.answer(status, type); },
-    piece: p => m.piece(p), end: () => { spy.push(['end']); m.end(); } }; } };
+    piece: p => m.piece(p), end: (...a) => { spy.push(['end']); m.end(...a); } }; } };
   return { clock, ledger, meter, spy, n: () => ledger.month(ANN).n };
 }
 const sseOf = events => events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
@@ -627,4 +627,45 @@ test('a stream the meter says stop to is cut off for the caller and at Anthropic
   assert.equal(up.seen.length, 2);
   assert.ok(!s.logs.some(l => /could not be reached/.test(l)), 'a stop is no failure of Anthropic: ' + s.logs.join('\n'));
   clean(s);
+});
+
+/* ---------------- what Anthropic is asked with, and answers cut off part way ---------------- */
+test('of the caller\'s betas only the one the page uses goes on to Anthropic: others bill attempts the usage of the answer leaves out', LIMIT, async () => {
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":12}'); });
+  const s = await site({ upstream: up.url });
+  const asked = [
+    ['/api/anthropic/v1/messages', 'compact-2026-01-12, mcp-client-2025-11-20,server-side-fallback-2026-07-01'],
+    ['/api/anthropic/v1/messages', 'compact-2026-01-12'],
+    ['/api/anthropic/v1/messages', 'advisor-tool-2026-03-01,server-side-fallback-2026-07-01'],
+    ['/api/anthropic/v1/messages/count_tokens', 'mcp-client-2025-11-20, compact-2026-01-12'],
+    ['/api/anthropic/v1/messages', 'mcp-client-2025-11-20'],
+  ];
+  for (const [path, beta] of asked) assert.equal((await ask(s, 'POST', path, { headers: { ...PAGE, 'anthropic-beta': beta }, body: '{"model":"claude-opus-5-5"}' })).status, 200);
+  assert.deepEqual(up.seen.map(x => x.headers['anthropic-beta']), ['mcp-client-2025-11-20', undefined, undefined, 'mcp-client-2025-11-20', 'mcp-client-2025-11-20']);
+  assert.ok(up.seen.every(x => x.headers['x-api-key'] === KEY && x.ended), 'each still went, whole, with the key of the site');
+});
+
+test('a whole answer that breaks off part way is counted at the most of the table, never by a usage in its content; whole, by its own', LIMIT, async () => {
+  // A tool's input is JSON the model writes, also keys named usage when the caller asks for them.
+  const input = {}; for (let i = 0; i < 60; i++) { input['a' + i] = { usage: { input_tokens: 0, output_tokens: 0 } }; input['p' + i] = 'x'.repeat(4000); }
+  const text = JSON.stringify({ model: 'claude-opus-5-5', id: 'msg_9', type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'report', input }], stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 30000, output_tokens: 12000 } });
+  let calls = 0;
+  const up = await anthropic(async (req, res) => {
+    const n = calls++; await whole(req); res.writeHead(200, { 'content-type': 'application/json' });
+    if (n === 0) res.write(text.slice(0, Math.floor(text.length * 0.6)), () => setTimeout(() => res.socket.destroy(), 50));
+    else res.end(text);
+  });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const body = '{"model":"claude-opus-5-5","max_tokens":128000}';
+  const cut = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body });
+  assert.equal(cut.whole, false);
+  await until(() => c.n() === 1, 'the cut-off answer in the ledger');
+  const came = Buffer.byteLength(cut.body), floor = { in: Math.ceil(Buffer.byteLength(body) / 3), out: Math.ceil(came / 3) };
+  assert.ok(came > 20 * 1024, 'more than the small answers that are read whole');
+  assert.deepEqual(c.ledger.month(ANN).by['?'], { ...floor, cr: 0, cw: 0, n: 1, cost: floor.in * TOP.input + floor.out * TOP.output });
+  assert.equal(c.ledger.month(ANN).by['claude-opus-5-5'], undefined, 'the usage in its content is not taken for its own');
+  const done = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body });
+  assert.deepEqual([done.whole, done.body === text], [true, true]);
+  await until(() => c.n() === 2, 'the whole answer in the ledger');
+  assert.deepEqual(c.ledger.month(ANN).by['claude-opus-5-5'], row('claude-opus-5-5', { in: 30000, out: 12000 }));
 });
