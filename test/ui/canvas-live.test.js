@@ -412,6 +412,57 @@ const pull = (id, to) => S(([id, to]) => {
 const BUDGET = { title: 'budget.py', kind: 'code', lang: 'python', file: 'budget.py', open: true, vi: 0, versions: [{ text: 'total = 1', note: 'Start' }] };
 const asking = () => S(() => window.__sl.app.asking);
 
+test('a rewrite that ran into the context window, or that the service ended for want of room, leaves the canvas as it was', async () => {
+  const id = await chat('say: The chat whose rewrite runs out of room.');
+  await trees(id); await editMode();
+  // Claude: the context window of the model reached cuts the answer off as the length limit does.
+  await answered(A.said('Trees are', 'model_context_window_exceeded'), async () => { await change('Make it shorter'); await ended(); });
+  assert.equal(await heldLine(), CUT);
+  assert.equal(await heldText(), 'Trees are');
+  assert.deepEqual((await canvasOf(id)).texts, TREES);
+  await heldButton('Discard').click();
+  // DeepSeek: out of room on its side, it ended the answer before it was done.
+  const was = await S(() => [window.__sl.S.provider, window.__sl.S.model]);
+  await ui.use('deepseek', 'deepseek-flash');
+  try {
+    await answered([C.d({ role: 'assistant', content: '' }), C.d({ content: 'Trees are ' }), C.d({ content: 'tall' }), C.d({}, 'insufficient_system_resource'), C.usage(10, 5), C.DONE],
+      async () => { await change('Say it again'); await ended(); });
+    assert.equal(await heldLine(), REFUSED);
+    assert.equal(await heldText(), 'Trees are tall');
+    assert.deepEqual((await canvasOf(id)).texts, TREES);
+    await heldButton('Discard').click();
+  } finally { await ui.use(...was); }
+});
+
+test('a model on this device whose stream stops halfway leaves the canvas as it was; with its closing frame the rewrite lands', async () => {
+  const id = await chat('say: The chat whose local model stops.');
+  await trees(id); await editMode();
+  const was = await S(() => [window.__sl.S.provider, window.__sl.S.model]);
+  await ui.use('local', 'local-test-model');
+  try {
+    // No finish reason, which a model on this device may leave out, and no [DONE] either: it broke off.
+    await answered([C.d({ role: 'assistant', content: '' }), C.d({ content: 'Trees are ' })], async () => { await change('Make it shorter'); await ended(); });
+    assert.equal(await heldLine(), BROKE);
+    assert.equal(await heldText(), 'Trees are ');
+    assert.deepEqual((await canvasOf(id)).texts, TREES);
+    await heldButton('Discard').click();
+    // The same without a finish reason, but with the closing frame: whole.
+    await answered([C.d({ role: 'assistant', content: '' }), C.d({ content: 'Trees are tall.' }), C.DONE], async () => { await change('Say it in three words'); await ended(); });
+    assert.deepEqual(await canvasOf(id), { vi: 3, texts: [...TREES, 'Trees are tall.'], notes: [...NOTES, 'Say it in three words'] });
+    assert.equal(await helds(), 0);
+  } finally { await ui.use(...was); }
+});
+
+test('a rewrite that broke off before any text came says so, not that the service could not be reached', async () => {
+  const id = await chat('say: The chat whose rewrite breaks at once.');
+  await trees(id); await editMode(); await noToast();
+  // The service answered and the stream ended before any text.
+  await answered([A.start()], async () => { await change('Make it shorter'); await ended(); });
+  assert.equal(await toastText(), BROKE);
+  assert.equal(await helds(), 0);
+  assert.deepEqual((await canvasOf(id)).texts, TREES);
+});
+
 test('a rewrite of a canvas that was replaced meanwhile stops without landing, and what it held goes', async () => {
   const id = await chat('say: The chat whose canvas is replaced.');
   await trees(id); await editMode();
@@ -494,6 +545,37 @@ test('under the privacy mask a title that came anew while a rewrite was on its w
     app.model.script(null);
     await S(was => { const S = window.__sl.S, w = JSON.parse(was); S.mask = w.mask; S.localUrl = w.localUrl; S.provider = w.provider; S.model = w.model; window.__sl.saveSettings(); }, was);
   }
+});
+
+test('what came of a rewrite that did not end whole holds no half marker of the request, and a document keeps its own fence', async () => {
+  const id = await chat('say: The chat whose rewrites are cut in a marker.');
+  const set = (kind, text) => S(([id, kind, text]) => { const sl = window.__sl, c = sl.app.chats.find(x => x.id === id); c.canvas = { open: true, title: 'x', kind, lang: kind === 'code' ? 'js' : '', file: '', vi: 0, versions: [{ text, at: Date.now(), note: 'Start' }] }; sl.saveChats(); sl.renderAll(); }, [id, kind, text]);
+  const cutIn = (...pieces) => [A.start(), A.open(0, { type: 'text', text: '' }), ...pieces.map(p => A.delta(0, A.text(p))), { type: 'content_block_stop', index: 0 }, A.end('max_tokens', 5)];
+  const held = async (kind, text, pieces) => {
+    await set(kind, text); await editMode(); await noToast();
+    await answered(cutIn(...pieces), async () => { await change('Rewrite it'); await ended(); });
+    const got = await heldText();
+    if (await helds()) await heldButton('Discard').click();
+    return got;
+  };
+  // Code: only the fence that opens the answer came; the fence that closes it came in half.
+  assert.equal(await held('code', 'const a = 0;', ['```js']), null);
+  assert.equal(await toastText(), CUT, 'nothing to keep');
+  assert.equal(await held('code', 'const a = 0;', ['```js\n', 'const a = 1;\n', '``']), 'const a = 1;');
+  // A document: half of the >>> that the request put around the text.
+  assert.equal(await held('doc', 'Trees grow slowly.', ['<<<\n', 'Trees grow.\n', '>>']), 'Trees grow.');
+  // A fence around a document names no language or that of a document; a fence that names another is the document's own.
+  assert.equal(await held('doc', 'Trees grow slowly.', ['```markdown\n', '# Trees\nThey gro']), '# Trees\nThey gro');
+  assert.equal(await held('doc', 'Trees grow slowly.', ['```bash\n', 'npm i\nnpm run b']), '```bash\nnpm i\nnpm run b');
+  // A document that starts with a fence of its own keeps it.
+  assert.equal(await held('doc', '```\nnpm i\n```\n\nThen run it.', ['```\n', 'npm i\nnpm t']), '```\nnpm i\nnpm t');
+  // Whole answers: a fence around code comes off as before; the document's own block stays.
+  await set('code', 'const a = 0;'); await editMode();
+  await answered(A.said('```js\nconst a = 2;\n```'), async () => { await change('Make it two'); await ended(); });
+  assert.equal((await canvasOf(id)).texts.at(-1), 'const a = 2;');
+  await set('doc', 'Trees grow slowly.'); await editMode();
+  await answered(A.said('```bash\nnpm i\n```'), async () => { await change('Make it a command'); await ended(); });
+  assert.equal((await canvasOf(id)).texts.at(-1), '```bash\nnpm i\n```');
 });
 
 test('the page logged no errors', () => {

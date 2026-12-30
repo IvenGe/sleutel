@@ -349,10 +349,21 @@ function focusIn(id, keep) {
 // What came of a rewrite, as the canvas takes it, so far or whole: the values the privacy mask hid put back, and the
 // start of a placeholder that is not whole yet left out (as chat/send.js keptAs does); a code fence around all of it
 // taken off, or, while no fence closed it yet, the line that opens one; and the <<< >>> that the request put around it.
-function cleaned(chat, raw) {
-  let t = unmaskText(chat, raw || '').replace(/⟦[A-Z]*-?\d*$/, '').replace(/^```[\w.-]*\s*\n([\s\S]*?)\n```\s*$/, '$1');
-  if (/^```[\w.-]*[ \t]*\n/.test(t) && !/\n```/.test(t)) t = t.replace(/^```[\w.-]*[ \t]*\n/, '');
-  return t.replace(/^<<<\n?|\n?>>>$/g, '');
+// how: asked, the text it was asked on (the selected part, or the whole text); doc, whether the canvas is a document;
+// part, whether the text is not whole (so far, or stopped, cut off or broken off): then what came of a marker in half
+// goes as well, a fence that only began to open or to close, and half of the closing >>> after an opening <<<.
+function cleaned(chat, raw, { asked = '', doc = false, part = false } = {}) {
+  let t = unmaskText(chat, raw || '').replace(/⟦[A-Z]*-?\d*$/, '');
+  // A fence is the text's own, not one put around it, when the text it was asked on starts with a fence as well, or, in
+  // a document, when it names a language that is not that of a document (a block of code the document starts with).
+  const around = open => !/^```/.test(asked) && (!doc || /^```(md|markdown|te?xt|plain)?$/i.test(open.trim()));
+  const whole = t.match(/^(```[\w.-]*)\s*\n([\s\S]*?)\n```\s*$/), open = t.match(/^(```[\w.-]*)[ \t]*\n/);
+  if (whole && around(whole[1])) t = whole[2];
+  else if (open && !/\n```/.test(t) && around(open[1])) { t = t.slice(open[0].length); if (part) t = t.replace(/\n`{1,2}$/, ''); }
+  else if (part && /^```[\w.-]*[ \t]*$/.test(t) && around(t)) t = '';
+  const echoed = /^<<</.test(t);
+  t = t.replace(/^<<<\n?|\n?>>>$/g, '');
+  return part && echoed ? t.replace(/\n>{1,2}$/, '') : t;
 }
 // The question of a rewrite, streamed (chat/api.js askStream). Under the privacy mask it is masked as an agent's question
 // is (features/council.js askModel): what it holds is counted, the instructions are masked with the hint of the mask,
@@ -416,7 +427,7 @@ async function canvasAsk(q, ask) {
   const part = sel ? full.slice(sel[0], sel[1]) : '';
   if (ask) ask.value = '';
   held.delete(id);
-  const origin = originOf(cv), title = cv.title;
+  const origin = originOf(cv), title = cv.title, how = { asked: sel ? part : full, doc: cv.kind !== 'code' };
   const job = { stop: new AbortController(), text: '', sel, full, code: cv.kind === 'code', said: false, origin, gone: false };
   const signal = job.stop.signal, why = q.slice(0, 80), now = () => chatById(id) || c;
   // The chat as it is now, while it still holds the canvas this rewrite was asked on.
@@ -430,8 +441,8 @@ async function canvasAsk(q, ask) {
     // Stop ends the reading for names too: it reads under the signal of this rewrite.
     masked = maskOn(c, S.provider);
     const note = masked ? await readForNames(c, signal, { texts: [q, ...canvasWords(c)] }) : '';
-    const got = await rewriteAsk(c, msg, sys, signal, t => { job.text = cleaned(now(), t); drawLive(); });
-    const out = cleaned(now(), got.text), to = ours(); if (!to) return;
+    const got = await rewriteAsk(c, msg, sys, signal, t => { job.text = cleaned(now(), t, { ...how, part: true }); drawLive(); });
+    const out = cleaned(now(), got.text, { ...how, part: !!got.stop }), to = ours(); if (!to) return;
     // Cut off at the length limit, or refused: the canvas stays as it was.
     if (got.stop) { const kind = got.stop === 'max_tokens' ? 'cut' : 'refused'; if (out.trim()) hold(kind, ENDS[kind], out); else toast(ENDS[kind]); return; }
     if (!out.trim()) throw new Error('The model returned nothing.');
@@ -440,10 +451,12 @@ async function canvasAsk(q, ask) {
   } catch (e) {
     stopped = signal.aborted;
     const to = ours(); if (!to) return;
-    const text = cleaned(to, e.text || '');
+    const text = cleaned(to, e.text || '', { ...how, part: true });
     if (text.trim()) hold(stopped ? 'stopped' : 'broke', stopped ? ENDS.stopped : brokeLine(e), text);
     else if (stopped) toast('The change was stopped. The canvas is as it was.');
-    else toast(e.message ? explain(e, S.provider) : 'The change did not work');
+    // A connection that broke off once the service had answered (chat/api.js askStream e.came) was not a service that
+    // could not be reached, which is what explain() says of a TypeError.
+    else toast(e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work');
   } finally {
     // A rewrite stopped because its canvas was replaced is already out of busy, where the next one may stand by now.
     if (busy.get(id) === job) busy.delete(id);

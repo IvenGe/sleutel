@@ -133,12 +133,13 @@ function ask(q) {
   return {
     url: q.base + '/messages', headers: q.headers,
     body: { model: q.model, max_tokens: q.limit || q.room, system: q.system, messages: asked },
-    // What the answer says, and stop only when it did not end whole: cut off at the length limit, or refused.
+    // What the answer says, and stop only when it did not end whole: cut off at the length limit (or at the context
+    // window of the model, which cuts it off the same way), or refused.
     read(j) {
-      const u = j.usage || {}, cr = u.cache_read_input_tokens || 0, cw = u.cache_creation_input_tokens || 0;
+      const u = j.usage || {}, cr = u.cache_read_input_tokens || 0, cw = u.cache_creation_input_tokens || 0, why = j.stop_reason;
       return { text: (j.content || []).filter(b => b.type === 'text').map(b => b.text || '').join(''),
         usage: { in: (u.input_tokens || 0) + cr + cw, out: u.output_tokens || 0, ...(cr > 0 ? { cr } : {}), ...(cw > 0 ? { cw } : {}) },
-        ...(j.stop_reason === 'max_tokens' || j.stop_reason === 'refusal' ? { stop: j.stop_reason } : {}) };
+        ...(why === 'max_tokens' || why === 'model_context_window_exceeded' ? { stop: 'max_tokens' } : why === 'refusal' ? { stop: 'refusal' } : {}) };
     },
   };
 }

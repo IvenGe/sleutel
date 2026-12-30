@@ -909,3 +909,64 @@ test('a streamed question gives its text as it comes, its tokens and why it stop
     assert.ok(Date.now() - t0 < 5000);
   });
 });
+
+test('an answer that ran into the context window, or that the service ended for want of room, did not end whole either', async () => {
+  const { FORMATS, PROVIDERS } = await loadAll();
+  const read = (name, p, j) => FORMATS[name].ask({ provider: PROVIDERS[p], base: BASE, headers: HEADERS, model: 'model-1', system: 'Do it.', text: 'Hello', room: 30 }).read(j);
+  // Claude's window reached is a cut at the length limit; DeepSeek out of room on its side ended it before it was done.
+  assert.deepEqual(read('anthropic', 'anthropic', { content: [{ type: 'text', text: 'Half' }], stop_reason: 'model_context_window_exceeded', usage: { input_tokens: 3, output_tokens: 30 } }),
+    { text: 'Half', usage: { in: 3, out: 30 }, stop: 'max_tokens' });
+  assert.deepEqual(read('chat', 'deepseek', { choices: [{ message: { content: 'Half' }, finish_reason: 'insufficient_system_resource' }], usage: { prompt_tokens: 3, completion_tokens: 30 } }),
+    { text: 'Half', usage: { in: 3, out: 30 }, stop: 'refusal' });
+  await withApi(async api => {
+    const q = { model: 'claude-x', system: 'Do it.', messages: [user('Hello')], room: 16000 };
+    serve(A.said('Half', 'model_context_window_exceeded'));
+    assert.deepEqual(await api.askStream('anthropic', q), { text: 'Half', usage: { in: 10, out: 5 }, stop: 'max_tokens' });
+    serve([C.d({ content: 'Half' }), C.d({}, 'insufficient_system_resource'), C.usage(9, 4), C.DONE]);
+    assert.deepEqual(await api.askStream('deepseek', { ...q, model: 'deepseek-x' }), { text: 'Half', usage: { in: 9, out: 4 }, stop: 'refusal' });
+  });
+});
+
+test('a streamed answer of a service that leaves the finish reason out is whole only once its last frame came', async () => {
+  await withApi(async (api, PATIENCE, S) => {
+    S.localUrl = 'http://127.0.0.1:9/v1';
+    const q = { model: 'local-x', system: 'Do it.', messages: [user('Hello')], room: 16000 };
+    // The stream of a model on this device stops halfway: no finish reason, no [DONE]. A connection that broke off.
+    serve([C.d({ role: 'assistant', content: '' }), C.d({ content: 'Half' })]);
+    await assert.rejects(api.askStream('local', q), e => assert.deepEqual([e.name, e.message, e.text], ['TypeError', 'The stream ended before the answer was finished.', 'Half']) || true);
+    // With its closing frame it is whole, with a finish reason or without one, also when the frame comes in two pieces.
+    serve([C.d({ content: 'Whole.' }), C.DONE]);
+    assert.deepEqual(await api.askStream('local', q), { text: 'Whole.', usage: { in: 0, out: 0 }, stop: '' });
+    serve([C.d({ content: 'Whole.' }), C.d({}, 'stop')]);
+    assert.equal((await api.askStream('local', q)).text, 'Whole.');
+    serve([C.d({ content: 'Whole.' }), 'data: [DO', 'NE]\n\n']);
+    assert.equal((await api.askStream('local', q)).text, 'Whole.');
+    // A service that names its reason needs no closing frame, as before.
+    serve([C.d({ content: 'Half' }), C.d({}, 'length')]);
+    assert.equal((await api.askStream('openai', { ...q, model: 'gpt-x' })).stop, 'max_tokens');
+  });
+});
+
+test('a streamed question that broke off once the service answered says so, unlike one that never reached it', async () => {
+  await withApi(async (api, PATIENCE) => {
+    const q = { model: 'claude-x', system: 'Do it.', messages: [user('Hello')], room: 16000 };
+    const how = e => [e.name, e.text, !!e.came];
+    // The answer began and the stream ended before any text: came.
+    serve([A.start()]);
+    await assert.rejects(api.askStream('anthropic', q), e => assert.deepEqual(how(e), ['TypeError', '', true]) || true);
+    // The answer began and then nothing came for the time of the watchdog: came as well.
+    PATIENCE.silent.anthropic = 300;
+    serve([A.start()], { hang: true });
+    await assert.rejects(api.askStream('anthropic', q), e => assert.deepEqual([...how(e), e.message], ['TypeError', '', true, 'No answer for 0.3 s']) || true);
+    // No answer at all, a request that could not go, an error answer and Stop: not came.
+    serve([], { never: true });
+    await assert.rejects(api.askStream('anthropic', q), e => assert.deepEqual(how(e), ['TypeError', '', false]) || true);
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    await assert.rejects(api.askStream('anthropic', q), e => assert.deepEqual(how(e), ['TypeError', '', false]) || true);
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'Busy.' } }), { status: 529, headers: { 'content-type': 'application/json' } });
+    await assert.rejects(api.askStream('anthropic', q), e => assert.deepEqual([e.status, !!e.came], [529, false]) || true);
+    const stop = new AbortController();
+    serve([A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], { hang: true });
+    await assert.rejects(api.askStream('anthropic', { ...q, signal: stop.signal }, () => stop.abort()), e => assert.deepEqual([e.name, e.text], ['AbortError', 'Half']) || true);
+  });
+});

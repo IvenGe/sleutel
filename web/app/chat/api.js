@@ -42,8 +42,10 @@ export async function ask(p, q) {
 // after another and nothing asked again, as a question is. A watchdog as a reply has (chat/send.js): nothing that came for
 // the silence of the format (PATIENCE.silent, from before the request goes) ends it with 'No answer for <s> s', so that a
 // service gone silent never keeps the canvas busy, nor app.asking up and with it Lock when idle (ui/lock.js). A stream
-// that ended before the answer did is a connection that broke off. Both are a TypeError, as a lost connection is; Stop
-// through q.signal stays an AbortError. Any error once the request went carries what came: e.text and e.usage.
+// that ended before the answer did is a connection that broke off: also one of a service that leaves the finish reason
+// out (provider.quietEnd), when its closing frame (data: [DONE]) did not come either. Both are a TypeError, as a lost
+// connection is; Stop through q.signal stays an AbortError. Any error once the request went carries what came: e.text and
+// e.usage; and e.came once the service had answered, so that a break is not taken for a service that was never reached.
 export async function askStream(p, q, onText = () => {}) {
   await settle(p);
   const provider = PROVIDERS[p], format = formatFor(provider);
@@ -61,22 +63,40 @@ export async function askStream(p, q, onText = () => {}) {
   const own = new AbortController(), follow = () => own.abort();
   if (q.signal) { if (q.signal.aborted) own.abort(); else q.signal.addEventListener('abort', follow, { once: true }); }
   const wait = provider.onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
-  let silent = false;
+  let silent = false, came = false, closed = false;
   const dog = silence(wait, () => { silent = true; own.abort(); });
+  // The body of the stream as it is, noting its closing frame (data: [DONE]) once it went by, also when the frame came in
+  // pieces; only at the start of a line, as the text of an event is JSON, which holds no line break of its own.
+  // chat/stream.js readEvents leaves that frame out.
+  const watched = body => {
+    const dec = new TextDecoder(); let tail = '\n';
+    return body.pipeThrough(new TransformStream({ transform(chunk, ctl) {
+      const t = tail + dec.decode(chunk, { stream: true });
+      if (/\ndata:[ \t]*\[DONE\]/.test(t)) closed = true;
+      tail = t.slice(-24); ctl.enqueue(chunk);
+    } }));
+  };
   try {
     const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[tries.length - 1])), signal: own.signal });
     if (!res.ok) throw await apiError(res, p);
-    await readEvents(res.body, ev => wire.read(ev), dog.poke);
-    if (!wire.complete() && !own.signal.aborted) throw Object.assign(new Error('The stream ended before the answer was finished.'), { name: 'TypeError' });
+    came = true;
+    await readEvents(provider.quietEnd ? watched(res.body) : res.body, ev => wire.read(ev), dog.poke);
+    // A service that leaves the finish reason out ends whole with its closing frame; without either it broke off.
+    const whole = wire.complete() && (!provider.quietEnd || !!stop || closed);
+    if (!whole && !own.signal.aborted) throw Object.assign(new Error('The stream ended before the answer was finished.'), { name: 'TypeError' });
   } catch (err) {
     const stopped = !!q.signal && q.signal.aborted;
     const e = silent && !stopped ? Object.assign(new Error(`No answer for ${wait % 1000 ? +(wait / 1000).toFixed(1) : wait / 1000} s`), { name: 'TypeError' }) : err;
-    throw Object.assign(e, { text: splitThink(raw).text, usage });
+    throw Object.assign(e, { text: splitThink(raw).text, usage }, came ? { came } : {});
   } finally {
     dog.stop();
     if (q.signal) q.signal.removeEventListener('abort', follow);
   }
-  return { text: splitThink(raw).text, usage, stop: stop === 'max_tokens' || stop === 'refusal' ? stop : '' };
+  // The reasons for an answer that did not end whole: the length limit, and the context window of the model reached,
+  // which cuts it off the same way; a refusal, and a service out of room on its side (DeepSeek), which ended it before
+  // it was done.
+  const ends = { max_tokens: 'max_tokens', model_context_window_exceeded: 'max_tokens', refusal: 'refusal', insufficient_system_resource: 'refusal' };
+  return { text: splitThink(raw).text, usage, stop: ends[stop] || '' };
 }
 // An error answer as an Error: its message, status and provider, and retryAfter, the seconds a busy service asked to
 // wait (chat/stream.js busyWait), when its retry-after header can be read.
