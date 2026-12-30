@@ -629,6 +629,45 @@ test('a stream the meter says stop to is cut off for the caller and at Anthropic
   clean(s);
 });
 
+test('Compare with a photo near the limit: the second message waits for the first, then goes, and its guess never cuts the first off', LIMIT, async () => {
+  // Anthropic takes a moment before it says what a message uses (seconds for a photo): until then a photo of 2.4 MB holds
+  // $8 at the most of the table, over the whole limit of $5, while it uses 2,000 tokens of Sonnet 5.6.
+  const START2 = { ...START, message: { ...START.message, usage: { input_tokens: 2000, output_tokens: 1 } } };
+  const gate = [], step = (n, what) => new Promise(r => { (gate[n] = gate[n] || {})[what] = r; });
+  const up = await anthropic(async (req, res, call) => {
+    const n = up.seen.indexOf(call); await whole(req);
+    await step(n, 'start'); res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sseOf([START2]));
+    await step(n, 'more'); if (!call.closed) res.write(sseOf([SAID('A thought along the way.')]));
+    await step(n, 'end'); if (!call.closed) res.end(sseOf(DONE));
+  });
+  const c = limitedTo(5e6), s = await site({ upstream: up.url, meter: c.meter, maxBody: 5e6 });
+  const photo = '{"model":"claude-sonnet-5-6","stream":true,"image":"' + 'A'.repeat(2.4e6) + '"}';
+  const follow = res => { const f = { text: '' }; res.on('data', d => { f.text += d; }); res.on('error', () => {}); f.done = new Promise(r => res.on('close', () => r({ text: f.text, whole: res.complete }))); return f; };
+  const aP = open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: photo });
+  await until(() => gate[0] && gate[0].start, 'the first message to reach Anthropic');
+  const b1 = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: photo });      // Compare sends both at once
+  assert.deepEqual([b1.status, b1.json.error.type, b1.headers['retry-after']], [429, 'rate_limit_error', '10'], 'it waits, as for busy');
+  assert.equal(up.seen.length, 1);
+  gate[0].start();
+  const fa = follow((await aP).res);
+  await until(() => fa.text.includes('message_start'), 'the first answer to say what it uses');
+  const bP = open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: photo });          // the page asks again ten seconds later
+  bP.catch(() => {});                                    // a test that fails before it waits for the second answer leaves it unread
+  await until(() => gate[1] && gate[1].start, 'the second message to reach Anthropic');
+  gate[0].more(); await until(() => gate[0].end, 'the first answer to go on');
+  await until(() => fa.text.includes('A thought along the way.'), 'the piece to reach the caller');
+  gate[0].end();
+  const first = await fa.done;
+  assert.equal(first.whole, true, 'the first answer comes whole: ' + first.text.slice(-200));
+  gate[1].start(); const fb = follow((await bP).res);
+  await until(() => gate[1].more, 'the second answer to begin'); gate[1].more();
+  await until(() => gate[1].end, 'the second answer to go on'); gate[1].end();
+  assert.equal((await fb.done).whole, true);
+  await until(() => c.ledger.month(ANN).n === 2, 'both answers to be counted');
+  assert.deepEqual(c.ledger.month(ANN).by['claude-sonnet-5-6'].in, 4000);
+  clean(s);
+});
+
 /* ---------------- what Anthropic is asked with, and answers cut off part way ---------------- */
 test('of the caller\'s betas only the one the page uses goes on to Anthropic: others bill attempts the usage of the answer leaves out', LIMIT, async () => {
   const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":12}'); });

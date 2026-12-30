@@ -525,6 +525,48 @@ test('what others in flight hold is a guess: past the limit by that alone a mess
   assert.equal(task.meter.task(DIR, 'ann@example.test', { model: 'claude-haiku-5-5', bytes: 500, web: false }), OVER_TASK('February').replace('$20.00 of $20.00', '$5.00 of $5.00'));
 });
 
+test('a guess never cuts off a stream that runs: only what the answers in flight said they used does', () => {
+  const startOf = (model, input) => Buffer.from(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model, usage: { input_tokens: input, output_tokens: 1 } } })}\n\n`);
+  // Compare in a long chat near a $5 limit, $3 spent: each message of 600 KB holds $2 at the most of the table until its
+  // answer says what it used (200,000 tokens of Sonnet 5.6: $0.40).
+  const { ledger, meter, clock } = limited({ limit: 5e6 });
+  spend(ledger, 3);
+  const a = meter.begin(ANN_CTX, { length: 6e5 });
+  assert.equal(a.refused, undefined);
+  assert.equal(meter.begin(ANN_CTX, { length: 6e5 }).refused.message, HELD, 'the second waits while the first is a guess');
+  a.sent(6e5); a.answer(200, 'text/event-stream');
+  assert.equal(a.piece(startOf('claude-sonnet-5-6', 200000)), undefined);
+  const b = meter.begin(ANN_CTX, { length: 6e5 });
+  assert.equal(b.refused, undefined, 'the page asks again and it goes');
+  assert.equal(meter.held(DIR), costOf('claude-sonnet-5-6', { in: 200000, out: 1 }) + 2e6);
+  assert.equal(a.piece(PING), undefined, 'the guess of the one that came after it does not cut the first off');
+  // Once b's answer says what it used, what was really used decides: past the limit, the piece that takes it there stops.
+  b.sent(6e5); b.answer(200, 'text/event-stream');
+  assert.equal(b.piece(startOf('claude-sonnet-5-6', 200000)), undefined, '$3.80 of $5.00');
+  clock.tick(1.3e6);                                     // 65,000 tokens of thought each, $0.65: $5.10 together
+  assert.equal(b.piece(PING), undefined, 'a has not said so yet: $4.45');
+  assert.equal(a.piece(PING), 'stop');
+  a.end();
+  assert.equal(b.piece(PING), undefined, 'the last one in flight goes on to its end');
+  b.end();
+  const each = costOf('claude-sonnet-5-6', { in: 200000, out: 65000 });
+  assert.equal(ledger.month(DIR).by['claude-sonnet-5-6'].cost, 2 * each);
+  // Nor do what answers that are not streamed hold and a task's most cut a stream off: a stream that used $1 of $5,
+  // two whole answers that hold $3 and $1 of guesses, and a task that holds the most of its run.
+  const more = limited({ limit: 5e6 });
+  const s = more.meter.begin(ANN_CTX, { length: 300 }); s.sent(300); s.answer(200, 'text/event-stream');
+  assert.equal(s.piece(startOf('claude-opus-5-5', 250000)), undefined);
+  const json = [more.meter.begin(ANN_CTX, { length: 9e5 })];
+  const t = more.meter.task(DIR, 'ann@example.test', { model: 'claude-opus-5-5', bytes: 3000, web: true });      // $0.61
+  json.push(more.meter.begin(ANN_CTX, { length: 3e5 }));
+  assert.ok(json.every(m => m.refused === undefined) && t && typeof t.end === 'function', 'each went while what was held left room');
+  for (const m of json) { m.sent(1000); m.answer(200, 'application/json'); }
+  assert.ok(more.meter.held(DIR) > 5e6, 'what is held is past the limit: ' + more.meter.held(DIR));
+  assert.equal(s.piece(PING), undefined);
+  for (const m of [...json, s]) m.end();
+  t.end(null);
+});
+
 test('a whole answer that is not streamed is read by its usage only when all of it came: one cut off part way counts what went and came at the most of the table', () => {
   const { clock, ledger, meter } = setup(), ctx = { email: 'ann@example.test', account: { dir: DIR } };
   // A tool's input is JSON the model writes, also keys named usage; the answer's own usage comes at its end.

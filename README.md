@@ -683,7 +683,9 @@ message that only what the person has in flight would take past the limit is not
 `Your other answers from Claude through this site are still running and may use up the rest of this month's limit.`
 with a retry-after of 10 seconds, which the page waits out, and a task is asked again five minutes later. At most 8 of
 a person's messages are in flight at once (the ninth gets 429 and the page waits for it); and of several streams that
-pass the limit together, all but the last are cut off, which the page asks again and then says. So a person passes the
+pass the limit together by what their answers said they used, all but the last are cut off, which the page asks again
+and then says. A hold that is only a guess (of a message whose answer has not said what it uses yet, of an answer
+that is not streamed, of a task) makes a new message wait but never cuts off a stream that runs. So a person passes the
 limit by at most one answer, and by what at most 8 answers that are not streamed cost when they run together. A task
 holds the most its run may cost while it runs, and one that runs into the server's clock of 240 s, or is in flight when
 the API stops, is counted at that most. Without a limit nothing is refused, and everything is counted.

@@ -263,15 +263,18 @@ const TASK_UNREAD = 'The server could not read what was used of Claude this mont
 // read (503). Otherwise m is told as the message goes: m.sent(bytes) once all of it went to Anthropic,
 // m.answer(status, contentType) when the answer began, m.piece(buf) for each piece of it, m.end(all) when the call is
 // over however it ended (all: true when the answer came to its end). end adds what the answer used, once, and never
-// throws. m.piece answers 'stop' when this piece of a stream takes the month past the limit while more than one of the
-// person's messages is in flight: the road cuts that stream off. endAll() ends what is in flight (the signal handler,
-// before the ledger's flush). task(dir, email, ask) is the same for a scheduled task.
+// throws. m.piece answers 'stop' when this piece of a stream takes the month past the limit, by what the streams in flight
+// said they used (a guess never stops one), while more than one of the person's messages is in flight: the road cuts that
+// stream off. endAll() ends what is in flight (the signal handler, before the ledger's flush). task(dir, email, ask) is
+// the same for a scheduled task.
 function createMeter({ ledger, limitOf = () => null, now }) {
   // Every message in flight; per account folder, its messages in flight; every scheduled task in flight.
   const open = new Set(), flying = new Map(), runs = new Set();
   const limitFor = email => { let l; try { l = limitOf(email); } catch { return null; } return typeof l === 'number' && Number.isFinite(l) && l >= 0 ? l : null; };
   // What the person's messages and tasks in flight hold: each message what it may have cost so far, each task its most.
   const held = dir => { let sum = ledger.held(dir); for (const rec of flying.get(dir) || []) sum += rec.hold; return sum; };
+  // What the person's streams in flight cost so far by what their answers said they used, without the guesses.
+  const measured = dir => { let sum = 0; for (const rec of flying.get(dir) || []) if (rec.known) sum += rec.hold; return sum; };
   const refused = why => ({ refused: why, sent() {}, answer() {}, piece() {}, end() {} });
   // Why a message of the account in dir may not go now, or null. A message is not held against itself: one at $19.99 of
   // $20.00 goes. The month is over only when what was spent says so; what is held only makes it wait. Node runs one step
@@ -321,11 +324,14 @@ function createMeter({ ledger, limitOf = () => null, now }) {
         // worked out again with each piece. Of an answer that is not streamed only its end tells: it holds its reserve,
         // and it is never cut off, as it is whole at Anthropic already and cutting it would save nothing.
         if (!streaming) return;
-        const r = usage.result(); if (r.read) rec.hold = costOf(keyOf(r.model), r.usage);
+        const r = usage.result(); if (r.read) { rec.hold = costOf(keyOf(r.model), r.usage); rec.known = true; }
         const mine = flying.get(dir);
         if (!mine || mine.size < 2) return;              // the person's last message in flight goes on to its end
         let spent; try { spent = ledger.spent(dir); } catch { return; }
-        if (spent + held(dir) >= limit) return 'stop';
+        // Only what the streams said they used cuts one off. A hold that is a guess (a message whose answer has not said
+        // yet, an answer that is not streamed, a task's most) makes a new message wait but never stops a stream that
+        // runs: the guess of a message that came after it would cut off the first, the first's retry the other, and so on.
+        if (spent + measured(dir) >= limit) return 'stop';
       },
       end(all) {
         if (ended) return;
