@@ -95,6 +95,24 @@ async function sendChange(change, signal) {
 }
 // The same for one task: change(task) changes it in place. Gives false when the task is gone.
 const changeTask = (id, change) => changeTasks(list => { const x = list.find(y => y.id === id); if (!x) return false; change(x); });
+// Tasks that come back from a backup (features/backup.js; core/backup-file.js planTasks made them, switched off): each
+// whose id the server's list does not have is added to it, for as long as the server keeps more (30, api/lib/tasks.js),
+// through the same queue as every change made here, so that it neither undoes one on its way nor is undone by it. The
+// list is the one the server has at that moment, not the one seen when the summary was drawn. Gives how many were
+// added; it throws as changeTasks does when the server did not take the list.
+const TASKS_MAX = 30;
+export async function addTasks(list) {
+  let n = 0;
+  const sent = await changeTasks(now => {
+    n = 0;
+    for (const t of list) {
+      if (now.length >= TASKS_MAX) break;
+      if (!now.some(x => x.id === t.id)) { now.push({ ...t }); n++; }
+    }
+    if (!n) return false;
+  });
+  return sent ? n : 0;
+}
 const GONE = 'This task was deleted in the meantime, so the change was not saved.';
 // Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew, as it
 // does for a run the server says is going on. It takes no click then, and says so with aria-disabled, which leaves the
