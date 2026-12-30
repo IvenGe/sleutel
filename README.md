@@ -104,7 +104,11 @@ new entry with the same members, not a new `if` in the code that makes a sandbox
 
 Every route except `/health`, `GET /share/*` and `/api/client/*` (the Sleutel client, see [Paired devices](#paired-devices))
 requires a valid Cloudflare Access token. Write requests must also send
-`x-sleutel: 1` and a JSON content type, as a CSRF guard.
+`x-sleutel: 1` and a JSON content type, as a CSRF guard. An address with a character that looks like another, which
+lower case or NFKC would turn into someone else's (the Kelvin sign for K, a fullwidth letter, a ligature such as ﬁ, a
+capital outside A to Z such as İ), is refused at sign-in with words that say so, stops the API from starting when it is
+in `ALLOWED_EMAILS`, `OWNER_EMAIL` or `DEV_EMAIL`, and makes its line of the file of limits a bad one; every other
+address is read in lower case as before, so no account moves.
 
 | Route | Purpose |
 |---|---|

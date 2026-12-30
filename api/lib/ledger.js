@@ -7,6 +7,7 @@
 const path = require('path');
 const createUsage = require('./usage');
 const { costOf, TOP } = require('./prices');
+const { addressOf } = require('./auth');
 
 // A file of its own, not spend.json: the person can read and clear that one (GET and DELETE /spend), and no route of the
 // person reads or clears this one.
@@ -153,15 +154,17 @@ const ADDRESS = /^[^\s@,;=]+@[^\s@,;=]+$/;
 // The lines of a file of limits: 'address = dollars' or 'address = none' (no limit), # for a comment, blank lines.
 // The address is trimmed and in lower case, and the last line of an address wins. A line that names an address but no
 // amount ('= $5', a second '=', nothing after it) gives that address 0 until it is put right, so that a typo never lifts
-// a limit; a line that names no address is passed over. Gives { lines: Map address -> micro-dollars or null, bad: [line numbers] }.
+// a limit; a line that names no address is passed over, as is one whose address holds a character that looks like
+// another (auth.js addressOf: U+212A KELVIN SIGN + ate@ would be kate@ in lower case, and no sign-in gives it now).
+// Gives { lines: Map address -> micro-dollars or null, bad: [line numbers] }.
 function parseLimits(text) {
   const lines = new Map(), bad = [];
   String(text).split(/\r?\n/).forEach((raw, i) => {
     const t = raw.replace(/(^|\s)#.*$/, '').trim();
     if (!t) return;
     const eq = t.indexOf('='), left = (eq < 0 ? t : t.slice(0, eq)).trim(), right = eq < 0 ? null : t.slice(eq + 1).trim();
-    const name = left.split(/\s+/)[0].replace(/[:;,]+$/, '').toLowerCase();      // 'friend@example.test: 5' still names friend
-    if (!ADDRESS.test(name)) { bad.push(i + 1); return; }
+    const name = addressOf(left.split(/\s+/)[0].replace(/[:;,]+$/, ''));      // 'friend@example.test: 5' still names friend
+    if (name === null || !ADDRESS.test(name)) { bad.push(i + 1); return; }
     if (left.toLowerCase() === name && right !== null && !right.includes('=')) {
       if (/^none$/i.test(right)) { lines.set(name, null); return; }
       const m = AMOUNT.exec(right);
@@ -218,11 +221,14 @@ function createLimits({ file = '', siteLimit = null, statFile, readFile, now, lo
   }
   return {
     // The limit of the account of this address: in lower case as the sign-in gives it, and never trimmed (an address
-    // with a space around it is another account).
+    // with a space around it is another account). One that looks like others (auth.js addressOf; no sign-in gives one
+    // now, an account from before may hold one) has no line of its own (parseLimits), takes none of the plain address
+    // it would be in lower case, and has the limit 0, as an address of a bad line.
     limitOf(email) {
       try { look(); } catch {}
       if (file && !readable && !known) return 0;
-      const key = typeof email === 'string' ? email.toLowerCase() : '';
+      const key = addressOf(email);
+      if (key === null && typeof email === 'string') return 0;
       return lines.has(key) ? lines.get(key) : siteLimit;
     },
     // For the owner's check of the server: whether a file is set, whether its last read worked, how many addresses it

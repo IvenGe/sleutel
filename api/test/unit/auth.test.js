@@ -223,3 +223,62 @@ test('auth brings no route of its own: GET /me, which tells the caller who they 
   assert.deepEqual(auth.routes, []);
   assert.deepEqual(await call(auth, 'GET', '/me', { email: 'ann@example.com' }), { found: false });
 });
+
+/* ---------------- addresses that look like others ---------------- */
+// Lower case folds some characters to the letters of another address: U+212A KELVIN SIGN becomes k, so that K-sign+ate@
+// would be kate@ (her account folder, which is the hash of the address, her line of the file of limits, her place on
+// ALLOWED_EMAILS, and the owner's rights if she is the owner). Such an address is refused at sign-in, with words of its
+// own, as is one with a character that NFKC changes (a fullwidth letter, a ligature: a mail system may read it as the
+// plain one) or a capital outside A to Z (U+0130, a dotted capital I, becomes i and a dot). Every other address is read in
+// lower case exactly as before. Written with escapes, so that the test says which character it is.
+const LOOK_ALIKE = 'This address holds characters that look like others. Sign in with the address as it is written in plain letters.';
+const LOOKS = {
+  'the Kelvin sign for K': '\u212Aate@example.test',
+  'the Kelvin sign in capitals': '\u212AATE@EXAMPLE.TEST',
+  'a fullwidth k': '\uFF4Bate@example.test',
+  'a fullwidth capital K': '\uFF2Bate@example.test',
+  'a fullwidth letter in the domain': 'kate@ex\uFF41mple.test',
+  'the ligature fi': '\uFB01ona@example.test',
+  'a Turkish dotted capital I': '\u0130da@example.test',
+  'an e with its accent as a second character, which NFKC puts together': 'rene\u0301e@example.test',
+  'an accented capital, which lower case decides': 'REN\u00C9E@example.test',
+};
+const lookAlike = e => { assert.equal(e.message, LOOK_ALIKE); assert.equal(e.status, 403); return true; };
+// The folder of an account, as accounts.js userDir names it: the start of the sha256 of the address of the sign-in.
+const folder = email => crypto.createHash('sha256').update(email).digest('hex').slice(0, 32);
+
+test('an address with a character that looks like another is refused at sign-in with words of its own (403), and never becomes the address it looks like', async () => {
+  const { clock, who } = setup();
+  for (const [what, email] of Object.entries(LOOKS)) await assert.rejects(who(token(clock, { email })), lookAlike, what);
+  // Also where the plain address is on the list: the look-alike does not take its place there, and is told why it is refused.
+  const listed = setup({ allowed: ['kate@example.test'] });
+  await assert.rejects(listed.who(token(listed.clock, { email: '\u212Aate@example.test' })), lookAlike);
+  assert.equal(await listed.who(token(listed.clock, { email: 'Kate@example.test' })), 'kate@example.test');
+});
+
+test('every other address is read in lower case exactly as before, so that no account moves to another folder', async () => {
+  const { clock, who } = setup();
+  // Plain, mixed case in A to Z, an accented lower-case letter (which NFKC keeps), a plus part; and the folders they had on 5dbb3b2.
+  const kept = [['Ann@Example.com', 'ann@example.com', '71d4f55f72fa128dfb468a1a3901507c'], ['Kate@Example.Test', 'kate@example.test', 'e104af86f7f63bfa87c40c1bd4cfda5d'],
+    ['ren\u00E9e@example.test', 'ren\u00E9e@example.test', '1aece6814ae5d3b587e187abf9f6d97c'], ['FIRST.Last+site@Sub.Example.test', 'first.last+site@sub.example.test', 'e561652f30ee2e7142942fc5458ef9a7']];
+  for (const [email, read, dir] of kept) {
+    const got = await who(token(clock, { email }));
+    assert.equal(got, read, email); assert.equal(folder(got), dir, email);
+  }
+  // A letter of another alphabet that merely looks the same (a Cyrillic о) has no fold to a plain letter: it is another
+  // address, with a folder of its own, as before.
+  assert.equal(await who(token(clock, { email: '\u043Ewner@example.test' })), '\u043Ewner@example.test');
+});
+
+test('an address that looks like others could not come in, so no scheduled task runs for it', () => {
+  const open = setup().auth, listed = setup({ allowed: ['kate@example.test'] }).auth;
+  for (const [what, email] of Object.entries(LOOKS)) { assert.equal(open.mayEnter(email), false, what); assert.equal(listed.mayEnter(email), false, what); }
+  assert.equal(open.mayEnter('ren\u00E9e@example.test'), true); assert.equal(listed.mayEnter('kate@example.test'), true);
+});
+
+test('addressOf: the address as the server keeps it, or null for one that looks like others', () => {
+  const { addressOf } = createAuth;
+  assert.deepEqual(['Kate@Example.Test', 'ren\u00E9e@example.test', ''].map(addressOf), ['kate@example.test', 'ren\u00E9e@example.test', '']);
+  for (const [what, email] of Object.entries(LOOKS)) assert.equal(addressOf(email), null, what);
+  assert.deepEqual([undefined, null, 5, {}].map(addressOf), [null, null, null, null]);
+});

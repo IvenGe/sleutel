@@ -2,6 +2,7 @@
 // The settings of the API. They come from the environment and are read here once, into one plain object; this is
 // the only file that knows the names of the variables and what counts when one is not set. server.js hands the
 // environment in and gives every part the values it needs.
+const { addressOf } = require('./auth');
 
 const MB = 1024 * 1024, DAY = 86400e3;
 // A whole number from a variable, kept between lo and hi; d when it is not set or no number.
@@ -28,16 +29,33 @@ function siteLimit(v) {
   return Math.min(Number.MAX_SAFE_INTEGER, Number(m[1]) * 1e6 + Number((m[2] || '').padEnd(2, '0')) * 1e4);
 }
 
+// An address of the settings, read the way the sign-in reads one (auth.js addressOf): in lower case. One with a character
+// that looks like another (as U+212A KELVIN SIGN for K) would name the plain address lower case or NFKC makes of it, which
+// is someone else: the server refuses to start, and the words do not repeat the value, as it is an address and the log is
+// read by more than the owner. what: how the words name the setting.
+function plainAddress(t, what) {
+  const a = addressOf(t);
+  if (a === null) throw new Error(`${what} holds characters that look like others (as the Kelvin sign for K, a fullwidth letter or a ligature). Write it in plain letters.`);
+  return a;
+}
+
 // OWNER_EMAIL: the one address that sees the people of the site and a check of the server (lib/owner.js), trimmed and in
 // lower case as the sign-in gives addresses; null for no owner (not set or empty). A value that is not one address would
-// name nobody, or someone else (a list, a typo): the server refuses to start, and the value is not repeated, as it is an
-// address and the log is read by more than the owner.
+// name nobody, or someone else (a list, a typo, a look-alike): the server refuses to start, and the value is not repeated,
+// as it is an address and the log is read by more than the owner.
 function ownerEmail(v) {
-  const t = String(v == null ? '' : v).trim().toLowerCase();
+  const t = String(v == null ? '' : v).trim();
   if (!t) return null;
-  if (!/^[^\s@,;]+@[^\s@,;]+$/.test(t)) throw new Error('OWNER_EMAIL is one e-mail address, as owner@example.test, or empty for no owner.');
-  return t;
+  const a = plainAddress(t, 'OWNER_EMAIL');
+  if (!/^[^\s@,;]+@[^\s@,;]+$/.test(a)) throw new Error('OWNER_EMAIL is one e-mail address, as owner@example.test, or empty for no owner.');
+  return a;
 }
+
+// ALLOWED_EMAILS: the addresses that may come in, comma-separated, each trimmed and in lower case ([] for everyone
+// Cloudflare lets through). One that looks like others would let in the plain address it folds to: the start stops, and
+// the words name it by its place in the list. DEV_EMAIL (for testing on your own computer only) as it is, in lower case.
+const allowedEmails = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean).map((s, i) => plainAddress(s, `Address ${i + 1} of ALLOWED_EMAILS`));
+const devEmail = v => (v ? plainAddress(String(v), 'DEV_EMAIL') : '');
 
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
@@ -49,8 +67,8 @@ module.exports = function readConfig(env) {
     dataDir: env.DATA_DIR || '/data',
     team: (env.CF_TEAM_DOMAIN || '').replace(/\/+$/, ''),          // https://dailysurvival.cloudflareaccess.com
     auds: (env.CF_ACCESS_AUD || '').split(',').map(s => s.trim()).filter(Boolean),
-    allowed: (env.ALLOWED_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
-    devEmail: (env.DEV_EMAIL || '').toLowerCase(),               // local testing only
+    allowed: allowedEmails(env.ALLOWED_EMAILS),
+    devEmail: devEmail(env.DEV_EMAIL),                           // local testing only
     runnerUrl: (env.RUNNER_URL || '').replace(/\/+$/, ''), runnerToken: env.RUNNER_TOKEN || '',
     // The most a request's body may hold (lib/http.js reads no more, and answers 413 once it ended): 40 MB, also for
     // the route to Claude and the knowledge files. A chat is at most MAX_CHAT_MB (sync below), so a batch of chats is

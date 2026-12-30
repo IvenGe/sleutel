@@ -5,10 +5,27 @@
 // answered by the part of sync (storage.js), as it tells the account's lock, the limits and the trash besides.
 const crypto = require('crypto');
 
+// The address of a sign-in as the server keeps it: in lower case, exactly as it always was, so that no account moves (an
+// account folder is the hash of it, accounts.js userDir). null for an address that holds a character that looks like
+// others: one that NFKC changes (U+212A KELVIN SIGN is K, a fullwidth letter the plain one, the ligature U+FB01 f and i)
+// or a capital outside A to Z, which lower case decides (U+212A becomes k, U+0130 a dotted capital I becomes i and a dot).
+// Lower case would make such an address the one of someone else: K-sign + ate@ is kate@, her folder, her line of the file
+// of limits (ledger.js), her place on ALLOWED_EMAILS and the owner's rights if she is the owner (owner.js, config.js).
+// An accented lower-case letter (e with acute) is kept by NFKC and by lower case, and is read as before.
+function addressOf(email) {
+  if (typeof email !== 'string' || email.normalize('NFKC') !== email) return null;
+  for (const c of email) if (c.toLowerCase() !== c && (c < 'A' || c > 'Z')) return null;
+  return email.toLowerCase();
+}
+// What the sign-in of such an address is told (app.js answers with these words). Status 403: the address is refused, it
+// is not a sign-in that went wrong, and signing in again changes nothing.
+const LOOK_ALIKE = 'This address holds characters that look like others. Sign in with the address as it is written in plain letters.';
+const lookAlike = () => Object.assign(new Error(LOOK_ALIKE), { status: 403 });
+
 // team: the address of the Cloudflare Access team; auds: the application tags a token may be for;
 // allowed: the e-mail addresses that may come in (empty: everyone the team lets through).
 // log(...): where it is written down that the keys could not be fetched. askMs: how long Cloudflare gets to answer.
-module.exports = function createAuth({ team, auds, allowed, devEmail, fetch, now, log = () => {}, askMs = 5000 }) {
+function createAuth({ team, auds, allowed, devEmail, fetch, now, log = () => {}, askMs = 5000 }) {
   let certs = { at: 0, keys: new Map() };   // the team's public keys, and when they were fetched
   let asked = null;                         // when Cloudflare was last asked for them, whether that worked or not
   let asking = null;                        // the request for the keys that is under way: whoever needs them meanwhile waits for it
@@ -56,12 +73,14 @@ module.exports = function createAuth({ team, auds, allowed, devEmail, fetch, now
     const aud = Array.isArray(body.aud) ? body.aud : [body.aud];
     if (!aud.some(a => auds.includes(a))) throw new Error('audience');
     if (!body.email) throw new Error('no e-mail in token');
-    return String(body.email).toLowerCase();
+    const email = addressOf(String(body.email));
+    if (email === null) throw lookAlike();
+    return email;
   }
   // Is this address on the list of the server? Without a list everyone is whom Cloudflare lets through.
   const onList = email => !allowed.length || allowed.includes(email);
-  // headers: those of the request. Gives the caller's e-mail address in lower case; fails with the reason when
-  // the caller is not signed in.
+  // headers: those of the request. Gives the caller's e-mail address in lower case (addressOf); fails with the reason
+  // when the caller is not signed in, and with status 403 when the address looks like others.
   async function whoIs(headers) {
     if (devEmail) return devEmail;
     const email = await verifyJwt(headers['cf-access-jwt-assertion']);
@@ -69,8 +88,14 @@ module.exports = function createAuth({ team, auds, allowed, devEmail, fetch, now
     return email;
   }
   // Could this address still come in, as far as the server itself can tell? For work that is done while nobody
-  // is signed in (scheduled tasks). What Cloudflare would say does not show here.
-  const mayEnter = email => (devEmail ? email === devEmail : onList(email));
+  // is signed in (scheduled tasks). What Cloudflare would say does not show here. An address that looks like others
+  // (an account made before the sign-in refused it) cannot.
+  const mayEnter = email => !(typeof email === 'string' && addressOf(email) === null) && (devEmail ? email === devEmail : onList(email));
 
   return { whoIs, mayEnter, routes: [] };
-};
+}
+
+module.exports = createAuth;
+// For config.js (OWNER_EMAIL, DEV_EMAIL, ALLOWED_EMAILS), owner.js (the check of the owner) and ledger.js (the lines of
+// the file of limits): an address is read the same way everywhere.
+module.exports.addressOf = addressOf;

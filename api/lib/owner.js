@@ -3,6 +3,7 @@
 // (GET /owner/people), and a check of the server (GET /owner/health). Anyone else gets 403 and nothing more.
 const fs = require('fs');
 const path = require('path');
+const { addressOf } = require('./auth');
 
 const GiB = 1024 ** 3;
 const SIZES_KEPT = 10 * 60e3;        // a count of the sizes is good for ten minutes: a walk of a large data folder takes a while
@@ -18,13 +19,15 @@ const dollars = micro => Math.round(micro / 100) / 1e4;      // micro-dollars as
 const text = (v, max = 40) => (typeof v === 'string' ? v.slice(0, max) : null);
 const sleep = ms => new Promise(r => { const t = setTimeout(r, ms); if (t.unref) t.unref(); });
 
-// The check of the owner: the address a sign-in gives (auth.js: in lower case, never trimmed) is OWNER_EMAIL as config.js
-// reads it (trimmed, in lower case). The caller's address is not trimmed here: an account folder is the hash of exactly the
-// address of the sign-in, so one with a space around it is another account, and never the owner. A look-alike (a Cyrillic
-// letter, a plus part, a trailing dot) is another address. Without an owner nobody is one.
+// The check of the owner: the address a sign-in gives (auth.js addressOf: in lower case, never trimmed) is OWNER_EMAIL as
+// config.js reads it (trimmed, in lower case). The caller's address is not trimmed here: an account folder is the hash of
+// exactly the address of the sign-in, so one with a space around it is another account, and never the owner. A look-alike
+// (a Cyrillic letter, a plus part, a trailing dot) is another address; one with a character that lower case or NFKC would
+// make a plain letter (U+212A KELVIN SIGN for K, a fullwidth letter) is nobody's, as is an owner given with one. Without
+// an owner nobody is one.
 function ownerCheck(ownerEmail) {
-  const owner = typeof ownerEmail === 'string' && ownerEmail ? ownerEmail : null;
-  return email => !!owner && typeof email === 'string' && email.toLowerCase() === owner;
+  const owner = typeof ownerEmail === 'string' && ownerEmail && addressOf(ownerEmail) !== null ? ownerEmail : null;
+  return email => !!owner && addressOf(email) === owner;
 }
 
 // ownerEmail: config.ownerEmail. dirs(): the account folders (accounts.js), with metaOf(dir) (meta.json) and emailOf(dir)

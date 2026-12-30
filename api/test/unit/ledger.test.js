@@ -632,3 +632,21 @@ test('a scheduled task in flight when the API stops is counted at the most its r
   t.end(Object.assign(new Error('The model took too long to answer.'), { timedOut: true })); meter.endAll();
   assert.equal(ledger.month(DIR).n, 1, 'counted once');
 });
+
+// A line whose address holds a character that looks like another (lib/auth.js addressOf) names nobody who can sign in:
+// lower case would make U+212A KELVIN SIGN + ate@ kate@ and lift or lower kate's limit by a line that is not hers, and a
+// fullwidth letter or a ligature is the plain address to NFKC. Such a line is bad, as one that names no address: told by its
+// number, and the plain address keeps its own line or SITE_ANTHROPIC_LIMIT.
+test('a line of the file of limits whose address looks like another is a bad line, and gives the plain address nothing', () => {
+  const { limits, logs } = limitsOn(['kate@example.test = 5', '\u212Aate@example.test = none', 'ann@example.test = 3', '\uFF41nn@example.test = none', 'bob@example.test = 2',
+    '\u212AEEPER@EXAMPLE.TEST = 0', '\uFB01ona@example.test = 9', '\u0130da@example.test = 1', 'Ren\u00E9e@Example.Test = 4'].join('\n'));
+  assert.deepEqual(['kate@example.test', 'ann@example.test', 'bob@example.test', 'keeper@example.test', 'fiona@example.test', 'ida@example.test', 'i\u0307da@example.test', 'ren\u00E9e@example.test'].map(limits.limitOf),
+    [5e6, 3e6, 2e6, 20e6, 20e6, 20e6, 20e6, 4e6]);
+  assert.deepEqual(limits.info(), { set: true, readable: true, lines: 4, bad: 5 });
+  assert.deepEqual(limits.badLines(), [2, 4, 6, 7, 8]);
+  // Asked for such an address (no sign-in gives one now, an account from before may hold one), no line is its line: it is
+  // not kate's, and it has the limit 0, as the address of a bad line; also without a file of limits.
+  assert.deepEqual(['\u212Aate@example.test', '\uFF41nn@example.test'].map(limits.limitOf), [0, 0]);
+  assert.deepEqual(['\u212Aate@example.test', 'kate@example.test'].map(createLimits({ file: '', siteLimit: null, now: () => 0 }).limitOf), [0, null]);
+  assert.match(logs.join('\n'), /\b2, 4, 6, 7, 8\b/); assert.doesNotMatch(logs.join('\n'), /@/);
+});

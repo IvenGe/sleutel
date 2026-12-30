@@ -2211,3 +2211,19 @@ test('everything of a person is kept in a folder of their own, in files that onl
   const [line] = fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.deepEqual({ ...line, t: 0 }, { t: 0, what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', cmd: 'ls', exit: 0, ms: 5 });
 });
+
+// An address with a character that looks like another (lib/auth.js addressOf) is refused at the sign-in, before an account
+// is opened: in lower case U+212A KELVIN SIGN + ate-1@ would be kate-1@, her folder and all that is in it. The plain
+// address, in capitals A to Z too, is still hers.
+test('a sign-in with an address that looks like another opens no account, and does not reach the plain one', async () => {
+  const n = ++people, kate = who(main, `kate-${n}@example.com`), users = () => fs.readdirSync(path.join(main.dataDir, 'users')).sort();
+  await ok(kate.put('/settings', { data: { theme: 'dark' } }));
+  const before = users(), meta = fs.readFileSync(path.join(kate.dir, 'meta.json'), 'utf8');
+  for (const email of [`\u212Aate-${n}@example.com`, `\uFF4Bate-${n}@example.com`, `kate-${n}@ex\uFF41mple.com`]) {
+    const r = await me(main, sign({ email }));
+    assert.equal(r.status, 401, r.text);
+    assert.deepEqual(r.json, { error: 'Not signed in through Cloudflare Access', detail: 'This address holds characters that look like others. Sign in with the address as it is written in plain letters.' });
+  }
+  assert.deepEqual(users(), before, 'no folder is made'); assert.equal(fs.readFileSync(path.join(kate.dir, 'meta.json'), 'utf8'), meta, 'and the plain one is not touched');
+  assert.deepEqual(await signedIn(me(main, sign({ email: `Kate-${n}@Example.com` }))), { email: `kate-${n}@example.com` });
+});

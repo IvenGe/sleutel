@@ -142,3 +142,26 @@ test('BACKUP_DIR names the folder of the nightly copies, BACKUP_KEEP how many (0
   assert.deepEqual([undefined, '', 'many', '-3', '0', '1', '14', '30.5', '365', '1000'].map(v => backup({ BACKUP_KEEP: v }).keep), [14, 14, 14, 0, 0, 1, 14, 30, 365, 365], '0 to 365; 0 turns them off');
   assert.deepEqual([undefined, '', 'night', '-1', '0', '2', '23', '24', '99'].map(v => backup({ BACKUP_HOUR: v }).hour), [2, 2, 2, 0, 0, 2, 23, 23, 23], 'an hour of the day, 0 to 23');
 });
+
+// An address with a character that looks like another (lib/auth.js addressOf): lower case or NFKC would make it the address
+// of someone else (U+212A KELVIN SIGN + ate@ is kate@), so OWNER_EMAIL, DEV_EMAIL and ALLOWED_EMAILS are read the way a
+// sign-in is, and one such address stops the start. The words do not repeat the value: it is an address, and the log is
+// read by more than the owner. Every other address is read in lower case as before.
+const LOOKS = ['\u212Aate@example.test', '\u212AATE@EXAMPLE.TEST', '\uFF4Bate@example.test', '\uFF2Bate@example.test', 'kate@ex\uFF41mple.test', '\uFB01ona@example.test', '\u0130da@example.test',
+  'rene\u0301e@example.test', 'REN\u00C9E@example.test'];
+test('OWNER_EMAIL, DEV_EMAIL or ALLOWED_EMAILS with an address that looks like others stops the start, without saying it', () => {
+  const plain = 'holds characters that look like others (as the Kelvin sign for K, a fullwidth letter or a ligature). Write it in plain letters.';
+  const stops = (env, message, v) => {
+    assert.throws(() => readConfig(env), { message }, v);
+    try { readConfig(env); } catch (e) { for (const part of v.split('@')) assert.ok(!e.message.includes(part), 'the value is not repeated: ' + v); }
+  };
+  for (const v of LOOKS) {
+    stops({ DEV_EMAIL: 'd@example.test', OWNER_EMAIL: ` ${v} ` }, `OWNER_EMAIL ${plain}`, v);
+    stops({ DEV_EMAIL: v }, `DEV_EMAIL ${plain}`, v);
+    stops({ DEV_EMAIL: 'd@example.test', ALLOWED_EMAILS: `ann@example.test, ${v} ,bob@example.test` }, `Address 2 of ALLOWED_EMAILS ${plain}`, v);
+    stops({ CF_TEAM_DOMAIN: 'https://team.example.com', CF_ACCESS_AUD: 'aud-1', ALLOWED_EMAILS: v }, `Address 1 of ALLOWED_EMAILS ${plain}`, v);
+  }
+  // An accented lower-case letter (which NFKC keeps) and capitals A to Z are read as before.
+  const c = readConfig({ DEV_EMAIL: 'Ren\u00E9e@Example.Test', OWNER_EMAIL: ' Ren\u00E9e@Example.Test ', ALLOWED_EMAILS: 'Ren\u00E9e@Example.Test, \u043Ewner@example.test' });
+  assert.deepEqual([c.devEmail, c.ownerEmail, c.allowed], ['ren\u00E9e@example.test', 'ren\u00E9e@example.test', ['ren\u00E9e@example.test', '\u043Ewner@example.test']]);
+});

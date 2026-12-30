@@ -297,3 +297,20 @@ test('a runner that refuses some statuses at once is not said to answer', async 
   const h2 = (await health(gone.owner)).runner;
   assert.deepEqual([h2.reachable, h2.running], [false, null], 'gone after the first status: ' + JSON.stringify(h2));
 });
+
+// An address with a character that looks like another (lib/auth.js addressOf) is not the owner's: lower case makes
+// U+212A KELVIN SIGN + eeper@ keeper@, and NFKC a fullwidth or a ligature the plain letters. The sign-in refuses such an
+// address, and config.js refuses such an OWNER_EMAIL; the check of the owner does not let one by either, whoever asks it.
+test('an address that only looks like the owner\'s is not the owner, also where lower case would make it so', async () => {
+  const keeper = 'keeper@example.test', is = ownerCheck(keeper);
+  const looks = ['\u212Aeeper@example.test', '\u212AEEPER@EXAMPLE.TEST', '\uFF4Beeper@example.test', 'keeper@ex\uFF41mple.test', 'keeper@example.tes\uFF54', '\uFB01@example.test'];
+  assert.deepEqual([keeper, 'Keeper@Example.Test', ...looks].map(is), [true, true, ...looks.map(() => false)]);
+  assert.deepEqual([keeper, '\u212Aeeper@example.test'].map(ownerCheck('\u212Aeeper@example.test')), [false, false], 'an owner given with such characters is nobody');
+  const dataDir = dataFolder({ [keeper]: { spent: 1e6, n: 1 } });
+  const { owner } = site(dataDir, { ownerEmail: keeper });
+  for (const email of looks) for (const route of ['/owner/people', '/owner/health']) {
+    const r = await ask(owner, route, email);
+    assert.deepEqual([r.status, r.body], [403, { error: 'owner only' }], `${route} for ${JSON.stringify(email)}`);
+  }
+  assert.equal((await ask(owner, '/owner/people', keeper)).status, 200);
+});
