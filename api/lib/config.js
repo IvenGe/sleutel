@@ -32,8 +32,8 @@ function siteLimit(v) {
 // An address of the settings, read the way the sign-in reads one (auth.js addressOf): in lower case. One with a character
 // that looks like another (as U+212A KELVIN SIGN for K) would name the plain address lower case or NFKC makes of it, which
 // is someone else: the server refuses to start, and the words do not repeat the value, as it is an address and the log is
-// read by more than the owner. They name a capital outside A to Z as well: to the owner \u00C5 or \u00C9 is a plain letter,
-// and such a capital started the API before. what: how the words name the setting.
+// read by more than the owner. They name a capital outside A to Z as well: to the owner U+00C5 or U+00C9 is a plain
+// letter, and such a capital started the API before. what: how the words name the setting.
 function plainAddress(t, what) {
   const a = addressOf(t);
   if (a === null) throw new Error(`${what} holds characters that look like others (as the Kelvin sign for K, a fullwidth letter, a ligature or a capital outside A to Z, such as \u00C9). Write it in plain letters, and such a capital in lower case.`);
