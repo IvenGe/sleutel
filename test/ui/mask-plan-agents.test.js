@@ -1897,6 +1897,176 @@ test('a question the router keeps on your computer is not sent to the cloud by t
   assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: anthropic, claude-haiku-5-5', 'Pragmatist: anthropic, claude-sonnet-5']);
 });
 
+// The note under + › Multi-agent, and its sentence on where the agents answer while Save tokens is on.
+const councilNote = async () => { await plus('Multi-agent'); const t = await ui.page.locator('.menu .menu-note').innerText(); await shut(); return t; };
+const FOLLOWS = /With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model\./;
+const agentSeats = () => sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort();
+
+// Save tokens sends a question it thinks easy to a cheaper cloud model; the agents without a model of their own discuss it
+// there too, as the reply is written there. An agent with a model of its own keeps it, as you chose it for that agent.
+test('a question the router sends to a cheaper cloud model is discussed on that model by every agent without a model of its own', async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  // + › Multi-agent says so (in a mix of two services or more such an agent takes its turn in the mix instead: below)
+  assert.match(await councilNote(), FOLLOWS);
+  await ui.sl(() => { const S = window.__sl.S; S.council.agents[1].model = 'anthropic::claude-sonnet-5'; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the boiling point of water?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), ['Analyst: anthropic, claude-haiku-5-5', 'Critic: anthropic, claude-sonnet-5', 'Pragmatist: anthropic, claude-haiku-5-5']);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-haiku-5-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | a short lookup', 'Analyst | Claude Haiku 5.5 · Anthropic', 'Critic | Claude Sonnet 5 · Anthropic',
+    'Pragmatist | Claude Haiku 5.5 · Anthropic', 'Final answer | Claude Haiku 5.5 · Anthropic']);
+  // 'Ask … instead' is offered only under a reply the local model wrote (features/save-tokens.js askCloud). Retry asks the
+  // router again, and the discussion follows its new choice
+  assert.equal(await answer().locator('.msg-actions button', { hasText: /^Ask / }).count(), 0);
+  app.model.requests.length = 0;
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'a hard question') : panelists(r));
+  await answer().locator('.msg-actions button', { hasText: 'Retry' }).click();
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('agent').map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), PANEL.map(who => `${who}: anthropic, claude-sonnet-5`));
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-sonnet-5']);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | a hard question');
+});
+
+// The agents that follow the cloud route are on a service: under the mask they get placeholders and the mask's rules,
+// as any agent on a service does.
+test("under the mask, agents that follow the cloud route get placeholders and the mask's rules", async () => {
+  await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
+  await ui.say('Sofie Janssens mails jan@voorbeeld.be, right?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(leaks(app.model.requests.filter(r => r.provider !== 'local'), /Sofie|Janssens|voorbeeld/), []);
+  const agents = sent('agent');
+  assert.deepEqual(agents.map(r => `${agentOf(r)}: ${r.provider}, ${r.body.model}`).sort(), PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`));
+  for (const r of agents) {
+    assert.match(sysOf(r), /Privacy: some values in this conversation are replaced by placeholders/, agentOf(r));
+    assert.equal(r.said, '⟦NAME-1⟧ mails ⟦EMAIL-1⟧, right?', agentOf(r));
+  }
+});
+
+// Save tokens also sends a question up: a hard one, one with a picture, and any question the local model does not answer
+// go to the strongest model it may use. That model writes the reply, but the agents stay on the chat model, so that a
+// discussion never costs more with Save tokens than without it.
+test('a question the router sends to a larger model than the chat model is discussed on the chat model', async () => {
+  const HAIKU = PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`);
+  const onHaiku = async () => {
+    await fresh({ local: true, set: { saveTokens: true, allowed: ['anthropic::claude-haiku-5-5', 'anthropic::claude-sonnet-5'], council: { on: true, rounds: 1 } } });
+    await ui.use('anthropic', 'claude-haiku-5-5');
+  };
+  // a hard question
+  await onHaiku();
+  app.model.script(r => kind(r) === 'router' ? route('claude-sonnet-5', 'a hard question') : panelists(r));
+  await ui.say('Prove that there are infinitely many primes.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), HAIKU);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-sonnet-5']);
+  assert.deepEqual(await steps(), ['Sent to Claude Sonnet 5 | a hard question', ...PANEL.map(who => `${who} | Claude Haiku 5.5 · Anthropic`), 'Final answer | Claude Sonnet 5 · Anthropic']);
+  // a picture, which goes to the strongest model without asking the local model
+  await onHaiku();
+  app.model.script(panelists);
+  await attach('dot.png', 'image/png', PNG);
+  await ui.say('What is in this picture?');
+  await ui.reply(/The final answer\./);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | the message has an image');
+  assert.deepEqual(agentSeats(), HAIKU);
+  // a local model that does not answer
+  await onHaiku();
+  app.model.script(r => kind(r) === 'router' ? { error: { status: 500, message: 'down' } } : panelists(r));
+  await ui.say('What is two plus two?');
+  await ui.reply(/The final answer\./);
+  assert.equal((await steps())[0], 'Sent to Claude Sonnet 5 | the local model did not respond');
+  assert.deepEqual(agentSeats(), HAIKU);
+  // Save tokens allows every model of the chat model's service unless you chose, the largest one among them
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  await ui.sl(() => { const S = window.__sl.S; S.models.anthropic = [...S.models.anthropic, { id: 'claude-opus-5', name: 'Claude Opus 5' }]; delete S.allowed; window.__sl.saveSettings(); });
+  app.model.script(r => kind(r) === 'router' ? route('claude-opus-5', 'a hard question') : panelists(r));
+  await ui.say('Design the data model of a bank.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-opus-5']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-sonnet-5`));
+});
+
+// The name of a model says little of its price on some services: every Gemini model has 'mini' in its name, and on
+// OpenRouter Kimi K3.1 Pro and Claude Opus 5 hold no word of size. So the agents follow the model Save tokens picks only
+// when it costs no more than the chat model, by the prices of Usage & costs (yours, the list's, then the default lines),
+// and by the size its name tells only when a price is not known: then only a smaller model is taken to cost less.
+test('a question the router sends to a model that costs more than the chat model is discussed on the chat model, also on Gemini and OpenRouter', async () => {
+  const pick = model => app.model.script(r => kind(r) === 'router' ? route(model, 'the pick') : panelists(r));
+  const ask = async text => { await ui.say(text); await ui.reply(/The final answer\./); };
+  // Gemini 3.8 Flash as the chat model, every Gemini model allowed: Gemini 4 Hydrogen costs more, 3.5 Flash Lite less
+  const onFlash = async (prices = '') => {
+    await fresh({ local: true, set: { saveTokens: true, prices, keys: { gemini: 'AIza-test' }, council: { on: true, rounds: 1 } } });
+    await ui.sl(async () => { delete window.__sl.S.allowed; window.__sl.saveSettings(); await window.__sl.refreshModels(); });
+    await ui.use('gemini', 'gemini-3.8-flash');
+    await ui.page.click('#newChat'); app.model.requests.length = 0;
+  };
+  await onFlash();
+  assert.match(await councilNote(), FOLLOWS);
+  pick('gemini-4-hydrogen');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(sent('chat').map(r => `${r.provider}, ${r.body.model}`), ['gemini, gemini-4-hydrogen']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-3.8-flash`));
+  assert.deepEqual(await steps(), ['Sent to Gemini 4 Hydrogen | the pick', ...PANEL.map(who => `${who} | Gemini 3.8 Flash · Gemini`), 'Final answer | Gemini 4 Hydrogen · Gemini']);
+  await onFlash();
+  pick('gemini-3.5-flash-lite');
+  await ask('What is the capital of Belgium?');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-3.5-flash-lite`));
+  // with a price of your own for Gemini 4 Hydrogen below that of Gemini 3.8 Flash, the agents follow it there
+  await onFlash('gemini-4-hydrogen = 0.5 / 2');
+  pick('gemini-4-hydrogen');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: gemini, gemini-4-hydrogen`));
+  // OpenRouter: Kimi K3.1 Pro as the chat model, with the models taken from its list
+  const onOpenRouter = async (chat, models) => {
+    await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+    await ui.sl(list => { const S = window.__sl.S; S.keys.openrouter = 'sk-or-test'; S.models.openrouter = list; delete S.allowed; window.__sl.saveSettings(); }, models);
+    await ui.use('openrouter', chat);
+    await ui.page.click('#newChat'); app.model.requests.length = 0;
+  };
+  // by the prices of the list Claude Opus 5 costs more
+  await onOpenRouter('moonshotai/kimi-k3.1-pro', [{ id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', price: [0.253, 8.8] }, { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5', price: [5, 25] }]);
+  pick('anthropic/claude-opus-5');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(sent('chat').map(r => `${r.provider}, ${r.body.model}`), ['openrouter, anthropic/claude-opus-5']);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, moonshotai/kimi-k3.1-pro`));
+  // a chat model whose price no line knows: a model of the same size is not followed, a smaller one is
+  const UNPRICED = [{ id: 'acme/thinker-large', name: 'Thinker Large' }, { id: 'acme/thinker-small', name: 'Thinker Small' }, { id: 'anthropic/claude-opus-5', name: 'Claude Opus 5' }];
+  await onOpenRouter('acme/thinker-large', UNPRICED);
+  pick('anthropic/claude-opus-5');
+  await ask('Design the data model of a bank.');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, acme/thinker-large`));
+  await onOpenRouter('acme/thinker-large', UNPRICED);
+  pick('acme/thinker-small');
+  await ask('What is the capital of Belgium?');
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openrouter, acme/thinker-small`));
+});
+
+// Mix AI services with one service in it mixes nothing (its line says it needs two): an agent without a model of its own
+// answers on the chat model there, and follows the route as it does without the mix. In a mix of two services or more
+// each agent keeps its turn, as + › Multi-agent names it, and the note says nothing about the route.
+test('in a mix of one service the agents follow the route as without the mix, in a mix of two they keep their turns', async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1, mix: true } } });
+  await plus('Multi-agent');
+  assert.equal(await item('Mix AI services').innerText(), 'Mix AI services\nNeeds two services: switch on another one below');
+  assert.equal(await item('Analyst').innerText(), 'Analyst\nChat model: Claude Sonnet 5 · Anthropic');
+  await shut();
+  assert.match(await councilNote(), FOLLOWS);
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the capital of Belgium?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`));
+  assert.deepEqual(await steps(), ['Sent to Claude Haiku 5.5 | a short lookup', ...PANEL.map(who => `${who} | Claude Haiku 5.5 · Anthropic`), 'Final answer | Claude Haiku 5.5 · Anthropic']);
+  // OpenAI in the mix too
+  await fresh({ local: true, set: { saveTokens: true, keys: { openai: 'sk-test-openai' }, council: { on: true, rounds: 1, mix: true } } });
+  await ui.sl(async () => { await window.__sl.refreshModels(); });
+  assert.doesNotMatch(await councilNote(), FOLLOWS);
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'a short lookup') : panelists(r));
+  await ui.say('What is the capital of Belgium?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), ['Analyst: anthropic, claude-sonnet-5', 'Critic: openai, gpt-6-sol', 'Pragmatist: anthropic, claude-sonnet-5']);
+  assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-haiku-5-5']);
+});
+
 test('under the mask a name that the local model would hide is not sent to the cloud by the agents', async () => {
   await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));

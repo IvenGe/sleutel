@@ -4,7 +4,7 @@
 import { I } from '../core/icons.js';
 import { app } from '../core/app.js';
 import { el, uid } from '../core/dom.js';
-import { ALL, keyOfModel, PIDS, PROVIDERS } from '../core/providers.js';
+import { ALL, keyOfModel, PIDS, PROVIDERS, tierOf } from '../core/providers.js';
 import { ready, S } from '../core/settings.js';
 import { current, plainText } from '../core/chats.js';
 import { saveSettings } from '../core/save.js';
@@ -12,10 +12,10 @@ import { blockKind } from '../core/stored-rules.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
 import { ask, explain } from '../chat/api.js';
-import { ownTexts, systemText } from '../chat/system.js';
+import { ownSystem, ownTexts } from '../chat/system.js';
 import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
-import { longPrompt } from '../core/prices.js';
+import { longPrompt, priceOf } from '../core/prices.js';
 import { perStep } from '../core/plan-count.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -136,14 +136,43 @@ function tallied(tally, prov, model, usage) {
 
 /* ---- the discussion ---- */
 // The reply the discussion is for. chat/send.js puts it last in the chat before anything is asked, and notes on it
-// who writes it (provider, model) and whether the local model kept the question on this computer (routed: 'local').
+// who writes it (provider, model) and where Save tokens sent the question (routed: 'local' for this computer, 'cloud'
+// for the cloud model the local model picked).
 const replyOf = chat => { const m = chat && chat.messages[chat.messages.length - 1]; return m && m.role === 'assistant' && m.pending ? m : null; };
 // Where each agent answers in this discussion. When the local model keeps the question on this computer, nothing of
-// it goes to a service on the internet: an agent that would ask one answers with the local model instead.
+// it goes to a service on the internet: an agent that would ask one answers with the local model instead. When it sends
+// the question to a cloud model that costs no more than the chat model (noDearer), often a cheaper one for an easy
+// question, the agents that would answer on the chat model answer on that model too, as the reply is written there
+// ('route'). A dearer one (a hard question, a picture, research, a local model that did not answer) writes the reply
+// only: the agents stay on the chat model, so that Save tokens never makes a discussion cost more. An agent with a model
+// of its own, or on its turn in Mix AI services, keeps that model: you chose it for that agent or that service, and
+// + › Multi-agent names it. One whose service cannot read the conversation (DeepSeek and a picture) keeps the chat model,
+// as in the mix.
 function seatsOf(agents, sendChat, reply) {
-  const here = !!reply && reply.routed === 'local' && !!PROVIDERS[reply.provider] && !!PROVIDERS[reply.provider].onDevice;
-  return agents.map((a, i) => { const s = agentModel(a, i, sendChat); return here && !PROVIDERS[s.prov].onDevice ? { prov: reply.provider, model: reply.model } : s; });
+  const P = reply && PROVIDERS[reply.provider];
+  const here = !!P && reply.routed === 'local' && !!P.onDevice;
+  const cloud = !!P && reply.routed === 'cloud' && !P.onDevice && !!reply.model && canRead(reply.provider, sendChat) && noDearer(reply.provider, reply.model);
+  return agents.map((a, i) => {
+    const s = agentModel(a, i, sendChat);
+    if (here && !PROVIDERS[s.prov].onDevice) return { prov: reply.provider, model: reply.model };
+    return cloud && onChatModel(s, sendChat) ? { prov: reply.provider, model: reply.model, how: 'route' } : s;
+  });
 }
+// Whether model id of service p costs no more than the chat model, to read and to write, by the prices of Usage & costs
+// (core/prices.js priceOf: yours, then the list's, then the default lines), as for a new agent (newAgentModel). A name
+// says little of the price: every Gemini model has 'mini' in its name, and on OpenRouter Kimi K3.1 Pro and Claude Opus 5
+// are of one size by their names (core/providers.js tierOf). Only where a price is not known does the size decide, and
+// then only a smaller model counts as cheaper: one of the same size can cost far more.
+function noDearer(p, id) {
+  const [a, b, h] = priceOf(p, id, S.prices, S.models), [c, d, k] = priceOf(S.provider, S.model, S.prices, S.models);
+  const known = x => x !== 'guess' && x !== 'none';
+  return known(h) && known(k) ? a <= c && b <= d : tierOf(id) < tierOf(S.model);
+}
+// Whether a seat is that of an agent on the chat model, which follows a cloud route (seatsOf): one without a model of its
+// own, also on its turn in a mix of fewer than two services. Such a mix mixes nothing ('Needs two services'), and its turn
+// on the chat model's service is the chat model, as + › Multi-agent says ('Chat model: …'). A turn on another model, or
+// in a mix of two services or more, is the turn the mix gives that agent, and stays.
+const onChatModel = (s, chat) => s.how === 'chat' || (s.how === 'mix' && s.prov === S.provider && s.model === S.model && mixServices(chat).length < 2);
 // Under the privacy mask the local model looks for names before anything leaves this computer. chat/send.js does that
 // when the model that writes the reply is on a service. When that model runs on this computer nothing was looked at,
 // and an agent on a service would send the names of the whole conversation as they are. Then the discussion looks,
@@ -179,7 +208,8 @@ async function hideSaid(chat, heard, seats, reply, more, step, queue, signal) {
 }
 // Why an agent could not answer, without the advice to choose Retry: the discussion went on without it. A model that its
 // service does not have is chosen anew where it was chosen, in + › Multi-agent: the agent's own, or the one of its
-// service in the mix. Only the chat model is picked below the message box.
+// service in the mix. Only the chat model is picked below the message box; an agent on the model Save tokens picked
+// ('route') is told as one on the chat model, as the reply on that model is.
 function whyNot(e, prov, a, how) {
   let why = explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
   const at = how === 'own' ? a.name : how === 'mix' ? svcName(prov) : '';
@@ -199,7 +229,12 @@ export async function runCouncil(chat, sendChat, step, queue, signal) {
   // tokens, and whether an agent sends the conversation to a service that is not on this computer.
   const tally = reply ? (reply.agents = { n: 0, in: 0, out: 0, away: seats.some(s => !PROVIDERS[s.prov].onDevice), by: {} }) : null;
   await hideNames(chat, sendChat, reply, seats, step, queue, signal);
-  const base = systemText(chat, false, ''), said = [];
+  // An agent gets your own instructions, what is remembered, the project's and the skills' (chat/system.js ownSystem),
+  // and none of the hints for files, pictures, code or research: it only talks the question over, and the final answer,
+  // which keeps every hint, is the one that saves files, shows pictures, runs code and searches the web. Every request of
+  // an agent is shorter for it. Under the mask askModel masks all of it, as these are the texts the local model read for
+  // names (ownTexts).
+  const base = ownSystem(chat), said = [];
   try {
     for (let r = 1; r <= rounds; r++) {
       const prev = said.filter(x => x.round === r - 1), heard = [];      // heard[i]: what agent i said in this round
@@ -253,13 +288,37 @@ function setAgents(list, inSettings, focus) {
   dropUndo(); noteKept(saveSettings());
   refreshPart(councilSettings.box).then(() => { const b = focus && document.getElementById(menuId(focus.id)); if (b) b.focus(); });
 }
+// The model a new agent starts on ('<provider>::<model>'): the small model of the chat model's service, found as the
+// name of a chat is asked of it (chat/send.js nameChat), so that a discussion costs less. None ('', no model of its own)
+// with Mix AI services on, where the agent takes its turn in the mix; for a chat model on this computer, which costs
+// nothing; and when the service has no small model or the chat model is that one. From then on it is the agent's own
+// model, as one chosen in its menu: it stays on that service when the chat model moves to another one, and its line in
+// + › Multi-agent names it.
+// The small model is found by its name, and on OpenRouter a name says nothing of the price: of the models taken from
+// its list, one called Flash can cost more than the chat model (Gemini 3.8 Flash reads at over three times the price of
+// Kimi K3.1 Pro). So it is taken only when it costs less to read and no more to write, by the prices of Usage & costs
+// (core/prices.js priceOf: yours, then the list's, then the default lines), as the help under the role promises; not
+// when either price is not known.
+function newAgentModel() {
+  const p = S.provider, P = PROVIDERS[p];
+  if (mixOn() || !P || P.onDevice || !ready(p)) return '';
+  const small = modelList(p).find(m => P.small.test(m.id));
+  if (!small || small.id === S.model) return '';
+  const [sIn, sOut, sHow] = priceOf(p, small.id, S.prices, S.models), [cIn, cOut, cHow] = priceOf(p, S.model, S.prices, S.models);
+  const known = h => h !== 'guess' && h !== 'none';
+  return known(sHow) && known(cHow) && sIn < cIn && sOut <= cOut ? keyOfModel(p, small.id) : '';
+}
 function editAgent(a, inSettings = false) {
+  // A new agent gets its model as the editor opens, so that the help under its role names the model it is saved with.
+  const model = a ? '' : newAgentModel(), seat = model ? ownSeat({ model }) : null;
+  const help = `Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.${seat
+    ? ` A new agent answers on ${modelName(seat.p, seat.id)}, the small model of ${svcName(seat.p)}, so that a discussion costs less: choose another model in its menu.` : ''}`;
   openEditor({ title: a ? 'Edit agent' : 'New agent', saveLabel: a ? 'Save agent' : 'Add agent', values: a || {},
     fields: [{ id: 'name', label: 'Name', placeholder: 'For example: Security expert' },
-      { id: 'role', label: 'How this agent thinks', type: 'textarea', placeholder: 'For example: Look at every answer from the point of view of security and privacy.', help: 'Each agent gets the whole conversation plus this role, and in later rounds also what the other agents said.' }],
+      { id: 'role', label: 'How this agent thinks', type: 'textarea', placeholder: 'For example: Look at every answer from the point of view of security and privacy.', help }],
     onSave: v => {
       if (!v.name) return 'Give the agent a name.'; if (!v.role) return 'Describe how this agent should think.';
-      setAgents(a ? S.council.agents.map(x => sameAgent(a)(x) ? { ...x, ...v } : x) : [...S.council.agents, { id: uid(), model: '', ...v }], inSettings);
+      setAgents(a ? S.council.agents.map(x => sameAgent(a)(x) ? { ...x, ...v } : x) : [...S.council.agents, { id: uid(), model, ...v }], inSettings);
       toast('Agent saved');
     } });
 }
@@ -280,7 +339,9 @@ function seatLine(a, i, chat) {
   return `${s.how === 'own' ? '' : same ? 'Chat model: ' : 'Mixed: '}${modelName(s.prov, s.model)} · ${placeOf(s.prov)}${free(s.prov)}`;
 }
 function mixLine(svcs) {
-  if (S.mask.on) return 'Paused while Privacy mask is on: every agent uses your chat model';
+  // An agent with a model of its own keeps it under the mask, as a new agent does with its small model (newAgentModel),
+  // also once the chat model is on another service: its line above names where it answers.
+  if (S.mask.on) return 'Paused while Privacy mask is on: an agent without a model of its own uses your chat model';
   if (svcs.length > 1) return `Agents take turns on ${svcs.map(svcName).join(', ')}`;
   return mixOrder().filter(p => ready(p) && modelList(p).length).length > 1 ? 'Needs two services: switch on another one below'
     : 'Needs two services: add a key, connect a local model or add an AI by its address';
@@ -300,6 +361,10 @@ export function openCouncilMenu(at) {
   const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
   // With Work plan on, the note says what a plan of 10 steps asks with the agents that take part: at most MAX_AGENTS, as
   // runCouncil and the line of the plan count them. It says so while Multi-agent is off too, for when it is switched on.
+  // With Save tokens on it says that an agent without a model of its own follows the model the local model picks, unless
+  // that costs more than the chat model (seatsOf, noDearer); not in a mix of two services or more, where such an agent
+  // takes its turn in the mix instead.
+  const follows = S.saveTokens && onChatModel(agentModel({ model: '' }, 0, chat), chat);
   subMenu([
     { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); openCouncilMenu(); } },
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, menu: true, run: openRoundsMenu },
@@ -311,7 +376,7 @@ export function openCouncilMenu(at) {
     ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''}${follows ? ' With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model.' : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
