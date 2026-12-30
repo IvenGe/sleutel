@@ -440,7 +440,7 @@ test('a browser without the Custom Highlight API marks the message of the curren
   } finally { await old.close(); }
 });
 
-test('on a phone the bar is under the title, its buttons 40 px high, and a result opens at the match without the keyboard', async () => {
+test('on a phone the bar is under the title, its buttons 40 px high, a result opens at the match without the keyboard, also after Close, and Ctrl+F puts the list away', async () => {
   const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
   try {
     const p = phone.page;
@@ -469,10 +469,99 @@ test('on a phone the bar is under the title, its buttons 40 px high, and a resul
     const s = await state('sloe', p);
     assert.deepEqual([s.open, s.at, s.focus], [true, 30, false]);
     assert.equal(await p.evaluate(() => document.getElementById('app').classList.contains('side-closed')), true);
-    assert.equal(await p.evaluate(() => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName); }), false, 'no keyboard');
+    const typing = () => p.evaluate(() => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName) ? a.id || a.className : null; });
+    assert.equal(await typing(), null, 'no keyboard');
     await inView('sloe', p);
+    // Next and Close leave the keyboard down too: the message box that opening the chat focused does not get the focus.
+    await p.locator('.find-bar button[aria-label="Next match"]').tap();
+    assert.equal(await typing(), null, 'no keyboard after Next');
+    await p.locator('.find-bar button[aria-label="Close find"]').tap();
+    assert.equal((await state('sloe', p)).open, false);
+    assert.equal(await typing(), null, 'no keyboard after Close');
+    // Ctrl+F (a keyboard on a tablet) while the list lies over the chat: the list goes, so that the box of Find is seen.
+    await p.tap('#openSide'); await p.waitForFunction(() => !document.getElementById('app').classList.contains('side-closed'));
+    await p.focus('#search'); await p.keyboard.press('Control+f');
+    const seen = await p.evaluate(() => {
+      const f = document.querySelector('.find-bar input'), r = f.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { side: !document.getElementById('app').classList.contains('side-closed'), focus: document.activeElement === f, covered: top !== f ? (top && (top.id || top.className)) : null };
+    });
+    assert.deepEqual(seen, { side: false, focus: true, covered: null });
+    await p.keyboard.press('Escape');
     assert.deepEqual(phone.errors, []);
   } finally { await phone.close(); }
+});
+
+test('Ctrl+F in the canvas is the browser’s own find, which looks there', async () => {
+  const id = await fresh('walnut');
+  await ui.sl(id => {
+    const sl = window.__sl, c = sl.chats.find(x => x.id === id);
+    c.canvas = { title: 'Orchard plan', kind: 'doc', lang: '', file: '', open: true, vi: 0, versions: [{ text: 'Plant an apple by the gate.', at: Date.now(), note: 'Start' }] };
+    sl.saveChats(); sl.renderAll();
+  }, id);
+  try {
+    await page.waitForSelector('#canvas:not([hidden])');
+    if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
+    await page.focus('#cvText'); await watchKeys();
+    await page.keyboard.press('Control+f');
+    assert.deepEqual(await keys(), [false], 'left to the browser');
+    assert.equal((await state()).open, false);
+    assert.equal(await focused(), 'cvText');
+    // From the conversation beside it, Ctrl+F is Find in chat.
+    await page.focus('#input'); await page.keyboard.press('Control+f');
+    assert.deepEqual(await keys(), [true]);
+    assert.equal((await state()).open, true);
+    await page.keyboard.press('Escape');
+  } finally {
+    await ui.sl(id => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); delete c.canvas; sl.saveChats(); sl.renderAll(); }, id);
+  }
+});
+
+test('Esc gives the focus back to the same row of the list, or button of a message, drawn anew while Find was open', async () => {
+  const id = await fresh('cherry'), row = `#chatList .chat-link[data-key="chat:${id}"]`;
+  await page.focus(row); await page.evaluate(row => { document.querySelector(row).__before = true; }, row);
+  await page.keyboard.press('Control+f'); await page.keyboard.type('apple'); await until('marks', async () => (await state()).all === 10);
+  await renderAll();
+  assert.equal(await page.evaluate(row => !document.querySelector(row).__before, row), true, 'the row was drawn anew');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'chat:' + id);
+  // The Delete of a message, which a full draw makes anew: the one with its id has the focus back.
+  await page.focus(`#msgdel-${id}-2`);
+  await page.keyboard.press('Control+f'); await until('marks', async () => (await state()).all === 10);
+  await fullDraw();
+  await page.keyboard.press('Escape');
+  assert.equal(await focused(), `msgdel-${id}-2`);
+});
+
+test('on a Mac ⌘F opens Find and ⌘G goes on, while Ctrl+F and Ctrl+G stay the text field’s own', async () => {
+  const mac = await open(app, { viewport: { width: 1280, height: 860 } });
+  try {
+    const p = mac.page;
+    await mac.ctx.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true }); });
+    await mac.reload();
+    assert.equal(await p.evaluate(() => navigator.platform), 'MacIntel');
+    await mac.sl(messages => { const sl = window.__sl, at = Date.now(), id = 'fcmac' + at.toString(36); sl.chats.push({ id, title: 'Mac orchard', titled: true, createdAt: at, updatedAt: at, messages }); sl.saveChats(); sl.openChat(id); }, orchard('pecan'));
+    await sleep(800); await toTop(p);
+    await p.evaluate(() => { window.__k = []; window.addEventListener('keydown', e => { if (/^[fg]$/i.test(e.key)) window.__k.push(e.defaultPrevented); }); });
+    const taken = () => p.evaluate(() => window.__k.splice(0));
+    await p.focus('#input'); await p.keyboard.press('Control+f');
+    assert.deepEqual(await taken(), [false], 'Ctrl+F moves the cursor of the field, as on every Mac');
+    assert.equal((await state('apple', p)).open, false);
+    // ⌃⌘F is the full screen of a Mac.
+    await p.keyboard.press('Control+Meta+f');
+    assert.deepEqual(await taken(), [false]);
+    assert.equal((await state('apple', p)).open, false);
+    await p.keyboard.press('Meta+f');
+    assert.deepEqual(await taken(), [true]);
+    assert.deepEqual([(await state('apple', p)).open, (await state('apple', p)).focus], [true, true]);
+    await p.keyboard.type('apple'); await counted('1 of 10', p);
+    await p.keyboard.press('Meta+g'); await counted('2 of 10', p);
+    await p.keyboard.press('Control+g');
+    assert.equal((await state('apple', p)).count, '2 of 10');
+    await p.keyboard.press('Meta+Shift+G'); await counted('1 of 10', p);
+    assert.deepEqual(await taken(), [true, false, true]);
+    await p.keyboard.press('Escape');
+    assert.deepEqual(mac.errors, []);
+  } finally { await mac.close(); }
 });
 
 test('the page logged no errors', () => {

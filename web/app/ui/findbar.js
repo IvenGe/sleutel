@@ -10,6 +10,7 @@ import { closeMenu, menuEl } from './menu.js';
 import { hitsIn, parseQuery } from './find.js';
 import { SEARCH_MS } from './sidebar.js';
 import { openChat } from './navigation.js';
+import { setSide } from './theme.js';
 
 // ui/thread.js imports this module, and ui/sidebar.js and ui/navigation.js import that one: in such a ring nothing of
 // the ring may be read while the modules load, so what comes from ui/ is read only inside the functions below. The
@@ -237,7 +238,9 @@ export function openFind(text, { from = '' } = {}) {
   // The same words again (Ctrl+F while Find is open) keep the current match; a result of the list starts at the top.
   const again = !list && !!shown && termsOf(q).join('\u0000') === shown.terms.join('\u0000');
   if (!shown) shown = { chat: c.id, q: '', terms: [], matches: [], now: -1, back: null, toFirst: false };
-  if (back) shown.back = back;
+  // A result of the list on a phone gives the focus to nothing, and Close to nothing either: the message box, where
+  // opening the chat put the focus, would bring the keyboard up.
+  if (list && isSmall()) shown.back = null; else if (back) shown.back = back;
   clearTimeout(wait); wait = 0;
   field.value = q;
   if (again) { shown.q = q; keepWords(); if (stale()) refresh(); }
@@ -257,12 +260,16 @@ export function openFind(text, { from = '' } = {}) {
 }
 // Ctrl+F (ui/shortcuts.js): Find opens, or takes the focus back to its box, in a chat with messages. A selection in the
 // conversation of one line and at most 100 characters is what it looks for. A second Ctrl+F in the box is the browser's
-// own find, as is Ctrl+F where there is no chat to look in: false, and the key goes on to the browser.
+// own find, as is Ctrl+F where there is no chat to look in, and in the canvas, a text of its own beside the chat that
+// Find does not look in: false, and the key goes on to the browser. In a narrow window the list of chats lies over the
+// chat: it goes first, as when a chat is picked in it, so that the box of Find is seen.
 export function findHere() {
-  const c = current();
+  const c = current(), a = document.activeElement;
   if (!c || !c.messages.length || $('thread').dataset.chat !== c.id) return false;
-  if (field && document.activeElement === field && findOpen()) return false;
+  if (field && a === field && findOpen()) return false;
+  if (a && a.closest && a.closest('#canvas')) return false;
   if (menuEl) closeMenu();
+  if (isSmall() && !$('app').classList.contains('side-closed')) setSide(true);
   return openFind(picked(), { from: 'keys' });
 }
 function picked() {
@@ -287,13 +294,23 @@ export function findStep(dir) {
 // computer), as when the title goes from under it (ui/thread.js paintTop).
 export function closeFind(back = true) {
   if (!shown) return;
-  const was = shown.back, had = !!bar && bar.contains(document.activeElement);
+  const was = standIn(shown.back), had = !!bar && bar.contains(document.activeElement);
   clearTimeout(wait); wait = 0;
   shown = null; memo = new WeakMap();
   paint(); bar.hidden = true; count.textContent = ''; said.textContent = '';
   if (!back && !had) return;
-  const to = back && was && was.isConnected && was.getClientRects().length && !was.closest('[inert]') ? was : !isSmall() ? $('input') : null;
+  const to = back && was && seen(was) ? was : !isSmall() ? $('input') : null;
   if (to) to.focus({ preventScroll: true });
+}
+const seen = n => n.getClientRects().length > 0 && !n.closest('[inert]');
+// What had the focus may have been drawn anew while Find was open (a row of the list after news of a sync or the end of
+// a reply, a button of a message drawn whole): the one with its data-key, or its id, stands in for it, as in ui/menu.js
+// and ui/sidebar.js.
+function standIn(n) {
+  if (!n || n.isConnected) return n;
+  const key = n.dataset && n.dataset.key;
+  if (key) return [...document.querySelectorAll('[data-key]')].find(x => x.dataset.key === key && seen(x)) || null;
+  return n.id ? document.getElementById(n.id) : null;
 }
 // After every draw of the conversation (ui/thread.js renderThread): while Find is open in the chat shown, its matches
 // are made again from the page, the current one found again, and the count follows. A chat that is no longer shown
