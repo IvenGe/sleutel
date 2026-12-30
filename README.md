@@ -1180,8 +1180,9 @@ node --test test/arch.test.js test/unit/*.test.js
 
 checks the layers of the page (see [The code](#the-code)) and the modules of the page that need no browser: the
 request formats, merging what two devices changed, encryption, search in a chat. `test/unit/secret-shapes.test.js`
-reads every tracked file and fails on a literal shaped like a real key or token (of Anthropic, GitHub, GitLab, Slack
-or AWS, a PEM key header, a JWT), so a test puts its made-up values together at run time.
+reads every tracked file, and every new one not yet added that git does not ignore, and fails on a literal shaped
+like a real key or token (of Anthropic, GitHub, GitLab, Slack or AWS, a PEM key header, a JWT), also right after an
+escape such as `\n` or `%3D`, so a test puts its made-up values together at run time.
 
 ```bash
 node --test "test/unit/sync-sim/**/*.test.mjs"

@@ -1,10 +1,11 @@
 'use strict';
 // No file of the repository holds a literal shaped like a real secret.
 //   node --test test/unit/secret-shapes.test.js
-// Every tracked file (git ls-files, without node_modules) is read as text and searched, line by line, for the shapes of
-// real keys and tokens. A binary is skipped the way git decides it: a NUL byte in its first 8000 bytes. A made-up value
-// that a test needs is put together at run time (['sk', 'ant', 'own'].join('-')), so that neither this test nor the
-// privacy scan of a diff finds it; in a JSON file one character of it is written as an escape ("\u002e").
+// Every tracked file (git ls-files, without node_modules), and every new one that is not ignored yet, is read as text and
+// searched, line by line, for the shapes of real keys and tokens. A binary is skipped the way git decides it: a NUL byte
+// in its first 8000 bytes. A made-up value that a test needs is put together at run time (['sk', 'ant', 'own'].join('-')),
+// so that neither this test nor the privacy scan of a diff finds it; in a JSON file one character of it is written as an
+// escape ("\u002e").
 // How a literal of a key is told apart from a pattern that recognizes keys, or from a placeholder: a shape matches only
 // where the key characters themselves (letters, digits, _ and -) follow the prefix. A regular expression has a class or
 // a group in that place ('-[A-Za-z0-9_-]{93}AA', '(admin01|api01|oat01)'), a placeholder has dots or an ellipsis
@@ -18,16 +19,19 @@ const ROOT = path.join(__dirname, '..', '..');
 const j = (...parts) => parts.join('');
 const KEY = '[A-Za-z0-9_-]';
 
-// [what it is, its shape]. The look-behind keeps a prefix that is the end of a longer word from counting.
+// [what it is, its shape]. START keeps a prefix that is the end of a longer word from counting, and still counts one right
+// after an escape that ends in a letter or a digit: \n, \r or \t in a string, or a %-escape of an address (%3D for =). A
+// dash before it counts as a start too (<!--, a key glued to the comment that holds it).
+const START = '(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt])|(?<=%[0-9A-Fa-f]{2}))';
 const SHAPES = [
-  ['an Anthropic key', new RegExp(`(?<![A-Za-z0-9_-])${j('sk-', 'ant-')}[a-z]+[0-9]{2}-${KEY}{20,}`)],         // key kind (api03, admin01, oat01), then 20 or more
-  ['a GitHub token', new RegExp(`(?<![A-Za-z0-9_])${j('g', 'h')}[pousr]_[A-Za-z0-9]{36,}`)],                    // p and o, and the other kinds clients/protocol/redact.json hides
-  ['a fine-grained GitHub token', new RegExp(`(?<![A-Za-z0-9_])${j('github', '_pat_')}[A-Za-z0-9_]{22,}`)],
-  ['a GitLab token', new RegExp(`(?<![A-Za-z0-9_-])${j('gl', 'pat-')}${KEY}{20,}`)],
-  ['a Slack token', new RegExp(`(?<![A-Za-z0-9_-])${j('xo', 'x')}[bp]-[0-9]{6,}-[A-Za-z0-9-]{6,}`)],
-  ['an AWS access key', new RegExp(`(?<![A-Z0-9])${j('AK', 'IA')}[0-9A-Z]{16}(?![0-9A-Z])`)],
+  ['an Anthropic key', new RegExp(`${START}${j('sk-', 'ant-')}[a-z]+[0-9]{2}-${KEY}{20,}`)],         // key kind (api03, admin01, oat01), then 20 or more
+  ['a GitHub token', new RegExp(`${START}${j('g', 'h')}[pousr]_[A-Za-z0-9]{36,}`)],                    // p and o, and the other kinds clients/protocol/redact.json hides
+  ['a fine-grained GitHub token', new RegExp(`${START}${j('github', '_pat_')}[A-Za-z0-9_]{22,}`)],
+  ['a GitLab token', new RegExp(`${START}${j('gl', 'pat-')}${KEY}{20,}`)],
+  ['a Slack token', new RegExp(`${START}${j('xo', 'x')}[bp]-[0-9]{6,}-[A-Za-z0-9-]{6,}`)],
+  ['an AWS access key', new RegExp(`(?:(?<![A-Z0-9])|(?<=%[0-9A-F]{2}))${j('AK', 'IA')}[0-9A-Z]{16}(?![0-9A-Z])`)],
   ['the PEM header of a secret key', new RegExp(`-----BEGIN (?:[A-Z0-9]+ )*${j('PRIVATE', ' KEY')}(?: BLOCK)?-----`)],
-  ['a JWT', new RegExp(`(?<![A-Za-z0-9_-])eyJ${KEY}{7,}\\.${KEY}{10,}\\.${KEY}{10,}`)],                         // three parts of 10 or more
+  ['a JWT', new RegExp(`${START}eyJ${KEY}{7,}\\.${KEY}{10,}\\.${KEY}{10,}`)],                         // three parts of 10 or more
 ];
 
 // What is found in the files, as 'file:line: what (the first 10 characters…)'; never the whole value, which may be real.
@@ -46,9 +50,12 @@ function scan(root, files) {
   return found;
 }
 
-function tracked() {
-  try { return execFileSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\0').filter(Boolean); }
-  catch { return null; }
+// The files git keeps, and the new ones not ignored (not added yet: a check before the commit finds them). null without a
+// .git (a copy of the files); a .git that git cannot read throws git's own words.
+function tracked(root = ROOT) {
+  if (!fs.existsSync(path.join(root, '.git'))) return null;
+  return execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'pipe'] })
+    .split('\0').filter(Boolean);
 }
 
 test('no tracked file holds a literal shaped like a real key or token', (t) => {
@@ -77,6 +84,15 @@ test('a made-up value of each shape is found in a file, with its line, and a bin
       j('-----BEGIN ', 'OPENSSH ', 'PRIVATE', ' KEY-----'),
       j('-----BEGIN ', 'PRIVATE', ' KEY-----'),
       'Authorization: Bearer ' + ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJtYWRlLXVwIn0', 'made-up-signature_0123'].join('.'),
+      // Right after an escape that ends in a letter or a digit (\n, \t in a string, %3D in an address), or glued to the
+      // start of an HTML comment: the key is still a key.
+      'const keys = "X=1\\n' + ['sk', 'ant', 'api03', x('Q', 24)].join('-') + '";',
+      'key:\\t' + ['sk', 'ant', 'oat01', x('r', 24)].join('-'),
+      '{"token\\n' + j('gh', 'p_') + x('a1B2', 9) + '"}',
+      '{"auth\\n' + ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJtYWRlLXVwIn0', 'made-up-signature_0123'].join('.') + '"}',
+      'GET /ask?k%3D' + ['sk', 'ant', 'api03', x('Q', 24)].join('-'),
+      'GET /ask?id%3D' + j('AK', 'IA') + 'IOSFODNN7MADEUP0',
+      '<!--' + ['sk', 'ant', 'api03', x('Q', 24)].join('-') + '-->',
       'nothing on this line',
     ];
     fs.writeFileSync(path.join(dir, 'made-up.txt'), made.join('\n') + '\n');
@@ -94,6 +110,13 @@ test('a made-up value of each shape is found in a file, with its line, and a bin
       'made-up.txt:10: the PEM header of a secret key (-----BEGIN…)',
       'made-up.txt:11: the PEM header of a secret key (-----BEGIN…)',
       'made-up.txt:12: a JWT (eyJhbGciOi…)',
+      `made-up.txt:13: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`,
+      `made-up.txt:14: an Anthropic key (${j('sk-', 'ant-', 'oat')}…)`,
+      `made-up.txt:15: a GitHub token (${j('gh', 'p_')}a1B2a1…)`,
+      'made-up.txt:16: a JWT (eyJhbGciOi…)',
+      `made-up.txt:17: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`,
+      `made-up.txt:18: an AWS access key (${j('AK', 'IA')}IOSFOD…)`,
+      `made-up.txt:19: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`,
     ]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -120,4 +143,27 @@ test('the patterns that recognize keys, placeholders and too short values are no
   const files = ['web/app/features/vault-formats.js', 'README.md', 'clients/protocol/redact.json', 'clients/protocol/vectors/redact.json'];
   for (const f of files) assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /sk-|PRIVATE|eyJ/, f + ' holds something that looks like a key at first sight');
   assert.deepEqual(scan(ROOT, files), []);
+});
+
+// The list holds what git keeps and what is new and not ignored yet: a file that holds a key and has not been through git
+// add is found before it is committed (a check run before the commit), and .env or node_modules/ stay out. Without a .git
+// there is no list (a copy of the files: the test is skipped); a .git that git cannot read (another owner, a broken link)
+// fails with git's own words, never a skip that a planted key would pass.
+test('the list of files holds new files not added yet, never ignored ones, and a checkout git cannot read fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-git-')), bare = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shapes-none-'));
+  try {
+    const git = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'pipe' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'own.env\nnode_modules/\n');
+    fs.writeFileSync(path.join(dir, 'kept.txt'), 'kept\n');
+    git('add', '.gitignore', 'kept.txt');
+    fs.writeFileSync(path.join(dir, 'new.test.js'), 'const key = "' + ['sk', 'ant', 'api03', 'Q'.repeat(24)].join('-') + '";\n');
+    fs.writeFileSync(path.join(dir, 'own.env'), 'ignored\n');
+    fs.mkdirSync(path.join(dir, 'node_modules')); fs.writeFileSync(path.join(dir, 'node_modules', 'x.js'), 'ignored\n');
+    assert.deepEqual(tracked(dir).sort(), ['.gitignore', 'kept.txt', 'new.test.js']);
+    assert.deepEqual(scan(dir, tracked(dir)), [`new.test.js:1: an Anthropic key (${j('sk-', 'ant-', 'api')}…)`]);
+    assert.equal(tracked(bare), null, 'no .git: no list');
+    fs.writeFileSync(path.join(bare, '.git'), 'gitdir: ' + path.join(bare, 'nowhere') + '\n');
+    assert.throws(() => tracked(bare), /not a git repository/);
+  } finally { for (const d of [dir, bare]) fs.rmSync(d, { recursive: true, force: true }); }
 });
