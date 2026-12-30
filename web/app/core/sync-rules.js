@@ -723,6 +723,7 @@ function schemaOf(rows, strip = p => p) {
 const SETTINGS_ROWS = [
   ['sideClosed', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
   ['toolsetOk', 'device'],                                    // the Claude models this browser saw refuse the computer toolset (paired/actions.js)
+  ['pairedTold', 'device'],                                   // the paired devices this browser said once what is kept of their use (sandbox/tool.js)
   ['_unconfirmed', 'device'],                                 // addresses this device took that nothing vouched for (unconfirmedOf)
   // The lists of models a device fetched from each service are its own; OpenRouter's (core/providers.js: catalog) holds
   // the models the person took from its catalog, which refreshModels never asks for: a pick, which syncs.

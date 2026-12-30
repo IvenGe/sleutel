@@ -81,6 +81,10 @@ export function menuLine(d, { pausedAll = false, at = t => String(t), until } = 
 
 // What the privacy mask cannot promise on a paired device (design 5.2), in its note for a chat with a device: the
 // command reaches the device with the real values, and what comes back is masked only where it is plain text.
+// What is kept of a device's use (design device-control 5.1): the last line of the pairing dialog (paired/pair.js), and
+// the toast of the first use of each device in this browser (sandbox/tool.js toldKept).
+export const KEPT = 'What commands print is kept in the chat, like any reply; screenshots are not kept. Turn on encryption (Settings › Security) to keep chats unreadable '
+  + 'on the server.';
 export const MASK_DEVICE_NOTE = 'On your own device a command can read your files. The privacy mask hides the names it knows in what comes back as plain text; '
   + 'it cannot hide them in pictures or in text that a command scrambles. Keep commands on Ask every time when you use the mask.';
 

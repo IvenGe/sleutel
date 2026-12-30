@@ -26,7 +26,7 @@ import { batchesOf, capText, clearingFor, clearingRefused, describe, isScreenCal
 import { saveSettings } from '../core/save.js';
 import { pictureFits, seesPictures } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
-import { atText, untilText } from '../paired/words.js';
+import { atText, KEPT, untilText } from '../paired/words.js';
 import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 import { ALLOW_MAX, allowing, DAY, heldIn, keptAs, keptFor, lastsUntilRemoved, prefixRefusal, proposedPrefix, startsWithPrefix, warnText } from './allow.js';
@@ -993,6 +993,15 @@ const noAnswers = (msg, key) => (NO_ANSWER.get(msg) || new Map()).get(key) || 0;
 const noAnswer = (msg, key) => { if (!NO_ANSWER.has(msg)) NO_ANSWER.set(msg, new Map()); NO_ANSWER.get(msg).set(key, noAnswers(msg, key) + 1); };
 // The shell a device's commands run in, as the device risk list reads it (paired/risk.js); its system's when it said none.
 const shellOf = d => (d.report && typeof d.report.shell === 'string' && d.report.shell) || (d.os === 'windows' ? 'powershell' : d.os ? 'bash' : '');
+// The first job of the model for a device in this browser says once what is kept of it (design 5.1), in the words of
+// the pairing dialog: a device paired in another browser, or before this page said so, hears it too. The flag is this
+// browser's own (S.pairedTold, a 'device' row of core/sync-rules.js): another browser says it once as well.
+function toldKept(d) {
+  if (!S.pairedTold || typeof S.pairedTold !== 'object' || Array.isArray(S.pairedTold)) S.pairedTold = {};
+  if (S.pairedTold[d.id]) return;
+  S.pairedTold[d.id] = 1; saveSettings();
+  toast(KEPT);
+}
 async function onDevice(chat, prov, c, signal, queue, msg, at) {
   const st = c.st || {}, { key, offer } = at, i = offer.keys.indexOf(key), called = offer.names[i], named = offer.shown[i];
   // The command as the step shows it and as it runs: on the user's own device with the real values put back, as its
@@ -1041,6 +1050,7 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
     if (asks) Object.assign(st, { label: `Waiting for your OK on “${named}”`, deviceAsks: true }); else { delete st.label; delete st.deviceAsks; }
     queue();
   };
+  toldKept(d);
   try {
     // The job says what the chat has read from outside this device (§2.6), so that the device asks under a standing grant.
     r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: tainted(chat, key), job }, signal, onState);
@@ -1182,6 +1192,7 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     for (const k of send) { if (asks) Object.assign(sts[k], { label: `Waiting for your OK on “${named}”`, deviceAsks: true }); else { sts[k].label = `Using the screen of “${named}”`; delete sts[k].deviceAsks; } }
     queue();
   };
+  toldKept(d);
   try {
     r = await actOnDevice(d, { chat: { id: chat.id, title: chat.private ? '' : chat.title || '', private: !!chat.private }, from: 'model', to: service, tainted: tainted(chat, key), job }, signal, onState);
   } catch (e) {

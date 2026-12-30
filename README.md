@@ -973,7 +973,8 @@ as its terms say, and the page never answers that question (`web/app/paired/`, `
 - Each step says what was done (`Clicked on “Laptop”`, `at 412, 300`; for typing only how many characters). **A
   screenshot is shown in its step while the page is open** and never kept: after a reload the step says
   `Looked at the screen of “Laptop” (1456×819); the picture was not kept.`, and nothing of it is in the stored chat,
-  the sync or a backup.
+  the sync or a backup. The first time the model uses a device in a browser, a notice says so once, in the words of
+  the pairing dialog's last line (what commands print is kept in the chat, screenshots are not).
 - **Under the privacy mask every screenshot waits** under its step: **Send**, **Don't send** (the model is told the
   user chose not to send pictures of their screen), or **Send all screenshots of this reply**. The mask cannot read a
   picture.

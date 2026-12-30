@@ -459,4 +459,26 @@ test('the page asks on top: Before every command and action asks once for the ac
   assert.deepEqual(laptop.jobs.slice(-1)[0].tainted, ['sandbox']);
 });
 
+// What leaves the device and what is kept of it (design 5.1): the first use of a device in this browser says it once,
+// in the words of the pairing dialog, and a flag of this browser (S.pairedTold, a 'device' row of the sync rules) keeps
+// it from saying it again.
+test('the first use of a device in this browser says once what is kept of it', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.pairedTold = {}; sl.saveSettings(); });
+  const shown = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? t.textContent : ''; });
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  rounds([{ tools: [member('screenshot')] }, { text: 'Seen.' }]);
+  await say('look');
+  await page.waitForFunction(() => /screenshots are not kept/.test(document.getElementById('toast').textContent), null, { timeout: 15000, polling: 50 });
+  assert.equal(await shown(), 'What commands print is kept in the chat, like any reply; screenshots are not kept. Turn on encryption (Settings › Security) to keep chats unreadable on the server.');
+  await ended();
+  assert.deepEqual(Object.keys(await ui.sl(() => window.__sl.S.pairedTold)), [laptop.id]);
+  // Once: the next use of that device says nothing, also in another chat.
+  await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+  await newChat([laptop.id]);
+  rounds([{ tools: [{ name: 'run_command', input: { command: 'ls', timeout_seconds: 60 } }] }, { text: 'Listed.' }]);
+  await ask('list it');
+  assert.equal(await shown(), '');
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
