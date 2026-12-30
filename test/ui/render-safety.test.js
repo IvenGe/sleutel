@@ -109,7 +109,7 @@ test('a picture in a reply is fetched only after a click on Load picture from <h
   assert.deepEqual(seen.slice(from).filter(r => /leak-/.test(r.url)), [], 'the other pictures still wait');
 
   const again = seen.length;
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   await loaded();
   assert.deepEqual(await prose(p => [...p.querySelectorAll('img[src]')].map(i => i.alt)), ['remote cat'], 'a redraw shows the picture without a click');
   assert.equal(await prose(p => [...p.querySelectorAll('button')].filter(b => /pictures\.example\.org/.test(b.textContent)).length), 0);
@@ -212,7 +212,7 @@ test('a picture drawn again while it loads is shown once it comes, from one requ
     await reply.getByRole('button', { name: /Load picture from late\.example\.org/ }).last().click();
     const busy = () => prose(p => [...p.querySelectorAll('button.pic-load')].map(b => b.getAttribute('aria-busy')));
     assert.deepEqual(await busy(), ['true', 'true', 'true'], 'both buttons of the address wait for it, and the third for its own');
-    await ui.sl(() => window.__sl.renderAll());
+    await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
     assert.deepEqual(await busy(), ['true', 'true', 'true'], 'drawn again, they still wait');
     release();
     await page.waitForFunction(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(); return p && p.querySelectorAll('img[src^="blob:"]').length === 2 && [...p.querySelectorAll('a')].some(a => a.textContent === 'Open picture'); });

@@ -94,7 +94,7 @@ test('the Python frame has allow-scripts and not allow-same-origin', async () =>
   assert.equal((await result(0)).out.trim(), 'first');
   const loads = py.loads;
   await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   await run(1);
   assert.equal((await result(1)).out.trim(), 'again');
   assert.deepEqual((await frames()).map(f => f.old), [true], 'the same frame ran it');
@@ -228,7 +228,7 @@ test('a stored result is shown after a redraw, a chat switch and a reload', asyn
   await run(0);
   assert.equal((await result(0)).out, 'kept\n');
   const want = { hidden: false, status: '', out: 'kept\n', meta: 'Ran in your browser' };
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.deepEqual(await shown(0), want, 'drawn again');
   await ui.sl(() => window.__sl.newChat());
   await ui.sl(id => window.__sl.openChat(id), id);
@@ -274,13 +274,13 @@ test('the same block in two replies: the run shows under both while it goes, and
     sl.saveChats(); sl.openChat(id); return id; }, block);
   await page.waitForFunction(t => document.querySelectorAll(`#thread button[title="${t}"]`).length === 2, RUN);
   await run(0); await status(0, 'Running…'); await status(1, 'Running…');
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   await status(0, 'Running…'); await status(1, 'Running…');
   await page.waitForFunction(id => !!window.__sl.chats.find(c => c.id === id).messages[1].runs, id, { timeout: 15000 });
   const kept = { hidden: false, status: '', out: 'ran\n', meta: 'Ran in your browser' }, none = { hidden: true, status: '', out: '', meta: '' };
   assert.deepEqual([await shown(0), await shown(1)], [kept, none], 'the result is under the first reply, and nothing runs any more');
   assert.deepEqual(await ui.sl(id => window.__sl.chats.find(c => c.id === id).messages.map(m => Object.keys(m.runs || {}).length), id), [0, 1, 0, 0]);
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.deepEqual([await shown(0), await shown(1)], [kept, none], 'and so after a redraw');
   // A reply that holds the code twice shows its result under both.
   await put(ui, 'print("twice")', 'print("twice")'); await run(0);

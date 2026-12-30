@@ -239,11 +239,12 @@ test('an error note\'s button opens the field it names', async () => {
     await onChoose();
     assert.deepEqual(await state(), ['menu', 'false']);
     // A line of that menu that opens Settings gives the focus back to it as well. Settings can draw the conversation
-    // anew while it is open (after a sync), and then the model button takes the focus, as after Esc.
+    // anew while it is open (a newer copy of the chat from a sync is drawn whole: renderThread()), and then the model
+    // button takes the focus, as after Esc.
     await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
     await line('Add an OpenAI key').click();
     await focusOn('key-openai');
-    await ui.sl(() => window.__sl.renderAll());
+    await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
     await closeSettings();
     await focusOn('modelBtn');
 
@@ -281,9 +282,10 @@ test('Check the key gets the focus back when Settings closes, also when the chat
   await focusOn('key-anthropic');
   await page.keyboard.press('Escape'); await closed();
   assert.equal(await focused(), 'error note: Check the key');
-  // Settings can draw the conversation anew while it is open (after a sync): the button drawn in its place gets the focus.
+  // Settings can draw the conversation anew while it is open (a newer copy of the chat from a sync is drawn whole:
+  // renderThread()): the button drawn in its place gets the focus.
   await page.keyboard.press('Enter'); await focusOn('key-anthropic');
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
   await page.keyboard.press('Escape'); await closed();
   assert.equal(await focused(), 'error note: Check the key');
   // and the button says that it opens a dialog

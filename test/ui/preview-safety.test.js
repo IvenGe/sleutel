@@ -233,8 +233,9 @@ test('PNG of a still preview switches it to scripts and downloads a picture', as
   await toastIs('card.png downloaded');
   assert.equal(await sandboxOf(0), 'allow-scripts');
   assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'the page runs now');
-  // The picture let the page run, as Run scripts does: drawn again, it runs at once rather than turning still.
-  await drawnAgain(() => ui.sl(() => window.__sl.renderAll()));
+  // The picture let the page run, as Run scripts does: drawn again, it runs at once rather than turning still. Drawn whole
+  // (renderThread()): renderAll keeps the frame of a message that did not change.
+  await drawnAgain(() => ui.sl(async () => (await import('/app/ui/thread.js')).renderThread()));
   assert.equal(await sandboxOf(0), 'allow-scripts', 'drawn again, the page still runs');
   assert.ok(!(await bar(0)).some(b => b.startsWith('Run scripts')), 'and Run scripts does not come back');
 });
@@ -261,7 +262,8 @@ test('a preview the person started keeps running after a redraw, a chat switch a
   await previews(1); await stillNow(0, 'at first');
   await runScripts(0); await runsNow(0, 'after Run scripts');
 
-  await drawnAgain(() => ui.sl(() => window.__sl.renderAll()));
+  // Drawn whole (renderThread()): renderAll keeps the frame of a message that did not change.
+  await drawnAgain(() => ui.sl(async () => (await import('/app/ui/thread.js')).renderThread()));
   await runsNow(0, 'drawn again');
 
   await drawnAgain(async () => {

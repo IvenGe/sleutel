@@ -28,10 +28,15 @@ export function newChat() {
 }
 export const newCommand = { name: 'new', note: 'start a new chat', run: () => newChat() };
 
-// Every part of the screen that shows the open chat has a painter. main.js hands them over, in the order they run.
+// Every part of the screen that shows the open chat has a painter. main.js hands them over, in the order they run. The
+// conversation is drawn keeping what did not change (ui/thread.js renderThread({ keep: true })): a message that is the
+// same, at the same place among the same messages of the same chat, keeps its element with its preview frames, Python
+// boxes, loaded pictures, open steps and the focus, so that a reply that starts or ends, a click in the list, a pill, Undo
+// or a version switch does not make a long chat draw every message again. A newer copy of the chat (a pull puts a new
+// object in its place), a private chat and changed settings are drawn whole, as before.
 let painters = [];
 export function setPainters(list) { painters = list; }
-export function renderAll() { for (const paint of painters) paint(); }
+export function renderAll() { for (const paint of painters) if (paint === renderThread) renderThread({ keep: true }); else paint(); }
 // News from the server (core/sync.js 'data-changed', with the ids of the chats it brought; [] when only the settings or the
 // projects came): when the open chat is not among them, everything but the conversation is painted again, and the title
 // above it, so that a selection and the focus in the conversation stay (drawing it anew takes both). Any other change, or

@@ -50,11 +50,15 @@ function attachmentsEl(m) {
   });
   return fw;
 }
+// What stands under the text of a message reads the messages around it as well (whether it is the last, what its Delete
+// takes, Continue), so ui/thread.js can keep the rest of a message and have only that part made anew (refreshTail): the
+// box keeps where that part starts (_tailFrom, the number of children before it) and the files of a reply (_files).
 function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
   const text = plainText(m);
   if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }
+  box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
 }
@@ -73,10 +77,24 @@ function replyEl(chat, m, i) {
   const files = fillProse(prose, chat, m, text);
   box._prose = prose;
   if (m.pending) return box;
-  const ctx = { chat, m, i, text, files, box, isLast: i === chat.messages.length - 1 };
+  box._tailFrom = box.children.length; box._files = files;
+  replyTail(box, { chat, m, i, text, files, box, isLast: i === chat.messages.length - 1 });
+  return box;
+}
+function replyTail(box, ctx) {
   addEach(box, replyParts, ctx);
   box.appendChild(actionsEl(actions.assistant, ctx));
   addEach(box, replyAfter, ctx);
-  return box;
 }
 export function messageEl(chat, m, i) { return m.role === 'user' ? questionEl(chat, m, i) : replyEl(chat, m, i); }
+// Makes anew what stands under the text of message m at place i (a question's row of buttons; a reply's notes, its row
+// of buttons and what follows the row), and keeps the rest: the files, the bubble, the steps and the text with its
+// previews, Python boxes and pictures. false for a box that has no such part to make anew (a reply that is still being
+// written, a message shown as its plain text): that one is drawn whole instead.
+export function refreshTail(box, chat, m, i) {
+  if (!box || typeof box._tailFrom !== 'number') return false;
+  while (box.children.length > box._tailFrom) box.lastElementChild.remove();
+  const user = m.role === 'user', ctx = { chat, m, i, text: user ? plainText(m) : answerOf(m), files: user ? [] : box._files || [], box, isLast: i === chat.messages.length - 1 };
+  if (user) box.appendChild(actionsEl(actions.user, ctx)); else replyTail(box, ctx);
+  return true;
+}
