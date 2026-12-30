@@ -35,6 +35,9 @@ const COUNCIL_ROLES = [
 ];
 if (!Array.isArray(S.council.agents) || S.council.agents.length < 2) S.council.agents = COUNCIL_ROLES.map(r => ({ id: uid(), ...r, model: '' }));
 const MAX_AGENTS = 5;
+// More agents can come together (two devices that each add one merge their lists): the first MAX_AGENTS take part, and
+// the words that count the requests say so first.
+const firstOnly = n => (n > MAX_AGENTS ? `Only the first ${MAX_AGENTS} agents take part. ` : '');
 // The names and roles of the agents that you wrote yourself: every agent gets them, so under the privacy mask the
 // local model reads them for names before they go out (chat/send.js, hideNames).
 export const agentTexts = () => S.council.on ? S.council.agents.slice(0, MAX_AGENTS).filter(a => !COUNCIL_ROLES.some(r => r.name === a.name && r.role === a.role)).map(a => `${a.name}\n${a.role}`) : [];
@@ -369,8 +372,9 @@ export function openCouncilMenu(at) {
   const chat = current(), n = S.council.agents.length, r = roundsNow(), svcs = mixServices(chat), seats = Math.min(n, MAX_AGENTS);
   const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
   // The note says what one question asks, and with Work plan on what a plan of 10 steps asks, with the agents that take
-  // part: at most MAX_AGENTS, as runCouncil and the line of the plan count them. It says so while Multi-agent is off too,
-  // for when it is switched on.
+  // part: at most MAX_AGENTS, as runCouncil and the line of the plan count them (with more listed, it says so first, as
+  // the sum would not add up for the agents in the list). It says so while Multi-agent is off too, for when it is
+  // switched on.
   // With Save tokens on it says that an agent without a model of its own follows the model the local model picks, unless
   // that costs more than the chat model (seatsOf, noDearer); not in a mix of two services or more, where such an agent
   // takes its turn in the mix instead.
@@ -387,7 +391,7 @@ export function openCouncilMenu(at) {
     ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${seats * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (seats * r + 1) + 1} requests.` : ''}${follows ? ' With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model.' : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  ], { note: `${firstOnly(n)}Each agent makes its own request in every round, so one question costs about ${seats * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (seats * r + 1) + 1} requests.` : ''}${follows ? ' With Save tokens on, an agent without a model of its own answers on the model it picks, unless it costs more than the chat model.' : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
@@ -466,8 +470,8 @@ const useSetting = p => ({ label: `Use ${svcName(p)} in the discussion`, el: { i
   set: v => { choose(p, !!v); renderModes(); paintSeats(); } });
 const svcModelSetting = p => ({ label: `Model for ${svcName(p)}`, el: { id: 'councilSvcModel-' + p }, get: () => (S.council.svcModel || {})[p] || '',
   set: v => { setSvcModel(p, v); renderModes(); paintSeats(); } });
-// The agents that take part: at most MAX_AGENTS, as the note of + › Multi-agent counts them.
-const costText = () => `Several agents discuss, then one final answer. About ${Math.min(S.council.agents.length, MAX_AGENTS) * roundsNow() + 1} requests per question; agents on your computer cost nothing.`;
+// The agents that take part: at most MAX_AGENTS, as the note of + › Multi-agent counts them, and says so with more.
+const costText = () => `Several agents discuss, then one final answer. ${firstOnly(S.council.agents.length)}About ${Math.min(S.council.agents.length, MAX_AGENTS) * roundsNow() + 1} requests per question; agents on your computer cost nothing.`;
 function paintCost() { const d = document.getElementById('councilOn-d'); if (d) d.textContent = costText(); }
 // The first choice of an agent's model, none of its own: with Mix AI services on it says where the agent then answers, as
 // its line in + › Multi-agent and its menu do; else that is the chat model.
