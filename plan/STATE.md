@@ -1490,3 +1490,10 @@ Sun Dec 27 06:05:32 UTC 2026
 - Full check of saB2 a02a7bc on runner2: lint 0e/4w, arch 10, unit 936, api 1011/3s, runner 465, install 129, ui 1773/1/1 (only tasks.test:566 'Saving…' held=0, the known flake that SMALL-SERVER B B2 cures; tasks.test alone 34/0 twice).
 - MAIN = a02a7bc (SANDBOX-AFTER B + PLAIN-RUN + rounds 1-3), pushed main and eloquent. Shared runner 18790 still on runner-tree 07f9675 (no plain-run): restart it from main once BACKUP B finishes (it may use 18790 in its recheck).
 - Full check of merge/next 3c38b21 (COMPOSER B + SMALL-SERVER B + shares 409 cure; no runner changes) on runner2 running: check-logs/next-full.log.
+Wed Dec 30 10:24:01 UTC 2026
+- Usage limit was hit 2026-12-27 (planning workflow's 3 checks failed); reset 2026-12-30 08:00 UTC. Batch trigger fired 10:17 UTC.
+- Full check of merge/next 3c38b21: lint 0e/4w, arch 10, unit 960, api 1033/3s, runner 465, install 129, ui 1816/0/1. MAIN = 3c38b21 (COMPOSER B + SMALL-SERVER B + shares 409 cure), pushed main + eloquent.
+- WORKER RESTART #3: dockerd restarted; runner-tree checked out at 3c38b21; shared runner 18790 now from main (plain-run); runner2 18795 from $S/wt (main).
+- BACKUP B done (wf_23a88b4c-e5c): pkg-backup-b 037e515 (steps 3+4, repairs: addresses only when ticked on their own (AI addresses group), agents that do not fit named). Not done by design: edited built-in defaults never replace what is here (named in the summary).
+- merge/bkB (branch merge-bkB from 3c38b21): clean merge of pkg-backup-b, plus 84403c8: local-model key only to the local address the backup names (unit test first), the Keys group says keys of addresses come only with them, test spacing. unit backup-file 57/0; browser backup-keys 8/0, restore-settings 5/0, restore 9/0, backup 6/0, sync-lock 32/0. Pushed claude/wip-merge-bkB. Full check on runner2 running: check-logs/bkB-full.log.
+- Planning workflow resumed (task wwfovgkuc, run wf_5db9bded-d13): the three checks of PLAN-AGENTS, PERF-FIND, CANVAS-VOICE plans.
