@@ -113,7 +113,8 @@ function collect(fromTop = false) {
   const out = [], c = current(), th = $('thread');
   if (!shown.terms.length || !c) return out;
   const key = shown.terms.join('\u0000'), kids = th.children;
-  const pass = (start, end) => {
+  // skip: the first places of the message at start that are left out (they are still counted in k).
+  const pass = (start, end, skip = 0) => {
     for (let at = start; at < end && out.length < FIND_MAX; at++) {
       const root = rootOf(kids[at], c.messages[at]);
       if (!root) continue;
@@ -123,6 +124,7 @@ function collect(fromTop = false) {
         if (n.nodeType !== Node.TEXT_NODE) continue;
         for (const [s, e] of hitsOf(n, key)) {
           if (out.length >= FIND_MAX) break;
+          if (at === start && k < skip) { k++; continue; }
           const range = new Range(); range.setStart(n, s); range.setEnd(n, e);
           out.push({ range, node: n, data: n.data, at, k: k++, m: c.messages[at] });
         }
@@ -131,7 +133,7 @@ function collect(fromTop = false) {
   };
   pass(0, kids.length);
   if (out.length < FIND_MAX || fromTop) return out;
-  const from = readFrom(c, kids), half = FIND_MAX / 2, first = out.findIndex(x => x.at >= from);
+  const [from, kAt] = readFrom(c, kids, key), half = FIND_MAX / 2, first = out.findIndex(x => x.at > from || (x.at === from && x.k >= kAt));
   // The thousand from the top hold all above the message one reads and half of them or more from it on: they are the
   // ones marked.
   if (first >= 0 && out.length - first >= half) return out;
@@ -146,20 +148,36 @@ function collect(fromTop = false) {
     for (let t = walk.nextNode(); t; t = walk.nextNode()) if (t.nodeType === Node.TEXT_NODE) n += hitsOf(t, key).length;
     return n;
   };
+  // The places of the message one reads before where one reads count as above too: a long reply holds many.
+  const skip = Math.max(0, kAt - half);
   let s = from;
-  for (let above = 0; s > 0; s--) { const n = placesIn(s - 1); if (above + n > half) break; above += n; }
-  out.length = 0; pass(s, kids.length); pass(0, s);
+  if (!skip) for (let above = kAt; s > 0; s--) { const n = placesIn(s - 1); if (above + n > half) break; above += n; }
+  out.length = 0; pass(s, kids.length, s === from ? skip : 0); pass(0, s);
   return out.sort((a, b) => a.at - b.at || a.k - b.k);
 }
 // Where one reads: the message of the current match (found by itself, as messages before it may have gone or come back),
 // else the first message in sight in the conversation.
-function readFrom(c, kids) {
+function readFrom(c, kids, key) {
   const was = shown.matches[shown.now];
-  if (was) { const i = c.messages.indexOf(was.m); return i >= 0 ? i : Math.min(was.at, kids.length - 1); }
+  if (was) { const i = c.messages.indexOf(was.m); return [i >= 0 ? i : Math.min(was.at, kids.length - 1), was.k]; }
   const top = $('scroll').getBoundingClientRect().top;
   let i = 0;
   while (i < kids.length - 1 && kids[i].getBoundingClientRect().bottom <= top) i++;
-  return i;
+  // In that message, the first place in sight (a long reply begins above the view).
+  const root = rootOf(kids[i], c.messages[i]);
+  let k = 0;
+  if (root) {
+    const walk = walkIn(root);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.nodeType !== Node.TEXT_NODE) continue;
+      for (const [s, e] of hitsOf(n, key)) {
+        const r = new Range(); r.setStart(n, s); r.setEnd(n, e);
+        if (r.getBoundingClientRect().bottom > top) return [i, k];
+        k++;
+      }
+    }
+  }
+  return [i, 0];
 }
 // A change in the page without a draw (formulas drawn once KaTeX came, a Python result painted into its box) can leave
 // a mark without its word: such a mark is out of the page, empty, or in a text that changed.

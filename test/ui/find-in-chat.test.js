@@ -285,6 +285,8 @@ test('Find in chat is in the menu of the chat and in Ctrl+K', async () => {
   assert.deepEqual(first, [['Find in chat', 'This chat']]);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => !document.getElementById('palette').open);
+  // The palette runs its line on the close of its dialog, an event that comes a moment later.
+  await until('Find open', async () => (await state()).open);
   s = await state();
   assert.deepEqual([s.open, s.focus], [true, true]);
   await page.keyboard.press('Escape');
@@ -603,6 +605,43 @@ test('past a thousand places, the replies just above where one reads are marked 
   await inView();
   await page.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop -= s.clientHeight; });
   assert.deepEqual(await unmarked(), [], 'every place in sight a screen higher up is marked');
+  await page.keyboard.press('Escape');
+});
+
+// A long last reply that alone holds more places than half of all Find marks, under many places above it: Find opened
+// where one reads goes on in that reply, the places in sight are marked, and a place far down that reply is reached
+// and stays the current one through a redraw.
+test('past a thousand places, a long reply one reads keeps its own places, also those far down it', async () => {
+  const say = (i, text) => (i % 2 ? { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' } : { role: 'user', content: [{ type: 'text', text }] });
+  const msgs = Array.from({ length: 200 }, (_, i) => say(i, i % 2 ? `Reply ${i}: apple, apple, apple, apple, apple and apple.` : `Question ${i}?`));
+  msgs[199] = say(199, Array.from({ length: 700 }, (_, n) => `Line ${n}: one apple.`).join('\n\n'));
+  await put('A long last reply', msgs);
+  await page.waitForFunction(() => document.getElementById('thread').children.length === 200);
+  const where = () => page.evaluate(() => {
+    const th = document.getElementById('thread'), s = document.getElementById('scroll').getBoundingClientRect(), last = th.children[199];
+    const all = [...CSS.highlights.get('sl-find')], now = [...(CSS.highlights.get('sl-find-now') || [])][0];
+    const line = r => { const m = /Line (\d+)/.exec(r.startContainer.data); return m ? +m[1] : null; };
+    const marked = new Set(all.filter(r => last.contains(r.startContainer)).map(line));
+    const seen = [...last.querySelectorAll('p')].filter(q => { const b = q.getBoundingClientRect(); return b.bottom > s.top && b.top < s.bottom; })
+      .map(q => +(/Line (\d+)/.exec(q.textContent) || [0, -1])[1]).filter(n => n >= 0);
+    return { inLast: !!now && last.contains(now.startContainer), line: now ? line(now) : null, unmarked: seen.filter(n => !marked.has(n)) };
+  });
+  await page.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = s.scrollHeight; });
+  await page.focus('#input'); await page.keyboard.press('Control+f'); await page.keyboard.type('apple');
+  await until('the count', async () => / of 1,000\+$/.test((await state()).count));
+  await inView();
+  let w = await where();
+  assert.equal(w.inLast, true, 'Find opens in the long reply one reads');
+  assert.deepEqual(w.unmarked, [], 'every line of it in sight is marked');
+  // Up to line 650 of that reply, then a redraw: it stays the current match.
+  for (let i = 0; i < 200 && !(w.inLast && w.line === 650); i++) {
+    await page.keyboard.press(w.inLast && w.line > 650 ? 'Shift+Enter' : 'Enter');
+    w = await where();
+  }
+  assert.deepEqual([w.inLast, w.line], [true, 650], 'line 650 of the last reply is reached');
+  await renderAll();
+  w = await where();
+  assert.deepEqual([w.inLast, w.line], [true, 650], 'still the current match after renderAll');
   await page.keyboard.press('Escape');
 });
 
