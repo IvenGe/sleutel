@@ -930,8 +930,8 @@ test('the menu of a chat: its entries, the keyboard, and how it closes', async (
   const seen = () => more.evaluate(b => getComputedStyle(b).opacity);
   assert.equal(await seen(), '0');                                  // the ⋯ shows when the chat is pointed at
   await r.hover(); assert.equal(await seen(), '1'); await more.click();
-  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 9);
-  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
+  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 10);
+  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
   assert.match(await r.getAttribute('class'), /\bis-menu\b/);
   assert.equal(await focused(), 'Pin');
   await ui.page.keyboard.press('ArrowDown'); assert.equal(await focused(), 'Rename');
@@ -1001,7 +1001,8 @@ test('Share link gives a public page with the chat, until sharing is stopped', a
   await ui.page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
   assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
-  await menu('Zinnias'); assert.deepEqual((await entries()).slice(4, 6), ['Share link', 'Stop sharing']);
+  // Find in chat stands right after Archive since PERF-FIND, so Share link is the sixth line.
+  await menu('Zinnias'); assert.deepEqual((await entries()).slice(5, 7), ['Share link', 'Stop sharing']);
   await ui.page.keyboard.press('Escape');
   // Settings › Data controls lists the link, with its address; Stop sharing there asks first, as in the menu of the chat.
   await ui.page.click('#openSettings'); await ui.page.click('#tab-data');

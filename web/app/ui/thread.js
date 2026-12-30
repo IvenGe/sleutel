@@ -17,6 +17,7 @@ import { openChat } from './navigation.js';
 import { autosize } from './composer.js';
 import { openChatMenu } from './sidebar.js';
 import { paintAsides } from './asides.js';
+import { paintFind } from './findbar.js';
 
 // The title above the conversation opens the menu of the open chat, the same menu as its ⋯ in the list. It is wired
 // once, when this module loads (the page is there by then); paintTop only says what it shows and whether it opens.
@@ -129,6 +130,8 @@ export function renderThread(opts = {}) {
   // Busy while the reply of this chat is being written (chat/send.js, features/plan.js), and not while another chat is shown.
   th.setAttribute('aria-busy', String(!!c && !!app.streaming && app.streaming.chatId === c.id));
   paintTop();
+  // Find in this chat (ui/findbar.js) makes its marks again from what is drawn now, or closes when another chat is shown.
+  paintFind();
 }
 // One message that cannot be drawn (a saved chat with something in it that this version does not expect) does not
 // take the others with it: it is shown as its plain text, in its own place, and what went wrong goes to the console.

@@ -74,7 +74,7 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   for (let i = 0; i < 30 && (await focused()) !== 'chat:' + id; i++) await page.keyboard.press('Tab');
   assert.equal(await focused(), 'chat:' + id);
   await page.keyboard.press('Shift+F10');
-  assert.deepEqual(await lines(), ['Pin', 'Rename', 'Labels', 'Archive', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown',
+  assert.deepEqual(await lines(), ['Pin', 'Rename', 'Labels', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown',
     'Delete']);
   assert.equal(await focused(), 'menu: Pin');
   assert.equal(await more.getAttribute('aria-expanded'), 'true'); assert.match(await row('Juniper').getAttribute('class'), /\bis-menu\b/);

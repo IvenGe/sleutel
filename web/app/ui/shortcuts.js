@@ -7,6 +7,7 @@ import { closeMenu, menuEl } from './menu.js';
 import { openPanel } from './panel.js';
 import { setSide } from './theme.js';
 import { openPalette } from './palette.js';
+import { findHere, findOpen, findStep } from './findbar.js';
 import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
 import { toBottom } from './thread.js';
@@ -23,6 +24,7 @@ export const kb = s => IS_MAC ? s.replace(/(?:(?:Ctrl|Shift|Alt)\+)+/g, m => MAC
 const SHORTCUTS = [
   ['New chat', '[Ctrl+Shift+O]'],
   ['Search chats, actions and settings', '[Ctrl+K]'],
+  ['Find in the open chat', '[Ctrl+F], press again for the browser’s own find'],
   ['Show or hide the sidebar', '[Ctrl+B]'],
   ['Attach files', '[Ctrl+U]'],
   ['Copy the last reply', '[Ctrl+Shift+;]'],
@@ -76,13 +78,20 @@ let listOpen = () => false;
 // key field of Anthropic as long as no service is ready (openSettingsHome), so that a first visit starts there. Ctrl+Z
 // is the Undo of the toast after a delete (ui/toast.js), also in a dialog such as Settings, where the delete was made;
 // in a text field it stays the field's own. Ctrl+K opens the palette (ui/palette.js), after a menu that is open has
-// closed, as Ctrl+, does; the palette's last line goes to the search box of the list, where Ctrl+K went before.
+// closed, as Ctrl+, does; the palette's last line goes to the search box of the list, where Ctrl+K went before. Ctrl+F
+// is Find in the open chat (ui/findbar.js) where a chat with messages is open and no dialog is: the browser's own find
+// where there is nothing of Sleutel's to look in (Settings, the palette, the start screen), and at a second Ctrl+F in
+// the box of Find. While Find is open, F3 and Ctrl+G go to the next match, with Shift to the one before. On a Mac those
+// are ⌘F and ⌘G alone: Ctrl+F moves the cursor of a text field there, and ⌃⌘F is full screen.
 function onKey(e) {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), dlg = !!document.querySelector('dialog[open]');
+  const fmod = IS_MAC ? e.metaKey && !e.ctrlKey : mod;
   if (mod && !e.shiftKey && !e.altKey && k === 'z' && !editsText(e.target) && undoNow()) e.preventDefault();
   else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); if (!dlg) newChat(); }
   else if (mod && !e.shiftKey && !e.altKey && e.key === ',') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openSettingsHome(); } }
   else if (mod && !e.shiftKey && k === 'u' && !dlg) { e.preventDefault(); $('file').click(); }
+  else if (fmod && !e.shiftKey && !e.altKey && k === 'f') { if (!dlg && findHere()) e.preventDefault(); }
+  else if (((e.key === 'F3' && !mod) || (fmod && k === 'g')) && !e.altKey && !dlg && findOpen()) { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); }
   else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); if (!dlg) { if (menuEl) closeMenu(); openPalette(); } }
   else if (mod && !e.shiftKey && !e.altKey && k === 'b' && !dlg) { e.preventDefault(); setSide(!$('app').classList.contains('side-closed')); }
   else if (mod && e.shiftKey && (e.key === ';' || e.key === ':' || e.code === 'Semicolon') && !dlg) {

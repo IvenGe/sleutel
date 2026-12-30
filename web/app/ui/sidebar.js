@@ -8,7 +8,7 @@ import { SYNC } from '../core/sync.js';
 import { on } from '../core/events.js';
 import { closeMenu, menuEl, openMenu } from './menu.js';
 import { setSide } from './theme.js';
-import { groupChats, labelsOf } from './find.js';
+import { filterChats, filtersOn, groupChats, labelsOf, noFilters } from './find.js';
 import { decorateItem, searchChats } from './search.js';
 import { paintTop } from './thread.js';
 import { openChat, renderAll } from './navigation.js';
@@ -29,14 +29,16 @@ export function openChatMenu(chat, anchor) { openMenu(anchor, chatLines(chat)); 
 
 let renamingId = null, drawing = false, reopened = null;
 // Turns the name of this chat in the list into a box to type a new one in. Rename from elsewhere (the title above the
-// conversation) shows the list first when it is closed, and the chat in it when the list shows other chats now; once
-// the name is done with Enter or Esc, the list closes again and the focus goes back to where the rename came from.
+// conversation) shows the list first when it is closed, and the chat in it when the list shows other chats now (a
+// search, a label, the filters under the search box or another project left it out: they are put aside, as a search
+// with nothing typed would show it); once the name is done with Enter or Esc, the list closes again and the focus goes
+// back to where the rename came from.
 export function renameChat(c) {
   reopened = null;
   if ($('app').classList.contains('side-closed')) { reopened = { from: document.activeElement }; setSide(false); }
   renamingId = c.id; renderList();
   if (renamingId === c.id) return;
-  $('search').value = ''; app.labelFilter = null; app.showArchived = app.showArchived || !!c.archived;
+  $('search').value = ''; app.labelFilter = null; app.filters = noFilters(); app.showArchived = app.showArchived || !!c.archived;
   if (app.filterProject && app.filterProject !== c.projectId) app.filterProject = null;
   renamingId = c.id; renderAll();
 }
@@ -70,10 +72,15 @@ export function renderList() {
   const labels = labelsOf(all).sort((a, b) => a.localeCompare(b));
   if (app.labelFilter && !labels.includes(app.labelFilter)) app.labelFilter = null;       // the last chat with that label is gone
   if (labels.length) box.appendChild(labelRow(labels));
+  // The filters under the labels: offered while something is typed, and kept in sight while one is on, so that a filter
+  // that leaves out every chat can be seen and turned off. A filter on makes the list a search: one group, its count in
+  // the heading, the archived chats among the others (unless Archived keeps only those).
+  const filtered = filtersOn(app.filters);
+  if ($('search').value.trim() || filtered) box.appendChild(filterRow(filtered));
   if (inProject || app.labelFilter) box.appendChild(allChats(inProject));
-  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length);
-  const { list, archived, groups } = groupChats(found.list, { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject });
-  if (!list.length) box.appendChild(emptyNote(searching, inProject));
+  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length || filtered);
+  const { list, archived, groups } = groupChats(filterChats(found.list, app.filters, Date.now()), { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject, onlyArchived: !!app.filters.archived });
+  if (!list.length) box.appendChild(emptyNote(searching, inProject, filtered));
   groups.forEach(([name, items]) => {
     const h = el('div', 'list-head'); h.textContent = name; box.appendChild(h);
     items.forEach(c => box.appendChild(markWaiting(decorateItem(chatItem(c, typed), c, found), c)));
@@ -104,6 +111,42 @@ function labelRow(labels) {
   labels.forEach(l => { const b = el('button', 'label-chip' + (app.labelFilter === l ? ' is-on' : '')); b.type = 'button'; b.dataset.key = 'label:' + l; b.textContent = '#' + l; b.title = app.labelFilter === l ? 'Show all chats' : `Only chats labelled ${l}`; b.addEventListener('click', () => { app.labelFilter = app.labelFilter === l ? null : l; renderList(); }); row.appendChild(b); });
   return row;
 }
+// The row of filters under the search box: Files and Archived switch (aria-pressed), the date chip opens a pick-one menu
+// of times (Any time, Past week, Past month, Past year), and Clear filters, while one is on, turns them all off. Each
+// draws the list anew, and refocus gives the focus back to the chip by its data-key. The labels and the project are no
+// part of it: they keep their own chips and row in the list. The chips have a class of their own, in the look of the
+// label chips, so that what looks for a label chip finds only labels.
+const SINCE = [['', 'Any time'], ['week', 'Past week'], ['month', 'Past month'], ['year', 'Past year']];
+function filterRow(on) {
+  const f = app.filters, row = el('div', 'filter-row');
+  row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Filter the results');
+  const chip = (key, text, isOn, title) => {
+    const b = el('button', 'filter-chip' + (isOn ? ' is-on' : '')); b.type = 'button'; b.dataset.key = 'filter:' + key; b.textContent = text; b.title = title;
+    row.appendChild(b); return b;
+  };
+  const toggle = (key, text, title) => {
+    const b = chip(key, text, !!f[key], title); b.setAttribute('aria-pressed', String(!!f[key]));
+    b.addEventListener('click', () => { app.filters[key] = !app.filters[key]; renderList(); });
+  };
+  toggle('files', 'Files', 'Only chats with attached files');
+  toggle('archived', 'Archived', 'Only archived chats');
+  // The date chip says the time chosen. Its menu is drawn by ui/menu.js and stays open when the list is drawn anew
+  // meanwhile (news from the server, a search that waited): it finds the chip drawn in its place by its id, and this
+  // one says so (aria-expanded) until the menu closes, also when it closes before it met the new chip. A pick reads
+  // app.filters as it is then, not as it was when the menu opened.
+  const pick = SINCE.find(([k]) => k === f.since) || SINCE[0], date = chip('since', pick[1], !!pick[0], 'When the chat was last used');
+  date.id = 'filterSince'; date.insertAdjacentHTML('beforeend', I.chev);
+  date.setAttribute('aria-haspopup', 'menu'); date.setAttribute('aria-expanded', String(!!(menuEl && menuEl._anchor && menuEl._anchor.id === date.id)));
+  const shut = () => { const now = document.getElementById(date.id); if (now) now.setAttribute('aria-expanded', 'false'); };
+  date.addEventListener('click', () => openMenu(date, SINCE.map(([k, label]) => ({ label, checked: (app.filters.since || '') === k, run: () => { app.filters.since = k; renderList(); } })), { pick: true, returnTo: date, onClose: shut }));
+  // Clear filters goes with what it cleared: the focus goes to Files, the first chip, where the row starts. With nothing
+  // typed the row goes too, and refocus gives the focus to the first chat, as it does when All chats has been used.
+  if (on) chip('clear', 'Clear filters', false, 'Turn every filter off').addEventListener('click', () => {
+    app.filters = noFilters(); renderList();
+    const to = keyed('filter:files'); if (to) to.focus({ preventScroll: true });
+  });
+  return row;
+}
 // A list that shows part of the chats (those of a project, or with a label) has a visible way back to all of them, right
 // above the chats. The project row and the label chip still toggle as well. Leaving a project also leaves it for the
 // next chat, as a second click on the project does, so the pill of the message box goes with it.
@@ -120,9 +163,11 @@ function allChats(inProject) {
 // signed in: after the list is drawn for the first time. So the list is drawn again when that changes.
 let drawnSynced = null;
 on('sync-state-changed', () => { if (drawnSynced !== null && SYNC.on() !== drawnSynced) renderList(); });
-function emptyNote(searching, inProject) {
-  const p = el('p', 'list-empty');
-  p.textContent = searching || app.labelFilter ? `No chats match “${$('search').value.trim() || '#' + app.labelFilter}”.` : inProject ? `No chats in ${inProject.name} yet. Choose New chat to start one.` : SYNC.on() ? 'No chats yet. Conversations you start are kept here and on your other devices.' : 'No chats yet. Conversations you start are kept here, in this browser.';
+// With a filter on, the note says that the filters left nothing: what was typed (or the label clicked) may well match.
+function emptyNote(searching, inProject, filtered) {
+  const p = el('p', 'list-empty'), what = $('search').value.trim() || (app.labelFilter ? '#' + app.labelFilter : '');
+  p.textContent = filtered ? (what ? `No chats match “${what}” with these filters.` : 'No chats match these filters.')
+    : searching || app.labelFilter ? `No chats match “${what}”.` : inProject ? `No chats in ${inProject.name} yet. Choose New chat to start one.` : SYNC.on() ? 'No chats yet. Conversations you start are kept here and on your other devices.' : 'No chats yet. Conversations you start are kept here, in this browser.';
   return p;
 }
 function archiveToggle(n) {

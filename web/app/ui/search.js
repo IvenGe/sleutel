@@ -1,16 +1,19 @@
 // Finding chats, on the screen: which text of a chat is searched, what a found chat shows in the list, and the box
 // to set labels. The matching itself is in ui/find.js.
-import { el } from '../core/dom.js';
+import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
-import { findChats, foldCache, labelsFrom, labelsOf, markHtml } from './find.js';
+import { findChats, foldCache, labelsFrom, labelsOf, markHtml, noFilters } from './find.js';
 import { renderList } from './sidebar.js';
 import { openEditor } from './editor.js';
 import { toast } from './toast.js';
+import { openFind } from './findbar.js';
 
 app.labelFilter = null; app.showArchived = false;
+// The filters of the row under the search box (ui/sidebar.js filterRow): in this page only, as the label clicked is.
+app.filters = noFilters();
 // The folded text of every message searched, kept from one search to the next (ui/find.js foldCache), for the list and
 // the palette of Ctrl+K alike: a key typed folds only the messages whose text changed. It is what was said in the chats,
 // so it is forgotten at a lock, when chats are deleted and at a sign-out.
@@ -29,6 +32,12 @@ export function decorateItem(row, c, found) {
   if (c.labels && c.labels.length) { const t = el('span', 'chat-tags'); t.textContent = c.labels.map(l => '#' + l).join(' '); link.appendChild(t); }
   if (snip) { link.classList.add('has-snip'); const s = el('span', 'chat-snip'); s.innerHTML = snip; link.appendChild(s); }
   if (c.archived && found.terms.length) link.title = c.title + ' (archived)';
+  // A chat found by words opens at the first place they are said, marked (Find in this chat, ui/findbar.js), after the
+  // click of ui/sidebar.js chatItem has opened it. The words are those the list was searched with, without #labels.
+  if (found.terms.length) {
+    const words = $('search').value.trim().split(/\s+/).filter(p => !p.startsWith('#')).join(' ');
+    link.addEventListener('click', () => { if (app.currentId === c.id) openFind(words, { from: 'list' }); });
+  }
   return row;
 }
 // News from the server can put a new copy of the chat in the list while the box is open: Save finds the chat again by
