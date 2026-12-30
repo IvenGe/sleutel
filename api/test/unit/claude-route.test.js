@@ -563,3 +563,68 @@ test('seen hears of a 2xx, of a 401 and 5xx, and of no connection, never of a 40
   // Never a body, a header or the key.
   assert.ok(!JSON.stringify(heard).includes(KEY));
 });
+
+/* ---------------- the monthly limit of the site's key (lib/ledger.js createMeter with limitOf) ---------------- */
+// A ledger and a meter with a limit for everyone (in micro-dollars). spend(dollars) adds an answer that cost that much.
+function limitedTo(limit) {
+  const clock = fakeClock(), files = fakeFiles(), timers = fakeTimers(clock);
+  const ledger = createLedger({ files, now: clock.now, later: timers.later, cancel: timers.cancel, log: () => {} });
+  const meter = createMeter({ ledger, limitOf: () => limit, now: clock.now });
+  return { clock, ledger, meter, spend: dollars => ledger.add(ANN, { model: 'x', usage: { in: Math.round(dollars * 1e5) } }) };      // a model the table does not know: $10 a million
+}
+
+test('over the limit the message gets 429 and Anthropic is asked nothing; the count of tokens and the list of models still answer', LIMIT, async () => {
+  const up = await anthropic((req, res) => req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":12,"data":[]}'); }));
+  const c = limitedTo(20e6), s = await site({ upstream: up.url, meter: c.meter });
+  c.spend(20);
+  const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  const next = new Date(Date.UTC(2026, 1, 1)), wait = String((next - c.clock.now()) / 1000);
+  assert.equal(r.status, 429);
+  assert.deepEqual(own(r.headers), { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'retry-after': wait });
+  assert.deepEqual(r.json, { type: 'error', error: { type: 'monthly_limit_error', message: "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 February (UTC). To go on before then, add an Anthropic API key of your own in Settings." } });
+  assert.equal(up.seen.length, 0, 'nothing reached Anthropic');
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages/count_tokens', { headers: PAGE, body: '{"model":"claude-opus-5-5"}' })).status, 200);
+  assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  assert.deepEqual(up.seen.map(x => x.url), ['/v1/messages/count_tokens', '/v1/models']);
+  assert.equal(c.ledger.month(ANN).n, 1, 'a refusal counts nothing');
+  clean(s);
+});
+
+test('a stream the meter says stop to is cut off for the caller and at Anthropic, and what came is counted', LIMIT, async () => {
+  const START5 = { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], usage: { input_tokens: 1000, output_tokens: 1 } } };
+  const go = [], next = [];
+  const up = await anthropic(async (req, res, call) => {
+    const n = up.seen.indexOf(call); await whole(req);
+    res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sseOf([START5]));
+    await new Promise(r => { go[n] = r; });
+    if (!call.closed) res.write(sseOf([SAID('A thought at last.')]));
+    await new Promise(r => { next[n] = r; });
+    if (!call.closed) res.end(sseOf(DONE));
+  });
+  const c = limitedTo(20e6), s = await site({ upstream: up.url, meter: c.meter });
+  c.spend(19);
+  // What each caller got so far, and how its answer ended.
+  const follow = res => { const f = { text: '' }; res.on('data', d => { f.text += d; }); res.on('error', () => {}); f.done = new Promise(r => res.on('close', () => r({ text: f.text, whole: res.complete }))); return f; };
+  const [a, b] = await Promise.all([0, 1].map(() => open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM })));
+  const fa = follow(a.res), fb = follow(b.res);
+  await until(() => go[0] && go[1] && fa.text.includes('message_start') && fb.text.includes('message_start'), 'both streams to begin');
+  c.clock.tick(1e6);                                     // a thousand seconds that showed nothing: $1 at Opus 5.5 for each, one dollar left
+  go[0]();
+  const cut = await fa.done;
+  assert.equal(cut.whole, false, 'the first stream past the limit is cut off for the caller');
+  assert.match(cut.text, /A thought at last\./, 'the piece that passed the limit reached the caller first');
+  await until(() => up.seen[0].closed, 'the call to Anthropic to be closed');
+  await until(() => c.ledger.month(ANN).n === 2, 'what came to be counted');
+  assert.deepEqual(c.ledger.month(ANN).by['claude-opus-5-5'], row('claude-opus-5-5', { in: 1000, out: 50000 }));
+  // The last one in flight goes on to its end, past the limit.
+  go[1](); await until(() => next[1], 'the second stream to go on'); next[1]();
+  const went = await fb.done;
+  assert.equal(went.whole, true); assert.match(went.text, /message_stop/);
+  await until(() => c.ledger.month(ANN).n === 3, 'the second answer to be counted');
+  assert.equal(up.seen[1].closed, true);
+  // And the next message is refused.
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM })).json.error.type, 'monthly_limit_error');
+  assert.equal(up.seen.length, 2);
+  assert.ok(!s.logs.some(l => /could not be reached/.test(l)), 'a stop is no failure of Anthropic: ' + s.logs.join('\n'));
+  clean(s);
+});

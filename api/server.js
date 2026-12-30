@@ -32,7 +32,7 @@ const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
 const createSandbox = require('./lib/sandbox');
 const createClaudeRoute = require('./lib/claude-route');
-const { createLedger, createMeter } = require('./lib/ledger');
+const { createLedger, createLimits, createMeter } = require('./lib/ledger');
 const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
 const createTrash = require('./lib/trash');
@@ -81,11 +81,17 @@ const spend = createSpend({ files });   // what tasks cost: counted here, becaus
 // What each person spends on the site's Claude key, for the owner of the site: every answer that passes the road to Claude
 // (the meter, below) and every task on that key, in a file per account written at most every five seconds (lib/ledger.js).
 const ledger = createLedger({ files, now, later: (fn, ms) => setTimeout(fn, ms), cancel: t => clearTimeout(t), log });
-const meter = createMeter({ ledger, now });
+// What each person may spend on that key a month: SITE_ANTHROPIC_LIMIT, or their line of the file of limits (read again
+// within five seconds of a save). Over it the road answers 429 and their tasks on that key do not ask (the meter).
+const limits = createLimits({ file: config.limitsFile, siteLimit: config.siteLimit, statFile: f => fs.statSync(f), readFile: f => fs.readFileSync(f, 'utf8'), now, log });
+const meter = createMeter({ ledger, limitOf: limits.limitOf, now });
 // A task's answer goes to the ledger first when the site's key paid for it with Claude: that only adds in memory and
 // never throws, while spend.add writes spend.json and throws when the disk refuses, which tasks.js catches and logs.
 const spent = (dir, e) => { if (e.site && e.provider === 'anthropic') ledger.add(dir, { model: e.model, usage: e.usage }); spend.add(dir, e); };
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent });   // a run writes through the account's change
+// A task on the site's key of Claude (Anthropic, no key of the person's own, a key of the site) asks the meter first,
+// with the address its folder was made for: over the limit it does not ask; else it holds the most it may cost.
+const mayUse = (dir, keys, service, ask) => (service === 'anthropic' && !(keys && keys.anthropic) && config.siteKeys.anthropic ? meter.task(dir, accounts.emailOf(dir), ask) : null);
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent, mayUse });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 // Paired devices (DESIGN device-control): computers and phones whose Sleutel client asks this server for jobs at
 // /api/client/ (no sign-in there: each request is signed by the device's key) and that the page uses through

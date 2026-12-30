@@ -6,7 +6,9 @@
 // longer than the model takes), three headers of the caller, a body no larger than the API takes, and of the answer
 // its status, three headers and the body as it comes. Without a key, everything here is "not included".
 // Each message is told to a meter (ledger.js) as it goes, so that what the site's key paid for it is counted per person;
-// the meter sees the answer's pieces after the caller got them and keeps no copy, and nothing it does reaches the call.
+// the meter sees the answer's pieces after the caller got them and keeps no copy, and nothing it does reaches the call
+// but what it says: a message over the person's monthly limit is refused before it reaches Anthropic, and a stream
+// that runs past it while others of the person run too is cut off.
 // What Anthropic answered (a 2xx, its errors of key, limit and load, no connection) is told to seen, for the owner.
 // Not here: who may sign in (auth.js) and the guard against other websites (app.js); a call gets here after both.
 
@@ -32,7 +34,8 @@ function failed(res, status, type, message, headers = {}) {
 // must not use up the messages. log: where failures are told; it never gets a body or the key. connectMs: how long
 // making the connection may take; silentMs: how long the connection may then be silent (a long answer that is not
 // streamed is silent until it is whole). meter: what counts each message (ledger.js createMeter; none: nothing is
-// counted, and the road is as it was). seen(event): told { ok: true } after a 2xx, { status } after Anthropic's 401,
+// counted, and the road is as it was; it may refuse a message, m.refused, or stop a stream, 'stop' from m.piece).
+// seen(event): told { ok: true } after a 2xx, { status } after Anthropic's 401,
 // 403, 429 and 5xx, and { reason: 'connect' | 'silent' | 'unreachable' } when it could not be reached; never a body, a
 // header or the key, and not of 400, 404 or 413, which are about the caller's request. The one told adds the moment.
 function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, allowed, listings, log = () => {}, connectMs = 15000, silentMs = 300000, meter = null, seen = () => {} }) {
@@ -40,7 +43,7 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
   const cap = Number.isFinite(maxBody) && maxBody > 0 ? maxBody : 100 * 1024 * 1024, base = String(upstream).replace(/\/+$/, '');
 
   // The meter and seen are told through these alone: whatever they do, a fault of theirs never touches the call.
-  const tell = (m, what, ...args) => { if (m) try { m[what](...args); } catch {} };
+  const tell = (m, what, ...args) => { if (m) try { return m[what](...args); } catch {} return undefined; };
   const hear = event => { try { seen(event); } catch {} };
   const metering = (ctx, length) => { try { return meter.begin(ctx, { length: length !== undefined ? +length : undefined }) || null; } catch { return null; } };
 
@@ -53,6 +56,10 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
     if (method === 'POST' && length !== undefined && !(+length <= cap)) return failed(res, 413, 'request_too_large', 'This request is larger than this site lets through.');
     if (!may(email)) return failed(res, 429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.', { 'retry-after': '60' });
     const m = metered && meter ? metering(ctx, length) : null;
+    // Over the person's limit this month (or eight of their messages in flight, or a ledger that cannot be read): the
+    // meter's words, and nothing reaches Anthropic.
+    const no = m && m.refused;
+    if (no && typeof no === 'object') return failed(res, no.status, no.type, no.message, no.headers);
     const headers = { 'x-api-key': key, 'accept-encoding': 'identity' };
     for (const h of ASKED) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
     if (method === 'POST') { if (length !== undefined) headers['content-length'] = length; else headers['transfer-encoding'] = 'chunked'; }
@@ -86,9 +93,12 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
           res.writeHead(code, out);
         }
         // Each piece goes on as it comes, and only then to the meter. An answer that breaks off half-way is cut off for the caller too.
+        // A stream the meter says stop to (it took the month past the person's limit while others of theirs run) ends as
+        // for a caller who left, and the caller's connection is cut, so that half an answer is not taken for a whole one:
+        // in the next turn, once the piece just written is on its way (node sends what a write framed at the end of this one).
         answer.on('data', piece => {
           if (!gone && !res.write(piece)) { answer.pause(); res.once('drain', () => answer.resume()); }
-          tell(m, 'piece', piece);
+          if (tell(m, 'piece', piece) === 'stop' && !over) { stop('limit'); setImmediate(() => res.destroy()); }
         });
         answer.on('end', () => { if (!gone) res.end(); tell(m, 'end'); done(); });
         answer.on('close', () => { if (!answer.complete) { tell(m, 'end'); if (!gone) res.destroy(); done(); } });
@@ -98,7 +108,7 @@ function createClaudeRoute({ http, https, key, upstream = UPSTREAM, maxBody, all
       up.on('error', e => {
         clearTimeout(connecting); over = true; req.resume();
         tell(m, 'end');                  // first: no message in flight is ever left without its count
-        if (e.reason === 'left') return done();
+        if (e.reason === 'left' || e.reason === 'limit') return done();      // the caller is gone, or was cut off: nothing to say to it
         if (e.reason === 'too large') failed(res, 413, 'request_too_large', 'This request is larger than this site lets through.');
         else if (e.reason === 'connect' || e.reason === 'silent') {
           log(`Claude through this site: Anthropic did not ${e.reason === 'connect' ? 'take the connection' : 'answer'} in time`); hear({ reason: e.reason });

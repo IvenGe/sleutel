@@ -133,7 +133,8 @@ readable on the server, so the app still lists the tasks then, to be paused or d
 server wrote readable under encryption are sent again, sealed, by the next device that has them.
 
 Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RUNNER_URL`, `RUNNER_TOKEN`,
-`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `DATA_DIR`,
+`SITE_ANTHROPIC_KEY` (optional server-side fallback key for scheduled tasks), `SITE_ANTHROPIC_LIMIT` and
+`SITE_ANTHROPIC_LIMITS_FILE` (what each person may spend on that key a month, see [Claude included](#claude-included)), `DATA_DIR`,
 `DEV_EMAIL` (local testing only: skips auth), `MAX_BODY_MB` and the settings of sync (see [Sync](#sync-of-chats-settings-and-projects)).
 - `MAX_BODY_MB`: the largest body of a request, default 40 (it was 100). A larger one is read to its end without
   being kept, and answered 413 once it ended, so the caller hears why. It counts for every route that takes a body:
@@ -148,7 +149,9 @@ Environment: `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` (required), `ALLOWED_EMAILS`, `RU
   its own (`NODE_OPTIONS=--max-old-space-size=256` at 384 MB) and more memory for the container give more room.
 
 `SITE_ANTHROPIC_KEY` also lets everyone who can sign in use Claude without a key of their own, at most
-`SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60): see [Claude included](#claude-included).
+`SITE_ANTHROPIC_PER_MINUTE` messages a minute per person (default 60), and at most `SITE_ANTHROPIC_LIMIT` dollars a
+month per person (empty or not set: no limit), or what `SITE_ANTHROPIC_LIMITS_FILE` gives their address (install.sh
+sets it to `/owner/limits`, the file `/etc/sleutel/owner/limits`): see [Claude included](#claude-included).
 
 Run one API process per data folder. `install.sh` does this; never start a second `node api/server.js` or container
 on the same `DATA_DIR`: a save reads a person's list of chats and writes it back in one step, and a second process
@@ -627,6 +630,54 @@ What that means:
   up.
 - Somebody who saves a key of their own in Settings uses that key, and their calls go from the browser straight to
   `api.anthropic.com`, not through the site.
+
+What each person spends on the key is counted on the server, per account, in a file of their own
+(`site-ledger.json` in their folder) that no route serves and that the person's own Reset of Usage & costs does not
+clear: every answer that goes through `/api/anthropic/v1/messages` and every scheduled task on the key, at Anthropic's
+list prices of December 2026 (`api/lib/prices.js`, which comes with each update; a count of tokens and the list of
+models cost nothing). The counts are estimates: the invoice of the key's account is what counts. A model the table
+does not name costs the most of the table, so that a new name never passes a limit; a model dearer than that which
+the table does not name (one Anthropic serves to invited organisations only) is counted at that most too. Other
+surcharges Anthropic may bill (the time of code execution) are not counted. An answer that is cut off (Stop, a
+dropped connection) counts its input, and as output the most of what came and a token for every 20 ms since it began,
+as thinking is billed while nothing of it shows; a message that went whole to Anthropic and whose answer was not
+waited for, or broke off before it said what it used, counts its message at a token for every three bytes and its
+time, at the most of the table. An answer Anthropic refused counts nothing.
+
+A limit per person and month is set with `SITE_ANTHROPIC_LIMIT` in `/etc/sleutel/api.env`, in dollars with at most two
+decimals (`SITE_ANTHROPIC_LIMIT=20`; `0`: nobody without a line of their own uses the key; anything that is no amount
+stops the API from starting, with a line that says so). It starts again at 00:00 UTC on the 1st of each month.
+`/etc/sleutel/owner/limits` gives some addresses a limit of their own, one line each; install.sh writes it with an
+example in comments the first time:
+
+```
+owner@example.test = none
+friend@example.test = 5
+```
+
+`none` is no limit (the owner is limited like everyone else without such a line). The API reads the file again
+within five seconds of a save, and must be able to read it as group 1000: every run of install.sh gives it that group
+and mode 640 again (on many servers group 1000 is that of the first login user, who can then read the addresses in it
+too). A line it cannot read gives its address the limit 0 until it is put right, so that a typo never lifts a limit;
+the log names its line number. A limit is per address: where Cloudflare Access lets in a whole domain, or anyone with
+a one-time PIN, every new address (also `friend+1@example.test`) gets `SITE_ANTHROPIC_LIMIT`. To keep the key to the
+people invited, set `SITE_ANTHROPIC_LIMIT=0` and give each of them a line.
+
+At or over the limit a message gets 429 with these words, and nothing reaches Anthropic:
+`You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 January (UTC).
+To go on before then, add an Anthropic API key of your own in Settings.` The page says it once, under the reply, with
+a button to add a key of one's own; it does not ask again. A scheduled task on the key is not asked either: its run
+fails with `This month's spending limit for Claude on this site is reached (...)` and the task runs at its next time.
+While a limit applies, what the messages in flight may cost counts at once (a message holds its input at the most of
+the table from its start, and a stream what it has cost so far), so that requests sent together near the limit do not
+all go; at most 8 of a person's messages are in flight at once (the ninth gets 429 and the page waits for it); and of
+several streams that pass the limit together, all but the last are cut off, which the page asks again and then says.
+So a person passes the limit by at most one answer, and by what at most 8 answers that are not streamed cost when they
+run together. A task holds the most its run may cost while it runs, and one that runs into the server's clock of 240 s
+is counted at that most. Without a limit nothing is refused, and everything is counted.
+
+A hand-made `/anthropic/` block of the vhost passes by the API, and so by the count and the limit; the page uses it
+first. Take it out to count and limit Claude: at the end of every run the installer says so when it is there.
 
 To switch it off, give the key an empty value in that file (`SITE_ANTHROPIC_KEY=`) and run the installer again
 (and take a hand-made `/anthropic/` block out of the vhost, when it has one).

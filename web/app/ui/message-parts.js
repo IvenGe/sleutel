@@ -194,6 +194,8 @@ const ERROR_STEPS = {
   key: { label: 'Check the key', run: m => openKeyFor(m.provider || 'anthropic') },
   model: { label: 'Choose a model', menu: true, run: (m, b) => openModelMenu({ returnTo: b }) },
   local: { label: 'Check the local model', run: () => openKeyFor('local') },
+  // Over the site's monthly limit of Claude, a key of one's own goes on at once (its calls go straight to Anthropic).
+  limit: { label: 'Add your own key', run: () => openKeyFor('anthropic') },
 };
 // Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it,
 // as the note of an agent that could not answer does (features/council.js). What is saved stays as it was.

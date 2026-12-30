@@ -30,7 +30,8 @@ const FAR = 4102444800;      // 1 January 2100, as the end of a token for the AP
 // The settings a test does not give are blank, whatever the shell that runs the tests has. No scheduler: a test
 // that wants it switches it on. UTC, because the public page of a shared chat prints a date.
 const BLANK = { TZ: 'UTC', NO_SCHEDULER: '1', DEV_EMAIL: '', CF_TEAM_DOMAIN: '', CF_ACCESS_AUD: '', ALLOWED_EMAILS: '', RUNNER_URL: '', RUNNER_TOKEN: '', MAX_BODY_MB: '', SITE_ANTHROPIC_KEY: '',
-  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '', PAGE_MB: '', TRASH_DAYS: '', TRASH_MAX_MB: '' };
+  FILES_MAX_MB: '', FILES_PART_MB: '', FILES_QUOTA_MB: '', FILES_MIN_FREE_MB: '', FILES_GRACE_DAYS: '', SYNC_OLD: '', MAX_CHAT_MB: '', PROPOSALS_MAX_MB: '', PAGE_MB: '', TRASH_DAYS: '', TRASH_MAX_MB: '',
+  OWNER_EMAIL: '', SITE_ANTHROPIC_LIMIT: '', SITE_ANTHROPIC_LIMITS_FILE: '', BACKUP_DIR: '', BACKUP_KEEP: '', BACKUP_HOUR: '' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Waits until fn gives something. It is asked again every few milliseconds, so nothing waits longer than it has to.
@@ -485,6 +486,21 @@ test('the API refuses to start without the settings of Cloudflare Access', async
       assert.equal(state, 'gone', 'the API started');
     } finally { child.kill(); }
     assert.equal(await closed, 1); assert.match(said, /CF_TEAM_DOMAIN and CF_ACCESS_AUD are required/);
+  }
+  assert.equal(fs.existsSync(path.join(tmp, 'never-used')), false);
+});
+
+// A limit that is no amount would leave the site's key without the limit its owner meant: the API does not start.
+test('the API refuses to start with a limit that is no amount', async () => {
+  for (const v of ['$20', '20,5', '-1']) {
+    const port = await freePort(), child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...BLANK, DEV_EMAIL: 'limit@example.test', SITE_ANTHROPIC_LIMIT: v, PORT: String(port), DATA_DIR: path.join(tmp, 'never-used') } });
+    let said = ''; child.stderr.on('data', d => { said += d; });
+    const closed = new Promise(done => child.on('close', done));
+    try {
+      const state = await until(() => child.exitCode !== null || child.signalCode ? 'gone' : fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) }).then(() => 'up', () => false), 'the API to stop or to start', 20000);
+      assert.equal(state, 'gone', 'the API started with ' + v);
+    } finally { child.kill(); }
+    assert.equal(await closed, 1); assert.equal(said.trim(), 'SITE_ANTHROPIC_LIMIT is dollars per person per month, as 20 or 7.50, or empty for no limit.');
   }
   assert.equal(fs.existsSync(path.join(tmp, 'never-used')), false);
 });
@@ -1504,6 +1520,31 @@ test('what the site\'s key pays for a person is counted on the server, from the 
     'claude-sonnet-5': { in: 10, out: 5, cr: 0, cw: 0, n: 1, cost: 10 * 2 + 5 * 10 },                     // the task, as the pretend model answers it
   });
   assert.deepEqual([at.n, at.cost], [3, 200 + 14000 + 70]);
+});
+
+// The limit of the site's key per person and month (SITE_ANTHROPIC_LIMIT) counts from the server's own ledger: the person's
+// Reset of Usage & costs (DELETE /spend) clears their own count, and gives nothing back of what the site's key paid.
+test('DELETE /spend does not give back what the site\'s key paid: the limit still holds', async () => {
+  const app = await api({ DEV_EMAIL: 'limit@example.test', SITE_ANTHROPIC_KEY: 'site-key-for-tests', SITE_ANTHROPIC_LIMIT: '0.01' }), p = who(app);
+  try {
+    const asked = () => call(app, 'POST', '/api/anthropic/v1/messages', { model: 'claude-opus-5-5', max_tokens: 100, messages: [{ role: 'user', content: 'answer: ' + JSON.stringify({ text: 'Counted.', usage: { in: 2000, out: 300 } }) }] }, { headers: { 'anthropic-version': '2023-06-01' } });
+    assert.equal((await asked()).status, 200);                                                      // $0.014 of a limit of $0.01: under it when it went
+    const next = new Date(), first = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1));
+    const month = first.toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' });
+    const words = `You reached this month's spending limit for Claude on this site: $0.01 of $0.01. It starts again on 1 ${month} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
+    let r = await asked();
+    assert.equal(r.status, 429); assert.deepEqual(r.json, { type: 'error', error: { type: 'monthly_limit_error', message: words } });
+    assert.ok(+r.headers['retry-after'] > 0 && +r.headers['retry-after'] <= 31 * 86400, r.headers['retry-after']);
+    assert.deepEqual(await ok(p.del('/spend')), { ok: true });
+    r = await asked();
+    assert.equal(r.status, 429, 'the Reset of the person\'s own count gives nothing back'); assert.equal(r.json.error.message, words);
+    // A scheduled task on the site's key is not asked either, and says why.
+    const before = model.requests.length;
+    await save(p, [task('task-over', { prompt: 'say: Over the limit.', web: false })]);
+    const t = await runNow(p, 'task-over');
+    assert.equal(t.lastResult, `error: This month's spending limit for Claude on this site is reached ($0.01 of $0.01). The task runs again from 1 ${month} (UTC), or add an Anthropic API key of your own.`);
+    assert.equal(model.requests.slice(before).filter(x => x.said === 'say: Over the limit.').length, 0);
+  } finally { await app.stop(); }
 });
 
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {

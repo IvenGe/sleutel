@@ -193,6 +193,8 @@ check_api() {
   # tries a hand-made /anthropic/ route of the vhost first, and the API's own road (SITE_ANTHROPIC_KEY) after it.
   if grep -qE '^[[:space:]]*location[[:space:]]+/anthropic/' "$CONF/sleutel.conf" 2>/dev/null; then
     echo "  Claude: included through the hand-made /anthropic/ route of the vhost (the page uses it before SITE_ANTHROPIC_KEY)"
+    # That route passes by the API, where what each person spends is counted and held to SITE_ANTHROPIC_LIMIT.
+    echo "          not counted and not limited: take it out to count and limit Claude (README: Claude included)"
   elif [ -n "$(docker exec sleutel_api printenv SITE_ANTHROPIC_KEY 2>/dev/null || true)" ]; then
     echo "  Claude: included for everyone who can sign in, with the key of the site (SITE_ANTHROPIC_KEY)"
   else
@@ -459,7 +461,7 @@ if exists sleutel_api; then
   # A name that was given twice has its last value, and one that was made empty (NAME= in api.env) is not kept.
   last() { awk -F= '{ if (!($1 in v)) order[++n] = $1; v[$1] = $0 } END { for (i = 1; i <= n; i++) if (v[order[i]] != order[i] "=") print v[order[i]] }'; }
   envs sleutel_api | last | grep -vxF -f <(envs "$(docker inspect sleutel_api --format '{{.Image}}')"; echo 'PATH=') \
-    | grep -vE '^(PATH|HOSTNAME|HOME|NODE_VERSION|YARN_VERSION|RUNNER_URL|RUNNER_TOKEN)=' > "$KEPT" || true
+    | grep -vE '^(PATH|HOSTNAME|HOME|NODE_VERSION|YARN_VERSION|RUNNER_URL|RUNNER_TOKEN|SITE_ANTHROPIC_LIMITS_FILE)=' > "$KEPT" || true
 else
   # No container to ask (it was removed by hand, or by a run of an older version of this script that failed): the
   # copy that the last run kept of these settings is used, so that the AUD tag, the list of allowed addresses and
@@ -620,6 +622,32 @@ install -d -m 755 -o 1000 -g 1000 "$EGRESS"
 chown -R 1000:1000 "$EGRESS"
 docker volume create sleutel_probe >/dev/null      # lets the runner see how full the disk with Docker's volumes is
 docker volume create sleutel_data >/dev/null
+# What each person may spend on the site's key of Claude a month (README: Claude included): a file of the owner's in a
+# folder that the API reads read-only at /owner, a folder because an editor that saves by renaming would leave a file
+# mounted alone at its old version. The example is written only when there is no file at all. Every run gives the file
+# root, group 1000 (the API's user) and 640 again, so that a save that left it readable for root alone is undone; its
+# text is never touched, and a link is left as it is (chown and chmod would change what it leads to).
+install -d -m 750 -o 0 -g 1000 "$ETC/owner"
+LIMITS=$ETC/owner/limits
+if [ ! -e "$LIMITS" ] && [ ! -L "$LIMITS" ]; then
+  EXAMPLE=$(mktemp)
+  cat > "$EXAMPLE" <<'EXAMPLE_END'
+# What each person may spend on Claude on this site a month, with the key of the site, in dollars.
+# One line per address: "address = dollars", or "address = none" for no limit. Everyone without a line has
+# SITE_ANTHROPIC_LIMIT (in /etc/sleutel/api.env; not set or empty: no limit). Sleutel reads this file again within
+# five seconds of a save; it must stay readable for group 1000 (each run of install.sh sees to that). A line it cannot
+# read gives its address the limit 0 until it is put right. Lines that start with # are comments. For example:
+#
+# owner@example.test = none
+# friend@example.test = 5
+EXAMPLE_END
+  install -m 640 -o 0 -g 1000 "$EXAMPLE" "$LIMITS"
+  rm -f "$EXAMPLE"
+elif [ -L "$LIMITS" ]; then
+  echo "limits:     $LIMITS is a link: it is left as it is (Sleutel must be able to read what it leads to, as group 1000)"
+elif [ -f "$LIMITS" ]; then
+  { chown 0:1000 "$LIMITS" && chmod 640 "$LIMITS"; } || echo "!! $LIMITS could not be given group 1000 and mode 640: Sleutel may not be able to read it"
+fi
 TOKFILE=$ROOT/root/.sleutel-runner-token
 [ -s "$TOKFILE" ] || (umask 077; head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > "$TOKFILE")
 RUNNER_TOKEN=$(cat "$TOKFILE"); export RUNNER_TOKEN
@@ -645,8 +673,8 @@ docker run -d --name sleutel_runner --restart unless-stopped --network sleutel_i
 STARTED+=(sleutel_api)
 docker run -d --name sleutel_api --restart unless-stopped --network "$NET" \
   --cap-drop ALL --security-opt no-new-privileges \
-  -v sleutel_data:/data \
-  "${API_FILES[@]/#/--env-file=}" -e RUNNER_URL=http://sleutel_runner:8790 -e RUNNER_TOKEN \
+  -v sleutel_data:/data -v "$ETC/owner":/owner:ro \
+  "${API_FILES[@]/#/--env-file=}" -e RUNNER_URL=http://sleutel_runner:8790 -e RUNNER_TOKEN -e SITE_ANTHROPIC_LIMITS_FILE=/owner/limits \
   --memory 512m -e NODE_OPTIONS=--max-old-space-size=384 sleutel-api >/dev/null
 docker network connect sleutel_internal sleutel_api
 

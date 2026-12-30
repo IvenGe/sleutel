@@ -16,6 +16,18 @@ function syncOld(v) {
   return word;
 }
 
+// SITE_ANTHROPIC_LIMIT: what each person may spend a month on the site's key (lib/ledger.js createMeter), in micro-dollars
+// from dollars with at most two decimals; null for no limit (not set or empty). Anything else is a mistake that would
+// leave the key without the limit its owner meant (20,5 or $20 read as no limit, or 1e3 as a thousand): the server
+// refuses to start, as for SYNC_OLD, and the value is not repeated.
+function siteLimit(v) {
+  const t = String(v == null ? '' : v).trim();
+  if (!t) return null;
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(t);
+  if (!m) throw new Error('SITE_ANTHROPIC_LIMIT is dollars per person per month, as 20 or 7.50, or empty for no limit.');
+  return Math.min(Number.MAX_SAFE_INTEGER, Number(m[1]) * 1e6 + Number((m[2] || '').padEnd(2, '0')) * 1e4);
+}
+
 module.exports = function readConfig(env) {
   // The files a person keeps on the server (lib/chat-files.js), in bytes and ms: the largest file (never more than
   // the quota), the largest part, the quota per account (0: the store is off, no routes), the free space the data
@@ -39,6 +51,9 @@ module.exports = function readConfig(env) {
     siteKeys: { anthropic: env.SITE_ANTHROPIC_KEY },
     // Messages to Claude a minute per person with the key of the site (lib/claude-route.js); at least one.
     anthropicPerMinute: Math.max(1, parseInt(env.SITE_ANTHROPIC_PER_MINUTE, 10) || 60),
+    // What each person may spend a month on the key of the site, in micro-dollars (null: no limit), and the file that
+    // gives some addresses a limit of their own (SITE_ANTHROPIC_LIMITS_FILE, '' for none; install.sh mounts /owner/limits).
+    siteLimit: siteLimit(env.SITE_ANTHROPIC_LIMIT), limitsFile: env.SITE_ANTHROPIC_LIMITS_FILE || '',
     scheduler: !env.NO_SCHEDULER,
     files: { maxFile: quota > 0 ? Math.min(maxFile, quota) : maxFile, part: whole(env.FILES_PART_MB, 8, 1, 64) * MB, quota,
       minFree: whole(env.FILES_MIN_FREE_MB, 2048, 0) * MB, graceMs: whole(env.FILES_GRACE_DAYS, 7, 0, 3650) * DAY },
