@@ -569,6 +569,8 @@ test('what came of a rewrite that did not end whole holds no half marker of the 
   assert.equal(await held('doc', 'Trees grow slowly.', ['```bash\n', 'npm i\nnpm run b']), '```bash\nnpm i\nnpm run b');
   // A document that starts with a fence of its own keeps it.
   assert.equal(await held('doc', '```\nnpm i\n```\n\nThen run it.', ['```\n', 'npm i\nnpm t']), '```\nnpm i\nnpm t');
+  // ... also when the answer is wrapped in a fence of a document all the same: the wrapper comes off, its own block stays.
+  assert.equal(await held('doc', '```bash\nnpm i\n```\n\nThen run it.', ['```markdown\n', '```bash\nnpm ci\n```\n\nThen ru']), '```bash\nnpm ci\n```\n\nThen ru');
   // Whole answers: a fence around code comes off as before; the document's own block stays.
   await set('code', 'const a = 0;'); await editMode();
   await answered(A.said('```js\nconst a = 2;\n```'), async () => { await change('Make it two'); await ended(); });
@@ -576,6 +578,14 @@ test('what came of a rewrite that did not end whole holds no half marker of the 
   await set('doc', 'Trees grow slowly.'); await editMode();
   await answered(A.said('```bash\nnpm i\n```'), async () => { await change('Make it a command'); await ended(); });
   assert.equal((await canvasOf(id)).texts.at(-1), '```bash\nnpm i\n```');
+  // A document that starts with a block of its own, answered whole inside a fence of a document: the wrapper comes off.
+  // Answered bare, or as one block like its own, it keeps its fences.
+  await set('doc', '```bash\nnpm i\n```\n\nThen run it.'); await editMode();
+  await answered(A.said('```markdown\n```bash\nnpm ci\n```\n\nThen run it.\n```'), async () => { await change('Use npm ci'); await ended(); });
+  assert.equal((await canvasOf(id)).texts.at(-1), '```bash\nnpm ci\n```\n\nThen run it.');
+  await set('doc', '```bash\nnpm i\n```'); await editMode();
+  await answered(A.said('```bash\nnpm ci\n```'), async () => { await change('Use npm ci'); await ended(); });
+  assert.equal((await canvasOf(id)).texts.at(-1), '```bash\nnpm ci\n```');
 });
 
 test('the page logged no errors', () => {

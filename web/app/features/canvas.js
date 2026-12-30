@@ -354,13 +354,16 @@ function focusIn(id, keep) {
 // goes as well, a fence that only began to open or to close, and half of the closing >>> after an opening <<<.
 function cleaned(chat, raw, { asked = '', doc = false, part = false } = {}) {
   let t = unmaskText(chat, raw || '').replace(/⟦[A-Z]*-?\d*$/, '');
-  // A fence is the text's own, not one put around it, when the text it was asked on starts with a fence as well, or, in
-  // a document, when it names a language that is not that of a document (a block of code the document starts with).
-  const around = open => !/^```/.test(asked) && (!doc || /^```(md|markdown|te?xt|plain)?$/i.test(open.trim()));
+  // A fence is the text's own, not one put around it, in a document when it names a language that is not that of a
+  // document (a block of code the document starts with), and when the text it was asked on starts with a fence as well,
+  // unless what it holds starts with that very first line under another fence line (a wrapper around the whole text).
+  const first = asked.split('\n')[0], own = /^```/.test(asked);
+  const around = (open, inner = '') => (!own || (open.trim() !== first.trim() && inner.startsWith(first + '\n')))
+    && (!doc || /^```(md|markdown|te?xt|plain)?$/i.test(open.trim()));
   const whole = t.match(/^(```[\w.-]*)\s*\n([\s\S]*?)\n```\s*$/), open = t.match(/^(```[\w.-]*)[ \t]*\n/);
-  if (whole && around(whole[1])) t = whole[2];
-  else if (open && !/\n```/.test(t) && around(open[1])) { t = t.slice(open[0].length); if (part) t = t.replace(/\n`{1,2}$/, ''); }
-  else if (part && /^```[\w.-]*[ \t]*$/.test(t) && around(t)) t = '';
+  if (whole && around(whole[1], whole[2])) t = whole[2];
+  else if (open && (!/\n```/.test(t) || own) && around(open[1], t.slice(open[0].length))) { t = t.slice(open[0].length); if (part) t = t.replace(/\n`{1,2}$/, ''); }
+  else if (part && /^```[\w.-]*[ \t]*$/.test(t) && !own && around(t)) t = '';
   const echoed = /^<<</.test(t);
   t = t.replace(/^<<<\n?|\n?>>>$/g, '');
   return part && echoed ? t.replace(/\n>{1,2}$/, '') : t;
