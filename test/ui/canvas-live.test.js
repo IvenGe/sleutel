@@ -3,7 +3,9 @@
 // is whole; Stop ends it, and what came becomes a version only with Keep what came; a change cut off at the length limit,
 // refused by the service or broken off never takes the place of the canvas, and says so. A change and what it held belong
 // to the chat it was asked in, also while another chat is open or the chat comes anew from the server. Under the privacy
-// mask the screen shows the real names and the wire the placeholders. With a Sleutel of its own (see lib.js):
+// mask the screen shows the real names and the wire the placeholders. A rewrite that lands marks the lines it changed,
+// above the text, with Keep and Undo; Undo loses no version that typing or another device made. With a Sleutel of its
+// own (see lib.js):
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test test/ui/canvas-live.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -78,6 +80,9 @@ const focused = () => page.evaluate(() => { const f = document.activeElement; re
 const toastText = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') ? (t.querySelector('.toast-text') || t).textContent : ''; });
 const noToast = () => S(() => { const t = document.getElementById('toast'); t.textContent = ''; t.classList.remove('is-on'); });
 const ended = () => until(async () => !(await lives()), 'the change to end');
+// The lines of a text (a last line end starts no line), and what the canvas says of the lines a change added and removed.
+const linesOf = t => t === '' ? [] : t.replace(/\r?\n$/, '').split(/\r?\n/);
+const summary = (added, removed) => { const a = added.length ?? added; return a || removed ? `${a} line${a === 1 ? '' : 's'} added, ${removed} removed` : 'No line changed'; };
 const STOPPED = 'Stopped. The canvas is as it was.';
 const CUT = 'The rewrite reached the length limit and was cut off. The canvas is as it was.';
 const REFUSED = 'The service ended the rewrite before it was done. The canvas is as it was.';
@@ -102,7 +107,8 @@ test('a rewrite comes in as it is written, and the canvas keeps its text until i
     await ended();
     assert.deepEqual(await canvasOf(id), { vi: 3, texts: [...TREES, LONG], notes: [...NOTES, 'Make it longer'] });
     assert.equal(await page.inputValue('#cvText'), LONG);
-    assert.equal(await toastText(), 'Canvas updated');
+    // The 40 lines of the answer took the place of the one line of the canvas (step 3 names the lines that changed).
+    assert.equal(await toastText(), 'Canvas updated: 40 lines added, 1 removed. Keep or Undo it above the text.');
     assert.deepEqual(await goName(), ['Apply change', 'Apply change']);
     assert.equal(await helds(), 0);
   } finally { app.model.script(null); }
@@ -134,7 +140,8 @@ test('Stop ends a rewrite: Keep what came saves it, Discard leaves the canvas as
     await heldButton('Keep what came').click();
     assert.deepEqual(await canvasOf(id), { vi: 3, texts: [...TREES, came], notes: [...NOTES, 'Say it shorter (stopped)'] });
     assert.equal(await helds(), 0);
-    assert.equal(await toastText(), 'Canvas updated');
+    // What came took the place of the one line of the canvas (step 3 names the lines that changed).
+    assert.equal(await toastText(), `Canvas updated: ${summary(linesOf(came), 1)}. Keep or Undo it above the text.`);
     assert.equal(await focused(), 'Change request');
     // Again, and Discard.
     await stopWithText();
@@ -355,6 +362,236 @@ test('a rewrite on its way counts as an answer asked for', async () => {
     assert.equal(await toastText(), await page.evaluate(async () => (await import('/app/chat/api.js')).explain(Object.assign(new Error('Broken.'), { status: 500 }), window.__sl.S.provider)));
     assert.equal(await helds(), 0);
   } finally { app.model.script(null); }
+});
+
+// ---- Step 3: the lines a rewrite changed, marked, with Keep and Undo ----
+// Before the tests that turn encryption on: a device opened after that would first have to be unlocked.
+// A canvas of these lines in this chat, open; a document unless kind says code.
+const setCanvas = (id, text, kind = 'doc', title = 'Notes') => S(([id, text, kind, title]) => {
+  const sl = window.__sl, c = sl.app.chats.find(x => x.id === id);
+  c.canvas = { title, kind, lang: kind === 'code' ? 'python' : '', file: '', open: true, vi: 0, versions: [{ text, at: Date.now(), note: 'Start' }] };
+  sl.saveChats(); sl.renderAll();
+}, [id, text, kind, title]);
+const reviews = (p = page) => p.locator('#canvas .cv-review').count();
+// The panel of the changes as data: its name, its line, and its lines: '+' an added one, '-' a removed one, '=' one
+// around them, and the unchanged lines between two runs ('⋯ N unchanged lines'), each with all its text (the words a
+// screen reader hears too).
+const review = (p = page) => p.evaluate(() => {
+  const r = document.querySelector('#canvas .cv-review'); if (!r) return null;
+  const kind = n => n.tagName === 'INS' ? '+' : n.tagName === 'DEL' ? '-' : n.classList.contains('cv-gap') ? '' : '=';
+  return { name: r.getAttribute('aria-label'), line: r.querySelector('.cv-review-line').textContent,
+    rows: [...r.querySelectorAll('.cv-lines > *')].map(n => kind(n) + n.textContent) };
+});
+const reviewButton = (name, p = page) => p.locator('#canvas .cv-review button', { hasText: new RegExp(`^${name}$`) });
+// The answer of the pretend model to a change of the canvas, once, as it is.
+async function rewrite(what, answer) {
+  app.model.script(r => asks(r) ? { text: answer } : null);
+  try { await change(what); await ended(); } finally { app.model.script(null); }
+}
+const updated = sum => `Canvas updated: ${sum}. Keep or Undo it above the text.`;
+
+test('a rewrite marks the lines it changed, and a screen reader hears which', async () => {
+  const id = await chat('say: The chat whose rewrite is marked.');
+  await setCanvas(id, 'one\ntwo\nthree'); await editMode(); await noToast();
+  assert.equal(await reviews(), 0, 'no panel before a rewrite');
+  await rewrite('Change the second line and add a fourth', 'one\nTWO\nthree\nfour');
+  assert.deepEqual(await review(), { name: 'Changes Sleutel made', line: '2 lines added, 1 removed',
+    rows: ['=one', '-Removed: two', '+Added: TWO', '=three', '+Added: four'] });
+  assert.equal(await toastText(), updated('2 lines added, 1 removed'));
+  // The words that say what a line is are for a screen reader only; on screen a bar and a sign say it.
+  const looks = await page.evaluate(() => [...document.querySelectorAll('#canvas .cv-review ins, #canvas .cv-review del')].map(n => {
+    const w = n.firstElementChild.getBoundingClientRect(), sign = getComputedStyle(n, '::before').content;
+    return [n.firstElementChild.textContent, w.width <= 1 && w.height <= 1, sign !== 'none' && sign !== 'normal'];
+  }));
+  assert.deepEqual(looks, [['Removed: ', true, true], ['Added: ', true, true], ['Added: ', true, true]]);
+  const ax = await page.locator('#canvas .cv-review').ariaSnapshot();
+  assert.match(ax, /region "Changes Sleutel made"/);
+  for (const words of ['Removed: two', 'Added: TWO', 'Added: four']) assert.ok(ax.includes(words), `a screen reader hears "${words}":\n${ax}`);
+  assert.equal(await focused(), 'Change request', 'the focus stayed in the change request');
+  // The text box under the panel holds the new text and takes typing.
+  const box = await page.evaluate(() => {
+    const r = document.querySelector('#canvas .cv-review').getBoundingClientRect(), t = document.getElementById('cvText').getBoundingClientRect();
+    return { below: t.top >= r.bottom - 1, high: t.height };
+  });
+  assert.ok(box.below && box.high > 100, `the text box is under the panel and usable (${JSON.stringify(box)})`);
+  assert.equal(await page.inputValue('#cvText'), 'one\nTWO\nthree\nfour');
+  await page.click('#cvText'); await page.keyboard.press('Control+End'); await page.keyboard.type(' and five');
+  assert.equal(await page.inputValue('#cvText'), 'one\nTWO\nthree\nfour and five');
+});
+
+test('Keep keeps the change and the marks go', async () => {
+  const id = await chat('say: The chat whose change is kept.');
+  const L = Array.from({ length: 10 }, (_, k) => `Line ${k + 1}`);
+  await setCanvas(id, L.join('\n')); await editMode();
+  const next = [L[0], 'Line two', ...L.slice(2, 8), '', ...L.slice(8)].join('\n');
+  await rewrite('Spell out two and leave room before nine', next);
+  // One line around each run of changes; between the runs, how many lines did not change. An empty line is said so.
+  assert.deepEqual(await review(), { name: 'Changes Sleutel made', line: '2 lines added, 1 removed',
+    rows: ['=Line 1', '-Removed: Line 2', '+Added: Line two', '=Line 3', '⋯ 4 unchanged lines', '=Line 8', '+Added: empty line', '=Line 9'] });
+  const blank = await page.evaluate(() => { const n = [...document.querySelectorAll('#canvas .cv-review ins')].pop(); return n.getBoundingClientRect().height; });
+  assert.ok(blank >= 10, `an empty line shows as a line (${blank} px)`);
+  await reviewButton('Keep').click();
+  assert.equal(await reviews(), 0, 'the marks go');
+  assert.deepEqual(await canvasOf(id), { vi: 1, texts: [L.join('\n'), next], notes: ['Start', 'Spell out two and leave room before nine'] });
+  assert.equal(await page.inputValue('#cvText'), next);
+  assert.equal(await focused(), 'Change request');
+  // Not when the version is shown again either.
+  await page.click('#canvas [aria-label="Previous version"]'); await page.click('#canvas [aria-label="Next version"]');
+  assert.equal(await reviews(), 0);
+});
+
+test('Undo puts the canvas back as it was before the change, with the versions it took the place of', async () => {
+  const id = await chat('say: The chat whose change is undone.');
+  await trees(id); await editMode();
+  // Asked on an earlier version that is still shown when the change comes: the versions after it give way.
+  await page.click('#canvas [aria-label="Previous version"]');
+  assert.equal(await page.textContent('#canvas .ver span'), '2/3');
+  await noToast();
+  await rewrite('Say they grow fast', 'Trees grow fast.');
+  assert.deepEqual(await canvasOf(id), { vi: 2, texts: [TREES[0], TREES[1], 'Trees grow fast.'], notes: [NOTES[0], NOTES[1], 'Say they grow fast'] });
+  assert.equal(await toastText(), updated('1 line added, 1 removed'));
+  assert.deepEqual((await review()).rows, ['-Removed: ' + TREES[1], '+Added: Trees grow fast.']);
+  const at = await S(id => window.__sl.app.chats.find(c => c.id === id).updatedAt, id);
+  await sleep(5); await noToast();
+  await reviewButton('Undo').click();
+  assert.deepEqual(await canvasOf(id), { vi: 1, texts: TREES, notes: NOTES }, 'the versions and the version shown of before');
+  assert.equal(await toastText(), 'Undone: the canvas is as it was before the change.');
+  assert.equal(await reviews(), 0);
+  assert.equal(await page.textContent('#canvas .ver span'), '2/3');
+  assert.equal(await page.inputValue('#cvText'), TREES[1]);
+  assert.equal(await focused(), 'Change request');
+  assert.ok(await S(id => window.__sl.app.chats.find(c => c.id === id).updatedAt, id) > at, 'the chat is newer, so that it goes to the other devices');
+});
+
+test('typing after a rewrite keeps it and its marks go; Undo after an edit from another device adds the text from before as a new version and loses nothing', async () => {
+  const id = await chat('say: The chat typed in after a rewrite.');
+  await trees(id); await editMode();
+  await rewrite('Say they grow fast', 'Trees grow fast.');
+  assert.equal(await reviews(), 1);
+  // Typing is saved when it pauses: the change is kept, and the panel goes from the page at once (typing draws no canvas).
+  await page.evaluate(() => { document.getElementById('cvText').__mine = true; });
+  await page.click('#cvText'); await page.keyboard.press('Control+End'); await page.keyboard.type(' Typed here.');
+  await sleep(900);
+  assert.equal(await reviews(), 0, 'the panel is gone');
+  assert.equal(await page.evaluate(() => document.getElementById('cvText').__mine), true, 'the same text box, not drawn again');
+  assert.deepEqual(await canvasOf(id), { vi: 4, texts: [...TREES, 'Trees grow fast.', 'Trees grow fast. Typed here.'], notes: [...NOTES, 'Say they grow fast', 'Your edit'] });
+  await page.click('#canvas [aria-label="Previous version"]');
+  assert.equal(await page.inputValue('#cvText'), 'Trees grow fast.');
+  assert.equal(await reviews(), 0, 'and so is the mark');
+  await page.click('#canvas [aria-label="Next version"]');
+  // Another rewrite; then another device adds a version after it, which the chat shows when it comes.
+  await rewrite('Say very fast', 'Trees grow very fast.');
+  assert.equal(await reviews(), 1);
+  await S(id => {
+    const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id), x = JSON.parse(JSON.stringify(sl.app.chats[i]));
+    x.canvas.versions.push({ text: 'Trees from the other device.', at: Date.now(), note: 'Your edit' }); x.canvas.vi = x.canvas.versions.length - 1;
+    sl.app.chats[i] = x; sl.renderAll();
+  }, id);
+  assert.equal(await reviews(), 0, 'another version is shown');
+  await page.click('#canvas [aria-label="Previous version"]');
+  assert.equal(await reviews(), 1, 'the rewrite shown again, with its marks');
+  await noToast();
+  await reviewButton('Undo').click();
+  const was = [...TREES, 'Trees grow fast.', 'Trees grow fast. Typed here.', 'Trees grow very fast.', 'Trees from the other device.'];
+  assert.deepEqual(await canvasOf(id), { vi: 7, texts: [...was, 'Trees grow fast. Typed here.'], notes: [...NOTES, 'Say they grow fast', 'Your edit', 'Say very fast', 'Your edit', 'Undo: Say very fast'] });
+  assert.equal(await toastText(), 'The canvas changed since: the text from before the change is now its last version.');
+  assert.equal(await reviews(), 0);
+  assert.equal(await page.inputValue('#cvText'), 'Trees grow fast. Typed here.');
+});
+
+test('the marks stay with their version and their chat', async () => {
+  const b = await chat('say: The other chat.'), id = await chat('say: The chat whose marks stay.');
+  await trees(b); await openChat(id);
+  const L = Array.from({ length: 7 }, (_, k) => `Line ${k + 1}`);
+  await setCanvas(id, L.join('\n')); await editMode();
+  await rewrite('Use Roman numbers for two and six', [L[0], 'Line II', ...L.slice(2, 5), 'Line VI', L[6]].join('\n'));
+  const marked = { name: 'Changes Sleutel made', line: '2 lines added, 2 removed',
+    rows: ['=Line 1', '-Removed: Line 2', '+Added: Line II', '=Line 3', '⋯ 1 unchanged line', '=Line 5', '-Removed: Line 6', '+Added: Line VI', '=Line 7'] };
+  assert.deepEqual(await review(), marked);
+  // The arrows to another version hide the panel; back again, it shows.
+  await page.click('#canvas [aria-label="Previous version"]');
+  assert.equal(await reviews(), 0);
+  await page.click('#canvas [aria-label="Next version"]');
+  assert.deepEqual(await review(), marked);
+  // Another chat shows its own canvas, without the panel.
+  await openChat(b);
+  assert.equal(await page.textContent('#canvas .cv-title'), 'Notes on trees');
+  assert.equal(await reviews(), 0);
+  await openChat(id);
+  assert.deepEqual(await review(), marked);
+  // A copy of the chat from the server with the same canvas keeps the panel; one with another canvas drops it.
+  await S(id => {
+    const sl = window.__sl, i = sl.app.chats.findIndex(x => x.id === id);
+    sl.app.chats[i] = JSON.parse(JSON.stringify(sl.app.chats[i])); sl.renderAll();
+  }, id);
+  assert.deepEqual(await review(), marked);
+  await pull(id, { canvas: BUDGET });
+  assert.equal(await reviews(), 0);
+  assert.deepEqual((await canvasOf(id)).texts, ['total = 1']);
+  // A reload drops it.
+  await rewrite('Make it two', 'total = 2');
+  assert.deepEqual(await review(), { name: 'Changes Sleutel made', line: '1 line added, 1 removed', rows: ['-Removed: total = 1', '+Added: total = 2'] });
+  await ui.reload(); await openChat(id);
+  await page.waitForSelector('#canvas .cv-head');
+  assert.equal(await reviews(), 0);
+  assert.deepEqual((await canvasOf(id)).texts, ['total = 1', 'total = 2']);
+});
+
+test('Keep what came shows its marks too', async () => {
+  const id = await chat('say: The chat whose stopped rewrite is kept.');
+  await trees(id); await editMode();
+  app.model.script(r => asks(r) ? { text: LONG, pace: 60 } : null);
+  try {
+    await change('Say it shorter');
+    await until(async () => ((await liveText()) || '').length > 60, 'some of the answer');
+    await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
+    await until(async () => await helds() === 1, 'what came, held');
+  } finally { app.model.script(null); }
+  assert.equal(await reviews(), 0, 'nothing is marked while it is held');
+  const came = await heldText(), lines = linesOf(came);
+  await noToast();
+  await heldButton('Keep what came').click();
+  assert.deepEqual(await review(), { name: 'Changes Sleutel made', line: summary(lines, 1), rows: ['-Removed: ' + TREES[2], ...lines.map(l => '+Added: ' + l)] });
+  assert.equal(await toastText(), updated(summary(lines, 1)));
+  await noToast();
+  await reviewButton('Undo').click();
+  assert.deepEqual(await canvasOf(id), { vi: 2, texts: TREES, notes: NOTES });
+  assert.equal(await toastText(), 'Undone: the canvas is as it was before the change.');
+});
+
+test('on a phone the panel of the changes takes at most 45% of the canvas and scrolls, and Keep and Undo are large enough to tap', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+  try {
+    await p.evaluate(() => window.__sl.newChat());
+    await phone.say('say: The chat on a phone.'); await phone.reply();
+    const id = await phone.sl(() => window.__sl.current().id);
+    const L = Array.from({ length: 30 }, (_, k) => `total_${k} = ${k}`);
+    await phone.sl(([id, text]) => {
+      const sl = window.__sl, c = sl.app.chats.find(x => x.id === id);
+      c.canvas = { title: 'sums.py', kind: 'code', lang: 'python', file: 'sums.py', open: true, vi: 0, versions: [{ text, at: Date.now(), note: 'Start' }] };
+      sl.saveChats(); sl.renderAll();
+    }, [id, L.join('\n')]);
+    await p.waitForSelector('#canvas:not([hidden]) #cvText');
+    app.model.script(r => asks(r) ? { text: L.map(l => l.replace('total', 'sum')).join('\n') } : null);
+    try {
+      await p.fill('#canvas [aria-label="Change request"]', 'Call them sums');
+      await p.press('#canvas [aria-label="Change request"]', 'Enter');
+      await p.waitForSelector('#canvas .cv-review', { timeout: 20000 });
+    } finally { app.model.script(null); }
+    const m = await p.evaluate(() => {
+      const box = document.getElementById('canvas').getBoundingClientRect(), r = document.querySelector('#canvas .cv-review'), lines = r.querySelector('.cv-lines');
+      const t = document.getElementById('cvText').getBoundingClientRect();
+      return { canvas: box.height, panel: r.getBoundingClientRect().height, scrolls: lines.scrollHeight > lines.clientHeight + 10,
+        buttons: [...r.querySelectorAll('button')].map(b => [b.textContent, Math.round(b.getBoundingClientRect().height)]),
+        text: { below: t.top >= r.getBoundingClientRect().bottom - 1, high: Math.round(t.height) } };
+    });
+    assert.ok(m.panel <= m.canvas * 0.45 + 1, `the panel is ${m.panel} px of a canvas of ${m.canvas} px`);
+    assert.ok(m.scrolls, 'its lines scroll');
+    assert.deepEqual(m.buttons.map(([name]) => name), ['Keep', 'Undo']);
+    assert.ok(m.buttons.every(([, h]) => h >= 40), `Keep and Undo are at least 40 px high (${JSON.stringify(m.buttons)})`);
+    assert.ok(m.text.below && m.text.high >= 100, `the text box stays usable under it (${JSON.stringify(m.text)})`);
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await phone.close(); }
 });
 
 // Encryption turned on through Security › Encryption, as a person does it; Lock now; the passphrase given again.

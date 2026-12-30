@@ -4,6 +4,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { current } from '../core/chats.js';
+import { changes, lineDiff } from '../core/line-diff.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { openMenu } from '../ui/menu.js';
@@ -31,6 +32,18 @@ const busy = new Map();
 // this page only, not saved and not synced: gone with a reload, a lock, the chat, its canvas replaced, or the next change
 // asked in the chat.
 const held = new Map();
+// The lines the last rewrite that landed in a chat changed, by the id of the chat: marked above the text while the
+// version it made is the one shown, with Keep (the marks go) and Undo. at, text: the time and the text of that version;
+// before, vi: a copy of the versions and the index of the one shown just before it landed; from: the text it was asked
+// on; why: its note; n: its number, for the look of the canvas (lookOf); diff: the lines from from to text, worked out
+// once. It lives in this page only, as what is held does: gone with a reload, a lock, the chat, a canvas that no longer
+// holds that version, the next rewrite that lands in the chat, and typing that saves a version (canvasFlush).
+const marks = new Map();
+let markNo = 0;
+const isMarked = (v, m) => !!v && v.at === m.at && v.text === m.text;
+const holdsMark = (cv, m) => !!cv && cv.versions.some(v => isMarked(v, m));
+// The mark of a chat while the version it made is the one its canvas shows.
+const markShown = (id, cv) => { const m = marks.get(id); return m && isMarked(cv.versions[cv.vi], m) ? m : null; };
 // A chat by its id, as it is now: news from the server puts a new copy of a chat in the place of the one that was drawn.
 const chatById = id => app.chats.find(c => c.id === id);
 // Which canvas a chat holds: the time of its first version, which a new canvas sets (newCanvas, here or on another device)
@@ -66,6 +79,7 @@ export function openCanvas(chat, what, at) {
   ], { intro: `The canvas holds “${cv.title}” (${versions(n)})` });
 }
 function newCanvas(chat, { title, kind, lang, text, file }) {
+  marks.delete(chat.id);
   chat.canvas = { title: title || 'Untitled', kind: kind === 'code' ? 'code' : 'doc', lang: lang || '', file: file || '', open: true, vi: 0, versions: [{ text: text || '', at: Date.now(), note: 'Start' }] };
   canvasView = viewOf(chat.canvas);
   saveChats(); paintCanvas();
@@ -131,7 +145,8 @@ let typing = null;
 // Saves now what was typed and not saved yet: before the canvas is drawn again, and before anything uses its text. The
 // canvas on screen then shows the new count of versions, and its box stays as it is, with the cursor in it. A last version
 // that is another edit (typed on another device, and come with the news of the server meanwhile) is kept: what was typed
-// here comes after it.
+// here comes after it. Typing that saved a version keeps the change of the last rewrite: its marks go, and their panel
+// leaves the page here, as typing draws no canvas.
 function canvasFlush() {
   if (!typing) return;
   const { chatId, ta, timer } = typing, c = chatById(chatId); typing = null; clearTimeout(timer);
@@ -139,14 +154,21 @@ function canvasFlush() {
   const cv = c.canvas, cur = cv.versions[cv.vi], same = cv.vi === cv.versions.length - 1 && cur.note === 'Your edit' && cur.at === ta._at;
   if (!same) canvasSave(c, ta.value, 'Your edit');
   else if (cur.text !== ta.value) { cv.versions[cv.vi] = { text: ta.value, at: Date.now(), note: 'Your edit' }; saveChats(); }
+  if (cv.versions[cv.vi] !== cur && marks.delete(chatId)) {
+    const body = ta.closest('.cv-body'), pane = body && body.querySelector(':scope > .cv-review');
+    if (pane) {
+      if (pane.contains(document.activeElement)) ta.focus({ preventScroll: true });
+      pane.remove(); body.classList.remove('has-review');
+    }
+  }
   ta._at = cv.versions[cv.vi].at;
   if (ta.isConnected && ta._shown) ta._shown();
 }
 // What the canvas shows, as text: when it is the same, the canvas is not drawn again, so what is in its boxes, the
 // cursor, the focus and the scroll stay as they are (a reply in another chat, news from the server). Its look is all of
-// that but the version shown.
+// that but the version shown; whether the lines a rewrite changed are marked, and which rewrite, is part of it.
 let shown = '';
-const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id), held.has(id)].join('\u0001');
+const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id), held.has(id), (markShown(id, cv) || {}).n || 0].join('\u0001');
 const sigOf = (id, cv) => { const v = cv.versions[cv.vi]; return [lookOf(id, cv), cv.vi, cv.versions.length, v.note, v.text].join('\u0001'); };
 // When the canvas is drawn again, what its boxes hold must not be lost: the cursor and the scroll in its text, the
 // change request being typed (for the same chat), and the control that had the focus.
@@ -157,18 +179,23 @@ function keepOf(box, id) {
   const ask = mine(q) ? { focus: f === q, value: q.value, sel: at(q) } : null;
   const ours = box.contains(f) && mine(box.querySelector('.cv-head'));
   const key = ours && f.dataset.key ? f.dataset.key : '', kept = ours && f.dataset.held ? f.dataset.held : '';
-  const go = ours && f === box.querySelector('.cv-foot button');
+  const rev = ours && f.dataset.review ? f.dataset.review : '', go = ours && f === box.querySelector('.cv-foot button');
+  // The marked lines of the same rewrite keep where they were scrolled to.
+  const lines = mine(box.querySelector('.cv-head')) && box.querySelector('.cv-review .cv-lines'), seen = lines ? [lines.dataset.n, lines.scrollTop] : null;
   return () => {
     const t2 = box.querySelector('#cvText'), q2 = box.querySelector('.cv-foot textarea');
     if (text && t2) { t2.scrollTop = text.top; if (text.focus) { t2.focus({ preventScroll: true }); t2.setSelectionRange(...text.sel); } }
     if (ask && q2) { q2.value = ask.value; if (ask.focus) { q2.focus({ preventScroll: true }); q2.setSelectionRange(...ask.sel); } }
+    const l2 = seen && box.querySelector('.cv-review .cv-lines'); if (l2 && l2.dataset.n === seen[0]) l2.scrollTop = seen[1];
     // A version button at the end of the versions is off: the focus goes to the other one.
     const k = key && box.querySelector(`.cv-head [data-key="${key}"]`), other = { prev: 'next', next: 'prev' }[key];
     const to = k && !k.disabled ? k : other ? box.querySelector(`.cv-head [data-key="${other}"]:not(:disabled)`) : null;
     if (to) to.focus({ preventScroll: true });
-    // Keep what came or Discard, and the button of the change request (Apply change, or Stop while it is rewritten).
-    const h = kept && box.querySelector(`.cv-held [data-held="${kept}"]`), g = go && box.querySelector('.cv-foot button');
-    if (h || g) (h || g).focus({ preventScroll: true });
+    // Keep what came or Discard, Keep or Undo of the marked lines, and the button of the change request (Apply change,
+    // or Stop while it is rewritten).
+    const h = kept && box.querySelector(`.cv-held [data-held="${kept}"]`), r = rev && box.querySelector(`.cv-review [data-review="${rev}"]`);
+    const g = go && box.querySelector('.cv-foot button');
+    if (h || r || g) (h || r || g).focus({ preventScroll: true });
   };
 }
 export function paintCanvas() {
@@ -178,6 +205,9 @@ export function paintCanvas() {
   // place to land: it stops, quietly, and its pane goes. A chat that is gone keeps its rewrite (a lock gives it back).
   for (const [k, h] of [...held]) { const x = chatById(k); if (!x || originOf(x.canvas) !== h.origin) held.delete(k); }
   for (const [k, j] of [...busy]) { const x = chatById(k); if (x && originOf(x.canvas) !== j.origin) { j.gone = true; busy.delete(k); j.stop.abort(); } }
+  // The marks of a rewrite go with its chat, and when its canvas no longer holds the version it made (another canvas,
+  // or a copy from another device without it).
+  for (const [k, m] of [...marks]) { const x = chatById(k); if (!x || !holdsMark(x.canvas, m)) marks.delete(k); }
   const box = $('canvas'), c = current(), cv = c && c.canvas;
   paintButton(cv);
   if (!cv || !cv.open) { box.hidden = true; box.textContent = ''; shown = ''; return; }
@@ -261,8 +291,10 @@ export function paintCanvas() {
     }
     body.appendChild(ta);
   }
-  // A rewrite that did not end whole stands above the text; one on its way lies over it, as it is written.
-  const job = busy.get(id), kept = held.get(id);
+  // A rewrite that did not end whole stands above the text, and above the lines the last rewrite changed while its
+  // version is shown; one on its way lies over them, as it is written.
+  const job = busy.get(id), kept = held.get(id), mark = markShown(id, cv);
+  if (mark) { body.classList.add('has-review'); body.prepend(reviewPane(id, mark, cv.kind === 'code')); }
   if (kept) { body.classList.add('has-held'); body.prepend(heldPane(id, kept, cv.kind === 'code')); }
   if (job) body.appendChild(livePane(job));
   // While Sleutel rewrites the canvas the button of the change request is its Stop, and Enter starts nothing.
@@ -332,12 +364,73 @@ function keepHeld(id) {
   canvasFlush();
   const h = held.get(id), to = chatById(id); held.delete(id);
   if (h && to && to.canvas && originOf(to.canvas) === h.origin) {
-    land(to, h, h.sel ? h.full.slice(0, h.sel[0]) + h.text + h.full.slice(h.sel[1]) : h.text, `${h.why} (${h.kind === 'stopped' ? 'stopped' : 'cut off'})`);
-    toast('Canvas updated');
+    const m = land(to, h, h.sel ? h.full.slice(0, h.sel[0]) + h.text + h.full.slice(h.sel[1]) : h.text, `${h.why} (${h.kind === 'stopped' ? 'stopped' : 'cut off'})`);
+    toast(landed(id, m, ''));
   }
   paintCanvas(); focusIn(id, false);
 }
 function dropHeld(id) { held.delete(id); paintCanvas(); focusIn(id, false); }
+// What the marks of a rewrite say: how many lines it added and removed.
+const diffOf = m => m.diff || (m.diff = lineDiff(m.from, m.text));
+const summaryOf = m => {
+  const { added, removed } = changes(diffOf(m));
+  return added || removed ? `${added} line${added === 1 ? '' : 's'} added, ${removed} removed` : 'No line changed';
+};
+// The lines a rewrite changed, at the top of the canvas, above the text, which stays usable under it: how many, Keep
+// and Undo (described by that line), and the lines themselves with one line around each run of changes and, between two
+// runs, how many lines did not change. A screen reader hears what each line is; on screen a bar and a sign say it.
+function reviewPane(id, m, code) {
+  const pane = el('section', 'cv-review'), head = el('div', 'cv-review-head'), line = el('p', 'cv-review-line'), row = el('div', 'cv-review-do');
+  const lines = el('div', 'cv-lines' + (code ? ' is-code' : ''));
+  pane.setAttribute('aria-label', 'Changes Sleutel made');
+  line.id = 'cvReviewLine'; line.textContent = summaryOf(m); lines.dataset.n = String(m.n);
+  const button = (cls, label, what, run) => {
+    const b = el('button', cls); b.type = 'button'; b.textContent = label; b.dataset.review = what;
+    b.setAttribute('aria-describedby', 'cvReviewLine'); b.addEventListener('click', run); row.appendChild(b);
+  };
+  button('btn btn-small btn-primary', 'Keep', 'keep', () => keepMark(id));
+  button('btn btn-small', 'Undo', 'undo', () => undoMark(id));
+  head.append(line, row);
+  const hidden = t => { const s = el('span', 'cv-sr'); s.textContent = t; return s; };
+  const d = diffOf(m), near = i => (d[i - 1] && d[i - 1].kind !== 'same') || (d[i + 1] && d[i + 1].kind !== 'same');
+  let skipped = 0, any = false;
+  d.forEach((x, i) => {
+    if (x.kind === 'same' && !near(i)) { skipped++; return; }
+    if (skipped && any) {
+      const gap = el('div', 'cv-gap', '<span aria-hidden="true">⋯ </span>');
+      gap.append(`${skipped} unchanged line${skipped === 1 ? '' : 's'}`); lines.appendChild(gap);
+    }
+    skipped = 0; any = true;
+    const n = el(x.kind === 'added' ? 'ins' : x.kind === 'removed' ? 'del' : 'div', 'cv-line');
+    if (x.kind !== 'same') n.appendChild(hidden(x.kind === 'added' ? 'Added: ' : 'Removed: '));
+    if (x.text) n.append(x.text); else { n.classList.add('is-blank'); n.appendChild(hidden('empty line')); }
+    lines.appendChild(n);
+  });
+  pane.append(head, lines);
+  return pane;
+}
+// Keep: the change stays and its marks go. Undo, on the chat as it is now: while the version the rewrite made is still
+// the last and the one shown, the versions it took the place of come back, with the one shown then; the chat is newer
+// so that the other devices take that. Else (typing or another device added or changed versions since) nothing is
+// removed: the text it was asked on comes back as a new last version. Both draw the canvas again, with the focus in
+// its change request.
+function keepMark(id) { marks.delete(id); paintCanvas(); focusIn(id, false); }
+function undoMark(id) {
+  const m = marks.get(id); canvasFlush(); marks.delete(id);
+  const x = chatById(id), cv = x && x.canvas;
+  if (m && holdsMark(cv, m)) {
+    const last = cv.versions.length - 1;
+    if (cv.vi === last && isMarked(cv.versions[last], m)) {
+      cv.versions = m.before.map(v => ({ ...v })); cv.vi = Math.max(0, Math.min(m.vi, cv.versions.length - 1));
+      x.updatedAt = Date.now(); saveChats();
+      toast('Undone: the canvas is as it was before the change.');
+    } else {
+      addVersion(x, m.from, `Undo: ${m.why}`);
+      toast('The canvas changed since: the text from before the change is now its last version.');
+    }
+  }
+  paintCanvas(); focusIn(id, false);
+}
 // The focus in the canvas of this chat, while it is the one on screen: on Keep what came when something is held and
 // keep says so, else in the change request. Not when the focus went elsewhere meanwhile.
 function focusIn(id, keep) {
@@ -393,12 +486,24 @@ async function rewriteAsk(chat, text, system, signal, onText) {
 // one goes after the last one. What the service wrote under the mask, while all that went out was read, holds no name
 // the mask does not know: it is not read for names again (features/mask.js markSeen); not when no local model read. The
 // title marked so is the one that was read with the request: one that came from another device meanwhile is read with
-// the next message.
+// the next message. A version it made is marked (marks), in the place of the marks of the rewrite before; it gives the
+// mark, or null when it made no version (the text was already there).
 function land(to, { at, count, full, seen, title }, next, why) {
   if (seen) markSeen(to, [title, next]);
-  const now = to.canvas;
+  const now = to.canvas, before = now.versions.map(v => ({ ...v })), vi = now.vi, last = now.versions[now.versions.length - 1];
   if (now.vi === at && now.versions.length === count && now.versions[at].text === full) canvasSave(to, next, why);
   else if (now.versions[now.versions.length - 1].text !== next) addVersion(to, next, why);
+  const made = now.versions[now.versions.length - 1];
+  if (made === last) return null;
+  const m = { at: made.at, text: made.text, before, vi, from: full, why, n: ++markNo };
+  marks.set(to.id, m);
+  return m;
+}
+// The toast of a rewrite that landed: what its marks say while they are there (typing that was waiting to be saved is
+// saved after it, which keeps the change and lets them go), and the note of the privacy mask about the request.
+function landed(id, m, note) {
+  const said = note ? ` ${note[0].toUpperCase() + note.slice(1)}.` : '';
+  return m && marks.get(id) === m ? `Canvas updated: ${summaryOf(m)}.${said} Keep or Undo it above the text.` : `Canvas updated${said ? '.' + said : ''}`;
 }
 // What the canvas says of a rewrite that did not end whole. A break in the words of explain() when the service said why
 // (an HTTP status, an error event of the stream); a connection that dropped, a stream that ended early and one that went
@@ -449,8 +554,11 @@ async function canvasAsk(q, ask) {
     // Cut off at the length limit, or refused: the canvas stays as it was.
     if (got.stop) { const kind = got.stop === 'max_tokens' ? 'cut' : 'refused'; if (out.trim()) hold(kind, ENDS[kind], out); else toast(ENDS[kind]); return; }
     if (!out.trim()) throw new Error('The model returned nothing.');
-    land(to, { at, count, full, title, seen: masked && readAll(signal) }, sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out, why);
-    toast(note ? `Canvas updated. ${note[0].toUpperCase() + note.slice(1)}.` : 'Canvas updated');
+    const m = land(to, { at, count, full, title, seen: masked && readAll(signal) }, sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out, why);
+    // Typing that waits to be saved comes after the rewrite, as paintCanvas below would save it, before the toast says
+    // what is marked.
+    canvasFlush();
+    toast(landed(id, m, note));
   } catch (e) {
     stopped = signal.aborted;
     const to = ours(); if (!to) return;
