@@ -6,7 +6,8 @@
 
 // Every format has the same two functions.
 //   request({ base, key, model, system, prompt, web }) gives what to send: { url, headers, body }.
-//   answer(j) reads what the service sent back and gives { text, usage: { in, out }, sources: [{ url, title }] }.
+//   answer(j) reads what the service sent back and gives { text, usage: { in, out }, sources: [{ url, title }] }; the
+//   usage of Claude also says searches, the web searches it made, when there were any.
 const FORMATS = {
   // The Messages format of Anthropic. With web: the model may search the web.
   messages: {
@@ -18,7 +19,9 @@ const FORMATS = {
     answer(j) {
       const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
       const sources = []; (j.content || []).forEach(b => (b.citations || []).forEach(c => { if (c.url && !sources.some(x => x.url === c.url)) sources.push({ url: c.url, title: c.title || c.url }); }));
-      return { text, usage: { in: (j.usage && j.usage.input_tokens) || 0, out: (j.usage && j.usage.output_tokens) || 0 }, sources };
+      // How many times it searched the web, when it did: each search costs the site's key a cent (ledger.js).
+      const searches = j.usage && j.usage.server_tool_use && j.usage.server_tool_use.web_search_requests;
+      return { text, usage: { in: (j.usage && j.usage.input_tokens) || 0, out: (j.usage && j.usage.output_tokens) || 0, ...(typeof searches === 'number' && searches > 0 ? { searches } : {}) }, sources };
     },
   },
   // The Responses format of OpenAI: the one in which its models can search the web, and here they always may.

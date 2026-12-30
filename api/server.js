@@ -32,6 +32,7 @@ const createShares = require('./lib/shares');
 const createAudit = require('./lib/audit');
 const createSandbox = require('./lib/sandbox');
 const createClaudeRoute = require('./lib/claude-route');
+const { createLedger, createMeter } = require('./lib/ledger');
 const createFileStore = require('./lib/file-store');
 const createChatFiles = require('./lib/chat-files');
 const createTrash = require('./lib/trash');
@@ -77,7 +78,14 @@ const kb = createKb({ files, nextRev: revisions.next });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
 const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run
-const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent: spend.add });   // a run writes through the account's change
+// What each person spends on the site's Claude key, for the owner of the site: every answer that passes the road to Claude
+// (the meter, below) and every task on that key, in a file per account written at most every five seconds (lib/ledger.js).
+const ledger = createLedger({ files, now, later: (fn, ms) => setTimeout(fn, ms), cancel: t => clearTimeout(t), log });
+const meter = createMeter({ ledger, now });
+// A task's answer goes to the ledger first when the site's key paid for it with Claude: that only adds in memory and
+// never throws, while spend.add writes spend.json and throws when the disk refuses, which tasks.js catches and logs.
+const spent = (dir, e) => { if (e.site && e.provider === 'anthropic') ledger.add(dir, { model: e.model, usage: e.usage }); spend.add(dir, e); };
+const tasks = createTasks({ files, userDirs: accounts.activeDirs, accountAt: accounts.at, settingsOf: accounts.settingsOf, ask: models.ask, services: models.services, now, log, spent });   // a run writes through the account's change
 const sandbox = createSandbox({ runnerUrl: config.runnerUrl, runnerToken: config.runnerToken, fetch: webFetch, allowed: createLimiter({ max: 120, now }), record: audit.record });   // per user: at most 120 commands a minute
 // Paired devices (DESIGN device-control): computers and phones whose Sleutel client asks this server for jobs at
 // /api/client/ (no sign-in there: each request is signed by the device's key) and that the page uses through
@@ -114,9 +122,13 @@ const handle = createApp({ whoIs: auth.whoIs, openAccount: accounts.open, readBo
   takesBytes: router.takesBytes, clientGate: paired.clientGate });
 // Claude for everyone who can sign in, with the key of the site when it has one (SITE_ANTHROPIC_KEY): a part like the
 // others, behind the same sign-in and guard. Per user at most SITE_ANTHROPIC_PER_MINUTE messages a minute (default
-// 60), and 30 lists of models, which the page asks for when it loads.
+// 60), and 30 lists of models, which the page asks for when it loads. Each message is counted by the meter. What the
+// road last heard of Anthropic (a 2xx, an error of key, limit or load, no connection) is kept here with its moment,
+// for a check of the server: never a body, a header or the key.
+const road = { lastOk: null, lastError: null };
+const seen = e => { if (e.ok) road.lastOk = now(); else road.lastError = { at: now(), ...(e.status ? { status: e.status } : { reason: e.reason }) }; };
 const claude = createClaudeRoute({ http, https, key: config.siteKeys.anthropic, upstream: config.bases.anthropic, maxBody: config.maxBody, log,
-  allowed: createLimiter({ max: config.anthropicPerMinute, now }), listings: createLimiter({ max: 30, now }) });
+  allowed: createLimiter({ max: config.anthropicPerMinute, now }), listings: createLimiter({ max: 30, now }), meter, seen });
 for (const route of claude.routes) router.add(...route);
 
 // Links of chats that were deleted while a delete did not take its links along yet (older servers) are taken back
@@ -133,8 +145,14 @@ paired.start();
 // with NO_SCHEDULER; the first tick after a start sweeps).
 setInterval(() => { if (config.scheduler) tasks.tick().catch(e => log(e)); trash.tick(); shares.retry(); shares.tick(); }, 30000);
 // A stop (docker stop, the updater's install, Ctrl+C) first keeps what is only in memory and must outlive the process:
-// when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
-for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { try { storage.flushSeen(); } catch (e) { log(e); } process.exit(0); });
+// what the answers in flight have cost so far (meter.endAll counts each as cut off) and what the ledger has not written
+// yet, then when old pages were last seen, so that a lock change right after the start still waits for them (storage.flushSeen).
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
+  try { meter.endAll(); } catch (e) { log(e); }
+  try { ledger.flush(); } catch (e) { log(e); }
+  try { storage.flushSeen(); } catch (e) { log(e); }
+  process.exit(0);
+});
 http.createServer(listener(handle, log)).listen(config.port, () => {
   console.log(`sleutel-api listening on ${config.port}, data in ${config.dataDir}`);
   // The files whose chat is gone, uploads left unfinished and what a crash left: once now, then every hour. In the same

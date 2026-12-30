@@ -1480,6 +1480,32 @@ test('what the key of the site paid for a task is counted apart, and a run that 
   assert.ok(days[0] === before || days[0] === today(), days[0]);      // the day on the calendar of the task's time zone
 });
 
+// What the site's key pays for a person is counted on the server too, for the owner of the site (api/lib/ledger.js): every
+// answer that passes /api/anthropic/ and every task on that key, in a file of the person's own that no route serves. A stop
+// writes what came in its last seconds; GET /spend stays the person's own count of tasks, as it was.
+test('what the site\'s key pays for a person is counted on the server, from the road to Claude and from tasks, and kept at a stop', async () => {
+  const app = await api({ DEV_EMAIL: 'ledger@example.test', SITE_ANTHROPIC_KEY: 'site-key-for-tests' }), p = who(app), month = () => new Date().toISOString().slice(0, 7);
+  const file = path.join(app.dataDir, 'users', ownerOf('ledger@example.test'), 'site-ledger.json'), before = month();
+  try {
+    const asked = (model, stream, usage) => call(app, 'POST', '/api/anthropic/v1/messages', { model, max_tokens: 100, stream, messages: [{ role: 'user', content: 'answer: ' + JSON.stringify({ text: 'Counted.', usage }) }] }, { headers: { 'anthropic-version': '2023-06-01' } });
+    const streamed = await asked('claude-haiku-5-5', true, { in: 1000, out: 200 });
+    assert.equal(streamed.status, 200, streamed.text); assert.match(streamed.text, /message_stop/);
+    assert.equal((await asked('claude-opus-5-5', false, { in: 2000, out: 300 })).json.usage.output_tokens, 300);
+    await save(p, [task('task-ledger', { prompt: 'say: Counted too.', web: false })]);
+    assert.equal((await runNow(p, 'task-ledger')).lastResult, 'ok');
+    assert.equal((await ok(call(app, 'POST', '/api/anthropic/v1/messages/count_tokens', { model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'Hi' }] }, { headers: { 'anthropic-version': '2023-06-01' } }))).input_tokens > 0, true);
+    assert.deepEqual(Object.keys((await ok(p.get('/spend'))).siteDays).length, 1);      // the person's own count: the task only, as before
+  } finally { await app.stop(); }
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')), at = kept.months[before] || kept.months[month()];
+  assert.equal(kept.v, 1);
+  assert.deepEqual(at.by, {
+    'claude-haiku-5-5': { in: 1000, out: 200, cr: 0, cw: 0, n: 1, cost: 1000 * 0.1 + 200 * 0.5 },       // micro-dollars: $ per million times tokens
+    'claude-opus-5-5': { in: 2000, out: 300, cr: 0, cw: 0, n: 1, cost: 2000 * 4 + 300 * 20 },
+    'claude-sonnet-5': { in: 10, out: 5, cr: 0, cw: 0, n: 1, cost: 10 * 2 + 5 * 10 },                     // the task, as the pretend model answers it
+  });
+  assert.deepEqual([at.n, at.cost], [3, 200 + 14000 + 70]);
+});
+
 test('a paused task can still be run by hand and stays paused; the chat is named after the task', async () => {
   const p = who(), id = 'task-' + 'x'.repeat(59);      // the longest id there is
   await save(p, [task(id, { enabled: false, prompt: 'say: By hand. ' + p.email })]);

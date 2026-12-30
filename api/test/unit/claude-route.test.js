@@ -11,7 +11,10 @@ const createClaudeRoute = require('../../lib/claude-route');
 const createApp = require('../../lib/app');
 const createLimiter = require('../../lib/limiter');
 const { createBodyReader, createRouter, listener } = require('../../lib/http');
-const { fakeClock } = require('./fakes');
+const { fakeClock, fakeTimers, fakeFiles } = require('./fakes');
+const crypto = require('crypto');
+const { createLedger, createMeter } = require('../../lib/ledger');
+const { costOf, TOP } = require('../../lib/prices');
 
 const KEY = 'site-key-for-tests', SECRET = 'a-text-that-is-only-in-the-body';
 const PAGE = { 'content-type': 'application/json', 'x-sleutel': '1', 'anthropic-version': '2023-06-01' };      // what the page sends with a message
@@ -39,15 +42,17 @@ async function anthropic(answer = (req, res) => req.on('end', () => { res.writeH
 const whole = req => new Promise(r => (req.readableEnded ? r() : req.on('end', r)));
 
 // The API with only this part in it. key: the key of the site (default KEY; given as undefined, there is none).
-// modules: what makes the calls to Anthropic (default node's http and https). s.who: who is signed in (empty:
-// nobody). s.logs: what the API wrote in its log.
+// modules: what makes the calls to Anthropic (default node's http and https). meter, seen: what counts the answers and
+// hears how Anthropic answered (default none). s.who: who is signed in (empty: nobody). s.logs: what the API wrote in its log.
+// s.sockets: the connections callers made to it, in order.
 async function site(options = {}) {
-  const { upstream, maxBody = 1000, allowed = () => true, listings = () => true, connectMs, silentMs, modules = { http, https } } = options, key = 'key' in options ? options.key : KEY;
+  const { upstream, maxBody = 1000, allowed = () => true, listings = () => true, connectMs, silentMs, modules = { http, https }, meter, seen } = options, key = 'key' in options ? options.key : KEY;
   const s = { who: 'ann@example.com', logs: [] }, router = createRouter(), log = (...a) => s.logs.push(a.map(String).join(' '));
-  for (const route of createClaudeRoute({ ...modules, key, upstream, maxBody, allowed, listings, log, connectMs, silentMs }).routes) router.add(...route);
+  for (const route of createClaudeRoute({ ...modules, key, upstream, maxBody, allowed, listings, log, connectMs, silentMs, meter, seen }).routes) router.add(...route);
   const handle = createApp({ whoIs: async () => { if (!s.who) throw new Error('no token'); return s.who; }, openAccount: email => ({ dir: '/users/' + email }),
     readBody: createBodyReader(maxBody), findRoute: router.find, publicPages: [] });
   const server = http.createServer(listener(handle, log));
+  s.sockets = []; server.on('connection', socket => s.sockets.push(socket));
   await listen(server);
   s.port = server.address().port;
   return s;
@@ -332,4 +337,229 @@ test('the list of models has a limit of its own, so that it cannot be asked for 
   assert.equal(r.status, 429); assert.equal(r.json.error.type, 'rate_limit_error');
   assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 200, 'the messages are counted apart');
   assert.equal(up.seen.length, 4);
+});
+
+/* ---------------- what each answer costs the site's key (lib/ledger.js) ---------------- */
+// A ledger and a meter on records in memory and a clock that moves only when told. ledger.month(ANN) is what Ann spent.
+// spy: every call the road made to the meter, by name.
+const ANN = '/users/ann@example.com';
+function counting() {
+  const clock = fakeClock(), files = fakeFiles(), timers = fakeTimers(clock);
+  const ledger = createLedger({ files, now: clock.now, later: timers.later, cancel: timers.cancel, log: () => {} }), real = createMeter({ ledger, now: clock.now });
+  const spy = [];
+  const meter = { begin(ctx, opts) { spy.push(['begin', ctx.email, ctx.account.dir, opts.length]); const m = real.begin(ctx, opts); return {
+    sent: n => { spy.push(['sent', n]); m.sent(n); }, answer: (status, type) => { spy.push(['answer', status]); m.answer(status, type); },
+    piece: p => m.piece(p), end: () => { spy.push(['end']); m.end(); } }; } };
+  return { clock, ledger, meter, spy, n: () => ledger.month(ANN).n };
+}
+const sseOf = events => events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+const USED = { input_tokens: 1000, cache_read_input_tokens: 2000, cache_creation_input_tokens: 300, output_tokens: 1 };
+const START = { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-6', content: [], usage: USED } };
+const SAID = t => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } });
+const DONE = [{ type: 'content_block_stop', index: 0 }, { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 420 } }, { type: 'message_stop' }];
+const STREAM = '{"stream":true,"model":"claude-sonnet-5-6"}';
+const row = (model, u) => ({ in: u.in || 0, out: u.out || 0, cr: u.cr || 0, cw: u.cw || 0, n: 1, cost: costOf(model, u) });
+
+test('a streamed answer adds its usage to the ledger of the person who asked', LIMIT, async () => {
+  const up = await anthropic(async (req, res) => {
+    await whole(req); res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    for (const part of [sseOf([START]), sseOf([{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, SAID('Hello')]), sseOf([SAID(' there.'), ...DONE])]) { res.write(part); await sleep(5); }
+    res.end();
+  });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  assert.equal(r.status, 200); assert.equal(r.whole, true);
+  await until(() => c.n() === 1, 'the answer in the ledger');
+  const u = { in: 1000, cr: 2000, cw: 300, out: 420 };
+  assert.deepEqual(c.ledger.month(ANN), { cost: costOf('claude-sonnet-5-6', u), n: 1, by: { 'claude-sonnet-5-6': row('claude-sonnet-5-6', u) } });
+  assert.deepEqual(c.spy[0], ['begin', 'ann@example.com', ANN, STREAM.length]);
+  assert.equal(c.ledger.month('/users/bob@example.com').n, 0);
+});
+
+test('a whole answer too', LIMIT, async () => {
+  const answer = { id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn', usage: { input_tokens: 700, output_tokens: 90, server_tool_use: { web_search_requests: 2 } } };
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer)); });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE });
+  assert.deepEqual(r.json, answer);
+  await until(() => c.n() === 1, 'the answer in the ledger');
+  assert.equal(c.ledger.month(ANN).cost, costOf('claude-opus-5-5', { in: 700, out: 90, searches: 2 }));
+});
+
+test('an answer the caller hung up on counts what came', LIMIT, async () => {
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sseOf([START, SAID('x'.repeat(30))])); });      // and then a long thought
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const { req, res } = await open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  let got = ''; await new Promise(r => res.on('data', d => { got += d; if (got.includes('x'.repeat(30))) r(); }));
+  c.clock.tick(1000);                                    // a second of thinking that shows nothing
+  req.destroy();
+  await until(() => up.seen[0].closed, 'the call to Anthropic to be closed');
+  await until(() => c.n() === 1, 'what came in the ledger');
+  assert.deepEqual(c.ledger.month(ANN).by['claude-sonnet-5-6'], row('claude-sonnet-5-6', { in: 1000, cr: 2000, cw: 300, out: 50 }));      // a token for every 20 ms, more than ten for 30 characters
+});
+
+test('an answer that broke off at Anthropic counts what came', LIMIT, async () => {
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sseOf([START, SAID('y'.repeat(60))]), () => setTimeout(() => res.socket.destroy(), 50)); });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const { res } = await open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  assert.equal((await rest(res)).whole, false);
+  await until(() => c.n() === 1, 'what came in the ledger');
+  assert.deepEqual(c.ledger.month(ANN).by['claude-sonnet-5-6'], row('claude-sonnet-5-6', { in: 1000, cr: 2000, cw: 300, out: 20 }));
+});
+
+test('a caller who hangs up after its whole message is followed until the answer begins: a whole answer is read to its end and counted, a stream is stopped then', LIMIT, async () => {
+  const go = [], wait = n => new Promise(r => { go[n] = r; });
+  const answer = { id: 'msg_3', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'z'.repeat(5000) }], stop_reason: 'end_turn', usage: { input_tokens: 4000, output_tokens: 1500 } };
+  let calls = 0;
+  const up = await anthropic(async (req, res, call) => {
+    const n = calls++, later = wait(n); await whole(req); await later;
+    call.answeredOpen = !call.closed;
+    if (n === 0) { res.writeHead(200, { 'content-type': 'application/json' }); const text = JSON.stringify(answer); res.write(text.slice(0, 3000)); await sleep(20); res.end(text.slice(3000)); }
+    else { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sseOf([START])); }
+  });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  for (const n of [0, 1]) {
+    const { req } = await open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE });
+    req.on('error', () => {});
+    req.end(n ? STREAM : '{"model":"claude-haiku-5-5"}');
+    await until(() => up.seen[n] && up.seen[n].ended, 'the whole message at Anthropic');
+    req.destroy();
+    const socket = s.sockets[n];                         // the road has seen the caller go once the API's end of the connection closed
+    if (!socket.destroyed) await new Promise(r => socket.once('close', r));
+    await sleep(20);
+    assert.equal(up.seen[n].closed, false, 'the call goes on while Anthropic makes the answer');
+    if (n) c.clock.tick(3000);                           // three seconds of the answer being made
+    go[n]();
+    await until(() => c.n() === n + 1, 'the answer in the ledger');
+    await until(() => up.seen[n].closed, 'the call to Anthropic to be over');
+    assert.equal(up.seen[n].answeredOpen, true);
+  }
+  assert.deepEqual(c.ledger.month(ANN).by['claude-haiku-5-5'], row('claude-haiku-5-5', { in: 4000, out: 1500 }));
+  // The stream was stopped when it began: what it cost is its message at a token for three bytes, and its time, at the most of the table.
+  assert.deepEqual(c.ledger.month(ANN).by['?'], { in: Math.ceil(STREAM.length / 3), out: 150, cr: 0, cw: 0, n: 1, cost: Math.ceil(STREAM.length / 3) * TOP.input + 150 * TOP.output });
+});
+
+test('a caller who hangs up before its whole message went on stops the call at once and counts nothing', LIMIT, async () => {
+  const up = await anthropic((req, res) => { req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }); });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const { req } = await open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE });
+  req.on('error', () => {});
+  req.write('{"messages":');
+  await until(() => up.seen.length === 1 && up.seen[0].body, 'the start of the message at Anthropic');
+  req.destroy();
+  await until(() => up.seen[0].closed, 'the call to Anthropic to be closed');
+  await until(() => c.spy.some(([what]) => what === 'end'), 'the meter to be told');
+  assert.deepEqual(c.spy.map(([what]) => what), ['begin', 'end']);
+  assert.equal(up.seen[0].ended, false); assert.equal(c.n(), 0);
+});
+
+test('a message that went whole and broke off before any usage counts its bytes and its time at TOP', LIMIT, async () => {
+  let go; const later = new Promise(r => (go = r));
+  const up = await anthropic(async req => { await whole(req); await later; req.socket.destroy(); });
+  const c = counting();
+  let s = await site({ upstream: up.url, meter: c.meter });
+  const body = JSON.stringify({ model: 'claude-fable-5-2', messages: [{ role: 'user', content: 'q'.repeat(250) }] });
+  const answered = ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body });
+  await until(() => up.seen[0] && up.seen[0].ended, 'the whole message at Anthropic');
+  c.clock.tick(2000); go();
+  assert.equal((await answered).status, 502);
+  await until(() => c.n() === 1, 'the message in the ledger');
+  const bytes = Buffer.byteLength(body), first = { in: Math.ceil(bytes / 3), out: 100, cr: 0, cw: 0, n: 1, cost: Math.ceil(bytes / 3) * TOP.input + 100 * TOP.output };
+  assert.deepEqual(c.ledger.month(ANN).by['?'], first);
+  // Anthropic silent for longer than the road waits: a 504, and the same count.
+  const mute = await anthropic(() => {});
+  s = await site({ upstream: mute.url, meter: c.meter, silentMs: 300 });
+  const silent = ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body });
+  await until(() => mute.seen[0] && mute.seen[0].ended, 'the whole message at the silent stand-in');
+  c.clock.tick(1000);
+  assert.equal((await silent).status, 504);
+  await until(() => c.n() === 2, 'the second message in the ledger');
+  assert.deepEqual(c.ledger.month(ANN).by['?'].out, 100 + 50);
+});
+
+test('the stream reaches the caller byte for byte and piece by piece while it is metered', LIMIT, async () => {
+  let go; const later = new Promise(r => (go = r));
+  const parts = [sseOf([START])];
+  for (let i = 0; i < 200; i++) parts.push(sseOf([SAID(`Piece ${i}: ünïcödé € 🙂 ` + 'w'.repeat(i % 37))]));
+  parts.push(sseOf(DONE));
+  const sent = Buffer.from(parts.join(''));
+  const up = await anthropic(async (req, res) => {
+    await whole(req); res.writeHead(200, { 'content-type': 'text/event-stream' });
+    // Pieces cut anywhere, also inside the bytes of a character.
+    let at = 0; res.write(sent.subarray(0, 40)); at = 40; await later;
+    while (at < sent.length) { const n = 1 + ((at * 7919) % 900); res.write(sent.subarray(at, at + n)); at += n; if (at % 5 === 0) await sleep(1); }
+    res.end();
+  });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  const { res } = await open(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+  const got = [];
+  await new Promise(r => res.once('data', d => { got.push(d); r(); }));      // here while Anthropic has not written the rest yet
+  assert.equal(up.seen[0].closed, false);
+  res.on('data', d => got.push(d)); go();
+  await new Promise(r => res.on('end', r));
+  const hash = b => crypto.createHash('sha256').update(b).digest('hex');
+  assert.equal(hash(Buffer.concat(got)), hash(sent));
+  await until(() => c.n() === 1, 'the answer in the ledger');
+  assert.equal(c.ledger.month(ANN).by['claude-sonnet-5-6'].out, 420);
+});
+
+test('a meter that throws changes nothing for the caller', LIMIT, async () => {
+  const text = sseOf([START, SAID('Still here.'), ...DONE]);
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(text.slice(0, 50)); await sleep(5); res.end(text.slice(50)); });
+  const asked = [], fail = what => () => { asked.push(what); throw new Error('the meter broke: ' + what); };
+  for (const meter of [{ begin: fail('begin') }, { begin: () => { asked.push('begin'); return { sent: fail('sent'), answer: fail('answer'), piece: fail('piece'), end: fail('end') }; } }]) {
+    asked.length = 0;
+    const s = await site({ upstream: up.url, meter });
+    const r = await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE, body: STREAM });
+    assert.deepEqual([r.status, r.body, r.whole], [200, text, true]);
+    assert.ok(asked.includes('begin'), 'the meter was asked');
+    if (asked.length > 1) assert.deepEqual([...new Set(asked)], ['begin', 'sent', 'answer', 'piece', 'end']);
+  }
+});
+
+test('a count of tokens and the list of models are not metered', LIMIT, async () => {
+  const up = await anthropic((req, res) => req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"input_tokens":1234,"data":[]}'); }));
+  const begun = [], meter = { begin: () => { begun.push(1); return { sent() {}, answer() {}, piece() {}, end() {} }; } };
+  const s = await site({ upstream: up.url, meter });
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages/count_tokens', { headers: PAGE, body: '{"model":"claude-opus-5-5"}' })).status, 200);
+  assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);
+  assert.equal(begun.length, 0);
+});
+
+test('an error answer counts nothing', LIMIT, async () => {
+  const statuses = [400, 401, 403, 404, 413, 429, 500, 529];
+  let n = 0;
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(statuses[n++], { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'x', message: 'No.' }, model: 'claude-opus-5-5', usage: { input_tokens: 9000, output_tokens: 900 } })); });
+  const c = counting(), s = await site({ upstream: up.url, meter: c.meter });
+  for (const status of statuses) assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, status);
+  await sleep(20);
+  assert.deepEqual(c.ledger.month(ANN), { cost: 0, n: 0, by: {} });
+});
+
+test('seen hears of a 2xx, of a 401 and 5xx, and of no connection, never of a 400', LIMIT, async () => {
+  const statuses = [200, 401, 400, 404, 413, 503, 529, 403, 429, 201];
+  let n = 0;
+  const up = await anthropic(async (req, res) => { await whole(req); res.writeHead(statuses[n++], { 'content-type': 'application/json' }); res.end('{}'); });
+  const heard = [], seen = e => heard.push(e);
+  let s = await site({ upstream: up.url, seen });
+  for (const status of statuses) assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, status);
+  assert.deepEqual(heard, [{ ok: true }, { status: 401 }, { status: 503 }, { status: 529 }, { status: 403 }, { status: 429 }, { ok: true }]);
+  // What the road refuses itself never reached Anthropic, and is not heard of.
+  heard.length = 0;
+  s = await site({ upstream: up.url, seen, allowed: () => false });
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 429);
+  assert.deepEqual(heard, []);
+  // No connection: nobody listens, a connection that is never taken, and an answer that does not come.
+  const nobody = net.createServer(); await listen(nobody); const closedPort = nobody.address().port; await new Promise(r => nobody.close(r));
+  s = await site({ upstream: `http://127.0.0.1:${closedPort}/v1`, seen });
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 502);
+  const tls = net.createServer(socket => { socket.on('error', () => {}); socket.resume(); }); await listen(tls);
+  s = await site({ upstream: `https://127.0.0.1:${tls.address().port}/v1`, seen, connectMs: 200 });
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 504);
+  const mute = await anthropic(() => {});
+  s = await site({ upstream: mute.url, seen, silentMs: 200 });
+  assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages', { headers: PAGE })).status, 504);
+  assert.deepEqual(heard, [{ reason: 'unreachable' }, { reason: 'connect' }, { reason: 'silent' }]);
+  // Never a body, a header or the key.
+  assert.ok(!JSON.stringify(heard).includes(KEY));
 });
