@@ -16,6 +16,7 @@ import { ownTexts, systemText } from '../chat/system.js';
 import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
 import { longPrompt } from '../core/prices.js';
+import { perStep } from '../core/plan-count.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
@@ -38,6 +39,14 @@ const MAX_AGENTS = 5;
 // local model reads them for names before they go out (chat/send.js, hideNames).
 export const agentTexts = () => S.council.on ? S.council.agents.slice(0, MAX_AGENTS).filter(a => !COUNCIL_ROLES.some(r => r.name === a.name && r.role === a.role)).map(a => `${a.name}\n${a.role}`) : [];
 const roundsNow = () => Math.min(3, Math.max(1, +S.council.rounds || 2));
+// What one reply asks of the models, as the work plan counts its steps (features/plan.js): the reply, and with
+// Multi-agent on a request of every agent that takes part, in every round.
+export const requestsPerStep = () => perStep({ on: !!S.council.on, agents: Math.min(S.council.agents.length, MAX_AGENTS), rounds: roundsNow() });
+// A plan that waits for Start or Continue says what its steps will ask (features/plan.js paintPlan), and that changes
+// with Multi-agent, its rounds and its agents. The places here that change them call this one function right after,
+// as they draw nothing of the plan themselves, so that Start never asks more than its line said.
+let countChanged = () => {};
+export function onCountChange(fn) { countChanged = fn; }
 // "Mix AI services": the agents are spread over OpenAI, Anthropic and DeepSeek, as far as there are keys, over the
 // services set up from their card (Gemini, OpenRouter, an AI added by its address) once they are set up, and over the
 // model on this computer once it is chosen: it is offered, never assumed, so that nobody's discussion changes by
@@ -239,7 +248,7 @@ const menuId = id => 'councilMenu-' + id;
 function setAgents(list, inSettings, focus) {
   const text = a => `${a.name}\n${a.role}`, now = new Set(list.map(text));
   forgetSeen(S.council.agents.map(text).filter(t => !now.has(t)));
-  S.council.agents = list; renderModes();
+  S.council.agents = list; renderModes(); countChanged();
   if (!inSettings) { saveSettings(); return; }
   dropUndo(); noteKept(saveSettings());
   refreshPart(councilSettings.box).then(() => { const b = focus && document.getElementById(menuId(focus.id)); if (b) b.focus(); });
@@ -289,8 +298,10 @@ function serviceLine(p) {
 export function openCouncilMenu(at) {
   const chat = current(), n = S.council.agents.length, r = roundsNow(), svcs = mixServices(chat);
   const cloud = svcs.filter(p => !PROVIDERS[p].onDevice);
+  // With Work plan on, the note says what a plan of 10 steps asks with the agents that take part: at most MAX_AGENTS, as
+  // runCouncil and the line of the plan count them. It says so while Multi-agent is off too, for when it is switched on.
   subMenu([
-    { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); openCouncilMenu(); } },
+    { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); openCouncilMenu(); } },
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, menu: true, run: openRoundsMenu },
     { heading: 'Agents' },
     ...S.council.agents.map((a, i) => ({ label: a.name, sub: seatLine(a, i, chat), icon: dotOf(i), menu: true, run: () => openAgentMenu(a) })),
@@ -300,7 +311,7 @@ export function openCouncilMenu(at) {
     ...(S.council.mix ? mixOrder().filter(p => p !== 'local').map(serviceLine) : []),
     ...(!ready('local') ? [connectLocal()] : S.council.mix ? [serviceLine('local')] : []),
     { label: 'Settings', sub: 'Modes › Multi-agent', icon: I.gear, dialog: true, run: () => openSettingsAt(councilSettings.box) },
-  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests. The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
+  ], { note: `Each agent makes its own request in every round, so one question costs about ${n * r + 1} requests.${S.planMode ? ` With Work plan on, every step is discussed too: a plan of 10 steps costs about ${10 * (Math.min(n, MAX_AGENTS) * r + 1) + 1} requests.` : ''} The agents don't search the web; the final answer can. Agents on different models give the most different views.${mixOn() && cloud.length > 1 ? ' With Mix AI services on, your conversation goes to each of these companies.' : ''}` });
   if (typeof at === 'string') focusLine(at);
 }
 // The line of the open menu with this label gets the focus, scrolled into sight. Its label is the text of its first
@@ -312,7 +323,7 @@ function focusLine(label) {
 }
 // How many rounds: a pick-one list. A choice goes back to the menu above, which shows it, on the line of the rounds.
 function openRoundsMenu() {
-  const r = roundsNow(), pick = n => () => { S.council.rounds = n; saveSettings(); openCouncilMenu('Rounds of discussion'); };
+  const r = roundsNow(), pick = n => () => { S.council.rounds = n; saveSettings(); countChanged(); openCouncilMenu('Rounds of discussion'); };
   subMenu([
     { label: '1 round', sub: 'Each agent answers once', checked: r === 1, run: pick(1) },
     { label: '2 rounds', sub: 'Agents react to each other once', checked: r === 2, run: pick(2) },
@@ -364,14 +375,14 @@ export const councilEntry = () => ({ label: 'Multi-agent', sub: 'Several agents 
 // Multi-agent as a pill: how many agents, and whether they are spread over several AI services for the open chat.
 export const councilPill = ({ chat }) => S.council.on && { text: `${S.council.agents.length} agents${mixOn() && mixServices(chat).length > 1 ? ', mixed' : ''}`,
   title: `Multi-agent: ${S.council.agents.map(a => a.name).join(', ')} discuss before the final answer${S.council.mix && S.mask.on ? '. Mixing AI services is paused while Privacy mask is on.' : ''}`,
-  remove() { S.council.on = false; saveSettings(); renderModes(); } };
+  remove() { S.council.on = false; saveSettings(); renderModes(); countChanged(); } };
 // The / command that switches Multi-agent.
-export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } };
+export const agentsCommand = { name: 'agents', note: 'turn Multi-agent on or off', run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); toast(S.council.on ? 'Multi-agent on' : 'Multi-agent off'); } };
 
 /* ---- Settings › Modes › Multi-agent ---- */
 // The settings of the part, each saved through the save rule of Settings (Saved, with Undo, in the foot).
-const ON = { label: 'Multi-agent discussion', get: () => !!S.council.on, set: v => { S.council.on = !!v; renderModes(); } };
-const ROUNDS = { label: 'Rounds of discussion', get: roundsNow, set: v => { S.council.rounds = v; paintCost(); } };
+const ON = { label: 'Multi-agent discussion', get: () => !!S.council.on, set: v => { S.council.on = !!v; renderModes(); countChanged(); } };
+const ROUNDS = { label: 'Rounds of discussion', get: roundsNow, set: v => { S.council.rounds = v; paintCost(); countChanged(); } };
 const MIX = { label: 'Mix AI services', get: () => !!S.council.mix, set: v => { S.council.mix = !!v; renderModes(); paintSeats(); } };
 const agentModelSetting = (id, name) => ({ label: `Model for ${name}`, el: { id: 'councilModel-' + id }, get: () => (byId(id) || {}).model || '',
   set: v => { const x = byId(id); if (x) x.model = v; renderModes(); } });

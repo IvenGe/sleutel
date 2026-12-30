@@ -595,6 +595,9 @@ test('confirmDialog: danger makes the button red, alt resolves alt, Esc resolves
   // The chat menu's Delete is red, and since UX-FEATURES it asks nothing: the chat goes at once, and Undo in the toast
   // keeps it, as Cancel of the question did.
   await chatOpen(ui);
+  // The chat opened here is new (Sign out above leaves the start screen), and it is named after its first reply
+  // (chat/send.js nameChat): its name is read once that is done, as Undo brings the chat back as it is by then.
+  await page.waitForFunction(() => (document.querySelector('#chatList .chat-item.is-active .chat-link') || {}).textContent === 'Test chat', null, { timeout: 15000 });
   const title = await page.evaluate(() => document.querySelector('#chatList .chat-item.is-active .chat-link').textContent);
   await page.locator('#chatList .chat-item.is-active .chat-more').click();
   const del = page.getByRole('menuitem', { name: /^Delete/ });

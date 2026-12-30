@@ -11,11 +11,14 @@ import { retry, runAssistant } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
-import { askOnce } from './council.js';
+import { askOnce, onCountChange, requestsPerStep } from './council.js';
+import { pastBudget, replyPrice } from './costs.js';
+import { commandRounds, costLine, finishedToast, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
+import { PROVIDERS } from '../core/providers.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
-import { settingRow, switchEl } from '../ui/controls.js';
+import { selectEl, settingRow, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
 
 const PLAN_PROMPT = `You plan work for a chat assistant. The assistant will carry out your plan itself, one step per reply, and sees the whole conversation (including earlier steps) at every step.
@@ -75,7 +78,7 @@ export async function makePlan(chat) {
   msg.content[0].text = planText(plan);
   if (masked) { msg.masked = readAll(controller.signal); if (msg.masked) markSeen(chat, [planWords(plan)]); }
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
-  if (plan.state !== 'draft') await runPlan(chat);
+  if (plan.state !== 'draft') await runPlan(chat, 1);                 // the run counts the request for the plan too
 }
 // What keeps the reply to a step from finishing it, or '' when it does: it holds an answer, without an error, and was
 // not stopped, cut off at the length limit, declined by the model or paused halfway.
@@ -84,9 +87,25 @@ function unfinished(m) {
   if (!m || m.role !== 'assistant' || m.pending) return 'got no reply';
   return m.error ? 'failed' : m.stopped ? 'was stopped' : SHORT[m.stopReason] || (answerOf(m).trim() ? '' : 'came back empty');
 }
+// What the steps still to do will cost, measured, never fetched: the average price of the replies of this plan that
+// finished a step (after the last plan in the chat, each the reply right after the question of its step), times the
+// steps left. Only the version that finished the step counts, as Retry keeps an earlier one under it. null before a
+// step is done, and when the price of one of them is not known (a model no line prices, all of it on this computer),
+// so that the line says no price rather than a wrong one.
+function priceLeft(c, left) {
+  const ms = c.messages, from = ms.map(m => !!m.planMsg).lastIndexOf(true);
+  if (from < 0) return null;
+  const prices = [];
+  for (let i = from + 1; i < ms.length - 1; i++) if (ms[i].role === 'user' && ms[i].planStep && !unfinished(ms[i + 1])) prices.push(replyPrice(ms[i + 1]));
+  if (!prices.length || prices.some(v => v == null)) return null;
+  return prices.reduce((a, v) => a + v, 0) / prices.length * left;
+}
 // The chat with this id while it has a plan. A sync may have put a new copy of a chat in place of the one a step was
 // asked in, so a chat is looked up by its id each time, and never kept.
 const planChat = id => { const c = app.chats.find(x => x.id === id); return c && c.plan ? c : null; };
+// Whether the next answer in this chat has it named, as chat/send.js nameChat does after the first answer: a request of
+// its own to the small model of the service, which the run and the line above Start count.
+const namesChat = c => !c.titled && !!S.autoTitle && !c.branchOf;
 // The question of a step when it ends the chat, alone or with the reply to it.
 function stepAtEnd(c) {
   const n = c.messages.length, last = c.messages[n - 1], q = last && last.role === 'assistant' ? c.messages[n - 2] : last;
@@ -132,22 +151,54 @@ async function askStep(c, i) {
   saveChats(); paintPlan();
   return runAssistant(c, { planNote: planNote(p, i) });
 }
-async function runPlan(chat) {
+// A run: the steps one after the other, from Send (makePlan, which counts its request for the plan as asked), Start or
+// Continue; Keep going goes on in the same run. Before each step after its first, the run pauses when that step would
+// take it past the limit of requests (Settings › Modes › Work plan › Pause after), or while this month's costs are over
+// the budget (Usage & costs), which Send asks about but the steps do not. A chat model on this computer costs nothing and
+// is not paused for the budget, as Send does not ask about it either. The pause comes before anything of the step is
+// asked or written, and says why; Continue is a new run, so it goes on with that step. The settings are read at every
+// step: one changed during a run counts from the next step. What a step asks beyond its count is known only once it is
+// done (the rounds of commands of its answer, the name of a new chat): it is counted then. The next step is reckoned to
+// ask as much as the step before, and one more when it would have a new chat named. A step is never cut short, so a run
+// can still go past its limit: with a step that runs more rounds of commands than the step before, and with its first
+// step, which goes whatever it asks. The pause, or the toast when the plan finishes, then says it passed the limit and
+// why (core/plan-count.js). Holding the limit inside a step would need chat/send.js to end the rounds of a reply there.
+async function runPlan(chat, asked = 0) {
   const id = chat.id;
   let c = planChat(id); if (!c || planRunning || app.streaming) return;
   c.plan.state = 'running'; c.plan.hidden = false; delete c.plan.why; planRunning = id; saveChats(); paintPlan();
+  // took: what the step before asked, rounds included; ran: the rounds of commands of this run; opened: what the run had
+  // asked once its first step was done, without the rounds of that step
+  let used = asked, first = true, took = 0, ran = 0, opened = 0;
+  const cause = limit => used - ran <= limit ? 'commands' : opened > limit ? 'first' : '';    // why used passed the limit
   try {
     for (;;) {
       c = planChat(id);
       const p = c && c.plan, i = p && p.state === 'running' ? p.steps.findIndex(s => s.status !== 'done') : -1;
       if (i < 0) break;
+      const per = requestsPerStep(), limit = limitOf(S.planLimit), month = (PROVIDERS[S.provider] || {}).onDevice ? null : pastBudget();
+      const naming = namesChat(c);
+      const kind = mayAsk({ first, used, per: Math.max(per, took) + (naming ? 1 : 0), limit, over: !!month });
+      if (kind) {
+        p.state = 'paused';
+        p.why = { step: i + 1, text: pausedWhy(kind, { used, limit, step: i + 1, cause: cause(limit), ...month }), pause: true };
+        toast(pausedToast(kind, limit, used));
+        break;
+      }
+      const opening = first;
+      first = false; used += per;                                    // counted as it is asked: the tries inside a reply add nothing
       p.steps[i].status = 'running';
       await askStep(c, i);
+      // the reply is the last message of the chat it was asked in; nameChat marks that chat as named when it asks
+      const rounds = commandRounds(c.messages[c.messages.length - 1]);
+      used += naming && c.titled ? 1 : 0;
+      if (opening) opened = used;
+      used += rounds; ran += rounds; took = per + rounds;
       if (!settleStep(id)) break;
     }
     c = planChat(id);
-    const p = c && c.plan;
-    if (p && p.steps.every(s => s.status === 'done')) { p.state = 'done'; delete p.why; toast(`Work plan finished: ${p.steps.length} steps`); }
+    const p = c && c.plan, limit = limitOf(S.planLimit);
+    if (p && p.steps.every(s => s.status === 'done')) { p.state = 'done'; delete p.why; toast(finishedToast(p.steps.length, { used, limit, cause: cause(limit) })); }
     else if (p && p.state === 'running') p.state = 'paused';
   } finally { planRunning = null; saveChats(); renderAll(); }
 }
@@ -172,7 +223,9 @@ function editPlan(chat) {
       p.steps = lines.slice(0, 40).map(l => old.get(l) || (([t, ...d]) => ({ title: t.trim(), detail: d.join(' — ').trim(), status: 'todo' }))(l.split(' — ')));
       p.title = v.title || p.title;
       if (p.state === 'done' && p.steps.some(s => s.status !== 'done')) p.state = 'paused';
-      if (p.why && !p.steps[p.why.step - 1]) delete p.why;
+      // a pause names the step Continue asks next, which the edit may have moved: it goes, and Continue asks the first step
+      // not done; the note of a step that failed stays while that step is there
+      if (p.why && (p.why.pause || !p.steps[p.why.step - 1])) delete p.why;
       // the plan in the chat follows the edit; under the mask it is read for names again, as it holds your words now
       const pm = [...c.messages].reverse().find(m => m.planMsg); if (pm) { pm.content[0].text = planText(p); pm.masked = false; }
       saveChats(); renderAll();
@@ -227,7 +280,8 @@ export function paintPlan() {
   x.addEventListener('click', () => { again(q => { q.hidden = true; })(); if (!$('planBtn').hidden) $('planBtn').focus(); });
   head.append(h, x); body.appendChild(head);
   const sub = el('p', 'plan-sub'); sub.textContent = `${p.title} · ${done} of ${n} done${stateWords(p, mine)}`; body.appendChild(sub);
-  if (p.why && p.state === 'paused' && !mine) { const why = el('p', 'plan-why'); why.textContent = p.why.text; body.appendChild(why); }
+  const why = p.why && p.state === 'paused' && !mine;
+  if (why) { const w = el('p', 'plan-why'); w.id = 'planWhy'; w.textContent = p.why.text; body.appendChild(w); }
   const ul = el('ul', 'plan-steps');
   let first = 0;
   const lastDone = p.steps.map(s => s.status).lastIndexOf('done');
@@ -240,7 +294,7 @@ export function paintPlan() {
   });
   if (p.showAll && lastDone > 2) { const less = el('button', 'plan-more'); less.dataset.key = 'more'; less.textContent = 'Fold finished steps'; less.addEventListener('click', again(q => { q.showAll = false; })); ul.appendChild(less); }
   body.appendChild(ul);
-  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.dataset.key = label; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); };
+  const acts = el('div', 'plan-actions'), b = (label, cls, fn) => { const k = el('button', 'btn btn-small ' + (cls || '')); k.type = 'button'; k.dataset.key = label; k.textContent = label; k.addEventListener('click', fn); acts.appendChild(k); return k; };
   // A plan that is taken away takes its panel along: the focus goes to the message box (on a phone nowhere, so that its
   // keyboard stays down).
   const drop = () => { const cc = planChat(c.id) || c; delete cc.plan; saveChats(); renderAll(); if (!isSmall()) $('input').focus(); };
@@ -248,9 +302,18 @@ export function paintPlan() {
     if (p.state === 'running') b('Pause after this step', '', () => { again(q => { q.state = 'paused'; })(); toast('The plan pauses when this step is finished'); });
     else b('Keep going', 'btn-primary', again(q => { q.state = 'running'; }));
   } else if (p.state !== 'done') {
-    b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
+    const go = b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
     b('Edit steps', '', () => editPlan(planChat(c.id) || c));
     b(p.state === 'draft' ? 'Cancel' : 'Stop plan', '', drop);
+    // Above the buttons, what Start or Continue will ask, what that costs by the steps done, and where the run will pause.
+    // A screen reader hears it with the button, after why the plan paused. A budget changed meanwhile shows here at the
+    // next drawing; the run itself reads the settings of the moment (runPlan).
+    const left = p.steps.filter(s => s.status !== 'done').length, over = !(PROVIDERS[S.provider] || {}).onDevice && !!pastBudget();
+    const line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left), limit: limitOf(S.planLimit), over, extra: namesChat(c) ? 1 : 0 });
+    if (line) {
+      const cost = el('p', 'plan-cost'); cost.id = 'planCost'; cost.textContent = line; body.appendChild(cost);
+      go.setAttribute('aria-describedby', why ? 'planWhy planCost' : 'planCost');
+    }
   } else b('Remove plan', '', drop);
   body.appendChild(acts);
   box.append(fold, body);
@@ -259,6 +322,9 @@ export function paintPlan() {
     if (to) to.focus({ preventScroll: true });
   }
 }
+// What a step asks changes with Multi-agent, which draws nothing of the plan itself (features/council.js): the line above
+// Start or Continue is drawn again at once. A registration: nothing is drawn while the module loads.
+onCountChange(paintPlan);
 // The button that shows how far a plan is while its panel is put away brings the panel back. Its name says what it does;
 // its text says how far the plan is, and a screen reader reads that text too, as its description.
 export function wirePlanButton() {
@@ -287,16 +353,28 @@ export function openPlanMenu() {
   subMenu([
     { label: 'Work plan', sub: 'Your request becomes a plan of steps, done one by one', icon: I.list, on: !!S.planMode, run: () => { S.planMode = !S.planMode; saveSettings(); renderModes(); openPlanMenu(); } },
     { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, on: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
-  ], { note: 'Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about 11 requests. Small requests are simply answered.' });
+  ], { note: planNoteText() });
 }
-// Its part of Settings (Modes › Work plan): the same two switches as its menu.
+// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step; the
+// rounds of commands, which no line can count before a step runs; and where it pauses (Settings › Modes › Work plan ›
+// Pause after).
+function planNoteText() {
+  const per = requestsPerStep();
+  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. A step that runs commands asks once more for each round of them. It pauses at ${limitOf(S.planLimit)} requests, and Continue goes on. Small requests are simply answered.`;
+}
+// Its part of Settings (Modes › Work plan): the same two switches as its menu, and the limit of requests a run asks before
+// it pauses, which the line above Start and Continue says at once.
 const PLAN_ON = { label: 'Work plan', el: { id: 'planOn' }, get: () => !!S.planMode, set: v => { S.planMode = !!v; renderModes(); } };
 const PLAN_REVIEW = { label: 'Let me check the plan first', el: { id: 'planReview' }, get: () => !!S.planReview, set: v => { S.planReview = !!v; } };
+const PLAN_LIMIT = { label: 'Pause after', el: { id: 'planLimit' }, get: () => limitOf(S.planLimit), set: v => { S.planLimit = limitOf(v); paintPlan(); } };
 function fillPlan(box) {
   box.textContent = '';
   const on = switchEl({ id: 'planOn', checked: !!S.planMode, onChange: v => saveSetting(PLAN_ON, v) });
-  box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. About 11 requests for 10 steps.', control: on }).row);
+  box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too.', control: on }).row);
   box.appendChild(settingRow({ name: 'Let me check the plan first', desc: 'You start the steps yourself, after editing them if you like.', sub: on,
     control: switchEl({ id: 'planReview', checked: !!S.planReview, onChange: v => saveSetting(PLAN_REVIEW, v) }) }).row);
+  box.appendChild(settingRow({ name: 'Pause after', sub: on,
+    desc: "The plan pauses before it would ask more requests than this in one go, and when this month's costs are over your budget (Usage & costs). A step is never cut short, so one that runs commands can go past it. Continue goes on.",
+    control: selectEl({ id: 'planLimit', value: limitOf(S.planLimit), options: PLAN_LIMITS.map(k => [k, `${k} requests`]), onChange: v => saveSetting(PLAN_LIMIT, v) }) }).row);
 }
-export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview'], fill: fillPlan };
+export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview', 'planLimit'], fill: fillPlan };

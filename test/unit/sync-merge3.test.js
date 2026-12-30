@@ -407,6 +407,7 @@ const SETTINGS_KEYS = {
   maskSeen: 'features/mask.js', maxTokens: 'chat/send.js', memory: 'features/memory.js', model: 'chat/models.js', modelPicked: 'ui/modelmenu.js',
   models: 'chat/models.js: the model lists fetched here', name: 'ui/settings.js', passwords: 'core/passwords.js',
   passwordsGone: 'ui/lock.js: when encryption was last turned off, which deleted every saved password', planMode: 'features/plan.js',
+  planLimit: 'features/plan.js: Pause after, how many requests a run of a work plan asks before it pauses',
   planReview: 'features/plan.js', prices: 'features/costs.js: the prices the person wrote', prompts: 'features/prompts.js', provider: 'chat/models.js',
   readLinks: 'features/links.js', research: 'features/web.js', sandbox: 'sandbox/envs.js', saveExtreme: 'features/save-tokens.js',
   saveLocal: 'features/save-tokens.js', saveTokens: 'features/save-tokens.js', saveWeb: 'features/web.js', saved: 'features/save-tokens.js',
