@@ -215,7 +215,7 @@ it('the formulas of one reply make at most some 3 MB of HTML, and the rest show 
   assert.deepEqual(got.order, [...Array(drawn).fill('drawn'), ...Array(count - drawn).fill('written')], 'the first ones are drawn, all after them shown as written');
   assert.deepEqual(got.sources, sources, 'each as it was written, in its place');
   assert.deepEqual(got.titles, Array(count - drawn).fill(''), 'as one past the 1,000th formula: no title');
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.equal((await look()).html, got.html, 'a redraw shows the same');
 });
 
@@ -318,11 +318,11 @@ it('a redraw draws no formula again', async () => {
   await page.waitForFunction(() => { const p = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(); return p && p.querySelectorAll('.math .katex').length === 2; });
   await sleep(1500);
   const shown = await prose(p => p.innerHTML);
-  const counts = await ui.sl(() => {
-    const c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0, renderToString: 0 }, undo = [];
+  const counts = await ui.sl(async () => {
+    const { renderThread } = await import('/app/ui/thread.js'), c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0, renderToString: 0 }, undo = [];
     const count = (lib, name) => { const f = lib[name]; lib[name] = function (...a) { c[name]++; return f.apply(this, a); }; undo.push(() => { lib[name] = f; }); };
     count(marked, 'parse'); count(DOMPurify, 'sanitize'); count(hljs, 'highlight'); count(hljs, 'highlightAuto'); count(window.katex, 'renderToString');
-    try { window.__sl.renderAll(); } finally { undo.forEach(u => u()); }
+    try { renderThread(); } finally { undo.forEach(u => u()); }     // drawn whole: renderAll keeps a message that did not change
     return c;
   });
   assert.deepEqual(counts, { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0, renderToString: 0 });
@@ -405,7 +405,7 @@ it('a private chat keeps no formula, and a delete and a lock leave none', { time
   // A delete.
   const del = 'Kept until it is deleted: $\\mathrm{MARKDEL}^2$.';
   await countDraws('MARKDEL');
-  const a = await put(del); await ui.sl(() => window.__sl.renderAll());
+  const a = await put(del); await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.equal(await draws('MARKDEL'), 1, 'drawn twice, KaTeX asked once');
   await remove(a);
   await opened(await put(del));
@@ -573,7 +573,7 @@ it('a reply cut off halfway through a formula shows the formula as written so fa
   const stopped = await sources();
   assert.equal(stopped.length, 1, 'the half formula in a code span: ' + JSON.stringify(stopped));
   assert.match(stopped[0], /^\$\$\\int_0\^1 x\\,dx \+ \\\{a\\\}/);
-  await ui.sl(() => window.__sl.renderAll());
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.deepEqual(await sources(), stopped, 'and so it stays when the chat is drawn again');
   // Replies cut off in other ways, as they are stored.
   for (const cut of [{ error: 'The connection to Anthropic dropped while the reply was being written.' }, { stopReason: 'max_tokens' }, { stopReason: 'refusal' }, { unfinished: true }]) {

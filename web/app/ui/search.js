@@ -2,16 +2,26 @@
 // to set labels. The matching itself is in ui/find.js.
 import { el } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
-import { findChats, labelsFrom, labelsOf, markHtml } from './find.js';
+import { findChats, foldCache, labelsFrom, labelsOf, markHtml } from './find.js';
 import { renderList } from './sidebar.js';
 import { openEditor } from './editor.js';
 import { toast } from './toast.js';
 
 app.labelFilter = null; app.showArchived = false;
+// The folded text of every message searched, kept from one search to the next (ui/find.js foldCache), for the list and
+// the palette of Ctrl+K alike: a key typed folds only the messages whose text changed. It is what was said in the chats,
+// so it is forgotten at a lock, when chats are deleted and at a sign-out.
+const folds = foldCache();
+on('keys-emptied', () => folds.clear());
+on('chats-deleted', () => folds.clear());
+on('leaving', () => folds.clear());
+// How many messages were folded since the page loaded (for the tests).
+export const searchFolds = () => folds.folds;
 // The search box looks in the title of a chat and in what was said: of a reply the answer itself, without its thinking.
-export function searchChats(list, raw) { return findChats(list, raw, m => m.role === 'assistant' ? answerOf(m) : plainText(m)); }
+export function searchChats(list, raw) { return findChats(list, raw, m => m.role === 'assistant' ? answerOf(m) : plainText(m), folds); }
 export function decorateItem(row, c, found) {
   const link = row.querySelector('.chat-link'); if (!link) return row;
   const snip = found.snips.get(c.id);

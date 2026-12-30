@@ -37,14 +37,20 @@ const longReply = i => `## Part ${i}\n\nThis is **reply ${i}**, with \`inline co
 // What the thread shows of each reply, to see that a redraw shows the same.
 const shown = () => page.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose')].map(p => p.innerHTML));
 
-// The calls a redraw makes to the libraries that parse, sanitize and highlight, counted in one renderAll.
-const redrawCalls = () => ui.sl(() => {
-  const c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 }, undo = [];
+// The calls a redraw makes to the libraries that parse, sanitize and highlight, counted in one draw of the whole thread
+// (renderThread(): renderAll keeps a message that did not change, which would leave nothing for the cache to save).
+const redrawCalls = () => ui.sl(async () => {
+  const { renderThread } = await import('/app/ui/thread.js'), c = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 }, undo = [];
   const count = (lib, name) => { const f = lib[name]; lib[name] = function (...a) { c[name]++; return f.apply(this, a); }; undo.push(() => { lib[name] = f; }); };
   count(marked, 'parse'); count(DOMPurify, 'sanitize'); count(hljs, 'highlight'); count(hljs, 'highlightAuto');
-  try { window.__sl.renderAll(); } finally { undo.forEach(u => u()); }
+  try { renderThread(); } finally { undo.forEach(u => u()); }
   return c;
 });
+// The times of n draws of the whole thread, in ms.
+const timedRedraws = n => ui.sl(async n => {
+  const { renderThread } = await import('/app/ui/thread.js');
+  return Array.from({ length: n }, () => { const t0 = performance.now(); renderThread(); return Math.round(performance.now() - t0); });
+}, n);
 const NONE = { parse: 0, sanitize: 0, highlight: 0, highlightAuto: 0 };
 // A chat deleted as a person does it from the menu of the chat, and the toast closed, which makes the delete (since
 // UX-FEATURES there is no question: Close takes the place of its Delete chat).
@@ -71,7 +77,7 @@ test('redrawing a 200-message chat parses, sanitizes and highlights nothing agai
 
   // Counted from here: a redraw, and nothing else in between.
   const counts = await redrawCalls();
-  const redraws = await ui.sl(() => [1, 2, 3, 4, 5].map(() => { const t0 = performance.now(); window.__sl.renderAll(); return Math.round(performance.now() - t0); }));
+  const redraws = await timedRedraws(5);
   t.diagnostic(`first draw ${Math.round(first)} ms; redraws ${redraws.join(', ')} ms; counted in one redraw ${JSON.stringify(counts)}`);
   assert.deepEqual(counts, NONE);
   assert.deepEqual(await shown(), before, 'a redraw shows each reply as the first draw did');
@@ -88,7 +94,7 @@ test('redrawing a 2,000-message chat parses, sanitizes and highlights nothing ag
   assert.equal(await page.evaluate(() => document.querySelectorAll('#thread .msg-assistant').length), 1000);
   await sleep(2500);                    // the echo of the save from the server, which draws the thread again, is in
   const counts = await redrawCalls();
-  const redraws = await ui.sl(() => [1, 2, 3].map(() => { const t0 = performance.now(); window.__sl.renderAll(); return Math.round(performance.now() - t0); }));
+  const redraws = await timedRedraws(3);
   t.diagnostic(`first draw ${Math.round(first)} ms; redraws ${redraws.join(', ')} ms; counted in one redraw ${JSON.stringify(counts)}`);
   assert.deepEqual(counts, NONE);
   await remove(id);                     // the tests after this one save and sync a page without it
@@ -166,8 +172,14 @@ test('a picture loaded with Load picture and a preview started with Run scripts 
   await runs('after Run scripts');
   assert.deepEqual(seen.slice(from).filter(u => /pictures\.example\.org/.test(u)), ['https://pictures.example.org/dot.png']);
 
+  // renderAll keeps the reply, which did not change: the same frame, with the page that ran in it.
   const again = seen.length;
   await page.evaluate(() => { document.querySelector('#thread .vis-frame').dataset.old = '1'; window.__sl.renderAll(); });
+  assert.equal(await page.evaluate(() => { const f = document.querySelectorAll('#thread .vis-frame'); return f.length === 1 && f[0].dataset.old === '1'; }), true, 'the same frame');
+  await picture();
+  await runs('after renderAll');
+  // Drawn whole (renderThread()), the reply gets a new frame, which runs at once, and the picture without a click.
+  await page.evaluate(async () => (await import('/app/ui/thread.js')).renderThread());
   await page.waitForFunction(() => { const f = document.querySelectorAll('#thread .vis-frame'); return f.length === 1 && !f[0].dataset.old; });
   await picture();
   await runs('drawn again');

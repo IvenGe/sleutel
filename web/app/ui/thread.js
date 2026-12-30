@@ -3,13 +3,16 @@
 import { I } from '../core/icons.js';
 import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
+import { on } from '../core/events.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
+import { ready, S } from '../core/settings.js';
 import { storedBlocks } from '../core/stored-rules.js';
 import { copyRefs } from '../core/stored.js';
 import { branchOf } from '../chat/versions.js';
 import { toast } from './toast.js';
-import { messageEl } from './message.js';
+import { messageEl, refreshTail } from './message.js';
+import { chatKey, headKey, settingsKey, tailKey } from './drawn.js';
 import { openChat } from './navigation.js';
 import { autosize } from './composer.js';
 import { openChatMenu } from './sidebar.js';
@@ -36,11 +39,88 @@ export function paintTop() {
   paintAsides(c);                                  // the chip of what a merge kept aside, next to the title (ui/asides.js)
   if (had && (titleBtn.disabled || !titleBtn.getClientRects().length)) { titleBtn.blur(); if (!isSmall()) $('input').focus(); }
 }
-export function renderThread() {
+
+// What the last draw put on the screen, so that the next one can keep what did not change (renderThread({ keep: true })):
+// the chat it drew (the object: a pull that brings a change puts a new one in the list, core/sync.js), the key of that
+// chat and of the context of the draw (ui/drawn.js), and for each message its element with the keys it was drawn with
+// and the large strings its key met (its pictures). Only the last draw is held: a message that went lets go of its
+// element and of those.
+let shownChat = null, shownKey = '', shownCtx = '', kept = new Map();
+// The epoch of what the drawing reads outside the chat: it goes up when that changed, and the next draw makes everything
+// anew. The settings are written after every reply with usage (features/costs.js addSpend), so a write raises it only
+// when the settings the drawing reads changed (settingsKey leaves out what is written while replies are made); the
+// models that were checked and the road to Claude raise it always (Ask … instead reads them). A lock (the unlock dialog
+// empties the key fields), chats deleted and a sign-out let go of everything drawn as well, as ui/markdown.js
+// forgetDrawn lets go of what it made: nothing of a chat stays held here after it.
+let epoch = 0, settingsAt = null;
+const settingsMoved = () => { const k = settingsKey(S); if (k !== settingsAt) { settingsAt = k; epoch++; } };
+const forget = () => { epoch++; shownChat = null; shownKey = ''; kept = new Map(); };
+on('local-store', part => { if (part === 'settings') settingsMoved(); });
+on('settings-replaced', settingsMoved);
+on('model-checked', () => { epoch++; });
+on('claude-route-known', () => { epoch++; });
+on('keys-emptied', forget);
+on('chats-deleted', forget);
+on('leaving', forget);
+
+// The conversation of the open chat. renderThread() draws every message anew, as the features that change something
+// outside the messages want it (Read aloud, the memory offers, pictures, Compare, the plan, an edit box closed).
+// renderThread({ keep: true }), which renderAll uses, keeps a message whose element shows what it would show now: the
+// same message object at the same place with the same key, in the same chat drawn last, with nothing changed outside
+// it. Its preview frames, Python boxes, loaded pictures, open steps and the focus stay. When only what stands under
+// its text reads differently (the reply before the last once a question is sent, a question whose reply ended), that
+// part alone is made anew (ui/message.js refreshTail). A reply that is still being written is drawn anew every time
+// (chat/send.js paints it), and so is all of a private chat, of which nothing is kept.
+export function renderThread(opts = {}) {
   const c = current(), main = $('main'), th = $('thread'), edit = editOpen(th, c), boxes = [...th.querySelectorAll(':scope > .edit-box')], focus = focusOn(th, c);
   main.classList.toggle('is-home', !c || !c.messages.length);
-  th.textContent = ''; th.dataset.chat = c ? c.id : '';
-  if (c) c.messages.forEach((m, i) => th.appendChild(drawn(c, m, i)));
+  if (settingsAt === null) settingsAt = settingsKey(S);
+  // The theme of the page is part of what is drawn (features/visuals.js draws a diagram in the theme shown), and it
+  // changes without a write of the settings when the device switches between light and dark (ui/theme.js applyTheme).
+  const theme = document.documentElement.dataset.theme || '';
+  const keeps = !!c && !c.private, key = keeps ? chatKey(c) : '', ctx = JSON.stringify([epoch, S.provider, S.model, ready(S.provider), theme]);
+  const may = !!opts.keep && keeps && c === shownChat && th.dataset.chat === c.id && key === shownKey && ctx === shownCtx;
+  // While KaTeX is not in (its script and its stylesheet, ui/markdown.js), a formula shows as written, and only a text
+  // drawn again asks for KaTeX again (a load that failed is tried a minute later): a message that shows one is drawn
+  // anew, as before, until KaTeX is there.
+  const noMath = !(window.katex && typeof window.katex.renderToString === 'function' && document.querySelector('link[rel="stylesheet"][href$="/katex.min.css"]'));
+  // First what stays: the element of a message with the same head key, also when what stands under its text is to be
+  // made anew (a box drawn as plain text has no such part, and is drawn anew then). A reply that is still being written
+  // has no key: its toJSON (chat/send.js keptAs) is not for the drawing. What the last key of a message met (mem) goes
+  // with its element: a large picture is then compared whole with the one drawn.
+  const had = may ? kept : new Map(), now = new Map(), plan = [], wanted = new Set();
+  if (c) c.messages.forEach((m, i) => {
+    const mine = keeps && !!m && typeof m === 'object' && !m.pending && typeof m.toJSON !== 'function';
+    const was = mine ? had.get(m) : null, mem = { met: was ? was.met : null };
+    const head = mine ? headKey(m, i, mem) : '', tail = mine ? tailKey(c, i) : '';
+    const stays = !!was && was.head === head && !wanted.has(was.node) && (was.tail === tail || typeof was.node._tailFrom === 'number')
+      && !(noMath && was.node.querySelector('code.math-src'));
+    if (stays) wanted.add(was.node);
+    plan.push({ m, i, head, tail, mine, met: mem.met, node: stays ? was.node : null, fresh: stays && was.tail !== tail });
+  });
+  // Then each message in its place, in order. A message drawn anew is put in the thread before the next one is drawn, as
+  // before (features/python.js keeps the boxes of a code that is in the page, so a reply that holds the code of an earlier
+  // one keeps both), and what stood in its place goes first. #thread is never emptied while something stays in it: an
+  // element taken out of the page reloads its frames, and Python lets go of a box that is out of the page.
+  if (!may) th.textContent = '';                 // nothing stays: emptied first, as before
+  th.dataset.chat = c ? c.id : '';
+  let at = th.firstChild;
+  const skip = () => { while (at && !wanted.has(at)) { const next = at.nextSibling; at.remove(); at = next; } };
+  for (const p of plan) {
+    let node = p.node;
+    if (node && p.fresh) {
+      let done = false;
+      try { done = refreshTail(node, c, p.m, p.i); } catch (e) { console.error('A message could not be drawn', e); }
+      if (!done) { wanted.delete(node); node = null; }
+    }
+    skip();
+    if (!node) node = drawn(c, p.m, p.i);
+    // One that is out of the page (the question an edit box stands for) or out of order is put before the cursor.
+    if (at === node) at = at.nextSibling; else th.insertBefore(node, at);
+    if (p.mine) now.set(p.m, { node, head: p.head, tail: p.tail, met: p.met });
+  }
+  while (at) { const next = at.nextSibling; at.remove(); at = next; }
+  if (keeps) { shownChat = c; shownKey = key; shownCtx = ctx; kept = now; } else { shownChat = null; shownKey = ''; kept = new Map(); }
   if (edit) edit.putBack();
   if (focus) focus.putBack();
   // A box that is not put back is done (its chat is not shown, its question is gone, or it was closed): the hold it had on

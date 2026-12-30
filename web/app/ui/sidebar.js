@@ -41,11 +41,25 @@ export function renameChat(c) {
   renamingId = c.id; renderAll();
 }
 
+// Typing in Search chats draws the list SEARCH_MS after the last key, not at every key: each draw searches every chat,
+// and on a large account the box fell behind the fingers. An emptied box (also Esc in the field), Enter and ArrowDown
+// draw at once (ui/events.js wireSidebar). While a draw waits the list says it is busy (aria-busy), so that a screen
+// reader waits for the results it is about to get; every renderList ends the wait, as it draws what the box holds then.
+export const SEARCH_MS = 150;
+let soon = 0;
+export function searchSoon(now) {
+  clearTimeout(soon); soon = 0;
+  if (now || !$('search').value.trim()) { renderList(); return; }
+  $('chatList').setAttribute('aria-busy', 'true');
+  soon = setTimeout(renderList, SEARCH_MS);
+}
+
 export function renderList() {
   // The list is drawn anew for every change, also while someone works in it with the keyboard: the control that had the
   // focus gets it back afterwards (refocus). The browser says blur when it takes out a rename box that has the focus;
   // that is no click elsewhere, so the box is drawn again with what was typed in it.
   const box = $('chatList'), had = box.contains(document.activeElement) ? document.activeElement : null;
+  clearTimeout(soon); soon = 0; box.setAttribute('aria-busy', 'false');
   drawnSynced = SYNC.on();
   const typed = had && had.matches('.chat-rename') ? { value: had.value, start: had.selectionStart, end: had.selectionEnd } : null;
   drawing = true; box.textContent = ''; drawing = false;

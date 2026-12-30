@@ -149,3 +149,85 @@ test('labelsOf: every label in use, once', async () => {
   assert.deepStrictEqual(labelsOf([{ labels: ['b', 'a'] }, {}, { labels: ['a', 'c'] }]), ['b', 'a', 'c']);
   assert.deepStrictEqual(labelsOf([]), []);
 });
+
+/* ---- the folds kept between searches, and the count of a word (PERF-FIND step 2) ---- */
+
+test('foldCache folds a message once while its text stays, and again when it changes', async () => {
+  const { foldCache, findChats } = await load();
+  const list = [chat('a', 'Garden', 10, ['Tulips in spring', 'Plant them in autumn']), chat('b', 'Kitchen', 20, ['Crème brûlée', 'A blowtorch', 'Sugar'])];
+  const cache = foldCache();
+  assert.strictEqual(cache.folds, 0);
+  assert.deepStrictEqual(ids(findChats(list, 'tulips', textOf, cache)), ['a']);
+  assert.strictEqual(cache.folds, 5, 'each message folded once');
+  assert.deepStrictEqual(ids(findChats(list, 'creme', textOf, cache)), ['b']);
+  findChats(list, 'sugar plant', textOf, cache); findChats(list, '', textOf, cache);
+  assert.strictEqual(cache.folds, 5, 'searched again: nothing folded again');
+  // Changed in place, as a version switch, Delete message or a merge from another device change a message, and a new one.
+  list[1].messages[1].text = 'A kitchen torch';
+  list[0].messages.push({ role: 'user', text: 'And roses?' });
+  assert.deepStrictEqual(ids(findChats(list, 'torch', textOf, cache)), ['b']);
+  assert.strictEqual(cache.folds, 7, 'the message that changed and the new one, nothing else');
+  assert.deepStrictEqual(ids(findChats(list, 'blowtorch', textOf, cache)), [], 'the old text is no longer found');
+  assert.deepStrictEqual(ids(findChats(list, 'roses', textOf, cache)), ['a']);
+  assert.strictEqual(cache.folds, 7);
+  // Something that is no object cannot be kept by it: it is folded every time, and found as before.
+  const odd = [{ id: 'c', title: 'Odd', updatedAt: 1, messages: ['plain words', null] }], loose = m => (m && typeof m === 'object' ? m.text : String(m ?? ''));
+  assert.deepStrictEqual(ids(findChats(odd, 'plain', loose, cache)), ['c']);
+  assert.deepStrictEqual(ids(findChats(odd, 'words', loose, cache)), ['c']);
+  assert.strictEqual(cache.folds, 11, 'two folds in each search');
+  // clear starts anew: every message is folded once more.
+  cache.clear();
+  findChats(list, 'tulips', textOf, cache); findChats(list, 'tulips', textOf, cache);
+  assert.strictEqual(cache.folds, 17);
+});
+
+test('findChats gives the same chats, order, snippets and marks with and without the cache', async () => {
+  const { foldCache, findChats } = await load();
+  const long = 'x'.repeat(60) + ' the nginx   server ' + 'y'.repeat(200);
+  const cases = [
+    [[chat('g', 'Athens', 1, ['ΟΔΟΣ ΚΑΙ ΣΟΦΙΑ'])], 'οδος'],
+    [[chat('a', 'One', 10), chat('b', 'Two', 30), chat('c', 'Three', 20)], '   '],
+    [[chat('a', 'One', 10, [], { labels: ['work', 'servers'] }), chat('b', 'Two', 30, [], { labels: ['Workshop'] }), chat('c', 'Three', 20)], '#wor'],
+    [[chat('a', 'One', 10, [], { labels: ['work', 'servers'] }), chat('b', 'Two', 30, [], { labels: ['Workshop'] })], '#wor #ser'],
+    [[chat('a', 'Server setup', 10, ['How do I set up nginx?', 'Edit the server block.']), chat('b', 'Holiday', 20, ['nginx is not a beach'])], 'nginx'],
+    [[chat('a', 'Server setup', 10, ['How do I set up nginx?', 'Edit the server block.']), chat('b', 'Holiday', 20, ['nginx is not a beach'])], 'nginx server'],
+    [[chat('a', 'Server setup', 10, ['How do I set up nginx?']), chat('b', 'Holiday', 20, ['nginx is not a beach'])], 'NGINX #nolabel'],
+    [[chat('often', 'Notes', 30, ['bridge bridge bridge', 'a bridge again']), chat('title', 'The bridge', 10, []), chat('once', 'Other', 20, ['one bridge'])], 'bridge'],
+    [[chat('a', 'Server', 10, ['server only', long]), chat('b', 'nginx server', 5, [])], 'server nginx'],
+    [[chat('a', 'Server', 10, ['hello', 'my <server> & more'])], 'server'],
+    [[chat('k', 'Seoul', 3, ['서울 여행 계획 for next year']), chat('m', 'Cafe', 4, ['we met Ame\u0301lie at the station'])], '여행'],
+    [[chat('k', 'Seoul', 3, ['서울 여행 계획 for next year']), chat('m', 'Cafe', 4, ['we met Ame\u0301lie at the station'])], 'amelie'],
+    [[chat('r', 'Recipes', 5, ['the crème brûlée needs a blowtorch'])], 'CREME Brulee'],
+  ];
+  const view = f => ({ ids: ids(f), terms: f.terms, tags: f.tags, snips: [...f.snips] });
+  for (const [list, raw] of cases) {
+    const plain = view(findChats(list, raw, textOf)), cache = foldCache();
+    assert.deepStrictEqual(view(findChats(list, raw, textOf, cache)), plain, `folded into the cache: ${raw}`);
+    assert.deepStrictEqual(view(findChats(list, raw, textOf, cache)), plain, `taken from the cache: ${raw}`);
+  }
+});
+
+test('scoreOf counts every place of a word as before', async () => {
+  // A guard: it passes on the code before the change too. scoreOf is not exported, so the order findChats gives shows
+  // its numbers: chats that score the same are given newest first, a higher score goes first whatever the date.
+  const { findChats } = await load();
+  const order = (list, raw) => ids(findChats(list, raw, textOf));
+  const both = (a, b, raw) => [order([a(1), b(2)], raw), order([a(2), b(1)], raw)];
+  // 120 times in one text counts as much as once in each of 120 messages; once more in either goes first.
+  const one = (n, extra = '') => at => chat('one', 'First', at, [Array(n).fill('tulip').join(' ') + extra]);
+  const many = n => at => chat('many', 'Second', at, Array(n).fill('a tulip'));
+  assert.deepStrictEqual(both(one(120), many(120), 'tulip'), [['many', 'one'], ['one', 'many']], 'the same score: the newer first');
+  assert.deepStrictEqual(both(one(121), many(120), 'tulip'), [['one', 'many'], ['one', 'many']]);
+  assert.deepStrictEqual(both(one(120), many(121), 'tulip'), [['many', 'one'], ['many', 'one']]);
+  // Places that overlap count once, from the left: 'aaa' is twice in 'aaaaaa' and once in 'aaaa', as split counts it.
+  const six = at => chat('six', 'Six', at, ['aaaaaa']), two = at => chat('two', 'Two', at, ['aaa and aaa']), four = at => chat('four', 'Four', at, ['aaaa', 'aaaa']);
+  assert.deepStrictEqual(both(six, two, 'aaa'), [['two', 'six'], ['six', 'two']]);
+  assert.deepStrictEqual(both(four, two, 'aaa'), [['two', 'four'], ['four', 'two']]);
+  // A word that folds to nothing (an accent typed on its own) is found everywhere and counts as split counted it, the
+  // characters of a text less one: 'abcd' and an empty message (3 and -1) as much as 'abc' (2), more than 'ab' and 'c'.
+  const accent = '\u0301';
+  const e = at => chat('e', 'E', at, ['abc']), g = at => chat('g', 'G', at, ['abcd', '']), f = at => chat('f', 'F', at, ['ab', 'c']);
+  assert.deepStrictEqual(both(e, g, accent), [['g', 'e'], ['e', 'g']]);
+  assert.deepStrictEqual(order([e(1), f(2)], accent), ['e', 'f']);
+  assert.deepStrictEqual(findChats([e(1)], accent + ' abc', textOf).terms, ['', 'abc'], 'and the search ends');
+});
