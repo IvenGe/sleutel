@@ -70,6 +70,9 @@ function checkBudget() {
 }
 // Whether Send asks before a message goes: there is a budget, this month's costs are over it, and it did not ask today.
 export const overBudget = () => S.spend.budget > 0 && monthSpend() > S.spend.budget && S.spend.asked !== dayKey();
+// This month's costs and the budget while the costs are over it, else null: a work plan pauses before its next step then
+// (features/plan.js), whether or not Send asked today, as its steps go out without Send.
+export const pastBudget = () => S.spend.budget > 0 && monthSpend() > S.spend.budget ? { month: monthSpend(), budget: S.spend.budget } : null;
 // The question of Send (chat/send.js submit). Either answer counts as asked for today. Gives whether to send.
 export async function askBudget() {
   const month = monthSpend(), budget = S.spend.budget;

@@ -8,12 +8,46 @@ const n = (c, w) => `${c} ${w}${c === 1 ? '' : 's'}`;
 // local model's own requests (the router, shortening, reading for names) and the request that names the chat are not
 // counted: they go to no model a plan pays for, or not at every step.
 export const perStep = ({ on, agents, rounds }) => on ? agents * rounds + 1 : 1;
+
+// The requests a run of a plan may ask before it pauses (Settings › Modes › Work plan › Pause after). A value that is not
+// one of these (none set yet, or one written by hand or by a device of another version) counts as the default, so that
+// no setting can take the pause away.
+export const PLAN_LIMITS = [10, 20, 40, 100, 200];
+export const PLAN_LIMIT = 40;
+export const limitOf = v => {
+  const k = typeof v === 'number' || typeof v === 'string' ? +v : NaN;
+  return PLAN_LIMITS.includes(k) ? k : PLAN_LIMIT;
+};
+// How many steps a run from Start or Continue takes before it pauses at the limit: the first step always goes, even one
+// that alone asks more than the limit, so that Continue always goes on; after it a step goes while the run stays within
+// the limit (mayAsk).
+export const stepsInRun = ({ left, per, limit }) => left > 0 ? Math.min(left, Math.max(1, Math.floor(limit / Math.max(1, per)))) : 0;
+// Whether a run asks its next step: '' when it does, else why it pauses. used: the requests the run asked so far (the
+// plan's own counts when the run follows it); per: what the next step asks; over: this month's costs are over the budget.
+// When both hold the limit is said, as it is what this run reached; the line above Continue says the budget all the same
+// (costLine).
+export function mayAsk({ first, used, per, limit, over }) {
+  if (first) return '';
+  if (used + per > limit) return 'limit';
+  return over ? 'budget' : '';
+}
+// Why a plan paused, in its panel, and the toast at that moment. step: the step Continue asks next.
+export function pausedWhy(kind, { used, limit, step, month, budget } = {}) {
+  return kind === 'budget'
+    ? `Paused: this month's costs, ${money(month)}, are over your budget of ${money(budget)} (Usage & costs). Continue goes on with step ${step}.`
+    : `Paused after ${used} requests, at your limit of ${limit} (Settings › Modes › Work plan). Continue goes on with step ${step}.`;
+}
+export const pausedToast = (kind, limit) => kind === 'budget' ? 'Work plan paused: this month is over your budget' : `Work plan paused at your limit of ${limit} requests`;
+
 // The line of a plan that waits for Start or Continue: the steps to do and their requests, and their price when the steps
 // done tell it (price: dollars, or null). Under $0.001 it says nothing of a price, as the menu of a chat does not either.
-// limit and over (the requests a run may ask, and a month over the budget) are what a run pauses on; the line says
-// nothing of them yet.
+// Then where the run pauses: after each step while this month is over the budget (over), else at the limit when the steps
+// left ask more than it.
 export function costLine({ left, per, price = null, limit = Infinity, over = false }) {
   if (!(left >= 1)) return '';
   const about = typeof price === 'number' && Number.isFinite(price) && price >= 0.001 ? `, about ${money(price)}` : '';
-  return `${n(left, 'step')} to do: ${n(left * per, 'request')}${per > 1 ? ` (${per} a step, with Multi-agent)` : ''}${about}.`;
+  const k = stepsInRun({ left, per, limit });
+  const pause = over && left > 1 ? " This month's costs are over your budget, so it pauses after each step."
+    : k < left ? ` It pauses after ${n(k, 'step')} (${n(k * per, 'request')}), at your limit of ${limit}.` : '';
+  return `${n(left, 'step')} to do: ${n(left * per, 'request')}${per > 1 ? ` (${per} a step, with Multi-agent)` : ''}${about}.${pause}`;
 }

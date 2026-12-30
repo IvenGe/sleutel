@@ -112,7 +112,8 @@ test('Settings › Modes: a section for each mode, with the switches and choices
     .map(x => x.querySelector(':scope > .set-section-head .set-section-title').textContent)), ['Work plan', 'Multi-agent', 'Compare models', 'Save tokens', 'Privacy mask']);
   assert.deepEqual(await rows('setPlan'), [
     'Work plan | Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too. | switch off',
-    '  Let me check the plan first | You start the steps yourself, after editing them if you like. | switch off (disabled)']);
+    '  Let me check the plan first | You start the steps yourself, after editing them if you like. | switch off (disabled)',
+    "  Pause after | The plan pauses before it asks more requests than this in one go, and when this month's costs are over your budget (Usage & costs). Continue goes on. | select 40 requests (disabled)"]);
   assert.deepEqual(await rows('setCompare'), [
     'Compare models | Other models answer the same question, under the reply. | switch off',
     'Compare with | Up to 2 models. | select None, select None']);
@@ -134,6 +135,31 @@ test('Settings › Modes: a section for each mode, with the switches and choices
   await settingsAt('setSaveTokens');
   assert.deepEqual(await rows('setSaveTokens'), ['Needs a local model | It reads each question first and passes on only what it cannot handle. | button Connect']);
   assert.deepEqual((await rows('setMask'))[1], '  Let your local model spot names | Needs a local model. | button Connect (disabled)');
+  await closeAll();
+});
+
+// How many requests a run of a work plan may ask before it pauses: a choice under the Work plan switch, saved with Undo
+// as every setting of the page, and said in the note of + › Work plan.
+test('Pause after is one setting: chosen in Settings, it holds for the next plan', async () => {
+  await fresh();
+  await settingsAt('planLimit');
+  assert.deepEqual(await page.locator('#planLimit option').allInnerTexts(), ['10 requests', '20 requests', '40 requests', '100 requests', '200 requests']);
+  assert.equal(await page.inputValue('#planLimit'), '40');
+  assert.equal(await page.isDisabled('#planLimit'), true, 'while Work plan is off');
+  await page.check('#planOn');
+  assert.equal(await page.isDisabled('#planLimit'), false);
+  await page.selectOption('#planLimit', '10');
+  assert.equal(await foot(), 'Saved: Pause after');
+  assert.equal(await S(() => window.__sl.S.planLimit), 10);
+  await plus('Work plan');
+  assert.match(await page.locator('.menu .menu-note').innerText(), /It pauses at 10 requests, and Continue goes on\./);
+  // Undo puts the limit of before back
+  await settingsAt('planLimit');
+  await page.selectOption('#planLimit', '200');
+  assert.equal(await S(() => window.__sl.S.planLimit), 200);
+  await page.click('#setUndo');
+  assert.equal(await S(() => window.__sl.S.planLimit), 10);
+  assert.equal(await page.inputValue('#planLimit'), '10');
   await closeAll();
 });
 

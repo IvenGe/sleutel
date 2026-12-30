@@ -12,12 +12,13 @@ import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
 import { askOnce, onCountChange, requestsPerStep } from './council.js';
-import { replyPrice } from './costs.js';
-import { costLine } from '../core/plan-count.js';
+import { pastBudget, replyPrice } from './costs.js';
+import { costLine, limitOf, mayAsk, PLAN_LIMITS, pausedToast, pausedWhy } from '../core/plan-count.js';
+import { PROVIDERS } from '../core/providers.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { renderModes } from '../ui/modes.js';
-import { settingRow, switchEl } from '../ui/controls.js';
+import { selectEl, settingRow, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
 
 const PLAN_PROMPT = `You plan work for a chat assistant. The assistant will carry out your plan itself, one step per reply, and sees the whole conversation (including earlier steps) at every step.
@@ -77,7 +78,7 @@ export async function makePlan(chat) {
   msg.content[0].text = planText(plan);
   if (masked) { msg.masked = readAll(controller.signal); if (msg.masked) markSeen(chat, [planWords(plan)]); }
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
-  if (plan.state !== 'draft') await runPlan(chat);
+  if (plan.state !== 'draft') await runPlan(chat, 1);                 // the run counts the request for the plan too
 }
 // What keeps the reply to a step from finishing it, or '' when it does: it holds an answer, without an error, and was
 // not stopped, cut off at the length limit, declined by the model or paused halfway.
@@ -147,15 +148,32 @@ async function askStep(c, i) {
   saveChats(); paintPlan();
   return runAssistant(c, { planNote: planNote(p, i) });
 }
-async function runPlan(chat) {
+// A run: the steps one after the other, from Send (makePlan, which counts its request for the plan as asked), Start or
+// Continue; Keep going goes on in the same run. Before each step after its first, the run pauses when that step would
+// take it past the limit of requests (Settings › Modes › Work plan › Pause after), or while this month's costs are over
+// the budget (Usage & costs), which Send asks about but the steps do not. A chat model on this computer costs nothing and
+// is not paused for the budget, as Send does not ask about it either. The pause comes before anything of the step is
+// asked or written, and says why; Continue is a new run, so it goes on with that step. The settings are read at every
+// step: one changed during a run counts from the next step.
+async function runPlan(chat, asked = 0) {
   const id = chat.id;
   let c = planChat(id); if (!c || planRunning || app.streaming) return;
   c.plan.state = 'running'; c.plan.hidden = false; delete c.plan.why; planRunning = id; saveChats(); paintPlan();
+  let used = asked, first = true;
   try {
     for (;;) {
       c = planChat(id);
       const p = c && c.plan, i = p && p.state === 'running' ? p.steps.findIndex(s => s.status !== 'done') : -1;
       if (i < 0) break;
+      const per = requestsPerStep(), limit = limitOf(S.planLimit), month = (PROVIDERS[S.provider] || {}).onDevice ? null : pastBudget();
+      const kind = mayAsk({ first, used, per, limit, over: !!month });
+      if (kind) {
+        p.state = 'paused';
+        p.why = { step: i + 1, text: pausedWhy(kind, { used, limit, step: i + 1, ...month }), pause: true };
+        toast(pausedToast(kind, limit));
+        break;
+      }
+      first = false; used += per;                                    // counted as it is asked: the tries inside a reply add nothing
       p.steps[i].status = 'running';
       await askStep(c, i);
       if (!settleStep(id)) break;
@@ -187,7 +205,9 @@ function editPlan(chat) {
       p.steps = lines.slice(0, 40).map(l => old.get(l) || (([t, ...d]) => ({ title: t.trim(), detail: d.join(' — ').trim(), status: 'todo' }))(l.split(' — ')));
       p.title = v.title || p.title;
       if (p.state === 'done' && p.steps.some(s => s.status !== 'done')) p.state = 'paused';
-      if (p.why && !p.steps[p.why.step - 1]) delete p.why;
+      // a pause names the step Continue asks next, which the edit may have moved: it goes, and Continue asks the first step
+      // not done; the note of a step that failed stays while that step is there
+      if (p.why && (p.why.pause || !p.steps[p.why.step - 1])) delete p.why;
       // the plan in the chat follows the edit; under the mask it is read for names again, as it holds your words now
       const pm = [...c.messages].reverse().find(m => m.planMsg); if (pm) { pm.content[0].text = planText(p); pm.masked = false; }
       saveChats(); renderAll();
@@ -267,9 +287,11 @@ export function paintPlan() {
     const go = b(p.state === 'draft' ? 'Start' : 'Continue', 'btn-primary', () => runPlan(c));
     b('Edit steps', '', () => editPlan(planChat(c.id) || c));
     b(p.state === 'draft' ? 'Cancel' : 'Stop plan', '', drop);
-    // Above the buttons, what Start or Continue will ask, and what that costs by the steps done. A screen reader hears it
-    // with the button, after why the plan paused.
-    const left = p.steps.filter(s => s.status !== 'done').length, line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left) });
+    // Above the buttons, what Start or Continue will ask, what that costs by the steps done, and where the run will pause.
+    // A screen reader hears it with the button, after why the plan paused. A budget changed meanwhile shows here at the
+    // next drawing; the run itself reads the settings of the moment (runPlan).
+    const left = p.steps.filter(s => s.status !== 'done').length, over = !(PROVIDERS[S.provider] || {}).onDevice && !!pastBudget();
+    const line = costLine({ left, per: requestsPerStep(), price: priceLeft(c, left), limit: limitOf(S.planLimit), over });
     if (line) {
       const cost = el('p', 'plan-cost'); cost.id = 'planCost'; cost.textContent = line; body.appendChild(cost);
       go.setAttribute('aria-describedby', why ? 'planWhy planCost' : 'planCost');
@@ -315,19 +337,25 @@ export function openPlanMenu() {
     { label: 'Let me check the plan first', sub: 'Start the steps yourself, after editing them if you like', icon: I.pen, on: !!S.planReview, run: () => { S.planReview = !S.planReview; saveSettings(); openPlanMenu(); } },
   ], { note: planNoteText() });
 }
-// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step.
+// What a plan of 10 steps asks: a request per step, the plan's own, and with Multi-agent on the agents' at every step; and
+// where it pauses (Settings › Modes › Work plan › Pause after).
 function planNoteText() {
   const per = requestsPerStep();
-  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. Small requests are simply answered.`;
+  return `Good for big jobs, like answering a long list of questions in batches. Each step is its own reply, with the whole conversation so far, so a plan of 10 steps costs about ${10 * per + 1} requests${per > 1 ? ', as Multi-agent discusses every step' : ''}. It pauses at ${limitOf(S.planLimit)} requests, and Continue goes on. Small requests are simply answered.`;
 }
-// Its part of Settings (Modes › Work plan): the same two switches as its menu.
+// Its part of Settings (Modes › Work plan): the same two switches as its menu, and the limit of requests a run asks before
+// it pauses, which the line above Start and Continue says at once.
 const PLAN_ON = { label: 'Work plan', el: { id: 'planOn' }, get: () => !!S.planMode, set: v => { S.planMode = !!v; renderModes(); } };
 const PLAN_REVIEW = { label: 'Let me check the plan first', el: { id: 'planReview' }, get: () => !!S.planReview, set: v => { S.planReview = !!v; } };
+const PLAN_LIMIT = { label: 'Pause after', el: { id: 'planLimit' }, get: () => limitOf(S.planLimit), set: v => { S.planLimit = limitOf(v); paintPlan(); } };
 function fillPlan(box) {
   box.textContent = '';
   const on = switchEl({ id: 'planOn', checked: !!S.planMode, onChange: v => saveSetting(PLAN_ON, v) });
   box.appendChild(settingRow({ name: 'Work plan', desc: 'Big requests become a plan of steps, done one by one. Each step is a request, and with Multi-agent on every agent asks in every round too.', control: on }).row);
   box.appendChild(settingRow({ name: 'Let me check the plan first', desc: 'You start the steps yourself, after editing them if you like.', sub: on,
     control: switchEl({ id: 'planReview', checked: !!S.planReview, onChange: v => saveSetting(PLAN_REVIEW, v) }) }).row);
+  box.appendChild(settingRow({ name: 'Pause after', sub: on,
+    desc: "The plan pauses before it asks more requests than this in one go, and when this month's costs are over your budget (Usage & costs). Continue goes on.",
+    control: selectEl({ id: 'planLimit', value: limitOf(S.planLimit), options: PLAN_LIMITS.map(k => [k, `${k} requests`]), onChange: v => saveSetting(PLAN_LIMIT, v) }) }).row);
 }
-export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview'], fill: fillPlan };
+export const planSettings = { box: 'setPlan', holds: ['planOn', 'planReview', 'planLimit'], fill: fillPlan };

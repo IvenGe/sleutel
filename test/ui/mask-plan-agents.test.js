@@ -1181,6 +1181,126 @@ test('the menus say what a plan and a discussion ask', async () => {
   await shut();
 });
 
+// A run of a plan (from Send, Start or Continue) pauses before it would ask more requests than the limit of Settings ›
+// Modes › Work plan, and before a step while this month's costs are over the budget of Usage & costs. The first step of
+// a run always goes, so Continue goes on.
+const agentsAnswer = r => agentOf(r) ? { text: `${agentOf(r)} thinks first.` } : null;
+const stepQuestions = () => ui.page.locator('.msg-user.is-step');
+const LIMIT_WHY = 'Paused after 9 requests, at your limit of 10 (Settings › Modes › Work plan). Continue goes on with step 3.';
+test('a plan pauses before it passes the request limit, says so, and Continue goes on with the next step', async () => {
+  await fresh({ set: { planMode: true, planLimit: 10, council: { on: true, rounds: 1 } } });
+  app.model.script(planner(agentsAnswer));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/2 of 3 done · paused$/);
+  // the plan and two steps of 4 make 9: a third step would make 13
+  assert.deepEqual(asked(), ['plan', 'agent', 'agent', 'agent', 'step 1', 'agent', 'agent', 'agent', 'step 2']);
+  assert.equal(await panel().locator('.plan-why').innerText(), LIMIT_WHY);
+  assert.equal(await toast(), 'Work plan paused at your limit of 10 requests');
+  assert.deepEqual(await planSteps(), ['done: Write chapter one', 'done: Write chapter two', 'todo: Write chapter three']);
+  assert.equal(await stepQuestions().count(), 2, 'nothing of step 3 was asked or written');
+  assert.equal(await planCost(), '1 step to do: 4 requests (4 a step, with Multi-agent).');
+  assert.equal(await planButton('Continue').getAttribute('aria-describedby'), 'planWhy planCost');
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked().slice(9), ['agent', 'agent', 'agent', 'step 3']);
+  assert.equal(await stepQuestions().count(), 3);
+  assert.equal('why' in (await stored(c => c.plan && c.plan.state === 'done')).plan, false);
+});
+
+test('Edit steps during a pause takes its note away, and Continue goes on with the first step not done', async () => {
+  await fresh({ set: { planMode: true, planLimit: 10, council: { on: true, rounds: 1 } } });
+  app.model.script(planner(agentsAnswer));
+  await ui.say('Write a book in three chapters.');
+  await planIs(/2 of 3 done · paused$/);
+  assert.equal(await panel().locator('.plan-why').innerText(), LIMIT_WHY);
+  await planButton('Edit steps').click();
+  const was = await ui.page.inputValue('#ed-steps');
+  assert.equal(was, 'Write chapter one — About the start\nWrite chapter two\nWrite chapter three');
+  await ui.page.fill('#ed-steps', was + '\nWrite an epilogue');
+  await ui.page.click('#edSave');
+  await planIs(/2 of 4 done · paused$/);
+  // the step the note named may be another one after an edit
+  assert.equal(await panel().locator('.plan-why').count(), 0);
+  assert.equal(await planCost(), '2 steps to do: 8 requests (4 a step, with Multi-agent).');
+  assert.equal(await planButton('Continue').getAttribute('aria-describedby'), 'planCost');
+  await planButton('Continue').click();
+  await planIs(/4 of 4 done$/);
+  assert.deepEqual(asked().slice(9), ['agent', 'agent', 'agent', 'step 3', 'agent', 'agent', 'agent', 'step 4']);
+});
+
+test('Start of a plan larger than the limit says where it pauses, and each Continue goes as far as the limit', async () => {
+  await fresh({ set: { planMode: true, planReview: true, planLimit: 10 } });
+  app.model.script(planner(agentsAnswer, { title: 'Six parts', steps: [1, 2, 3, 4, 5, 6].map(n => ({ title: 'Part ' + n })) }));
+  await ui.say('Write six parts.');
+  await planIs(/0 of 6 done · not started$/);
+  assert.equal(await planCost(), '6 steps to do: 6 requests.');
+  await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.council, { on: true, rounds: 1 }); sl.saveSettings(); sl.renderAll(); });
+  assert.equal(await planCost(), '6 steps to do: 24 requests (4 a step, with Multi-agent). It pauses after 2 steps (8 requests), at your limit of 10.');
+  await planButton('Start').click();
+  await planIs(/2 of 6 done · paused$/);
+  // (with the price the two steps done tell, whatever the small replies of the pretend models come to)
+  assert.match(await planCost(), /^4 steps to do: 16 requests \(4 a step, with Multi-agent\)(, about \$[\d.]+)?\. It pauses after 2 steps \(8 requests\), at your limit of 10\.$/);
+  await planButton('Continue').click();
+  await planIs(/4 of 6 done · paused$/);
+  await planButton('Continue').click();
+  await planIs(/6 of 6 done$/);
+  assert.equal(app.model.requests.length, 25);
+  assert.deepEqual(asked().filter(k => k !== 'agent'), ['plan', 'step 1', 'step 2', 'step 3', 'step 4', 'step 5', 'step 6']);
+});
+
+test('a step asked again after a busy service counts once', async () => {
+  await fresh({ set: { planMode: true, planLimit: 10, council: { on: true, rounds: 1 } } });
+  app.model.script(planner(agentsAnswer));
+  let busy = 0;      // the first request for the answer of step 1 is answered in the page, and does not reach the pretend models
+  const handler = route => { let b = null; try { b = route.request().postDataJSON(); } catch {}
+    if (busy || !b || !/Do only step 1 now/.test(bodyTold(b))) return route.fallback();
+    busy++;
+    return route.fulfill({ status: 529, headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'retry-after', 'retry-after': '0', 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }) }); };
+  await ui.page.route(MODEL, handler);
+  try {
+    await ui.say('Write a book in three chapters.');
+    await planIs(/2 of 3 done · paused$/);
+    assert.equal(busy, 1);
+    // the reply to step 1 waited and asked again, inside the one ask of its step
+    const labels = await ui.sl(() => { const ms = window.__sl.current().messages; return (ms[ms.findIndex(m => m.planStep === 1) + 1].steps || []).map(st => st.label); });
+    assert.ok(labels.includes('The service is busy, trying again'), labels.join(', '));
+    assert.equal(await panel().locator('.plan-why').innerText(), LIMIT_WHY);
+    assert.deepEqual(asked(), ['plan', 'agent', 'agent', 'agent', 'step 1', 'agent', 'agent', 'agent', 'step 2']);
+  } finally { await ui.page.unroute(MODEL, handler); }
+});
+
+test('a plan pauses when this month is over the budget, and each Continue asks one step', async () => {
+  // today as Usage & costs counts it (features/costs.js dayKey): the date of the page, where it is
+  const day = await ui.sl(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  // $2.00 this month (a million tokens in at $2 a million), over a budget of $1.00. Send asked and warned today already,
+  // so neither its question nor the daily toast comes.
+  const spend = { budget: 1, asked: day, warned: day, days: { [day]: { 'anthropic::claude-sonnet-5': { in: 1000000, out: 0, n: 1 } } } };
+  await fresh({ set: { planMode: true, spend } });
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/1 of 3 done · paused$/);
+  assert.deepEqual(asked(), ['plan', 'step 1']);
+  assert.equal(await panel().locator('.plan-why').innerText(), "Paused: this month's costs, $2.00, are over your budget of $1.00 (Usage & costs). Continue goes on with step 2.");
+  assert.equal(await toast(), 'Work plan paused: this month is over your budget');
+  assert.ok((await planCost()).endsWith(" This month's costs are over your budget, so it pauses after each step."), await planCost());
+  await planButton('Continue').click();
+  await planIs(/2 of 3 done · paused$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2']);
+  // with a budget the month is not over, Continue goes on to the end
+  await ui.sl(() => { const sl = window.__sl; sl.S.spend.budget = 100; sl.saveSettings(); });
+  await planButton('Continue').click();
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
+  // a chat model on this computer costs nothing and is not paused for the budget, as Send asks nothing for it either
+  await fresh({ local: true, set: { planMode: true, spend } });
+  await ui.use('local', 'local-test-model');
+  app.model.script(planner());
+  await ui.say('Write a book in three chapters.');
+  await planIs(/3 of 3 done$/);
+  assert.deepEqual(asked(), ['plan', 'step 1', 'step 2', 'step 3']);
+});
+
 test('/plan, /agents and /compare in the message box switch those on and off', async () => {
   await fresh({ set: { compare: { on: false, models: ['anthropic::claude-haiku-5-5'] } } });     // a model to compare with is chosen already
   // The list of commands closes itself a moment after the message box lost the focus, which for a test can be
