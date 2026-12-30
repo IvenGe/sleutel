@@ -43,7 +43,8 @@ module.exports = function createApp({ whoIs, openAccount, readBody, findRoute, p
 
     let email;
     try { email = await whoIs(req.headers); }
-    catch (e) { return send(res, 401, { error: 'Not signed in through Cloudflare Access', detail: e.message }); }
+    // A sign-in the server refuses (auth.js: an address that looks like others) did not go wrong: 403 with its own words.
+    catch (e) { return e && e.status === 403 ? send(res, 403, { error: e.message }) : send(res, 401, { error: 'Not signed in through Cloudflare Access', detail: e.message }); }
 
     // Changes need a custom header and JSON, so other websites can't trigger them from a visitor's browser. A route
     // that takes raw bytes (the parts of a stored file) needs application/octet-stream instead, and refuses JSON; both

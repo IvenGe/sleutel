@@ -226,3 +226,17 @@ test('the health check and the public pages still come first, also with a client
   assert.equal((await ask('GET', '/share/abc')).res.status, 200);
   assert.deepEqual(seen, ['public page /share/abc']);
 });
+
+// A sign-in the server refuses (lib/auth.js: an address that looks like others) is no sign-in that went wrong: 403 with
+// its own words, so that the page does not offer to sign in again; nothing is opened or looked up.
+test('a sign-in the server refuses gets 403 with its words, and nothing is opened or looked up', async () => {
+  const words = 'This address holds characters that look like others. Sign in with the address as it is written in plain letters.', seen = [];
+  const handle = createApp({ whoIs: async () => { seen.push('who'); throw Object.assign(new Error(words), { status: 403 }); }, openAccount: () => seen.push('account'),
+    readBody: async () => seen.push('body'), findRoute: () => seen.push('route'), publicPages: [] });
+  for (const method of ['GET', 'POST']) {
+    const res = fakeRes();
+    await handle({ method, url: '/api/sync', headers: JSON_HEADERS }, res);
+    assert.equal(res.status, 403, method); assert.deepEqual(JSON.parse(res.text), { error: words });
+  }
+  assert.deepEqual(seen, ['who', 'who']);
+});
