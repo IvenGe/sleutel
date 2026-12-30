@@ -1607,6 +1607,22 @@ del.cv-line::before{content:'\2212';content:'\2212' / ''}
 .cv-gap{padding:2px 12px 2px 28px;font-size:12px;font-style:italic;color:var(--muted)}
 .cv-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (forced-colors:active){.cv-review,.cv-review-head{border-color:CanvasText}ins.cv-line{border-left:3px solid CanvasText}del.cv-line{border-left:3px dashed CanvasText}}
+/* The picture that HTML, SVG or Mermaid code draws (features/canvas.js previewPane): the box of the code above and the
+   preview under it, half each, on a phone too, under the panel of the changes and what was held. A rewrite on its way
+   lies over the code only, so the preview stays in view. The card fills its half and its page scrolls in its frame; its
+   Code button folds the code away, and the preview takes the body. Preview has the colour of a switch that is on while
+   it is. On a phone the card's head is as low as it can be, so that the page keeps most of its half: the name of the
+   file, which the canvas has as its title above, gives way to the buttons (the frame keeps it as its title). */
+.cv-head .code-copy[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.cv-body.cv-split{display:flex;flex-direction:column}
+.cv-code{position:relative;flex:1 1 0;min-height:120px;display:flex;flex-direction:column}
+.cv-code[hidden]{display:none}
+.cv-code > .cv-text{flex:1;height:auto;min-height:0}
+.cv-preview{flex:1 1 0;min-height:120px;display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.cv-preview > .vis{flex:1;min-height:0;display:flex;flex-direction:column;margin:0;border:0;border-radius:0}
+.cv-preview > .vis > .vis-frame{flex:1;min-height:0;height:auto!important}
+@media (max-width:820px){.cv-code,.cv-preview{min-height:96px}.cv-preview > .vis > .code-head{padding:4px 6px;row-gap:2px}.cv-preview > .vis > .code-head > .code-name{display:none}}
+@media (forced-colors:active){.cv-preview{border-top-color:CanvasText}.cv-head .code-copy[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}}
 /* Hands-free (features/voice.js): its button stands next to the microphone, as large, and has the microphone's colour
    while it is on. The voice bar stands at the top centre while hands-free is on or anything is read aloud: over the list
    of chats (40), its backdrop (39) and the canvas on a phone (45), under the drop zone (48), the toast (49) and the menus

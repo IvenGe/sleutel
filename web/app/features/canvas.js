@@ -14,9 +14,12 @@ import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
 import { markSeen, MASK_HINT, maskMessages, maskOn, maskText, noteSent, readAll, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
+import { visualCard } from './visuals.js';
 import { openKeyFor } from '../ui/settings.js';
 
 let canvasView = 'edit';
+// Whether code that draws a picture (previewKind) shows it under the code: for this page, as canvasView is; off at first.
+let previewOn = false;
 // The chats whose canvas Sleutel is rewriting now, by id: each chat its own, so that another chat can be used meanwhile.
 // Each with its rewrite: stop, the Stop of its request; text, what came so far, as the canvas would take it; sel and full,
 // the selected part it rewrites (or null) of the text it was asked on; code, whether that is code; said, whether the line
@@ -56,6 +59,15 @@ const viewOf = cv => cv.kind === 'doc' && cv.versions[cv.vi].text ? 'view' : 'ed
 // js both give .js), or else the language its block named.
 const extOf = file => ((file || '').match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase() || '';
 const codeKind = x => extOf(x.file) || (x.lang || '').toLowerCase();
+// The picture code in the canvas draws, by the rule of a block in a reply (features/visuals.js): 'mermaid', 'svg' or
+// 'html' by its language or its file, an XML file that is an SVG by its text; '' for other code and for a document.
+function previewKind(cv) {
+  if (!cv || cv.kind !== 'code') return '';
+  const lang = (cv.lang || '').toLowerCase(), ext = extOf(cv.file), text = cv.versions[cv.vi].text || '';
+  if (lang === 'mermaid' || ext === 'mmd') return 'mermaid';
+  if (lang === 'svg' || ext === 'svg' || (lang === 'xml' && /^\s*<svg[\s>]/i.test(text))) return 'svg';
+  return lang === 'html' || ext === 'html' || ext === 'htm' ? 'html' : '';
+}
 // Opens a text in the canvas of this chat (what: title, kind, lang, text, file). A canvas that holds work, more than the
 // version it started with, is not replaced just like that: a menu at the button that was used (at) asks what to do. Add
 // the text as a new version (when both are documents, or both code of the same kind of file: the canvas keeps its name,
@@ -166,9 +178,10 @@ function canvasFlush() {
 }
 // What the canvas shows, as text: when it is the same, the canvas is not drawn again, so what is in its boxes, the
 // cursor, the focus and the scroll stay as they are (a reply in another chat, news from the server). Its look is all of
-// that but the version shown; whether the lines a rewrite changed are marked, and which rewrite, is part of it.
+// that but the version shown; whether the lines a rewrite changed are marked, and which rewrite, is part of it, and so
+// is the picture its code draws and whether it is shown.
 let shown = '';
-const lookOf = (id, cv) => [id, cv.kind, cv.title, canvasView, busy.has(id), held.has(id), (markShown(id, cv) || {}).n || 0].join('\u0001');
+const lookOf = (id, cv) => { const pk = previewKind(cv); return [id, cv.kind, cv.title, canvasView, busy.has(id), held.has(id), (markShown(id, cv) || {}).n || 0, pk && previewOn ? pk + '+' : pk].join('\u0001'); };
 const sigOf = (id, cv) => { const v = cv.versions[cv.vi]; return [lookOf(id, cv), cv.vi, cv.versions.length, v.note, v.text].join('\u0001'); };
 // When the canvas is drawn again, what its boxes hold must not be lost: the cursor and the scroll in its text, the
 // change request being typed (for the same chat), and the control that had the focus.
@@ -182,6 +195,7 @@ function keepOf(box, id) {
   const rev = ours && f.dataset.review ? f.dataset.review : '', go = ours && f === box.querySelector('.cv-foot button');
   // The marked lines of the same rewrite keep where they were scrolled to.
   const lines = mine(box.querySelector('.cv-head')) && box.querySelector('.cv-review .cv-lines'), seen = lines ? [lines.dataset.n, lines.scrollTop] : null;
+  const card = cardState(box), same = mine(box.querySelector('.cv-head'));
   return () => {
     const t2 = box.querySelector('#cvText'), q2 = box.querySelector('.cv-foot textarea');
     if (text && t2) { t2.scrollTop = text.top; if (text.focus) { t2.focus({ preventScroll: true }); t2.setSelectionRange(...text.sel); } }
@@ -196,7 +210,25 @@ function keepOf(box, id) {
     const h = kept && box.querySelector(`.cv-held [data-held="${kept}"]`), r = rev && box.querySelector(`.cv-review [data-review="${rev}"]`);
     const g = go && box.querySelector('.cv-foot button');
     if (h || r || g) (h || r || g).focus({ preventScroll: true });
+    // The preview of the same canvas keeps its Full screen and the focus on its buttons; another lets go of the page.
+    cardBack(box, card, same);
   };
+}
+// What the preview of a canvas on screen has: whether it is at Full screen, and the name of its button that has the
+// focus. A card drawn in its place (the canvas drawn again, the box typed in paused) takes both over (cardBack, with
+// carry); without one, or for another canvas, Full screen lets go of the page.
+const cardIn = n => n && n.querySelector('.cv-preview .vis');
+function cardState(n) {
+  const c = cardIn(n), f = document.activeElement, b = c && c.contains(f) && f.closest('button');
+  return c ? { max: c.classList.contains('is-max'), tool: b ? b.textContent : '' } : null;
+}
+function cardBack(n, was, carry) {
+  if (!was) return;
+  const c = cardIn(n), named = t => c && [...c.querySelectorAll('.code-tools button')].find(b => b.textContent === t);
+  if (!c || !carry) { if (was.max) document.body.style.overflow = ''; return; }
+  if (was.max && !c.classList.contains('is-max') && named('Full screen')) named('Full screen').click();
+  const to = was.tool && (named(was.tool) || c.querySelector('.code-tools button'));
+  if (to) to.focus({ preventScroll: true });
 }
 export function paintCanvas() {
   canvasFlush();
@@ -210,7 +242,7 @@ export function paintCanvas() {
   for (const [k, m] of [...marks]) { const x = chatById(k); if (!x || !holdsMark(x.canvas, m)) marks.delete(k); }
   const box = $('canvas'), c = current(), cv = c && c.canvas;
   paintButton(cv);
-  if (!cv || !cv.open) { box.hidden = true; box.textContent = ''; shown = ''; return; }
+  if (!cv || !cv.open) { cardBack(box, cardState(box), false); box.hidden = true; box.textContent = ''; shown = ''; return; }
   const id = c.id, sig = sigOf(id, cv), look = lookOf(id, cv);
   if (!box.hidden && sig === shown) return;
   const keep = keepOf(box, id), now = () => { const x = chatById(id); return x && x.canvas ? x : null; };
@@ -245,6 +277,9 @@ export function paintCanvas() {
     const flip = () => { canvasFlush(); canvasView = canvasView === 'view' ? 'edit' : 'view'; paintCanvas(); };
     btn('view', label, canvasView === 'view' ? I.pen : I.doc, flip, label);
   }
+  // Code that draws a picture shows it under the code with Preview, a switch that keeps its name.
+  const pk = previewKind(cv), split = !!pk && previewOn;
+  if (pk) btn('preview', 'Preview', I.image, () => { canvasFlush(); previewOn = !previewOn; paintCanvas(); }, 'Preview').setAttribute('aria-pressed', String(split));
   btn('copy', '', I.copy, b => { const l = live(); if (l) copyText(l.text, b); }, 'Copy');
   btn('download', '', I.down, () => {
     const l = live(); if (!l) return; const { cv: lv, text } = l;
@@ -263,7 +298,10 @@ export function paintCanvas() {
     paintCanvas();
     if (back && !canvasBtn.hidden) canvasBtn.focus();
   }, 'Close the canvas');
-  const body = el('div', 'cv-body');
+  const body = el('div', 'cv-body' + (split ? ' cv-split' : ''));
+  // With the preview the box of the code is in a box of its own, above the preview: a rewrite on its way lies over that
+  // one only, and the Code button of the preview folds it away.
+  let code = null;
   if (cv.kind === 'doc' && canvasView === 'view') { const vw = el('div', 'cv-view prose'); renderProse(vw, v.text, true); body.appendChild(vw); }
   else {
     const ta = el('textarea', 'cv-text' + (cv.kind === 'code' ? ' is-code' : '')); ta.value = v.text; ta.spellcheck = cv.kind !== 'code'; ta.setAttribute('aria-label', 'Canvas text'); ta.id = 'cvText';
@@ -289,14 +327,15 @@ export function paintCanvas() {
       });
       ta.setAttribute('aria-describedby', 'cvNote');
     }
-    body.appendChild(ta);
+    if (split) { code = el('div', 'cv-code'); code.appendChild(ta); body.append(code, previewPane(id, cv, pk, code, ta)); }
+    else body.appendChild(ta);
   }
   // A rewrite that did not end whole stands above the text, and above the lines the last rewrite changed while its
   // version is shown; one on its way lies over them, as it is written.
   const job = busy.get(id), kept = held.get(id), mark = markShown(id, cv);
   if (mark) { body.classList.add('has-review'); body.prepend(reviewPane(id, mark, cv.kind === 'code')); }
   if (kept) { body.classList.add('has-held'); body.prepend(heldPane(id, kept, cv.kind === 'code')); }
-  if (job) body.appendChild(livePane(job));
+  if (job) (code || body).appendChild(livePane(job));
   // While Sleutel rewrites the canvas the button of the change request is its Stop, and Enter starts nothing.
   const stopping = !!job, name = stopping ? 'Stop the change' : 'Apply change';
   const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', stopping ? I.stop : I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this… (select text to change only that part)'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', name); go.title = name;
@@ -309,6 +348,29 @@ export function paintCanvas() {
   box.append(head, body, foot, note);
   const pre = job && body.querySelector('.cv-live pre'); if (pre) fillLive(pre, job);
   keep();
+}
+// The picture the code draws, under it, as a block of a reply draws it (features/visuals.js visualCard, which loads only
+// what a preview in a reply may): wrap is the box of the code, which its Code button folds away and back. It follows the
+// box 0.8 s after the typing pauses, without saving anything; the canvas draws it anew when the version shown changes;
+// while Sleutel rewrites the canvas it stays as it was. Its key says which text of which chat it shows: Run scripts holds
+// for that very text in this chat for the session, and any other text starts still again, as a new block of a reply
+// does. A key that starts with 'canvas' is never that of a block in a reply, which starts with the id of its chat.
+const PREVIEW_NAME = { html: 'page.html', svg: 'drawing.svg', mermaid: 'diagram.mmd' };
+function previewPane(id, cv, kind, wrap, ta) {
+  const pane = el('div', 'cv-preview'), name = (cv.file || '').split('/').pop() || PREVIEW_NAME[kind];
+  let text = null, timer = 0;
+  const draw = () => {
+    const was = cardState(pane);
+    text = ta.value;
+    pane.replaceChildren(visualCard(text, kind, name, wrap, { key: 'canvas\n' + id + '\n' + kind + '\n' + text }));
+    cardBack(pane, was, true);
+  };
+  draw();
+  ta.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (pane.isConnected && !busy.has(id) && ta.value !== text) draw(); }, 800);
+  });
+  return pane;
 }
 // The pane of a rewrite on its way, over the text box (which stays usable under it: the keyboard goes back into the box
 // from the change request): a line that says so, and the text as it comes. A live region is read when its text changes,
