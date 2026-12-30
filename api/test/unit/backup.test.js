@@ -169,7 +169,8 @@ test('a copy is under <date>.part until it is whole, then renamed, with backup.j
   assert.deepEqual(seen, [['2026-12-30.part']], 'while it copies, the copy is only a part');
   assert.deepEqual(names(p.copies), ['2026-12-30'], 'whole, it has its name, and the part is gone');
   const bytes = Object.values(SITE).reduce((n, v) => n + Buffer.byteLength(v), 0);
-  assert.deepEqual(json(path.join(p.copies, '2026-12-30', 'backup.json')), { at: at(30), took: 1500, files: 5, copied: 5, linked: 0, bytes });
+  // seq: the copies in the order they were made (1 for the first), whatever the clock said.
+  assert.deepEqual(json(path.join(p.copies, '2026-12-30', 'backup.json')), { at: at(30), took: 1500, files: 5, copied: 5, linked: 0, bytes, seq: 1 });
 });
 
 test('every copied file and folder, backup.json and the folder of the copies are synced before the copy counts as whole', async () => {
@@ -363,10 +364,11 @@ test('a failure is logged by its code, never a path', async () => {
   await c.backup.tick();
   assert.deepEqual(c.backup.state().lastError, { at: at(30), why: 'EACCES' });
   assert.deepEqual(c.logs, ['the nightly copy of the data stopped (EACCES); the copies before it are kept']);
-  // A copy that cannot be taken away when an older one is due to go: said by its code, and the copy counts.
+  // A copy that cannot be taken away when an older one is due to go: said by its code, and the copy counts. (A copy that
+  // goes is renamed <date>.gone first: here that rename is refused, so the copy stays whole under its name.)
   const q = place(), d = copier(q, { keep: 1 });
   await d.backup.tick();
-  d.fsp.hooks.rm = async f => { if (path.basename(f) === '2026-12-30') throw fail('EBUSY', f); };
+  d.fsp.hooks.rename = async f => { if (path.basename(f) === '2026-12-30') throw fail('EBUSY', f); };
   d.clock.set(at(31)); await d.backup.tick();
   assert.deepEqual(names(q.copies), ['2026-12-30', '2026-12-31']);
   assert.equal(d.backup.state().last.name, '2026-12-31');
@@ -409,4 +411,112 @@ test('state gives the last good copy, the last failure and the next time', async
     assert.ok(!fs.existsSync(q.copies));
     assert.deepEqual(d.fsp.calls, []);
   }
+});
+
+// A copy that goes is renamed <date>.gone first and then taken away: a stop while it goes (the update's docker stop, a
+// kill, a power cut) leaves a .gone, which the next start takes away, and never a folder with the name of a copy that is
+// not whole. The stop is played by an rm that takes some of the files and then fails.
+test('a stop while an old copy is taken away never leaves a copy with a name that is not whole', async () => {
+  const p = place(), c = copier(p, { keep: 1, clock: fakeClock(at(29)) });
+  await c.backup.tick();
+  let stopped = '';
+  c.fsp.hooks.rm = async f => {
+    if (stopped || !path.basename(f).startsWith('2026-12-29')) return;
+    stopped = path.basename(f);
+    fs.rmSync(path.join(f, 'users/0a1b/chats'), { recursive: true });
+    throw fail('EINTR', f);
+  };
+  c.clock.set(at(30)); await c.backup.tick();
+  assert.ok(stopped, 'the copy of the 29th was being taken away');
+  const data = tree(p.data, { contents: true });
+  for (const name of names(p.copies).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n))) {
+    assert.deepEqual(without(tree(path.join(p.copies, name), { contents: true }), 'backup.json'), data, name + ' has the name of a whole copy');
+  }
+  assert.deepEqual(names(p.copies), ['2026-12-29.gone', '2026-12-30']);
+  assert.equal(c.backup.state().last.name, '2026-12-30');
+  // The next start takes away what the stop left, also before the hour, and the copy of the 30th is the last one.
+  const again = copier(p, { keep: 1, clock: fakeClock(at(31, 1)) });
+  await again.backup.tick();
+  assert.deepEqual(names(p.copies), ['2026-12-30']);
+  assert.equal(again.backup.state().last.name, '2026-12-30');
+  for (const l of [...c.logs, ...again.logs]) assert.ok(!l.includes('/'), l);
+});
+
+// A clock set ahead for a moment (a server that starts before its clock is put right) names a copy after a day to come.
+// The copies are ordered by when they were made, not by their names: a new copy is linked to the one made just before
+// it, the ones kept are the ones made last, and the last one made is the one a restart says.
+test('a copy made while the clock was a year ahead is not taken for the newest', async () => {
+  const p = place(), c = copier(p, { keep: 2, clock: fakeClock(at(27)) });
+  await c.backup.tick();
+  c.clock.set(Date.UTC(2027, 11, 27, 2)); await c.backup.tick();          // a year ahead, for one tick
+  c.clock.set(at(28, 1)); put(path.join(p.data, 'users/0a1b/chats/c1.json'), '{"title":"chat one, on the 28th"}');
+  c.clock.set(at(28)); await c.backup.tick();
+  c.clock.set(at(29)); await c.backup.tick();                             // nothing changed since the 28th
+  const said = json(path.join(p.copies, '2026-12-29', 'backup.json'));
+  assert.deepEqual([said.files, said.copied, said.linked], [5, 0, 5], 'every file of the 29th is linked to the copy of the 28th');
+  assert.deepEqual(names(p.copies), ['2026-12-28', '2026-12-29'], 'the two made last are kept');
+  assert.equal(c.backup.state().last.name, '2026-12-29');
+  const again = copier(p, { keep: 2, clock: fakeClock(at(29, 9)) });
+  await again.backup.tick();
+  assert.equal(again.backup.state().last.name, '2026-12-29', 'after a restart too');
+});
+
+test('when the disk is low, the copy made last stays, also with a copy named after a day to come', async () => {
+  const p = place(), c = copier(p, { clock: fakeClock(at(27)) });
+  await c.backup.tick();
+  c.clock.set(Date.UTC(2027, 11, 27, 2)); await c.backup.tick();          // a year ahead, for one tick
+  c.clock.set(at(28, 1)); put(path.join(p.data, 'users/0a1b/chats/c1.json'), '{"title":"second"}');
+  c.clock.set(at(28)); await c.backup.tick();
+  c.clock.set(at(29, 1)); put(path.join(p.data, 'users/0a1b/chats/c1.json'), '{"title":"third"}');
+  c.clock.set(at(29)); await c.backup.tick();
+  c.room = RESERVE - 1;
+  for (let m = 1; m < 60; m += 11) { c.clock.set(at(29, 10, m)); await c.backup.tick(); }
+  assert.deepEqual(names(p.copies), ['2026-12-29']);
+  assert.equal(fs.readFileSync(path.join(p.copies, '2026-12-29', 'users/0a1b/chats/c1.json'), 'utf8'), '{"title":"third"}');
+});
+
+// The free space is looked at before a file that takes what was copied past the next look, with that file's size: one
+// file larger than the gigabyte of margin never takes the disk under what the file store keeps free.
+test('one file larger than the margin is looked at before it is copied', async () => {
+  const big = 'users/0a1b/files/c1/big/p0', size = 1536 * MiB;
+  for (const [room, copies] of [[RESERVE + 100 * MiB, false], [RESERVE + 2 * GiB, true]]) {
+    const p = place();
+    put(path.join(p.data, big), ''); fs.truncateSync(path.join(p.data, big), size);       // sparse: it takes no room here
+    const c = copier(p), real = c.fsp.copyFile;
+    let free = room, lowest = room, tried = false;
+    c.room = () => free;
+    // The big file as the disk would take it: its bytes come off what is free (nothing of it is written here).
+    c.fsp.copyFile = async (src, dst, mode) => {
+      if (src !== path.join(p.data, big)) return real(src, dst, mode);
+      tried = true;
+      await fs.promises.writeFile(dst, '', { flag: 'wx' });
+      free -= size; lowest = Math.min(lowest, free);
+    };
+    await c.backup.tick();
+    assert.ok(lowest >= RESERVE, `${room}: the disk went to ${lowest} free, under the reserve of ${RESERVE}`);
+    if (copies) {
+      assert.ok(tried, 'a large file with room for it is copied');
+      assert.deepEqual([names(p.copies), c.backup.state().lastError], [['2026-12-30'], null]);
+    } else {
+      assert.ok(!tried, 'a file with no room for it is not copied');
+      assert.deepEqual([names(p.copies), c.backup.state().lastError], [[], { at: at(30), why: 'disk' }]);
+    }
+  }
+});
+
+// Once the copy has its name it is whole: when the folder of the copies then cannot be put on the disk, that is logged
+// and the copy counts. The copies before it stay that night, as the new name may not be on the disk yet.
+test('a folder sync that fails after the rename leaves the copy counted, and the copies before it', async () => {
+  const p = place(), c = copier(p, { keep: 1, clock: fakeClock(at(29)) });
+  await c.backup.tick();
+  c.fsp.hooks.sync = async f => { if (path.resolve(f) === path.resolve(p.copies) && fs.existsSync(path.join(p.copies, '2026-12-30'))) throw fail('EIO', f); };
+  c.clock.set(at(30)); await c.backup.tick();
+  const s = c.backup.state();
+  assert.deepEqual([s.last && s.last.name, s.lastError], ['2026-12-30', null]);
+  assert.deepEqual(names(p.copies), ['2026-12-29', '2026-12-30'], 'the copy before stays that night');
+  assert.ok(c.logs.some(l => l === 'the folder of the nightly copies could not be put on the disk (EIO)'), c.logs.join('\n'));
+  assert.ok(c.logs.some(l => /the nightly copy of the data is made/.test(l)) && !c.logs.some(l => /stopped/.test(l)), c.logs.join('\n'));
+  c.fsp.hooks.sync = null;
+  c.clock.set(at(31)); await c.backup.tick();
+  assert.deepEqual(names(p.copies), ['2026-12-31'], 'the next night the copies before go');
 });

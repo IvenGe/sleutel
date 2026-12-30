@@ -756,18 +756,23 @@ and when they are made.
   copy that did not work is not tried again that day; after a restart it is tried once more.
 - **Where**: the copy of 30 December 2026 is the folder `/backups/2026-12-30`. It is written as `2026-12-30.part`
   and gets its name only once every file and folder of it is on the disk, with its `backup.json` (when it was made,
-  how long it took, how many files were copied or linked, and their bytes): a copy with a name is whole. What a
-  restart or a power cut left of a copy is taken away when the API starts again.
-- **How many**: the newest `BACKUP_KEEP` copies stay (default 14, at most 365); older ones go. Nothing else in the
-  folder is ever touched. A file that did not change since the copy before is a hard link to it, so 14 copies take
-  little more room than one and what changed. Left out: writes under way (`*.<pid>.<ms>.tmp`), uploads under way
-  (`<file>.up`, as the update's own copy leaves them out) and files being removed (`*.gone`); a link in the data
-  folder is not followed.
-- **A full disk**: a copy never takes the disk under `FILES_MIN_FREE_MB` and a gigabyte. Under that it does not
+  how long it took, how many files were copied or linked, their bytes, and `seq`, its place in the order the copies
+  were made): a copy with a name is whole. A copy that goes is renamed `2026-12-30.gone` first, so a stop while it is
+  taken away leaves no copy with a name that is not whole either. What a restart or a power cut left of a copy
+  (`.part` or `.gone`) is taken away when the API starts again.
+- **How many**: the `BACKUP_KEEP` copies made last stay (default 14, at most 365); older ones go. Newest means made
+  last, by `seq` and not by the name: a copy made while the clock was set ahead for a moment (a server that starts
+  before its clock is put right) is not kept longer for its name, and no copy is linked to it once a newer one is
+  made. Nothing else in the folder is ever touched. A file that did not change since the copy before is a hard link
+  to it, so 14 copies take little more room than one and what changed. Left out: writes under way
+  (`*.<pid>.<ms>.tmp`), uploads under way (`<file>.up`, as the update's own copy leaves them out) and files being
+  removed (`*.gone`); a link in the data folder is not followed.
+- **A full disk**: a copy never takes the disk under `FILES_MIN_FREE_MB` and a gigabyte, also not with one file
+  larger than that gigabyte (the free space is looked at before such a file is copied). Under that it does not
   start, or stops on the way, leaves nothing of itself and keeps the copies before it. The copies hold what people
   deleted, so when the disk gets that low between two nights the oldest copies give way to the data, one at most
-  every ten minutes; the newest always stays. The owner's *Server check* says when the last copy was made, or why
-  the last one stopped, and the log says it too, by a code and never by a path.
+  every ten minutes; the one made last always stays. The owner's *Server check* says when the last copy was made,
+  or why the last one stopped, and the log says it too, by a code and never by a path.
 - **Off, or at another hour**: `BACKUP_KEEP=0` (or `BACKUP_HOUR=4`) in `/etc/sleutel/api.env`, then `bash install.sh`.
   A `BACKUP_DIR` that is the data folder, inside it or around it makes no copy at all, and the check says so. An API
   started by hand without `BACKUP_DIR` makes none.

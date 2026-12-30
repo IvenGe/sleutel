@@ -6,7 +6,7 @@ const path = require('path');
 
 const MiB = 1024 * 1024, DAY = 86400e3;
 const COPY = /^\d{4}-\d{2}-\d{2}$/;              // a whole copy, named by its day (UTC); nothing else in BACKUP_DIR is ever removed
-const PART = /^\d{4}-\d{2}-\d{2}\.part$/;        // a copy being made, or what a stop in the middle left
+const PART = /^\d{4}-\d{2}-\d{2}\.(part|gone)$/; // a copy being made or taken away, or what a stop in the middle left
 const LEFTOVER = /\.\d+\.\d+\.tmp$/;             // a write under way: <name>.<pid>.<ms>.tmp (files.js, file-store.js)
 const GONE = /\.\d+\.\d+\.gone$/;                // a file or an upload being removed: <name>.<pid>.<ms>.gone (file-store.js)
 const FULL = new Set(['ENOSPC', 'EDQUOT']);      // the disk (or the quota of the server's user) is full
@@ -52,21 +52,41 @@ function createBackup({ dataDir, dir, keep, hour, reserve, now, log = () => {}, 
     try { return await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
   }
   const wholes = async () => (await entries()).filter(e => e.isDirectory() && COPY.test(e.name)).map(e => e.name).sort();
+  // The seq of a copy: its place in the order the copies were made (backup.json), 0 for one without it.
+  async function seqOf(name) {
+    try { const j = JSON.parse(await fsp.readFile(path.join(dir, name, 'backup.json'), 'utf8')); return Number.isSafeInteger(j && j.seq) && j.seq > 0 ? j.seq : 0; }
+    catch { return 0; }
+  }
+  // The whole copies as [{ name, seq }] in the order they were made, the last made last. Not by name: a clock set ahead
+  // for a moment (a server that starts before its clock is put right) names a copy after a day to come, which by name
+  // would stay the newest for as long, be the copy every later one is linked to, and be the one a low disk keeps.
+  async function made() {
+    const list = await Promise.all((await wholes()).map(async name => ({ name, seq: await seqOf(name) })));
+    return list.sort((a, b) => a.seq - b.seq || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+  // A whole copy goes by a rename to <date>.gone first: rm takes a folder away a file at a time, so a stop in the middle
+  // (the update's docker stop, a kill, a power cut) leaves a .gone, which the next start takes away, and never a folder
+  // with the name of a copy that is not whole.
+  async function drop(name) {
+    const gone = path.join(dir, name + '.gone');
+    await fsp.rename(path.join(dir, name), gone);
+    await fsp.rm(gone, { recursive: true, force: true });
+  }
   // What a copy stopped in the middle left (a restart, a power cut): only one API runs on the data folder (install.sh
   // stops the one before it first), so a part that is there and not of this round is a leftover.
   async function leftovers() {
     for (const e of await entries()) if (e.isDirectory() && PART.test(e.name)) await fsp.rm(path.join(dir, e.name), { recursive: true, force: true });
   }
-  // The newest whole copy and what its backup.json says, for the owner's check after a restart.
+  // The whole copy made last and what its backup.json says, for the owner's check after a restart.
   async function readLast() {
-    const name = (await wholes()).pop();
-    if (!name) return;
-    const said = { name };
+    const newest = (await made()).pop();
+    if (!newest) return;
+    const said = { name: newest.name };
     try {
-      const j = JSON.parse(await fsp.readFile(path.join(dir, name, 'backup.json'), 'utf8'));
-      for (const k of ['at', 'took', 'files', 'copied', 'linked', 'bytes']) if (Number.isFinite(j && j[k])) said[k] = j[k];
+      const j = JSON.parse(await fsp.readFile(path.join(dir, newest.name, 'backup.json'), 'utf8'));
+      for (const k of ['at', 'took', 'files', 'copied', 'linked', 'bytes', 'seq']) if (Number.isFinite(j && j[k])) said[k] = j[k];
     } catch { /* a copy without a readable backup.json is still a copy */ }
-    if (!last || last.name < name) last = said;
+    if (!last) last = said;
   }
 
   async function syncFile(f) {
@@ -95,6 +115,9 @@ function createBackup({ dataDir, dir, keep, hour, reserve, now, log = () => {}, 
       try { await fsp.link(prev, dst); n.files++; n.linked++; n.bytes += st.size; return; }
       catch (e) { if (!NO_LINK.has(e.code) && e.code !== 'ENOENT') throw e; }
     }
+    // A file that takes what was copied past the next look is looked at first, with its own size: one file larger than
+    // the gigabyte of margin in the reserve never takes the disk under what the file store keeps free.
+    if (st.size >= CHECK_EVERY - n.since && room() - st.size < reserve) throw diskFull();
     try { await fsp.copyFile(src, dst, fs.constants.COPYFILE_EXCL); }
     catch (e) { if (e.code !== 'ENOENT') throw e; await fsp.rm(dst, { force: true }); return; }
     await fsp.utimes(dst, st.atimeMs / 1000, st.mtimeMs / 1000);
@@ -125,21 +148,26 @@ function createBackup({ dataDir, dir, keep, hour, reserve, now, log = () => {}, 
   // disk; a copy that stops leaves nothing of it, and the copies before it stay.
   async function copy(D, t) {
     const part = path.join(dir, D + '.part'), whole = path.join(dir, D), n = { files: 0, copied: 0, linked: 0, bytes: 0, since: 0 };
+    let onDisk = true;
     try {
       await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
       await leftovers();
       if (room() < reserve) throw diskFull();
-      const prev = (await wholes()).filter(x => x !== D).pop();
+      // Linked to the copy made last; seq puts this one after every copy there is.
+      const order = await made(), prev = order.filter(x => x.name !== D).pop();
+      const seq = order.reduce((most, x) => Math.max(most, x.seq), 0) + 1;
       await fsp.mkdir(part, { mode: 0o700 });
-      await folder(dataDir, part, prev ? path.join(dir, prev) : null, [], n);
-      const said = { at: t, took: now() - t, files: n.files, copied: n.copied, linked: n.linked, bytes: n.bytes };
+      await folder(dataDir, part, prev ? path.join(dir, prev.name) : null, [], n);
+      const said = { at: t, took: now() - t, files: n.files, copied: n.copied, linked: n.linked, bytes: n.bytes, seq };
       const h = await fsp.open(path.join(part, 'backup.json'), 'wx', 0o600);
       try { await h.writeFile(JSON.stringify(said)); await h.sync(); } finally { await h.close(); }
       await syncFolder(part);
       await syncFolder(dir);
       await fsp.rename(part, whole);
-      await syncFolder(dir);
+      // Renamed, the copy is whole and counts. When the folder of the copies cannot be put on the disk now, that is said,
+      // and the copies before it stay this night: the new name may not be on the disk yet.
       last = { name: D, ...said };
+      try { await syncFolder(dir); } catch (e) { onDisk = false; log(`the folder of the nightly copies could not be put on the disk (${codeOf(e)})`); }
       log(`the nightly copy of the data is made: ${n.files} files, ${n.linked} of them linked to the copy before, ${Math.round(n.bytes / MiB)} MB, in ${Math.round(said.took / 1000)} s`);
     } catch (e) {
       const why = FULL.has(e && e.code) ? 'disk' : codeOf(e);
@@ -148,22 +176,23 @@ function createBackup({ dataDir, dir, keep, hour, reserve, now, log = () => {}, 
       log(`the nightly copy of the data stopped (${why}); the copies before it are kept`);
       return;
     }
-    // Of the whole copies, the newest keep stay.
-    const list = await wholes().catch(() => []);
-    for (const name of list.slice(0, Math.max(0, list.length - keep))) {
-      try { await fsp.rm(path.join(dir, name), { recursive: true, force: true }); } catch (e) { log(`an old nightly copy could not be taken away (${codeOf(e)})`); }
+    // Of the whole copies, the keep made last stay (all of them this night when the new name may not be on the disk).
+    if (!onDisk) return;
+    const list = await made().catch(() => []);
+    for (const { name } of list.slice(0, Math.max(0, list.length - keep))) {
+      try { await drop(name); } catch (e) { log(`an old nightly copy could not be taken away (${codeOf(e)})`); }
     }
   }
   // The copies hold what people deleted (a file linked into several copies is freed only when its last copy goes), so the
-  // disk can fill between two nights. When it is under the reserve, the oldest copy goes, at most every ten minutes, and
-  // the newest always stays.
+  // disk can fill between two nights. When it is under the reserve, the copy made first goes, at most every ten minutes,
+  // and the one made last always stays.
   async function giveWay(t) {
     if (gaveWayAt !== null && t >= gaveWayAt && t - gaveWayAt < GIVE_WAY_EVERY) return;
     if (!(room() < reserve)) return;
-    const list = await wholes();
+    const list = await made();
     if (list.length < 2) return;
     gaveWayAt = t;
-    try { await fsp.rm(path.join(dir, list[0]), { recursive: true, force: true }); }
+    try { await drop(list[0].name); }
     catch (e) { log(`an old nightly copy could not be taken away (${codeOf(e)})`); return; }
     if (saidLow !== dayOf(t)) { saidLow = dayOf(t); log('the disk is low: the oldest nightly copies give way to the data (the newest is kept)'); }
   }
