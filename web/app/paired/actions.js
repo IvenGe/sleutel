@@ -219,3 +219,13 @@ export const clearingRefused = (status, message) => status === 400 && /context[_
 // Cleared screenshots still count toward a request's limits, so a reply takes at most 50; without the clearing, 25.
 export const SHOTS_MAX = 50, SHOTS_UNCLEARED = 25;
 export const capText = n => `Not done: this reply has taken ${n} screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.`;
+// The pictures of one reply together, as base64, at most 20 MB: every round sends those of the rounds before it again
+// (Claude's format keeps them all, chat/formats/anthropic.js), and a request over the service's size is refused whole
+// (claude-api shared/error-codes.md:15 and 102-108, 413 request_too_large; the reference names a size, 32 MB, only for
+// Managed Agents, shared/managed-agents-core.md:173). 20 MB leaves room for the chat, its files and the tools.
+export const PICTURES_MAX = 20e6;
+const MB = `${PICTURES_MAX / 1e6} MB`, GO_ON = 'Finish with what you have, or ask the user to go on in a new message.';
+// A screenshot asked for once they are reached (the page refuses it before the device sees it), and one that would take
+// them past it (the device took it; it is not sent, and the other actions of its turn keep what they came to).
+export const fullText = `Not done: the screenshots of this reply have reached ${MB}, the most one reply sends. ${GO_ON}`;
+export const pastText = name => `Not sent: this screenshot from “${name}” would take the screenshots of this reply past ${MB}, the most one reply sends. ${GO_ON}`;

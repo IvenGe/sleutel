@@ -86,19 +86,27 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
 }
 // An action on the screen of a paired device (sandbox/tool.js onScreen; design device-control 1.7): what was done, with the
 // device's name, and the line under it (where, how many characters were typed: never the text). A screenshot shows its
-// picture while this page holds it in memory (uiOf(st).picture, never stored), with a note that it is not kept; after a
+// picture while this page holds it in memory (uiOf(st).picture, a blob: address, never stored; uiOf(st).size, its pixels),
+// with a note that it is not kept; after a
 // reload, or in another browser, the label says so instead. Under the privacy mask a screenshot waits for Send under its
 // step (the question of commandAsk, sandbox/tool.js), as a command waits for Run. Its row is not one of a discussion: a
 // screen has no Stop of its own beside the line above the steps (the send button stops it, as any reply).
 function drawScreen(st, { live }) {
   const asking = !!st.ask && !!live && !st.done, u = uiOf(st), pic = typeof u.picture === 'string' ? u.picture : '';
   const px = Array.isArray(st.px) && st.px.length === 2 && st.px.every(Number.isInteger) ? st.px : null, where = st.computerName ? `“${st.computerName}”` : 'the device';
-  // Not done once the reply ended (it was stopped, or ended with an error first): it says so, not what it would have done.
-  let label = st.done ? st.label || `Used the screen of ${where}` : live ? st.label || `Using the screen of ${where}` : st.stopped ? `Stopped on ${where}` : `Not done on ${where}`;
+  // A step stopped once the device had it says so (design 1.10), whatever it said while it worked. One that the reply
+  // ended while it still worked or waited (the page's question, the mask's Send, the device's question before it had the
+  // job) did nothing there: it says Not done, not what it would have done. send.js marks every step done when the reply
+  // ends, so the label of one still at work tells it apart.
+  const working = /^(?:Using|Wants to use) the screen of |^Waiting for your OK on /.test(st.label || '');
+  let label = st.stopped ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
   if (st.done && px && !st.error && !pic) label += ` (${px[0]}×${px[1]}); the picture was not kept.`;
   const body = el('div', 'step-body screen-body');
   if (pic) {
     const fig = el('figure', 'screen-shot'), img = el('img'), note = el('figcaption', 'screen-note');
+    // The picture's box has its size before the picture is decoded (the CSS keeps it within the step at its aspect), so
+    // that what is under it, a question about it, does not move down once it shows.
+    if (Array.isArray(u.size) && u.size.every(n => Number.isInteger(n) && n > 0)) { img.width = u.size[0]; img.height = u.size[1]; }
     img.src = pic; img.alt = `Screenshot of ${where}${px ? `, ${px[0]}×${px[1]}` : ''}`; img.decoding = 'async';
     note.textContent = 'Not kept: this picture is not saved in the chat.';
     fig.append(img, note); body.appendChild(fig);
