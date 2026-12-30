@@ -151,7 +151,8 @@ const replyOf = chat => { const m = chat && chat.messages[chat.messages.length -
 function seatsOf(agents, sendChat, reply) {
   const P = reply && PROVIDERS[reply.provider];
   const here = !!P && reply.routed === 'local' && !!P.onDevice;
-  const cloud = !!P && reply.routed === 'cloud' && !P.onDevice && !!reply.model && canRead(reply.provider, sendChat) && noDearer(reply.provider, reply.model);
+  const cloud = !!P && reply.routed === 'cloud' && !P.onDevice && !!reply.model && canRead(reply.provider, sendChat) && noDearer(reply.provider, reply.model)
+    && !dearerWhenLong(reply.model, sendChat);
   return agents.map((a, i) => {
     const s = agentModel(a, i, sendChat);
     if (here && !PROVIDERS[s.prov].onDevice) return { prov: reply.provider, model: reply.model };
@@ -167,6 +168,14 @@ function noDearer(p, id) {
   const [a, b, h] = priceOf(p, id, S.prices, S.models), [c, d, k] = priceOf(S.provider, S.model, S.prices, S.models);
   const known = x => x !== 'guess' && x !== 'none';
   return known(h) && known(k) ? a <= c && b <= d : tierOf(id) < tierOf(S.model);
+}
+// Whether a pick costs more for this conversation than its price line says (core/prices.js longPrompt: Claude Haiku 5.5
+// costs more past 100K tokens) while the chat model has no such price at that length: then the agents stay on the chat
+// model. The size is counted roughly from the messages as they are kept, which counts pictures and steps too: it errs
+// towards keeping the chat model, never towards a dearer pick.
+function dearerWhenLong(model, chat) {
+  const size = JSON.stringify((chat && chat.messages) || []).length / 4, past = m => longPrompt(m) > 0 && size > longPrompt(m);
+  return past(model) && !past(S.model);
 }
 // Whether a seat is that of an agent on the chat model, which follows a cloud route (seatsOf): one without a model of its
 // own, also on its turn in a mix of fewer than two services. Such a mix mixes nothing ('Needs two services'), and its turn
@@ -364,7 +373,8 @@ export function openCouncilMenu(at) {
   // With Save tokens on it says that an agent without a model of its own follows the model the local model picks, unless
   // that costs more than the chat model (seatsOf, noDearer); not in a mix of two services or more, where such an agent
   // takes its turn in the mix instead.
-  const follows = S.saveTokens && onChatModel(agentModel({ model: '' }, 0, chat), chat);
+  // Save tokens picks nothing for a chat model on this computer, nor without a model on this computer to pick with.
+  const follows = S.saveTokens && !PROVIDERS[S.provider].onDevice && ready('local') && onChatModel(agentModel({ model: '' }, 0, chat), chat);
   subMenu([
     { label: 'Multi-agent discussion', sub: `${n} agents, ${r} round${r > 1 ? 's' : ''}, then one final answer`, icon: I.agents, on: !!S.council.on, run: () => { S.council.on = !S.council.on; saveSettings(); renderModes(); countChanged(); openCouncilMenu(); } },
     { label: 'Rounds of discussion', right: String(r), icon: I.retry, menu: true, run: openRoundsMenu },

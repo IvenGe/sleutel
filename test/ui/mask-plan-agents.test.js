@@ -2067,6 +2067,43 @@ test('in a mix of one service the agents follow the route as without the mix, in
   assert.deepEqual(sent('chat').map(r => r.body.model), ['claude-haiku-5-5']);
 });
 
+// Save tokens picks no model when the chat model runs on this computer or no model on this computer is connected: then
+// + › Multi-agent does not say that the agents follow its pick.
+test('the note says the agents follow Save tokens only where Save tokens picks a model', async () => {
+  await fresh({ local: true, set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  assert.match(await councilNote(), FOLLOWS);
+  await ui.use('local', 'local-test-model');
+  assert.doesNotMatch(await councilNote(), FOLLOWS, 'the chat model runs on this computer');
+  await fresh({ set: { saveTokens: true, council: { on: true, rounds: 1 } } });
+  assert.doesNotMatch(await councilNote(), FOLLOWS, 'no model on this computer to pick with');
+});
+
+// Claude Haiku 5.5 costs more for a request over 100K tokens (core/prices.js longPrompt). A conversation that long is not
+// sent to the agents on it when Save tokens picks it under a chat model without such a price: they stay on the chat
+// model. A short one goes to the pick as before.
+test('a long conversation is not discussed on a pick that costs more past a length the chat model has no such price for', async () => {
+  await fresh({ local: true, set: { saveTokens: true, keys: { openai: 'sk-test-openai' }, allowed: ['anthropic::claude-haiku-5-5', 'openai::gpt-6-luna'], council: { on: true, rounds: 1 } } });
+  await ui.sl(async () => { await window.__sl.refreshModels(); });
+  await ui.use('openai', 'gpt-6-luna');
+  await ui.page.click('#newChat'); app.model.requests.length = 0;
+  app.model.script(r => kind(r) === 'router' ? route('claude-haiku-5-5', 'the pick') : panelists(r));
+  await ui.say('What is the capital of Belgium?');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: anthropic, claude-haiku-5-5`), 'a short conversation follows the pick');
+  // A conversation of some 120K tokens
+  await ui.sl(() => {
+    const sl = window.__sl, at = Date.now(), id = 'long' + at.toString(36);
+    const text = Array.from({ length: 12000 }, (_, i) => `Line ${i} of the long notes, about trees, rivers and the weather here.`).join('\n');
+    sl.chats.push({ id, title: 'Long notes', titled: true, createdAt: at, updatedAt: at, messages: [
+      { role: 'user', content: [{ type: 'text', text }] }, { role: 'assistant', content: [{ type: 'text', text: 'Noted.' }], provider: 'openai', model: 'gpt-6-luna' }] });
+    sl.saveChats(); sl.openChat(id);
+  });
+  app.model.requests.length = 0;
+  await ui.say('Sum up what we said.');
+  await ui.reply(/The final answer\./);
+  assert.deepEqual(agentSeats(), PANEL.map(who => `${who}: openai, gpt-6-luna`), 'a long conversation stays on the chat model');
+});
+
 test('under the mask a name that the local model would hide is not sent to the cloud by the agents', async () => {
   await fresh({ local: true, set: { saveTokens: true, mask: { on: true }, council: { on: true, rounds: 1 } } });
   app.model.script(r => kind(r) === 'router' ? route('local-test-model', 'a simple question') : kind(r) === 'names' ? { text: '["Sofie Janssens"]' } : panelists(r));
