@@ -516,6 +516,221 @@ test('under the privacy mask a dictated message goes the way of a typed one', as
   }
 });
 
+test('Send or Enter while it listens sends as the pause would: the reply is read aloud and it listens again', async () => {
+  // Send, Enter, and Enter with what the box held before the tap and no word said since: the box goes as it is.
+  for (const how of ['click', 'enter', 'draft']) {
+    await chat('say: Trees are tall.', /Trees are tall/);
+    const words = how === 'draft' ? 'say: A draft from before.' : `say: Sent by ${how}.`;
+    if (how === 'draft') await page.fill('#input', words);
+    await tap();
+    const sent = replies().length;
+    if (how !== 'draft') { await hear([[words, true]]); await ff(500); }
+    await page.evaluate(() => { window.__holdReading = true; });
+    if (how === 'click') await page.click('#send'); else { await page.focus('#input'); await page.keyboard.press('Enter'); }
+    await until(() => replies().length === sent + 1, 'the message to go');
+    assert.equal(replies()[sent].said, words, how);
+    await until(async () => (await spoken()).includes(words.slice(5)), `the reply to be read aloud (${how})`, 5000);
+    assert.deepEqual([await running(), (await bar()).said, await pressed()], [0, 'Reading the reply…', 'true'], `no recognizer runs while it is read (${how})`);
+    await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+    await ff(500);
+    await says('Listening…');
+    assert.equal(await running(), 1, how);
+    // The next words are written and go after the pause, as in any round.
+    await hear([[`say: Next after ${how}.`, true]]);
+    assert.equal(await box(), `say: Next after ${how}.`);
+    await ff(2100);
+    await until(() => replies().length === sent + 2, 'the next words to go');
+    assert.equal(replies()[sent + 1].said, `say: Next after ${how}.`);
+    await until(async () => (await spoken()).includes(`Next after ${how}.`), 'the next reply to be read aloud');
+    await page.click('#voiceBar button');
+    await toasted('Hands-free ended.');
+  }
+});
+
+test('a recognizer that ends by itself after the words does not hold them back', async () => {
+  await reset();
+  await tap();
+  const sent = replies().length;
+  await hear([['say: Self ending recognizer.', true]]);
+  // Chrome on Android ends a recognition after a moment of silence, here every second: it is started again each time,
+  // and the pause after the last words runs on.
+  for (let k = 0; k < 6; k++) { await ff(1000); await page.evaluate(() => window.__endRec()); }
+  await until(() => replies().length === sent + 1, 'the words to go', 1500);
+  assert.equal(replies()[sent].said, 'say: Self ending recognizer.');
+  await until(async () => (await spoken()).includes('Self ending recognizer.'), 'the reply to be read aloud');
+  await page.click('#voiceBar button');
+});
+
+test('a file still being read when the pause ends goes with the words, once it is there', async () => {
+  await chat('say: Trees are tall.', /Trees are tall/);
+  await tap();
+  const sent = replies().length;
+  await hear([['say: Look at this file.', true]]);
+  // The file is read only once the test lets it.
+  await page.evaluate(() => {
+    const P = FileReader.prototype, waits = window.__fileWaits = [], real = window.__fileReal = {};
+    for (const how of ['readAsText', 'readAsDataURL', 'readAsArrayBuffer']) { real[how] = P[how]; P[how] = function (...a) { waits.push(() => real[how].apply(this, a)); }; }
+  });
+  try {
+    await page.setInputFiles('#file', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('the text of the file') });
+    await page.waitForSelector('#chips .chip-wait');
+    await ff(2100); await sleep(500);
+    assert.equal(replies().length, sent, 'nothing goes while the file is read');
+    assert.deepEqual([await pressed(), (await bar()).said], ['true', 'Listening…']);
+  } finally {
+    await page.evaluate(() => { Object.assign(FileReader.prototype, window.__fileReal); window.__fileWaits.splice(0).forEach(f => f()); });
+  }
+  await until(() => replies().length === sent + 1, 'the words and the file to go');
+  const r = replies()[sent];
+  assert.equal(r.said, 'say: Look at this file.');
+  assert.equal(JSON.stringify(r.body).includes('the text of the file'), true, 'the file goes with the words');
+  assert.equal(await S(() => window.__sl.app.pendingFiles.length), 0, 'nothing is left for the next message');
+  await until(async () => (await spoken()).includes('Look at this file.'), 'the reply to be read aloud');
+  await page.click('#voiceBar button');
+});
+
+test('words that wait for the reply of another chat are no minute without speech', async () => {
+  const x = await chat('say: Cats nap.', /Cats nap/);
+  await ui.say('slow: ' + Array.from({ length: 100 }, (_, k) => `cat${k}`).join(' '));
+  await until(() => S(() => !!window.__sl.app.streaming), 'the reply in the other chat to begin');
+  await S(() => window.__sl.newChat());
+  await tap();
+  const asked = replies().length;
+  await talk('say: Dogs bark.');
+  await ff(61000);
+  assert.equal(await S(() => !!window.__sl.app.streaming), true, 'the other reply is still being written');
+  assert.deepEqual([await pressed(), replies().length, await box()], ['true', asked, 'say: Dogs bark.'], 'still on, the words waiting');
+  assert.equal((await toasts()).includes('Hands-free ended after a minute without speech.'), false);
+  await until(() => S(() => !window.__sl.app.streaming), 'the other reply to end', 30000);
+  assert.deepEqual(await S(id => { const m = window.__sl.app.chats.find(c => c.id === id).messages.pop(); return [!!m.stopped, !!m.error]; }, x), [false, false]);
+  await until(() => replies().length === asked + 1, 'the words to go');
+  assert.equal(replies()[asked].said, 'say: Dogs bark.');
+  await until(async () => (await spoken()).includes('Dogs bark.'), 'the reply to be read aloud');
+  // The minute counts again from the next listening.
+  await ff(500);
+  await says('Listening…');
+  await ff(61000);
+  await toasted('Hands-free ended after a minute without speech.');
+});
+
+test('Listen on the Voice page ends hands-free first: the recognizer would hear the sample', async () => {
+  await chat('say: Trees are tall.', /Trees are tall/);
+  await tap();
+  await page.evaluate(() => { window.__holdReading = true; });
+  await S(() => window.__sl.openSettingsTab('voice'));
+  const sent = replies().length;
+  await page.click('#voiceListen');
+  await toasted('Hands-free ended.');
+  assert.equal(await page.evaluate(() => window.__spoken[window.__spoken.length - 1]), 'This is how replies are read aloud.');
+  assert.equal(await page.evaluate(() => speechSynthesis.speaking), true, 'the sample is read');
+  assert.deepEqual([await running(), await pressed(), await bar()], [0, 'false', null]);
+  // What the loudspeaker says is heard by no one, and nothing goes.
+  await hear([['This is how replies are read aloud.', true]]);
+  await ff(2100); await sleep(300);
+  assert.deepEqual([replies().length, await box()], [sent, '']);
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await closeSettings();
+});
+
+test('under the mask with no voice here, a reply read on its own keeps the Undo of a delete', async () => {
+  const other = await chat('say: Plums are blue.', /Plums are blue/);
+  await chat('say: Apples are red.', /Apples are red/);
+  await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-haiku-5-5');
+  const sysOf = r => { const b = r.body || {}; return typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || ''; };
+  app.model.script(r => /^List the personal names/.test(sysOf(r)) ? { text: '[]' } : null);
+  await S(() => { const sl = window.__sl; sl.S.mask = { ...(sl.S.mask || {}), on: true }; sl.saveSettings(); });
+  await page.evaluate(() => { window.__voiceList = [{ voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }]; });
+  try {
+    await tap();
+    await talk('slow: ' + Array.from({ length: 30 }, (_, k) => `word${k}`).join(' ') + '.');
+    await says('Sleutel is answering…');
+    await noToasts();
+    // Another chat deleted while the reply is written: its Undo is offered.
+    await page.evaluate(async id => { const { deleteEntry } = await import('/app/ui/chat-menu.js'); deleteEntry(window.__sl.app.chats.find(c => c.id === id)).run(); }, other);
+    await toasted('Chat deleted');
+    await ui.reply(/word29/);
+    await until(async () => (await pressed()) === 'false', 'hands-free to end');
+    await sleep(300);
+    assert.deepEqual(await toasts(), ['Chat deleted'], 'no toast of its own');
+    assert.equal(await page.evaluate(() => document.getElementById('toast').classList.contains('is-undo')), true, 'the Undo is still offered');
+    assert.deepEqual([await running(), await bar()], [0, null]);
+    const gone = await S(() => window.__sl.app.chats.length);
+    await page.click('#toast .toast-undo');
+    await until(async () => (await S(() => window.__sl.app.chats.length)) === gone + 1, 'the chat to come back');
+  } finally {
+    app.model.script(null);
+    await S(() => { const sl = window.__sl; sl.S.mask = { ...(sl.S.mask || {}), on: false }; sl.saveSettings(); });
+    await page.evaluate(() => { window.__voiceList = [{ voiceURI: 'test-samantha', name: 'Samantha', lang: 'en-US', localService: true, default: true }, { voiceURI: 'test-google-us', name: 'Google US English', lang: 'en-US', localService: false, default: false }]; });
+  }
+});
+
+test('no menu lies over Stop: a long one starts under the bar and keeps its foot by its button', async () => {
+  // The open menu: where it is, whether it scrolls, whether its last line can be scrolled into sight, and what is at the
+  // centre of its button (a click there closes it).
+  const menu = () => page.evaluate(() => {
+    const m = document.querySelector('.menu'); if (!m) return null;
+    const r = m.getBoundingClientRect(), v = document.getElementById('voiceBar'), bar = v ? v.getBoundingClientRect() : { bottom: NaN };
+    const a = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]'), ar = a && a.getBoundingClientRect();
+    const at = ar && document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+    const lines = m.querySelectorAll('[role^="menuitem"]'), last = lines[lines.length - 1];
+    const keep = m.scrollTop; m.scrollTop = m.scrollHeight; const lr = last.getBoundingClientRect(); m.scrollTop = keep;
+    return { under: r.top >= bar.bottom, foot: Math.round(r.bottom), button: ar ? Math.round(ar.top) : null, buttonFree: !!a && !!at && a.contains(at),
+      scrolls: m.scrollHeight > m.clientHeight, lastSeen: lr.top >= r.top - 1 && lr.bottom <= r.bottom + 1, id: a ? a.id : '' };
+  });
+  const shut = async () => { await page.keyboard.press('Escape'); await until(async () => !(await menu()), 'the menu to close'); };
+  const side = closed => page.evaluate(async c => (await import('/app/ui/theme.js')).setSide(c), closed);
+  const wasClosed = await page.evaluate(() => document.getElementById('app').classList.contains('side-closed'));
+  await chat('say: Apples are red.', /Apples are red/);
+  await tap();
+  for (const [w, h] of [[1280, 900], [390, 844], [280, 640]]) {
+    await page.setViewportSize({ width: w, height: h });
+    if (w < 820) await side(true);                           // a phone shows the list of chats only when asked
+    // The + menu reaches up to the top of the window (on a computer beside its button, on a phone above it).
+    await page.click('#attach');
+    await until(async () => !!(await menu()), 'the + menu');
+    assert.equal(await stopOnTop(), 'stop', `the + menu at ${w} wide`);
+    const plus = await menu();
+    assert.deepEqual([plus.under, plus.buttonFree, plus.lastSeen], [true, true, true], `the + menu at ${w} wide: ${JSON.stringify(plus)}`);
+    if (w < 820) assert.ok(plus.foot <= plus.button, `on a phone it ends above its button: ${JSON.stringify(plus)}`);
+    // ui/menu.js places it again when its button moves: it stays clear of the bar.
+    await page.evaluate(() => document.dispatchEvent(new Event('scroll')));
+    await sleep(100);
+    assert.equal(await stopOnTop(), 'stop', `the + menu placed again at ${w} wide`);
+    await shut();
+  }
+  // On a phone the menu of the chat's title opens under the title, where the bar is: it moves down whole.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('#topTitleBtn');
+  await until(async () => !!(await menu()), 'the menu of the title');
+  assert.equal(await stopOnTop(), 'stop', 'the menu of the title');
+  assert.deepEqual([(await menu()).under, (await menu()).scrolls], [true, false], 'all of it under the bar');
+  await shut();
+  // So does the list of what a merge kept aside, which opens under its chip next to the title.
+  const asides = list => S(list => { const sl = window.__sl, c = sl.current(); c.asides = list; sl.saveChats(); sl.renderAll(); }, list);
+  await asides([{ id: 'a1', path: 'title', value: 'An older name', at: Date.now(), why: 'merge' }]);
+  await page.click('#asideChip');
+  await until(() => page.evaluate(() => !document.getElementById('asidePop').hidden), 'the list kept aside');
+  assert.equal(await stopOnTop(), 'stop', 'the list kept aside');
+  assert.equal(await page.evaluate(() => document.getElementById('asidePop').getBoundingClientRect().top >= document.getElementById('voiceBar').getBoundingClientRect().bottom), true);
+  await page.keyboard.press('Escape');
+  await asides([]);
+  await page.click('#voiceBar button');
+  await toasted('Hands-free ended.');
+  // A reading that starts while a menu is open: the bar comes, and the menu makes room for it.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.click('#attach');
+  await until(async () => !!(await menu()), 'the + menu');
+  await page.evaluate(async () => { window.__holdReading = true; const { speak } = await import('/app/features/voice.js'); const c = window.__sl.current(); speak(c.messages[c.messages.length - 1]); });
+  await says('Reading aloud…');
+  assert.equal(await stopOnTop(), 'stop', 'the bar that came while the menu was open');
+  assert.equal((await menu()).under, true);
+  await shut();
+  await page.click('#voiceBar button');
+  await until(async () => !(await bar()), 'the bar to go');
+  await page.evaluate(() => { window.__holdReading = false; window.__readDone(); });
+  await side(wasClosed);
+});
+
 // Last of the file: it turns encryption on.
 test('reading stops when another chat opens, a new chat starts or Sleutel locks', async () => {
   const a = await chat('say: Apples are red. Pears are green.', /Pears are green/);

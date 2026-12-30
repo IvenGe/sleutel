@@ -12,7 +12,7 @@ import { apiError, explain } from '../chat/api.js';
 import { submit } from '../chat/send.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
-import { autosize } from '../ui/composer.js';
+import { autosize, readingHere } from '../ui/composer.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { moreFold, selectEl, settingRow, settingSection, switchEl } from '../ui/controls.js';
 import { saveSetting } from '../ui/settings-save.js';
@@ -84,7 +84,9 @@ export function speak(m, auto, waited) {
     s.addEventListener('voiceschanged', go);
     holdListening(m); paintBar(); watchOn(); return;
   }
-  if (S.mask.on && !voice) { toast(MASKED); endRead(r, 'masked'); return; }
+  // A reading that came by itself (hands-free, Read replies aloud automatically) says nothing while a delete waits for its
+  // Undo: another toast would make the delete at once. One the person asked for says why.
+  if (S.mask.on && !voice) { if (!(auto && undoShows())) toast(MASKED); endRead(r, 'masked'); return; }
   const parts = text.match(/[^.!?]+[.!?]*\s*/g) || [text];                       // short pieces: long texts stop halfway in some browsers
   r.phase = 'read'; r.at = Date.now(); speaking = m; holdListening(m); renderThread(); paintBar(); watchOn();
   parts.forEach((p, k) => {
@@ -179,11 +181,12 @@ export function wireMic() {
 
 /* ---- Hands-free ---- */
 // A conversation by voice: Sleutel listens, sends what was said once the person pauses (PAUSE after the last word), reads
-// the reply aloud and listens again, until Stop, the button again, or a minute without speech (QUIET). It sends through
-// submit() of chat/send.js, the path of Send, so that a dictated message goes the way of a typed one (the privacy mask,
-// the questions before a send). No recognizer runs while it sends, waits for the reply or reads it: it would hear the
-// reading. It needs the browser's speech recognition and speech synthesis both; whoever chose OpenAI for speech to text
-// does not want the browser to listen. Nothing of it is stored: it ends with the page.
+// the reply aloud and listens again, until Stop, the button again, or a minute without speech (QUIET). Send or Enter while
+// it listens sends at once, the same way. It sends through submit() of chat/send.js, the path of Send, so that a dictated
+// message goes the way of a typed one (the privacy mask, the questions before a send). No recognizer runs while it sends,
+// waits for the reply or reads it: it would hear the reading. It needs the browser's speech recognition and speech
+// synthesis both; whoever chose OpenAI for speech to text does not want the browser to listen. Nothing of it is stored: it
+// ends with the page.
 const PAUSE = 2000, QUIET = 60000, STOP_WAIT = 1500, AGAIN = 400, TICK = 250;
 const START = 'Hands-free: speak, then pause. Sleutel answers aloud and listens again.';
 const ENDS = { user: 'Hands-free ended.', quiet: 'Hands-free ended after a minute without speech.', chat: 'Hands-free ended: another chat was opened.',
@@ -193,9 +196,10 @@ const ENDS = { user: 'Hands-free ended.', quiet: 'Hands-free ended after a minut
 const recognition = () => window.SpeechRecognition || window.webkitSpeechRecognition;
 const canTalk = () => !!recognition() && !!synth() && typeof window.SpeechSynthesisUtterance === 'function' && S.voice.engine !== 'openai';
 // hands, while it is on: { chatId (null: the new chat its first send makes), phase, words (what the bar says), rec, base
-// (what the box held when this listening began), start, done, wrote, talking, held, sentAt, sent, round, replied, m, and
-// its timers }. phase: 'listening', 'stopping' (the recognizer ends, so that its last words are in), 'sending', 'answering',
-// 'reading' and 'waiting' (the moment before it listens again).
+// (what the box held when this listening began), start, done, wrote, talking, held (the words wait: for a reply that is
+// being written, or a file that is still being read), now (Send or Enter was pressed: what the box holds goes as it is),
+// sentAt, sent, round, replied, m, and its timers }. phase: 'listening', 'stopping' (the recognizer ends, so that its last
+// words are in), 'sending', 'answering', 'reading' and 'waiting' (the moment before it listens again).
 let hands = null;
 const pressedOn = on => { const b = $('handsFree'); if (!b) return; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
 // Shown where both can be used, at every width.
@@ -223,10 +227,33 @@ function tapHandsFree() {
   stopReading();
   // Safari on an iPhone reads aloud later only once a tap began a reading: an empty one, inside the tap.
   try { synth().speak(new SpeechSynthesisUtterance('')); } catch { /* then it reads as it can */ }
-  hands = { chatId: app.currentId, phase: '', words: '', rec: null, base: '', talking: false, held: false, round: 0 };
-  pressedOn(true); watchOn();
+  hands = { chatId: app.currentId, phase: '', words: '', rec: null, base: '', talking: false, held: false, now: false, round: 0 };
+  pressedOn(true); watchOn(); wireByHand();
   if (!undoShows()) toast(START);
   listenOn(true);
+}
+// Send or Enter while it listens: what the box holds goes now, the way of the round, so that the recognizer stops first
+// and the reply is read aloud; while the recognizer stops, the round's own send is on its way. A message that went past
+// the round left it listening through the reply, which was not read, and nothing more was written or sent. A reply that is
+// being written keeps Send as its Stop, and a file still being read keeps Enter waiting (ui/events.js); with Plan mode
+// turned on meanwhile hands-free ends, and the message goes as a plan. These come before the send of ui/events.js, and
+// are wired at the first tap, so after the Enter of the / list (features/prompts.js): a line chosen there still runs (it
+// prevents the default).
+let byHandOn = false;
+function wireByHand() {
+  if (byHandOn) return;
+  byHandOn = true;
+  $('send').addEventListener('click', byHand, true);
+  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) byHand(e); }, true);
+}
+function byHand(e) {
+  const h = hands; if (!h || (h.phase !== 'listening' && h.phase !== 'stopping') || e.defaultPrevented || app.streaming || readingHere()) return;
+  if (h.phase === 'listening' && !$('input').value.trim() && !app.pendingFiles.length) return;
+  if (S.planMode) { endHands('plan'); return; }
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (h.phase !== 'listening') return;
+  clearTimeout(h.pauseT); h.talking = false; h.now = true;
+  pauseOver(h);
 }
 // A new recognizer listens; it writes into the box as dictation does (what the box held, then what was heard) and never
 // moves the focus. fresh: a new listening (the box as it is now is its start, and the quiet minute begins); else one
@@ -236,7 +263,7 @@ function listenOn(fresh) {
   const h = hands; if (!h) return;
   const inp = $('input'), r = new (recognition())();
   r.lang = S.voice.lang || navigator.language || 'nl-BE'; r.continuous = true; r.interimResults = true;
-  if (fresh) { if (!h.resume) h.base = inp.value; clearTimeout(h.quietT); h.quietT = setTimeout(() => { if (hands === h && h.phase === 'listening') endHands('quiet'); }, QUIET); }
+  if (fresh) { if (!h.resume) h.base = inp.value; quietOn(h); }
   h.rec = r; h.start = inp.value ? inp.value.replace(/\s*$/, ' ') : ''; h.done = ''; h.wrote = inp.value; h.talking = false;
   r.onresult = e => heard(h, r, e);
   r.onspeechstart = () => { if (hands === h && h.rec === r) { h.talking = true; pauseAgain(h); } };
@@ -249,7 +276,9 @@ function listenOn(fresh) {
   try { r.start(); } catch { h.rec = null; endHands('restart'); return; }
   h.phase = 'listening';
   if (fresh) say('Listening…');
-  if ((h.resume || !fresh) && beyond(h)) pauseAgain(h);
+  // A recognizer started again within the same listening heard nothing: a pause that runs goes on (Chrome on Android ends
+  // one more often than every two seconds), and one starts only when none runs.
+  if (beyond(h) && (h.resume || (!fresh && !h.pauseT))) pauseAgain(h);
   h.resume = false;
 }
 function heard(h, r, e) {
@@ -258,18 +287,21 @@ function heard(h, r, e) {
   let live = '';
   for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) h.done += t; else live += t; }
   inp.value = h.wrote = h.start + h.done + live; inp.dataset.dictated = 'browser'; autosize();
-  if ((h.done + live).trim()) { clearTimeout(h.quietT); h.quietT = setTimeout(() => { if (hands === h && h.phase === 'listening') endHands('quiet'); }, QUIET); }
+  if ((h.done + live).trim()) quietOn(h);
   if (h.phase === 'listening') pauseAgain(h);
 }
+// The quiet minute, from the start of a listening or the last words heard. Words that wait to go (for a reply that is
+// being written, or a file still being read) are no silence: the person spoke, and the minute begins again.
+const quietOn = h => { clearTimeout(h.quietT); h.quietT = setTimeout(() => { if (hands !== h || h.phase !== 'listening') return; if (h.held) quietOn(h); else endHands('quiet'); }, QUIET); };
 // Each result and each start or end of speech starts the pause again: nothing goes while the person speaks.
 const pauseAgain = h => { clearTimeout(h.pauseT); h.pauseT = setTimeout(() => pauseOver(h), PAUSE); };
 function pauseOver(h) {
   if (hands !== h || h.phase !== 'listening') return;
   h.pauseT = 0;
-  if (h.talking || !beyond(h)) return;
-  // A reply that is being written (in any chat, a Retry too) would be stopped by a send: it waits, listening, and the
-  // tick looks again.
-  if (app.streaming) { h.held = true; return; }
+  if (!h.now && (h.talking || !beyond(h))) return;
+  // A reply that is being written (in any chat, a Retry too) would be stopped by a send, and a file still being read would
+  // be left out (Send and Enter wait for it too): it waits, listening, and the tick looks again.
+  if (app.streaming || readingHere()) { h.held = true; return; }
   if (S.planMode) { endHands('plan'); return; }
   h.held = false; h.phase = 'stopping';
   const r = h.rec;
@@ -279,10 +311,10 @@ function pauseOver(h) {
 function send(h) {
   clearTimeout(h.stopT); quiet(h.rec); h.rec = null;
   if (!sameChat(h)) return;                                    // the tick ends it
-  if (app.streaming) { h.held = true; listenOn(false); return; }  // a reply began meanwhile: it listens on, and waits
+  if (app.streaming || readingHere()) { h.held = true; listenOn(false); return; }  // a reply began meanwhile: it listens on, and waits
   if (S.planMode) { endHands('plan'); return; }
-  if (!beyond(h)) { listenOn(false); return; }
-  h.phase = 'sending'; h.sentAt = Date.now(); h.sent = $('input').value.trim(); h.replied = false;
+  if (!h.now && !beyond(h)) { listenOn(false); return; }
+  h.now = false; h.phase = 'sending'; h.sentAt = Date.now(); h.sent = $('input').value.trim(); h.replied = false;
   const round = ++h.round;
   say('Sending…');
   let going; try { going = submit(); } catch (e) { going = Promise.reject(e); }
@@ -365,7 +397,7 @@ function tick() {
   if (reader) watchReading(reader);
   const h = hands;
   if (h && h.phase === 'sending' && app.streaming) answering(h);
-  if (h && h.phase === 'listening' && h.held && !app.streaming && !h.pauseT) pauseOver(h);
+  if (h && h.phase === 'listening' && h.held && !app.streaming && !readingHere() && !h.pauseT) pauseOver(h);
   watchOff();
 }
 let ticker = 0;
@@ -384,7 +416,55 @@ const opened = [];
 const isModal = d => { try { return d.matches(':modal'); } catch { return true; } };
 const topDialog = () => { for (let i = opened.length - 1; i >= 0; i--) if (opened[i].isConnected && opened[i].open && isModal(opened[i])) return opened[i]; return null; };
 const usable = n => { const d = topDialog(); return !!n && n !== document.body && n.isConnected && n.getClientRects().length > 0 && !n.closest('[inert], dialog:not([open])') && (!d || d.contains(n)); };
-const placeBar = () => { const home = topDialog() || document.body; if (bar && bar.parentNode !== home) home.appendChild(bar); };
+const placeBar = () => { const home = topDialog() || document.body; if (bar && bar.parentNode !== home) { home.appendChild(bar); watchMenus(); } };
+// Menus stand over the bar (ui/menu.js, z-index 50 to its 47), so that no line of a menu is ever under it; and no menu
+// lies over Stop either. A long menu reaches up to the top of the window (the + menu, and on a phone the menu of a chat
+// in the list), and one that opens under a button at the top starts where the bar is (on a phone the menu of the chat's
+// title): while the bar shows, such a menu starts under the bar. One that opened under its button moves down whole where
+// the window has room for it; any other keeps its foot where it was, next to its button, and scrolls. A room too small
+// for a few lines leaves it where ui/menu.js put it, as that does with a menu over its button. The list of what a merge
+// kept aside (ui/asides.js), under its chip next to the title, moves down whole where the window has room for it; it is
+// placed anew each time it opens. ui/menu.js places a menu as it opens and again when its button moves, and the bar
+// comes, moves into a dialog and grows with its words: each time they are looked at again.
+const GAP = 6, EDGE = 8, FEW = 130;
+let menuWatch = null;
+const keptAside = () => { const p = bar && bar.parentNode === document.body ? $('asidePop') : null; return p && !p.hidden ? [p] : []; };
+function clearOfBar() {
+  if (!bar || !bar.parentNode) return;
+  const b = bar.getBoundingClientRect(), top = Math.ceil(b.bottom) + GAP;
+  for (const m of [...bar.parentNode.querySelectorAll(':scope > .menu'), ...keptAside()]) {
+    const r = m.getBoundingClientRect();
+    if (!r.height || r.top >= b.bottom || r.bottom <= b.top || r.right <= b.left || r.left >= b.right) continue;
+    if (!m.classList.contains('menu')) { if (top + r.height <= innerHeight - EDGE) m.style.top = top + 'px'; continue; }
+    const button = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
+    const under = !!button && button.getBoundingClientRect().bottom <= r.top + 1;
+    const room = (under ? Math.min(innerHeight - EDGE, top + r.height) : Math.floor(r.bottom)) - top;
+    if (room < r.height && room < FEW) continue;
+    m.style.top = top + 'px';
+    if (room < r.height) m.style.maxHeight = room + 'px';
+    // The line that has the focus stays in sight, and the menu's soft edge says again whether more lines are below
+    // (ui/menu.js draws it as the menu scrolls).
+    const f = m.contains(document.activeElement) ? document.activeElement : null;
+    if (f && f.offsetTop + f.offsetHeight > m.scrollTop + m.clientHeight) m.scrollTop = f.offsetTop + f.offsetHeight - m.clientHeight;
+    m.dispatchEvent(new Event('scroll'));
+  }
+}
+// While the bar shows: a menu that comes into the box the bar is in (the page, or the dialog it stands in), each time
+// such a menu is placed again (its style), and the list kept aside as it opens and is placed.
+function watchMenus() {
+  if (menuWatch) menuWatch.disconnect();
+  menuWatch = null;
+  const home = bar && bar.parentNode; if (!home) return;
+  const watch = m => menuWatch.observe(m, { attributes: true, attributeFilter: ['style', 'hidden'] });
+  menuWatch = new MutationObserver(records => {
+    for (const r of records) for (const n of r.addedNodes || []) if (n.nodeType === 1 && n.classList.contains('menu')) watch(n);
+    clearOfBar();
+  });
+  menuWatch.observe(home, { childList: true });
+  home.querySelectorAll(':scope > .menu').forEach(watch);
+  if (home === document.body && $('asidePop')) watch($('asidePop'));
+  clearOfBar();
+}
 function followDialogs() {
   opened.push(...document.querySelectorAll('dialog[open]'));
   new MutationObserver(records => {
@@ -411,15 +491,16 @@ function paintBar() {
     b.append(state, stop); placeBar();
     // A live region is read when its text changes: the words come a frame after the bar is in the page.
     b.dataset.fresh = '1';
-    requestAnimationFrame(() => { if (bar !== b) return; delete b.dataset.fresh; state.textContent = hands ? hands.words : 'Reading aloud…'; });
+    requestAnimationFrame(() => { if (bar !== b) return; delete b.dataset.fresh; state.textContent = hands ? hands.words : 'Reading aloud…'; clearOfBar(); });
   }
   placeBar();
   const stop = bar.querySelector('button'), state = bar.querySelector('[role="status"]');
   stop.setAttribute('aria-label', name); stop.title = name;
-  if (!bar.dataset.fresh && state.textContent !== words) state.textContent = words;
+  if (!bar.dataset.fresh && state.textContent !== words) { state.textContent = words; clearOfBar(); }
 }
 function dropBar() {
   const b = bar; bar = null;
+  if (menuWatch) { menuWatch.disconnect(); menuWatch = null; }
   const had = b.contains(document.activeElement), from = barFrom;
   b.remove(); barFrom = null;
   if (!had) return;
@@ -449,6 +530,7 @@ function listen() {
   if (!s) { toast('This browser cannot read aloud.'); return; }
   const own = ownVoice(), lang = S.voice.lang || (own ? tagOf(own) : navigator.language || 'en-US'), voice = pickVoice(lang);
   if (S.mask.on && !voice) { toast(MASKED); return; }
+  if (hands) endHands('user');                    // its recognizer would hear the sample, and send it after the pause
   if (reader) stopReading(); else s.cancel();
   const u = new SpeechSynthesisUtterance(SAMPLE[lang.slice(0, 2).toLowerCase()] || SAMPLE.en); u.lang = voice ? tagOf(voice) : lang; if (voice) u.voice = voice; u.rate = S.voice.rate || 1;
   s.speak(u);
