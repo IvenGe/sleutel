@@ -754,7 +754,7 @@ const SETTINGS_ROWS = [
   ['saved', 'object'], ['saved.*', 'counter'],
   ['allowed', 'set'],                                         // the models Save tokens may use
   ...['theme', 'effort', 'provider', 'model', 'imageModel', 'modelPicked', 'maxTokens', 'autoTitle', 'fileHint', 'saveWeb', 'readLinks', 'webSearch',
-    'research', 'saveTokens', 'saveExtreme', 'saveLocal', 'planMode', 'planReview', 'allModels'].map(k => [k, 'value']),
+    'research', 'saveTokens', 'saveExtreme', 'saveLocal', 'planMode', 'planReview', 'planLimit', 'allModels'].map(k => [k, 'value']),
 ];
 export const SETTINGS_SCHEMA = schemaOf(SETTINGS_ROWS);
 // The projects (features/projects.js, features/kb.js): a list of {id, name, instructions, kb: [{id, name, size, at}]}.

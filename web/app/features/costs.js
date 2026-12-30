@@ -3,7 +3,7 @@
 import { el } from '../core/dom.js';
 import { I } from '../core/icons.js';
 import { PROVIDERS } from '../core/providers.js';
-import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText } from '../core/prices.js';
+import { chatTotal, costOf as priced, money, ownLines, priceOf as pricedAs, PRICE_DEFAULT, priceText, replyCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
@@ -18,6 +18,10 @@ if (!S.spend || typeof S.spend !== 'object' || !S.spend.days) S.spend = { days: 
 // (OpenRouter), else from the default prices, by version first and family second. [in, out, how, cached]: how is what the
 // line under the model in the table says.
 const priceOf = (prov, model) => pricedAs(prov, model, S.prices, S.models);
+// What one reply cost, by the same prices as the costs here, so that what a work plan says its steps cost (features/plan.js)
+// agrees with this page; null where the line under the reply names no price: a model no line prices, or all of it on
+// this computer.
+export const replyPrice = m => replyCost(m, S.prices, S.models);
 const dayKey = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // What the tokens of a model (k: 'provider::model') cost: r is { in, out, n } with cr and cw, the input read from a cache
 // and written to it, where there was any; a record of before has neither and counts as input that was not cached.
@@ -66,6 +70,9 @@ function checkBudget() {
 }
 // Whether Send asks before a message goes: there is a budget, this month's costs are over it, and it did not ask today.
 export const overBudget = () => S.spend.budget > 0 && monthSpend() > S.spend.budget && S.spend.asked !== dayKey();
+// This month's costs and the budget while the costs are over it, else null: a work plan pauses before its next step then
+// (features/plan.js), whether or not Send asked today, as its steps go out without Send.
+export const pastBudget = () => S.spend.budget > 0 && monthSpend() > S.spend.budget ? { month: monthSpend(), budget: S.spend.budget } : null;
 // The question of Send (chat/send.js submit). Either answer counts as asked for today. Gives whether to send.
 export async function askBudget() {
   const month = monthSpend(), budget = S.spend.budget;
