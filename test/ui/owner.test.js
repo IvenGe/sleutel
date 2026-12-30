@@ -118,6 +118,22 @@ test('Check again draws the check anew and the focus stays on it', async () => {
   assert.deepEqual(ui.errors, []);
 });
 
+// A runner that answered, only not for every account within the five seconds of a round (many accounts, a slow Docker):
+// it answers, and the row says that what runs could not all be counted, never '0 sandboxes running'. The health the
+// page gets is the server's, with the runner as such a round leaves it.
+test('the Sandbox computer row of a runner that could not count every account in time', async () => {
+  const app = await ownerSite(), ui = await open(app); opened.push(ui);
+  await ui.page.route('**/api/owner/health', async r => {
+    const real = await r.fetch(), h = await real.json();
+    await r.fulfill({ response: real, json: { ...h, runner: { set: true, reachable: true, images: ['base', 'dev'], running: null } } });
+  });
+  await account(ui);
+  await ui.page.waitForSelector('#ss-ownerHealth', { state: 'visible', timeout: 20000 });
+  const row = (await checks(ui)).find(c => c.name === 'Sandbox computer');
+  assert.deepEqual([row.line, row.badge], ['2 images; the sandboxes that run could not all be counted in five seconds.', 'OK']);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('someone who is not the owner sees no such rows, and the page never asks the owner routes', async () => {
   const app = await stack({ env: { SITE_ANTHROPIC_LIMIT: '20' } }); opened.push({ close: () => app.stop() });
   plant(app, FRIEND, 3.2e6);

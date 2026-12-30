@@ -128,9 +128,13 @@ function copyCheck(b, at) {
 }
 function checksOf(h) {
   const r = h.runner || {}, d = h.disk || {}, data = h.data || {}, b = h.backup || {}, v = h.versions || {};
+  // A runner that answered, but not for every account within the five seconds of a round (api/lib/owner.js), gives no
+  // sum of what runs: the row says so, and never '0 sandboxes running'.
+  const images = plural((r.images || []).length, 'image', 'images');
   const runner = !r.set ? [true, 'Not installed on this server.']
     : !r.reachable ? [false, 'The runner does not answer.']
-    : [true, `${plural((r.images || []).length, 'image', 'images')}; ${plural(r.running || 0, 'sandbox', 'sandboxes')} running.`];
+    : typeof r.running !== 'number' ? [true, `${images}; the sandboxes that run could not all be counted in five seconds.`]
+    : [true, `${images}; ${plural(r.running, 'sandbox', 'sandboxes')} running.`];
   const disk = typeof d.free === 'number' && typeof d.total === 'number' ? [!d.low, `${sizeWords(d.free)} free of ${sizeWords(d.total)}.`] : [false, 'Could not be read.'];
   const client = v.client && v.client !== 'none' ? `Sleutel client ${v.client}` : 'no Sleutel client';
   return [

@@ -734,7 +734,8 @@ their page never asks):
 - *People*: a row per account on the server: the address, what they spent on the site's Claude key this month (in
   UTC) and their limit, how much they keep on the server, the day they were last here, and the sandboxes that run for
   them right now. The sizes are counted at most every ten minutes, in one walk of the data folder that follows no
-  link; the runner is asked for at most five seconds.
+  link; the runner is asked for at most five seconds (on a server with many accounts not every one may fit in that
+  time: their sandboxes are then not known, and the check says the runner answers but could not count them all).
 - *Server check*: whether Claude is included and what the road to it last heard (an answer, or Anthropic refusing
   the key, a limit of its account, an error or no connection), the limit and whether the file of limits can be read
   (with the numbers of the lines it cannot read), whether the runner answers and what runs, the free space of the data

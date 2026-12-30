@@ -195,16 +195,21 @@ test('a runner that does not answer in five seconds leaves sandboxes null', asyn
   assert.ok(most <= 4, 'at most four accounts are asked at a time: ' + most);
   assert.equal(shown.get(hang), null, 'the one the runner did not answer for');
   assert.deepEqual([...shown].filter(([o]) => o !== hang).map(([, n]) => n), Array(9).fill(1), 'those it answered for keep their count');
-  // The health says so: not reachable, and no sum of what runs.
+  // The health says so: the runner answers (on a server with many accounts or a slow Docker not every status fits in the
+  // five seconds), and there is no sum of what runs, as not every account was counted.
   timers = handTimers();
   const h = health(s.owner); await ticks(); timers.fire(2000); await ticks(); timers.fire(5000);
-  assert.deepEqual((await h).runner, { set: true, reachable: false, images: ['base', 'dev'], running: null });
-  // A runner that answers for nobody: after five seconds nothing more is asked, and every count is null.
+  assert.deepEqual((await h).runner, { set: true, reachable: true, images: ['base', 'dev'], running: null });
+  // A runner that answers for nobody: after five seconds nothing more is asked, every count is null, and the health
+  // says it does not answer.
   timers = handTimers(); hang = '*'; asked = []; inFlight = 0; most = 0;
   s = site(dataDir, { runner, after: ms => timers.after(ms) });
   const none = people(s.owner); await ticks(); timers.fire(2000); await ticks(); timers.fire(5000);
   assert.deepEqual((await none).people.map(p => p.sandboxes), Array(10).fill(null));
   assert.equal(asked.length, 4, 'once the five seconds are over, no account more is asked');
+  timers = handTimers();
+  const silent = health(s.owner); await ticks(); timers.fire(2000); await ticks(); timers.fire(5000);
+  assert.deepEqual((await silent).runner, { set: true, reachable: false, images: [], running: null });
   // A runner that answers nothing usable (an error, a page of another server) is as one that does not answer.
   for (const answer of [null, { ok: false }, 'Bad gateway', { images: 'x', sandboxes: 'y' }]) {
     const odd = site(dataDir, { runner: async () => answer });

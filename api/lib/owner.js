@@ -119,8 +119,10 @@ function createOwner({ ownerEmail, dirs, emailOf, metaOf, ledger, limitOf, siteK
         }
       };
       await Promise.all(Array.from({ length: Math.min(AT_ONCE, names.length) }, worker));
-      const reachable = names.length > 0 && missed === 0;
-      return { set: true, reachable, images: [...images].sort(), running: reachable ? sum : null, counts };
+      // The runner answers when any status came: with many accounts or a slow Docker not every one fits in the round. What
+      // runs is summed only when every account was counted.
+      const reachable = names.length > missed;
+      return { set: true, reachable, images: [...images].sort(), running: reachable && missed === 0 ? sum : null, counts };
     })().finally(() => { round = null; });
     return round;
   }
