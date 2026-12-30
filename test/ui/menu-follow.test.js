@@ -292,7 +292,7 @@ async function downloadMenuDrawnAnew() {
   await page.locator(download).first().click(); await page.waitForSelector('.menu');
   const at = await offsetFrom(download);
   await page.evaluate(s => { window.__menuBtn = document.querySelector(s); }, download);
-  await S(() => window.__sl.renderAll());
+  await S(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
   assert.equal(await page.evaluate(() => window.__menuBtn.isConnected), false, 'the chat was drawn anew');
   const top = await page.evaluate(() => document.getElementById('scroll').scrollTop);
   await page.evaluate(() => { document.getElementById('scroll').scrollTop -= 60; });
