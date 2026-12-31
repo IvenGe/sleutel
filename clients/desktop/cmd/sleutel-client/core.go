@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // The client's parts put together, the same on Linux and Windows (DESIGN device-control §3, §6): the store, the
 // agent, the runner of commands, the poll loop, pairing, unpairing and removal. What differs per system (its name for
@@ -59,7 +59,7 @@ func newCore(d *desk) *core {
 	c.st = store.Open(p, store.OpenKeyring(p.Config))
 	c.runner = &shell.Runner{Home: p.Home}
 	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}, Screen: d.shooter,
-		Windows: runtime.GOOS == "windows"}
+		Windows: runtime.GOOS == "windows", Mac: runtime.GOOS == "darwin"}
 	if d.frame != nil && d.shooter != nil {
 		c.a.Frame = d.frame
 		c.a.Input = d.hands

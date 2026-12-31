@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // A run of the client, the same on Linux and Windows (DESIGN device-control §1.2, §1.8): the first start's screens,
 // the agent, the Terms page, the stop key, the tray and its menu, the socket for a second start and the command line,
@@ -180,7 +180,7 @@ func (c *core) notes() []string {
 	case "terminal":
 		out = append(out, "This computer has no window the client can draw, so its questions are asked in the terminal it runs in.")
 	case "none":
-		out = append(out, "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server.")
+		out = append(out, noWindowsText)
 	}
 	if c.noTray {
 		out = append(out, noTrayText)

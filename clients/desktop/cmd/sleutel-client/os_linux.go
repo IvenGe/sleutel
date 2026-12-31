@@ -56,6 +56,9 @@ func isTerminal() bool { return fallback.IsTerminal(os.Stdin) }
 // noTrayText says why no tray icon shows.
 var noTrayText = tray.ErrNoTray.Error()
 
+// noWindowsText says why every question is a No.
+const noWindowsText = "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server."
+
 // osNotes are the Terms page's lines of this system.
 func (c *core) osNotes() []string { return nil }
 

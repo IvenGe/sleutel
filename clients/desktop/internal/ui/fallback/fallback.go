@@ -1,10 +1,11 @@
-//go:build linux
+//go:build linux || darwin
 
 // Package fallback asks where the client cannot draw a window of its own (DESIGN device-control §6.1): with zenity,
 // without markup and with Don't allow as the default, on a desktop with no X server at all (a Wayland session
 // without XWayland); else in the terminal the client runs in. A dialog program and a terminal cannot tell the
 // person's input from a program's the way the client's own window does; on Wayland no other program can send input
-// to another window without the desktop's own dialog, and a terminal answers only to a typed word.
+// to another window without the desktop's own dialog, and a terminal answers only to a typed word. The Mac client asks
+// in its terminal too until its own windows come (term_darwin.go).
 package fallback
 
 import (
@@ -18,8 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
@@ -116,8 +115,7 @@ func NewTerminal(in *os.File, out io.Writer) *Terminal {
 
 // IsTerminal says whether f is a terminal.
 func IsTerminal(f *os.File) bool {
-	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
-	return err == nil
+	return isTerm(int(f.Fd()))
 }
 
 func (t *Terminal) read() {
@@ -137,7 +135,7 @@ func (t *Terminal) read() {
 
 // forget throws away what was typed so far: what the terminal holds, and lines read already.
 func (t *Terminal) forget() {
-	unix.IoctlSetInt(int(t.in.Fd()), unix.TCFLSH, unix.TCIFLUSH)
+	flushInput(int(t.in.Fd()))
 	for {
 		select {
 		case <-t.lines:

@@ -1,10 +1,10 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package shell
 
 import "context"
 
-// A Runner on a system whose client comes later (macOS: zsh with responsibility disclaimed)
+// A Runner on a system whose client comes later
 // runs nothing yet.
 type Runner struct {
 	Shell, Workdir, Home string

@@ -1,0 +1,150 @@
+//go:build darwin && mactest
+
+// The Mac runner on a real Mac (tested only on macos-latest, clients/ci/macos-tests.yml): commands run in zsh without
+// its start-up files, posix_spawn disclaims their responsibility, Stop and the time limit end a command's children also
+// when they left its group, what is left is counted and ended, and the first hour's probe: a command spawned with its
+// responsibility disclaimed gets no screen picture without a grant of its own.
+package shell
+
+import (
+	"bytes"
+	"context"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func macRunner(t *testing.T) *Runner {
+	t.Helper()
+	r := &Runner{Home: t.TempDir()}
+	t.Cleanup(func() { r.StopAll() })
+	return r
+}
+
+func pidIn(t *testing.T, file string) int {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if b, err := os.ReadFile(file); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return pid
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s holds no pid", file)
+	return 0
+}
+
+func runs(pid int) bool {
+	for _, p := range procTable() {
+		if p.Pid == pid && !p.Zombie {
+			return true
+		}
+	}
+	return false
+}
+
+func TestACommandRunsInZshWithItsOutputAndExitCode(t *testing.T) {
+	r := macRunner(t)
+	if r.ShellPath() != "/bin/zsh" {
+		t.Fatalf("shell %s", r.ShellPath())
+	}
+	if !r.Disclaims() {
+		t.Error("macOS 14 and later have responsibility_spawnattrs_setdisclaim: commands should start with it")
+	}
+	res := r.Run(context.Background(), Spec{Job: "j-mac01", Command: `printf 'héllo 😀\n'; echo $SLEUTEL $TERM; echo err >&2; exit 3`, Timeout: 20 * time.Second})
+	if res.Text != "héllo 😀\n1 dumb\nerr\n" || res.Exit != 3 || res.Left != 0 {
+		t.Errorf("result %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(r.Home, "Sleutel")); err != nil {
+		t.Errorf("the working folder: %v", err)
+	}
+}
+
+// Stop ends a command's children: in its group, one that left the group, and one whose parent ended (launchd took it).
+func TestStopEndsACommandsChildren(t *testing.T) {
+	r := macRunner(t)
+	dir := t.TempDir()
+	cmd := "sleep 60 & echo $! > " + dir + "/in-group; perl -e 'use POSIX; setsid(); open(F, \">" + dir + "/left\"); print F $$; close F; sleep 61' & (sleep 62 & echo $! > " + dir + "/orphan); sleep 60"
+	done := make(chan Result)
+	go func() {
+		done <- r.Run(context.Background(), Spec{Job: "j-mac02", Command: cmd, Timeout: 60 * time.Second})
+	}()
+	var pids []int
+	for _, n := range []string{"in-group", "left", "orphan"} {
+		pids = append(pids, pidIn(t, filepath.Join(dir, n)))
+	}
+	time.Sleep(1500 * time.Millisecond) // a look at the process table while they run
+	if !r.Stop("j-mac02") {
+		t.Fatal("the command was running")
+	}
+	if res := <-done; !res.Stopped {
+		t.Errorf("result %+v", res)
+	}
+	for _, pid := range pids {
+		if runs(pid) {
+			t.Errorf("%d still runs after Stop", pid)
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+func TestTheTimeLimitEndsACommandAndWhatIsLeftIsCountedAndEnded(t *testing.T) {
+	r := macRunner(t)
+	dir := t.TempDir()
+	res := r.Run(context.Background(), Spec{Job: "j-mac03", Command: "sleep 60 & echo $! > " + dir + "/child; sleep 60", Timeout: time.Second})
+	if !res.TimedOut || runs(pidIn(t, filepath.Join(dir, "child"))) {
+		t.Errorf("the time limit: %+v", res)
+	}
+	res = r.Run(context.Background(), Spec{Job: "j-mac04", Command: "sleep 60 & echo $! > " + dir + "/left; sleep 1.5", Timeout: 20 * time.Second})
+	if res.Left != 1 || len(r.Left()) != 1 {
+		t.Fatalf("left %+v %+v", res, r.Left())
+	}
+	if n := r.EndLeft(); n != 1 || runs(pidIn(t, filepath.Join(dir, "left"))) {
+		t.Errorf("End them ended %d", n)
+	}
+}
+
+// The first hour's probe (DESIGN device-control P8): screencapture run by the test itself has the test's
+// responsibility (the runner's terminal, which may hold a grant); run as a command of the client, with its
+// responsibility disclaimed, it has its own, and gets no picture of other apps' windows without one. Where the runner
+// gives neither a picture, the probe cannot tell and says so.
+func TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant(t *testing.T) {
+	r := macRunner(t)
+	if !r.Disclaims() {
+		t.Skip("this macOS has no responsibility_spawnattrs_setdisclaim: the Terms page says commands have the client's rights")
+	}
+	dir := t.TempDir()
+	direct := filepath.Join(dir, "direct.png")
+	exec.Command("/usr/sbin/screencapture", "-x", "-t", "png", direct).Run()
+	cmdShot := filepath.Join(dir, "command.png")
+	res := r.Run(context.Background(), Spec{Job: "j-mac05", Command: "/usr/sbin/screencapture -x -t png " + cmdShot + "; echo exit $?", Timeout: 30 * time.Second})
+	t.Logf("the command: %+v", res)
+	a, b := picture(direct), picture(cmdShot)
+	t.Logf("direct: %s; as a disclaimed command: %s", a, b)
+	if a == "none" {
+		t.Skip("screencapture gives the test itself no picture on this runner: the probe cannot tell (owner's checklist)")
+	}
+	if b == a {
+		t.Errorf("a disclaimed command got the same picture as the test itself (%s): macOS lent it a grant", b)
+	}
+}
+
+// picture says what a screencapture file holds: none, or its size.
+func picture(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return "none"
+	}
+	img, err := png.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return "unreadable"
+	}
+	return strconv.Itoa(img.Width) + "x" + strconv.Itoa(img.Height) + ", " + strconv.Itoa(len(b)) + " bytes"
+}

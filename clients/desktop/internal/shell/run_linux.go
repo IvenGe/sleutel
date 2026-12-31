@@ -5,8 +5,6 @@ package shell
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,13 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-)
-
-// markVar and ownerVar mark every program of a job in its environment: a hint for what a later run of the client
-// takes on, never the only way a program is found (a program can drop its environment; see sentinel_linux.go).
-const (
-	markVar  = "SLEUTEL_JOB"
-	ownerVar = "SLEUTEL_OWNER"
 )
 
 var jobMark = regexp.MustCompile(`^j-[0-9a-z]{4,32}$`)
@@ -75,44 +66,12 @@ type view struct {
 
 func (j *job) view() view { return view{j.id, j.sentinel, j.mine, j.hint} }
 
-func (r *Runner) home() string {
-	if r.Home != "" {
-		return r.Home
-	}
-	h, _ := os.UserHomeDir()
-	return h
-}
-
-// owner names the home this runner works for: the sentinels and the marks of its commands carry it, so that a runner
-// takes on only what a runner of the same home left.
-func (r *Runner) owner() string {
-	sum := sha256.Sum256([]byte(filepath.Clean(r.home())))
-	return hex.EncodeToString(sum[:8])
-}
-
 // ShellPath is the shell commands run in.
 func (r *Runner) ShellPath() string {
 	if r.Shell != "" {
 		return r.Shell
 	}
 	return shellOf(r.passwd(), os.Getuid(), executable)
-}
-
-// Dir is the working folder, ~ written out.
-func (r *Runner) Dir() string {
-	w := r.Workdir
-	if w == "" {
-		w = "~/Sleutel"
-	}
-	if w == "~" || strings.HasPrefix(w, "~/") {
-		w = filepath.Join(r.home(), strings.TrimPrefix(w, "~"))
-	}
-	return w
-}
-
-func executable(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
 }
 
 // shellOf reads the shell of a user from a passwd file: /bin/sh when there is none, or when it is one that logs nobody in.
@@ -146,13 +105,6 @@ func (r *Runner) scope() bool {
 		return r.Scope()
 	}
 	return userManager()
-}
-
-func or(s, alt string) string {
-	if s != "" {
-		return s
-	}
-	return alt
 }
 
 // self is the program a command's sentinel runs: this program, or, when an update replaced its file, the program
@@ -194,21 +146,6 @@ func environment(jobID, owner string) []string {
 		env = append(env, kv)
 	}
 	return append(env, "PATH="+commandPath(), "SLEUTEL=1", "NO_COLOR=1", "TERM=dumb", markVar+"="+jobID, ownerVar+"="+owner)
-}
-
-// shellArgs is how a shell runs a command: without its login and start-up files (bash --noprofile --norc, zsh -f, fish
-// --no-config, csh -f), so that a file another command wrote in the home folder (~/.profile, ~/.bashrc, ~/.zshenv) is
-// not read by the commands after it. The PATH is the one the client started with, that of the person's session.
-func shellArgs(sh, command string) []string {
-	switch strings.TrimSuffix(filepath.Base(sh), "-static") {
-	case "bash":
-		return []string{sh, "--noprofile", "--norc", "-c", command}
-	case "zsh", "csh", "tcsh":
-		return []string{sh, "-f", "-c", command}
-	case "fish":
-		return []string{sh, "--no-config", "-c", command}
-	}
-	return []string{sh, "-c", command}
 }
 
 // Run runs a command and gives its result. It ends at its limit, at Stop, or when ctx ends, with every program it

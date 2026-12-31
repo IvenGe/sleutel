@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // The client's subcommands, the same on Linux and Windows (DESIGN device-control §1.9, §7.10): run (the default),
 // pair, terms, pause, resume, log, unpair, uninstall and version. Each system's main checks its start first.

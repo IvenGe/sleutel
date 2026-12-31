@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // The desk of a release build: what this computer offers, nothing in between.
 package main

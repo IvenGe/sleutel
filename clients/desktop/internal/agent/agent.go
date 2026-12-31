@@ -95,6 +95,9 @@ type Agent struct {
 	// Windows: the client runs on Windows, whose people read the whole working folder (C:\Users\you\Sleutel) and whose
 	// questions say that Windows asks for administrator rights itself (§1.6, §2.7).
 	Windows bool
+	// Mac: the Terms page says that macOS asks for a command's own rights, or that commands have the client's (a runner
+	// that says whether it disclaims its commands' responsibility, §6.4).
+	Mac bool
 
 	mu      sync.Mutex
 	st      store.State

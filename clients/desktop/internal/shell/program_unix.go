@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package shell
 
@@ -92,7 +92,7 @@ func (r *Runner) runnable(p string) bool {
 	case slices.Contains(gids, int(st.Gid)):
 		bit = 0o010
 	}
-	return st.Mode&bit != 0 && (r.IDs != nil || unix.Access(p, unix.X_OK) == nil)
+	return uint32(st.Mode)&bit != 0 && (r.IDs != nil || unix.Access(p, unix.X_OK) == nil)
 }
 
 var (

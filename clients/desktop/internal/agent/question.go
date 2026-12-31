@@ -123,12 +123,26 @@ func CommandsText(shellName, dir string) string {
 	return "As you, in " + shellName + ", starting in " + dir + ". A command can reach everything you can, not only that folder, and it can also take screenshots and type, as any program can."
 }
 
+// MacCommandsText is the line under Run commands on the Terms page of a Mac (§1.9): the shell and the folder, and in
+// place of "it can also take screenshots and type" whose rights a command has there (shell.MacRightsLine).
+func MacCommandsText(shellName, dir string, disclaimed bool) string {
+	return "As you, in " + shellName + ", starting in " + dir + ". A command can reach everything you can, not only that folder. " + shell.MacRightsLine(disclaimed)
+}
+
 // KindText is the line under a kind on the Terms page where this computer's differs from the page's own: on Windows,
-// Run commands names PowerShell and the whole folder; elsewhere "" (the page says "in your own shell, starting in
-// ~/Sleutel").
+// Run commands names PowerShell and the whole folder; on a Mac it names zsh and says whether macOS asks for a
+// command's own rights; elsewhere "" (the page says "in your own shell, starting in ~/Sleutel").
 func (a *Agent) KindText(kind string) string {
-	if !a.Windows || kind != terms.Commands || a.Runner == nil {
+	if kind != terms.Commands || a.Runner == nil || !(a.Windows || a.Mac) {
 		return ""
 	}
-	return CommandsText(shell.DisplayName(shell.Family(a.Runner.ShellPath())), a.shownDir())
+	name := shell.DisplayName(shell.Family(a.Runner.ShellPath()))
+	if a.Mac {
+		disclaimed := false // a runner that cannot say does not disclaim
+		if d, ok := a.Runner.(interface{ Disclaims() bool }); ok {
+			disclaimed = d.Disclaims()
+		}
+		return MacCommandsText(name, a.shownDir(), disclaimed)
+	}
+	return CommandsText(name, a.shownDir())
 }

@@ -114,6 +114,9 @@ func isTerminal() bool { return false }
 // noTrayText says why no tray icon shows.
 const noTrayText = "Windows did not show the Sleutel icon in the tray, so the client is only visible while it acts."
 
+// noWindowsText says why every question is a No.
+const noWindowsText = "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server."
+
 // osNotes are the Terms page's lines of this system.
 func (c *core) osNotes() []string {
 	exe, _ := os.Executable()

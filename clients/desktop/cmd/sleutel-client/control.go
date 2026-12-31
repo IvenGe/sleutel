@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // The running client listens on a socket that only this person can reach (DESIGN device-control §2.8): for a second
 // start, which brings its window to the front, and for the command line, which can only narrow there too. How the
