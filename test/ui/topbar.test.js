@@ -235,6 +235,46 @@ test('on a phone a long chat title leaves the Show sidebar button 40px wide', as
   } finally { await touch.close(); }
 });
 
+// The parts of the title that are cut short (end in …): [text, width needed, width shown].
+const cut = (p = page) => p.evaluate(() => [...document.querySelectorAll('#topTitle > span')].filter(s => s.scrollWidth > s.clientWidth + 1).map(s => [s.textContent, s.scrollWidth, s.clientWidth]));
+// In a project the top bar says 'Project / Chat title': a long name of the project is cut short, so that the title of the
+// chat stays in sight; the words read as before.
+test('the title of a chat in a project with a long name stays in sight on a phone, and names that fit are not cut', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const pid = await touch.sl(() => { const sl = window.__sl, id = 'pt' + Math.random().toString(36).slice(2, 7);
+      sl.projects.push({ id, name: 'Household paperwork, insurance and taxes', instructions: '' }); sl.saveProjects(); return id; });
+    await addChat(touch, 'Mortgage letter', pid);
+    await p.waitForFunction(() => document.getElementById('topTitle').textContent.endsWith('Mortgage letter'));
+    const seen = await p.evaluate(() => {
+      const t = document.getElementById('topTitle'), box = t.getBoundingClientRect(), walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+      let n = walk.nextNode(); while (n && !n.data.includes('Mortgage')) n = walk.nextNode();
+      if (!n) return { text: t.textContent, visible: false };
+      const r = document.createRange(), i = n.data.indexOf('Mortgage'); r.setStart(n, i); r.setEnd(n, i + 1);
+      const c = r.getBoundingClientRect();
+      return { text: t.textContent, left: Math.round(c.left), right: Math.round(c.right), boxLeft: Math.round(box.left), boxRight: Math.round(box.right), visible: c.left >= box.left - 0.5 && c.right <= box.right + 0.5 };
+    });
+    assert.equal(seen.text, 'Household paperwork, insurance and taxes / Mortgage letter');
+    assert.ok(seen.visible, `the M of Mortgage is out of sight: ${JSON.stringify(seen)}`);
+    // Short names that fit are not cut, on a phone either.
+    const short = await touch.sl(() => { const sl = window.__sl, id = 'pu' + Math.random().toString(36).slice(2, 7);
+      sl.projects.push({ id, name: 'Work', instructions: '' }); sl.saveProjects(); return id; });
+    await addChat(touch, 'Notes', short);
+    await p.waitForFunction(() => document.getElementById('topTitle').textContent === 'Work / Notes');
+    assert.deepEqual(await cut(p), []);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+  // On a computer, where the bar has room, the title reads whole as before, with its arrow right after it.
+  const pid = await S(() => { const sl = window.__sl, id = 'pv' + Math.random().toString(36).slice(2, 7);
+    sl.projects.push({ id, name: 'Household paperwork, insurance and taxes', instructions: '' }); sl.saveProjects(); return id; });
+  await addChat(ui, 'Mortgage letter', pid);
+  await page.waitForFunction(() => document.getElementById('topTitle').textContent.endsWith('Mortgage letter'));
+  assert.deepEqual(await cut(), []);
+  const gap = await page.evaluate(() => { const t = document.getElementById('topTitle'), r = document.createRange(); r.selectNodeContents(t);
+    return Math.round(document.querySelector('#topTitleBtn svg').getBoundingClientRect().left - r.getBoundingClientRect().right); });
+  assert.ok(gap >= 0 && gap <= 8, `the arrow stands ${gap}px after the words`);
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

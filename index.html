@@ -1724,6 +1724,14 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 }
 /* A title too long for the top bar is cut short with …: it never squeezes the button of the sidebar beside it. */
 .topbar .icon-btn{flex:none}
+/* The title of a chat in a project, 'Project / Chat title' (ui/thread.js paintTop): both parts read whole where the bar
+   has room. Where it has not, they share it as columns that grow alike: the title of the chat gets all it needs up to
+   half the room, the name of the project the rest, and each ends in … when it is longer. (A cap of 40% on the project's
+   name would be 40% of a title that is as wide as its words, and cut short names that fit.) The space after the slash
+   is the end of a line of its own there, which a browser leaves out: a padding stands in for it. */
+.top-title .topbar-title{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);min-width:0;text-align:left}
+.top-proj,.top-chat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top-proj{padding-right:.28em}
 </style>
 </head>
 <body>
