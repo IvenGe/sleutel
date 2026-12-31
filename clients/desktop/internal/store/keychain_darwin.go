@@ -126,16 +126,14 @@ func (c *secCalls) Delete(q Dict) int32 {
 }
 
 // MacKeychain gives the person's Keychain, or an error where this Mac has none the client can use (it then keeps its
-// keys in files, as the design allows, and the Terms page says so). A Keychain that is there but refuses (the person
-// chose Deny when macOS asked after an update, or it stays locked) is still the one the client uses: falling back to
-// files then would start the client unpaired with new keys; it says why it cannot start instead.
+// keys in files, as the design allows, and the Terms page says so). A Keychain that refuses is still used (KeychainThere).
 func MacKeychain() (Keyring, error) {
 	c, err := security()
 	if err != nil {
 		return nil, err
 	}
 	// A look for an item that may not be there tells whether there is a Keychain to look in.
-	if _, st := c.CopyMatching(KeychainRead(TermsMAC)); st == errSecNotAvailable || st == errSecNoSuchKeychain {
+	if _, st := c.CopyMatching(KeychainRead(TermsMAC)); !KeychainThere(st) {
 		return nil, KeychainError(st)
 	}
 	return Keychain(c), nil

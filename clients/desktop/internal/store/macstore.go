@@ -103,6 +103,13 @@ const (
 	errSecInteractionNotAllowed = -25308
 )
 
+// KeychainThere tells from the status of a first look whether this Mac has a Keychain for the client. Only a Mac with
+// none keeps the keys in files: a Keychain that refuses (the person chose Deny when macOS asked after an update, or it
+// stays locked) is still the one the client uses, as falling back to files then would start it unpaired with new keys.
+func KeychainThere(status int32) bool {
+	return status != errSecNotAvailable && status != errSecNoSuchKeychain
+}
+
 // KeychainError says in plain words why the Keychain refused; nil for errSecSuccess.
 func KeychainError(status int32) error {
 	switch status {

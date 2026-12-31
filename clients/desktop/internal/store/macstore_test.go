@@ -334,3 +334,16 @@ func TestTheMacClientRegistersItsStartAtSignInOnlyAsTheBoxSays(t *testing.T) {
 		t.Errorf("text %q", SignInText(SignInNotFound))
 	}
 }
+
+// A Keychain that refuses (Deny, still locked, no window to ask in) is still the person's Keychain: the client keeps
+// using it and says why it cannot read it, rather than starting again with new keys in files.
+func TestOnlyAMacWithoutAKeychainKeepsKeysInFiles(t *testing.T) {
+	for st, there := range map[int32]bool{
+		errSecSuccess: true, errSecItemNotFound: true, errSecUserCanceled: true, errSecAuthFailed: true,
+		errSecInteractionNotAllowed: true, errSecNotAvailable: false, errSecNoSuchKeychain: false,
+	} {
+		if KeychainThere(st) != there {
+			t.Errorf("status %d: there %v", st, !there)
+		}
+	}
+}
