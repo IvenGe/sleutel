@@ -8,7 +8,7 @@ const { EventEmitter } = require('events');
 const { Readable } = require('stream');
 const createPageReader = require('../../lib/fetchpage');
 const { privateIp } = require('../../lib/addresses');
-const { call } = require('./fakes');
+const { call, fakeRes } = require('./fakes');
 
 // pages: address -> { status, headers, body or chunks }, an Error (the connection fails), or 'silent' (no answer).
 // A page with breaks: true loses its connection after what it sent; one with drips sends a little now and then,
@@ -334,7 +334,8 @@ const waitFor = async (fn, what) => { for (let n = 0; n < 200; n++) { if (fn()) 
 test('POST /fetch reads at most four pages at once; a read that ended, also by an error or a time-out, makes room', async () => {
   const web = heldWeb(), asked = [];
   const reader = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: email => { asked.push(email); return true; } });
-  const ask = n => call(reader, 'POST', '/fetch', { email: 'ann@example.com', body: { url: `http://site-${n}.example/` } });
+  // On purpose since one person reads at most three at once (the test below): the reads come from four people.
+  const ask = n => call(reader, 'POST', '/fetch', { email: ['ann', 'bob', 'cy', 'dee'][n % 4] + '@example.com', body: { url: `http://site-${n}.example/` } });
   const BUSY = [429, { error: 'Many pages are being read on this server right now. Try again in a moment.' }];
   const reads = [1, 2, 3, 4].map(ask);
   await waitFor(() => web.held.length === 4, 'four reads under way');
@@ -357,7 +358,10 @@ test('POST /fetch reads at most four pages at once; a read that ended, also by a
   await waitFor(() => web.held.length === 7, 'the ninth read taken');
   for (const h of web.held.slice(3)) h.answer();
   for (const x of await Promise.all(reads.slice(3))) assert.equal(x.status, 200);
-  r = await ask(10); assert.equal(r.status, 502, 'room again: the tenth site is asked (it does not exist here)');
+  // Room again: the tenth site is asked (answered here, so that the test does not wait for the time limit of a read).
+  const tenth = ask(10);
+  await waitFor(() => web.held.length === 8, 'the tenth read taken');
+  web.held[7].answer(); assert.equal((await tenth).status, 200);
   // An address that is not read at all (400) and a request that cannot be read leave the count as it was.
   for (let n = 0; n < 6; n++) assert.equal((await call(reader, 'POST', '/fetch', { body: { url: 'nonsense' } })).status, 400);
 });
@@ -370,7 +374,9 @@ test('POST /fetch: the reads under way are counted for the whole server, and the
   assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } })).status, 429, 'another person waits too');
   web.held.forEach(h => h.answer());
   await Promise.all(reads);
-  assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } })).status, 502);
+  const third = call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } });
+  await waitFor(() => web.held.length === 3, 'room again for the third');
+  web.held[2].answer(); assert.equal((await third).status, 200);
 });
 
 // A file (a PDF, a picture, anything that is no text) cut at the size limit is no file a reader can open: it is refused,
@@ -391,4 +397,53 @@ test('a file larger than the size limit is refused, not handed on cut; a page of
   await fails(reader.fetchPage('http://example.com/report.pdf'), 413, 'That file is larger than 8 MB, so it was not read.');
   const small = setup({ 'http://example.com/a.pdf': { headers: { 'content-type': 'application/pdf' }, chunks: [Buffer.alloc(3 * MB)] } }, { maxBytes: 2 * MB });
   await fails(small.reader.fetchPage('http://example.com/a.pdf'), 413, 'That file is larger than 2 MB, so it was not read.');
+});
+
+// A browser that leaves (the chat stopped, the tab closed) ends its read: the site is not read on for up to 30 seconds
+// in a place that another person's link could use.
+test('POST /fetch: a read whose browser left ends at once and makes room', async () => {
+  const web = heldWeb();
+  const reader = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: () => true });
+  const people = ['ann', 'bob', 'cy', 'dee'].map(n => n + '@example.com'), gone = people.map(() => fakeRes());
+  const reads = people.map((email, n) => call(reader, 'POST', '/fetch', { email, res: gone[n], body: { url: `http://slow-${n}.example/` } }));
+  await waitFor(() => web.held.length === 4, 'four reads under way');
+  assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://e.example/' } })).status, 429);
+  gone.forEach(res => res.emit('close'));                                // the four browsers leave
+  const ended = await Promise.race([Promise.all(reads), new Promise(r => setTimeout(() => r(null), 1000))]);
+  assert.ok(ended, 'the reads ended when their browsers left, not when their sites answered');
+  assert.ok(web.held.every(h => h.req.destroyed), 'nothing more is read of the four sites');
+  const next = call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://e.example/' } });
+  await waitFor(() => web.held.length === 5, 'room again: the next read is taken');
+  web.held[4].answer('Hello');
+  assert.deepEqual([(await next).status, (await next).body.text], [200, 'Hello']);
+  // A read that was answered is not ended by the close that follows its answer.
+  const res = fakeRes(), done = call(reader, 'POST', '/fetch', { email: 'ann@example.com', res, body: { url: 'http://f.example/' } });
+  await waitFor(() => web.held.length === 6, 'one more read');
+  web.held[5].answer('Fine'); const r = await done; res.end(''); res.emit('close');
+  assert.deepEqual([r.status, r.body.text], [200, 'Fine']);
+});
+
+// One person can never take every place: they read at most one page fewer than the server does at once, so that the
+// links of everyone else are still read. Refused so, the read is no one of their 60 a minute either.
+test('POST /fetch: one person reads at most three of the four pages at once', async () => {
+  const web = heldWeb(), asked = [];
+  const reader = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: email => { asked.push(email); return true; } });
+  const ask = (email, n) => call(reader, 'POST', '/fetch', { email, body: { url: `http://site-${n}.example/` } });
+  const mine = [1, 2, 3].map(n => ask('ann@example.com', n));
+  await waitFor(() => web.held.length === 3, 'three reads of one person');
+  const r = await ask('ann@example.com', 4);
+  assert.deepEqual([r.status, r.body], [429, { error: 'Sleutel is already reading 3 pages for you. Try again once one of them is read.' }]);
+  assert.equal(asked.length, 3, 'a refused read is not one of the person\'s 60 a minute');
+  const other = ask('bob@example.com', 5);
+  await waitFor(() => web.held.length === 4, 'another person\'s read is taken');
+  web.held[0].answer();
+  assert.equal((await mine[0]).status, 200);
+  const again = ask('ann@example.com', 6);
+  await waitFor(() => web.held.length === 5, 'a place of one\'s own once one of them was read');
+  web.held.slice(1).forEach(h => h.answer());
+  for (const x of await Promise.all([...mine.slice(1), other, again])) assert.equal(x.status, 200);
+  const one = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: () => true, maxAtOnce: 1 });
+  const solo = call(one, 'POST', '/fetch', { email: 'ann@example.com', body: { url: 'http://solo.example/' } });
+  await waitFor(() => web.held.length === 6, 'with one place at once, one person may still read one page');
+  web.held[5].answer(); assert.equal((await solo).status, 200);
 });

@@ -27,10 +27,13 @@ function inWords(e) {
 // lookup: finds the address of a name and refuses private ones. allowed(email): may this person read one more page?
 // timeoutMs: how long a site may stay silent. totalMs: how long reading one page may take in all, redirects included.
 // maxAtOnce: how many pages the whole server reads at once. A read holds its page (up to maxBytes, and a file its base64
-// as well) in the memory of the one process that serves everyone: four reads of 8 MB PDFs take about 92 MB.
+// as well) in the memory of the one process that serves everyone: four reads of 8 MB PDFs take about 92 MB. One person
+// reads at most one page fewer at once (at least one), so that nobody can take every place and leave the links of the
+// others unread.
 module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000, totalMs = 30000, maxAtOnce = 4 }) {
-  const MB = 1024 * 1024;
+  const MB = 1024 * 1024, maxEach = Math.max(1, maxAtOnce - 1);
   let reading = 0;      // the reads under way, on the whole server
+  const readingFor = new Map();      // email -> the reads under way for that person
   // One request; a redirect is given back, not followed. late: a signal that fires when the reading as a whole took too long.
   function getOnce(u, late) {
     return new Promise((resolve, reject) => {
@@ -79,12 +82,14 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
     });
   }
   // raw: the address as the user gave it. Gives { url, status, type, cut } with text or base64; fails with code 400
-  // for an address that is not read at all, and with the network's own error otherwise.
-  async function fetchPage(raw) {
+  // for an address that is not read at all, and with the network's own error otherwise. gone: a signal that fires when
+  // nobody waits for the page any more (the browser left): the reading ends then, as at its time limit.
+  async function fetchPage(raw, gone) {
     let u; try { u = new URL(raw); } catch { throw fail('That is not a web address.', 400); }
     // The silence limit of a request starts again with every byte, so a site that sends a little now and then
     // could keep a request busy without end: the whole reading gets one limit as well.
     const late = new AbortController(), timer = setTimeout(() => late.abort(), totalMs);
+    if (gone) { if (gone.aborted) late.abort(); else gone.addEventListener('abort', () => late.abort(), { once: true }); }
     try {
       for (let hop = 0; hop < 6; hop++) {
         if (!/^https?:$/.test(u.protocol)) throw fail('Only http and https pages can be read.', 400);
@@ -107,16 +112,24 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
   }
 
   const routes = [
-    // While maxAtOnce pages are being read, a read is refused at once: before the person's own limit is asked, so that it
-    // is not one of their 60 a minute. The count goes down whatever ended the read (an answer, an error, its time).
-    ['POST', '/fetch', async ({ email, body, reply }) => {
-      const b = await body();
+    // While maxAtOnce pages are being read, or maxEach for this person, a read is refused at once: before the person's own
+    // limit is asked, so that it is not one of their 60 a minute. A browser that leaves (the chat stopped, the tab closed)
+    // ends its read. The counts go down whatever ended the read (an answer, an error, its time, the browser leaving).
+    ['POST', '/fetch', async ({ email, body, reply, res }) => {
+      const b = await body(), who = String(email || '');
       if (reading >= maxAtOnce) return reply(429, { error: 'Many pages are being read on this server right now. Try again in a moment.' });
+      if ((readingFor.get(who) || 0) >= maxEach) return reply(429, { error: `Sleutel is already reading ${maxEach} page${maxEach === 1 ? '' : 's'} for you. Try again once ${maxEach === 1 ? 'it is' : 'one of them is'} read.` });
       if (!allowed(email)) return reply(429, { error: 'Too many pages read in a minute. Wait a moment.' });
-      reading++;
-      try { return reply(200, await fetchPage(String(b.url || ''))); }
+      const left = new AbortController(), leave = () => { if (!res.writableEnded) left.abort(); };
+      if (res && typeof res.on === 'function') res.on('close', leave);
+      reading++; readingFor.set(who, (readingFor.get(who) || 0) + 1);
+      try { return reply(200, await fetchPage(String(b.url || ''), left.signal)); }
       catch (e) { return reply(e.code === 400 ? 400 : e.code === 413 ? 413 : 502, { error: inWords(e) }); }
-      finally { reading--; }
+      finally {
+        reading--;
+        const n = readingFor.get(who) - 1; if (n > 0) readingFor.set(who, n); else readingFor.delete(who);
+        if (res && typeof res.off === 'function') res.off('close', leave);
+      }
     }],
   ];
   return { fetchPage, routes };
