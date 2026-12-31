@@ -27,6 +27,7 @@ const CMD_GROUPS = [
 // screen could not be used. The words start in lower case: screenSum gives the capital when they come first.
 // A step the reply ended while it still worked or waited (the page's question, the mask's Send, the device's question
 // before it had the job) did nothing there: its row says Not done (ui/steps.js reads the same words), and so does the line.
+// A batch the person skipped says Skipped, and one whose answer was lost on its way back that it may have used the screen.
 export const screenWorking = st => /^(?:Using|Wants to use) the screen of |^Waiting for your OK on /.test(st.label || '');
 const usedScreen = st => !!st.done && !st.error && !st.skipped && !st.stopped && !screenWorking(st);
 function screens(mine) {
@@ -34,6 +35,10 @@ function screens(mine) {
   const used = mine.filter(usedScreen).length, stopped = mine.filter(x => x.stopped).length, notDone = mine.length - used - stopped;
   const rest = `${used && stopped ? `, ${plural(stopped, 'action')} stopped` : ''}${notDone ? `, ${plural(notDone, 'action')} not done` : ''}`;
   if (used) return `used ${on} ${used === 1 ? 'once' : `${used} times`}${rest}`;
+  // None used: a batch the person skipped at the page's question (sandbox/tool.js marks its first step skipped) says so,
+  // for every action of it; one whose answer was lost on its way back (its steps are stopped and lost) may have been done.
+  if (!stopped && mine.some(x => x.skipped)) return `skipped ${plural(mine.length, 'action')} on ${on}`;
+  if (stopped && mine.every(x => !x.stopped || x.lost)) return `may have used ${on}${rest}`;
   return stopped ? `stopped on ${on}${rest}` : `could not use ${on}`;
 }
 const screenSum = (mine, all) => all.some(x => x.t === 'cmd') ? '' : (s => s[0].toUpperCase() + s.slice(1))(screens(mine));
