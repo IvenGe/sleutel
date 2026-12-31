@@ -439,8 +439,9 @@ meets a reason when one of its patterns for the command's shell family (`posix` 
 `powershell`; `cmd`), or for the family of a shell the command starts (bash, sh, zsh, dash, ksh, mksh, fish, csh,
 tcsh, ash or wsl; powershell or pwsh; cmd with /c, /k or /r after at most eight other switches), matches anywhere in
 it. The question says `Sleutel asks although you allowed commands, because this command <text>.` It is a help, not a
-guarantee, and only adds questions. So that a long command is read at once, a pattern reads at most eight options in a
-row and at most 16 words of the rest of a line after a program's name. The patterns read the command with each
+guarantee, and only adds questions. So that a long command is read at once, a pattern reads at most 32 words of the
+rest of a line after a program's name, and at most eight options in a row where an option could hold the start of what
+it looks for. The patterns read the command with each
 carriage return, vertical tab and Unicode space but the plain one (U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
 U+2029, U+202F, U+205F, U+3000, U+FEFF) as a plain space, the long s (U+017F) as s and the Kelvin sign (U+212A) as k:
 RE2, Java and JavaScript then read `\s`, `^`, `$` and the flag `i` alike, so the page and every client ask about the

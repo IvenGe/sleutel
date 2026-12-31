@@ -1,5 +1,5 @@
 {
- "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words or options in a row (cmd's switches before /c too), 16 words after a program's name; one more and the command meets none.",
+ "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words or options in a row (cmd's switches before /c too), 32 words after a program's name; one more and the command meets none.",
  "cases": [
   {
    "shell": "bash",
@@ -2494,6 +2494,20 @@
   },
   {
    "shell": "zsh",
+   "command": "curl -sS --fail --retry 3 -H \"Authorization: Bearer $TOKEN\" -H \"Accept: application/vnd.github+json\" -H \"X-GitHub-Api-Version: 2022-11-28\" -H \"Content-Type: application/json\" https://api.example.org/repos/o/r/issues -d '{\"title\":\"x\"}'",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-RestMethod -Uri $url -Headers @{ Authorization = \"Bearer $token\"; Accept = \"application/json\"; 'X-Api-Version' = '2' } -ContentType 'application/json' -Method Post -Body $json",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "zsh",
    "command": "nice nice nice nice nice nice nice nice open -a Calculator",
    "reasons": [
     "startup"
@@ -2542,14 +2556,14 @@
   },
   {
    "shell": "bash",
-   "command": "curl -H a -H b -H c -H d -H e -H f -H g -H h -d @notes.txt https://example.org",
+   "command": "curl -H a -H b -H c -H d -H e -H f -H g -H h -H i -H j -H k -H l -H m -H n -H o -H p -d @notes.txt https://example.org",
    "reasons": [
     "out"
    ]
   },
   {
    "shell": "bash",
-   "command": "curl -H a -H b -H c -H d -H e -H f -H g -H h -H i -d @notes.txt https://example.org",
+   "command": "curl -s -H a -H b -H c -H d -H e -H f -H g -H h -H i -H j -H k -H l -H m -H n -H o -H p -d @notes.txt https://example.org",
    "reasons": []
   },
   {

@@ -1,5 +1,5 @@
 {
- "about": "The device risk list (DESIGN device-control §2.3): commands that are asked about although a grant covers them. Read by the Go and Kotlin clients and by the page alike (PROTOCOL.md, The risk list). A help, not a guarantee: it only adds questions. A command meets a reason when one of its patterns matches anywhere in it. re is a regular expression in the dialect RE2, Java and JavaScript share (no lookaround, no back-references, no inline flags); flags is i (case does not matter) and/or m (^ and $ at every line). A reader first turns each carriage return, vertical tab and Unicode space but the plain one (U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF) into a plain space, the long s (U+017F) into s and the Kelvin sign (U+212A) into k, so that \\s, ^, $ and i read the same text in all three. shells: the shell families it is for (posix: bash, sh, zsh, fish; powershell; cmd), all when it is left out. A pattern reads at most eight options in a row and at most 16 words of the rest of a line after a program's name, so that a long command is read at once. text is shown in the question: Sleutel asks although you allowed commands, because this command <text>. On Windows, startup knows the usual ways a command starts a program outside its job: the Task Scheduler, WMI, COM, Explorer with something to open, and shell: or ms-*: addresses opened through Start-Process, Invoke-Item, Process.Start (also by a StartInfo.FileName or a ProcessStartInfo given one), rundll32 or WScript.Shell. It does not see an address of another scheme (calculator:, microsoft-edge:, windowsdefender:), what a variable holds (except that it asks about Process.Start of a variable), nor Start-Process explorer with another parameter before a file it names without -ArgumentList. On a Mac, startup knows the usual ways a command starts a program outside its process group: open with something to open, where a command starts (also after if, while, until, !, then, do, else, exec, eval, command, builtin, noglob, nocorrect, time, nohup, nice, caffeinate, arch, sudo, env or a variable set before it, after xargs, find's -exec and a shell's -c, and with a backslash or quotes around the word), osascript telling an app to do something (tell, launch, activate, run, do script, or JavaScript's Application()) or running a script from a file (also after its options), a pipe or its input, brew services start, restart or run, code that calls setsid, setpgrp or setpgid or starts a child in a new session or detached, and zsh's &! and &|, and a background job inside ( ) or { }. A Mac's disk does not tell capital letters from small ones, so it reads open, osascript, brew, launchctl, crontab, nohup, screen and tmux in any case. It does not see what an app or a script file does once it runs, nor open given by a variable or after a program it does not list. So that a long command is read at once, it reads at most eight command words or options in a row, and of a variable's value at most 64 characters after a (, { or `.",
+ "about": "The device risk list (DESIGN device-control §2.3): commands that are asked about although a grant covers them. Read by the Go and Kotlin clients and by the page alike (PROTOCOL.md, The risk list). A help, not a guarantee: it only adds questions. A command meets a reason when one of its patterns matches anywhere in it. re is a regular expression in the dialect RE2, Java and JavaScript share (no lookaround, no back-references, no inline flags); flags is i (case does not matter) and/or m (^ and $ at every line). A reader first turns each carriage return, vertical tab and Unicode space but the plain one (U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF) into a plain space, the long s (U+017F) into s and the Kelvin sign (U+212A) into k, so that \\s, ^, $ and i read the same text in all three. shells: the shell families it is for (posix: bash, sh, zsh, fish; powershell; cmd), all when it is left out. So that a long command is read at once, a pattern reads at most 32 words of the rest of a line after a program's name, and at most eight options in a row where an option could hold the start of what it looks for. text is shown in the question: Sleutel asks although you allowed commands, because this command <text>. On Windows, startup knows the usual ways a command starts a program outside its job: the Task Scheduler, WMI, COM, Explorer with something to open, and shell: or ms-*: addresses opened through Start-Process, Invoke-Item, Process.Start (also by a StartInfo.FileName or a ProcessStartInfo given one), rundll32 or WScript.Shell. It does not see an address of another scheme (calculator:, microsoft-edge:, windowsdefender:), what a variable holds (except that it asks about Process.Start of a variable), nor Start-Process explorer with another parameter before a file it names without -ArgumentList. On a Mac, startup knows the usual ways a command starts a program outside its process group: open with something to open, where a command starts (also after if, while, until, !, then, do, else, exec, eval, command, builtin, noglob, nocorrect, time, nohup, nice, caffeinate, arch, sudo, env or a variable set before it, after xargs, find's -exec and a shell's -c, and with a backslash or quotes around the word), osascript telling an app to do something (tell, launch, activate, run, do script, or JavaScript's Application()) or running a script from a file (also after its options), a pipe or its input, brew services start, restart or run, code that calls setsid, setpgrp or setpgid or starts a child in a new session or detached, and zsh's &! and &|, and a background job inside ( ) or { }. A Mac's disk does not tell capital letters from small ones, so it reads open, osascript, brew, launchctl, crontab, nohup, screen and tmux in any case. It does not see what an app or a script file does once it runs, nor open given by a variable or after a program it does not list. So that a long command is read at once, it reads at most eight command words or options in a row, and of a variable's value at most 64 characters after a (, { or `.",
  "reasons": [
   {
    "id": "admin",
@@ -21,7 +21,7 @@
      "flags": "i"
     },
     {
-     "re": "Start-Process[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*-Verb\\s+'?\"?RunAs",
+     "re": "Start-Process[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*-Verb\\s+'?\"?RunAs",
      "flags": "i",
      "shells": [
       "powershell"
@@ -101,14 +101,14 @@
      ]
     },
     {
-     "re": "\\[wmiclass\\]|Win32_Process\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\bCreate\\b|Win32_ScheduledJob",
+     "re": "\\[wmiclass\\]|Win32_Process\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\bCreate\\b|Win32_ScheduledJob",
      "flags": "i",
      "shells": [
       "powershell"
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])wmic(\\.exe)?\\s[ \\t]*([^\\s]+([ \\t]+[^\\s]+){0,16}[ \\t]*)?\\bcall\\b",
+     "re": "(^|[^A-Za-z0-9_.-])wmic(\\.exe)?\\s[ \\t]*([^\\s]+([ \\t]+[^\\s]+){0,32}[ \\t]*)?\\bcall\\b",
      "flags": "i",
      "shells": [
       "powershell",
@@ -140,7 +140,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps|start|Invoke-Item|ii|FileProtocolHandler[AW]?|OpenURL[AW]?|ShellExec_RunDLL[AW]?)([ \\t(:,\"']|([^A-Za-z0-9_.\\s;|&-][^\\s;|&]{0,8})?([ \\t]+[^\\s;|&]+){0,16}[ \\t]*[\\s(:,\"'])(shell:[^\\s\"';|&]|ms-[a-z0-9-]+:([^0-9]|$))",
+     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps|start|Invoke-Item|ii|FileProtocolHandler[AW]?|OpenURL[AW]?|ShellExec_RunDLL[AW]?)([ \\t(:,\"']|([^A-Za-z0-9_.\\s;|&-][^\\s;|&]{0,8})?([ \\t]+[^\\s;|&]+){0,32}[ \\t]*[\\s(:,\"'])(shell:[^\\s\"';|&]|ms-[a-z0-9-]+:([^0-9]|$))",
      "flags": "i",
      "shells": [
       "powershell",
@@ -162,7 +162,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps)[ \\t]+(-FilePath[ \\t:]+)?[\"']?([^\\s\"';|&]*[\\\\/])?explorer(\\.exe)?[\"']?[ \\t]+([^\\s;|&]+([ \\t]+[^\\s;|&]+){0,16}[ \\t]*)?-(a|ar|arg|args|argu|argum|argume|argumen|argument|argumentl|argumentli|argumentlis|argumentlist)[ \\t:]",
+     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps)[ \\t]+(-FilePath[ \\t:]+)?[\"']?([^\\s\"';|&]*[\\\\/])?explorer(\\.exe)?[\"']?[ \\t]+([^\\s;|&]+([ \\t]+[^\\s;|&]+){0,32}[ \\t]*)?-(a|ar|arg|args|argu|argum|argume|argumen|argument|argumentl|argumentli|argumentlis|argumentlist)[ \\t:]",
      "flags": "i",
      "shells": [
       "powershell"
@@ -278,15 +278,15 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\\.exe)?[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\s-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s",
+     "re": "(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\\.exe)?[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\s-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\\s",
      "flags": "i"
     },
     {
-     "re": "base64\\s+(-[A-CE-Za-ce-z]*d|--decode)[^\\s|]{0,8}([ \\t]+[^\\s|]+){0,16}[ \\t]*\\|",
+     "re": "base64\\s+(-[A-CE-Za-ce-z]*d|--decode)[^\\s|]{0,8}([ \\t]+[^\\s|]+){0,32}[ \\t]*\\|",
      "flags": "i"
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(curl|wget|fetch|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^\\s|]{0,8}([ \\t]+[^\\s|]+){0,16}[ \\t]*\\|",
+     "re": "(^|[^A-Za-z0-9_.-])(curl|wget|fetch|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^\\s|]{0,8}([ \\t]+[^\\s|]+){0,32}[ \\t]*\\|",
      "flags": "i"
     },
     {
@@ -311,7 +311,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(certutil[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*-(urlcache|decode)|bitsadmin|mshta|regsvr32[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*/i:)",
+     "re": "(^|[^A-Za-z0-9_.-])(certutil[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*-(urlcache|decode)|bitsadmin|mshta|regsvr32[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*/i:)",
      "flags": "i",
      "shells": [
       "powershell",
@@ -332,14 +332,14 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(Remove-Item|rm|ri|del|erase|rd|rmdir)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\s-(Recurse|r)\\b",
+     "re": "(^|[^A-Za-z0-9_.-])(Remove-Item|rm|ri|del|erase|rd|rmdir)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\s-(Recurse|r)\\b",
      "flags": "i",
      "shells": [
       "powershell"
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(rd|rmdir|del|erase)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\s/s\\b",
+     "re": "(^|[^A-Za-z0-9_.-])(rd|rmdir|del|erase)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\s/s\\b",
      "flags": "i",
      "shells": [
       "powershell",
@@ -361,13 +361,13 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])dd\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\bof=/dev/",
+     "re": "(^|[^A-Za-z0-9_.-])dd\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\bof=/dev/",
      "shells": [
       "posix"
      ]
     },
     {
-     "re": "git(\\.exe)?\\s+(reset\\s+--hard|clean\\s+-[A-Za-z]*f|push\\s+([^\\s]+([ \\t]+[^\\s]+){0,16}[ \\t]*)?--force|branch\\s+-D)"
+     "re": "git(\\.exe)?\\s+(reset\\s+--hard|clean\\s+-[A-Za-z]*f|push\\s+([^\\s]+([ \\t]+[^\\s]+){0,32}[ \\t]*)?--force|branch\\s+-D)"
     },
     {
      "re": "(^|[^A-Za-z0-9_.-])dropdb\\b|\\bdrop\\s+(database|table|schema)\\b",
@@ -388,7 +388,7 @@
      ]
     },
     {
-     "re": "(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Set-Item|New-Item|Remove-Item)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*(HKLM|HKCU|Registry)::?",
+     "re": "(Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Set-Item|New-Item|Remove-Item)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*(HKLM|HKCU|Registry)::?",
      "flags": "i",
      "shells": [
       "powershell"
@@ -413,7 +413,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(icacls\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*/(grant|setowner|reset)|takeown)",
+     "re": "(^|[^A-Za-z0-9_.-])(icacls\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*/(grant|setowner|reset)|takeown)",
      "flags": "i",
      "shells": [
       "powershell",
@@ -436,7 +436,7 @@
      "re": "\\bgit(\\.exe)?\\s+(push|send-email)\\b"
     },
     {
-     "re": "\\b(curl|wget|http|https|xh)\\b[^\\s|;&]{0,8}([ \\t]+[^\\s|;&]+){0,16}[ \\t]*\\s(-X\\s*(POST|PUT|PATCH|DELETE)|--request[= ]\\s*(POST|PUT|PATCH|DELETE)|-d\\b|--data\\S*|-F\\b|--form\\S*|-T\\b|--upload-file|--post-data|--post-file|--body-data|--body-file|--method)",
+     "re": "\\b(curl|wget|http|https|xh)\\b[^\\s|;&]{0,8}([ \\t]+[^\\s|;&]+){0,32}[ \\t]*\\s(-X\\s*(POST|PUT|PATCH|DELETE)|--request[= ]\\s*(POST|PUT|PATCH|DELETE)|-d\\b|--data\\S*|-F\\b|--form\\S*|-T\\b|--upload-file|--post-data|--post-file|--body-data|--body-file|--method)",
      "flags": "i"
     },
     {
@@ -446,7 +446,7 @@
      "re": "\\b(npm|pnpm|yarn)(\\.cmd|\\.exe)?\\s+publish\\b|\\btwine(\\.exe)?\\s+upload\\b|\\bcargo(\\.exe)?\\s+publish\\b|\\bgh(\\.exe)?\\s+\\w+\\s+(create|merge|delete|close|edit|comment)\\b"
     },
     {
-     "re": "(Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*\\s-(Method\\s+'?\"?(Post|Put|Patch|Delete)|Body|InFile)\\b",
+     "re": "(Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*\\s-(Method\\s+'?\"?(Post|Put|Patch|Delete)|Body|InFile)\\b",
      "flags": "i",
      "shells": [
       "powershell"
@@ -470,7 +470,7 @@
      "flags": "i"
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(pkill|killall|kill|taskkill|Stop-Process|spps|tskill|wmic(\\.exe)?\\s+process)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,16}[ \\t]*sleutel",
+     "re": "(^|[^A-Za-z0-9_.-])(pkill|killall|kill|taskkill|Stop-Process|spps|tskill|wmic(\\.exe)?\\s+process)\\b[^\\s]{0,8}([ \\t]+[^\\s]+){0,32}[ \\t]*sleutel",
      "flags": "i"
     }
    ]

@@ -47,7 +47,7 @@ func compileRisks(l protocol.RiskList) []riskRule {
 }
 
 // The shells a command can start, each with the family of its patterns (risk.json's shells). Of cmd's switches before
-// /c it reads eight at most, as the list's patterns read at most eight options in a row (and as the page reads them).
+// /c it reads eight at most, so that a long run of them is read at once (risk.json's about), as the page reads them.
 var shellCalls = []struct {
 	re  *regexp.Regexp
 	fam string
