@@ -860,4 +860,33 @@ test('a batch whose answer is cut off on its way may have been done: each step s
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
+
+// The connection between the browser and the server breaks while the answer of a batch comes back on /api/paired/wait
+// (a phone that changes networks): the device did the actions, the page got nothing. It knew the job, so every step says
+// the answer was lost and the actions may have been done, and the model is told to look first.
+test('a batch whose answer is lost when the connection to the server breaks may have been done: the rows, the line and the model say so', async t => {
+  let broke = 0;
+  const handler = async route => {
+    const r = await route.fetch(), text = await r.text();
+    if (text.startsWith('{"done"')) { broke++; return route.abort('connectionreset'); }
+    return route.fulfill({ response: r, body: text });
+  };
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = runningThen;
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'abc' })] }, { text: 'I will look first.' }]);
+  const from = sent().length, jobs = laptop.jobs.length;
+  await ask('click and type');
+  assert.equal(broke, 1);
+  assert.equal(laptop.jobs.length - jobs, 1, 'the device had the batch');
+  assert.deepEqual(await stepRows(), [{ label: 'Answer lost from “Laptop”', sub: 'at 5, 5' }, { label: 'Answer lost from “Laptop”', sub: '3 characters' }]);
+  assert.equal(await headLine(), 'May have used the screen of “Laptop”');
+  assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error])[0], [
+    'Sleutel did not get the answer of the device “Laptop” (the connection to the Sleutel server broke): these actions may have been done, in part or all, or not at all. Take a screenshot to see where things are before you do anything again.', true]);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

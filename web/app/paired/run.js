@@ -7,7 +7,8 @@ import { describe, LATER } from './actions.js';
 import { imageSize } from '../chat/vision.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
-// An answer whose body is no JSON: a Stop while it came in (inBody: the server had answered, so a job the device had
+// A request whose connection broke before any answer came (unreached: the page cannot tell whether the server had it),
+// and an answer whose body is no JSON: a Stop while it came in (inBody: the server had answered, so a job the device had
 // may well have run, a batch with its screenshots takes a while to come), one cut off on its way (cut: the server
 // answered 2xx, and its body broke off), or a page of nginx or Cloudflare in the place of the server's (notOurs).
 async function post(route, body, signal) {
@@ -15,7 +16,7 @@ async function post(route, body, signal) {
   try {
     res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
-  } catch (e) { if (signal && signal.aborted) throw aborted(); throw new Error('the Sleutel server could not be reached'); }
+  } catch (e) { if (signal && signal.aborted) throw aborted(); throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true }); }
   let j;
   try { j = await res.json(); } catch {
     if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
@@ -34,8 +35,10 @@ const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 
 // them. Stop (signal) ends the request, which the server takes as a cancel too, and says so with /stop as well, by the
 // job's id once the page knows it and always by the act's reference; it throws an AbortError then, with started: the
 // job had reached the device (it asked or ran), or the server's answer had begun to come. An answer cut off on its way,
-// or a page in the place of the server's answer once the page knew the job, throws with lost and started: the device
-// may have done the job, in part or all. Any other request that fails throws its words.
+// or, once the page knew the job, a page in the place of the server's answer or a connection that broke before the
+// answer came (a phone that changes networks during the wait), throws with lost and started: the device may have done
+// the job, in part or all. Any other request that fails throws its words (an act that got no answer at all: the page
+// never knew a job).
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
   const ref = refOf();
@@ -52,6 +55,7 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
       post('stop', { jobs: id ? [id] : [], refs: [ref] }).catch(() => {});
       e.started = state !== 'queued' || !!e.inBody;
     } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
+    else if (e.unreached && id) Object.assign(e, { lost: true, started: true, message: 'the connection to the Sleutel server broke' });
     throw e;
   }
 }

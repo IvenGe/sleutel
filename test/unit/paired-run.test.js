@@ -218,3 +218,29 @@ test('a Stop before the act was answered stops by the reference the act carried,
   assert.match(refs[1], REF);
   assert.notStrictEqual(refs[1], refs[0]);
 });
+
+// The connection breaks before any answer of /wait came (a reset, Wi-Fi that switches, the API that restarts without
+// nginx): the page knew the job, which the device may have had and run, so it may have been done, never "could not be
+// sent". An act that got no answer at all keeps its words: the page never knew a job.
+test('a /wait of a known job whose connection breaks before its answer may have been done: lost and started; an act that got no answer says the server could not be reached', async t => {
+  const { actOnDevice } = await load();
+  let breakAct = false;
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act' && breakAct) return res.destroy();
+    if (route === 'act') return json(res, { job: 'j-9', state: 'running' });
+    if (route === 'wait') return res.destroy();
+    json(res, { ok: true });
+  });
+  const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  const err = await go();
+  assert.ok(err, 'it rejects');
+  assert.notStrictEqual(err.name, 'AbortError');
+  assert.strictEqual(err.lost, true, `${err.name}: ${err.message}`);
+  assert.strictEqual(err.started, true);
+  assert.strictEqual(err.message, 'the connection to the Sleutel server broke');
+  assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait']);
+  breakAct = true;
+  const first = await go();
+  assert.strictEqual(first.message, 'the Sleutel server could not be reached');
+  assert.ok(!first.lost && !first.started, 'the page never knew a job');
+});

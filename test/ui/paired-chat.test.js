@@ -692,3 +692,31 @@ test('Skip and say why… under the question before a device command gives the m
   const [s] = await steps();
   assert.deepEqual([s.label, s.exit], ['Command not run on “Desk”', 'You chose not to run this command and wrote: “keep build, remove dist”']);
 });
+
+// The connection between the browser and the server breaks while the answer of /api/paired/wait comes back (a phone that
+// changes networks during the wait): the server had the request and the device ran the command, the page got nothing.
+// The page knew the job, so the step and the model say it may have run, never that it could not be sent; Retry warns.
+test('a command whose answer is lost when the connection to the server breaks may have run: the step, the line, the model and Retry say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  let broke = 0;
+  const handler = async route => {
+    const r = await route.fetch(), text = await r.text();
+    if (text.startsWith('{"done"')) { broke++; return route.abort('connectionreset'); }
+    return route.fulfill({ response: r, body: text });
+  };
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  await newChat([desk.id]);
+  const jobs = desk.jobs.length;
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(300); return { status: 'done', decision: 'once', output: { text: 'deleted\n', exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('rm -rf old')] }, { text: 'I will look first.' }]);
+  await ask('clean up');
+  assert.equal(broke, 1);
+  assert.equal(desk.jobs.length - jobs, 1, 'the device had the command');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (the connection to the Sleutel server broke): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
+});
