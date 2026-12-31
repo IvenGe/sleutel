@@ -536,6 +536,8 @@ export function keepChatBox(chat, e, box) {
 // online again, a minute later, or with the next stop of a private chat, for an hour at most: the server would keep the
 // sandbox with its files until its idle time. Any other answer is the last word. The page that goes sends a chat's stop
 // once (features/private.js leaves at beforeunload and again at pagehide): the second time nothing new of it is known.
+// Delete environment sends its stop this way too (sandbox/editor.js). sendStop resolves true when the server answered
+// 2xx, false when the stop is kept to be sent again, and null when the server refused it otherwise (or after an hour).
 const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) })
   .then(res => { if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status }); });
 const STOPS_LEFT = new Map();             // a stop that got no answer, as sent (JSON) -> how often it went
@@ -543,13 +545,14 @@ const LEFT_WITH_PAGE = new Set();         // the chats whose stop went as the pa
 let stopsTimer = 0;
 const STOP_TRIES = 60;                    // one a minute, for an hour
 const unanswered = err => !err || !err.status || err.status === 502 || err.status === 504;
-function sendStop(body, keepalive) {
+export function sendStop(body, keepalive) {
   const k = JSON.stringify(body);
-  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); }, err => {
+  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); return true; }, err => {
     const tries = (STOPS_LEFT.get(k) || 0) + 1;
-    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return; }
+    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return null; }
     STOPS_LEFT.set(k, tries);
     if (!stopsTimer) { stopsTimer = setTimeout(stopsAgain, 60000); addEventListener('online', stopsAgain); }
+    return false;
   });
 }
 function stopsAgain(keepalive = false) {

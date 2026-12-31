@@ -491,3 +491,38 @@ test('once another device deleted an environment, its open terminal, its row and
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors, []); });
+
+// IMPROVE2 note 9 (errors-3): Delete environment while the stop of its sandboxes cannot reach the server. The page says
+// that they could not be removed yet and sends the stop again when it reaches the server ('online', and every minute for
+// an hour, as the stops of a private chat). After the test of the page's errors: the stop that could not go is a failed
+// request in the console.
+test('Delete environment whose stop cannot reach the server says so, and the stop goes again once the server can be reached', { skip }, async () => {
+  const stops = [];
+  const onRequest = r => { if (new URL(r.url()).pathname === '/api/sandbox/stop') stops.push(r.postDataJSON()); };
+  const cut = r => r.abort('internetdisconnected');
+  await page.route('**/api/sandbox/stop', cut);
+  page.on('request', onRequest);
+  try {
+    await seed(GARDEN); await computer(); await edit('Garden');
+    await page.click('#edDelete'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await closed();
+    await toast(/^Environment deleted\. Its sandboxes on the server could not be removed yet; Sleutel tries again when it reaches the server\.$/);
+    assert.equal(await envNamed('Garden'), undefined);
+    assert.deepEqual(stops, [{ env: 'egarden', wipe: true }]);
+    // The server can be reached again: the stop goes with the browser's 'online'.
+    await page.unroute('**/api/sandbox/stop', cut);
+    const answered = page.waitForResponse(r => new URL(r.url()).pathname === '/api/sandbox/stop', { timeout: 2000 });
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    const res = await answered;
+    assert.equal(res.ok(), true);
+    assert.deepEqual(stops, [{ env: 'egarden', wipe: true }, { env: 'egarden', wipe: true }]);
+    // A delete whose stop reaches the server says what it said before.
+    await seed(GARDEN); await computer(); await edit('Garden');
+    await page.click('#edDelete'); await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await closed();
+    await toast(/^Environment deleted$/);
+    await sleep(1000);
+    assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), 'Environment deleted', 'no second toast');
+    assert.equal(stops.length, 3);
+  } finally { page.off('request', onRequest); await page.unroute('**/api/sandbox/stop', cut).catch(() => {}); await deleteGarden(); }
+});

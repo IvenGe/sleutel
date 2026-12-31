@@ -6,8 +6,9 @@ import { copyText } from '../files/save.js';
 import {
   cleanHost, envById, envName, envPkgs, envsChanged, exportEnv, freeEnvName, HOST_RULE, importEnv, PKG_EXAMPLE, PKG_KINDS, PKG_RULE, sbxEnvs, WORKDIR_RULE
 } from './envs.js';
-import { imageTitle, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { imageTitle, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { openTerminal } from './terminal.js';
+import { sendStop } from './tool.js';
 import { refreshPart } from '../ui/settings-pages.js';
 import { openEditor } from '../ui/editor.js';
 import { untilText } from '../paired/words.js';
@@ -95,11 +96,16 @@ export async function editEnv(e, preset, title, more) {
         close(); openTerminal(now());
       }],
     ] : null,
-    // Cancel at the question keeps the editor open, with what was typed in it.
+    // Cancel at the question keeps the editor open, with what was typed in it. The stop of its sandboxes that got no
+    // answer is sent again when the page reaches the server (sandbox/tool.js sendStop), and the toast says so.
     onDelete: e ? async () => {
       if (!(await confirmDialog(`Delete “${envName(now() || e)}”?`, 'Its sandboxes on the server are removed, with the files in its workspace. Chats that used it can no longer run commands until you pick another environment for them.', 'Delete environment'))) return false;
       S.sandbox.envs = sbxEnvs().filter(x => x.id !== e.id); if (S.sandbox.env === e.id) S.sandbox.env = '';
-      envsChanged(); sbxCall('stop', { env: e.id, wipe: true }).catch(() => {}).then(() => refreshPart('setSandbox'));      // the list again, without its sandboxes
+      envsChanged();
+      sendStop({ env: e.id, wipe: true }).then(done => {
+        if (done === false) toast('Environment deleted. Its sandboxes on the server could not be removed yet; Sleutel tries again when it reaches the server.');
+        refreshPart('setSandbox');                       // the list again, without its sandboxes
+      });
       toast('Environment deleted');
     } : null,
     onSave: v => {
