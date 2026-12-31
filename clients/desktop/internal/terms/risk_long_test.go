@@ -25,11 +25,14 @@ func TestTheRiskPatternsCompileAndReadALongCommandInLinearTime(t *testing.T) {
 			}
 		}
 	}
-	// The startup patterns of a Mac on a start inside a value or a run of command words.
+	// The startup patterns of a Mac on a start inside a value or a run of command words, and a pattern of each other
+	// kind on a run two of its parts share or on many starts that each read the rest of the line.
 	for _, c := range []struct{ name, head, unit, end string }{
 		{"a=( after (", "(", " a=(", ""}, {"a=` after `", "`", " a=`", ""}, {"nice -( after (", "(", " nice -(", ""},
 		{"find -exec nice", "", " -exec nice", ""}, {"osascript -s osascript", "osascript", " -s osascript", " -"},
-		{"a=( in one word", "(", "a=(", ""}, {"backticks before nohup", "FO", "`", "\n"},
+		{"a=( in one word", "(", "a=(", ""}, {"backticks before nohup", "FO", "`", "\n"}, {"rm -r options", "rm", " -r", " x"},
+		{"env a===", "| env a", "=", " x"}, {"git push and tabs", "git push ", "\t", "_"}, {"dd", "", " dd", ""},
+		{"curl -", "", " curl -", "|"}, {"ii in a word", "", "/ii", ""},
 	} {
 		read := func(n int) time.Duration {
 			command := c.head + strings.Repeat(c.unit, (n-len(c.head)-len(c.end))/len(c.unit)) + c.end

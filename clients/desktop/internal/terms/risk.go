@@ -46,14 +46,15 @@ func compileRisks(l protocol.RiskList) []riskRule {
 	return out
 }
 
-// The shells a command can start, each with the family of its patterns (risk.json's shells).
+// The shells a command can start, each with the family of its patterns (risk.json's shells). Of cmd's switches before
+// /c it reads eight at most, as the list's patterns read at most eight options in a row (and as the page reads them).
 var shellCalls = []struct {
 	re  *regexp.Regexp
 	fam string
 }{
 	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s`), "posix"},
 	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s`), "powershell"},
-	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(/\S+\s+)*/[ckr]\b`), "cmd"},
+	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(/\S+\s+){0,8}/[ckr]\b`), "cmd"},
 }
 
 // riskText is the text the patterns read (risk.json's about): a carriage return, a vertical tab and every Unicode space

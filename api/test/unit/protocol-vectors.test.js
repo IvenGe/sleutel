@@ -323,7 +323,7 @@ function verdictText(prefix, shell, ra, risk = read('risk.json')) {
 // The reasons of the device risk list (risk.json) that a command meets, in the list's order. A command that starts
 // another shell (bash -c, wsl, pwsh -c, powershell -Command, cmd /c) is read with that shell's patterns too.
 const SHELL_CALLS = [[/(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s/i, 'posix'], [/(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s/i, 'powershell'],
-  [/(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(\/\S+\s+)*\/[ckr]\b/i, 'cmd']];
+  [/(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(\/\S+\s+){0,8}\/[ckr]\b/i, 'cmd']];
 // Before its patterns, a command's carriage returns, vertical tabs and Unicode spaces but the plain one are read as plain
 // spaces, the long s as s and the Kelvin sign as k (risk.json's about), so that RE2, Java and JavaScript read it alike.
 const riskText = command => command.replace(/[\v\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g, ' ').replace(/\u017f/g, 's').replace(/\u212a/g, 'k');
