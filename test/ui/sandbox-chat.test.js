@@ -2424,6 +2424,78 @@ test('Skip and say why…: the note goes to the model with the skip and stays wi
   }
 });
 
+// What is typed in the field of Skip and say why… goes with either Skip: the plain Skip next to Run takes it too, so a
+// note is never dropped without a word. A note that holds a key Sleutel uses (or a saved password) asks first, as the
+// message box does ('Warn before sending a password in a message'): Cancel keeps the field and its text, and nothing
+// goes to the model or runs; Send anyway sends it. Escape puts the link back also from the field's own Skip, and once the
+// last question is answered the focus goes to the message box, not to the top of the page.
+test('Skip and say why…: the plain Skip takes the note, a key in the note asks first, Escape from the field\'s Skip, the focus after', { skip }, async () => {
+  const KEY = ['sk', 'test', 'openai', 'note', 'zq77'].join('-');
+  await ui.sl(async () => { const sl = window.__sl; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'always'; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
+  const at = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.getAttribute('aria-label') || a.textContent : ''; });
+  const field = () => question().getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true });
+  const opened = async () => { await button('Skip and say why…', question()).click(); await field().waitFor(); };
+  const asks = () => page.waitForSelector('#confirm[open]', { timeout: 5000 }).then(() => true, () => false);
+  try {
+    await ui.sl(() => document.getElementById('newChat').click());
+    const n = runs().length;
+    // The plain Skip with a note typed in the open field: the note goes with it.
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await opened();
+    await field().fill('keep the lock file');
+    await button('Skip', question()).click();
+    await ended();
+    assert.deepEqual(results(), ['The user looked at this command and chose not to run it, and wrote why or what to do instead: "keep the lock file". Go on as the user says.']);
+    let [s] = await steps();
+    assert.equal(s.exit, 'You chose not to run this command and wrote: “keep the lock file”');
+    // A key Sleutel uses in the note asks first; Cancel keeps the field and its text, and nothing goes out.
+    await ui.sl(k => { window.__sl.S.keys.openai = k; window.__sl.saveSettings(); }, KEY);
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await opened();
+    await field().fill(`log in with ${KEY} instead`);
+    const since = sent().length;
+    await field().press('Enter');
+    assert.equal(await asks(), true, 'a key in the note asks');
+    assert.equal(await page.locator('#cfTitle').innerText(), 'Send a key?');
+    await page.click('#cfNo');
+    await page.waitForFunction(() => !document.getElementById('confirm').open, null, { polling: 50 });
+    assert.equal(await field().inputValue(), `log in with ${KEY} instead`, 'the field keeps its text');
+    assert.equal(await question().count(), 1, 'the question still waits');
+    await sleep(300);
+    assert.equal(sent().length, since, 'nothing went to the model');
+    // The plain Skip asks as well; Send anyway sends the note.
+    await button('Skip', question()).click();
+    assert.equal(await asks(), true, 'the plain Skip asks too');
+    await page.click('#cfYes');
+    await ended();
+    assert.deepEqual(results(), [`The user looked at this command and chose not to run it, and wrote why or what to do instead: "log in with ${KEY} instead". Go on as the user says.`]);
+    await ui.sl(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); });
+    // Escape with the focus on the field's own Skip puts the link back, with the focus on it.
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await opened();
+    await page.keyboard.type('x');
+    await page.keyboard.press('Tab');
+    assert.equal(await at(), 'Skip with this note');
+    await page.keyboard.press('Escape');
+    assert.equal(await at(), 'Skip and say why…');
+    assert.equal(await field().count(), 0);
+    assert.equal(await question().count(), 1, 'still asks');
+    // Skip with a note by keyboard, as the last question of the reply: the focus goes to the message box.
+    await page.keyboard.press('Enter');
+    await field().waitFor();
+    await page.keyboard.type('later');
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.equal(await at(), 'input', 'the focus is in the message box');
+    assert.equal(runs().length, n, 'nothing ran');
+  } finally {
+    await ui.sl(() => { const S = window.__sl.S; delete S.keys.openai; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
 
 /* ---------------- a server without a sandbox ---------------- */

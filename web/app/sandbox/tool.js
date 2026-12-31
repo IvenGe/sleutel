@@ -5,7 +5,7 @@ import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { S } from '../core/settings.js';
-import { toast } from '../ui/toast.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { commandAsShown, hardToSee, uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
@@ -24,6 +24,7 @@ import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, screenOutco
 import { batchesOf, capText, clearingFor, clearingRefused, describe, fullText, isScreenCall, jobOf, LATER, normalize, outside, pastText, PICTURES_MAX, screenTool, SHOTS_MAX,
   SHOTS_UNCLEARED, showsScreen, TOOLSET, toolsetFor, toolsetRefused } from '../paired/actions.js';
 import { saveSettings } from '../core/save.js';
+import { secretIn } from '../core/passwords.js';
 import { pictureFits, seesPictures, smallerPicture } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, KEPT, untilText } from '../paired/words.js';
@@ -239,10 +240,13 @@ export function sandboxAskEl(st) {
     if (!u.answer) return;
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
     // Two computers can each ask at once: as this question goes, the focus goes on to the Run of one that still waits,
-    // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is.
-    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
+    // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is. When none
+    // waits, the focus goes to the message box on a computer (as after Allow and run: runAllowed), and on a phone nowhere,
+    // so that its keyboard stays down.
+    const had = w.contains(document.activeElement), next = had ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
     u.answer(v);
     if (next) next.querySelector('button').focus({ preventScroll: true });
+    else if (had && !isSmall()) $('input').focus({ preventScroll: true });
   };
   // Settings › Computer at the choice of when to ask (#sbxApprove of sandbox/settings.js, named here by its id: that
   // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
@@ -260,7 +264,8 @@ export function sandboxAskEl(st) {
   // With several computers in the reply, Run all is for the computer of this command only.
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
-  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), skipNoteEl(u, go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
+  const skip = skipWithNote(u, go('skip'));
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', skip), skipNoteEl(u, skip), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
   firstDrawn(u, [why, where, masked, many, hidden].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
@@ -268,7 +273,8 @@ export function sandboxAskEl(st) {
 // Skip and say why… after Skip (IMPROVE1 note 6): a click puts a field in its place for why the person skips the command,
 // or what to do instead, which goes to the model with the skip (skipAnswer). What is typed waits on the page's object of
 // the step (u.noteDraft, then u.note: never in S), so that a drawing anew keeps it, also with the focus (keepFocus).
-// Enter or the field's Skip skips with it; Escape puts the link back, with the focus; an empty note skips as Skip does.
+// Enter or the field's Skip skips with it (skip: skipWithNote); Escape, in the field or on its Skip, puts the link back,
+// with the focus; an empty note skips as Skip does.
 function skipNoteEl(u, skip) {
   const link = () => pbtn('Skip and say why…', e => {
     u.noteDraft = '';
@@ -277,22 +283,42 @@ function skipNoteEl(u, skip) {
     f.querySelector('input').focus();
   }, 'btn-link');
   const field = () => {
-    const w = el('span', 'skip-why'), inp = el('input', 'input'), go = () => { u.note = inp.value; skip(); };
+    const w = el('span', 'skip-why'), inp = u.noteField = el('input', 'input');
     Object.assign(inp, { type: 'text', maxLength: 300, autocomplete: 'off', placeholder: 'What should Sleutel do instead?', value: u.noteDraft || '' });
     inp.setAttribute('aria-label', 'Why you skip this command, or what to do instead');
     inp.addEventListener('focus', () => { const n = inp.value.length; inp.setSelectionRange(n, n); }, { once: true });
     inp.addEventListener('input', () => { u.noteDraft = inp.value; });
-    inp.addEventListener('keydown', e => {
-      if (e.isComposing) return;
-      if (e.key === 'Enter') { e.preventDefault(); go(); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); delete u.noteDraft; const l = link(); w.replaceWith(l); l.focus(); }
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); skip(); } });
+    w.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault(); e.stopPropagation();
+      delete u.noteDraft; delete u.noteField;
+      const l = link(); w.replaceWith(l); l.focus();
     });
-    const b = pbtn('Skip', go);
+    const b = pbtn('Skip', skip);
     b.setAttribute('aria-label', 'Skip with this note');
     w.append(inp, b);
     return w;
   };
   return 'noteDraft' in u ? field() : link();
+}
+// Either Skip of the question (the plain one next to Run too) takes what the open field of Skip and say why… holds, so a
+// note is never dropped without a word. One that holds a saved password or a key Sleutel uses asks first, as the message
+// box does (chat/send.js mayGoOut, with the same setting: Settings › Passwords & keys, 'Warn before sending a password in
+// a message'): Cancel keeps the question, the field and what is in it, with the focus there; nothing goes out.
+function skipWithNote(u, skip) {
+  return async () => {
+    if (!u.answer) return;
+    const text = 'noteDraft' in u ? String(u.noteDraft || '') : '';
+    const what = !!text.trim() && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
+    if (what && !await confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
+      `This note holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to the AI service with the skip.`, 'Send anyway', { danger: true })) {
+      if (u.noteField && u.noteField.isConnected) u.noteField.focus({ preventScroll: true });
+      return;
+    }
+    if (!u.answer) return;
+    u.note = text; skip();
+  };
 }
 // The page's question before the actions of a turn on the screen of a paired device (design device-control 2.5, 2.6),
 // under the first of their steps: why it asks, each action as the device will do it, and Run, Skip, Run all and When to
@@ -1033,7 +1059,7 @@ const SKIPPED = 'The user looked at this command and chose not to run it. Do not
 const NOTE_WORDS = { reading: 'your local model looks for names in your note', done: 'Looked for names in your note' };
 async function skipAnswer(chat, prov, msg, st, signal, queue) {
   const u = uiOf(st), note = String(u.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  delete u.note; delete u.noteDraft;
+  delete u.note; delete u.noteDraft; delete u.noteField;
   Object.assign(st, { skipped: true, done: true, ...(note ? { skipNote: note } : {}) }); queue();
   if (!note) return SKIPPED;
   const sent = await maskOutput(chat, prov, msg, st, signal, queue, NOTE_WORDS)(note);
