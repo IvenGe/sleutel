@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // A run of the client, the same on Linux and Windows (DESIGN device-control §1.2, §1.8): the first start's screens,
 // the agent, the Terms page, the stop key, the tray and its menu, the socket for a second start and the command line,
@@ -65,10 +65,10 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	// The first-run screen, before anything else (§1.2). Where the client can show no window at all, its text goes to
 	// the terminal, and the screen comes at the first start that can show it.
 	if plan.firstRun && d.windows == "none" {
-		title, lines := agent.FirstRun()
+		title, lines := agent.FirstRunWith(stopKeyName)
 		fmt.Fprintln(os.Stderr, title+"\n"+strings.Join(lines, "\n"))
 	} else if plan.firstRun {
-		title, lines := agent.FirstRun()
+		title, lines := agent.FirstRunWith(stopKeyName)
 		if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: lines, Yes: "Go on", No: "Quit"}) {
 			return errors.New("Sleutel client was not started: Quit was chosen, or nobody answered its first window.")
 		}
@@ -96,7 +96,8 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	}
 	c.desktopFiles(c.a.State().Terms.Settings.StartAtSignIn)
 	c.page = localui.New(c.a, c.asker, localui.Actions{Pair: c.pairFromPage, PairingLine: c.pairingLine, Unpair: c.unpair, Remove: c.removeNow,
-		Rotate: c.rotate, Notes: c.notes()})
+		Rotate: c.rotate, Notes: c.notes(), StopKey: stopKeyName})
+	c.page.Do.Grants, c.page.Do.Grant = c.grants()
 	if err := c.page.Listen(); err != nil {
 		return err
 	}
@@ -104,7 +105,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	if d.stopKey != nil {
 		if err := d.stopKey(c.a.StopKey); err != nil {
 			c.stopKeyOK = err
-			c.notify.Notify("The stop key Ctrl+Alt+Shift+Esc is taken by another program, so it does not stop Sleutel here. Stop Sleutel in the tray menu instead.")
+			c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in " + menuName + " instead.")
 		}
 	}
 	var tr trayLine
@@ -180,13 +181,13 @@ func (c *core) notes() []string {
 	case "terminal":
 		out = append(out, "This computer has no window the client can draw, so its questions are asked in the terminal it runs in.")
 	case "none":
-		out = append(out, "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server.")
+		out = append(out, noWindowsText)
 	}
 	if c.noTray {
 		out = append(out, noTrayText)
 	}
 	if c.stopKeyOK != nil {
-		out = append(out, "Another program holds Ctrl+Alt+Shift+Esc, so the stop key does not work here; stop Sleutel in the tray menu.")
+		out = append(out, "Another program holds "+stopKeyName+", so the stop key does not work here; stop Sleutel in "+menuName+".")
 	}
 	if t := store.KeyringText(c.st.Keyring); t != "" {
 		out = append(out, t)

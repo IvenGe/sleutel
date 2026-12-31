@@ -58,6 +58,10 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 		a.refuse(ctx, j, d.Reason)
 		return
 	}
+	if words := permitWords(a.Screen.Src); words != "" { // the system does not let the client see the screen
+		a.refuseWords(ctx, j, "refused-by-os", words)
+		return
+	}
 	via, asked := d.Via, d.Result == terms.Asks
 	settings := a.State().Terms.Settings
 	if asked && a.inTakeoverPause() { // the person took over a moment ago: no question pops up while they work (§1.8)

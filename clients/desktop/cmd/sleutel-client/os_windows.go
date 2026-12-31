@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +14,12 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"sleutel/client/internal/agent"
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
+	"sleutel/client/internal/ui/localui"
 )
 
 const osName = "windows"
@@ -114,6 +117,9 @@ func isTerminal() bool { return false }
 // noTrayText says why no tray icon shows.
 const noTrayText = "Windows did not show the Sleutel icon in the tray, so the client is only visible while it acts."
 
+// noWindowsText says why every question is a No.
+const noWindowsText = "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server."
+
 // osNotes are the Terms page's lines of this system.
 func (c *core) osNotes() []string {
 	exe, _ := os.Executable()
@@ -122,3 +128,17 @@ func (c *core) osNotes() []string {
 	}
 	return nil
 }
+
+// stopKeyName is the stop key as this system's keyboards name it.
+const stopKeyName = "Ctrl+Alt+Shift+Esc"
+
+// grants are the system's own grants the Terms page offers to have asked: this system has none the client asks for.
+func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
+	return nil, nil
+}
+
+// osWire hands the runner what only some systems' runners tell; Windows has nothing more.
+func (c *core) osWire() {}
+
+// menuName is the menu the client's icon opens on this system, where Stop and Resume are.
+const menuName = agent.TrayMenu

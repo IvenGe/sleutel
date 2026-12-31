@@ -37,7 +37,7 @@ const pageHTML = `<!DOCTYPE html>
 <h2>Private screen</h2>
 <label class="check"><input id="hide" type="checkbox"> Hide what looks like private keys and tokens in command output</label>
 <p class="sub">A command can read everything you can read. These filters catch common key formats, not everything. Keep “Ask every time” on for commands if this computer holds secrets.</p>
-<p>Stop key <b>Ctrl+Alt+Shift+Esc</b></p>
+<p>Stop key <b id="stopkey">Ctrl+Alt+Shift+Esc</b></p>
 <label class="check"><input id="signin" type="checkbox"> Start the client when I sign in</label>
 <label class="check"><input id="connected" type="checkbox"> Stay connected to Sleutel</label>
 <button id="save">Save changes</button>
@@ -47,6 +47,7 @@ const pageHTML = `<!DOCTYPE html>
 <p id="left-line" hidden><span id="left-text"></span> <button id="end-left">End them</button></p>
 <p><button id="rotate">Make a new key</button> <button id="unpair" class="danger">Unpair this computer…</button> <button id="remove" class="danger">Unpair and remove…</button></p>
 </section>
+<section id="grants"></section>
 <section id="notes"></section>
 <section>
 <h2>What Sleutel did</h2>
@@ -137,6 +138,13 @@ function draw(v) {
   $('signin').checked = !!s.startAtSignIn; $('connected').checked = !!s.stayConnected; $('typedout').checked = !!s.leaveTypedOut; $('logdays').value = s.logDays;
   $('paused').checked = !!v.terms.terms.paused;
   $('left-line').hidden = !v.left; $('left-text').textContent = v.left === 1 ? '1 program from Sleutel commands is still running.' : v.left + ' programs from Sleutel commands are still running.';
+  $('stopkey').textContent = v.stopKey || 'Ctrl+Alt+Shift+Esc';
+  const grants = $('grants'); grants.textContent = '';
+  for (const g of v.grants || []) {
+    const p = document.createElement('p'); p.textContent = g.text + ' ';
+    const b = document.createElement('button'); b.textContent = g.button; b.addEventListener('click', () => call('/api/grant', { id: g.id }));
+    p.append(b); grants.append(p);
+  }
   const notes = $('notes'); notes.textContent = '';
   for (const n of v.notes || []) { const p = document.createElement('p'); p.className = 'sub'; p.textContent = n; notes.append(p); }
   const log = $('log'); log.textContent = '';

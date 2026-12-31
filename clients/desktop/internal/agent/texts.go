@@ -11,17 +11,32 @@ const (
 	RootText      = "Sleutel client does not run as administrator (or root), because every command it runs would then have those rights. Start it as yourself."
 	RestartText   = "Sleutel client ended while a command was running, so it started paused. Resume it if that was you."
 	UnpairedText  = "This computer was unpaired from Sleutel. Pair it again to use it."
-	StopText      = "Sleutel stopped and is paused on this computer. Resume it in the tray menu."
+	StopText      = "Sleutel stopped and is paused on this computer. Resume it in " + TrayMenu + "."
 	NotPairedText = "This computer is not paired with a Sleutel. In Sleutel: Settings › Computer › Paired devices › Pair a device…, then run: sleutel-client pair <the pairing link> --name <a name for this computer>"
 )
 
+// The menu the client's icon opens, as the person at this computer knows it (§1.8): a Mac has a menu-bar icon, no tray.
+const (
+	TrayMenu    = "the tray menu"
+	MenuBarMenu = "its menu in the menu bar"
+)
+
+// StopTextIn is the stop key's notification, naming the menu where Resume is.
+func StopTextIn(menu string) string {
+	return "Sleutel stopped and is paused on this computer. Resume it in " + menu + "."
+}
+
 // FirstRun is the client's first-run screen (§1.2).
-func FirstRun() (title string, lines []string) {
+func FirstRun() (title string, lines []string) { return FirstRunWith("Ctrl+Alt+Shift+Esc") }
+
+// FirstRunWith is the first-run screen with the stop key as this computer's keyboard names it: Control+Option+Shift+Esc
+// on a Mac (§1.8).
+func FirstRunWith(stopKey string) (title string, lines []string) {
 	return "Sleutel client", []string{
 		"This program lets your own Sleutel use this computer, but only as you allow here:",
 		"  · run commands, see the screen, use the mouse and keyboard, or read and write chosen folders;",
 		"  · each of these is off until you turn it on, and you can choose to be asked every time;",
-		"  · a frame shows while Sleutel uses the screen, and Ctrl+Alt+Shift+Esc stops it at once;",
+		"  · a frame shows while Sleutel uses the screen, and " + stopKey + " stops it at once;",
 		"  · everything it does is written in a log that stays on this computer.",
 		"A command that Sleutel runs can do anything you can do. Allow commands only where you would let someone type at this computer.",
 	}

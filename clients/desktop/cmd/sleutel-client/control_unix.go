@@ -1,7 +1,7 @@
-//go:build linux
+//go:build linux || darwin
 
-// The socket of the Linux client: a Unix socket made with no access for others (umask 0177), whose other end must be
-// this user (SO_PEERCRED).
+// The socket of the Linux and Mac clients: a Unix socket made with no access for others (umask 0177), whose other end
+// must be this user (peerUID: SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS).
 package main
 
 import (
@@ -55,8 +55,8 @@ func sameUser(c *net.UnixConn) bool {
 	}
 	ok := false
 	raw.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-		ok = err == nil && int(cred.Uid) == os.Getuid()
+		uid, err := peerUID(int(fd))
+		ok = err == nil && uid == os.Getuid()
 	})
 	return ok
 }

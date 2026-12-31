@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // What the client shows and uses on this computer, the same on Linux and Windows (DESIGN device-control §1.8, §6.1):
 // each system fills a desk of its own (desk.go on Linux, desk_windows.go on Windows), and the rest of the client reads

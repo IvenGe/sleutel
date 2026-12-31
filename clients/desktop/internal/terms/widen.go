@@ -46,8 +46,13 @@ type Activity struct {
 
 var (
 	ErrWidenInWindow = errors.New("Widen the terms in the client's window.")
-	ErrBusy          = errors.New("Wait until Sleutel is done here (or stop it with Ctrl+Alt+Shift+Esc), then change this.")
+	ErrBusy          = errors.New(BusyText(stopKey))
 )
+
+// BusyText is why a widening waits while Sleutel is busy here, with the stop key as this computer's keyboard names it.
+func BusyText(stopKey string) string {
+	return "Wait until Sleutel is done here (or stop it with " + stopKey + "), then change this."
+}
 
 // QuietMs is how long after a job the window does not widen.
 const QuietMs = 30e3

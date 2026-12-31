@@ -63,6 +63,18 @@ func (s *fakeSecrets) SearchItems(attrs map[string]string) ([]dbus.ObjectPath, [
 
 func (s *fakeSecrets) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error) { return login, nil }
 
+// stored is a copy of the items' attributes, read under the lock: the bus's handlers write the items on their own
+// goroutine, and a reply on the bus is no ordering the race detector sees.
+func (s *fakeSecrets) stored() []map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []map[string]string
+	for _, it := range s.items {
+		out = append(out, it.attrs)
+	}
+	return out
+}
+
 type fakeCollection struct{ s *fakeSecrets }
 
 func (c fakeCollection) CreateItem(props map[string]dbus.Variant, sec secret, replace bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
@@ -148,12 +160,13 @@ func TestTheSecretServiceKeepsTheKeyWhenThereIsOne(t *testing.T) {
 	if b, err := kr.Get("device-key"); err != nil || string(b) != "the new key" {
 		t.Fatalf("%q %v", b, err)
 	}
-	if len(fake.items) != 1 {
-		t.Errorf("one item, replaced: %d", len(fake.items))
+	items := fake.stored()
+	if len(items) != 1 {
+		t.Errorf("one item, replaced: %d", len(items))
 	}
-	for _, it := range fake.items {
-		if it.attrs["application"] != "io.github.ivenge.sleutel" || it.attrs["name"] != "device-key" {
-			t.Errorf("%v", it.attrs)
+	for _, attrs := range items {
+		if attrs["application"] != "io.github.ivenge.sleutel" || attrs["name"] != "device-key" {
+			t.Errorf("%v", attrs)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(p.Config, "key.pem")); !os.IsNotExist(err) {
@@ -162,7 +175,7 @@ func TestTheSecretServiceKeepsTheKeyWhenThereIsOne(t *testing.T) {
 	if err := kr.Delete("device-key"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kr.Get("device-key"); err == nil || len(fake.items) != 0 {
+	if _, err := kr.Get("device-key"); err == nil || len(fake.stored()) != 0 {
 		t.Error("deleted from the keyring")
 	}
 }

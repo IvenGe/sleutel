@@ -5,12 +5,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 
+	"sleutel/client/internal/agent"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui/fallback"
+	"sleutel/client/internal/ui/localui"
 	"sleutel/client/internal/ui/tray"
 )
 
@@ -56,6 +59,9 @@ func isTerminal() bool { return fallback.IsTerminal(os.Stdin) }
 // noTrayText says why no tray icon shows.
 var noTrayText = tray.ErrNoTray.Error()
 
+// noWindowsText says why every question is a No.
+const noWindowsText = "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server."
+
 // osNotes are the Terms page's lines of this system.
 func (c *core) osNotes() []string { return nil }
 
@@ -66,3 +72,17 @@ func (c *core) installSelf(exe string) error {
 
 // startInstalled is the Windows client's.
 func startInstalled(p store.Paths) error { return errors.New("not on this system") }
+
+// stopKeyName is the stop key as this system's keyboards name it.
+const stopKeyName = "Ctrl+Alt+Shift+Esc"
+
+// grants are the system's own grants the Terms page offers to have asked: this system has none the client asks for.
+func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
+	return nil, nil
+}
+
+// osWire hands the runner what only some systems' runners tell; Linux has nothing more.
+func (c *core) osWire() {}
+
+// menuName is the menu the client's icon opens on this system, where Stop and Resume are.
+const menuName = agent.TrayMenu

@@ -49,6 +49,20 @@ type Actions struct {
 	// PairingLine is what a pairing under way says now: asking, the check code, paired, or why it failed.
 	PairingLine func() string
 	Notes       []string // the lines of this computer: the desktop, the keyring, the tray
+	// Grants are the system's own grants this computer is missing (macOS: Screen & System Audio Recording,
+	// Accessibility), each with a button; Grant has the system ask the person for one and opens its settings. The page
+	// grants nothing itself: the system asks the person. Nil on a system without such grants.
+	Grants func() []GrantView
+	Grant  func(ctx context.Context, id string) (string, error)
+	// StopKey is the stop key as this computer's keyboard names it; empty: Ctrl+Alt+Shift+Esc.
+	StopKey string
+}
+
+// A GrantView is one of the system's grants the page offers to have asked: what is missing, and its button.
+type GrantView struct {
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Button string `json:"button"`
 }
 
 // A Server is the Terms page of one run of the client.
@@ -259,16 +273,18 @@ type Paired struct {
 
 // View is what the page shows.
 type View struct {
-	Terms   terms.File `json:"terms"`
-	Now     int64      `json:"now"`
-	Paired  *Paired    `json:"paired"`
-	Status  string     `json:"status"`
-	Kinds   []KindView `json:"kinds"`
-	Notes   []string   `json:"notes"`
-	Log     []string   `json:"log"`
-	Version string     `json:"version"`
-	Left    int        `json:"left"`
-	Pairing string     `json:"pairing,omitempty"`
+	Terms   terms.File  `json:"terms"`
+	Now     int64       `json:"now"`
+	Paired  *Paired     `json:"paired"`
+	Status  string      `json:"status"`
+	Kinds   []KindView  `json:"kinds"`
+	Notes   []string    `json:"notes"`
+	Log     []string    `json:"log"`
+	Version string      `json:"version"`
+	Left    int         `json:"left"`
+	Pairing string      `json:"pairing,omitempty"`
+	Grants  []GrantView `json:"grants,omitempty"`
+	StopKey string      `json:"stopKey"`
 }
 
 // View is the page's state now.
@@ -281,6 +297,13 @@ func (s *Server) View() View {
 	}
 	if s.Do.PairingLine != nil {
 		v.Pairing = s.Do.PairingLine()
+	}
+	if s.Do.Grants != nil {
+		v.Grants = s.Do.Grants()
+	}
+	v.StopKey = s.Do.StopKey
+	if v.StopKey == "" {
+		v.StopKey = "Ctrl+Alt+Shift+Esc"
 	}
 	for _, k := range terms.Kinds {
 		g := st.Terms.Terms.Of(k)
@@ -320,6 +343,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		Address string      `json:"address"`
 		Code    string      `json:"code"`
 		Name    string      `json:"name"`
+		ID      string      `json:"id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "That cannot be read."})
@@ -382,6 +406,13 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text, err := s.Do.Pair(ctx, body.Address, body.Code, body.Name)
+		answer(text, err)
+	case "/api/grant":
+		if s.Do.Grant == nil {
+			answer("", errors.New("This computer has no permissions of the system's own to ask for."))
+			return
+		}
+		text, err := s.Do.Grant(ctx, body.ID)
 		answer(text, err)
 	case "/api/rotate":
 		if s.Do.Rotate == nil || !s.A.Paired() {

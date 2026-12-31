@@ -16,6 +16,13 @@ import (
 	"unicode/utf8"
 )
 
+// markVar and ownerVar mark every program of a job in its environment: a hint for what a later run of the client
+// takes on, never the only way a program is found (a program can drop its environment; see sentinel_linux.go; the Mac client follows them by their group, follow.go).
+const (
+	markVar  = "SLEUTEL_JOB"
+	ownerVar = "SLEUTEL_OWNER"
+)
+
 // A Spec is one command to run.
 type Spec struct {
 	Job     string
@@ -196,4 +203,19 @@ func (c *collector) result(hide, hideTail func(string) (string, int)) (text stri
 	}
 	t, cl := clip(head, end, total)
 	return t, cl, false, hidden
+}
+
+// shellArgs is how a shell runs a command: without its login and start-up files (bash --noprofile --norc, zsh -f, fish
+// --no-config, csh -f), so that a file another command wrote in the home folder (~/.profile, ~/.bashrc, ~/.zshenv) is
+// not read by the commands after it. The PATH is the one the client started with, that of the person's session.
+func shellArgs(sh, command string) []string {
+	switch strings.TrimSuffix(filepath.Base(sh), "-static") {
+	case "bash":
+		return []string{sh, "--noprofile", "--norc", "-c", command}
+	case "zsh", "csh", "tcsh":
+		return []string{sh, "-f", "-c", command}
+	case "fish":
+		return []string{sh, "--no-config", "-c", command}
+	}
+	return []string{sh, "-c", command}
 }

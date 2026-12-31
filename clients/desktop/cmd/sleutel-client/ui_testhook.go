@@ -1,4 +1,4 @@
-//go:build (linux || windows) && sleutel_testhooks
+//go:build (linux || windows || darwin) && sleutel_testhooks
 
 package main
 

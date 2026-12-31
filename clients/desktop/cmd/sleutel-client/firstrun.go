@@ -1,4 +1,4 @@
-//go:build linux || windows
+//go:build linux || windows || darwin
 
 // What a start of the client shows before it runs (DESIGN device-control §1.2), decided from given facts so that it is
 // tested on Linux for Windows too: the first-run screen until the person went past it once; on Windows the question
