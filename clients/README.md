@@ -223,13 +223,14 @@ or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare
 
 ## Windows (being built, step P7)
 
-The Windows client (Windows 10 and 11) is built in three parts. This part has:
+The Windows client (Windows 10 and 11) is built in three parts. The first two have:
 
 - **The start check**: `sleutel-client.exe` refuses to start with an elevated token, or with a token it cannot read
   whole, with the text `Sleutel client does not run as administrator (or root), because every command it runs would
   then have those rights. Start it as yourself.` It also refuses a token above medium integrity and LocalSystem's.
-  It runs once per user (a named mutex), and sets per-monitor DPI awareness at its start (the build has no manifest
-  yet; the step that draws the client's own windows adds one).
+  It runs once per user (a named mutex), and sets per-monitor DPI awareness at its start, so that every coordinate is
+  a physical pixel. The build has no manifest: the client draws its own windows itself and needs no common controls
+  for them.
 - **Commands**: in PowerShell (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`, with
   `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` in front, never `-ExecutionPolicy Bypass`), or `pwsh`, or
   `cmd /d /s /c`, each from its own place under Windows' folders. Each command runs in a job object that ends every
@@ -243,8 +244,29 @@ The Windows client (Windows 10 and 11) is built in three parts. This part has:
   (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`). No service, nothing that needs an
   administrator.
 
-Until the client's own windows come (the next part), this build shows its first-run text and ends: it cannot ask, so
-it installs nothing, pairs nothing and runs nothing for Sleutel.
+- **The screen and the mouse and keyboard**: screenshots of the whole virtual screen (every monitor, also one left of
+  or above the main one) with GDI, fitted as on Linux, with the blanked apps and every window of the client's own
+  black. The mouse and keyboard with `SendInput`, as any program of yours can: text is typed as the characters it is,
+  whatever the keyboard's layout, and keys go as their keys. Before each click it looks at the window under the point,
+  and before each key at the window in front, and refuses:
+  - while Windows shows its secure desktop (a UAC prompt, Ctrl+Alt+Del, the sign-in screen): `secure-desktop`;
+  - a window that runs as administrator, or whose process the client cannot read (Task Manager, an installer):
+    `elevated`. Windows itself drops such input without a word; the client says so instead;
+  - a window of the client's own, or one whose title starts with `Sleutel client:`: `own`;
+  - a console window, Windows Terminal, the Run dialog, the Start menu and Windows Search are terminals: typing there is
+    decided as a command too.
+- **The client's own windows**: the question and the confirmation, drawn by the client itself as on Linux. They have no
+  button that another program could press with a message: a button acts only on your own press and release over it,
+  seen by the client's low-level hooks without the injected flag, not in the window's first second, and not while
+  another window covers it. Enter and Escape say No. They are kept out of screenshots and screen sharing
+  (`SetWindowDisplayAffinity`), and black in Sleutel's own anyway.
+- **While Sleutel acts**: a red frame round every monitor with the label `Sleutel is using this computer ·
+  Ctrl+Alt+Shift+Esc stops it`, kept out of captures and letting every click through; the stop key
+  Ctrl+Alt+Shift+Esc; and the take-over: a move, a click or a key of yours that no program sent stops the batch.
+  A locked screen refuses, as on Linux.
+
+Until the last part connects it to Sleutel, this build shows its first-run text and ends: it installs nothing, pairs
+nothing and runs nothing for Sleutel.
 
 **If Microsoft Defender quarantines the client**: a new unsigned program that starts at sign-in and runs commands from
 a server looks like remote-control software to Defender. Restore it in Windows Security › Virus & threat protection ›
@@ -254,11 +276,17 @@ release is sent to Microsoft's false-positive form before it is announced.
 **The tests that need Windows** run on GitHub's `windows-latest` from `clients/ci/windows-tests.yml` (tag `wintest`):
 copy it once with `mkdir -p .github/workflows && cp clients/ci/windows-tests.yml .github/workflows/`. Here, the pure
 parts are tested with `go test ./...`, and the Windows files are checked with `GOOS=windows go vet ./...` and
-`GOOS=windows go vet -tags wintest ./...`.
+`GOOS=windows go vet -tags wintest ./...`. The runner has nobody at its keyboard: that your own press answers a
+question, and that your own move stops a batch, are tested over given hook events only (`internal/ui/win/gate_test.go`),
+and on a real PC by the checklist below.
 
 **The owner's checklist on a real PC** (§8 P7): SmartScreen and Smart App Control with an unsigned and a signed build;
 Defender with a fresh unsigned build, and the false-positive submission; an elevated start refused with the text; a
-command that starts a program, ended by Stop; a UAC prompt from a command, answered at the PC.
+command that starts a program, ended by Stop; a UAC prompt from a command, answered at the PC; a click on Task Manager
+(run as administrator) refused as `elevated`; nothing typed while a UAC prompt shows; the question window answered with
+the mouse, and with Tab, the word and space, and not by Enter; the frame on every monitor and not in a screenshot; the
+stop key during a batch; a move of the mouse during a batch stopping it (take-over); a click at the edges of a second
+monitor left of or above the main one landing where the screenshot shows; a screen at 150 percent.
 
 ## The command line
 

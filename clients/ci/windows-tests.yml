@@ -1,7 +1,9 @@
 # The Windows client's tests that need Windows (DESIGN device-control §6.6, §8 P7, §9 item 5). Kept here until the
 # owner copies it into .github/workflows/ (clients/README.md). It runs on windows-latest, whose jobs run elevated: the
 # client refuses to start there, so the tests that start it use a build with the test hook, which alone may start
-# elevated, and one test checks that a release build refuses.
+# elevated, and one test checks that a release build refuses. The tests of the screen, the mouse and keyboard and the
+# client's own windows show windows on the runner's desktop and move its pointer: they run one package at a time (-p 1),
+# so that no two of them use the desktop at once.
 name: Sleutel client on Windows
 on:
   push:
@@ -28,7 +30,9 @@ jobs:
       - name: The pure tests
         run: go test -count=1 ./...
       - name: The tests that need Windows
-        run: go test -count=1 -tags wintest ./...
+        run: go test -count=1 -p 1 -tags wintest ./...
+      - name: The test hook answers where no program's input does
+        run: go test -count=1 -tags "wintest sleutel_testhooks" ./internal/ui/win/
       - name: A release build holds no test hook
         shell: bash
         run: |
