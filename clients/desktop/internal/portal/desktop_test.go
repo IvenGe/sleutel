@@ -1,0 +1,135 @@
+// Which desktop a given environment, a given list of bus names and given portal versions mean, and what the Terms page
+// says on each (pure): GNOME and KDE see the screen through their portal, Sway and Hyprland too, and every other
+// Wayland desktop keeps what the client did before this step, commands only.
+package portal
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+var portalNames = []string{"org.freedesktop.DBus", ":1.7", Name, "org.freedesktop.Notifications"}
+
+func current() map[string]uint32 {
+	return map[string]uint32{Screenshot: 2, RemoteDesktop: 2, ScreenCast: 5, GlobalShortcuts: 1}
+}
+
+func TestWhichDesktopAnEnvironmentIs(t *testing.T) {
+	cases := []struct {
+		env  Env
+		kind Kind
+		name string
+	}{
+		{Env{Display: ":0"}, X11, "X11"},
+		{Env{}, NoDesktop, ""},
+		{Env{Wayland: "wayland-0", Display: ":0", CurrentDesktop: "GNOME"}, GNOME, "GNOME"},
+		{Env{Wayland: "wayland-0", CurrentDesktop: "ubuntu:GNOME"}, GNOME, "GNOME"},
+		{Env{Wayland: "wayland-0", CurrentDesktop: "GNOME-Classic:GNOME"}, GNOME, "GNOME"},
+		{Env{Wayland: "wayland-0", CurrentDesktop: "KDE"}, KDE, "KDE Plasma"},
+		{Env{Wayland: "wayland-0", CurrentDesktop: "sway"}, WLRoots, "Sway"},
+		{Env{Wayland: "wayland-1", Sway: "/run/user/1000/sway-ipc.1000.1234.sock"}, WLRoots, "Sway"},
+		{Env{Wayland: "wayland-1", CurrentDesktop: "Hyprland"}, WLRoots, "Hyprland"},
+		{Env{Wayland: "wayland-1", Hyprland: "abc_123"}, WLRoots, "Hyprland"},
+		{Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, OtherWayland, "COSMIC"},
+		{Env{Wayland: "wayland-1"}, OtherWayland, ""},
+		// An X11 session of GNOME is X11: the X11 client sees it as before.
+		{Env{Display: ":0", CurrentDesktop: "GNOME", SessionType: "x11"}, X11, "X11"},
+	}
+	for _, c := range cases {
+		if k, n := KindOf(c.env); k != c.kind || n != c.name {
+			t.Errorf("KindOf(%+v) = %s %q, want %s %q", c.env, k, n, c.kind, c.name)
+		}
+	}
+}
+
+func TestWhatEachDesktopOffersFromItsPortal(t *testing.T) {
+	gnome := Env{Wayland: "wayland-0", Display: ":0", CurrentDesktop: "GNOME"}
+	kde := Env{Wayland: "wayland-0", Display: ":1", CurrentDesktop: "KDE"}
+	sway := Env{Wayland: "wayland-1", CurrentDesktop: "sway"}
+	cosmic := Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}
+	old := map[string]uint32{Screenshot: 1, RemoteDesktop: 1, ScreenCast: 3}
+	noRD := map[string]uint32{Screenshot: 2}
+	cases := []struct {
+		what                       string
+		env                        Env
+		names                      []string
+		versions                   map[string]uint32
+		portal, screen, input, key bool
+	}{
+		{"GNOME with a current portal", gnome, portalNames, current(), true, true, true, true},
+		{"KDE with a current portal", kde, portalNames, current(), true, true, true, true},
+		{"GNOME whose portal has no RemoteDesktop 2", gnome, portalNames, old, true, true, false, false},
+		{"KDE whose portal has only Screenshot", kde, portalNames, noRD, true, true, false, false},
+		{"GNOME without a portal on the bus", gnome, []string{"org.freedesktop.DBus"}, nil, false, false, false, false},
+		{"GNOME whose portal has no Screenshot", gnome, portalNames, map[string]uint32{RemoteDesktop: 2, ScreenCast: 5}, true, false, false, false},
+		{"Sway with xdg-desktop-portal-wlr", sway, portalNames, map[string]uint32{Screenshot: 2, ScreenCast: 4}, true, true, false, false},
+		{"Sway with a portal that offers RemoteDesktop", sway, portalNames, current(), true, true, false, true},
+		{"Sway without a portal", sway, nil, nil, false, false, false, false},
+		{"another Wayland desktop", cosmic, portalNames, current(), true, false, false, false},
+		{"X11", Env{Display: ":0"}, portalNames, current(), true, false, false, false},
+	}
+	for _, c := range cases {
+		d := Decide(c.env, c.names, c.versions)
+		if d.Portal != c.portal || d.Screen != c.screen || d.Input != c.input || d.StopKey != c.key {
+			t.Errorf("%s: portal %v screen %v input %v stop key %v, want %v %v %v %v", c.what, d.Portal, d.Screen, d.Input, d.StopKey, c.portal, c.screen, c.input, c.key)
+		}
+	}
+	// The portal is started on demand: a name it can be started by counts as one that is there.
+	if d := Decide(gnome, []string{"org.freedesktop.DBus"}, nil); d.Portal {
+		t.Error("no portal")
+	}
+}
+
+func TestTheTermsPageSaysWhatEachDesktopDoes(t *testing.T) {
+	const (
+		asks     = "On this desktop, your system asks you itself the first time (a dialog of GNOME or KDE). Sleutel keeps that choice until you take it back there."
+		commands = "When a command wants the screen or the keyboard, your desktop asks you."
+		noBlank  = "Your desktop does not tell apps where other windows are, so Sleutel cannot blank chosen apps here. Use “Ask every time” for the screen instead."
+		wlroots  = "This desktop has no way for an app to use the mouse and keyboard with your consent, so this is not available here yet."
+		stopKey  = "On this desktop Ctrl+Alt+Shift+Esc reaches Sleutel only while one of its own windows has the keyboard, so stop it in the tray menu."
+	)
+	gnome := Decide(Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, portalNames, current()).Lines()
+	kde := Decide(Env{Wayland: "wayland-0", CurrentDesktop: "KDE"}, portalNames, current()).Lines()
+	for name, lines := range map[string][]string{"GNOME": gnome, "KDE": kde} {
+		for _, want := range []string{asks, commands, noBlank, stopKey} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("%s: no line %q in %q", name, want, lines)
+			}
+		}
+		if slices.Contains(lines, wlroots) {
+			t.Errorf("%s: %q", name, lines)
+		}
+	}
+	for _, env := range []Env{{Wayland: "wayland-1", CurrentDesktop: "sway"}, {Wayland: "wayland-1", CurrentDesktop: "Hyprland"}} {
+		lines := Decide(env, portalNames, map[string]uint32{Screenshot: 2}).Lines()
+		for _, want := range []string{wlroots, noBlank, stopKey} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("%s: no line %q in %q", env.CurrentDesktop, want, lines)
+			}
+		}
+		if slices.Contains(lines, asks) || slices.Contains(lines, commands) {
+			t.Errorf("%s says the desktop asks: %q", env.CurrentDesktop, lines)
+		}
+	}
+	none := Decide(Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, nil, nil).Lines()
+	if len(none) != 1 || none[0] != "This desktop has no portal through which Sleutel may see the screen (xdg-desktop-portal), so it only runs commands here." {
+		t.Errorf("no portal: %q", none)
+	}
+	wlr := Decide(Env{Wayland: "wayland-1", CurrentDesktop: "sway"}, nil, nil).Lines()
+	if !slices.Contains(wlr, "This desktop has no portal through which Sleutel may see the screen (xdg-desktop-portal-wlr), so it only runs commands here.") || !slices.Contains(wlr, wlroots) {
+		t.Errorf("Sway without a portal: %q", wlr)
+	}
+	other := Decide(Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, portalNames, current()).Lines()
+	if len(other) != 1 || other[0] != "Sleutel sees the screen only on GNOME, KDE, Sway and Hyprland, so on this desktop it only runs commands." {
+		t.Errorf("another desktop: %q", other)
+	}
+	if l := Decide(Env{Display: ":0"}, portalNames, current()).Lines(); len(l) != 0 {
+		t.Errorf("X11 has its own line: %q", l)
+	}
+	for _, l := range append(append(gnome, wlr...), other...) {
+		if strings.Contains(l, "!") {
+			t.Errorf("no exclamation marks: %q", l)
+		}
+	}
+}
