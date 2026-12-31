@@ -1,7 +1,7 @@
 // Anthropic's Messages API. A reply is a list of content blocks: text, thinking with a signature, tool calls and
 // their results. Web search and connectors run at Anthropic, and a long turn can pause and be taken up again.
 // See index.js for what a format is.
-import { commandStep, joinTurns, pretty, same, showCommand, withTurn } from './shared.js';
+import { failed, joinTurns, picturesOf, pretty, same, showCommand, stepFor, textOf, TOOLSET_LATER, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the blocks of both in their order.
 const messagesOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !m.content.some(b => (b.text || '').trim())))
@@ -33,6 +33,29 @@ function marked(messages, noteAt) {
   return messages.map((m, i) => i === at ? { ...m, content: copy } : m);
 }
 
+// The result of one call as a tool_result block. A text goes as it always has. A result with pictures carries them as
+// image blocks before its text; one that failed says is_error. A call of a member of Claude's computer toolset echoes
+// the toolset's name on its result: the newest claude-api reference says "return one tool_result per call ..., each
+// echoing "toolset_name": "computer"" (shared/tool-use-concepts.md:425) and "a result that omits it is rejected"
+// (shared/model-migration.md:1999).
+function resultOf(c, r) {
+  const head = { type: 'tool_result', tool_use_id: c.id, ...(c.toolset ? { toolset_name: c.toolset } : {}) };
+  if (!r || typeof r !== 'object') return { ...head, content: r };
+  const pics = picturesOf(r), text = textOf(r);
+  return { ...head, ...(failed(r) ? { is_error: true } : {}), content: pics.length
+    ? [...pics.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: i.data } })), ...(text ? [{ type: 'text', text }] : [])] : text };
+}
+// The calls of a turn of the computer toolset run in order, and the API wants every call after the first that failed
+// answered as not run, with is_error and the exact text (TOOLSET_LATER), whatever the page made of it.
+function resultsOf(calls, results) {
+  let broke = false;
+  return calls.map((c, k) => {
+    if (c.toolset && broke) return { type: 'tool_result', tool_use_id: c.id, toolset_name: c.toolset, is_error: true, content: TOOLSET_LATER };
+    if (c.toolset && failed(results[k])) broke = true;
+    return resultOf(c, results[k]);
+  });
+}
+
 // Adaptive thinking at the effort that was asked, then at a lower one, then the effort without thinking, then neither.
 // The room for the answer grows with the effort, because thinking is paid from the same tokens.
 function variants(effort, maxTokens) {
@@ -44,13 +67,24 @@ function variants(effort, maxTokens) {
   return v.map(fields => ({ effort: (fields.output_config && fields.output_config.effort) || '', fields }));
 }
 
+// Clearing old tool results at Anthropic (design device-control 4.3, for a reply that offers the screen of a paired
+// device: ctx.clear is the setting, paired/actions.js clearingFor) is a beta of its own: the newest claude-api reference
+// still has it as beta context-management-2025-06-27 with a clear_tool_uses_20250919 edit in context_management.edits
+// (shared/tool-use-concepts.md:447-451; its trigger, keep and clear_at_least as csharp/claude-api/README.md:33 and
+// go/claude-api/README.md:208-216 write them). The header goes with the one of connectors when there are both.
+const CLEARING_BETA = 'context-management-2025-06-27', CONNECTORS_BETA = 'mcp-client-2025-11-20';
+
 function start(ctx) {
   const { reply } = ctx;
   const tools = [];
   if (ctx.searches) tools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: ctx.searches });
   ctx.connectors.forEach(c => tools.push({ type: 'mcp_toolset', mcp_server_name: c.name }));
-  ctx.tools.forEach(t => tools.push({ name: t.name, description: t.description, input_schema: t.parameters }));
-  const common = { model: ctx.model, stream: true, ...(ctx.system ? { system: [{ type: 'text', text: ctx.system, cache_control: EPHEMERAL }] } : {}), ...(tools.length ? { tools } : {}) };
+  // A tool the page runs is named and described; one of Anthropic's own types goes as it is: Claude's computer toolset is
+  // one entry with a type and no name (claude-api shared/tool-use-concepts.md:425; paired/actions.js TOOLSET).
+  ctx.tools.forEach(t => tools.push(t.type ? t : { name: t.name, description: t.description, input_schema: t.parameters }));
+  const common = { model: ctx.model, stream: true, ...(ctx.system ? { system: [{ type: 'text', text: ctx.system, cache_control: EPHEMERAL }] } : {}), ...(tools.length ? { tools } : {}),
+    ...(ctx.clear ? { context_management: ctx.clear } : {}) };
+  const betas = [ctx.connectors.length ? CONNECTORS_BETA : '', ctx.clear ? CLEARING_BETA : ''].filter(Boolean);
   if (ctx.connectors.length) common.mcp_servers = ctx.connectors.map(c => ({ type: 'url', url: c.url, name: c.name, ...(c.token ? { authorization_token: c.token } : {}) }));
   // The note for this message goes at the end of the newest question (shared.js withTurn), through the mask with it.
   const talk = messagesOf(ctx.messages), asked = ctx.mask(withTurn(talk, ctx.turn));
@@ -69,7 +103,7 @@ function start(ctx) {
   const next = () => { outDone += roundOut; roundOut = 0; blocks = []; stop = ''; };
   return {
     url: ctx.base + '/messages',
-    headers: ctx.connectors.length ? { ...ctx.headers, 'anthropic-beta': 'mcp-client-2025-11-20' } : ctx.headers,
+    headers: betas.length ? { ...ctx.headers, 'anthropic-beta': betas.join(',') } : ctx.headers,
     variants: effort => variants(effort, ctx.maxTokens),
     body: variant => {
       const messages = [...asked, ...earlier, ...(carry.length ? [{ role: 'assistant', content: carry }] : [])];
@@ -85,7 +119,7 @@ function start(ctx) {
         if (b.type === 'thinking') b._step = reply.step({ t: 'think', text: b.thinking || '' });
         else if (b.type === 'server_tool_use') b._step = byId[b.id] = reply.step(b.name === 'web_search' ? { t: 'search', query: '', results: [] } : { t: 'tool', server: '', name: b.name, input: '' });
         else if (b.type === 'mcp_tool_use') b._step = byId[b.id] = reply.step({ t: 'tool', server: b.server_name || '', name: b.name, input: '' });
-        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.step(commandStep());
+        else if (b.type === 'tool_use') b._step = byId[b.id] = reply.step(stepFor(b.name, b.toolset_name));
         else if (b.type === 'web_search_tool_result') { const st = byId[b.tool_use_id]; if (st) { if (Array.isArray(b.content)) st.results = b.content.filter(r => r.type === 'web_search_result').map(r => ({ title: r.title || r.url, url: r.url })); else st.error = (b.content && b.content.error_code) || 'error'; st.done = true; } reply.repaint(); }
         else if (b.type === 'mcp_tool_result') { const st = byId[b.tool_use_id]; if (st) { st.output = (Array.isArray(b.content) ? b.content.map(c => c.text || '').join('\n') : String(b.content || '')).slice(0, 4000); st.error = b.is_error ? 'error' : ''; st.done = true; } reply.repaint(); }
         else if (b.type === 'text' && b.text) reply.text(b.text);
@@ -116,10 +150,11 @@ function start(ctx) {
     },
     complete: () => !!stop,
     // A tool call counts only when the model stopped to have it run.
-    calls: () => stop !== 'tool_use' ? [] : blocks.filter(b => b && b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step })),
+    // A call of a member of the computer toolset says which toolset it is of (its block's toolset_name).
+    calls: () => stop !== 'tool_use' ? [] : blocks.filter(b => b && b.type === 'tool_use')
+      .map(b => ({ id: b.id, name: b.name, input: b.input || {}, st: b._step, ...(b.toolset_name ? { toolset: b.toolset_name } : {}) })),
     answer(calls, results) {
-      earlier.push({ role: 'assistant', content: carry.concat(kept()) },
-        { role: 'user', content: calls.map((c, k) => ({ type: 'tool_result', tool_use_id: c.id, content: results[k] })) });
+      earlier.push({ role: 'assistant', content: carry.concat(kept()) }, { role: 'user', content: resultsOf(calls, results) });
       carry = []; next();
     },
     paused: () => stop === 'pause_turn',

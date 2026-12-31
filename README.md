@@ -1060,8 +1060,40 @@ to do), with saved secrets hidden; a refusal shows there in the words the step o
 allow it on the device]`). Stop, or closing the terminal, stops the command on the device. The job says what the chat
 read from outside the device, as the model's do, so a standing grant there asks first.
 
+**The screen of a device.** A device whose client lets Sleutel ask for its screen (it reports `screen` or `input` on
+ask or allow) can be looked at and used by the model, with its mouse and keyboard; the device asks for each of them
+as its terms say, and the page never answers that question (`web/app/paired/`, `sandbox/tool.js`):
+- **Claude** models that take it get Anthropic's computer toolset (`computer_toolset_20260801`, with the members that
+  hold a mouse button or a key down turned off); older Claude models, OpenAI, Gemini, and the models of other services
+  that are known to see pictures get a tool called `screen` with the same actions. A model that cannot see pictures
+  (DeepSeek, and any model the page knows nothing of) gets neither and is told why. When Claude refuses the toolset for a model, the request goes again with the
+  `screen` tool, and this browser remembers that model (`toolsetOk`, not synced).
+- **One screen per reply**: with more devices switched on, the main one's screen is used and the others are commands
+  only, in what the model is told and on their lines in + › Computer. A call of the screen that names another computer
+  does nothing, and the model is told which screen the reply has.
+- The actions of one turn go to the device as **one batch**, which it asks one question for. A No, a question nobody
+  answers, an app in front that changed, or any other refusal ends the batch, and the model is told which actions were
+  not done; after a changed app it is told to take a new screenshot. **Ask in Sleutel too** set to every command and
+  action asks in the page once before the actions of a turn (each listed, typed text in full), and the reach questions
+  above ask for actions too. **Run all** under a command covers the further commands of that device in the reply; under
+  its actions it covers commands and actions. Stop while the device asks leaves the steps saying `Stopped on “Laptop”`.
+- Each step says what was done (`Clicked on “Laptop”`, `at 412, 300`; for typing only how many characters). **A
+  screenshot is shown in its step while the page is open** and never kept: after a reload the step says
+  `Looked at the screen of “Laptop” (1456×819); the picture was not kept.`, and nothing of it is in the stored chat,
+  the sync or a backup. The first time the model uses a device in a browser, a notice says so once, in the words of
+  the pairing dialog's last line (what commands print is kept in the chat, screenshots are not).
+- **Under the privacy mask every screenshot waits** under its step: **Send**, **Don't send** (the model is told the
+  user chose not to send pictures of their screen), or **Send all screenshots of this reply**. The mask cannot read a
+  picture.
+- A reply takes at most **50 screenshots**, at most **20 MB** of pictures together, and, with a screen, **80 rounds** of
+  tools. A PNG screenshot over 400 KB goes out as a JPEG of the same size when that is smaller. A screenshot that is too
+  large for Claude, or whose picture is not the size the device gave, is not sent, and the model is told so. Claude's
+  requests ask Anthropic to clear old tool results once they grow long (the beta `context-management-2025-06-27`,
+  keeping commands and the last 8 results); where that is refused, the reply goes on without it and takes at most 25
+  screenshots, and the page asks that model without it until it is loaded again.
+
 The **activity log** of Settings › Computer shows what each device did next to what ran in the sandboxes: the command
-(or `Screenshot 1456×819`, `Typed 11 characters`, `Paired`, …) and then the device, how it went (`allowed once`, `chat
+(or `Screenshot 1456×819`, `Typed 11 characters`, `Looked at the screen`, `Paired`, …) and then the device, how it went (`allowed once`, `chat
 grant`, `not allowed`, `no answer`, `turned off on the device`, …) and its exit code.
 
 ### Cloudflare: what you add by hand, once

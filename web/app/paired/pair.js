@@ -5,11 +5,9 @@ import { $, el } from '../core/dom.js';
 import { showModal } from '../ui/dialog.js';
 import { toast } from '../ui/toast.js';
 import { forgetList, pairedCall } from './api.js';
-import { checkText, leftText } from './words.js';
+import { checkText, KEPT, leftText } from './words.js';
 
 const ASK_EVERY = 2000;          // while the dialog shows a code, it asks this often whether a client used it
-const KEPT = 'What commands print is kept in the chat, like any reply; screenshots are not kept. Turn on encryption (Settings › Security) to keep chats unreadable '
-  + 'on the server.';
 const CANCELLED = 'Nothing was paired, and the Sleutel client on that device was told so. To pair your own device, make a new code.';
 const EXPIRED = 'This code has expired. Make a new one to pair a device.';
 

@@ -326,3 +326,40 @@ test('a command whose answer was lost counts as one that may have run', async ()
   assert.strictEqual(summary([lost(), cmd({ exit: undefined, error: 'x' }), cmd({ exit: undefined, error: 'y', stopped: true })]), 'May have run 1 command, could not run 1, stopped 1');
   assert.strictEqual(summary([on('', { exit: undefined, error: 'x', stopped: true, lost: true }), on('q', { exit: undefined, error: 'y', stopped: true, lost: true })]), 'May have run 2 commands on 2 computers');
 });
+
+// The screen of a paired device (design device-control 1.7; build step P5): its steps (t: 'screen', sandbox/tool.js) are
+// counted as uses of the screen, after the commands of the reply; while one runs, while the device asks, and while the
+// page holds a screenshot for Send, the line says so.
+test('the screen of a device: Ran 1 command and used the screen of “Laptop” 7 times; live, asking and held', async () => {
+  const { summary, liveLabel, holding } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
+  const seven = Array.from({ length: 7 }, () => screen());
+  assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), ...seven]), 'Ran 1 command and used the screen of “Laptop” 7 times');
+  assert.strictEqual(summary([think(), screen()]), 'Used the screen of “Laptop” once, thought it through');
+  assert.strictEqual(summary([screen(), screen({ error: 'You did not allow it on the device' }), screen({ error: 'Not done' })]), 'Used the screen of “Laptop” once, 2 actions not done');
+  assert.strictEqual(summary([screen({ error: 'Not done' })]), 'Could not use the screen of “Laptop”');
+  // While the reply is written.
+  assert.strictEqual(liveLabel([screen({ done: false })]), 'Using the screen of “Laptop”…');
+  assert.strictEqual(liveLabel([screen({ done: false, deviceAsks: true })]), 'Asking on “Laptop”…');
+  assert.strictEqual(liveLabel([screen({ done: false, ask: 'hold' })]), 'Waiting for your OK…');
+  assert.strictEqual(holding([screen({ done: false, ask: 'hold' })]), true);
+  assert.strictEqual(holding([screen({ done: false })]), false);
+});
+
+// Stopped by the person once the device had the actions (sandbox/tool.js marks them stopped: they may have clicked or
+// typed in part): the line above the steps says so, as their rows do (ui/steps.js 'Stopped on “Laptop”'), never that
+// the screen could not be used. Device-control fix round 3a, round 2.
+test('steps stopped on the screen of a device say so in the line above them, as their rows do', async () => {
+  const { summary } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
+  assert.strictEqual(summary([screen({ stopped: true }), screen({ stopped: true })]), 'Stopped on the screen of “Laptop”');
+  assert.strictEqual(summary([screen(), screen({ stopped: true })]), 'Used the screen of “Laptop” once, 1 action stopped');
+  assert.strictEqual(summary([screen({ stopped: true }), screen({ error: 'Not done' })]), 'Stopped on the screen of “Laptop”, 1 action not done');
+  assert.strictEqual(summary([screen(), screen({ stopped: true }), screen({ stopped: true }), screen({ error: 'Not done' })]), 'Used the screen of “Laptop” once, 2 actions stopped, 1 action not done');
+  assert.strictEqual(summary([think(), screen({ stopped: true })]), 'Stopped on the screen of “Laptop”, thought it through');
+  // With commands the line says both at once, the screen part after the commands.
+  const laptopCmd = cmd({ computer: 'pd-1', computerName: 'Laptop' });
+  assert.strictEqual(summary([laptopCmd, screen({ stopped: true })]), 'Ran 1 command and stopped on the screen of “Laptop”');
+  assert.strictEqual(summary([laptopCmd, screen({ error: 'Not done' })]), 'Ran 1 command and could not use the screen of “Laptop”');
+  assert.strictEqual(summary([laptopCmd, screen(), screen({ stopped: true })]), 'Ran 1 command and used the screen of “Laptop” once, 1 action stopped');
+});

@@ -722,6 +722,8 @@ function schemaOf(rows, strip = p => p) {
 // id by id, anything else as a value.
 const SETTINGS_ROWS = [
   ['sideClosed', 'device'], ['imageModels', 'device'], ['effortOk', 'device'], ['_auto', 'device'],
+  ['toolsetOk', 'device'],                                    // the Claude models this browser saw refuse the computer toolset (paired/actions.js)
+  ['pairedTold', 'device'],                                   // the paired devices this browser said once what is kept of their use (sandbox/tool.js)
   ['_unconfirmed', 'device'],                                 // addresses this device took that nothing vouched for (unconfirmedOf)
   // The lists of models a device fetched from each service are its own; OpenRouter's (core/providers.js: catalog) holds
   // the models the person took from its catalog, which refreshModels never asks for: a pick, which syncs.
@@ -734,7 +736,7 @@ const SETTINGS_ROWS = [
   ['skills', 'list'], ['skills#*', 'object'], ['skills#*.on', 'value'], ['skills#*.name', 'text'], ['skills#*.instructions', 'text'],
   ['connectors', 'list'], ['connectors#*', 'object'], ['connectors#*.on', 'value'],
   ['prompts', 'list'], ['prompts#*', 'object'],
-  ['services', 'list'], ['services#*', 'object'],
+  ['services', 'list'], ['services#*', 'object'], ['services#*.pictures', 'value'],   // This model can see pictures (chat/vision.js)
   ['memory', 'object'], ['memory.on', 'value'], ['memory.items', 'list'], ['memory.items#*', 'object'], ['memory.items#*.text', 'text'], ['memory.items#*.at', 'value'],
   ['maskSeen', 'object'], ['maskSeen.*', 'set'],              // by the mark of a text, the names found in it
   ['mask', 'object'], ['mask.words', 'set'], ['mask.seen', 'object'], ['mask.seen.*', 'set'], ['mask.*', 'value'],

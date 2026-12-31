@@ -19,6 +19,7 @@ import { deviceById, deviceName, deviceState, devicesNow, ensureDevices, isDevic
 import { forgetList, listFresh } from '../paired/api.js';
 import { openPairDialog } from '../paired/pair.js';
 import { atText, clonedLine, menuLine, untilText } from '../paired/words.js';
+import { screenPlan } from './tool.js';
 
 /* ---- turning it on and choosing an environment ---- */
 const NO_SERVER = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.';
@@ -186,6 +187,12 @@ function drawComputerMenu(refused) {
   // The paired devices of the account, then the devices of this chat that it no longer lists (unpaired), which can
   // only be switched off, as an environment that was deleted.
   const devices = releaseNow() ? devicesNow() || [] : [], listed = new Set(devices.map(d => d.id));
+  // One screen per reply (design device-control 1.4): of the devices switched on that show their screen, the line of each
+  // one whose screen the next message does not use says so, and why: another one's is used, or the model of the chat
+  // cannot see pictures (sandbox/tool.js screenPlan, as the reply will decide it).
+  const plan = devices.length ? screenPlan(list.filter(lit), S.provider, S.model) : null;
+  const screenNote = d => !plan || !lit(d.id) || !plan.screens.includes(d.id) ? '' : !plan.sees ? ' · screen not used: this model cannot see pictures'
+    : plan.key && plan.key !== d.id ? ` · only commands: the screen of “${nameOf(plan.key)}” is used` : '';
   const unpaired = releaseNow() ? list.filter(k => isDevice(k) && !listed.has(k) && deviceState(k) !== 'unknown').map(k => {
     const it = { label: 'A device that was unpaired', sub: 'Its commands cannot run. Switch it off.', on: lit(k), run: () => {
       const at = 1 + items.filter(x => !x.heading).indexOf(it);
@@ -198,7 +205,7 @@ function drawComputerMenu(refused) {
   const deviceLines = !releaseNow() ? [] : [{ heading: 'Your paired devices' },
     // A device whose key two programs answer with cannot be switched on: its line says so and is disabled (aria-disabled,
     // which ui/menu.js lineOf sets for a disabled line), and a press still says why, as the toast does.
-    ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }), d.state === 'cloned' ? { disabled: true } : {})),
+    ...devices.map(d => line(d.id, d.name, d.state === 'cloned' ? clonedLine(d.name) : menuLine(d, { pausedAll: pausedAllNow(), at: atText, until: untilText }) + screenNote(d), d.state === 'cloned' ? { disabled: true } : {})),
     ...unpaired,
     { label: 'Pair a device…', icon: I.plus, dialog: true, run: () => openPairDialog({ paired: () => { forgetList(); ensureDevices({ fresh: true }); } }) }];
   const terms = chatTerminals(chat), items = [

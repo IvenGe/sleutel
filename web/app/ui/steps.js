@@ -84,6 +84,38 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
   // The row shows the first line that is not blank: a command that starts with empty lines would show nothing there.
   return { label, sub: (shown.split('\n').find(l => l.trim()) || '').slice(0, 90), body, asks: asking };
 }
+// An action on the screen of a paired device (sandbox/tool.js onScreen; design device-control 1.7): what was done, with the
+// device's name, and the line under it (where, how many characters were typed: never the text). A screenshot shows its
+// picture while this page holds it in memory (uiOf(st).picture, a blob: address, never stored; uiOf(st).size, its pixels),
+// with a note that it is not kept; after a
+// reload, or in another browser, the label says so instead. Under the privacy mask a screenshot waits for Send under its
+// step (the question of commandAsk, sandbox/tool.js), as a command waits for Run. Its row is not one of a discussion: a
+// screen has no Stop of its own beside the line above the steps (the send button stops it, as any reply).
+function drawScreen(st, { live }) {
+  const asking = !!st.ask && !!live && !st.done, u = uiOf(st), pic = typeof u.picture === 'string' ? u.picture : '';
+  const px = Array.isArray(st.px) && st.px.length === 2 && st.px.every(Number.isInteger) ? st.px : null, where = st.computerName ? `“${st.computerName}”` : 'the device';
+  // A step stopped once the device had it says so (design 1.10), whatever it said while it worked. One that the reply
+  // ended while it still worked or waited (the page's question, the mask's Send, the device's question before it had the
+  // job) did nothing there: it says Not done, not what it would have done. send.js marks every step done when the reply
+  // ends, so the label of one still at work tells it apart.
+  const working = /^(?:Using|Wants to use) the screen of |^Waiting for your OK on /.test(st.label || '');
+  let label = st.stopped ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
+  if (st.done && px && !st.error && !pic) label += ` (${px[0]}×${px[1]}); the picture was not kept.`;
+  const body = el('div', 'step-body screen-body');
+  if (pic) {
+    const fig = el('figure', 'screen-shot'), img = el('img'), note = el('figcaption', 'screen-note');
+    // The picture's box has its size before the picture is decoded (the CSS keeps it within the step at its aspect), so
+    // that what is under it, a question about it, does not move down once it shows.
+    if (Array.isArray(u.size) && u.size.every(n => Number.isInteger(n) && n > 0)) { img.width = u.size[0]; img.height = u.size[1]; }
+    img.src = pic; img.alt = `Screenshot of ${where}${px ? `, ${px[0]}×${px[1]}` : ''}`; img.decoding = 'async';
+    note.textContent = 'Not kept: this picture is not saved in the chat.';
+    fig.append(img, note); body.appendChild(fig);
+  }
+  if (asking && commandAsk) body.appendChild(commandAsk(st));
+  if (st.done && st.error) { const ex = el('span', 'cmd-exit is-bad'); ex.textContent = st.error; body.appendChild(ex); }
+  if (st.done && st.note) { const nt = el('span', 'cmd-note'); nt.textContent = st.note; body.appendChild(nt); }
+  return { label, sub: st.sub || '', body: body.childNodes.length ? body : null, asks: asking, cls: 'is-screen' };
+}
 // One agent of a discussion: its colour, its name, its model and where that runs, and how far it is, under a heading
 // per round when there are more rounds. An agent step of a reply from before steps knew all that is drawn as it was.
 const agentsOf = (steps, round) => steps.filter(x => x.t === 'agent' && typeof x.idx === 'number' && x.round === round);
@@ -101,10 +133,10 @@ function drawFinal(st, { isLive, stopped, steps }) {
 }
 // How each kind of step is drawn. To add a kind of step, add a line here (and one in ui/step-lines.js, for what the
 // line above the steps says about it); nothing below this table names a kind.
-//   draw(st, how)   one step as { label, sub, body, asks, dot, state, says, head }: the label of its row, the smaller
+//   draw(st, how)   one step as { label, sub, body, asks, dot, state, says, head, cls }: the label of its row, the smaller
 //                   text after it, what is folded under it, true when it waits for an answer of the user, the colour
-//                   of its agent (1 to 5), its state ('answering', 'failed', …) and the words for it, and a heading
-//                   above its row. What a kind leaves out is nothing to show: '', null and false. how is { live,
+//                   of its agent (1 to 5), its state ('answering', 'failed', …) and the words for it, a heading above
+//                   its row, and a class of its kind. What a kind leaves out is nothing to show: '', null and false. how is { live,
 //                   isLive, steps, stopped, failed }: the reply is in the making, this step is at work, all the steps
 //                   of the reply, the reply was stopped, and it ended with an error.
 //   parallel        its steps work at the same time: each one that is not done is at work, not only the last step
@@ -117,11 +149,12 @@ const KINDS = [
   { t: 'search', draw: drawSearch },
   { t: 'tool', draw: drawTool },
   { t: 'cmd', parallel: true, draw: drawCommand },          // commands on several computers run at once
+  { t: 'screen', parallel: true, draw: drawScreen },        // the actions of one turn on the screen of a paired device
   { t: 'think', draw: drawThink },
 ];
 const TOOL = KINDS.find(k => k.t === 'tool');
 const kindOf = st => KINDS.find(k => k.t === st.t) || TOOL;       // a step of a kind this table does not know is shown the way a tool is
-const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state: '', says: '', head: '', ...kindOf(st).draw(st, how) });
+const shownOf = (st, how) => ({ sub: '', body: null, asks: false, dot: 0, state: '', says: '', head: '', cls: '', ...kindOf(st).draw(st, how) });
 
 /* ---- the line above the steps ---- */
 // The line is a summary, which folds the box: it holds only the words and the clock. A discussion's line is named by its
@@ -184,8 +217,8 @@ function afterStop(keys) {
 // One row; with a body it can be opened. shown is what the kind of the step gave: { label, sub, body, asks, dot,
 // state, says }. A row with words for its state carries its live dot there, after the name and the model.
 function stepEl(st, shown, isLive) {
-  const { label, sub, body, asks, dot, state, says } = shown;
-  const wrap = el(body ? 'details' : 'div', 'step' + (isLive ? ' is-live' : '') + (dot ? ' is-agent' : '') + (state === 'failed' ? ' is-bad' : ''));
+  const { label, sub, body, asks, dot, state, says, cls } = shown;
+  const wrap = el(body ? 'details' : 'div', 'step' + (isLive ? ' is-live' : '') + (dot ? ' is-agent' : '') + (state === 'failed' ? ' is-bad' : '') + (cls ? ' ' + cls : ''));
   if (state) wrap.dataset.state = state;
   const row = el(body ? 'summary' : 'div', 'step-row');
   if (isLive && !says) row.insertAdjacentHTML('beforeend', '<span class="live-dot"></span>');

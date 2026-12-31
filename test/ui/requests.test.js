@@ -399,4 +399,33 @@ for (const [provider, model] of [['anthropic', 'claude-sonnet-5'], ['openai', 'g
   });
 }
 
+// A paired device that shows its screen (design device-control 4.3-4.5, build step P5), switched on alone in a chat: Claude
+// gets its computer toolset entry and clears old tool results (the beta header and context_management), OpenAI gets the
+// screen tool and the screenshot in a user message after the tool's, DeepSeek (no pictures) only the device's commands.
+// The device is a pretend Sleutel client (test/helpers/fake-device.js) that allows the screen and sends screenshots of
+// 64×36; the server names a release of the client from here on (the page is loaded anew for that).
+test('a paired device that shows its screen: what Claude, OpenAI and DeepSeek are sent', async t => {
+  const { fakeDevice } = require('../helpers/fake-device');
+  app.model.clientVersion('0.4.0'); await ui.reload();
+  const api = async (route, body) => (await fetch(`http://127.0.0.1:${app.apiPort}/api${route}`, { method: body ? 'POST' : 'GET',
+    headers: body ? { 'content-type': 'application/json', 'x-sleutel': '1' } : {}, body: body ? JSON.stringify(body) : undefined })).json();
+  const report = { terms: { commands: 'ask', screen: 'ask', input: 'ask', files: 'off' }, paused: false, locked: false, shell: 'bash', workdir: '~/Sleutel', can: ['commands', 'screen', 'input'] };
+  const dev = fakeDevice({ url: app.url, name: 'Laptop', os: 'linux', osText: 'Ubuntu 24.04', client: '0.4.0', can: ['commands', 'screen', 'input'], report });
+  t.after(() => dev.stop());
+  assert.equal((await dev.pair((await api('/paired/code', {})).code)).status, 200);
+  await api('/paired/confirm', { id: dev.id });
+  dev.start({ answer: (job, d) => job.act.do === 'run' ? { status: 'done', decision: 'once', output: { text: 'ok\n', exit: 0, ms: 1 } } : d.screen(job, { size: [64, 36] }) });
+  for (let i = 0; i < 150 && !((await api('/paired')).devices || []).some(x => x.id === dev.id && x.online); i++) await sleep(100);
+  await ui.sl(() => window.__sl.ensureDevices({ fresh: true }));
+  await set({ sandbox: { on: true } });
+  for (const [provider, model] of SERVICES.filter(([p]) => p !== 'local')) {
+    const looks = provider !== 'deepseek', look = provider === 'anthropic' ? { name: 'screenshot', input: {}, toolset: 'computer' } : { name: 'screen', input: { action: 'screenshot' } };
+    await use(provider, model); await fresh();
+    await ui.sl(k => { const sl = window.__sl; for (const c of sl.computersOf(null)) sl.switchComputer(null, c, false); sl.switchComputer(null, k, true); }, dev.id);
+    app.model.script(req => req.stream && /^look at my screen/.test(req.said) && !req.results.length ? (looks ? { tools: [look] } : { text: 'I cannot see it.' }) : null);
+    pin.check(`${provider}: a paired device that shows its screen, and a screenshot`, await sent(looks ? 2 : 1, () => ask('look at my screen')));
+  }
+  app.model.script(null);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

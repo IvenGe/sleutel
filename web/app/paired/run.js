@@ -3,6 +3,8 @@
 // result says to the model and in the step. The device decides whether anything runs; the page only asks it and shows
 // what it answered. sandbox/tool.js runs the call (the page's own question, the steps, the privacy mask) with these.
 import { kindOf, seenBefore } from '../core/computers.js';
+import { describe, LATER } from './actions.js';
+import { imageSize } from '../chat/vision.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 async function post(route, body, signal) {
@@ -181,4 +183,115 @@ export const HOLD_WORDS = {
   encoded: 'This output holds text that looks encoded, which the privacy mask cannot read.',
   ask: service => `Send the output to ${service}?`,
   kept: '[The output was not sent: the privacy mask is on, and the user chose not to send it. Ask them, or go on without it.]',
+};
+
+/* ---- the screen of a device (design device-control 1.7, 2.3, 4.6; build step P5) ---- */
+// What each step of a screen job came to, from the result the device posted (PROTOCOL.md: a screenshot job brings its
+// image, a batch its steps up to the one that ended it): for each step the text the model gets, whether it failed (the
+// format then answers the later calls of the toolset with its own words, and the page sends none of them), its picture,
+// the size of the screen it shows (px: a screenshot is the space the next coordinates are in, a zoom is not), the label
+// of its step and the line under it, and timeout for a question nobody answered (§2.4 counts them). steps: as they were
+// sent ({ action, kind, ... }, paired/actions.js normalize); ctx: { name: the device as the model knows it, shown: as the
+// person does, toolset: Claude's computer toolset (its actions say OK, the neutral tool's Done.), at }.
+const ACTED = { screen: ['seeing the screen', 'Seeing the screen'], input: ['using the mouse and keyboard', 'Using the mouse and keyboard'] };
+const LATER_NO = 'Not done: an earlier action in this turn was not allowed.';
+// words: the text holds words of the device's own (an app's name, what its OS said), which sandbox/tool.js hides secrets
+// in and masks under the privacy mask, as it does an output.
+function stepRefusal(s, step, k, ctx) {
+  const { name, shown } = ctx, app = typeof s.text === 'string' && s.text.trim() ? s.text.trim().slice(0, 80) : '', said = (label, line, text) => ({ label, line, text, ...(app ? { words: true } : {}) });
+  const where = step.coordinate || step.start_coordinate ? 'at that point' : 'in front';
+  switch (s.reason) {
+    case 'changed': return said(`The screen changed on “${shown}”`, 'Another app is there than the one you allowed',
+      `Stopped before step ${k + 1}: the app ${where} on “${name}” ${app ? `is now “${app}”, not the one the user allowed` : 'is not the one the user allowed'}. Take a new screenshot; the next actions ask again.`);
+    case 'own': return said('Not in Sleutel\'s own window', 'A window of the Sleutel client itself', 'Not done: that is a window of the Sleutel client itself, which Sleutel never clicks or types in. Only the user answers it.');
+    case 'takeover': return said(`You took over on “${shown}”`, 'You used the mouse or keyboard there', `Stopped: the user took over the mouse or keyboard on “${name}”. Take a new screenshot before you go on, or ask the user.`);
+    case 'blanked': return said(`Not in “${app || 'that app'}”`, 'An app the device keeps out of Sleutel\'s reach', `Not done: the user does not let Sleutel use “${app || 'that app'}” on this device.`);
+    case 'terminal': return said(`Not in a terminal on “${shown}”`, 'Typing there would run commands, and running commands is off', `Not done: typing into “${app || 'a terminal'}” would run commands, and running commands is turned off on the device “${name}”.`);
+    case 'not-in-apps': return said('Not in the allowed apps', 'Allowed without asking only in other apps', `Not done: the user allows Sleutel on “${name}” without asking only in some apps${app ? `; this is “${app}”` : ''}. Ask the user.`);
+    case 'batch-time': return said(`Stopped on “${shown}”`, 'The actions ran longer than 60 seconds', `Stopped: these actions on “${name}” ran longer than 60 seconds.`);
+    case 'server-lost': return said(`Stopped on “${shown}”`, 'The device could not reach the Sleutel server', `Stopped: “${name}” could not reach Sleutel's server, so the actions stopped.`);
+    case 'secure-desktop': case 'elevated': return said('Windows does not allow this here', 'The window there runs as administrator, or Windows shows a security prompt',
+      `Not done: the window there on “${name}” runs as administrator (or Windows shows a security prompt), and Sleutel cannot use the mouse or keyboard there. Ask the user to do this step themselves.`);
+    case 'off': { const [kind, Kind] = ACTED[step.kind === 'screen' ? 'screen' : 'input'];
+      return said(`Not allowed on “${shown}”`, `${Kind} is off on that device`, `Not done: ${kind} is turned off on the device “${name}”. Only the user can turn it on, on the device itself.`); }
+    case 'no-screen': case 'no-input': return said(`Not done on “${shown}”`, 'The Sleutel client there cannot do this',
+      `Not done: the Sleutel client on “${name}” cannot ${s.reason === 'no-screen' ? 'see its screen' : 'use its mouse and keyboard'}. Tell the user.`);
+  }
+  const no = refusalOf({ ...s, status: s.status === 'done' ? 'failed' : s.status }, { name, shown, act: step.kind === 'screen' ? 'screenshot' : 'batch', at: ctx.at });
+  // Its words are those of a command; here they are about actions on the screen.
+  return { label: no.label.replace(/^Command (?:failed|not run) on/, 'Not done on'), line: no.error, text: no.text.replace(/\bthis command\b/g, 'these actions'), ...(s.words ? { words: true } : {}) };
+}
+const pictureOf = i => (i && typeof i === 'object' && typeof i.data === 'string' && i.data && Number.isInteger(i.w) && Number.isInteger(i.h) ? { type: i.type, data: i.data, w: i.w, h: i.h } : null);
+const at2 = p => `${p[0]}, ${p[1]}`;
+// A picture whose bytes are not of the size the device gave (chat/vision.js imageSize), or no picture of its type, is not
+// sent: the service could refuse the whole request for it, and the coordinates of the next actions would be off. It is
+// no error: the device did this step and the later ones, which keep what they came to (an error would have Claude's
+// toolset told that they were not executed).
+function wrongPicture(pic, step, ctx) {
+  const real = imageSize(pic.type, pic.data), what = step.action === 'zoom' ? 'the closer look' : 'the screenshot', after = 'The other actions of this turn went as their results say.';
+  if (real && real[0] === pic.w && real[1] === pic.h) return null;
+  const said = (text, note) => ({ text, error: false, picture: null, label: `No picture from “${ctx.shown}”`, line: '', note });
+  return real ? said(`Not sent: ${what} from “${ctx.name}” says it is ${pic.w}×${pic.h}, but its picture is ${real[0]}×${real[1]}. Tell the user that the Sleutel client sent a screenshot whose size is wrong. ${after}`, 'Not sent: the picture is not the size the device gave')
+    : said(`Not sent: ${what} from “${ctx.name}” is no picture Sleutel can read. Tell the user that the Sleutel client sent a screenshot that cannot be read. ${after}`, 'Not sent: Sleutel cannot read the picture');
+}
+function doneOf(s, step, ctx, image) {
+  const { name } = ctx, d = describe(step, { name: ctx.shown }), ok = text => ({ text, error: false, picture: null, label: d.label, line: '' });
+  if (step.action === 'screenshot' || step.action === 'zoom') {
+    const pic = pictureOf(image);
+    if (!pic) return { text: `Not done: the device “${name}” sent no picture. Take a new screenshot.`, error: true, picture: null, label: `No picture from “${ctx.shown}”`, line: 'The device sent no picture' };
+    const wrong = wrongPicture(pic, step, ctx);
+    if (wrong) return wrong;
+    if (step.action === 'zoom') return { ...ok(`A closer look at ${at2(step.region)} to ${at2(step.region.slice(2))} of the screen of “${name}”, ${pic.w}×${pic.h}. Coordinates stay those of the last screenshot.`), picture: pic };
+    return { text: `Screenshot of “${name}”, ${pic.w}×${pic.h}.`, error: false, picture: pic, px: [pic.w, pic.h], label: d.label, line: '' };
+  }
+  if (step.action === 'cursor_position') return ok(typeof s.text === 'string' && /^\d{1,5}, \d{1,5}$/.test(s.text.trim()) ? s.text.trim() : ctx.toolset ? 'OK' : 'Done.');
+  if (step.action === 'screen_text') return { ...ok(typeof s.text === 'string' ? s.text.slice(0, 16000) : ''), words: true };
+  return ok(ctx.toolset ? 'OK' : 'Done.');
+}
+export function screenOutcomes(steps, r, ctx) {
+  const res = r && typeof r === 'object' ? r : { status: 'failed' }, list = Array.isArray(res.steps) ? res.steps : null;
+  const out = [];
+  let ended = '';                                       // 'no' after a No (or no answer), 'failed' after any other end
+  steps.forEach((step, k) => {
+    if (ended) {
+      out.push({ text: ctx.toolset ? LATER.toolset : ended === 'no' ? LATER_NO : LATER.screen, error: true, picture: null, label: `Not done on “${ctx.shown}”`, line: 'Not done: an earlier action of this turn did not go through' });
+      return;
+    }
+    // A job the device did not run as a batch (offline, refused, a screenshot job that was not done): the first step
+    // says why, the others that they were not done.
+    if (!list && !(res.status === 'done' && step.action === 'screenshot' && steps.length === 1)) {
+      const no = res.status === 'denied' || res.status === 'timeout' ? refusalOf(res, { name: ctx.name, shown: ctx.shown, at: ctx.at }) : null;
+      const why = no ? { label: no.label, line: no.error, text: no.text } : stepRefusal({ ...res, status: res.status === 'done' ? 'failed' : res.status }, step, k, ctx);
+      out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}), ...(res.status === 'timeout' ? { timeout: true } : {}) });
+      ended = res.status === 'denied' || res.status === 'timeout' ? 'no' : 'failed';
+      return;
+    }
+    const s = list ? list[k] : { status: 'done', image: res.image };
+    if (!s || typeof s !== 'object') {
+      // The answer stops before this step without a word for it: the job's own end says why, else that is not known.
+      const why = res.status !== 'done' ? stepRefusal({ ...res, status: res.status }, step, k, ctx)
+        : { label: `Not done on “${ctx.shown}”`, line: 'The device did not say how this went', text: `Not done: the device “${ctx.name}” did not say how this went. Take a new screenshot.` };
+      out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}) });
+      ended = 'failed';
+      return;
+    }
+    if (s.status === 'done') { out.push(doneOf(s, step, ctx, s.image)); return; }
+    if (s.status === 'denied' || s.status === 'timeout') {
+      const no = refusalOf({ status: s.status }, { name: ctx.name, shown: ctx.shown, at: ctx.at });
+      out.push({ text: no.text, error: true, picture: null, label: no.label, line: no.error, ...(s.status === 'timeout' ? { timeout: true } : {}) });
+      ended = 'no';
+      return;
+    }
+    const why = stepRefusal(s, step, k, ctx);
+    out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}) });
+    ended = 'failed';
+  });
+  return out;
+}
+// The question under a screenshot that waits for Send under the privacy mask (design 5.3), and what the model gets when
+// the person keeps it.
+export const SHOT_WORDS = {
+  ask: service => `Send this screenshot to ${service}? The privacy mask cannot hide what is in a picture.`,
+  kept: '[The screenshot was not sent: the privacy mask is on, and the user chose not to send pictures of their screen. Ask them, or work with commands.]',
+  note: service => `Not sent to ${service}: you chose not to send it`,
 };

@@ -1,7 +1,7 @@
 // OpenAI-style chat completions, spoken by OpenAI, DeepSeek and local model servers: one list of messages,
 // thinking as "reasoning" next to the text, tool calls that arrive in pieces. See index.js for what a format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, joinTurns, parseArgs, same, showCommand, withTurn } from './shared.js';
+import { asScreenStep, commandStep, dataUrl, isScreenName, joinTurns, leaveOutOld, parseArgs, pictureParts, resultText, same, SHOT_LEFT_OUT, showCommand, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one: two questions as one list of parts (a text alone becomes a part of its own,
 // so that each question keeps its own part and the last one stays the last part), two replies as one text.
@@ -20,6 +20,10 @@ const messagesOf = (list, provider) => joinTurns(turnsOf(list, provider), joined
 
 // Of the prompt, what was read from the cache: OpenAI says it in prompt_tokens_details, DeepSeek as its hits.
 const cachedIn = u => (u && ((u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || u.prompt_cache_hit_tokens)) || 0;
+
+// Chat Completions takes no picture in a tool message: the pictures of a round come in one user message after its tool
+// messages (shared.js pictureParts).
+const asText = text => ({ type: 'text', text }), asImage = url => ({ type: 'image_url', image_url: { url } });
 
 // Whether the arguments of a tool call, as they came, are whole JSON.
 const whole = text => { try { JSON.parse(text); return true; } catch { return false; } };
@@ -41,6 +45,7 @@ function start(ctx) {
   let stop = '';                                     // why this round stopped
   let inDone = 0, outDone = 0, roundIn = 0, roundOut = 0;  // each round of tools is paid for: the rounds that were answered, and this one
   let readDone = 0, roundRead = 0;                   // of the prompt, what was read from the cache, the same way
+  const shots = [];                                  // the pictures the rounds brought, oldest first, as they stand in the body
   return {
     url: ctx.base + '/chat/completions', headers: ctx.headers, variants,
     body: variant => ({ ...body, ...variant.fields }),
@@ -67,13 +72,16 @@ function start(ctx) {
     // them: that round is asked for again, not run as a command without its input.
     complete: () => !!stop || !!provider.quietEnd || (wanted.length > 0 && wanted.every(c => !c || whole(c.args))),
     calls: () => wanted.filter(Boolean).map(c => {
-      const input = parseArgs(c.args); showCommand(c.st, input, ctx.unmask);
+      const input = parseArgs(c.args);
+      if (isScreenName(c.name)) asScreenStep(c.st); else showCommand(c.st, input, ctx.unmask);
       return { id: c.id, name: c.name, input, st: c.st };
     }),
     answer(calls, results, text) {
       const said = wanted.filter(Boolean).map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
+      const parts = pictureParts(calls, results, asText, asImage);
       body.messages.push({ role: 'assistant', content: text || null, tool_calls: said, ...(provider.reasoningBack && thought ? { reasoning_content: thought } : {}) },
-        ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: results[k] })));
+        ...calls.map((c, k) => ({ role: 'tool', tool_call_id: c.id, content: resultText(results[k]) })), ...(parts.length ? [{ role: 'user', content: parts }] : []));
+      shots.push(...parts.filter(p => p.type === 'image_url')); leaveOutOld(shots, asText(SHOT_LEFT_OUT));
       wanted = []; thought = ''; stop = ''; inDone += roundIn; outDone += roundOut; readDone += roundRead; roundIn = roundOut = roundRead = 0;
       if (thinking) { thinking.done = true; thinking = null; }      // the next round thinks in a step of its own
     },

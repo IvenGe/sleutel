@@ -81,6 +81,10 @@ export function menuLine(d, { pausedAll = false, at = t => String(t), until } = 
 
 // What the privacy mask cannot promise on a paired device (design 5.2), in its note for a chat with a device: the
 // command reaches the device with the real values, and what comes back is masked only where it is plain text.
+// What is kept of a device's use (design device-control 5.1): the last line of the pairing dialog (paired/pair.js), and
+// the toast of the first use of each device in this browser (sandbox/tool.js toldKept).
+export const KEPT = 'What commands print is kept in the chat, like any reply; screenshots are not kept. Turn on encryption (Settings › Security) to keep chats unreadable '
+  + 'on the server.';
 export const MASK_DEVICE_NOTE = 'On your own device a command can read your files. The privacy mask hides the names it knows in what comes back as plain text; '
   + 'it cannot hide them in pictures or in text that a command scrambles. Keep commands on Ask every time when you use the mask.';
 
@@ -119,6 +123,10 @@ const EVENTS = {
   'pause-all': x => (x.on ? 'All paired devices paused' : 'Paired devices no longer paused'),
 };
 const firstLine = t => t.split('\n')[0].slice(0, 200) + (t.includes('\n') || t.length > 200 ? ' …' : '');
+// A batch whose steps only looked (paired/actions.js ACTIONS: screenshot, zoom, where the pointer is; a wait between them)
+// used neither the mouse nor the keyboard.
+const LOOKS = ['screenshot', 'zoom', 'cursor_position'];
+const looked = acts => Array.isArray(acts) && acts.some(a => LOOKS.includes(a)) && acts.every(a => LOOKS.includes(a) || a === 'wait');
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 export function logLine(x) {
   const name = typeof x.name === 'string' && x.name ? [x.name] : [];
@@ -128,7 +136,7 @@ export function logLine(x) {
   }
   const what = x.do === 'run' ? (typeof x.cmd === 'string' ? firstLine(x.cmd) : '(command not kept)')
     : x.do === 'screenshot' ? `Screenshot ${Array.isArray(x.px) ? x.px.join('×') : ''}`.trim()
-      : x.do === 'batch' ? (Number.isSafeInteger(x.typed) && x.typed > 0 ? `Typed ${count(x.typed, 'character')}` : 'Used the mouse and keyboard') : String(x.do || 'A job');
+      : x.do === 'batch' ? (Number.isSafeInteger(x.typed) && x.typed > 0 ? `Typed ${count(x.typed, 'character')}` : looked(x.acts) ? 'Looked at the screen' : 'Used the mouse and keyboard') : String(x.do || 'A job');
   const how = x.status === 'done' ? DECISIONS[x.decision] || 'done' : NOT_DONE[x.status] || REASONS[x.reason] || (x.status === 'failed' ? 'failed' : 'refused');
   const exit = Number.isSafeInteger(x.exit) ? `exit code ${x.exit}${x.timedOut ? ' (took too long)' : ''}${Number.isFinite(x.ms) ? `, ${(x.ms / 1000).toFixed(1)} s` : ''}` : '';
   const left = Number.isSafeInteger(x.left) && x.left > 0 ? `${count(x.left, 'program')} left running` : '';

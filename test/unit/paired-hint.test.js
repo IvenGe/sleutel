@@ -152,3 +152,36 @@ test('a device that is no longer paired: named, said to be refused, and nothing 
   assert.doesNotMatch(masked.hint + masked.tool.description, /Ondrel/);
   assert.match(masked.tool.description, /^Run a command on “⟦NAME-1⟧'s old laptop”, a device of the user that is no longer paired/);
 });
+
+// The screen of a paired device (design device-control 4.2, 4.5; build step P5): the one device whose screen a reply
+// offers says so in its lines, a device beside it says that only its commands are used, and one that the model of the
+// chat cannot see says why. A device whose entry says nothing of the screen (c.screen) is told what it was before.
+test('the screen line: the screen tool or the computer tools, a phone, the other device, and a model that cannot see pictures', async () => {
+  const { offerText } = await load();
+  const LINE = '- You can see the screen of “Laptop” and use its mouse and keyboard with the screen tool. Screenshots are at most 1456×819 pixels; give coordinates in the pixels of the last screenshot. Take a new screenshot after each change, and before you click again. When the device says the screen changed, take a new screenshot before you go on.';
+  const one = offerText([{ ...device(LAPTOP), screen: 'this' }], CTX).hint.split('\n');
+  assert.strictEqual(one[one.length - 2], LINE, 'before the line that says when to use it');
+  assert.strictEqual(one[one.length - 1], '- Use it when the user asks for something to be done on their own computer.');
+  const toolset = offerText([{ ...device(LAPTOP), screen: 'this' }], { ...CTX, toolset: true }).hint;
+  assert.ok(toolset.includes(LINE.replace('with the screen tool', 'with the computer tools (screenshot, clicks, typing)')), toolset);
+  // A phone: a click is a tap.
+  const phone = { ...LAPTOP, name: 'Phone', kind: 'phone', os: 'android', osText: 'Android 15' };
+  assert.ok(offerText([{ ...device(phone), screen: 'this' }], CTX).hint.includes('before you go on. It is a phone: a click is a tap, left_click_drag is a swipe, and the keys Back, Home and Recents work.\n'));
+  // A model that cannot see pictures: only commands, and why.
+  const blind = offerText([{ ...device(LAPTOP), screen: 'blind' }], CTX).hint;
+  assert.ok(blind.includes('\n- Only commands: the model of this chat cannot see pictures, so the screen is not used.\n'), blind);
+  assert.doesNotMatch(blind, /You can see the screen/);
+  // Two devices: the screen line in the section of the one whose screen is offered, after the line that it may ask; the
+  // other is commands only.
+  const both = offerText([{ ...device(phone), screen: 'other' }, { ...device(LAPTOP), screen: 'this' }], CTX).hint;
+  const section = name => both.slice(both.indexOf(`## Device “${name}”`)).split('\n## ')[0].split('\n');
+  assert.strictEqual(section('Laptop')[3], LINE);
+  assert.strictEqual(section('Laptop')[2], '- The user may be asked on the device before anything runs there; when they do not allow it, do not try it in another way.');
+  assert.strictEqual(section('Phone')[3], '- Only commands: the screen of this device is not used in this reply.');
+  // Under the mask the name in the line is masked with the rest.
+  const masked = offerText([{ ...device({ ...LAPTOP, name: 'Ondrel\'s laptop' }), screen: 'this' }], { ...CTX, masked: true, mask: t => t.replace(/Ondrel/g, '⟦NAME-1⟧') }).hint;
+  assert.ok(masked.includes('- You can see the screen of “⟦NAME-1⟧\'s laptop” and use its mouse'), masked);
+  assert.doesNotMatch(masked, /Ondrel/);
+  // Without c.screen nothing changes: the tests above pin those texts.
+  assert.doesNotMatch(offerText([device(LAPTOP)], CTX).hint, /screen of “Laptop”|Only commands/);
+});

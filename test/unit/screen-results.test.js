@@ -1,0 +1,144 @@
+'use strict';
+// What the screen of a paired device gives back to the model and says in its steps (web/app/paired/run.js
+// screenOutcomes, web/app/paired/actions.js; design device-control 1.7, 2.3, 2.4, 4.3, 4.6), checked without a browser:
+// a screenshot, a batch that ran, one that a No or a changed app ended, and a job the device never ran.
+//   node --test test/unit/screen-results.test.js
+const test = require('node:test'), assert = require('node:assert');
+const path = require('path'), { pathToFileURL } = require('url');
+
+const ROOT = path.join(__dirname, '..', '..');
+const run = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'paired', 'run.js')).href);
+const actions = () => import(pathToFileURL(path.join(ROOT, 'web', 'app', 'paired', 'actions.js')).href);
+const { png } = require('../helpers/fake-device');
+// Real pictures: the page reads the size of a picture from its bytes, and sends none whose size is not the one it says.
+const PIC = { type: 'image/png', data: png(1456, 819), w: 1456, h: 819 };
+const CTX = { name: 'Laptop', shown: 'Laptop', toolset: false, at: t => `T${t}` };
+const click = (x, y) => ({ action: 'left_click', kind: 'input', coordinate: [x, y] });
+const typed = text => ({ action: 'type', kind: 'input', text });
+const shot = { action: 'screenshot', kind: 'screen' };
+const texts = list => list.map(o => o.text);
+
+test('a screenshot and a batch that ran: the picture with its words, OK or Done. for the actions, and where the pointer is', async () => {
+  const { screenOutcomes } = await run();
+  const [one] = screenOutcomes([shot], { status: 'done', decision: 'once', image: PIC }, CTX);
+  assert.deepStrictEqual(one, { text: 'Screenshot of “Laptop”, 1456×819.', error: false, picture: PIC, px: [1456, 819], label: 'Looked at the screen of “Laptop”', line: '' });
+  const steps = [click(412, 300), typed('hello world'), { action: 'key', kind: 'input', text: 'Return' }, { action: 'cursor_position', kind: 'screen' }, shot];
+  const r = { status: 'done', decision: 'once', steps: [{ status: 'done' }, { status: 'done' }, { status: 'done' }, { status: 'done', text: '412, 300' }, { status: 'done', image: PIC }] };
+  // The neutral tool says Done.; Claude's toolset wants OK (claude-api shared/tool-use-concepts.md:425).
+  assert.deepStrictEqual(texts(screenOutcomes(steps, r, CTX)), ['Done.', 'Done.', 'Done.', '412, 300', 'Screenshot of “Laptop”, 1456×819.']);
+  assert.deepStrictEqual(texts(screenOutcomes(steps, r, { ...CTX, toolset: true })), ['OK', 'OK', 'OK', '412, 300', 'Screenshot of “Laptop”, 1456×819.']);
+  const out = screenOutcomes(steps, r, CTX);
+  assert.deepStrictEqual(out.map(o => o.label), ['Clicked on “Laptop”', 'Typed on “Laptop”', 'Pressed keys on “Laptop”', 'Looked where the pointer is on “Laptop”', 'Looked at the screen of “Laptop”']);
+  assert.ok(out.every(o => o.error === false));
+  // A zoom brings its picture too, and says that the coordinates stay those of the last screenshot.
+  const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...PIC, data: png(800, 600), w: 800, h: 600 } }] }, CTX);
+  assert.strictEqual(z.text, 'A closer look at 0, 0 to 400, 300 of the screen of “Laptop”, 800×600. Coordinates stay those of the last screenshot.');
+  assert.deepStrictEqual([z.picture.w, z.px], [800, undefined], 'a zoom does not change the space of the coordinates');
+  // A screenshot without its picture did not come back.
+  const [none] = screenOutcomes([shot], { status: 'done', decision: 'once' }, CTX);
+  assert.deepStrictEqual([none.text, none.error, none.picture], ['Not done: the device “Laptop” sent no picture. Take a new screenshot.', true, null]);
+});
+
+test('a No ends the batch: the step that asked gets the refusal, the later ones that they were not done', async () => {
+  const { screenOutcomes } = await run();
+  const { TOOLSET_LATER } = await import(pathToFileURL(path.join(ROOT, 'web', 'app', 'chat', 'formats', 'shared.js')).href);
+  const steps = [click(10, 20), typed('hello'), { action: 'key', kind: 'input', text: 'Return' }];
+  // As the device posts it (vectors/batch.json): the steps up to the one that ended it; the rest are not done.
+  const denied = { status: 'denied', decision: null, steps: [{ status: 'done' }, { status: 'denied' }] };
+  const out = screenOutcomes(steps, denied, CTX);
+  assert.deepStrictEqual(texts(out), ['Done.',
+    'The user did not allow this on the device “Laptop”. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.',
+    'Not done: an earlier action in this turn was not allowed.']);
+  assert.deepStrictEqual(out.map(o => o.error), [false, true, true]);
+  assert.deepStrictEqual(out.map(o => o.label), ['Clicked on “Laptop”', 'Not allowed on “Laptop”', 'Not done on “Laptop”']);
+  assert.strictEqual(out[1].line, 'You did not allow it on the device');
+  // The toolset's later calls get its own words (the format puts them in as well).
+  assert.deepStrictEqual(texts(screenOutcomes(steps, denied, { ...CTX, toolset: true })).slice(1), [out[1].text, TOOLSET_LATER]);
+  // Nobody answered: a No, with the text of §2.4, which the page counts.
+  const late = screenOutcomes(steps, { status: 'timeout', decision: null, steps: [{ status: 'done' }, { status: 'timeout' }] }, CTX);
+  assert.strictEqual(late[1].text, 'Not done: nobody answered the question on the device “Laptop” within 60 seconds. Tell the user they can answer on the device, or allow this chat there for a while.');
+  assert.deepStrictEqual(late.map(o => !!o.timeout), [false, true, false]);
+  // Under the mask the model knows the device by its placeholder; the step says its name.
+  const masked = screenOutcomes(steps, denied, { ...CTX, name: '⟦NAME-1⟧' });
+  assert.match(masked[1].text, /on the device “⟦NAME-1⟧”\./);
+  assert.strictEqual(masked[1].label, 'Not allowed on “Laptop”');
+});
+
+test('a refused step stops the batch with its own text: a changed app, the client\'s own window, a take-over, a kind that is off', async () => {
+  const { screenOutcomes } = await run();
+  const steps = [typed('ls'), { action: 'key', kind: 'input', text: 'Return' }, shot];
+  const changed = screenOutcomes(steps, { status: 'refused', reason: 'changed', decision: 'once', steps: [{ status: 'done' }, { status: 'refused', reason: 'changed', text: 'Terminal' }] }, CTX);
+  assert.strictEqual(changed[1].text, 'Stopped before step 2: the app in front on “Laptop” is now “Terminal”, not the one the user allowed. Take a new screenshot; the next actions ask again.');
+  assert.strictEqual(changed[1].label, 'The screen changed on “Laptop”');
+  assert.strictEqual(changed[2].text, 'Not done: an earlier action in this turn failed or was not allowed.');
+  // A click names the app at its point; without the device's words it says what it knows.
+  const [, at] = screenOutcomes([shot, click(5, 5)], { status: 'refused', reason: 'changed', steps: [{ status: 'done', image: PIC }, { status: 'refused', reason: 'changed' }] }, CTX);
+  assert.strictEqual(at.text, 'Stopped before step 2: the app at that point on “Laptop” is not the one the user allowed. Take a new screenshot; the next actions ask again.');
+  const said = (reason, step = click(1, 1), text) => screenOutcomes([step], { status: 'refused', reason, steps: [{ status: 'refused', reason, ...(text ? { text } : {}) }] }, CTX)[0];
+  assert.deepStrictEqual([said('own').text, said('own').label], ['Not done: that is a window of the Sleutel client itself, which Sleutel never clicks or types in. Only the user answers it.', 'Not in Sleutel\'s own window']);
+  assert.deepStrictEqual([said('takeover').text, said('takeover').label], ['Stopped: the user took over the mouse or keyboard on “Laptop”. Take a new screenshot before you go on, or ask the user.', 'You took over on “Laptop”']);
+  assert.strictEqual(said('blanked', click(1, 1), '1Password').text, 'Not done: the user does not let Sleutel use “1Password” on this device.');
+  assert.strictEqual(said('terminal', typed('ls'), 'Terminal').text, 'Not done: typing into “Terminal” would run commands, and running commands is turned off on the device “Laptop”.');
+  assert.strictEqual(said('batch-time').text, 'Stopped: these actions on “Laptop” ran longer than 60 seconds.');
+  assert.strictEqual(said('server-lost').text, 'Stopped: “Laptop” could not reach Sleutel\'s server, so the actions stopped.');
+  assert.strictEqual(said('elevated').text, 'Not done: the window there on “Laptop” runs as administrator (or Windows shows a security prompt), and Sleutel cannot use the mouse or keyboard there. Ask the user to do this step themselves.');
+  // Off: the kind of the step that met it.
+  assert.strictEqual(said('off', shot).text, 'Not done: seeing the screen is turned off on the device “Laptop”. Only the user can turn it on, on the device itself.');
+  assert.strictEqual(said('off', typed('x')).text, 'Not done: using the mouse and keyboard is turned off on the device “Laptop”. Only the user can turn it on, on the device itself.');
+  assert.strictEqual(said('locked').text, 'Not done: the screen of “Laptop” is locked. Only the user can unlock it.');
+});
+
+test('a job the device did not run: the first call says why, the others that they were not done', async () => {
+  const { screenOutcomes } = await run();
+  const steps = [click(1, 2), shot];
+  const off = screenOutcomes(steps, { status: 'offline', seen: 7 }, CTX);
+  assert.deepStrictEqual(texts(off), ['Not done: the device “Laptop” is not connected to Sleutel right now (last seen T7). Tell the user.', 'Not done: an earlier action in this turn failed or was not allowed.']);
+  assert.deepStrictEqual(off.map(o => o.label), ['“Laptop” is offline', 'Not done on “Laptop”']);
+  // A screenshot job the screen kind is off for: seeing the screen.
+  const [seeing] = screenOutcomes([shot], { status: 'refused', reason: 'off' }, CTX);
+  assert.strictEqual(seeing.text, 'Not done: seeing the screen is turned off on the device “Laptop”. Only the user can turn it on, on the device itself.');
+  // A batch whose answer stops before a step without saying why: the job's own reason, else that it is not known.
+  const short = screenOutcomes(steps, { status: 'stopped', reason: 'takeover', steps: [{ status: 'done' }] }, CTX);
+  assert.strictEqual(short[1].text, 'Stopped: the user took over the mouse or keyboard on “Laptop”. Take a new screenshot before you go on, or ask the user.');
+  const odd = screenOutcomes(steps, { status: 'done', steps: [{ status: 'done' }] }, CTX);
+  assert.strictEqual(odd[1].text, 'Not done: the device “Laptop” did not say how this went. Take a new screenshot.');
+});
+
+test('which devices show their screen, the clearing setting of §4.3 and its refusal, and the cap of screenshots', async () => {
+  const { showsScreen, clearingFor, clearingRefused, SHOTS_MAX, SHOTS_UNCLEARED, capText } = await actions();
+  const dev = (terms, can) => ({ report: { terms: { commands: 'ask', screen: 'off', input: 'off', files: 'off', ...terms }, ...(can ? { can } : {}) } });
+  assert.strictEqual(showsScreen(dev({ screen: 'ask' }, ['commands', 'screen', 'input'])), true);
+  assert.strictEqual(showsScreen(dev({ input: 'allow' }, ['commands', 'screen', 'input'])), true);
+  assert.strictEqual(showsScreen(dev({}, ['commands', 'screen', 'input'])), false, 'screen and input both off');
+  assert.strictEqual(showsScreen(dev({ screen: 'ask' }, ['commands'])), false, 'a client that cannot see the screen (P4) does not show it');
+  assert.strictEqual(showsScreen(dev({ screen: 'ask' })), true, 'a report without can goes by its terms');
+  assert.strictEqual(showsScreen(null), false);
+  assert.strictEqual(showsScreen({ report: null }), false);
+  assert.deepStrictEqual(clearingFor(['run_command']), { edits: [{ type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 40000 }, keep: { type: 'tool_uses', value: 8 },
+    clear_at_least: { type: 'input_tokens', value: 6000 }, exclude_tools: ['run_command'] }] });
+  assert.strictEqual(clearingRefused(400, 'context_management: Extra inputs are not permitted'), true);
+  assert.strictEqual(clearingRefused(400, 'The beta context-management-2025-06-27 is not available for this model.'), true);
+  assert.strictEqual(clearingRefused(400, 'max_tokens: must be at most 64000'), false);
+  assert.strictEqual(clearingRefused(500, 'context_management'), false);
+  assert.deepStrictEqual([SHOTS_MAX, SHOTS_UNCLEARED], [50, 25]);
+  assert.strictEqual(capText(50), 'Not done: this reply has taken 50 screenshots, the most one reply may take. Finish with what you have, or ask the user to go on in a new message.');
+});
+
+// The device says the size of each picture, in whose pixels the next coordinates are (design 4.4); the bytes say the size
+// it really has. A picture whose bytes do not agree, or that is no picture of its type, is not sent: Claude refuses a
+// screenshot over its limits in the middle of a reply (claude-api shared/vision-coordinates.md:44), and the coordinates
+// would be off. Not an error: the device did the step and the later ones, which keep what they came to.
+test('a picture whose bytes are not the size the device gave, or no picture at all, is not sent; the later steps keep theirs', async () => {
+  const { screenOutcomes } = await run();
+  const big = { type: 'image/png', data: png(1920, 1080), w: 1456, h: 819 };
+  const [one, two] = screenOutcomes([shot, click(5, 5)], { status: 'done', decision: 'once', steps: [{ status: 'done', image: big }, { status: 'done' }] }, CTX);
+  assert.deepStrictEqual(one, { text: 'Not sent: the screenshot from “Laptop” says it is 1456×819, but its picture is 1920×1080. Tell the user that the Sleutel client sent a screenshot whose size is wrong. The other actions of this turn went as their results say.',
+    error: false, picture: null, label: 'No picture from “Laptop”', line: '', note: 'Not sent: the picture is not the size the device gave' });
+  assert.deepStrictEqual([two.text, two.error, two.label], ['Done.', false, 'Clicked on “Laptop”']);
+  const [bad] = screenOutcomes([shot], { status: 'done', decision: 'once', image: { type: 'image/png', data: 'iVBORw0KGgo=', w: 1456, h: 819 } }, CTX);
+  assert.deepStrictEqual([bad.text, bad.error, bad.picture, bad.label, bad.note], ['Not sent: the screenshot from “Laptop” is no picture Sleutel can read. Tell the user that the Sleutel client sent a screenshot that cannot be read. The other actions of this turn went as their results say.',
+    false, null, 'No picture from “Laptop”', 'Not sent: Sleutel cannot read the picture']);
+  // A closer look the same; its words say it was a closer look.
+  const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...big, w: 800, h: 600 } }] }, CTX);
+  assert.deepStrictEqual([z.text, z.error, z.picture], ['Not sent: the closer look from “Laptop” says it is 800×600, but its picture is 1920×1080. Tell the user that the Sleutel client sent a screenshot whose size is wrong. The other actions of this turn went as their results say.', false, null]);
+});
