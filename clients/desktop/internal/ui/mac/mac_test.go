@@ -109,3 +109,16 @@ func TestTheFrameRunsRoundEveryDisplayAndItsLabelStandsTopRight(t *testing.T) {
 		}
 	}
 }
+
+func TestAWindowAppKitPlacesIsWhereQuartzSaysItIs(t *testing.T) {
+	main := image.Rect(0, 0, 1440, 900)
+	for _, r := range []image.Rectangle{image.Rect(100, 200, 600, 500), image.Rect(-1920, -300, -1000, 200), image.Rect(1440, 900, 2000, 1500), image.Rect(0, 0, 1440, 24)} {
+		if got := Quartz(Cocoa(r, main), main); got != r {
+			t.Errorf("%v comes back as %v", r, got)
+		}
+	}
+	// A fraction of a point is a point the rectangle touches.
+	if got := Quartz([4]float64{10.5, 99.25, 20.2, 10.5}, main); got != image.Rect(10, 790, 31, 801) {
+		t.Errorf("fractions: %v", got)
+	}
+}

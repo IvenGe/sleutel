@@ -372,3 +372,16 @@ func MacListed() ([]uint32, error) {
 	}
 	return out, nil
 }
+
+// MacCovered says whether a window of another program lies over r (Quartz's points) of the client's own window own now
+// (MacCovering); where the window list cannot be read, it does.
+func MacCovered(self int, own uint32, r image.Rectangle) (bool, error) {
+	if err := loadCG(); err != nil {
+		return true, err
+	}
+	list, err := infos()
+	if err != nil {
+		return true, err
+	}
+	return MacCovering(list, self, own, r), nil
+}

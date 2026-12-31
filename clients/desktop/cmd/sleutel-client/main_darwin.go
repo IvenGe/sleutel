@@ -34,13 +34,13 @@ func main() {
 		os.Exit(1)
 	}
 	args := app.MacArgs(os.Args[1:])
-	if len(args) > 0 && args[0] != "run" {
+	if len(args) > 0 && args[0] != "run" && args[0] != "pair" {
 		shell.Init()
 		dispatch(args)
 		return
 	}
-	// The client itself: AppKit's event loop on this, the first thread, for its frame, its stop key and its windows;
-	// the client on a goroutine of its own. The process ends when it does.
+	// The client itself, also when pair starts it: AppKit's event loop on this, the first thread, for its windows, its
+	// menu-bar item, its frame and its stop key; the client on a goroutine of its own. The process ends when it does.
 	mac.Main(func() {
 		shell.Init()
 		dispatch(args)

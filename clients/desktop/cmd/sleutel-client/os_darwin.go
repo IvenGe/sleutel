@@ -55,21 +55,28 @@ func (c *core) removeProgram() (lines, left []string) {
 	return lines, left
 }
 
-// isTerminal says whether the client runs in a terminal it may ask in: the Mac client's own windows come in a later
-// version.
+// isTerminal says whether the client runs in a terminal it may ask in where it has no window of its own (a subcommand
+// such as pair in Terminal, before AppKit runs).
 func isTerminal() bool { return fallback.IsTerminal(os.Stdin) }
 
 // noTrayText says why no menu-bar icon shows.
-const noTrayText = "This version of the Sleutel client for Mac shows no menu-bar icon yet, so it is only visible in the terminal it runs in."
+const noTrayText = mac.NoMenuBarText
 
-// noWindowsText says why every question is a No.
-const noWindowsText = "This version of the Sleutel client for Mac has no window of its own yet, and it does not run in a terminal, so every question is answered No. Start it in Terminal: \"/Applications/Sleutel client.app/Contents/MacOS/sleutel-client\" run"
+// noWindowsText says why every question is a No: AppKit's event loop, which the client's own windows need, does not
+// run (macOS gave the program no window server, or it was started outside its app's way).
+const noWindowsText = "The Sleutel client could not open its own windows on this Mac, and it does not run in a terminal, so every question is answered No. Open Sleutel client from Applications."
 
 // osNotes are the Terms page's lines of this system: macOS's own grants for the screen and the mouse and keyboard,
 // each given or not as macOS answered at the client's start (where the client can use them at all), and a start at
 // sign-in that waits for the person.
 func (c *core) osNotes() []string {
 	var out []string
+	if c.desk.tray != nil && !c.noTray {
+		out = append(out, mac.HiddenText)
+	}
+	if n, ok := c.desk.notify.(*mac.Notes); ok && n.Off() {
+		out = append(out, mac.NotesOffText)
+	}
 	if c.desk.shooter != nil {
 		out = append(out, app.MacGrantLines(mac.Grants())...)
 	}

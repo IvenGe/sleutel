@@ -65,10 +65,10 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	// The first-run screen, before anything else (§1.2). Where the client can show no window at all, its text goes to
 	// the terminal, and the screen comes at the first start that can show it.
 	if plan.firstRun && d.windows == "none" {
-		title, lines := agent.FirstRun()
+		title, lines := agent.FirstRunWith(stopKeyName)
 		fmt.Fprintln(os.Stderr, title+"\n"+strings.Join(lines, "\n"))
 	} else if plan.firstRun {
-		title, lines := agent.FirstRun()
+		title, lines := agent.FirstRunWith(stopKeyName)
 		if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: lines, Yes: "Go on", No: "Quit"}) {
 			return errors.New("Sleutel client was not started: Quit was chosen, or nobody answered its first window.")
 		}

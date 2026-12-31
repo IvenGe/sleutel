@@ -16,12 +16,16 @@ const (
 )
 
 // FirstRun is the client's first-run screen (§1.2).
-func FirstRun() (title string, lines []string) {
+func FirstRun() (title string, lines []string) { return FirstRunWith("Ctrl+Alt+Shift+Esc") }
+
+// FirstRunWith is the first-run screen with the stop key as this computer's keyboard names it: Control+Option+Shift+Esc
+// on a Mac (§1.8).
+func FirstRunWith(stopKey string) (title string, lines []string) {
 	return "Sleutel client", []string{
 		"This program lets your own Sleutel use this computer, but only as you allow here:",
 		"  · run commands, see the screen, use the mouse and keyboard, or read and write chosen folders;",
 		"  · each of these is off until you turn it on, and you can choose to be asked every time;",
-		"  · a frame shows while Sleutel uses the screen, and Ctrl+Alt+Shift+Esc stops it at once;",
+		"  · a frame shows while Sleutel uses the screen, and " + stopKey + " stops it at once;",
 		"  · everything it does is written in a log that stays on this computer.",
 		"A command that Sleutel runs can do anything you can do. Allow commands only where you would let someone type at this computer.",
 	}

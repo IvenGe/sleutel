@@ -166,3 +166,24 @@ func MacFocus(infos []map[string]any, pid int, frame image.Rectangle, title stri
 	}
 	return 0, false
 }
+
+// MacCovering says whether a window of another program lies over r (Quartz's points) of the client's own window own,
+// in macOS's list (front first): a window before it that shows something (not fully transparent), of another process,
+// that meets r. A window that lets every click through counts: it can show anything over a button the person then
+// clicks. The client's own windows (the frame) do not. Where own is not in the list, nothing can be told, and it
+// counts as covered.
+func MacCovering(infos []map[string]any, self int, own uint32, r image.Rectangle) bool {
+	for _, m := range infos {
+		w := readInfo(m)
+		if w.id == own {
+			return false
+		}
+		if w.pid == self || !w.onScreen || !w.hasBounds || w.alpha <= 0 {
+			continue
+		}
+		if w.rect(1).Overlaps(r) {
+			return true
+		}
+	}
+	return true
+}

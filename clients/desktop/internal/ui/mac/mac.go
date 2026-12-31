@@ -6,7 +6,10 @@
 // in the *_darwin.go files, through purego.
 package mac
 
-import "image"
+import (
+	"image"
+	"math"
+)
 
 // A TapAction is what the take-over watch does with an event its tap saw.
 type TapAction int
@@ -96,4 +99,11 @@ func LabelAt(main image.Rectangle, size image.Point, menuBar int) image.Rectangl
 // left corner counted up from the bottom of the main display, its width and height.
 func Cocoa(r, main image.Rectangle) [4]float64 {
 	return [4]float64{float64(r.Min.X), float64(main.Max.Y - r.Max.Y), float64(r.Dx()), float64(r.Dy())}
+}
+
+// Quartz is a rectangle AppKit placed (x, y of its bottom left corner counted up from the bottom of the main display,
+// its width and height) in Quartz's global points: every point it touches.
+func Quartz(c [4]float64, main image.Rectangle) image.Rectangle {
+	top := float64(main.Max.Y) - (c[1] + c[3])
+	return image.Rect(int(math.Floor(c[0])), int(math.Floor(top)), int(math.Ceil(c[0]+c[2])), int(math.Ceil(top+c[3])))
 }
