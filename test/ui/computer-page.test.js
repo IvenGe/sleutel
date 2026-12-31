@@ -1012,6 +1012,9 @@ test('the refusals of the API of 500 and more keep their words in Stop all and t
   const ANSWERS = [
     [own(502, 'The sandbox service is not reachable.'), 'The sandbox service is not reachable.'],
     [own(503, 'The sandbox is not installed on the server. Run install.sh again.'), 'The sandbox is not installed on the server. Run install.sh again.'],
+    // The API's listener answers a failure it has no words for with 500 'Server error' (api/lib/http.js): that says
+    // nothing more than a page in its place, so it reads the same.
+    [own(500, 'Server error'), 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
     [r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }), 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
     [r => r.fulfill({ status: 429, contentType: 'text/html', body: '<html><body>429 Too Many Requests</body></html>' }), 'The Sleutel server did not answer properly (error 429). Try again in a moment.'],
     [r => r.abort('internetdisconnected'), 'The Sleutel server could not be reached. Try again in a moment.'],

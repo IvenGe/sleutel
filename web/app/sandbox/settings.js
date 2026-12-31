@@ -222,9 +222,10 @@ function drawRunning(body, info, opened) {
 // nginx or Cloudflare in the place of the server's answer (sbxCall gives it why, or the words 'HTTP N' of an answer that
 // is no JSON), of any status, or the server's own words: its refusals of 500 and more too, which say what is wrong (the
 // sandbox service that cannot be reached, the sandbox that is not installed and what to do about it, api/lib/sandbox.js).
-// The Setup log says the same (openSetupLog).
+// The API's listener answers a failure it has no words for with 500 'Server error' (api/lib/http.js), which says no
+// more than such a page. The Setup log says the same (openSetupLog).
 const sentence = t => t.charAt(0).toUpperCase() + t.slice(1);
-const notOurs = err => !!err.why || /^HTTP \d+$/.test(err.message || '');
+const notOurs = err => !!err.why || /^HTTP \d+$/.test(err.message || '') || (err.status >= 500 && err.message === 'Server error');
 const actFailed = err => !err || !err.status ? 'The Sleutel server could not be reached. Try again in a moment.'
   : notOurs(err) ? `The Sleutel server did not answer properly (error ${err.status}). Try again in a moment.`
     : sentence(err.message || 'The Sleutel server could not be reached. Try again in a moment.');
