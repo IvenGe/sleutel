@@ -7,6 +7,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"sleutel/client/internal/app"
 )
@@ -19,6 +20,8 @@ type Paths struct {
 	Socket      string // where the running client listens for a second start and the command line
 	Autostart   string // ~/.config/autostart/sleutel-client.desktop
 	DesktopFile string // ~/.local/share/applications/<app id>.desktop, by which the portals know the client
+	Install     string // Windows: %LOCALAPPDATA%\Programs\Sleutel client, where the client installs itself
+	Program     string // Windows: the installed program, sleutel-client.exe in Install
 }
 
 func or(v, alt string) string {
@@ -49,6 +52,9 @@ func PathsFor(home string, env map[string]string) Paths {
 
 // Default gives the places of the person running the client.
 func Default() Paths {
+	if runtime.GOOS == "windows" {
+		return WindowsPathsFor(map[string]string{"APPDATA": os.Getenv("APPDATA"), "LOCALAPPDATA": os.Getenv("LOCALAPPDATA"), "USERPROFILE": os.Getenv("USERPROFILE")})
+	}
 	home, _ := os.UserHomeDir()
 	env := map[string]string{}
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"} {

@@ -92,6 +92,9 @@ type Agent struct {
 	Takeover Watcher
 	// TakeoverPause is how long after a take-over Sleutel asks nothing and acts not: 0 for TakeoverPause (batch.go).
 	TakeoverPause time.Duration
+	// Windows: the client runs on Windows, whose people read the whole working folder (C:\Users\you\Sleutel) and whose
+	// questions say that Windows asks for administrator rights itself (§1.6, §2.7).
+	Windows bool
 
 	mu      sync.Mutex
 	st      store.State
@@ -277,7 +280,7 @@ func (a *Agent) Report() any {
 	cloned := a.cloned
 	a.mu.Unlock()
 	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": a.Screen != nil && a.lockState() == screen.Locked,
-		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
+		"shell": shell.Family(a.Runner.ShellPath()), "workdir": tilde(a.Runner.Dir(), a.Store.P.Home, string(filepath.Separator)), "can": []string{terms.Commands}}
 	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
 		b := a.Screen.Src.Bounds()
 		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
@@ -290,9 +293,24 @@ func (a *Agent) Report() any {
 
 func (a *Agent) shownDir() string { return a.shown(a.Runner.Dir()) }
 
-// shown is a path as the person reads it, the home folder written as ~.
+// shown is a path as the person reads it (shownIn).
 func (a *Agent) shown(d string) string {
-	if home := a.Store.P.Home; home != "" && (d == home || strings.HasPrefix(d, home+string(filepath.Separator))) {
+	return a.shownIn(d, a.Store.P.Home, string(filepath.Separator))
+}
+
+// shownIn is a path as the person reads it: the home folder written as ~, but on Windows, whose people do not know ~,
+// the whole path (§1.6: "PowerShell, in C:\Users\you\Sleutel:"). It is their own computer.
+func (a *Agent) shownIn(d, home, sep string) string {
+	if a.Windows {
+		return d
+	}
+	return tilde(d, home, sep)
+}
+
+// tilde is a path with the home folder written as ~: also what the device reports to the server, which never gets the
+// person's account name (§3.3).
+func tilde(d, home, sep string) string {
+	if home != "" && (d == home || strings.HasPrefix(d, home+sep)) {
 		return "~" + strings.TrimPrefix(d, home)
 	}
 	return d
@@ -723,7 +741,7 @@ func (a *Agent) notAllowed(ctx context.Context, j proto.Job, answer terms.Answer
 }
 
 func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string) (terms.Answer, bool) {
-	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
+	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted, Windows: a.Windows}))
 }
 
 // askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);

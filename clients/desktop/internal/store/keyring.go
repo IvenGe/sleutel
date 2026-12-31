@@ -27,14 +27,6 @@ const (
 
 var Secrets = []string{DeviceKey, DeviceKeyNew, TermsMAC}
 
-// OpenKeyring gives the Secret Service when the desktop has one, else files in dir that only this user can read.
-func OpenKeyring(dir string) Keyring {
-	if s := SecretService(); s != nil {
-		return s
-	}
-	return FileKeyring(dir)
-}
-
 // KeyringText is what the Terms page says when the keys are files (§3.4); nothing when they are in a keyring.
 func KeyringText(k Keyring) string {
 	if k.Kind() == "file" {

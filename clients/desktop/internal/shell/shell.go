@@ -9,6 +9,7 @@ package shell
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -48,8 +49,12 @@ type Program struct {
 // MaxText is how much of the output goes back, in characters (UTF-16 units, as the page counts them).
 const MaxText = 16000
 
-// Family is the name of a shell as the shared rules read it: bash, zsh, fish, or sh for the others.
+// Family is the name of a shell as the shared rules read it: bash, zsh, fish, or sh for the others; on Windows
+// powershell or cmd (WindowsFamily).
 func Family(path string) string {
+	if runtime.GOOS == "windows" {
+		return WindowsFamily(path)
+	}
 	switch b := filepath.Base(path); b {
 	case "bash", "zsh", "fish":
 		return b
