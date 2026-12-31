@@ -966,4 +966,40 @@ test('Tools › Computer has the same switch, says where new chats run, and Mana
   } finally { await closeSettings(); }
 });
 
+// IMPROVE2 note 10 (errors-4): Stop, Reset workspace, Remove and Stop all speak of the Sleutel server when it cannot be
+// reached or answers with a page of nginx, never with the browser's 'Failed to fetch' or 'HTTP 502'; a refusal of the
+// server keeps its words; and the list is drawn again each time.
+test('Stop all says the Sleutel server could not be reached, or did not answer properly, and keeps the words of a refusal', async () => {
+  const NGINX = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-words' })] });
+  const answers = [r => r.abort('internetdisconnected'), r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }),
+    r => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'This sandbox belongs to another account.' }) })];
+  let n = 0, asked = 0;
+  const onRequest = r => { if (new URL(r.url()).pathname === '/api/sandbox/status') asked++; };
+  await page.route('**/api/sandbox/stop', r => answers[n++](r));
+  page.on('request', onRequest);
+  const said = [];
+  try {
+    await computer();
+    for (const want of ['The Sleutel server could not be reached. Try again in a moment.', 'The Sleutel server did not answer properly (error 502). Try again in a moment.',
+      'This sandbox belongs to another account.']) {
+      await page.waitForFunction(() => [...document.querySelectorAll('#setSandbox button')].some(b => b.textContent === 'Stop all'), null, { timeout: 10000 });
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      const before = asked;
+      await button('Stop all', running()).click();
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await toast(new RegExp('^' + want.replace(/[.()]/g, '\\$&') + '$'));
+      said.push(await page.evaluate(() => document.getElementById('toast').textContent));
+      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'sbxRefresh', null, { timeout: 5000 });
+      assert.ok(asked > before, 'the list is asked for again');
+    }
+    for (const t of said) assert.doesNotMatch(t, /Failed to fetch|HTTP \d+/);
+  } finally {
+    page.off('request', onRequest);
+    await page.unroute('**/api/sandbox/stop');
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

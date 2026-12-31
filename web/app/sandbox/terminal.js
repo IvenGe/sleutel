@@ -13,7 +13,7 @@ import { openPanel, pbtn } from '../ui/panel.js';
 import { clock } from '../ui/steps.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { allSecrets, chatComputers, computerEnv, computerGone, envById, envGone, envName, envOfChat, hideSecrets, runEnv, secretNames } from './envs.js';
-import { sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { lostWhy, sbxCall, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { hideRun, keepChatBox, sandboxFilesEl, sbxPause } from './tool.js';
 import { placeLine, replacedLine } from './words.js';
 
@@ -112,7 +112,10 @@ export function openTerminal(e, chat) {
       // replaced: why the server replaced the sandbox, from the answer that said so (sandbox/words.js), said before the output.
       let r, replaced = null;
       for (;;) {
-        r = hideRun(await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [], ...(chat && chat.private ? { private: true } : {}) }, signal), io.secrets);
+        // Online when it went (sandbox/api.js lostWhy): a request whose answer did not come may have started the command.
+        const online = navigator.onLine !== false;
+        r = hideRun(await sbxCall('run', { session, command, timeout: 90, internet: !!S.sandbox.internet, ...spec, files: [], ...(chat && chat.private ? { private: true } : {}) }, signal)
+          .catch(err => { throw lostWhy(err, online); }), io.secrets);
         if (r.replaced) replaced = r.replaced;
         if (chat) keepChatBox(chat, env, r.box);
         if (r.setup !== 'running' && r.setup !== 'ready') break;
@@ -139,7 +142,9 @@ export function openTerminal(e, chat) {
       }
       if (blocked.length) line('refused by the network list: ' + blocked.join(', '));
     } catch (err) {
-      line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up') : err.message || 'the server could not be reached');
+      // An answer lost on its way (a connection that broke, a page of nginx in its place): the command may have run.
+      line(err.name === 'AbortError' ? (sbxHas('stop') ? 'stopped' : 'no longer waiting; on this server the command itself can run on until its time is up')
+        : err.lost ? `Sleutel lost the answer of the sandbox (${err.why || err.message}), so this command may have run` : err.message || 'the Sleutel server could not be reached');
     }
   });
 }

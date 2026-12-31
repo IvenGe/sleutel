@@ -28,7 +28,7 @@ import { secretIn } from '../core/passwords.js';
 import { pictureFits, seesPictures, smallerPicture } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, KEPT, untilText } from '../paired/words.js';
-import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { lostWhy, sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 import { ALLOW_MAX, allowing, DAY, heldIn, keptAs, keptFor, lastsUntilRemoved, prefixRefusal, proposedPrefix, startsWithPrefix, warnText } from './allow.js';
 import { placeLine, replacedLine } from './words.js';
@@ -899,12 +899,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   const lostOn = async req => {
     const online = navigator.onLine !== false;
     let j;
-    try { j = await req; } catch (err) {
-      if (online && err && !err.status && err.name === 'TypeError') err.lost = true;
-      if (err && err.lost && !err.why && err.status === 504) err.why = 'it did not answer in time';
-      if (err && err.lost && !err.why && err.status === 502) err.why = 'it stopped answering while the command ran';
-      throw err;
-    }
+    try { j = await req; } catch (err) { throw lostWhy(err, online); }    // sandbox/api.js: the why of each of these
     if (j && j.exit === undefined && /^HTTP 2\d\d$/.test(String(j.error || ''))) throw Object.assign(new TypeError('its answer came back cut off'), { lost: true });
     return j;
   };
