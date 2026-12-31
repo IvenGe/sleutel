@@ -172,19 +172,41 @@ test('an answer of the device cut off on its way, without a Stop, may have been 
   assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait'], 'nothing is stopped: the page does not know how it went');
 });
 
-test('a page of nginx in the place of the answer of a job the page knew may have been done too; on the act itself it says what came back, as before', async t => {
+// A page of nginx or Cloudflare (no JSON) in the place of the answer of a job the page knew: it may have been done. On
+// the act itself, a page of 500 or more may come after the API had the act and the device the job (nginx's 502 when the
+// API restarted under it, Cloudflare's 520 or 524): it is stopped there by the reference of the act and may have run, as
+// an act whose connection broke (IMPROVE2 note 8). Changed on purpose: until IMPROVE2 it said 'the Sleutel server
+// answered 502', so the model was told it was not done and could run it again. Cloudflare's 521, 523, 525 and 526 say
+// it never reached the server, and a page under 500 (a limit of nginx, a sign-in in front of it) comes before the API:
+// those say what came back, as before, and stop nothing.
+test('a page of nginx in the place of the answer of a job the page knew may have been done too; on the act a page of 500 or more is stopped by the reference and may have run; a page that never reached the server says what came back', async t => {
   const { actOnDevice } = await load();
-  let waitWith = 502;
-  await relay(t, (route, body, res) => {
-    if (route === 'act' && body.job.command === 'first') { res.writeHead(502, { 'content-type': 'text/html' }); return res.end('<html><body>502 Bad Gateway</body></html>'); }
+  let waitWith = 502, actWith = 502;
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act' && body.job.command === 'first') { res.writeHead(actWith, { 'content-type': 'text/html' }); return res.end('<html><body>Bad Gateway</body></html>'); }
     if (route === 'act') return json(res, { job: 'j-3', state: 'asking' });
     if (route === 'wait') { res.writeHead(waitWith, { 'content-type': 'text/html' }); return res.end('<html><body>Bad Gateway</body></html>'); }
-    json(res, { ok: true });
+    json(res, { ok: true, stopped: 1 });
   });
   const go = command => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command, timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
-  const before = await go('first');
-  assert.strictEqual(before.message, 'the Sleutel server answered 502');
-  assert.ok(!before.lost, 'the job was never known to the page: it says what came back');
+  for (const code of [502, 520, 524]) {
+    actWith = code;
+    const from = seen.length;
+    const before = await go('first');
+    assert.deepStrictEqual([before.lost, before.started, before.message], [true, true, `the Sleutel server answered ${code} while the command was being sent`], `${code}: the API and the device may have had it`);
+    await until(() => seen.slice(from).some(s => s.route === 'stop'), `the /stop after a ${code}`);
+    const act = seen.slice(from).find(s => s.route === 'act'), stop = seen.slice(from).find(s => s.route === 'stop');
+    assert.deepStrictEqual(stop.body, { jobs: [], refs: [act.body.ref] }, 'stopped by the reference the act carried');
+  }
+  for (const code of [521, 523, 525, 526, 429, 413]) {
+    actWith = code;
+    const from = seen.length;
+    const never = await go('first');
+    assert.strictEqual(never.message, `the Sleutel server answered ${code}`);
+    assert.ok(!never.lost && !never.started, `${code}: it never reached the API`);
+    await new Promise(r => setTimeout(r, 100));
+    assert.deepStrictEqual(seen.slice(from).map(s => s.route), ['act'], `${code}: nothing is stopped`);
+  }
   const known = await go('second');
   assert.strictEqual(known.lost, true);
   assert.strictEqual(known.started, true);

@@ -446,3 +446,18 @@ test('Ask about this puts the line typed on the device and what it printed in th
   assert.equal((await chatNow()).messages.length, before, 'nothing is added to the chat');
   await page.fill('#input', '');
 });
+
+// A line whose act is answered by a page of nginx in the place of the server's (502, no JSON) after the API had it: the
+// device may have run it, so the terminal says so, never that Sleutel could not send it.
+test('a line whose act is answered by a page of nginx says in the terminal that it may have run', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  const handler = async route => { await route.fetch(); return route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body><h1>502 Bad Gateway</h1>nginx</body></html>' }); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  const was = desk.jobs.length;
+  await typeIn('touch ~/gateway', '$ touch ~/gateway\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.equal(desk.jobs.length - was, 1, 'the device had it');
+  assert.doesNotMatch(await printed(), /could not send it/);
+  await closePanel();
+});
