@@ -40,6 +40,19 @@ type posts struct {
 	byes    int
 	byeErr  error
 	fail    error // the states do not reach the server (batch_test.go)
+	hang    bool  // the states hang until their context ends, as a request does when the network went away
+}
+
+// hung waits, for a server that hangs, until the request's context ends.
+func (p *posts) hung(ctx context.Context) error {
+	p.mu.Lock()
+	hang := p.hang
+	p.mu.Unlock()
+	if !hang {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (p *posts) Post(_ context.Context, r proto.Result) ([]string, error) {
@@ -48,7 +61,10 @@ func (p *posts) Post(_ context.Context, r proto.Result) ([]string, error) {
 	p.mu.Unlock()
 	return nil, nil
 }
-func (p *posts) State(_ context.Context, job, state string) ([]string, error) {
+func (p *posts) State(ctx context.Context, job, state string) ([]string, error) {
+	if err := p.hung(ctx); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fail != nil {
@@ -57,7 +73,10 @@ func (p *posts) State(_ context.Context, job, state string) ([]string, error) {
 	p.states = append(p.states, job+":"+state)
 	return nil, nil
 }
-func (p *posts) Step(_ context.Context, job string, step int) ([]string, error) {
+func (p *posts) Step(ctx context.Context, job string, step int) ([]string, error) {
+	if err := p.hung(ctx); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fail != nil {
@@ -69,6 +88,21 @@ func (p *posts) Step(_ context.Context, job string, step int) ([]string, error) 
 func (p *posts) steps() []string           { p.mu.Lock(); defer p.mu.Unlock(); return slices.Clone(p.stepped) }
 func (p *posts) setFail(err error)         { p.mu.Lock(); p.fail = err; p.mu.Unlock() }
 func (p *posts) Bye(context.Context) error { p.mu.Lock(); p.byes++; p.mu.Unlock(); return p.byeErr }
+
+// within gives the result of a job once it is posted, and false when it is not within d.
+func (p *posts) within(job string, d time.Duration) (proto.Result, bool) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		p.mu.Lock()
+		for _, r := range p.results {
+			if r.Job == job {
+				p.mu.Unlock()
+				return r, true
+			}
+		}
+		p.mu.Unlock()
+	}
+	return proto.Result{}, false
+}
 
 func (p *posts) result(t *testing.T, job string) proto.Result {
 	t.Helper()
@@ -152,7 +186,20 @@ func newWorld(t *testing.T, setup func(*terms.File)) *world {
 		Asker: w.who, Notify: w.who, Server: w.srv}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
-	t.Cleanup(func() { cancel(); w.a.Runner.StopAll() })
+	// The world ends once the job at work has ended too: it writes the log after its result, and a write after the
+	// test's folder is removed leaves the folder behind (RemoveAll: directory not empty).
+	t.Cleanup(func() {
+		cancel()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			w.a.mu.Lock()
+			idle := w.a.current == nil
+			w.a.mu.Unlock()
+			if idle {
+				break
+			}
+		}
+		w.a.Runner.StopAll()
+	})
 	if err := w.a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

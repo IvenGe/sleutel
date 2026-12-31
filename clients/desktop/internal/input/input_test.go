@@ -152,3 +152,40 @@ func TestButtonsAndScrollDirections(t *testing.T) {
 		t.Error("sideways is no direction")
 	}
 }
+
+func TestInTheSecondLayoutAKeyMakesTheKeysymsOfItsSecondGroup(t *testing.T) {
+	// us,de: key 29 is y/Y in the first group and z/Z in the second; key 52 is z/Z and y/Y; key 38 is a/A in both
+	// (one group, its second columns empty); key 50 is Shift; the last key holds nothing.
+	m := Keymap{Min: 29, Per: 4, Syms: []uint32{
+		'y', 'Y', 'z', 'Z', // 29
+		'a', 'A', 0, 0, // 30
+		0xffe1, 0, 0, 0, // 31: Shift_L, of one group
+		'z', 'Z', 'y', 'Y', // 32
+		0, 0, 0, 0, // 33
+	}}
+	for _, c := range []struct {
+		group int
+		sym   uint32
+		code  uint8
+		shift bool
+		ok    bool
+	}{
+		{0, 'y', 29, false, true}, {0, 'Z', 32, true, true}, {0, 'a', 30, false, true},
+		{1, 'y', 32, false, true}, {1, 'z', 29, false, true}, {1, 'Y', 32, true, true}, {1, 'a', 30, false, true}, {1, 0xffe1, 31, false, true},
+		// A third layout: the core map does not hold it, so a key of several groups makes nothing the client can know.
+		{2, 'y', 0, false, false}, {2, 'a', 30, false, true}, {2, 0xffe1, 31, false, true},
+	} {
+		m.Group = c.group
+		code, shift, ok := m.Find(c.sym)
+		if code != c.code || shift != c.shift || ok != c.ok {
+			t.Errorf("group %d, %q: %d %v %v, want %d %v %v", c.group, rune(c.sym), code, shift, ok, c.code, c.shift, c.ok)
+		}
+	}
+	m.Group = 1
+	if s := m.Sym(29, false); s != 'z' {
+		t.Errorf("key 29 in the second group makes %q", rune(s))
+	}
+	if sp := m.Spare(5); len(sp) != 1 || sp[0] != 33 {
+		t.Errorf("free keys %v", sp)
+	}
+}

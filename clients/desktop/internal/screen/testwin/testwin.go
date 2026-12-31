@@ -22,7 +22,11 @@ import (
 	"time"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/randr"
+	"github.com/jezek/xgb/shape"
 	"github.com/jezek/xgb/xproto"
+
+	"sleutel/client/internal/xconn"
 )
 
 // kept holds one connection to each X server the tests dial, open for the whole run.
@@ -260,4 +264,74 @@ func Start(w, h, depth int) (string, func(), error) {
 func lastLines(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.Join(lines[max(0, len(lines)-3):], " / ")
+}
+
+// Remap changes the keyboard map n times from another program, as setxkbmap, xmodmap or a program's own typing of a
+// character the map lacks do, and puts it back: the server tells every connection of each change. That program reads
+// the events it gets itself, so that it is not the one that stops.
+func Remap(t *testing.T, n int) {
+	t.Helper()
+	c, err := xgb.NewConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go xconn.Drain(c)
+	code := xproto.Setup(c).MaxKeycode
+	r, err := xproto.GetKeyboardMapping(c, code, 1).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := r.Keysyms
+	syms := make([]xproto.Keysym, r.KeysymsPerKeycode)
+	for i := 0; i < n; i++ {
+		syms[0] = xproto.Keysym(0x1000000 + i%2)
+		xproto.ChangeKeyboardMapping(c, 1, code, r.KeysymsPerKeycode, syms)
+		if i%500 == 499 {
+			xproto.GetInputFocus(c).Reply()
+		}
+	}
+	if err := xproto.ChangeKeyboardMappingChecked(c, 1, code, r.KeysymsPerKeycode, was).Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ClickThrough gives a test window an empty input shape, as an overlay, a dimmer or a notification bubble has: it
+// shows, and every click goes through it to the window below.
+func (x *X) ClickThrough(t *testing.T, w xproto.Window) {
+	t.Helper()
+	if !xconn.Shape(x.C) {
+		t.Skip("this X server has no SHAPE extension")
+	}
+	if err := shape.RectanglesChecked(x.C, shape.SoSet, shape.SkInput, xproto.ClipOrderingUnsorted, w, 0, 0, nil).Check(); err != nil {
+		t.Fatal(err)
+	}
+	x.Sync()
+}
+
+// Resize gives the screen another size, as a monitor plugged in or out or another resolution does (RandR): the
+// monitor's output is turned off first, so that any size within the server's range fits.
+func (x *X) Resize(t *testing.T, w, h int) {
+	t.Helper()
+	if !xconn.Extension(x.C, "RANDR") {
+		t.Skip("this X server has no RandR")
+	}
+	if _, err := randr.QueryVersion(x.C, 1, 5).Reply(); err != nil {
+		t.Fatal(err)
+	}
+	root := x.Screen.Root
+	res, err := randr.GetScreenResourcesCurrent(x.C, root).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, crtc := range res.Crtcs {
+		if _, err := randr.SetCrtcConfig(x.C, crtc, 0, res.ConfigTimestamp, 0, 0, 0, randr.RotationRotate0, nil).Reply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 96 dots an inch, in millimetres.
+	if err := randr.SetScreenSizeChecked(x.C, root, uint16(w), uint16(h), uint32(w*254/960), uint32(h*254/960)).Check(); err != nil {
+		t.Fatal(err)
+	}
+	x.Sync()
 }

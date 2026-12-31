@@ -105,6 +105,7 @@ type Agent struct {
 	active  map[string]context.CancelFunc
 	stopped map[string]bool
 	keyed   map[string]bool // the jobs the stop key stopped: the person at this computer, a take-over (§1.8)
+	acting  map[string]bool // the batches that use the screen or the mouse and keyboard now
 	tookAt  int64           // when the person last took over (ms), for the pause after it
 	quit    bool
 	sent    map[string]kept     // the results of the last 10 minutes, for a cancel of a job that is no longer here
@@ -208,6 +209,7 @@ func (a *Agent) Load() error {
 	a.st = st
 	a.wake = make(chan struct{}, 1)
 	a.active = map[string]context.CancelFunc{}
+	a.acting = map[string]bool{}
 	a.stopped = map[string]bool{}
 	a.keyed = map[string]bool{}
 	if why != "" {
@@ -465,13 +467,14 @@ func (a *Agent) SetKeyAt(t int64) {
 }
 
 // StopKey stops what runs, ends the chat grants and pauses (§1.8). It is the person at this computer: a batch it stops
-// stops as a take-over, the frame's own words ("Ctrl+Alt+Shift+Esc stops it").
+// stops as a take-over, the frame's own words ("Ctrl+Alt+Shift+Esc stops it"). It pauses first, so that nothing that
+// is stuck while it stops the rest (an X server that does not answer) keeps the client from pausing.
 func (a *Agent) StopKey() {
 	a.tookOver()
-	n := a.stopEverythingBy(true)
 	a.mu.Lock()
 	a.pauseLocked()
 	a.mu.Unlock()
+	n := a.stopEverythingBy(true)
 	a.note(logbook.Entry{From: "stop key", Event: fmt.Sprintf("Stopped and paused; ended %s", programs(n))})
 	a.say(StopText)
 }
@@ -728,7 +731,7 @@ func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted 
 // askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);
 // stopped says the page stopped the job meanwhile.
 func (a *Agent) askWith(ctx context.Context, j proto.Job, s terms.Settings, q ui.Question) (terms.Answer, bool) {
-	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
+	if cancels, err := a.stateWithin(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
 	qctx, cancel := context.WithTimeout(ctx, time.Duration(min(max(s.QuestionSeconds, 30), 300))*time.Second)
@@ -973,10 +976,43 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if a.Apply != nil {
 		a.Apply(next.Settings)
 	}
+	if stopsActing(cur, next) {
+		a.stopActing()
+	}
 	for _, c := range changes {
 		a.note(logbook.Entry{From: "terms", Event: c.Line(src)})
 	}
 	return nil
+}
+
+// stopsActing says whether a change of the terms ends what Sleutel does on the screen now: a pause, or the screen or the
+// mouse and keyboard turned Off. A narrowing works at once, also in the middle of a step that types a long text (§1.9).
+// An app added to the blanked ones counts from the next thing the batch reads of the screen (privateNow), so that a
+// question open meanwhile can still be answered with that app black.
+func stopsActing(cur, next terms.File) bool {
+	off := func(kind string) bool {
+		return next.Terms.Of(kind).Scope == terms.Off && cur.Terms.Of(kind).Scope != terms.Off
+	}
+	return (next.Terms.Paused && !cur.Terms.Paused) || off(terms.Screen) || off(terms.Input)
+}
+
+// stopActing stops every batch that acts now, as Stop in Sleutel does, and lets go of every key and button.
+func (a *Agent) stopActing() {
+	a.mu.Lock()
+	var stop []context.CancelFunc
+	for id := range a.acting {
+		a.stopped[id] = true
+		if c, ok := a.active[id]; ok {
+			stop = append(stop, c)
+		}
+	}
+	a.mu.Unlock()
+	for _, c := range stop {
+		c()
+	}
+	if a.Input != nil {
+		a.Input.Release()
+	}
 }
 
 // LeftRunning counts the programs that Sleutel commands started and that still run.

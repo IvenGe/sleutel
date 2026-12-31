@@ -26,6 +26,9 @@ const (
 	Right  Button = 3
 )
 
+// maxPresses is the most presses one key action makes: its keys pressed in turn, times its repeat (§4.4).
+const maxPresses = 100
+
 // The keysyms of the keys held with others.
 const (
 	SymShift   uint32 = 0xffe1
@@ -38,13 +41,16 @@ const (
 
 // A Device is the mouse and keyboard of one screen. Points are points of the screen (the agent maps the model's pixels
 // of a screenshot to them); keys are keysyms, a list of keys pressed together for each of several pressed in turn.
+// Typed text and keys go to the top-level window into only, the one the step was decided for (the ID the screen names
+// it by, 0 for keys that go nowhere): when another window has the keyboard before a key, nothing more is sent and the
+// error is ErrFocusMoved.
 type Device interface {
 	Move(p image.Point) error
 	Click(b Button, times int, mods []uint32) error // at the pointer, 1 to 3 times
 	Drag(from, to image.Point, mods []uint32) error // with the left button
 	Scroll(dir string, amount int, mods []uint32) error
-	Type(ctx context.Context, text string) error
-	Keys(ctx context.Context, keys [][]uint32, repeat int) error
+	Type(ctx context.Context, text string, into uint32) error
+	Keys(ctx context.Context, keys [][]uint32, repeat int, into uint32) error
 	Pointer() (image.Point, error)
 	// Release lets go of every key and button Sleutel holds: the stop key, and a step that ended half way.
 	Release()
@@ -224,6 +230,10 @@ type Keymap struct {
 	Min  uint8
 	Per  int
 	Syms []uint32
+	// Group is the XKB group the keyboard is in, from 0: the layout the person chose of the ones they have (us,de
+	// with Alt+Shift, say). The core map gives a key's keysyms of the first group in its columns 0 and 1 and of the
+	// second in 2 and 3; it holds no others.
+	Group int
 }
 
 func (m Keymap) count() int {
@@ -233,7 +243,21 @@ func (m Keymap) count() int {
 	return len(m.Syms) / m.Per
 }
 
-func (m Keymap) of(i int) []uint32 { return m.Syms[i*m.Per : (i+1)*m.Per] }
+func (m Keymap) row(i int) []uint32 { return m.Syms[i*m.Per : (i+1)*m.Per] }
+
+// of is what a key makes in the group the keyboard is in, without and with Shift first; nil where the core map cannot
+// say (a key of several groups, in a third or fourth one: what it needs is put on a free key instead). A key of one
+// group makes the same in every group: its columns of the second group are empty, or the first group's again.
+func (m Keymap) of(i int) []uint32 {
+	r := m.row(i)
+	if m.Group == 0 || len(r) < 4 || (r[2] == 0 && r[3] == 0) || (r[2] == r[0] && r[3] == r[1]) {
+		return r
+	}
+	if m.Group == 1 {
+		return r[2:4]
+	}
+	return nil
+}
 
 // lowerOf is the small letter of a capital (Latin and Latin-1), or 0.
 func lowerOf(s uint32) uint32 {
@@ -246,15 +270,29 @@ func lowerOf(s uint32) uint32 {
 	return 0
 }
 
-// Sym is the keysym a key makes, with or without Shift: its first or second keysym, and for a letter whose second is
-// none, its capital (the X protocol's rule).
+// upperOf is the capital of a small letter (Latin and Latin-1), or 0.
+func upperOf(s uint32) uint32 {
+	switch {
+	case s >= 'a' && s <= 'z':
+		return s - 32
+	case s >= 0xe0 && s <= 0xfe && s != 0xf7:
+		return s - 32
+	}
+	return 0
+}
+
+// Sym is the keysym a key makes in the keyboard's group, with or without Shift: its first or second keysym, and for a
+// letter whose second is none, its capital (the X protocol's rule).
 func (m Keymap) Sym(code uint8, shift bool) uint32 {
 	i := int(code) - int(m.Min)
 	if i < 0 || i >= m.count() {
 		return 0
 	}
 	syms := m.of(i)
-	if !shift || m.Per < 2 {
+	if len(syms) == 0 {
+		return 0
+	}
+	if !shift || len(syms) < 2 {
 		return syms[0]
 	}
 	if syms[1] != 0 {
@@ -268,20 +306,23 @@ func (m Keymap) Sym(code uint8, shift bool) uint32 {
 	return syms[0]
 }
 
-// Find gives the key that makes a keysym and whether it needs Shift: the first key whose first keysym it is, else the
-// first whose second it is (also a capital whose key holds only the small letter).
+// Find gives the key that makes a keysym in the keyboard's group and whether it needs Shift: the first key whose first
+// keysym it is, else the first whose second it is (also a capital whose key holds only the small letter).
 func (m Keymap) Find(sym uint32) (code uint8, shift bool, ok bool) {
 	if sym == 0 {
 		return 0, false, false
 	}
 	n := m.count()
 	for i := 0; i < n; i++ {
-		if m.of(i)[0] == sym {
+		if s := m.of(i); len(s) > 0 && s[0] == sym {
 			return uint8(int(m.Min) + i), false, true
 		}
 	}
-	for i := 0; i < n && m.Per >= 2; i++ {
+	for i := 0; i < n; i++ {
 		s := m.of(i)
+		if len(s) < 2 {
+			continue
+		}
 		if s[1] == sym || (s[1] == 0 && lowerOf(sym) != 0 && s[0] == lowerOf(sym)) {
 			return uint8(int(m.Min) + i), true, true
 		}
@@ -295,7 +336,7 @@ func (m Keymap) Spare(n int) []uint8 {
 	var out []uint8
 	for i := m.count() - 1; i >= 0 && len(out) < n; i-- {
 		empty := true
-		for _, s := range m.of(i) {
+		for _, s := range m.row(i) {
 			if s != 0 {
 				empty = false
 				break

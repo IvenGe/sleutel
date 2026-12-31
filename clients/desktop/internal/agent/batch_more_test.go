@@ -1,0 +1,159 @@
+//go:build linux
+
+// More tests of the screenshot and the batch job (DESIGN device-control §1.6, §1.7, §1.10, §4.4): a narrowing made
+// while a question is open counts at once, a server that hangs does not keep a batch going past its limits, the page
+// hears that the device asks while it asks, a batch that only sees the screen asks as the screen question does, and a
+// key action holds 100 presses at most.
+package agent
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"sleutel/client/internal/proto"
+	"sleutel/client/internal/terms"
+	"sleutel/client/internal/ui"
+)
+
+// blankWhileAsked is a person who adds 1Password to the blanked apps on the Terms page while the question is open, and
+// then allows once.
+func blankWhileAsked(t *testing.T, w *world) func(context.Context, ui.Question) terms.Answer {
+	return func(context.Context, ui.Question) terms.Answer {
+		next := w.a.State().Terms
+		next.Settings.Blanked = append(next.Settings.Blanked, "1Password")
+		if err := w.a.ChangeTerms(context.Background(), next, terms.TermsPage); err != nil {
+			t.Error(err)
+		}
+		return terms.Once
+	}
+}
+
+func TestABlankedAppAddedWhileTheScreenshotsQuestionIsOpenIsBlack(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Screen = terms.Grant{Scope: terms.Ask} })
+	withScreen(w)
+	w.who.answer = blankWhileAsked(t, w)
+	w.a.Jobs([]proto.Job{shotJob("j-aaaaaaaaaaaa")})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if r.Status != "done" {
+		t.Fatalf("%+v", r)
+	}
+	if c := rgba(picture(t, r), 500*1456/1920, 350*819/1080); c.R > 8 || c.G > 8 || c.B > 8 {
+		t.Errorf("1Password, blanked while the question was open, shows: %v", c)
+	}
+}
+
+func TestABlankedAppAddedWhileTheBatchsQuestionIsOpenIsRefused(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	_, h := withHands(w)
+	w.who.answer = blankWhileAsked(t, w)
+	// A click on Firefox asks; the click on 1Password after it meets an app blanked by then.
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(700, 500), click(350*1456/1920, 250*819/1080))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if !slices.Equal(statuses(r), []string{"done", "refused:blanked"}) || r.Steps[1].Text != "1Password" {
+		t.Fatalf("%+v %v", r, statuses(r))
+	}
+	if n := len(slices.DeleteFunc(h.seen(), func(s string) bool { return !strings.HasPrefix(s, "click") })); n != 1 {
+		t.Errorf("%d clicks: %q", n, h.seen())
+	}
+}
+
+func TestABatchWhoseServerHangsStopsAtItsLimitsAndDoesNoMoreSteps(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	_, h := withHands(w)
+	w.a.Grants.Add("c1", terms.Input, w.a.ms(), 15*time.Minute)
+	w.a.BatchLimit, w.a.ServerLimit, w.a.StateEvery = 1500*time.Millisecond, 700*time.Millisecond, 100*time.Millisecond
+	w.srv.mu.Lock()
+	w.srv.hang = true // the network went away: every request waits until its context ends
+	w.srv.mu.Unlock()
+	start := time.Now()
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", wait(3), wait(3), click(700, 500))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("the batch ran %v without its server", took)
+	}
+	if r.Status != "stopped" || r.Reason != "server-lost" {
+		t.Errorf("%+v %v", r, statuses(r))
+	}
+	if slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "click") }) {
+		t.Errorf("did %q", h.seen())
+	}
+}
+
+func TestWhileTheBatchsQuestionIsOpenThePageHearsAskingNotRunning(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	withHands(w)
+	w.a.StateEvery = 50 * time.Millisecond
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { time.Sleep(500 * time.Millisecond); return terms.Once }
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(700, 500))})
+	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "done" {
+		t.Fatalf("%+v", r)
+	}
+	w.srv.mu.Lock()
+	states, steps := slices.Clone(w.srv.states), slices.Clone(w.srv.stepped)
+	w.srv.mu.Unlock()
+	if len(steps) != 0 {
+		t.Errorf("while the question was open the page heard the batch run, at steps %v", steps)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(states), func(s string) bool { return s != "j-aaaaaaaaaaaa:asking" })); n < 3 {
+		t.Errorf("states %v", states)
+	}
+}
+
+func TestABatchThatOnlySeesTheScreenAsksTheScreensQuestion(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Screen = terms.Grant{Scope: terms.Ask}
+		f.Settings.Blanked = []string{"1Password"}
+	})
+	withHands(w)
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", map[string]any{"do": "zoom", "region": []int{0, 0, 400, 300}})})
+	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "done" {
+		t.Fatalf("%+v", r)
+	}
+	q := w.who.asked[0]
+	if q.Title != "Sleutel asks to see your screen" ||
+		!slices.Equal(q.Lines, []string{"For the chat “Plan the trip”. A screenshot of the whole screen goes to Anthropic.", "Blanked apps stay black: 1Password."}) ||
+		q.Box.Text != "1. Look closer at 0, 0 to 400, 300" || len(q.Notes) != 0 ||
+		!slices.Equal(q.Buttons, []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}) {
+		t.Errorf("%+v", q)
+	}
+}
+
+func TestAQuestionOfTheMouseAndKeyboardWithAScreenshotNamesTheBlankedApps(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Screen = terms.Grant{Scope: terms.Ask}
+		f.Terms.Input = terms.Grant{Scope: terms.Ask}
+		f.Settings.Blanked = []string{"1Password"}
+	})
+	withHands(w)
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(412, 300), shot())})
+	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "done" {
+		t.Fatalf("%+v", r)
+	}
+	if q := w.who.asked[0]; q.Title != "Sleutel asks to use the mouse and keyboard" ||
+		!slices.Equal(q.Lines, []string{"For the chat “Plan the trip”:", "Blanked apps stay black: 1Password."}) {
+		t.Errorf("%+v", q)
+	}
+}
+
+func TestAKeyActionHoldsAHundredPressesAtMost(t *testing.T) {
+	for _, c := range []struct {
+		text   string
+		repeat int
+		reason string
+	}{
+		{strings.TrimSpace(strings.Repeat("BackSpace ", 1000)), 100, "too-many-keys"},
+		{strings.TrimSpace(strings.Repeat("a ", 101)), 0, "too-many-keys"},
+		{"ctrl+a Delete", 50, ""},
+		{strings.TrimSpace(strings.Repeat("Tab ", 100)), 1, ""},
+	} {
+		s := step{Do: "key", Text: c.text, Repeat: c.repeat}
+		if reason, _ := s.check(); reason != c.reason {
+			t.Errorf("%d keys ×%d: %q, want %q", len(strings.Fields(c.text)), c.repeat, reason, c.reason)
+		}
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"os"
 	"strings"
 	"time"
 
@@ -83,7 +82,7 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 			return
 		}
 	}
-	if cancels, err := a.Server.State(ctx, j.ID, "running"); err == nil && len(cancels) > 0 {
+	if cancels, err := a.stateWithin(ctx, j.ID, "running"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
 	if a.isStopped(j.ID) {
@@ -91,7 +90,8 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 		return
 	}
 	a.frameOn()
-	img, err := a.Screen.Take(image.Rectangle{}, screen.Private{Blanked: settings.Blanked, PID: os.Getpid()})
+	// The blanked apps as they are now: one the person added while the question was open is black too.
+	img, err := a.Screen.Take(image.Rectangle{}, a.privateNow())
 	var pic fit.Picture
 	if err == nil {
 		pic, err = fit.Make(img, fitOf(j.Act.Fit), formatOf(j.Act.Format))

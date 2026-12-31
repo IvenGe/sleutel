@@ -28,12 +28,19 @@ import (
 	"sleutel/client/internal/ui"
 )
 
-// Pretend hands: what Sleutel did with the mouse and keyboard, in order.
+// Pretend hands: what Sleutel did with the mouse and keyboard, in order, and the window each text and key was meant
+// for. typeErr, when set, is what typing gives (another window took the keyboard, say), and onType what happens on the
+// screen meanwhile.
 type hands struct {
-	mu  sync.Mutex
-	did []string
-	at  image.Point
-	err error
+	mu      sync.Mutex
+	did     []string
+	into    []uint32
+	at      image.Point
+	err     error
+	typeErr error
+	onType  func()
+	// typing, when set, is told when a type step begins, and the step then types until its context ends.
+	typing chan struct{}
 }
 
 func (h *hands) add(s string) error {
@@ -58,8 +65,28 @@ func (h *hands) Drag(from, to image.Point, mods []uint32) error {
 func (h *hands) Scroll(dir string, n int, mods []uint32) error {
 	return h.add(fmt.Sprintf("scroll %s %d%x", dir, n, mods))
 }
-func (h *hands) Type(ctx context.Context, text string) error { return h.add("type " + text) }
-func (h *hands) Keys(ctx context.Context, keys [][]uint32, repeat int) error {
+func (h *hands) Type(ctx context.Context, text string, into uint32) error {
+	h.mu.Lock()
+	h.into = append(h.into, into)
+	on, failed, typing := h.onType, h.typeErr, h.typing
+	h.mu.Unlock()
+	if err := h.add("type " + text); err != nil {
+		return err
+	}
+	if on != nil {
+		on()
+	}
+	if typing != nil {
+		typing <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return failed
+}
+func (h *hands) Keys(ctx context.Context, keys [][]uint32, repeat int, into uint32) error {
+	h.mu.Lock()
+	h.into = append(h.into, into)
+	h.mu.Unlock()
 	return h.add(fmt.Sprintf("keys %x×%d", keys, repeat))
 }
 func (h *hands) Pointer() (image.Point, error) { h.mu.Lock(); defer h.mu.Unlock(); return h.at, nil }
@@ -511,5 +538,44 @@ func TestAClientWithoutHandsRefusesABatchAsBefore(t *testing.T) {
 	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(1, 1))})
 	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "refused" || r.Reason != "no-input" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestKeysGoOnlyToTheWindowTheStepWasDecidedForAndAnotherInFrontStopsTheBatchAsChanged(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withHands(w)
+	w.who.answer = once
+	// While Sleutel types into Firefox, the terminal takes the keyboard: the hands stop there (the X server's own
+	// check, internal/input), and the batch stops as changed, naming the app in front now.
+	h.onType = func() { d.mu.Lock(); d.focused = terminal.ID; d.mu.Unlock() }
+	h.typeErr = input.ErrFocusMoved
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", typeOf("hello"), key("Return"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if r.Status != "refused" || r.Reason != "changed" || !slices.Equal(statuses(r), []string{"refused:changed"}) || r.Steps[0].Text != "xterm" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	h.mu.Lock()
+	into := slices.Clone(h.into)
+	h.mu.Unlock()
+	if !slices.Equal(into, []uint32{firefox.ID}) {
+		t.Errorf("the keys were meant for %v, want Firefox's window only", into)
+	}
+	if got := h.seen(); !slices.Contains(got, "release") || slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "keys") }) {
+		t.Errorf("did %q", got)
+	}
+}
+
+func TestAKeyboardFocusOnAWindowTheClientDoesNotSeeFailsTheStep(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withHands(w)
+	w.who.answer = once
+	d.focused = 999 // on another X screen of the display, say: no window of this screen's
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", typeOf("hunter2"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if r.Status != "failed" || r.Words != "the client cannot tell which window has the keyboard here" || len(w.who.asked) != 0 {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	if slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "type") }) {
+		t.Errorf("did %q", h.seen())
 	}
 }

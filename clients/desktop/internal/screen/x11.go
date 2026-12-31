@@ -12,16 +12,20 @@ import (
 	"os"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/shape"
 	"github.com/jezek/xgb/xproto"
+
+	"sleutel/client/internal/xconn"
 )
 
 // X11 is a connection to the X server of DISPLAY, of its own, for screenshots.
 type X11 struct {
 	c      *xgb.Conn
 	root   xproto.Window
-	w, h   int
+	w, h   int // the size when the connection was made, for a moment the server does not say it
 	format Format
 	atoms  map[string]xproto.Atom
+	shapes bool // the server has SHAPE: a window may take the pointer in a part of itself only, or nowhere
 }
 
 // OpenX11 connects to the X server of DISPLAY and reads the pixel format of its root window: 24 and 32 bits deep in 32
@@ -35,6 +39,7 @@ func OpenX11() (*X11, error) {
 	if err != nil {
 		return nil, err
 	}
+	go xconn.Drain(c) // events this connection never asked for still come, and unread they stop its replies
 	setup := xproto.Setup(c)
 	s := setup.DefaultScreen(c)
 	f, err := formatOf(setup, s)
@@ -42,7 +47,7 @@ func OpenX11() (*X11, error) {
 		c.Close()
 		return nil, err
 	}
-	x := &X11{c: c, root: s.Root, w: int(s.WidthInPixels), h: int(s.HeightInPixels), format: f, atoms: map[string]xproto.Atom{}}
+	x := &X11{c: c, root: s.Root, w: int(s.WidthInPixels), h: int(s.HeightInPixels), format: f, atoms: map[string]xproto.Atom{}, shapes: xconn.Shape(c)}
 	for _, a := range []string{"_NET_WM_NAME", "_NET_WM_PID", "UTF8_STRING"} {
 		r, err := xproto.InternAtom(c, false, uint16(len(a)), a).Reply()
 		if err != nil {
@@ -81,8 +86,28 @@ func formatOf(setup *xproto.SetupInfo, s *xproto.ScreenInfo) (Format, error) {
 
 func (x *X11) Close() { x.c.Close() }
 
-// Bounds is the root window: every screen of the display, as X11 lays them out.
-func (x *X11) Bounds() image.Rectangle { return image.Rect(0, 0, x.w, x.h) }
+// Bounds is the root window: every screen of the display, as X11 lays them out. It is read anew each time, because a
+// monitor plugged in or out, or another resolution chosen, changes it while the client runs: a capture of the old size
+// fails once the screen is smaller, and misses a part once it is larger.
+func (x *X11) Bounds() image.Rectangle {
+	if g, err := xproto.GetGeometry(x.c, xproto.Drawable(x.root)).Reply(); err == nil {
+		return image.Rect(0, 0, int(g.Width), int(g.Height))
+	}
+	return image.Rect(0, 0, x.w, x.h)
+}
+
+// Hold holds the X server for the moment of a capture: until the release it gives back, the server does no request of
+// any other program's, so that no window moves, maps or comes to the front between the reading of the windows and of
+// the pixels, and a blanked app that moves shows nowhere in between. The release lets go before anything else of the
+// client's own (the frame, on another connection) asks the server again.
+func (x *X11) Hold() (release func()) {
+	xproto.GrabServer(x.c)
+	xproto.GetInputFocus(x.c).Reply()
+	return func() {
+		xproto.UngrabServer(x.c)
+		xproto.GetInputFocus(x.c).Reply()
+	}
+}
 
 // Grab reads a part of the screen. It is read in strips of a few megabytes, so that neither the server nor the client
 // holds the whole screen twice at once.
@@ -130,39 +155,37 @@ func (x *X11) Windows() ([]Window, error) {
 		b := int(g.BorderWidth)
 		w := Window{ID: uint32(top), Rect: image.Rect(int(g.X), int(g.Y), int(g.X)+int(g.Width)+2*b, int(g.Y)+int(g.Height)+2*b)}
 		x.describe(&w, x.client(top, 4))
+		w.Input = x.input(top, image.Pt(int(g.X)+b, int(g.Y)+b))
 		out = append(out, w)
 	}
 	return out, nil
 }
 
-// Focus is the top-level window that has the keyboard: where keys go now. When the keyboard follows the pointer
-// (PointerRoot, as on a desktop without a window manager), it is the window under the pointer; 0 when keys go nowhere
-// or to the desktop itself. A window manager gives the keyboard to the app's own window inside its frame: the frame,
-// the top-level window, is the one Windows names.
+// Focus is the top-level window that has the keyboard: where keys go now (xconn.Focus: the window under the pointer
+// when the keyboard follows it or the root window has it; 0 when keys go nowhere or to the desktop itself). A window
+// manager gives the keyboard to the app's own window inside its frame: the frame, the top-level window, is the one
+// Windows names.
 func (x *X11) Focus() (uint32, error) {
-	f, err := xproto.GetInputFocus(x.c).Reply()
+	w, err := xconn.Focus(x.c, x.root)
+	return uint32(w), err
+}
+
+// input is where a top-level window takes the pointer, on the screen (origin is where its inside is): its input shape.
+// nil means all of it, as without SHAPE; an empty list means nowhere, as an overlay, a dimmer or a notification
+// bubble that every click goes through.
+func (x *X11) input(w xproto.Window, origin image.Point) []image.Rectangle {
+	if !x.shapes {
+		return nil
+	}
+	r, err := shape.GetRectangles(x.c, w, shape.SkInput).Reply()
 	if err != nil {
-		return 0, err
+		return nil
 	}
-	w := f.Focus
-	if w == xproto.Window(xproto.InputFocusPointerRoot) {
-		q, err := xproto.QueryPointer(x.c, x.root).Reply()
-		if err != nil {
-			return 0, err
-		}
-		w = q.Child
+	out := []image.Rectangle{}
+	for _, q := range r.Rectangles {
+		out = append(out, image.Rect(int(q.X), int(q.Y), int(q.X)+int(q.Width), int(q.Y)+int(q.Height)).Add(origin))
 	}
-	for depth := 0; w != 0 && w != x.root && depth < 32; depth++ {
-		t, err := xproto.QueryTree(x.c, w).Reply()
-		if err != nil {
-			return 0, err
-		}
-		if t.Parent == x.root || t.Parent == 0 {
-			return uint32(w), nil
-		}
-		w = t.Parent
-	}
-	return 0, nil
+	return out
 }
 
 // client finds the window of an app in a top-level window: the window itself when it names its app, else the first

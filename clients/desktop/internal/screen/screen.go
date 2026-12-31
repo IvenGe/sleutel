@@ -21,6 +21,23 @@ type Window struct {
 	Instance, Class string
 	Title           string
 	PID             int
+	// Input is where the window takes the pointer, on the screen: nil for all of Rect. A window with an empty input
+	// shape (an overlay, a dimmer, a notification bubble, Sleutel's own frame) lets every click through to the window
+	// below it, which is where a click then goes.
+	Input []image.Rectangle
+}
+
+// takes says whether a click at a point of the window goes to it.
+func (w Window) takes(p image.Point) bool {
+	if w.Input == nil {
+		return true
+	}
+	for _, r := range w.Input {
+		if p.In(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // A Source is a screen: its size, its windows from the bottom to the top, and its pixels.
@@ -30,15 +47,21 @@ type Source interface {
 	Grab(r image.Rectangle) (*image.RGBA, error)
 }
 
+// A Holder holds the screen still for the moment of a capture: no other program changes its windows until the release.
+type Holder interface {
+	Hold() (release func())
+}
+
 // A Focuser tells which window has the keyboard: the ID of the top-level window where keys go now, 0 for none.
 type Focuser interface {
 	Focus() (uint32, error)
 }
 
-// At is the window on top at a point of the screen: the last of the windows (from the bottom to the top) that holds it.
+// At is the window a click at a point of the screen goes to: the last of the windows (from the bottom to the top) that
+// holds the point and takes the pointer there. What shows there is still blanked by where each window is (Dark).
 func At(ws []Window, p image.Point) (Window, bool) {
 	for i := len(ws) - 1; i >= 0; i-- {
-		if p.In(ws[i].Rect) {
+		if p.In(ws[i].Rect) && ws[i].takes(p) {
 			return ws[i], true
 		}
 	}
@@ -131,8 +154,9 @@ type Shooter struct {
 var ErrNoWindows = errors.New("the client cannot read where the windows are, so it cannot blank them")
 
 // Take captures a part of the screen (the whole screen for an empty r) with the dark windows black. The frame is hidden
-// first; then the windows are read before and after the pixels, and every window dark in either is black: one that
-// opened in between is too, and the frame, unmapped by then, is in neither.
+// first; then, with the screen held where the source can hold it, the windows are read before and after the pixels,
+// and every window dark in either is black: one that opened in between is too, and the frame, unmapped by then, is in
+// neither.
 func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
 	b := s.Src.Bounds()
 	if r.Empty() {
@@ -144,6 +168,11 @@ func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
 	}
 	if s.Hide != nil {
 		defer s.Hide()()
+	}
+	// Deferred after the frame's restore, so that it runs before it: the frame shows again on a connection of its own,
+	// which the server would not answer while it is held.
+	if h, ok := s.Src.(Holder); ok {
+		defer h.Hold()()
 	}
 	before, err := s.Src.Windows()
 	if err != nil {

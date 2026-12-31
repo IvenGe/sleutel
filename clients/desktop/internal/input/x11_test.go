@@ -21,6 +21,7 @@ import (
 
 	"sleutel/client/internal/fit"
 	"sleutel/client/internal/screen/testwin"
+	"sleutel/client/internal/xconn"
 )
 
 // TestMain runs these tests on an X server of their own: they move the pointer, click and type, and go test runs the
@@ -60,6 +61,16 @@ func pad(t *testing.T) (*testwin.X, <-chan xgb.Event) {
 	x.Select(t, w, pointerEvents|xproto.EventMaskKeyPress|xproto.EventMaskKeyRelease)
 	x.Focus(t, w)
 	return x, x.Events()
+}
+
+// focused is the top-level window that has the keyboard, as the screen names it for the step's decision.
+func focused(t *testing.T, x *testwin.X) uint32 {
+	t.Helper()
+	w, err := xconn.Focus(x.C, x.Screen.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uint32(w)
 }
 
 // collect takes the events that come until none has come for a while.
@@ -202,7 +213,7 @@ func TestTypingReachesTheTestWindowAlsoACharacterTheKeymapLacks(t *testing.T) {
 	collect(evs, 50*time.Millisecond)
 	got := make(chan string, 1)
 	go func() { got <- typed(t, x, evs, time.Second) }()
-	if err := d.Type(context.Background(), text); err != nil {
+	if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-got; got != text {
@@ -324,7 +335,7 @@ func TestScrollDragDoubleAndTripleClickKeysWithModifiersAndAKeyRepeated100Times(
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := d.Keys(context.Background(), keys, 1); err != nil {
+			if err := d.Keys(context.Background(), keys, 1, focused(t, x)); err != nil {
 				t.Fatal(err)
 			}
 			var main []xproto.KeyPressEvent
@@ -340,7 +351,7 @@ func TestScrollDragDoubleAndTripleClickKeysWithModifiersAndAKeyRepeated100Times(
 	})
 	t.Run("a key repeated 100 times", func(t *testing.T) {
 		keys, _ := Keys("Return")
-		if err := d.Keys(context.Background(), keys, 100); err != nil {
+		if err := d.Keys(context.Background(), keys, 100, focused(t, x)); err != nil {
 			t.Fatal(err)
 		}
 		n := 0
@@ -366,7 +377,7 @@ func TestReleaseLetsGoOfWhatIsHeldAndAnEndedTypeStopsThere(t *testing.T) {
 	d := open(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := d.Type(ctx, strings.Repeat("a", 500)); err == nil {
+	if err := d.Type(ctx, strings.Repeat("a", 500), focused(t, x)); err == nil {
 		t.Error("an ended type said nothing")
 	}
 	got := typed(t, x, evs, 200*time.Millisecond)

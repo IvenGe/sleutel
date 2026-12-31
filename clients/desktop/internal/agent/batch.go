@@ -170,6 +170,11 @@ func (s *step) check() (reason, words string) {
 		if s.keys, err = input.Keys(s.Text); err != nil {
 			return bad(err.Error())
 		}
+		// Keys pressed in turn (apart by spaces) count as presses too: one action makes 100 at most, as one key
+		// repeated 100 times does, and all of them are asked as one step.
+		if len(s.keys)*max(s.Repeat, 1) > maxRepeat {
+			return "too-many-keys", "a key can be repeated at most 100 times in one action."
+		}
 	case s.Do == "wait":
 		if !(s.Duration > 0) {
 			return bad("wait needs duration: seconds, more than 0.")
@@ -211,6 +216,14 @@ type facts struct {
 	own      bool
 	at, to   image.Point
 	lock     screen.LockState // the lock of the screen now, for a step of the screen or of the mouse and keyboard
+}
+
+// into is the window the keys of a step were decided for: the one that had the keyboard (0 for none).
+func (f facts) into() uint32 {
+	if len(f.wins) == 0 {
+		return 0
+	}
+	return f.wins[0]
 }
 
 var linuxTerminals = protocol.Terminals()["linux"]
@@ -293,7 +306,19 @@ func (a *Agent) factsOf(s step, shot fit.Shot, p screen.Private) (facts, error) 
 		if err != nil {
 			return f, errors.New("the client cannot tell which window has the keyboard: " + err.Error())
 		}
-		w, _ := screen.Find(ws, id)
+		w, found := screen.Find(ws, id)
+		if id != 0 && !found { // a window that opened just now is listed when the windows are read again
+			if ws, err = a.Screen.Src.Windows(); err != nil {
+				return f, errors.New("the client cannot read where the windows are, so it cannot tell where this would go")
+			}
+			dark = p.Dark(ws)
+			w, found = screen.Find(ws, id)
+		}
+		// Keys would go to a window the client does not see (one on another X screen of the display): what it is,
+		// and so whether it is a terminal or a blanked app, cannot be told.
+		if id != 0 && !found {
+			return f, errors.New("the client cannot tell which window has the keyboard here")
+		}
 		meet(&f, w, ws, dark, p)
 		return f, nil
 	}
@@ -457,14 +482,23 @@ func logLine(s step, f facts) string {
 }
 
 // BatchQuestionFor writes the one question of a batch (§1.6): whose chat, and each step it covers with the app it meets,
-// numbered as in the batch, in a box that shows typed text in full, as show() writes it.
+// numbered as in the batch, in a box that shows typed text in full, as show() writes it. A question of steps that only
+// see the screen is the screen's question, with where the picture goes; one that covers a screenshot among the mouse
+// and keyboard names the blanked apps too.
 func BatchQuestionFor(j proto.Job, steps []step, asked []int, f map[int]facts, s terms.Settings) ui.Question {
 	var lines []string
 	var flagged []terms.Risk
+	sees, acts := false, false
 	for _, i := range asked {
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, describe(steps[i], f[i])))
 		if f[i].terminal != "" && steps[i].Do == "type" {
 			flagged = append(flagged, terms.RisksOf(steps[i].Text, "bash")...)
+		}
+		switch steps[i].kind() {
+		case terms.Screen:
+			sees = true
+		case terms.Input:
+			acts = true
 		}
 	}
 	box := show.Show(strings.Join(lines, "\n"))
@@ -481,13 +515,21 @@ func BatchQuestionFor(j proto.Job, steps []step, asked []int, f map[int]facts, s
 		Footer:  fmt.Sprintf("If you don't answer within %d seconds, the answer is No.", s.QuestionSeconds),
 		Timeout: time.Duration(s.QuestionSeconds) * time.Second,
 	}
+	if !acts { // the screen only: "Allow this chat" holds for seeing the screen, and the question says so
+		screenQ := ScreenQuestionFor(j, s)
+		q.Title, q.Lines = screenQ.Title, screenQ.Lines
+	} else if line := blankedLine(s.Blanked); sees && line != "" {
+		q.Lines = append(q.Lines, line)
+	}
 	if line := terms.RiskLine(flagged); line != "" {
 		q.Notes = append(q.Notes, line)
 	}
 	if line := taintLine(j); line != "" {
 		q.Notes = append(q.Notes, line)
 	}
-	q.Notes = append(q.Notes, "Sleutel stops if another app is there by then.")
+	if acts {
+		q.Notes = append(q.Notes, "Sleutel stops if another app is there by then.")
+	}
 	return q
 }
 
@@ -514,6 +556,13 @@ func (c *clock) reach(now time.Time) {
 		c.reached = now
 	}
 	c.mu.Unlock()
+}
+
+// asking says whether the batch's question is open.
+func (c *clock) asking() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.held.IsZero()
 }
 
 // over says why the batch must stop now, or nil.
@@ -558,18 +607,19 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		return
 	}
 	settings := a.State().Terms.Settings
-	priv := screen.Private{Blanked: settings.Blanked, PID: os.Getpid()}
 	shot := a.shotFor(j)
 
 	bctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	a.mu.Lock()
 	a.active[j.ID] = func() { cancel(a.stopCause(j.ID)) }
+	a.acting[j.ID] = true
 	stopped := a.stopped[j.ID]
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.active, j.ID)
+		delete(a.acting, j.ID)
 		a.lastEnd = a.ms()
 		a.mu.Unlock()
 	}()
@@ -640,7 +690,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			break
 		}
 		s := steps[i]
-		f, err := a.factsOf(s, shot, priv)
+		f, err := a.factsOf(s, shot, a.privateNow())
 		if err != nil {
 			end(proto.Step{Status: "failed", Words: err.Error()})
 			break
@@ -668,7 +718,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			fs := map[int]facts{i: f}
 			question = []int{i}
 			for k := i + 1; k < len(steps); k++ {
-				fk, err := a.factsOf(steps[k], shot, priv)
+				fk, err := a.factsOf(steps[k], shot, a.privateNow())
 				if err != nil {
 					continue // it fails at its turn
 				}
@@ -710,14 +760,15 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 					a.Grants.Add(grantChat(j), kind, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
 				}
 			}
-			if cancels, err := a.Server.State(bctx, j.ID, "running"); err == nil {
+			if cancels, err := a.stateWithin(bctx, j.ID, "running"); err == nil {
 				clk.reach(a.now())
 				if len(cancels) > 0 {
 					go a.Cancel(cancels)
 				}
 			}
-			// Paused, turned off, or the screen changed while the question was open: the step is decided again.
-			f, err = a.factsOf(s, shot, priv)
+			// Paused, turned off, a blanked app added, or the screen changed while the question was open: the step is
+			// decided again.
+			f, err = a.factsOf(s, shot, a.privateNow())
 			if err != nil {
 				end(proto.Step{Status: "failed", Words: err.Error()})
 				continue
@@ -736,7 +787,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			framed = true
 			a.frameOn()
 			if !asked {
-				if cancels, err := a.Server.State(bctx, j.ID, "running"); err == nil {
+				if cancels, err := a.stateWithin(bctx, j.ID, "running"); err == nil {
 					clk.reach(a.now())
 					if len(cancels) > 0 {
 						go a.Cancel(cancels)
@@ -751,7 +802,11 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		if s.kind() == terms.Input {
 			watch()
 		}
-		st := a.doStep(bctx, j, s, f, &shot, priv, &pictures)
+		if err := why(); err != nil { // stopped, past a limit or without the server while the step was decided
+			end(stopStep(err))
+			break
+		}
+		st := a.doStep(bctx, j, s, f, &shot, a.privateNow(), &pictures)
 		if err := why(); err != nil && st.Status != "done" {
 			st = stopStep(err)
 		}
@@ -768,6 +823,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		a.frameLater()
 	}
 	a.postBatch(ctx, j, steps, out, asked, answer, via, settings, summary, typed)
+}
+
+// privateNow is what a screenshot must not show and a step must not touch, by the terms as they are now: an app added to
+// the blanked ones while a batch runs or its question is open (a narrowing) counts at once.
+func (a *Agent) privateNow() screen.Private {
+	return screen.Private{Blanked: a.State().Terms.Settings.Blanked, PID: os.Getpid()}
 }
 
 // kindsOf are the kinds of the steps a question named: "Allow this chat" holds for each of them, in this chat.
@@ -804,41 +865,62 @@ func refusedText(reason string, f facts) string {
 	return ""
 }
 
-// watch keeps a batch within its limits while it runs: it tells the server how far it is, hears a Stop of the page in
-// the answer, and stops the batch past its time or when the server has not been reached for too long.
+// watch keeps a batch within its limits while it runs: it tells the server how far it is (or that the device asks, while
+// the question is open), hears a Stop of the page in the answer, and stops the batch past its time or when the server
+// has not been reached for too long. The server is told on a goroutine of its own, one request at a time and each for
+// as long as the batch may go without it: a request that hangs (the network went away) must not keep the limits from
+// being checked.
 func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel context.CancelCauseFunc, server time.Duration, at func() int) {
 	every := or(a.StateEvery, StateEvery)
 	tick := time.NewTicker(min(every, 50*time.Millisecond))
 	defer tick.Stop()
 	next := a.now().Add(every)
+	var telling atomic.Bool
+	tell := func() {
+		defer telling.Store(false)
+		sctx, done := context.WithTimeout(ctx, server)
+		defer done()
+		var cancels []string
+		var err error
+		s, steps := a.Server.(stepper)
+		switch {
+		case clk.asking(): // the question is open: the page says the device asks, not that Sleutel acts
+			cancels, err = a.Server.State(sctx, j.ID, "asking")
+		case steps:
+			cancels, err = s.Step(sctx, j.ID, at())
+		default:
+			cancels, err = a.Server.State(sctx, j.ID, "running")
+		}
+		if err == nil {
+			clk.reach(a.now())
+			if len(cancels) > 0 {
+				go a.Cancel(cancels)
+			}
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		now := a.now()
-		if !now.Before(next) {
+		if now := a.now(); !now.Before(next) && telling.CompareAndSwap(false, true) {
 			next = now.Add(every)
-			var cancels []string
-			var err error
-			if s, ok := a.Server.(stepper); ok {
-				cancels, err = s.Step(ctx, j.ID, at())
-			} else {
-				cancels, err = a.Server.State(ctx, j.ID, "running")
-			}
-			if err == nil {
-				clk.reach(a.now())
-				if len(cancels) > 0 {
-					go a.Cancel(cancels)
-				}
-			}
+			go tell()
 		}
 		if err := clk.over(a.now(), server); err != nil {
 			cancel(err)
 			return
 		}
 	}
+}
+
+// stateWithin tells the server the state of a job, waiting at most as long as a batch may go without it: a request
+// that hangs must not keep a job from going on to its limits, which the watch checks meanwhile.
+func (a *Agent) stateWithin(ctx context.Context, job, state string) ([]string, error) {
+	sctx, done := context.WithTimeout(ctx, or(a.ServerLimit, ServerLimit))
+	defer done()
+	return a.Server.State(sctx, job, state)
 }
 
 // doStep does one step that was allowed.
@@ -898,9 +980,9 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 			err = a.Input.Scroll(s.Direction, amount, s.mods)
 		}
 	case "type":
-		err = a.Input.Type(ctx, s.Text)
+		err = a.Input.Type(ctx, s.Text, f.into())
 	case "key":
-		err = a.Input.Keys(ctx, s.keys, max(s.Repeat, 1))
+		err = a.Input.Keys(ctx, s.keys, max(s.Repeat, 1), f.into())
 	case "wait":
 		select {
 		case <-ctx.Done():
@@ -915,6 +997,13 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 		if err == nil {
 			err = a.Input.Click(c.button, c.times, s.mods)
 		}
+	}
+	if errors.Is(err, input.ErrFocusMoved) {
+		// Another window took the keyboard in the middle of the step: no key went there (internal/input holds the
+		// server for each one), and the batch stops as changed, naming the app in front now.
+		a.Input.Release()
+		now, _ := a.factsOf(s, *shot, p)
+		return proto.Step{Status: "refused", Reason: "changed", Text: now.app}
 	}
 	if err != nil {
 		return failed(err)

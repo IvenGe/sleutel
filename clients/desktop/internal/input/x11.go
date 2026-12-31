@@ -1,10 +1,12 @@
 //go:build linux
 
 // The mouse and keyboard of an X server (DESIGN device-control §6.2): XTEST's FakeInput, as any program of the
-// person's can send it; keysyms are found on the keyboard map (GetKeyboardMapping), and a character the map lacks is
-// put on a key that makes nothing, for the moment of its typing, and taken off again, as xdotool does. No program is
-// started to do any of it: the client asks the X server itself. What it holds down, it lets go of again, also when a
-// step ends half way.
+// person's can send it; keysyms are found on the keyboard map (GetKeyboardMapping) in the layout the person is in (the
+// XKB group), and a character the map lacks is put on a key that makes nothing, for the moment of its typing, and taken
+// off again, as xdotool does; a text with more such characters than the map has free keys is typed in parts. Each key
+// goes only where the step was decided for: the server is held while the client sees that the keyboard is still there
+// and sends the key. No program is started to do any of it: the client asks the X server itself. What it holds down, it
+// lets go of again, also when a step ends half way.
 package input
 
 import (
@@ -19,6 +21,8 @@ import (
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
+
+	"sleutel/client/internal/xconn"
 )
 
 // How long a key that was put on the map waits before it is pressed, and after the last of them before the map is put
@@ -36,10 +40,11 @@ const (
 // X11 is the mouse and keyboard of the X server of DISPLAY, on a connection of their own.
 type X11 struct {
 	c    *xgb.Conn
+	xkb  byte // the major opcode of XKEYBOARD, 0 where the server has none
 	root xproto.Window
 	min  xproto.Keycode
 	max  xproto.Keycode
-	w, h int
+	w, h int // the size when the connection was made, for a moment the server does not say it
 
 	mu      sync.Mutex // one action at a time
 	held    sync.Mutex // keys and buttons held, for Release
@@ -64,10 +69,41 @@ func OpenX11() (*X11, error) {
 		c.Close()
 		return nil, err
 	}
+	go xconn.Drain(c) // events this connection never asked for still come, and unread they stop its replies
 	setup := xproto.Setup(c)
 	s := setup.DefaultScreen(c)
-	return &X11{c: c, root: s.Root, min: setup.MinKeycode, max: setup.MaxKeycode, w: int(s.WidthInPixels), h: int(s.HeightInPixels),
+	return &X11{c: c, xkb: useXKB(c), root: s.Root, min: setup.MinKeycode, max: setup.MaxKeycode, w: int(s.WidthInPixels), h: int(s.HeightInPixels),
 		keys: map[xproto.Keycode]bool{}, buttons: map[Button]bool{}}, nil
+}
+
+// useXKB turns on XKEYBOARD for the connection (XkbUseExtension 1.0, a request of eight bytes: xgb has no package of
+// it), so that the client can ask which layout the person is in; it gives the extension's opcode, 0 without it.
+func useXKB(c *xgb.Conn) byte {
+	q, err := xproto.QueryExtension(c, uint16(len("XKEYBOARD")), "XKEYBOARD").Reply()
+	if err != nil || !q.Present {
+		return 0
+	}
+	ck := c.NewCookie(true, true)
+	c.NewRequest([]byte{q.MajorOpcode, 0, 2, 0, 1, 0, 0, 0}, ck)
+	if r, err := ck.Reply(); err != nil || len(r) < 2 || r[1] != 1 {
+		return 0
+	}
+	return q.MajorOpcode
+}
+
+// group is the XKB group the core keyboard is in now (XkbGetState: byte 12 of the reply): the layout the person chose
+// of the ones they have, 0 for the first.
+func (x *X11) group() int {
+	if x.xkb == 0 {
+		return 0
+	}
+	ck := x.c.NewCookie(true, true)
+	x.c.NewRequest([]byte{x.xkb, 4, 2, 0, 0x00, 0x01, 0, 0}, ck) // XkbGetState of XkbUseCoreKbd (0x100)
+	r, err := ck.Reply()
+	if err != nil || len(r) < 13 {
+		return 0
+	}
+	return int(r[12] & 3)
 }
 
 func (x *X11) Close() {
@@ -91,7 +127,7 @@ func (x *X11) keymap() (Keymap, error) {
 	for i, s := range r.Keysyms {
 		syms[i] = uint32(s)
 	}
-	return Keymap{Min: uint8(x.min), Per: int(r.KeysymsPerKeycode), Syms: syms}, nil
+	return Keymap{Min: uint8(x.min), Per: int(r.KeysymsPerKeycode), Syms: syms, Group: x.group()}, nil
 }
 
 func (x *X11) key(code xproto.Keycode, down bool) {
@@ -128,8 +164,14 @@ func (x *X11) move(p image.Point) {
 	xtest.FakeInput(x.c, xproto.MotionNotify, 0, 0, x.root, int16(p.X), int16(p.Y), 0)
 }
 
+// inside says whether a point is on the screen as it is now: a monitor plugged in or out, or another resolution, changes
+// the root window while the client runs.
 func (x *X11) inside(p image.Point) error {
-	if !p.In(image.Rect(0, 0, x.w, x.h)) {
+	w, h := x.w, x.h
+	if g, err := xproto.GetGeometry(x.c, xproto.Drawable(x.root)).Reply(); err == nil {
+		w, h = int(g.Width), int(g.Height)
+	}
+	if !p.In(image.Rect(0, 0, w, h)) {
 		return fmt.Errorf("%d, %d is outside the screen", p.X, p.Y)
 	}
 	return nil
@@ -302,44 +344,127 @@ func (x *X11) Scroll(dir string, amount int, mods []uint32) error {
 	return x.sync()
 }
 
-// Type types a text into what has the keyboard, character by character; it stops when ctx ends.
-func (x *X11) Type(ctx context.Context, text string) error {
+// ErrFocusMoved: another window than the step was decided for has the keyboard now (it took it while Sleutel typed, or
+// before the step began), so no key more is sent.
+var ErrFocusMoved = errors.New("another window has the keyboard now")
+
+// toWindow sends the events of one key, or of one group of keys pressed together, while the server is held: first it
+// sees on this same connection that keys still go to the top-level window into (0: nowhere), so that no other
+// program's request (a terminal that opens and takes the keyboard, a window manager that moves it) comes between that
+// and the key. A check without holding the server lets a key through now and then.
+func (x *X11) toWindow(into uint32, send func()) error {
+	xproto.GrabServer(x.c)
+	defer xproto.UngrabServer(x.c)
+	w, err := xconn.Focus(x.c, x.root)
+	if err != nil {
+		return err
+	}
+	if uint32(w) != into {
+		return ErrFocusMoved
+	}
+	send()
+	return nil
+}
+
+// capsLock says whether the person left Caps Lock on: an app then turns the case of every letter it gets.
+func (x *X11) capsLock() bool {
+	q, err := xproto.QueryPointer(x.c, x.root).Reply()
+	return err == nil && q.Mask&xproto.ModMaskLock != 0
+}
+
+// errNoFreeKey: not even one character the map lacks can be put on it.
+var errNoFreeKey = errors.New("the keyboard map has no free key to type a character it lacks")
+
+// part is how many keysyms, from the first, one keyboard map can type: those it has, and as many it lacks as it has
+// free keys for (Shift among them, when it lacks that too).
+func (x *X11) part(syms []uint32) (int, error) {
+	m, err := x.keymap()
+	if err != nil {
+		return 0, err
+	}
+	free := len(m.Spare(256))
+	var missing []uint32
+	if _, _, ok := m.Find(SymShift); !ok {
+		missing = append(missing, SymShift)
+	}
+	for i, s := range syms {
+		if _, _, ok := m.Find(s); ok || contains(missing, s) {
+			continue
+		}
+		if len(missing) >= free {
+			if i == 0 {
+				return 0, errNoFreeKey
+			}
+			return i, nil
+		}
+		missing = append(missing, s)
+	}
+	return len(syms), nil
+}
+
+// Type types a text, character by character, into the top-level window into, which has the keyboard; it stops with
+// ErrFocusMoved as soon as another window has it, and when ctx ends. A text whose characters the keyboard map lacks
+// more of than it has free keys for (a sentence in another script) is typed in parts, the map put back after each.
+func (x *X11) Type(ctx context.Context, text string, into uint32) error {
 	syms, err := Syms(text)
 	if err != nil {
 		return err
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	lock := x.capsLock()
+	for len(syms) > 0 {
+		n, err := x.part(syms)
+		if err != nil {
+			return err
+		}
+		if err := x.typeSyms(ctx, syms[:n], into, lock); err != nil {
+			return err
+		}
+		syms = syms[n:]
+	}
+	return x.sync()
+}
+
+// typeSyms types keysyms one keyboard map can type, with the keys it lacks put on it for the moment.
+func (x *X11) typeSyms(ctx context.Context, syms []uint32, into uint32, lock bool) error {
 	keys, back, err := x.find(withShift(syms))
 	if err != nil {
 		return err
 	}
 	defer back()
 	shift := keys[SymShift].code
-	for i, s := range syms {
+	for _, s := range syms {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		k := keys[s]
-		if k.shift {
-			x.key(shift, true)
+		// With Caps Lock on, an app turns the case of a letter: the letter is typed with Shift the other way round, so
+		// that it reads what the question showed.
+		if lock && (lowerOf(s) != 0 || upperOf(s) != 0) {
+			k.shift = !k.shift
 		}
-		x.key(k.code, true)
-		x.key(k.code, false)
-		if k.shift {
-			x.key(shift, false)
-		}
-		if i%16 == 15 {
-			x.sync()
+		if err := x.toWindow(into, func() {
+			if k.shift {
+				x.key(shift, true)
+			}
+			x.key(k.code, true)
+			x.key(k.code, false)
+			if k.shift {
+				x.key(shift, false)
+			}
+		}); err != nil {
+			return err
 		}
 		time.Sleep(typePause)
 	}
-	return x.sync()
+	return nil
 }
 
-// Keys presses keys together, each list in turn, repeat times over; it stops when ctx ends.
-func (x *X11) Keys(ctx context.Context, groups [][]uint32, repeat int) error {
-	if repeat < 1 || repeat > 100 {
+// Keys presses keys together, each list in turn, repeat times over, into the top-level window into, which has the
+// keyboard; it stops with ErrFocusMoved as soon as another window has it, and when ctx ends.
+func (x *X11) Keys(ctx context.Context, groups [][]uint32, repeat int, into uint32) error {
+	if repeat < 1 || len(groups)*repeat > maxPresses {
 		return errors.New("a key can be repeated at most 100 times in one action")
 	}
 	var all []uint32
@@ -358,21 +483,25 @@ func (x *X11) Keys(ctx context.Context, groups [][]uint32, repeat int) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			// A key that needs Shift (a capital, !) gets it, unless Shift is held already.
-			var down []xproto.Keycode
-			shifted := contains(g, SymShift) || contains(g, 0xffe2)
-			for _, s := range g {
-				k := keys[s]
-				if k.shift && !shifted {
-					x.key(keys[SymShift].code, true)
-					down = append(down, keys[SymShift].code)
-					shifted = true
+			if err := x.toWindow(into, func() {
+				// A key that needs Shift (a capital, !) gets it, unless Shift is held already.
+				var down []xproto.Keycode
+				shifted := contains(g, SymShift) || contains(g, 0xffe2)
+				for _, s := range g {
+					k := keys[s]
+					if k.shift && !shifted {
+						x.key(keys[SymShift].code, true)
+						down = append(down, keys[SymShift].code)
+						shifted = true
+					}
+					x.key(k.code, true)
+					down = append(down, k.code)
 				}
-				x.key(k.code, true)
-				down = append(down, k.code)
-			}
-			for i := len(down) - 1; i >= 0; i-- {
-				x.key(down[i], false)
+				for i := len(down) - 1; i >= 0; i-- {
+					x.key(down[i], false)
+				}
+			}); err != nil {
+				return err
 			}
 			x.sync()
 			time.Sleep(typePause)
