@@ -435,3 +435,52 @@ test('a key of one\'s own over its rate limit says what to do, with the service\
   assert.equal(explain(await apiError(answerOf(429, 'rate_limit_error', 'This request would exceed the rate limit for your organization.'), 'anthropic'), 'anthropic'),
     'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.');
 });
+
+// Only the site's road to Claude meets the sign-in of this site (review of IMPROVE2 part 3). An AI added by its address,
+// or a service whose address was moved, can stand behind the same nginx as the page: its refusal of a key (vLLM and
+// LiteLLM answer 401 with no type) is that key's, never a sign-in that ran out. A 429 on the site's road that is none of
+// the site's named limits (a page of Cloudflare's or nginx's rate limiting in front of the server) is the site's: the
+// person has no key there that could be over a limit, and Anthropic may never have been asked.
+test('a refused key at this page\'s address is not a sign-in to the site; a 429 of the site\'s road is the site\'s', async () => {
+  const { apiError, explain, errorKindOf, withoutRetry } = await loadApi(), { busyOf } = await load();
+  const { setOwnServices } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'providers.js')));
+  const { S } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'settings.js')));
+  const OVER = p => `${p} is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your ${p} account.`;
+  const SITE = 'This site is refusing requests to Claude for a moment (error 429). Wait a minute, then choose Retry.';
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const page429 = () => new Response('<html><head><title>429 Too Many Requests</title></head><body><h1>429 Too Many Requests</h1></body></html>', { status: 429, headers: { 'content-type': 'text/html' } });
+  setOwnServices([{ id: 'own-myai1', name: 'My vLLM', base: ORIGIN + '/myai/v1' }]);
+  try {
+    await onPage(async () => {
+      for (const [p, url, name] of [['own-myai1', ORIGIN + '/myai/v1/chat/completions', 'My vLLM'], ['openai', ORIGIN + '/openai/v1/chat/completions', 'OpenAI']]) {
+        const e = await apiError(at(url, json(401, { error: 'Unauthorized' })), p);
+        assert.equal('auth' in e, false, p);
+        const t = explain(e, p);
+        assert.equal(t, `The ${name} key was rejected. Check the key in Settings.`);
+        assert.equal(errorKindOf(t), 'key');
+      }
+      // The site's road keeps its sign-in.
+      assert.equal((await apiError(at(ORIGIN + '/api/anthropic/v1/messages', json(401, { error: 'Not signed in through Cloudflare Access' })), 'anthropic')).auth, true);
+      // A page of 429 in front of the site: the site's, waited out as a busy service is, then said as the site's.
+      const e = await apiError(at(ORIGIN + '/api/anthropic/v1/messages', page429()), 'anthropic');
+      assert.deepEqual([e.page, busyOf(e)], [true, true]);
+      const t = explain(e, 'anthropic');
+      assert.equal(t, SITE);
+      assert.equal(errorKindOf(t), '');
+      assert.equal(withoutRetry(t), 'This site is refusing requests to Claude for a moment (error 429). Wait a minute.');
+      assert.doesNotMatch(t, /your key|your Anthropic account/);
+      // An answer in JSON of the site's own address that names none of its limits: the site's too, with its words.
+      const own = await apiError(at(ORIGIN + '/api/anthropic/v1/messages', json(429, { error: { message: 'Slow down.' } })), 'anthropic');
+      assert.equal(explain(own, 'anthropic'), SITE + ' Slow down.');
+      // A key typed in Settings, checked at Anthropic's own address while the road still looks like the site's: its key.
+      const typed = await apiError(at('https://api.anthropic.com/v1/models?limit=100', answerOf(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.')), 'anthropic');
+      assert.equal(explain(typed, 'anthropic'), OVER('Anthropic') + ' Number of requests has exceeded your rate limit.');
+      // A page of 429 of a service at its own address is that service's, as before.
+      const away = await apiError(at('https://api.openai.com/v1/chat/completions', page429()), 'openai');
+      assert.deepEqual(['page' in away, explain(away, 'openai')], [false, OVER('OpenAI')]);
+    });
+    // With a key of one's own, Claude is called at Anthropic's own address: its 429 is that key's.
+    S.keys.anthropic = ['sk', 'ant', 'own-key-for-tests'].join('-');
+    assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429 }), 'anthropic'), OVER('Anthropic') + ' Slow down.');
+  } finally { setOwnServices([]); delete S.keys.anthropic; }
+});

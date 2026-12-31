@@ -110,12 +110,14 @@ export async function askStream(p, q, onText = () => {}) {
 // retryAfter, the seconds a busy service asked to wait (chat/stream.js busyWait), when its retry-after header can be read.
 // Where it came from, when the page can tell: site false for an answer from another address than this page's (a service
 // called at its own address: Anthropic with a key of one's own, also one typed in Settings and checked before it is
-// saved), which is never the site's key (siteKeySays); page for a 502, 503 or 504 on the site's road to Claude that is
-// no JSON (the page of nginx in front of the API, which restarts during an update): this site did not answer properly,
-// Anthropic may never have been asked. auth for a sign-in to this site that ran out, read as core/server.js reads it: a
-// redirect to the sign-in page that came back unfollowed (onRoad), or a 401 of this page's own address whose body names
-// no type of error (the API without a sign-in, api/lib/app.js). What Anthropic says to a key always names its type, so
-// its refusal of the site's key keeps its words (siteKeySays).
+// saved), which is never the site's key (siteKeySays); page for a 429, 502, 503 or 504 on the site's road to Claude that
+// is no JSON (the page of nginx in front of the API, which restarts during an update; a page of Cloudflare's or nginx's
+// rate limiting in front of the site): this site did not answer properly, or refused for a moment, and Anthropic may
+// never have been asked. auth for a sign-in to this site that ran out, read as core/server.js reads it: a redirect to the
+// sign-in page that came back unfollowed (onRoad), or a 401 of this page's own address on the site's road to Claude whose
+// body names no type of error (the API without a sign-in, api/lib/app.js). An AI added by its address, or a service whose
+// address was moved, may stand behind the same nginx as this page: its 401 is its key's, with or without a type. What
+// Anthropic says to a key always names its type, so its refusal of the site's key keeps its words (siteKeySays).
 export async function apiError(res, p) {
   let detail = '', type = null, notJson = false;
   try {
@@ -128,8 +130,8 @@ export async function apiError(res, p) {
   let here = null;
   try { if (res.url && typeof location !== 'undefined' && location.origin) here = new URL(res.url).origin === location.origin; } catch {}
   if (here === false) e.site = false;
-  if (here && notJson && p === 'anthropic' && [502, 503, 504].includes(res.status)) e.page = true;
-  if (res.type === 'opaqueredirect' || (here && res.status === 401 && !type)) e.auth = true;
+  if (here && notJson && p === 'anthropic' && [429, 502, 503, 504].includes(res.status)) e.page = true;
+  if (res.type === 'opaqueredirect' || (here && res.status === 401 && !type && !!onRoad(p).redirect)) e.auth = true;
   const wait = retryAfterOf(res); if (wait != null) e.retryAfter = wait;
   return e;
 }
@@ -182,8 +184,9 @@ export function explain(e, p) {
   }
   // A sign-in to this site that ran out (apiError): a reload signs in again, and keeps the chat, the reply and the draft.
   if (e.auth) return 'You are signed out of this site. Reload the page to sign in again, then choose Retry.';
-  // A page of this site instead of an answer (apiError: nginx while the API restarts): the site's, not Anthropic's.
-  if (e.page) return `This site did not answer properly just now (error ${e.status}). Wait a moment, then choose Retry.`;
+  // A page of this site instead of an answer (apiError: nginx while the API restarts): the site's, not Anthropic's. A
+  // page of 429 is said below, with the site's other 429s that name none of its limits.
+  if (e.page && e.status !== 429) return `This site did not answer properly just now (error ${e.status}). Wait a moment, then choose Retry.`;
   // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
   if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
   // The site's own limit of messages a minute, or its holds of answers, once the waits are over: the site's, not
@@ -197,9 +200,13 @@ export function explain(e, p) {
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
   // One's own key over its limit at the service (the site's 429s, and Anthropic's to the site's key, are said above):
-  // what to do, then the service's own words when it gave some, not the 'Request failed' that stands in for none.
+  // what to do, then the service's own words when it gave some, not the 'Request failed' that stands in for none. On the
+  // site's road to Claude, a 429 that is none of those is the site's (a page of rate limiting in front of it, e.page, or
+  // an answer of its own address): the person has no key there that could be over a limit. A key typed in Settings and
+  // checked at Anthropic's own address (site false) is that key.
   if (e.status === 429) {
     const said = e.message && !/^Request failed \(\d+\)$/.test(e.message) ? ' ' + e.message : '';
+    if (e.page || (onRoad(p).redirect && e.site !== false)) return `This site is refusing requests to Claude for a moment (error 429). Wait a minute, then choose Retry.${said}`;
     return `${P.name} is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your ${P.name} account.${said}`;
   }
   // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
