@@ -175,3 +175,26 @@ test('a saved secret the command printed goes into the message box as the termin
   assert.equal(value.includes(TOKEN), false);
   await page.fill('#input', '');
 });
+
+// Ask about this never says 'I ran this' of a command the page knows did not run in the sandbox: one that could not be
+// sent (offline), and one the setup of the environment stopped before it. Those read 'I tried to run this'.
+test('Ask about this says I tried to run this for a command that was not sent or not run', { skip }, async () => {
+  const page = ui.page;
+  await closePanel();                                          // a test before that failed may have left it open
+  await page.click('#newChat');
+  await ui.say('say: a chat to ask about a command that did not run'); await ui.reply();
+  await chatTerminal();
+  try {
+    await ui.ctx.setOffline(true);
+    assert.equal(await typeIn('touch /workspace/offline'), '[the Sleutel server could not be reached]\n');
+    await ui.ctx.setOffline(false);
+    assert.equal(await askAboutIt(), 'I tried to run this in the terminal of this chat:\n\n```console\n$ touch /workspace/offline\n[the Sleutel server could not be reached]\n```\n\n');
+    await page.fill('#input', '');
+    // The setup script of the environment stopped: the command was not run.
+    await page.route('**/api/sandbox/run', r => r.fulfill({ json: { setup: 'failed', step: 'setup', code: 2, log: 'npm ERR! missing script\n' } }));
+    await chatTerminal();
+    assert.equal(await typeIn('npm test'), 'npm ERR! missing script\n[the setup script stopped with exit code 2; the command was not run, your next one will be]\n');
+    assert.equal(await askAboutIt(), 'I tried to run this in the terminal of this chat:\n\n```console\n$ npm test\nnpm ERR! missing script\n[the setup script stopped with exit code 2; the command was not run, your next one will be]\n```\n\n');
+    await page.fill('#input', '');
+  } finally { await ui.ctx.setOffline(false); await page.unroute('**/api/sandbox/run').catch(() => {}); await closePanel(); }
+});

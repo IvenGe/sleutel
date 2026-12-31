@@ -461,3 +461,34 @@ test('a line whose act is answered by a page of nginx says in the terminal that 
   assert.doesNotMatch(await printed(), /could not send it/);
   await closePanel();
 });
+
+// Ask about this never says 'I ran this' of a line the page knows did not run on the device: one that could not be sent
+// (offline), and one the device answered it did not run (not allowed there). Those read 'I tried to run this'. A line
+// that ran, or may have (its answer lost), keeps 'I ran this'.
+test('Ask about this says I tried to run this for a line that was not sent or not run on the device', async t => {
+  await newChat([desk.id]);
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  const asked = async () => {
+    await ask.click();
+    await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+    const v = await page.inputValue('#input'); await page.fill('#input', ''); return v;
+  };
+  await terminalOn();
+  t.after(() => ui.ctx.setOffline(false));
+  await ui.ctx.setOffline(true);
+  await typeIn('touch ~/offline', '$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n');
+  await ui.ctx.setOffline(false);
+  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n```\n\n');
+  await terminalOn();
+  desk.answer = () => ({ status: 'denied', decision: 'deny' });
+  await typeIn('rm -rf ~/old', '$ rm -rf ~/old\n[You did not allow it on the device]\n');
+  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ rm -rf ~/old\n[You did not allow it on the device]\n```\n\n');
+  // Its answer lost on the way back: it may have run.
+  await terminalOn();
+  desk.answer = ANSWER;
+  const handler = async route => { await route.fetch(); return route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' }); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  await typeIn('make all', '$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.equal(await asked(), 'I ran this on my device “Desk”:\n\n```console\n$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n```\n\n');
+});
