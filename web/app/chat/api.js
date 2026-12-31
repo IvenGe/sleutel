@@ -127,6 +127,17 @@ function retryAfterOf(res) {
 // the file of limits or what was used this month), not a busy Anthropic, which was never asked: explain() gives that
 // sentence, and the wait before the next try names the site (send.js).
 export const siteSays = (e, p) => !!e && e.status === 503 && (p || e.provider) === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '');
+// What Anthropic said to the key of this site, for someone without a key of their own (core/claude-route.js: a call
+// without one goes by the site's road): the site's key was refused, is over its limit at Anthropic, or is not offered the
+// model. Only an answer of Anthropic itself, which names its type; what the site's road says of its own (a guard of the
+// API, a sign-in that ran out, its own limits, whose sentences name the site) keeps its words. null for any other error.
+function siteKeySays(e, p) {
+  if (p !== 'anthropic' || !e.type || / this site\b/.test(e.message || '') || !(claude.road(S.keys.anthropic) || {}).site) return null;
+  if (e.status === 401 || e.status === 403) return 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  if (e.status === 429) return 'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.';
+  if (e.status === 404) return 'This model is not offered through this site. Pick another model below the message box.';
+  return null;
+}
 export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
@@ -140,13 +151,14 @@ export function explain(e, p) {
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';
   }
+  // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
+  if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
+  const site = siteKeySays(e, p); if (site) return site;
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
-  // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
-  if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
   // file of limits): the server's sentence says so, with Retry under it, not a busy Anthropic (api/lib/ledger.js).
@@ -157,14 +169,14 @@ export function explain(e, p) {
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
-// 'model' (another model), 'local' (the local model and its address), 'limit' (the site's monthly limit of Claude: a key
-// of one's own), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved before get their
-// step as well, and what is stored stays as it was.
+// 'model' (another model), 'local' (the local model and its address), 'limit' (the site's key of Claude reached its
+// monthly limit, or Anthropic refused it or holds it to its limit: a key of one's own), or '' when Retry is all there is.
+// It reads the text a reply keeps, so replies saved before get their step as well, and what is stored stays as it was.
 export function errorKindOf(text) {
   const t = String(text || '');
-  if (/^You reached this month's spending limit for Claude on this site/.test(t)) return 'limit';
+  if (/^(You reached this month's spending limit for Claude on this site|Anthropic refused the Claude key of this site\.|Claude on this site is over its limit at Anthropic right now\.)/.test(t)) return 'limit';
   if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
-  if (/^This model is not available for your key\.|^This AI service is no longer set up/.test(t)) return 'model';
+  if (/^This model is not (available for your key|offered through this site)\.|^This AI service is no longer set up/.test(t)) return 'model';
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';
   return '';
 }

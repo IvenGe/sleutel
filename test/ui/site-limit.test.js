@@ -119,3 +119,51 @@ test('while the server cannot read its file of limits, the wait before the next 
   await ui.reply(/You stopped this reply\./, 5000);
   assert.deepEqual(messagesAt(anthropic), [], 'no message reached Anthropic');
 });
+
+// Anthropic refuses the key of the site (401, 403), is over the site's limit at Anthropic (429, after the waits), or does
+// not offer the model to it (404): the reply says it was the site's key, and what the person can do now, with the button
+// for it; a person without a key of their own could do nothing with "Check the key". With a key of one's own (its calls
+// go to Anthropic itself, here the stack's pretend one) each case says what it said before.
+test('a site key that Anthropic refuses says so and offers a key of one\'s own; with a key of one\'s own the words stay', async () => {
+  const { ui, app, anthropic } = await visit('20');
+  const last = () => ui.page.locator('.msg-assistant').last();
+  const buttons = async () => (await last().getByRole('button').allInnerTexts()).map(s => s.trim()).filter(Boolean);
+  const ask = async (model, status, type, message) => {
+    model.script(q => q.stream ? { error: { status, type, message } } : null);
+    await ui.page.click('#newChat');
+    await ui.say('say: hello');
+    await ui.reply(null, 30000);
+    return [await last().locator('.msg-error').innerText(), await buttons()];
+  };
+  await ui.sl(() => { window.__sl.PATIENCE.busy = [50]; window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+  try {
+    const REFUSED = 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+    assert.deepEqual(await ask(anthropic, 401, 'authentication_error', 'invalid x-api-key'), [REFUSED, ['Add your own key', 'Retry']]);
+    // The button opens Models & keys at the field of the Anthropic key, as under the site's monthly limit.
+    await last().locator('.msg-error-box').getByRole('button', { name: 'Add your own key' }).click();
+    await ui.page.waitForFunction(() => document.getElementById('settings').open && document.activeElement && document.activeElement.id === 'key-anthropic', null, { timeout: 15000 });
+    await ui.sl(() => document.getElementById('setClose').click());
+    await ui.page.waitForFunction(() => !document.getElementById('settings').open);
+    assert.deepEqual(await ask(anthropic, 403, 'permission_error', 'This organization has been disabled.'), [REFUSED, ['Add your own key', 'Retry']]);
+    assert.deepEqual(await ask(anthropic, 404, 'not_found_error', 'model: claude-haiku-5-5'), ['This model is not offered through this site. Pick another model below the message box.', ['Choose a model', 'Retry']]);
+    // A 429 of Anthropic is waited out first, as for any busy service: the wait says Anthropic answered it, which it did.
+    const [over, overButtons] = await ask(anthropic, 429, 'rate_limit_error', 'This request would exceed the rate limit for your organization.');
+    assert.deepEqual([over, overButtons], ['Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.', ['Add your own key', 'Retry']]);
+    assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => [st.label, st.reason]); }),
+      [['The service is busy, trying again', 'Anthropic answered 429; waiting 0 s, attempt 2 of 4']]);
+    anthropic.script(null);
+    // A key of one's own: the same answers say what they said before.
+    const own = ['sk', 'ant', 'own-key-for-tests'].join('-');
+    await ui.sl(k => { window.__sl.S.keys.anthropic = k; window.__sl.saveSettings(); }, own);
+    assert.deepEqual(await ask(app.model, 401, 'authentication_error', 'invalid x-api-key'), ['The Anthropic key was rejected. Check the key in Settings.', ['Check the key', 'Retry']]);
+    assert.deepEqual(await ask(app.model, 403, 'permission_error', 'Not allowed.'), ['This key is not allowed to do that. Not allowed.', ['Check the key', 'Retry']]);
+    assert.deepEqual(await ask(app.model, 404, 'not_found_error', 'model: claude-haiku-5-5'), ['This model is not available for your key. Pick another model below the message box.', ['Choose a model', 'Retry']]);
+    assert.deepEqual(await ask(app.model, 429, 'rate_limit_error', 'Slow down.'), ['Rate or spending limit reached. Slow down.', ['Retry']]);
+    assert.ok(app.model.requests.some(r => r.stream && r.headers['x-api-key'] === own), 'the key of one\'s own went to Anthropic itself');
+  } finally {
+    anthropic.script(null); app.model.script(null);
+    await ui.sl(() => { delete window.__sl.S.keys.anthropic; window.__sl.PATIENCE.busy = [2000, 6000, 15000]; window.__sl.saveSettings(); });
+  }
+  assert.deepEqual(ui.errors.filter(e => !/status of (401|403|404|429)/.test(e)), []);
+});
+

@@ -45,12 +45,13 @@ test('an error from the service is shown in plain words', async () => {
   await ui.say('fail: 400 This model does not take that setting.');
   await ui.reply();
   assert.match(await ui.page.locator('.msg-error').last().innerText(), /This model does not take that setting/);
-  // An error the person can do something about has a button for that next to it.
+  // An error the person can do something about has a button for that next to it. Here Claude is the site's, and the
+  // pretend Anthropic refused the site's key: a key of one's own goes on at once.
   await ui.say('fail: 401 invalid x-api-key');
   await ui.reply();
   const box = ui.page.locator('.msg-error-box').last();
-  assert.equal(await box.locator('.msg-error').innerText(), 'The Anthropic key was rejected. Check the key in Settings.');
-  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Check the key']);
+  assert.equal(await box.locator('.msg-error').innerText(), 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.');
+  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Add your own key']);
 });
 
 test('the conversation is still there after the page is loaded again', async () => {
@@ -140,13 +141,13 @@ test('an interrupted reply that is no longer the last does not ask for Retry', a
 });
 
 // The same for the note of an error: under the last reply it says to choose Retry, which stands under it; under a reply
-// with a question after it, it says what went wrong, without that advice. A note that asks for another step (Check the
-// key) keeps its words and its button there.
+// with a question after it, it says what went wrong, without that advice. A note that asks for another step (a key of
+// one's own) keeps its words and its button there.
 test('an error under a reply that is no longer the last does not ask for Retry', async () => {
   await ui.page.click('#newChat');
   // Each reply as its note and its buttons for Retry and for the step the note asks for.
   const notes = () => ui.page.$$eval('.msg-assistant', ms => ms.map(m => [m.querySelector('.msg-error').textContent,
-    ...[...m.querySelectorAll('button')].map(b => b.textContent.trim()).filter(t => /^(Retry|Check the key)$/.test(t))]));
+    ...[...m.querySelectorAll('button')].map(b => b.textContent.trim()).filter(t => /^(Retry|Check the key|Add your own key)$/.test(t))]));
   await ui.say('fail: 500 boom'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem. Choose Retry to send the message again.", 'Retry']]);
   await ui.say('fail: 529 Overloaded'); await ui.reply();
@@ -156,7 +157,7 @@ test('an error under a reply that is no longer the last does not ask for Retry',
   await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
   await ui.say('fail: 400 This model does not take that setting.'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem."], ["Anthropic's servers are busy right now."],
-    ['Your Anthropic account has no credit left. Add credit at Anthropic.'], ['The Anthropic key was rejected. Check the key in Settings.', 'Check the key'],
+    ['Your Anthropic account has no credit left. Add credit at Anthropic.'], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', 'Add your own key'],
     ['This model does not take that setting.', 'Retry']]);
 });
 

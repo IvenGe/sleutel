@@ -199,3 +199,42 @@ test('a 429 of the monthly limit of the site keeps its type, says its sentence a
   // A type that is no short word is not kept.
   for (const type of [7, 'x'.repeat(65), null]) assert.equal('type' in await apiError(answer(429, type, 'No.'), 'anthropic'), false, String(type));
 });
+
+// Claude through the site's road, for someone without a key of their own: an answer that Anthropic gave to the key of
+// the site (an error of Anthropic's, with its type) says it was the site's key, and what the person can do: a key of
+// their own, or another model. The site's own refusals keep their words: they name the site already. With a key of
+// one's own every text stays as it was. Node has no key of its own here and the road of the site is the first one.
+const answerOf = (status, type, message, headers = {}) => new Response(JSON.stringify({ type: 'error', error: { type, message } }), { status, headers: { 'content-type': 'application/json', ...headers } });
+test('an answer of Anthropic to the key of this site says it was the site\'s key, and what to do now', async () => {
+  const { apiError, explain, errorKindOf } = await loadApi(), { S } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'settings.js')));
+  const said = async (status, type, message) => { const e = await apiError(answerOf(status, type, message), 'anthropic'); const t = explain(e, 'anthropic'); return [t, errorKindOf(t)]; };
+  const REFUSED = 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  const OVER = 'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.';
+  const MODEL = 'This model is not offered through this site. Pick another model below the message box.';
+  assert.deepEqual(await said(401, 'authentication_error', 'invalid x-api-key'), [REFUSED, 'limit']);
+  assert.deepEqual(await said(403, 'permission_error', 'Your credit balance is too low'), [REFUSED, 'limit']);
+  assert.deepEqual(await said(429, 'rate_limit_error', 'This request would exceed the rate limit for your organization of 50 requests per minute.'), [OVER, 'limit']);
+  assert.deepEqual(await said(404, 'not_found_error', 'model: claude-old-1'), [MODEL, 'model']);
+  // The site's own words stay as they are: its monthly limit, its 503, and its other 429s (a guess at the month's
+  // limit, eight answers at once), which name the site.
+  assert.deepEqual(await said(429, 'monthly_limit_error', LIMITED), [LIMITED, 'limit']);
+  assert.equal((await said(503, 'api_error', 'The server could not read what you used of Claude this month just now. Try again in a moment.'))[0], 'The server could not read what you used of Claude this month just now. Try again in a moment.');
+  assert.equal((await said(429, 'rate_limit_error', 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.'))[0],
+    'Rate or spending limit reached. Too many answers from Claude at once through this site. Wait for one to finish, then try again.');
+  // An answer of the site itself, not of Anthropic (no type: a sign-in that ran out, a guard of the API), says what it said.
+  const own = s => explain(Object.assign(new Error(`Request failed (${s})`), { status: s, provider: 'anthropic' }), 'anthropic');
+  assert.deepEqual([own(401), own(403), own(404)], ['The Anthropic key was rejected. Check the key in Settings.', 'This key is not allowed to do that. Request failed (403)',
+    'This model is not available for your key. Pick another model below the message box.']);
+  // With a key of one's own the words are those of a key of one's own, as before.
+  S.keys.anthropic = 'own-' + 'test-key';
+  try {
+    assert.deepEqual(await said(401, 'authentication_error', 'invalid x-api-key'), ['The Anthropic key was rejected. Check the key in Settings.', 'key']);
+    assert.deepEqual(await said(403, 'permission_error', 'Not allowed.'), ['This key is not allowed to do that. Not allowed.', 'key']);
+    assert.deepEqual(await said(429, 'rate_limit_error', 'Slow down.'), ['Rate or spending limit reached. Slow down.', '']);
+    assert.deepEqual(await said(404, 'not_found_error', 'model: claude-old-1'), ['This model is not available for your key. Pick another model below the message box.', 'model']);
+  } finally { delete S.keys.anthropic; }
+  // Another service is never the site's.
+  const other = await apiError(answerOf(401, 'invalid_request_error', 'Incorrect API key provided.'), 'openai');
+  assert.equal(explain(other, 'openai'), 'The OpenAI key was rejected. Check the key in Settings.');
+});
+

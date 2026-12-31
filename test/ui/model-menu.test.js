@@ -20,6 +20,8 @@ beforeEach(async () => {
   for (let i = 0; i < 4 && await page.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await page.keyboard.press('Escape');
 });
 const NOTE = 'The model you pick answers your next message. You can switch in the middle of a chat.';
+// What a reply says when the pretend Anthropic refuses the key of the site, which Claude goes by here (chat/api.js explain).
+const REFUSED = 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
 // The menu as it reads, a line each: a heading as '# <text>'; a line as its text (with ' / ' before its second line and
 // ' › ' before what it shows at its right), its kind (picked or pick for a choice, switch on or off, menu or dialog for
 // what it opens, action for the rest) and its title. Also the line with the focus, and the note under the lines.
@@ -192,27 +194,28 @@ test('the model button says the model, its service and the effort', async () => 
 test('an error note\'s button opens the field it names', async () => {
   const note = () => page.locator('.msg-assistant').last().locator('.msg-error-box');
   try {
-    // A key the service refuses: Check the key, at the key field of that service.
+    // The key of the site that Anthropic refuses (Claude is the site's here): Add your own key, at the key field of
+    // Anthropic.
     await page.click('#newChat');
     await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
-    assert.equal(await note().locator('.msg-error').innerText(), 'The Anthropic key was rejected. Check the key in Settings.', 'the text is as it was');
-    assert.deepEqual(await note().getByRole('button').allInnerTexts(), ['Check the key']);
-    await note().getByRole('button', { name: 'Check the key' }).click();
+    assert.equal(await note().locator('.msg-error').innerText(), REFUSED, 'the text is as it was');
+    assert.deepEqual(await note().getByRole('button').allInnerTexts(), ['Add your own key']);
+    await note().getByRole('button', { name: 'Add your own key' }).click();
     await focusOn('key-anthropic');
     assert.deepEqual(await where(), { open: true, page: 'models', focus: 'key-anthropic', in: 'Add a service' });
     await closeSettings();
     // What the reply keeps is the text alone; the button is drawn from it, also when the chat is opened again.
     assert.equal(await ui.sl(async () => { const { app } = await import('/app/core/app.js'), c = app.chats.find(x => x.id === app.currentId); return c.messages[c.messages.length - 1].error; }),
-      'The Anthropic key was rejected. Check the key in Settings.');
+      REFUSED);
     const id = await ui.sl(async () => (await import('/app/core/app.js')).app.currentId);
     await ui.reload(); await ui.sl(i => window.__sl.openChat(i), id);
-    await note().getByRole('button', { name: 'Check the key' }).waitFor();
+    await note().getByRole('button', { name: 'Add your own key' }).waitFor();
 
     // A model the key cannot use: Choose a model opens the model menu, on the model that answers now. The menu stands at
     // the model button, where a model is chosen; the button in the reply says that it opens a menu, and gets the focus
     // back when the menu closes, also from Effort.
     await ui.say('fail: 404 no such model'); await ui.reply();
-    assert.equal(await note().locator('.msg-error').innerText(), 'This model is not available for your key. Pick another model below the message box.');
+    assert.equal(await note().locator('.msg-error').innerText(), 'This model is not offered through this site. Pick another model below the message box.');
     const choose = note().getByRole('button', { name: 'Choose a model' });
     const state = () => choose.evaluate(b => [b.getAttribute('aria-haspopup'), b.getAttribute('aria-expanded')]);
     // The menu is closed, and the focus is on the button in the reply.
@@ -264,7 +267,8 @@ test('an error note\'s button opens the field it names', async () => {
   } finally { await backToClaude(); }
 });
 
-test('Check the key gets the focus back when Settings closes, also when the chat was drawn anew meanwhile', async () => {
+// The key of the site that Anthropic refused: its button opens Settings at the key field, as Check the key does.
+test('the button of an error note gets the focus back when Settings closes, also when the chat was drawn anew meanwhile', async () => {
   // The control that has the focus, by its name and where it is.
   const focused = () => page.evaluate(() => { const a = document.activeElement;
     return !a || a === document.body ? 'BODY' : a.id === 'input' ? '#input' : (a.closest('.msg-error-box') ? 'error note: ' : '') + (a.getAttribute('aria-label') || a.textContent.trim()); });
@@ -277,17 +281,17 @@ test('Check the key gets the focus back when Settings closes, also when the chat
   // drew the conversation anew; the server of Release 1 brings none, and the push and pull stay as a guard (the
   // conversation is drawn anew below, with Settings open)
   await ui.sl(async () => { await window.__sl.sync.push(); await window.__sl.sync.pull(); });
-  const check = () => page.locator('.msg-assistant').last().getByRole('button', { name: 'Check the key' });
+  const check = () => page.locator('.msg-assistant').last().getByRole('button', { name: 'Add your own key' });
   await check().focus(); await page.keyboard.press('Enter');
   await focusOn('key-anthropic');
   await page.keyboard.press('Escape'); await closed();
-  assert.equal(await focused(), 'error note: Check the key');
+  assert.equal(await focused(), 'error note: Add your own key');
   // Settings can draw the conversation anew while it is open (a newer copy of the chat from a sync is drawn whole:
   // renderThread()): the button drawn in its place gets the focus.
   await page.keyboard.press('Enter'); await focusOn('key-anthropic');
   await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
   await page.keyboard.press('Escape'); await closed();
-  assert.equal(await focused(), 'error note: Check the key');
+  assert.equal(await focused(), 'error note: Add your own key');
   // and the button says that it opens a dialog
   assert.equal(await check().getAttribute('aria-haspopup'), 'dialog');
 });
