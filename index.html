@@ -1732,6 +1732,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .top-title .topbar-title{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);min-width:0;text-align:left}
 .top-proj,.top-chat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .top-proj{padding-right:.28em}
+/* On a phone no wider than 420 px the effort gives way on the model button, so that the name of the model keeps its
+   letters (the button's name for a screen reader and the model menu still say the effort). */
+@media (max-width:420px){.model-btn .effort{display:none}}
 </style>
 </head>
 <body>
