@@ -364,7 +364,9 @@ test('on a touch screen Stop in the line above a discussion and the rounds of Se
     await phone.say('Should we move the office?');
     await until(() => final.count() === 1, 'the final answer');
     const line = p.locator('.msg-assistant').last().locator('summary.steps-head'), stop = p.locator('.msg-assistant').last().locator('.steps-wrap > .step-stop');
-    const s = await stop.boundingBox(), h = await line.boundingBox();
+    // The steps are drawn again while the agents answer: both boxes are read once they are both on the page.
+    let s, h;
+    await until(async () => { s = await stop.boundingBox(); h = await line.boundingBox(); return s && h; }, 'the Stop in the line above the discussion');
     assert.ok(s.width >= 40 && s.height >= 40, `Stop is ${s.width}x${s.height}`);
     assert.ok(s.y >= h.y - 0.5 && s.y + s.height <= h.y + h.height + 0.5, `Stop stays in its line: ${JSON.stringify([s, h])}`);
     // a tap on it stops the reply
