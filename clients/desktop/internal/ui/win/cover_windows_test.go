@@ -146,9 +146,7 @@ func TestTheQuestionReadsBackAsDrawnAndADrawingOverItIsSeen(t *testing.T) {
 		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
 		deleteObject(brush)
 		procReleaseDC.Call(dg.hwnd, hdc)
-		img := dg.drawn.Img
-		w, h := img.Bounds().Dx(), img.Bounds().Dy()
-		_, readable = ShowsAsDrawnOfWindow(dg, w, h)
+		_, readable = ShowsAsDrawnOfWindow(dg, dg.paintedSize.X, dg.paintedSize.Y)
 		after = dg.asDrawn()
 	})
 	if !drawn {
@@ -164,7 +162,8 @@ func TestTheQuestionReadsBackAsDrawnAndADrawingOverItIsSeen(t *testing.T) {
 	<-answer
 }
 
-// ShowsAsDrawnOfWindow reads the window back as asDrawn does and gives ShowsAsDrawn's answer.
+// ShowsAsDrawnOfWindow reads the window back as asDrawn does and gives ShowsAsDrawn's answer against the picture
+// Windows painted last.
 func ShowsAsDrawnOfWindow(dg *dialog, w, h int) (same, readable bool) {
 	W, H := w*dg.scale, h*dg.scale
 	hdc, _, _ := procGetDC.Call(dg.hwnd)
@@ -182,5 +181,5 @@ func ShowsAsDrawnOfWindow(dg *dialog, w, h int) (same, readable bool) {
 	old, _, _ := procSelectObject.Call(mem, bmp)
 	defer procSelectObject.Call(mem, old)
 	procBitBlt.Call(mem, 0, 0, uintptr(W), uintptr(H), hdc, 0, 0, srcCopy)
-	return ShowsAsDrawn(unsafe.Slice((*byte)(bits), W*H*4), W*4, dg.bgra, w, h, dg.scale)
+	return ShowsAsDrawn(unsafe.Slice((*byte)(bits), W*H*4), W*4, dg.painted, w, h, dg.scale)
 }

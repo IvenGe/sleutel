@@ -208,6 +208,12 @@ func (w *Window) Close() {
 // the last input: a press of Alt, which no window takes as anything, comes first.
 func (w *Window) Front(t *testing.T) {
 	t.Helper()
+	Front(t, w.HWND)
+}
+
+// Front brings any window of this process to the front, as the method does (the client's own question, for one).
+func Front(t *testing.T, hwnd uintptr) {
+	t.Helper()
 	type keybd struct {
 		typ         uint32
 		vk, scan    uint16
@@ -217,10 +223,10 @@ func (w *Window) Front(t *testing.T) {
 	}
 	alt := []keybd{{typ: 1, vk: 0x12}, {typ: 1, vk: 0x12, flags: 2}}
 	procSendInput.Call(2, uintptr(unsafe.Pointer(&alt[0])), unsafe.Sizeof(alt[0]))
-	procSetForegroundWindow.Call(w.HWND)
-	for end := time.Now().Add(2 * time.Second); uintptr(windows.GetForegroundWindow()) != w.HWND; time.Sleep(20 * time.Millisecond) {
+	procSetForegroundWindow.Call(hwnd)
+	for end := time.Now().Add(2 * time.Second); uintptr(windows.GetForegroundWindow()) != hwnd; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatal("the test window did not come to the front")
+			t.Fatal("the window did not come to the front")
 		}
 	}
 }

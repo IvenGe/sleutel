@@ -619,199 +619,72 @@ func metric(i uintptr) int {
 	return int(int32(v))
 }
 
-// A dialog is one window of the client's own that asks.
+// A dialog is one window of the client's own that asks: its state (an asker, asker.go), and the window on Windows that
+// is the asker's Surface.
 type dialog struct {
-	d        *Display
-	hwnd     uintptr
-	dl       x11.Dialog
-	keys     *x11.Keys
-	word     string
-	gate     *Gate
-	drawn    x11.Drawn
-	scroll   int
-	pressed  int
-	scale    int
-	origin   image.Point // the top left of the picture on the screen
-	end      time.Time   // the question's time, for the countdown
-	result   chan int
-	ready    bool
-	overlaid bool // another program's window that lets every click through lies over this one
-	bgra     []byte
+	asker
+	d *Display
 }
 
-func (dg *dialog) left() int {
-	if dg.end.IsZero() {
-		return -1
-	}
-	return max(0, int(time.Until(dg.end).Round(time.Second)/time.Second))
-}
-
-func (dg *dialog) finish(choice int) {
-	select {
-	case dg.result <- choice:
-	default:
-	}
-}
-
-// draw draws the picture anew and has Windows paint it.
-func (dg *dialog) draw(now time.Time) {
-	dg.ready = dg.gate.ready(now)
-	if drawn, err := x11.Draw(dg.dl, dg.keys, dg.pressed, dg.scroll, dg.left(), dg.ready); err == nil {
-		dg.drawn = drawn
-		px := drawn.Img.Pix
-		if len(dg.bgra) != len(px) {
-			dg.bgra = make([]byte, len(px))
-		}
-		for i := 0; i < len(px); i += 4 {
-			dg.bgra[i], dg.bgra[i+1], dg.bgra[i+2], dg.bgra[i+3] = px[i+2], px[i+1], px[i], 0
-		}
-	}
+// Invalidate has Windows paint the window anew (WM_PAINT comes later).
+func (dg *dialog) Invalidate() {
 	if dg.hwnd != 0 {
 		procInvalidateRect.Call(dg.hwnd, 0, 0)
 	}
 }
 
-// at is the button under a point of the screen, -1 for none.
-func (dg *dialog) at(x, y int) int {
-	b := dg.drawn.Img.Bounds()
-	p := image.Pt((x-dg.origin.X)/dg.scale, (y-dg.origin.Y)/dg.scale)
-	if x < dg.origin.X || y < dg.origin.Y || !p.In(b) {
-		return -1
-	}
-	for i, r := range dg.drawn.Buttons {
-		if p.In(r) {
-			return i
-		}
-	}
-	return -1
+// Foreground says whether the window has the keyboard.
+func (dg *dialog) Foreground() bool { return uintptr(windows.GetForegroundWindow()) == dg.hwnd }
+
+// Origin is the top left of the client area on the screen.
+func (dg *dialog) Origin() image.Point {
+	var p struct{ x, y int32 }
+	procClientToScreen.Call(dg.hwnd, uintptr(unsafe.Pointer(&p)))
+	return image.Pt(int(p.x), int(p.y))
 }
 
-// heard takes an event of the hooks for this window; top is the window on top at a mouse event's point.
-func (dg *dialog) heard(e Event, top uintptr, now time.Time) {
-	if e.Mouse {
-		over := Over(dg.hwnd, top, dg.at(e.X, e.Y))
-		pressed := dg.pressed
-		if e.Msg == wmLButtonDown {
-			pressed = -1
-			if !e.Injected() && dg.gate.ready(now) {
-				pressed = over
-			}
-		} else if e.Msg == wmLButtonUp {
-			pressed = -1
-		}
-		if c := dg.gate.Mouse(e, over, now); c >= 0 {
-			dg.pressed = -1
-			dg.choose(c, true, now)
-			return
-		}
-		if pressed != dg.pressed {
-			dg.pressed = pressed
-			dg.draw(now)
-		}
-		return
-	}
-	front := uintptr(windows.GetForegroundWindow()) == dg.hwnd
-	if sym, ok := dg.gate.Key(e, front, now); ok {
-		c := dg.keys.Key(dg.dl, sym)
-		dg.draw(now)
-		if c >= 0 {
-			dg.choose(c, false, now)
-		}
-	}
-}
-
-// choose takes the person's choice of a button, by the mouse or by the keyboard, as it stands now. The default only
-// narrows and always counts. Another counts only while nothing covers the window, while no other program's window that
-// lets clicks through lies over it for a click (such a window may show anything over the buttons), and while the window
-// shows what the client drew (any program may draw on another's window); else the window takes no input for its first
-// second again, and the word starts again.
-func (dg *dialog) choose(c int, mouse bool, now time.Time) {
-	if c == dg.dl.Default {
-		dg.finish(c)
-		return
-	}
-	covered, overlaid := dg.coverage()
-	dg.setOverlaid(overlaid)
-	if !covered && MayChoose(c, dg.dl.Default, mouse && overlaid, dg.asDrawn()) {
-		dg.finish(c)
-		return
-	}
-	dg.gate.Visible(false, now)
-	dg.gate.Visible(!covered, now)
-	dg.keys.Reset()
-	dg.draw(now)
-}
-
-// setOverlaid notes whether another program's click-through window lies over this one, and the window says what that
-// means for a click (x11.MouseOffNote).
-func (dg *dialog) setOverlaid(on bool) bool {
-	if on == dg.overlaid {
-		return false
-	}
-	dg.overlaid = on
-	dg.keys.MouseOff(on)
-	return true
-}
-
-// asDrawn says whether the window shows what the client painted there: its client area read back (GetDC on the window
-// itself, which DWM keeps whole whatever lies over it) against the picture, as far as the client area shows it (a
-// window larger than its monitor's work area is cut there). Where Windows gives nothing to compare, the window cannot
-// be told apart and the choice stands: the hooks have heard the person's own press, and the window was not covered.
-func (dg *dialog) asDrawn() bool {
-	img := dg.drawn.Img
-	if img == nil || len(dg.bgra) == 0 {
-		return false
-	}
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+// ClientSize is the size of the client area.
+func (dg *dialog) ClientSize() image.Point {
 	var rc windows.Rect
 	procGetClientRect.Call(dg.hwnd, uintptr(unsafe.Pointer(&rc)))
-	if cw, ch := int(rc.Right-rc.Left)/dg.scale, int(rc.Bottom-rc.Top)/dg.scale; cw > 0 && ch > 0 && (cw < w || ch < h) {
-		// Only the part of the picture the client area holds: its rows cut to the width that shows.
-		vw, vh := min(w, cw), min(h, ch)
-		part := make([]byte, vw*vh*4)
-		for y := 0; y < vh; y++ {
-			copy(part[y*vw*4:(y+1)*vw*4], dg.bgra[y*w*4:])
-		}
-		return dg.readsAs(part, vw, vh)
-	}
-	return dg.readsAs(dg.bgra, w, h)
+	return image.Pt(int(rc.Right-rc.Left), int(rc.Bottom-rc.Top))
 }
 
-// readsAs reads back the top left w×h of the picture's place at the window's scale and compares it with bgra.
-func (dg *dialog) readsAs(bgra []byte, w, h int) bool {
-	W, H := w*dg.scale, h*dg.scale
+// ReadBack reads the top left w×h of the client area back through GetDC on the window itself, which DWM keeps whole
+// whatever lies over it.
+func (dg *dialog) ReadBack(w, h int) (read []byte, stride int, ok bool) {
 	hdc, _, _ := procGetDC.Call(dg.hwnd)
 	if hdc == 0 {
-		return true
+		return nil, 0, false
 	}
 	defer procReleaseDC.Call(dg.hwnd, hdc)
 	mem, _, _ := procCreateCompatibleDC.Call(hdc)
 	if mem == 0 {
-		return true
+		return nil, 0, false
 	}
 	defer procDeleteDC.Call(mem)
-	bi := bitmapInfo{width: int32(W), height: -int32(H), planes: 1, bitCount: 32}
+	bi := bitmapInfo{width: int32(w), height: -int32(h), planes: 1, bitCount: 32}
 	bi.size = uint32(unsafe.Sizeof(bi))
 	var bits unsafe.Pointer
 	bmp, _, _ := procCreateDIBSection.Call(mem, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if bmp == 0 || bits == nil {
-		return true
+		return nil, 0, false
 	}
 	defer deleteObject(bmp)
 	old, _, _ := procSelectObject.Call(mem, bmp)
 	defer procSelectObject.Call(mem, old)
-	if ok, _, _ := procBitBlt.Call(mem, 0, 0, uintptr(W), uintptr(H), hdc, 0, 0, srcCopy); ok == 0 {
-		return true
+	if r, _, _ := procBitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), hdc, 0, 0, srcCopy); r == 0 {
+		return nil, 0, false
 	}
-	same, readable := ShowsAsDrawn(unsafe.Slice((*byte)(bits), W*H*4), W*4, bgra, w, h, dg.scale)
-	return same || !readable
+	// A copy: the bitmap is freed when this returns.
+	return append([]byte(nil), unsafe.Slice((*byte)(bits), w*h*4)...), w * 4, true
 }
 
-// coverage reads the windows above this one in the order of windows (Coverage decides): whether one covers it, so
-// that the person may not see what they press (another program's, or another window of the client's, such as its tray
+// Covered reads the windows above this one in the order of windows (Coverage decides): whether one covers it, so that
+// the person may not see what they press (another program's, or another window of the client's, such as its tray
 // hint), and whether another program's window that lets every click through lies over it. A window that does not
 // show, or that DWM cloaks, is none. A window of the client's that does not show counts as covered.
-func (dg *dialog) coverage() (covered, overlaid bool) {
+func (dg *dialog) Covered() (covered, overlaid bool) {
 	if !windows.IsWindowVisible(windows.HWND(dg.hwnd)) {
 		return true, false
 	}
@@ -835,37 +708,17 @@ func (dg *dialog) coverage() (covered, overlaid bool) {
 	return Coverage(rectOf(dg.hwnd), dg.d.self, above)
 }
 
-// look reads where the window is and what lies over it; a window that moved or was covered takes no input for its
-// first second again. It paints the window anew each time (every 200 ms), so that what another program drew on it does
-// not stay there.
-func (dg *dialog) look(now time.Time) {
-	var p struct{ x, y int32 }
-	procClientToScreen.Call(dg.hwnd, uintptr(unsafe.Pointer(&p)))
-	if o := image.Pt(int(p.x), int(p.y)); o != dg.origin {
-		dg.origin = o
-		dg.gate.Visible(false, now)
-	}
-	covered, overlaid := dg.coverage()
-	dg.gate.Visible(!covered, now)
-	if dg.setOverlaid(overlaid) || dg.gate.ready(now) != dg.ready || !dg.end.IsZero() {
-		dg.draw(now)
-		return
-	}
-	procInvalidateRect.Call(dg.hwnd, 0, 0)
-}
-
 // proc handles a message of this window; false leaves it to Windows.
 func (dg *dialog) proc(m, wParam, lParam uintptr) (uintptr, bool) {
 	switch m {
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(dg.hwnd, uintptr(unsafe.Pointer(&ps)))
-		if b := dg.drawn.Img; b != nil && len(dg.bgra) > 0 {
-			w, h := b.Bounds().Dx(), b.Bounds().Dy()
+		if bgra, w, h := dg.paint(); len(bgra) > 0 {
 			bi := bitmapInfo{width: int32(w), height: -int32(h), planes: 1, bitCount: 32}
 			bi.size = uint32(unsafe.Sizeof(bi))
 			procStretchDIBits.Call(hdc, 0, 0, uintptr(w*dg.scale), uintptr(h*dg.scale), 0, 0, uintptr(w), uintptr(h),
-				uintptr(unsafe.Pointer(&dg.bgra[0])), uintptr(unsafe.Pointer(&bi)), 0, srcCopy)
+				uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&bi)), 0, srcCopy)
 		}
 		procEndPaint.Call(dg.hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0, true
@@ -878,13 +731,7 @@ func (dg *dialog) proc(m, wParam, lParam uintptr) (uintptr, bool) {
 		dg.look(time.Now())
 		return 0, false
 	case wmMouseWheel:
-		// The wheel only moves the box; it chooses nothing, so it may come from anywhere.
-		step := -3
-		if int16(wParam>>16) < 0 {
-			step = 3
-		}
-		dg.scroll = x11.ScrollBy(dg.scroll, step, dg.drawn)
-		dg.draw(time.Now())
+		dg.wheel(int16(wParam>>16) >= 0, time.Now())
 		return 0, true
 	case wmClose:
 		// Closing the window, by its button or by a message from any program, is the default: No.
@@ -900,11 +747,8 @@ const srcCopy = 0x00cc0020
 
 // show runs one window until a button is chosen (its index), the window is closed (-1) or ctx ends (-1).
 func (d *Display) show(ctx context.Context, title string, dl x11.Dialog, timeout time.Duration) int {
-	word := x11.NewWord()
-	dg := &dialog{d: d, dl: dl, keys: x11.NewKeys(dl, word), word: word, gate: NewGate(), pressed: -1, result: make(chan int, 1), scale: 1}
-	if timeout > 0 {
-		dg.end = time.Now().Add(timeout)
-	}
+	dg := &dialog{d: d}
+	dg.asker = newAsker(dg, dl, x11.NewWord(), timeout)
 	var err error
 	d.do(func() { err = d.open(dg, title) })
 	if err != nil {
