@@ -8,6 +8,8 @@
 //	                                  a window of one colour, there until the program ends (WM_CLASS when named);
 //	                                  with listen it takes the keyboard and prints what it gets, as an app reads it:
 //	                                  "click <x> <y> <button>" and "key <keysym in hex>"
+//	xtest personkey <keycode>         a key of the X server's own keyboard, as a person's hand presses it: not through
+//	                                  the XTEST devices (internal/testx)
 package main
 
 import (
@@ -18,6 +20,8 @@ import (
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
+
+	"sleutel/client/internal/testx"
 )
 
 func main() {
@@ -72,6 +76,10 @@ func main() {
 		for i := len(keys) - 1; i >= 0; i-- {
 			xtest.FakeInput(c, xproto.KeyRelease, keys[i], 0, root, 0, 0, 0)
 		}
+	case "personkey":
+		h, err := testx.Open(c)
+		must(err)
+		must(h.Key(byte(n(2))))
 	case "window":
 		w, err := xproto.NewWindowId(c)
 		must(err)
