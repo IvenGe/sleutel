@@ -418,3 +418,31 @@ test('a command whose answer is lost on its way back says in the terminal that i
   assert.doesNotMatch(await printed(), /could not send it/);
   await closePanel();
 });
+
+// IMPROVE2 note 11 (ideas-6): Ask about this under the output of the terminal of a chat on a paired device puts the
+// command and what the device printed in the message box, with the device's name and its exit code; nothing is sent.
+test('Ask about this puts the line typed on the device and what it printed in the message box, and sends nothing', async () => {
+  const laptop = await paired({ name: 'Laptop', os: 'linux' });
+  await newChat([laptop.id]);
+  await terminalOn();
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  assert.equal(await ask.isVisible(), false, 'not before the first command');
+  laptop.answer = () => ({ status: 'done', decision: 'once', output: { text: 'ls: cannot access /missing\n', exit: 2, ms: 5 } });
+  const models = sent().length, before = (await chatNow()).messages.length;
+  await typeIn('ls /missing', '[exit code 2]\n');
+  await ask.waitFor();
+  await ask.click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  assert.equal(await page.inputValue('#input'), 'I ran this on my device “Laptop”, and it ended with exit code 2:\n\n```console\n$ ls /missing\nls: cannot access /missing\n[exit code 2]\n```\n\n');
+  assert.equal(await page.evaluate(() => { const i = document.getElementById('input'); return document.activeElement === i && i.selectionStart === i.value.length; }), true, 'the focus at its end');
+  // Exit code 0: the words without it.
+  await terminalOn();
+  laptop.answer = ANSWER;
+  await typeIn('uptime', 'ran uptime\n');
+  await ask.click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  assert.match(await page.inputValue('#input'), /\[exit code 2\]\n```\n\nI ran this on my device “Laptop”:\n\n```console\n\$ uptime\nran uptime\n```\n\n$/);
+  assert.equal(sent().length, models, 'nothing goes to the model');
+  assert.equal((await chatNow()).messages.length, before, 'nothing is added to the chat');
+  await page.fill('#input', '');
+});
