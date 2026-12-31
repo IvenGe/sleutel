@@ -8,7 +8,7 @@ import { changes, lineDiff } from '../core/line-diff.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { openMenu } from '../ui/menu.js';
-import { askStream, explain } from '../chat/api.js';
+import { askStream, explain, withoutRetry } from '../chat/api.js';
 import { copyText, saveAs, saveFile, slug } from '../files/save.js';
 import { renderProse } from '../ui/markdown.js';
 import { actButton } from '../ui/message.js';
@@ -587,7 +587,9 @@ const brokeLine = e => {
 // a toast says what happened. The rewrite and what it held belong to the chat it was asked in, also when another chat is
 // open by the time it ends or the chat came anew from the server meanwhile: every write looks the chat up again, and does
 // nothing when it is gone or holds another canvas than the one it was asked on (paintCanvas stops it then). ask: the box
-// of the request, emptied once the request is on its way.
+// of the request, emptied once the request is on its way. A change that ends with nothing put in the canvas and nothing
+// held (an error before any text came, offline, a stop before any text, an answer cut off or refused with none) gives
+// the request back to its box (askAgain), and its toast leaves out the Retry of a reply: the canvas has none.
 async function canvasAsk(q, ask) {
   canvasFlush();
   const c = current(); if (!c || !c.canvas || busy.has(c.id)) return;
@@ -603,7 +605,7 @@ async function canvasAsk(q, ask) {
   // The chat as it is now, while it still holds the canvas this rewrite was asked on.
   const ours = () => { const x = chatById(id); return x && originOf(x.canvas) === origin ? x : null; };
   busy.set(id, job); paintCanvas();
-  let masked = false, stopped = false;
+  let masked = false, stopped = false, failed = '';
   const hold = (kind, line, text) => held.set(id, { kind, line, text, sel, at, count, full, why, title, origin, seen: masked && readAll(signal), said: false });
   try {
     const sys = `You edit a ${cv.kind === 'code' ? `code file${cv.lang ? ` (${cv.lang})` : ''}` : 'document written in Markdown'} for the user. Apply the user's instruction exactly and keep everything else the same.\nReply with ONLY the ${sel ? 'new version of the selected part' : 'complete new version of the whole text'}: no explanation, no greeting, no code fences around it.`;
@@ -614,7 +616,7 @@ async function canvasAsk(q, ask) {
     const got = await rewriteAsk(c, msg, sys, signal, t => { job.text = cleaned(now(), t, { ...how, part: true }); drawLive(); });
     const out = cleaned(now(), got.text, { ...how, part: !!got.stop }), to = ours(); if (!to) return;
     // Cut off at the length limit, or refused: the canvas stays as it was.
-    if (got.stop) { const kind = got.stop === 'max_tokens' ? 'cut' : 'refused'; if (out.trim()) hold(kind, ENDS[kind], out); else toast(ENDS[kind]); return; }
+    if (got.stop) { const kind = got.stop === 'max_tokens' ? 'cut' : 'refused'; if (out.trim()) hold(kind, ENDS[kind], out); else failed = ENDS[kind]; return; }
     if (!out.trim()) throw new Error('The model returned nothing.');
     const m = land(to, { at, count, full, title, seen: masked && readAll(signal) }, sel ? full.slice(0, sel[0]) + out + full.slice(sel[1]) : out, why);
     // Typing that waits to be saved comes after the rewrite, as paintCanvas below would save it, before the toast says
@@ -626,10 +628,10 @@ async function canvasAsk(q, ask) {
     const to = ours(); if (!to) return;
     const text = cleaned(to, e.text || '', { ...how, part: true });
     if (text.trim()) hold(stopped ? 'stopped' : 'broke', stopped ? ENDS.stopped : brokeLine(e), text);
-    else if (stopped) toast('The change was stopped. The canvas is as it was.');
+    else if (stopped) failed = 'The change was stopped. The canvas is as it was.';
     // A connection that broke off once the service had answered (chat/api.js askStream e.came) was not a service that
     // could not be reached, which is what explain() says of a TypeError.
-    else toast(e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work');
+    else failed = e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work';
   } finally {
     // A rewrite stopped because its canvas was replaced is already out of busy, where the next one may stand by now.
     if (busy.get(id) === job) busy.delete(id);
@@ -637,5 +639,17 @@ async function canvasAsk(q, ask) {
     // After Stop the button is drawn anew: the focus goes to Keep what came (its line is heard with it), or to the
     // change request. A rewrite that ended by itself, or stopped because its canvas was replaced, moves no focus.
     if (stopped && !job.gone) focusIn(id, true);
+    if (failed) toast(withoutRetry(failed) + (askAgain(id, q) ? ' Your request is back in the box below the canvas.' : ''));
   }
+}
+// The request of a change that put nothing in the canvas goes back into the change request box of that chat's canvas,
+// as it is drawn now, while that box is empty: a request typed meanwhile stays as it was typed. The box takes the focus,
+// with the cursor at the end, when the focus was in the canvas or nowhere. Says whether the request went back.
+function askAgain(id, q) {
+  const box = $('canvas'), ask = box.querySelector('.cv-foot textarea');
+  if (!ask || ask.dataset.chat !== id || ask.value.trim()) return false;
+  ask.value = q;
+  const f = document.activeElement;
+  if (!f || f === document.body || box.contains(f)) { ask.focus({ preventScroll: true }); ask.setSelectionRange(q.length, q.length); }
+  return true;
 }

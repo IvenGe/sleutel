@@ -162,7 +162,7 @@ test('Stop ends a rewrite: Keep what came saves it, Discard leaves the canvas as
     await page.waitForSelector('#canvas .cv-live');
     await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
     await ended();
-    assert.equal(await toastText(), 'The change was stopped. The canvas is as it was.');
+    assert.equal(await toastText(), 'The change was stopped. The canvas is as it was. Your request is back in the box below the canvas.');
     assert.equal(await helds(), 0);
     assert.equal((await canvasOf(id)).texts.length, 4);
     assert.equal(await focused(), 'Change request');
@@ -236,7 +236,7 @@ test('a rewrite that broke off or was refused says so and keeps the canvas', asy
   await noToast();
   await held(A.said('', 'max_tokens'), 'Say it in none');
   assert.equal(await helds(), 0);
-  assert.equal(await toastText(), CUT);
+  assert.equal(await toastText(), CUT + ' Your request is back in the box below the canvas.');
 });
 
 test('a rewrite streams on in its own chat while another is open, and what was held waits there', async () => {
@@ -361,7 +361,9 @@ test('a rewrite on its way counts as an answer asked for', async () => {
     await noToast();
     await change('Say it in two words'); await ended();
     assert.equal(await asking(), 0, 'after an error');
-    assert.equal(await toastText(), await page.evaluate(async () => (await import('/app/chat/api.js')).explain(Object.assign(new Error('Broken.'), { status: 500 }), window.__sl.S.provider)));
+    // Since IMPROVE2 errors-6 without the Retry of a reply, and with the request back in its box.
+    assert.equal(await toastText(), await page.evaluate(async () => { const m = await import('/app/chat/api.js'); return m.withoutRetry(m.explain(Object.assign(new Error('Broken.'), { status: 500 }), window.__sl.S.provider)); })
+      + ' Your request is back in the box below the canvas.');
     assert.equal(await helds(), 0);
   } finally { app.model.script(null); }
 });
@@ -1043,7 +1045,7 @@ test('a rewrite that broke off before any text came says so, not that the servic
   await trees(id); await editMode(); await noToast();
   // The service answered and the stream ended before any text.
   await answered([A.start()], async () => { await change('Make it shorter'); await ended(); });
-  assert.equal(await toastText(), BROKE);
+  assert.equal(await toastText(), BROKE + ' Your request is back in the box below the canvas.');
   assert.equal(await helds(), 0);
   assert.deepEqual((await canvasOf(id)).texts, TREES);
 });
@@ -1145,7 +1147,7 @@ test('what came of a rewrite that did not end whole holds no half marker of the 
   };
   // Code: only the fence that opens the answer came; the fence that closes it came in half.
   assert.equal(await held('code', 'const a = 0;', ['```js']), null);
-  assert.equal(await toastText(), CUT, 'nothing to keep');
+  assert.equal(await toastText(), CUT + ' Your request is back in the box below the canvas.', 'nothing to keep');
   assert.equal(await held('code', 'const a = 0;', ['```js\n', 'const a = 1;\n', '``']), 'const a = 1;');
   // A document: half of the >>> that the request put around the text.
   assert.equal(await held('doc', 'Trees grow slowly.', ['<<<\n', 'Trees grow.\n', '>>']), 'Trees grow.');
@@ -1171,6 +1173,94 @@ test('what came of a rewrite that did not end whole holds no half marker of the 
   await set('doc', '```bash\nnpm i\n```'); await editMode();
   await answered(A.said('```bash\nnpm ci\n```'), async () => { await change('Use npm ci'); await ended(); });
   assert.equal((await canvasOf(id)).texts.at(-1), '```bash\nnpm ci\n```');
+});
+
+// A change that ended with nothing put in the canvas and nothing held (IMPROVE2 errors-6): the request goes back into
+// the change request box when that box is still empty, and the toast says so, without the Retry of a reply. The focus goes
+// there when it was in the canvas or nowhere. A request typed meanwhile stays as it was typed, and the toast leaves out
+// that the request is back. A change that lands, and one whose text is held, are as before: the box stays empty.
+test('a change that failed before any text came puts the request back in its box', async () => {
+  const id = await chat('say: The chat whose change fails.');
+  await trees(id); await editMode(); await noToast();
+  const ASK = '#canvas [aria-label="Change request"]', BACK = ' Your request is back in the box below the canvas.';
+  const asked = () => page.inputValue(ASK), active = () => page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.getAttribute('aria-label')));
+  // A change held until go() lets it go on, answered with what answer gives (as ever when it gives nothing).
+  const heldUntil = answer => { let go = () => {}; const gate = new Promise(r => { go = r; });
+    const handler = async route => { if (!isChange(bodyOf(route))) return route.fallback(); await gate; const a = answer(); return a ? route.fulfill(a) : route.fallback().catch(() => {}); };
+    return { handler, go: () => go() }; };
+  const FIVE = () => ({ status: 500, contentType: 'application/json', body: JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Internal server error' } }) });
+  // The service answers 500.
+  app.model.script(r => asks(r) ? { error: { status: 500, message: 'Internal server error' } } : null);
+  try {
+    await change('Add a line about the roots');
+    await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    assert.equal(await toastText(), "Anthropic's API had a problem." + BACK);
+    assert.equal(await asked(), 'Add a line about the roots');
+    assert.equal(await focused(), 'Change request');
+    assert.deepEqual((await canvasOf(id)).texts, TREES);
+    assert.equal(await helds(), 0);
+  } finally { app.model.script(null); }
+  // Offline.
+  await noToast();
+  await ui.ctx.setOffline(true);
+  try {
+    await change('Add a line about the leaves');
+    await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    assert.equal(await toastText(), 'This device is offline.' + BACK);
+    assert.equal(await asked(), 'Add a line about the leaves');
+  } finally { await ui.ctx.setOffline(false); }
+  // Stopped before any text came.
+  let h = heldUntil(() => null);
+  await page.route(MODEL, h.handler);
+  try {
+    await noToast();
+    await change('Say it in three words');
+    await page.waitForSelector('#canvas .cv-live');
+    await page.click('#canvas .cv-foot button[aria-label="Stop the change"]');
+    await ended();
+    assert.equal(await toastText(), 'The change was stopped. The canvas is as it was.' + BACK);
+    assert.equal(await asked(), 'Say it in three words');
+    assert.equal(await focused(), 'Change request');
+  } finally { h.go(); await page.unroute(MODEL, h.handler); }
+  // A request typed while the change was on its way stays; the toast does not say the request is back.
+  h = heldUntil(FIVE);
+  await page.route(MODEL, h.handler);
+  try {
+    await noToast();
+    await change('Make it about oaks');
+    await page.waitForSelector('#canvas .cv-live');
+    await page.fill(ASK, 'Make it about birches');
+    h.go(); await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    assert.equal(await toastText(), "Anthropic's API had a problem.");
+    assert.equal(await asked(), 'Make it about birches');
+  } finally { h.go(); await page.unroute(MODEL, h.handler); }
+  // The focus elsewhere (the message box): the request goes back, the focus stays where it is.
+  await page.fill(ASK, '');
+  h = heldUntil(FIVE);
+  await page.route(MODEL, h.handler);
+  try {
+    await noToast();
+    await change('Make it about willows');
+    await page.waitForSelector('#canvas .cv-live');
+    await page.focus('#input');
+    h.go(); await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    assert.equal(await toastText(), "Anthropic's API had a problem." + BACK);
+    assert.equal(await asked(), 'Make it about willows');
+    assert.equal(await active(), 'input', 'the focus stayed in the message box');
+  } finally { h.go(); await page.unroute(MODEL, h.handler); }
+  // A change that lands, and one whose text is held: the box stays empty, as before.
+  await page.fill(ASK, '');
+  await noToast();
+  await answered(A.said('Trees grow fast.'), async () => { await change('Make it fast'); await ended(); });
+  assert.match(await toastText(), /^Canvas updated: /);
+  assert.equal(await asked(), '');
+  await answered(A.said('Trees are', 'max_tokens'), async () => { await change('Make it shorter'); await until(async () => await helds() === 1, 'the cut-off rewrite, held'); });
+  assert.equal(await asked(), '');
+  await heldButton('Discard').click();
 });
 
 test('the page logged no errors', () => {
