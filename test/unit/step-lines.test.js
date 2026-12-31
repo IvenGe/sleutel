@@ -381,3 +381,33 @@ test('steps the reply ended while they waited say in the line above them that th
   // The rule itself, which ui/steps.js and ui/message-parts.js read too.
   assert.deepStrictEqual([wants, using, waiting, screen({ label: 'Clicked on “Laptop”' }), screen({})].map(screenWorking), [true, true, true, false, false]);
 });
+
+// The line above a batch the person skipped at the page's question, or one whose answer from the device was lost on its
+// way back (IMPROVE1 note 5): it says what the rows say, never that the screen could not be used.
+test('a skipped batch says Skipped, a lost one says it may have used the screen', async () => {
+  const { summary } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
+  // Every step of a skipped batch is marked skipped (sandbox/tool.js), and the line counts those.
+  const skip = () => screen({ skipped: true, label: 'Skipped on “Laptop”', error: 'You chose not to do these actions' });
+  const skipped = [skip(), skip()];
+  assert.strictEqual(summary(skipped), 'Skipped 2 actions on the screen of “Laptop”');
+  assert.strictEqual(summary([skip()]), 'Skipped 1 action on the screen of “Laptop”');
+  assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), ...skipped]), 'Ran 1 command and skipped 2 actions on the screen of “Laptop”');
+  assert.strictEqual(summary([think(), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, thought it through');
+  // What the device or the network did is no skip of the person's: a batch that failed (the device was offline) or that
+  // the device refused before the skipped one counts as not done, and so does the rest of a batch an older page marked
+  // skipped only at its first step.
+  const notDone = more => screen({ label: 'Not done on “Laptop”', error: 'Not done', ...more });
+  assert.strictEqual(summary([notDone(), notDone(), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, 2 actions not done');
+  assert.strictEqual(summary([notDone({ label: 'Not allowed on “Laptop”', error: 'You did not allow it on the device' }), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, 1 action not done');
+  assert.strictEqual(summary([skip(), notDone({ error: 'An earlier action of this turn did not go through' })]), 'Skipped 1 action on the screen of “Laptop”, 1 action not done');
+  // A batch whose answer was lost on its way back: every step is stopped and lost.
+  const lost = more => screen({ label: 'Answer lost from “Laptop”', error: 'Sleutel lost the answer of the device, so these actions may have been done', stopped: true, lost: true, ...more });
+  assert.strictEqual(summary([lost(), lost()]), 'May have used the screen of “Laptop”');
+  assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), lost()]), 'Ran 1 command and may have used the screen of “Laptop”');
+  // Otherwise as before: a step used, or one stopped that is not lost, keeps the words of today.
+  assert.strictEqual(summary([screen(), lost()]), 'Used the screen of “Laptop” once, 1 action stopped');
+  assert.strictEqual(summary([screen({ stopped: true }), lost()]), 'Stopped on the screen of “Laptop”');
+  assert.strictEqual(summary([screen({ error: 'Not done' })]), 'Could not use the screen of “Laptop”');
+  assert.strictEqual(summary([screen({ error: 'You did not allow it on the device' }), screen({ error: 'Not done' })]), 'Could not use the screen of “Laptop”', 'a No on the device is no Skip');
+});

@@ -966,3 +966,121 @@ test('pause all while a job waits on the device: the page hears paused-all once 
   assert.equal((await s.page('POST', '/paired/wait', { job: other, state: 'running' })).body.done.status, 'done');
   assert.ok(s.lines().some(l => l.do === 'run' && l.status === 'refused'), 'the activity log says it was refused');
 });
+
+/* ---- Stop by the page's reference (IMPROVE1 note 4) ---- */
+// The page makes a reference of 24 hex characters for every act and sends it with it, so that a Stop can name the job
+// before the page knows its id (a Stop while the act is on its way). The device never gets it.
+const STOPPED_HERE = { done: { status: 'stopped', reason: 'stopped-in-sleutel' } };
+
+test('an act keeps the page\'s reference of 24 hex characters: a Stop names its job by it, the device never gets it, and any other value is no reference', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const ref = hex(12), asked = act(s, d, RUN, { ref });
+  const { jobs, next } = await take(d, open), job = jobs[0].id;
+  assert.equal(Object.hasOwn(jobs[0], 'ref'), false, 'the job the device gets has no reference');
+  assert.equal(JSON.stringify(jobs).includes(ref), false);
+  assert.deepEqual((await s.after(2000, asked)).body, { job, state: 'queued' });
+  assert.deepEqual((await s.page('POST', '/paired/stop', { refs: [ref] })).body, { ok: true, stopped: 1 });
+  assert.deepEqual((await next.done).body.cancel, [job], 'the device hears the Stop');
+  // Values that are no reference: the act makes its job all the same, and a Stop by them stops nothing and keeps nothing.
+  const bad = ['ABCDEF' + hex(9), hex(11) + 'a', hex(12) + 'a', ' ' + hex(12), 'g'.repeat(24), 123456789012, null, [hex(12)], { ref: hex(12) }];
+  let poll = d.poll(); await flush();
+  for (const b of bad) {
+    const pending = act(s, d, RUN, { ref: b });
+    const got = await take(d, poll);
+    assert.equal(got.jobs.length, 1, 'a job for an act whose reference is ' + JSON.stringify(b));
+    assert.equal(JSON.stringify(got.jobs).includes(JSON.stringify(b).slice(1, -1)) && typeof b === 'string', false);
+    await s.after(2000, pending);
+    assert.deepEqual((await s.page('POST', '/paired/stop', { refs: [b] })).body, { ok: true, stopped: 0 }, JSON.stringify(b));
+    await flush();
+    assert.equal(got.next.res.status, null, 'no cancel for ' + JSON.stringify(b));
+    poll = got.next;
+  }
+  // A Stop by a value that is no reference is not kept for an act to come either.
+  const word = 'ABCDEF' + hex(9);
+  await s.page('POST', '/paired/stop', { refs: [word] });
+  const later = act(s, d, RUN, { ref: word });
+  assert.equal((await take(d, poll)).jobs.length, 1);
+  await s.after(2000, later);
+});
+
+test('a Stop by reference stops only jobs of the caller\'s own account', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const ref = hex(12), asked = act(s, d, RUN, { ref });
+  const { jobs, next } = await take(d, open);
+  await s.after(2000, asked);
+  assert.deepEqual((await s.page('POST', '/paired/stop', { refs: [ref] }, { email: 'bob@example.com' })).body, { ok: true, stopped: 0 }, 'bob names ann\'s reference');
+  await flush();
+  assert.equal(next.res.status, null, 'ann\'s job goes on');
+  // What bob stopped by a reference that named no job of his is his alone: ann's act with it is not stopped.
+  const other = hex(12);
+  await s.page('POST', '/paired/stop', { refs: [other] }, { email: 'bob@example.com' });
+  const mine = act(s, d, RUN, { ref: other });
+  const got = await take(d, next);
+  assert.equal(got.jobs.length, 1, 'ann\'s act makes its job');
+  await s.after(2000, mine);
+  assert.deepEqual((await s.page('POST', '/paired/stop', { refs: [ref] })).body, { ok: true, stopped: 1 }, 'ann stops her own');
+  assert.deepEqual((await got.next.done).body.cancel, [jobs[0].id]);
+});
+
+test('a Stop whose reference names no job yet stops the act that comes with it after, for 62 seconds, at most 100 references per account', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const early = hex(12), late = hex(12), gone = hex(12), t0 = s.clock.now();
+  assert.deepEqual((await s.page('POST', '/paired/stop', { jobs: [], refs: [early, late, gone] })).body, { ok: true, stopped: 0 });
+  assert.deepEqual(await s.after(2000, act(s, d, RUN, { ref: early })), { status: 200, body: STOPPED_HERE }, 'the act the Stop overtook is answered stopped');
+  await flush();
+  assert.equal(open.res.status, null, 'and makes no job: nothing reached the device');
+  s.clock.set(t0 + 2e3 + 60e3 - 1);
+  assert.deepEqual((await s.after(2000, act(s, d, RUN, { ref: late }))).body, STOPPED_HERE, 'just within the act\'s 2 seconds and a minute');
+  assert.ok(s.clock.now() >= t0 + 2e3 + 60e3);
+  assert.deepEqual((await open.done).body.jobs, [], 'the device\'s poll ended after its 50 seconds with no job');
+  const again = d.poll(); await flush();
+  const after = act(s, d, RUN, { ref: gone });
+  const { jobs } = await take(d, again);
+  assert.equal(jobs.length, 1, 'past that time the act makes its job');
+  assert.deepEqual((await s.after(2000, after)).body, { job: jobs[0].id, state: 'queued' });
+  assert.deepEqual(s.lines().filter(l => l.do === 'run'), [], 'the acts that were stopped here left no line in the activity log');
+
+  // At most 100 references per account, the oldest forgotten first; a Stop takes at most 100.
+  const o = server(t), x = await pairOne(o);
+  const p = x.poll(); await flush();
+  const refs = Array.from({ length: 102 }, () => hex(12));
+  await o.page('POST', '/paired/stop', { refs: refs.slice(0, 101) });
+  await o.page('POST', '/paired/stop', { refs: [refs[101]] });
+  assert.deepEqual((await o.after(2000, act(o, x, RUN, { ref: refs[1] }))).body, STOPPED_HERE, 'the second is still kept');
+  assert.deepEqual((await o.after(2000, act(o, x, RUN, { ref: refs[101] }))).body, STOPPED_HERE, 'and the newest');
+  const oldest = act(o, x, RUN, { ref: refs[0] });
+  let got = await take(x, p);
+  assert.equal(got.jobs.length, 1, 'the oldest was forgotten for the newest');
+  await o.after(2000, oldest);
+  const past = act(o, x, RUN, { ref: refs[100] });
+  got = await take(x, got.next);
+  assert.equal(got.jobs.length, 1, 'the 101st of one Stop was never kept');
+  await o.after(2000, past);
+});
+
+// A Stop by references that name no job keeps them in a map of at most 100 per account, and nothing more: no timer of its
+// own for each (a person who sends Stop after Stop of made-up references would else fill the API's memory until the
+// container is killed, for everyone). An expired one goes at the next Stop of the account, at its act, or at the sweep.
+test('Stops by references that name no job keep at most 100 per account and start no timer each: the API\'s memory stays bounded', async t => {
+  const s = server(t), d = await pairOne(s);
+  const p = d.poll(); await flush();
+  const before = s.timers.pending();
+  let last = [];
+  for (let k = 0; k < 50; k++) {
+    last = Array.from({ length: 100 }, () => hex(12));
+    assert.deepEqual((await s.page('POST', '/paired/stop', { refs: last })).body, { ok: true, stopped: 0 });
+  }
+  assert.equal(s.timers.pending(), before, 'no timer for each reference kept');
+  assert.deepEqual((await s.after(2000, act(s, d, RUN, { ref: last[99] }))).body, STOPPED_HERE, 'one of the last 100 is still kept');
+  assert.deepEqual((await s.after(2000, act(s, d, RUN, { ref: last[0] }))).body, STOPPED_HERE, 'and the oldest of them');
+  // Past its time a reference is gone at the sweep too, with nothing left of the account in memory.
+  s.clock.set(s.clock.now() + 2e3 + 60e3);
+  s.paired.sweep();
+  const late = act(s, d, RUN, { ref: last[50] });
+  const { jobs } = await take(d, p);
+  assert.equal(jobs.length, 1, 'past its time the act makes its job');
+  await s.after(2000, late);
+});

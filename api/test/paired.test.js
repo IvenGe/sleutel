@@ -132,3 +132,34 @@ test('the API image says the client version it was built with (the build argumen
     assert.equal((await (await fetch(started.url + '/api/client/version')).json()).version, says, given);
   }
 });
+
+// A Stop of the page names its act by the reference the page sent with it (web/app/paired/run.js actOnDevice; IMPROVE1
+// note 4): the job the device has is stopped there, an act the Stop came before makes no job at all, and the device never
+// hears of the reference.
+test('a Stop by the reference of an act stops its job on the device, and one that came before its act stops the act; the device never gets the reference', async t => {
+  const app = await api(t);
+  const code = await call(app, 'POST', '/api/paired/code', {});
+  const dev = fakeDevice({ url: app.url, name: 'Laptop', os: 'linux', osText: 'Ubuntu 24.04' });
+  t.after(() => dev.stop());
+  assert.equal((await dev.pair(code.json.code)).status, 200);
+  assert.equal((await call(app, 'POST', '/api/paired/confirm', { id: dev.id })).status, 200);
+  dev.start({ answer: () => null, onCancel: () => ({ status: 'stopped', decision: null }) });       // it runs until it is stopped
+  await until(async () => (await call(app, 'GET', '/api/paired')).json.devices[0].online, 'the device online');
+  const crypto = require('crypto'), ref = crypto.randomBytes(12).toString('hex'), early = crypto.randomBytes(12).toString('hex');
+  const act = r => call(app, 'POST', '/api/paired/act', { device: dev.id, chat: { id: 'chat-1', title: 'Plan the trip' }, from: 'model', to: 'Anthropic', tainted: [], job: { do: 'run', command: 'sleep 100' }, ref: r });
+  const asked = await act(ref);
+  assert.equal(asked.status, 200, asked.text);
+  assert.ok(asked.json.job, 'the job waits on the device');
+  await until(() => dev.jobs.length === 1, 'the device to have the job');
+  assert.equal(JSON.stringify(dev.jobs).includes(ref), false, 'the job the device got has no reference');
+  assert.deepEqual((await call(app, 'POST', '/api/paired/stop', { jobs: [], refs: [ref] })).json, { ok: true, stopped: 1 });
+  await until(() => dev.cancelled.includes(asked.json.job), 'the device to hear the Stop');
+  let done = null;
+  while (!done) done = (await call(app, 'POST', '/api/paired/wait', { job: asked.json.job, state: 'queued' })).json.done;
+  assert.deepEqual(done, { status: 'stopped', decision: null });
+  // The Stop came first: the act it names makes no job.
+  assert.deepEqual((await call(app, 'POST', '/api/paired/stop', { jobs: [], refs: [early] })).json, { ok: true, stopped: 0 });
+  assert.deepEqual((await act(early)).json, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } });
+  await sleep(300);
+  assert.equal(dev.jobs.length, 1, 'nothing more reached the device');
+});

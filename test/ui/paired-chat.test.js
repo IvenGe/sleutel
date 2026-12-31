@@ -637,3 +637,138 @@ test('on a touch phone the page\'s question before a device command and the one 
   await p.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000, polling: 50 });
   await phoneUi.sl(() => { const sl = window.__sl; sl.S.mask.on = false; sl.saveSettings(); });
 });
+
+// The answer of a command on a device that ends cut off on its way to the page (IMPROVE1 note 4): the device ran it, the
+// server has its end, and the page has half of it. The step and the model say it may have run, never that it could not
+// be sent; Retry warns that its commands run again. The body of /api/paired/wait that ends the job is cut in half.
+test('a command whose answer from the device came back cut off may have run: the step, the line, the model and Retry say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  await page.evaluate(() => {
+    window.__cutWait = true;
+    if (window.__cutWrapped) return;
+    window.__cutWrapped = true;
+    const real = window.fetch;
+    window.fetch = async (u, o) => {
+      if (!window.__cutWait || !/\/api\/paired\/wait$/.test(String(u))) return real(u, o);
+      const res = await real(u, o), text = await res.text(), head = { status: res.status, headers: { 'content-type': 'application/json' } };
+      if (!text.startsWith('{"done"')) return new Response(text, head);
+      const half = new TextEncoder().encode(text.slice(0, text.length >> 1));
+      return new Response(new ReadableStream({ start(c) { c.enqueue(half); setTimeout(() => c.error(new TypeError('network error')), 50); } }), head);
+    };
+  });
+  t.after(() => page.evaluate(() => { window.__cutWait = false; }));
+  await newChat([desk.id]);
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(200); return { status: 'done', decision: 'once', output: { text: 'built\n'.repeat(40), exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('make build')] }, { text: 'I will look first.' }]);
+  await ask('build it');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (its answer came back cut off): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+  const [st] = (await chatNow()).messages.slice(-1)[0].steps.filter(x => x.t === 'cmd');
+  assert.deepEqual([st.stopped, st.lost, st.done], [true, true, true]);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
+});
+
+// Skip and say why… under the page's question before a command on a device (IMPROVE1 note 6): the note goes to the model
+// with the skip, the step keeps it, and nothing reaches the device.
+test('Skip and say why… under the question before a device command gives the model the note and the device nothing', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  assert.equal((await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' })).status, 200);
+  await fresh();
+  t.after(async () => { await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); });
+  await newChat([desk.id]);
+  const jobs = desk.jobs.length;
+  rounds([{ tools: [run('rm -rf build')] }]);
+  await say('clean up');
+  await question().waitFor({ timeout: 20000 });
+  await button('Skip and say why…', question()).click();
+  await question().getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true }).fill('keep build, remove dist');
+  await page.keyboard.press('Enter');
+  await ended();
+  assert.equal(desk.jobs.length, jobs, 'nothing reached the device');
+  assert.equal(results()[0], 'The user looked at this command and chose not to run it, and wrote why or what to do instead: "keep build, remove dist". Go on as the user says.');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command not run on “Desk”', 'You chose not to run this command and wrote: “keep build, remove dist”']);
+});
+
+// The connection between the browser and the server breaks while the answer of /api/paired/wait comes back (a phone that
+// changes networks during the wait): the server had the request and the device ran the command, the page got nothing.
+// The page knew the job, so the step and the model say it may have run, never that it could not be sent; Retry warns.
+test('a command whose answer is lost when the connection to the server breaks may have run: the step, the line, the model and Retry say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  let broke = 0;
+  const handler = async route => {
+    const r = await route.fetch(), text = await r.text();
+    if (text.startsWith('{"done"')) { broke++; return route.abort('connectionreset'); }
+    return route.fulfill({ response: r, body: text });
+  };
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  await newChat([desk.id]);
+  const jobs = desk.jobs.length;
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(300); return { status: 'done', decision: 'once', output: { text: 'deleted\n', exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('rm -rf old')] }, { text: 'I will look first.' }]);
+  await ask('clean up');
+  assert.equal(broke, 1);
+  assert.equal(desk.jobs.length - jobs, 1, 'the device had the command');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (the connection to the Sleutel server broke): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
+});
+
+// The focus follows the questions of a reply. An answered question puts the focus in the message box when no other one
+// waits (not at the top of the page), and the next question of the same reply takes it back from there, as it would
+// from the top of the page: a keyboard user goes on from question to question. A message box the person typed in since
+// keeps the focus, and after the last question the focus stays in the message box.
+test('a keyboard Run, then the next question of the same reply has the focus; typing in the message box meanwhile keeps it there', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  assert.equal((await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' })).status, 200);
+  await fresh();
+  t.after(async () => { desk.answer = ANSWER; await page.fill('#input', ''); await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); });
+  const at = () => page.evaluate(() => {
+    const a = document.activeElement, q = a && a.closest('#thread .cmd-ask');
+    return !a || a === document.body ? 'nothing' : q ? `${a.textContent} of ${q.getAttribute('aria-labelledby')}` : a.id || a.tagName;
+  });
+  // The next question of the reply, once it is drawn: its id (the id of its first line).
+  const asked = async before => {
+    await page.waitForFunction(id => { const q = [...document.querySelectorAll('#thread .cmd-ask')].pop(); return !!q && q.getAttribute('aria-labelledby') !== id; }, before, { timeout: 20000, polling: 50 });
+    return question().getAttribute('aria-labelledby');
+  };
+  const focusOn = want => page.waitForFunction(w => { const a = document.activeElement, q = a && a.closest('#thread .cmd-ask'); return !!q && `${a.textContent} of ${q.getAttribute('aria-labelledby')}` === w; }, want, { timeout: 3000, polling: 50 }).catch(() => {});
+  await newChat([desk.id]);
+  rounds([{ tools: [run('ls')] }, { tools: [run('pwd')] }, { text: 'Done.' }]);
+  await say('two steps');
+  const first = await asked(null);
+  await button('Run', question()).focus();
+  await page.keyboard.press('Enter');
+  const second = await asked(first);
+  await focusOn(`Run of ${second}`);
+  assert.equal(await at(), `Run of ${second}`, 'the second question has the focus');
+  await page.keyboard.press('Enter');
+  await ended();
+  assert.deepEqual((await steps()).map(s => s.command), ['$ ls', '$ pwd']);
+  assert.equal(await at(), 'input', 'after the last question the focus is in the message box');
+  // Typed in the message box while the first command runs: the next question leaves the focus there.
+  const g = gate();
+  desk.answer = async job => { if (job.act.command === 'ls') await g.p; return ANSWER(job); };
+  rounds([{ tools: [run('ls')] }, { tools: [run('pwd')] }, { text: 'Done.' }]);
+  await say('two steps again');
+  const third = await asked(second);
+  await button('Run', question()).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await at(), 'input');
+  await page.keyboard.type('a note for later');
+  g.open();
+  const fourth = await asked(third);
+  await sleep(300);
+  assert.equal(await at(), 'input', 'the message box the person typed in keeps the focus');
+  assert.equal(await page.inputValue('#input'), 'a note for later');
+  assert.ok(fourth);
+  await button('Skip', question()).click();
+  await ended();
+});

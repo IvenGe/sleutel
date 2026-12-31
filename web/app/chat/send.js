@@ -1,7 +1,7 @@
 // Sending a message and receiving the reply as it is written.
 import { $, uid } from '../core/dom.js';
 import { emit } from '../core/events.js';
-import { capEffort, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
+import { capEffort, goesTo, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { app, holdChat } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf, current, plainText, projectById } from '../core/chats.js';
@@ -67,7 +67,7 @@ function keptAs(chat, m) {
 // says which one, nor shows it. Cancel leaves the message in the box.
 const holdsSecret = text => !!text && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
 function sendAnyway(what) {
-  const p = PROVIDERS[S.provider] || {}, to = p.onDevice ? 'your local model, the model server you set up' : `${p.name || 'the AI service'}, an AI service`;
+  const to = goesTo(S.provider);
   return confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
     `This message holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${to}.`, 'Send anyway', { danger: true });
 }

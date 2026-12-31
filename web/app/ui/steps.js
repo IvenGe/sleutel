@@ -73,7 +73,8 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
   if (st.output) body.appendChild(pre(st.output));
   if (st.done) {
     const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : ''));
-    ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error
+    // A note the person wrote with Skip and say why… (sandbox/tool.js skipAnswer) is shown as they wrote it.
+    ex.textContent = st.skipped ? (typeof st.skipNote === 'string' && st.skipNote ? `You chose not to run this command and wrote: “${st.skipNote}”` : 'You chose not to run this command') : st.error ? st.error
       : unfinished ? (st.stopped ? 'Stopped: the reply was stopped before it ended, so it may have run in part' : stopped ? 'Not run: the reply was stopped first' : failed ? 'Not run: the reply ended with an error first' : 'Not run')
       : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`;
     body.appendChild(ex);
@@ -99,7 +100,8 @@ function drawScreen(st, { live }) {
   // job) did nothing there: it says Not done, not what it would have done. send.js marks every step done when the reply
   // ends, so the label of one still at work tells it apart.
   const working = screenWorking(st);
-  let label = st.stopped ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
+  // One whose answer was lost on the way back (lost, also stopped: it may have been done) keeps its own label.
+  let label = st.stopped && !st.lost ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
   if (st.done && px && !st.error && !pic) label += ` (${px[0]}×${px[1]}); the picture was not kept.`;
   const body = el('div', 'step-body screen-body');
   if (pic) {

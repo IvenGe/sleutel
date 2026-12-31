@@ -96,6 +96,9 @@ export const PROVIDERS = {
 };
 const BUILT_IN = Object.keys(PROVIDERS);
 // What Settings says when a service refuses a key while it is checked (a chat says it its own way, chat/api.js explain).
+// Where a message (or the note of a skipped command) goes, in the words of the questions before a key or a saved password
+// goes out (chat/send.js, sandbox/tool.js): the model server set up for the local model, or the service by its name.
+export const goesTo = p => { const v = PROVIDERS[p] || {}; return v.onDevice ? "your local model, the model server you set up" : `${v.name || "the AI service"}, an AI service`; };
 export const keyRefused = p => `${(PROVIDERS[p] && (PROVIDERS[p].keyOwner || PROVIDERS[p].name)) || 'The service'} refused this key. Check that you copied all of it.`;
 // The services on the internet: the ones above, then the ones the person added by their address (setOwnServices).
 export const PIDS = [...BUILT_IN];

@@ -384,8 +384,11 @@ test('Settings opened from a question gives the focus back to the question when 
     await ui.sl(() => window.__sl.renderAll());
     assert.equal(await page.evaluate(() => !!document.activeElement.closest('#thread .cmd-ask')), true, 'still on the question');
     assert.equal(await at(), 'When to ask…');
-    // From there the question is answered with the keyboard: Always allow… and Run all stand between it and Skip.
-    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab'); assert.equal(await at(), 'Skip');
+    // From there the question is answered with the keyboard: Always allow…, Run all and Skip and say why… stand between it
+    // and Skip.
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab');
+    assert.equal(await at(), 'Skip and say why…');
+    await page.keyboard.press('Shift+Tab'); assert.equal(await at(), 'Skip');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .cmd-ask'));
     assert.equal(await page.locator('#chatList .is-waiting').count(), 0);

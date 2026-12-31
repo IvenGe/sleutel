@@ -5,7 +5,7 @@ import { $, el, isSmall, uid } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { S } from '../core/settings.js';
-import { toast } from '../ui/toast.js';
+import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { commandAsShown, hardToSee, uiOf } from '../ui/steps.js';
 import { renderList } from '../ui/sidebar.js';
@@ -15,7 +15,7 @@ import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForName
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
 import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, screenOf, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
-import { PROVIDERS } from '../core/providers.js';
+import { goesTo, PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, cleanHost, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, HOST_RULE, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText, SCREEN_TOOLS } from '../paired/hint.js';
@@ -24,6 +24,7 @@ import { actOnDevice, HOLD_WORDS, looksEncoded, outputOf, refusalOf, screenOutco
 import { batchesOf, capText, clearingFor, clearingRefused, describe, fullText, isScreenCall, jobOf, LATER, normalize, outside, pastText, PICTURES_MAX, screenTool, SHOTS_MAX,
   SHOTS_UNCLEARED, showsScreen, TOOLSET, toolsetFor, toolsetRefused } from '../paired/actions.js';
 import { saveSettings } from '../core/save.js';
+import { secretIn } from '../core/passwords.js';
 import { pictureFits, seesPictures, smallerPicture } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, KEPT, untilText } from '../paired/words.js';
@@ -239,10 +240,13 @@ export function sandboxAskEl(st) {
     if (!u.answer) return;
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
     // Two computers can each ask at once: as this question goes, the focus goes on to the Run of one that still waits,
-    // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is.
-    const next = w.contains(document.activeElement) ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
+    // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is. When none
+    // waits, the focus goes to the message box on a computer (as after Allow and run: runAllowed), where the next question
+    // of the reply takes it back (parkFocus), and on a phone nowhere, so that its keyboard stays down.
+    const had = w.contains(document.activeElement), next = had ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
     u.answer(v);
     if (next) next.querySelector('button').focus({ preventScroll: true });
+    else if (had && !isSmall()) parkFocus();
   };
   // Settings › Computer at the choice of when to ask (#sbxApprove of sandbox/settings.js, named here by its id: that
   // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
@@ -260,10 +264,61 @@ export function sandboxAskEl(st) {
   // With several computers in the reply, Run all is for the computer of this command only.
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
-  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
+  const skip = skipWithNote(u, go('skip'));
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', skip), skipNoteEl(u, skip), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
   firstDrawn(u, [why, where, masked, many, hidden].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
+}
+// Skip and say why… after Skip (IMPROVE1 note 6): a click puts a field in its place for why the person skips the command,
+// or what to do instead, which goes to the model with the skip (skipAnswer). What is typed waits on the page's object of
+// the step (u.noteDraft, then u.note: never in S), so that a drawing anew keeps it, also with the focus (keepFocus).
+// Enter or the field's Skip skips with it (skip: skipWithNote); Escape, in the field or on its Skip, puts the link back,
+// with the focus; an empty note skips as Skip does.
+function skipNoteEl(u, skip) {
+  const link = () => pbtn('Skip and say why…', e => {
+    u.noteDraft = '';
+    const f = field();
+    e.currentTarget.replaceWith(f);
+    f.querySelector('input').focus();
+  }, 'btn-link');
+  const field = () => {
+    const w = el('span', 'skip-why'), inp = u.noteField = el('input', 'input');
+    Object.assign(inp, { type: 'text', maxLength: 300, autocomplete: 'off', placeholder: 'What should Sleutel do instead?', value: u.noteDraft || '' });
+    inp.setAttribute('aria-label', 'Why you skip this command, or what to do instead');
+    inp.addEventListener('focus', () => { const n = inp.value.length; inp.setSelectionRange(n, n); }, { once: true });
+    inp.addEventListener('input', () => { u.noteDraft = inp.value; });
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); skip(); } });
+    w.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault(); e.stopPropagation();
+      delete u.noteDraft; delete u.noteField;
+      const l = link(); w.replaceWith(l); l.focus();
+    });
+    const b = pbtn('Skip', skip);
+    b.setAttribute('aria-label', 'Skip with this note');
+    w.append(inp, b);
+    return w;
+  };
+  return 'noteDraft' in u ? field() : link();
+}
+// Either Skip of the question (the plain one next to Run too) takes what the open field of Skip and say why… holds, so a
+// note is never dropped without a word. One that holds a saved password or a key Sleutel uses asks first, as the message
+// box does (chat/send.js mayGoOut, with the same setting: Settings › Passwords & keys, 'Warn before sending a password in
+// a message'): Cancel keeps the question, the field and what is in it, with the focus there; nothing goes out.
+function skipWithNote(u, skip) {
+  return async () => {
+    if (!u.answer) return;
+    const text = 'noteDraft' in u ? String(u.noteDraft || '') : '';
+    const what = !!text.trim() && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
+    if (what && !await confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
+      `This note holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${goesTo(u.prov || S.provider)}, with the skip.`, 'Send anyway', { danger: true })) {
+      if (u.noteField && u.noteField.isConnected) u.noteField.focus({ preventScroll: true });
+      return;
+    }
+    if (!u.answer) return;
+    u.note = text; skip();
+  };
 }
 // The page's question before the actions of a turn on the screen of a paired device (design device-control 2.5, 2.6),
 // under the first of their steps: why it asks, each action as the device will do it, and Run, Skip, Run all and When to
@@ -358,7 +413,7 @@ function runAllowed(u) {
   const next = [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w);
   u.answer('run');
   if (next) next.querySelector('button').focus({ preventScroll: true });
-  else if (!isSmall()) $('input').focus();
+  else if (!isSmall()) parkFocus();
   else if (w && w.contains(document.activeElement)) document.activeElement.blur();
 }
 // The lines of a command as its question counts them (trailing empty lines are no lines), and its first line that is not
@@ -376,6 +431,9 @@ function linesOf(command) {
 // what is Stop reply while the reply is written, which keeps it. That chance is used up at the first drawing whatever it did
 // (uiOf(st).firstFocus), so that a later drawing, after a click beside the buttons let go of them, never takes the focus,
 // where a Space or an Enter meant for the page would answer the question (keepFocus keeps a focus that is on it).
+// The message box is no "something else" while an answered question put the focus there (parkFocus) and the person has
+// not used it since: the next question of the reply takes the focus from it as from the top of the page, so a keyboard
+// user goes on from question to question.
 function firstDrawn(u, said) {
   const first = !u.firstFocus;
   u.firstFocus = true;
@@ -385,8 +443,24 @@ function firstDrawn(u, said) {
     const line = $('replyNews');
     if (!u.announced && line) { u.announced = true; line.textContent = said; }
     const a = document.activeElement, run = q.querySelector('button');
-    if (first && run && (!a || a === document.body)) run.focus({ preventScroll: true });
+    if (first && run && (!a || a === document.body || (parked && a === parked))) { parked = null; run.focus({ preventScroll: true }); }
   });
+}
+// The focus put in the message box after a question was answered (go in sandboxAskEl, runAllowed), held for the next
+// question of the reply (firstDrawn) until the person uses the box: types or presses a key in it, clicks or taps it, or
+// moves the focus from it to something else. A window that loses the focus and gets it back (another app meanwhile)
+// is no use of the box.
+let parked = null, unpark = null;
+function parkFocus() {
+  if (unpark) unpark.abort();
+  parked = unpark = null;
+  const box = $('input');
+  box.focus({ preventScroll: true });
+  if (document.activeElement !== box) return;
+  const off = unpark = new AbortController(), used = () => { parked = null; off.abort(); };
+  parked = box;
+  for (const k of ['input', 'keydown', 'pointerdown']) box.addEventListener(k, used, { signal: off.signal });
+  box.addEventListener('focusout', e => { if (e.relatedTarget) used(); }, { signal: off.signal });
 }
 // The question under a command on a paired device whose output waits for an OK under the privacy mask (design
 // device-control 5.2): it shows the output above it, says why the mask cannot vouch for it, and sends it only on Send.
@@ -428,7 +502,7 @@ function shotHoldEl(st) {
 // remembers its button while the focus is on it (u.focus), forgets it when the focus goes to something else, and its new
 // drawing takes the focus once the old one is gone, unless something else has it by then.
 function keepFocus(w, u) {
-  const buttons = () => [...w.querySelectorAll('button')];
+  const buttons = () => [...w.querySelectorAll('button, input')];
   w.addEventListener('focusin', e => { u.focus = buttons().indexOf(e.target); });
   w.addEventListener('focusout', e => {
     if (e.relatedTarget) { if (!w.contains(e.relatedTarget)) u.focus = -1; return; }
@@ -740,13 +814,13 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // other end of the reply take the mark away again.
     // In memory only, as the environment: whether what Run sends holds placeholders where the question shows real values,
     // and the computer Run all is for when the reply has several.
-    uiOf(st).placeholders = command !== asShown;
+    uiOf(st).placeholders = command !== asShown; uiOf(st).prov = prov;
     uiOf(st).allOn = offer.several ? named : '';
     uiOf(st).lasting = offerKeep === true && proposedPrefix(command) ? { prefix: proposedPrefix(command), envId: e ? e.id : '' } : null;
     st.ask = typeof offerKeep === 'string' ? offerKeep : why; uiOf(st).env = e || null;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
-    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (answer === 'skip') return skipAnswer(chat, prov, msg, st, signal, queue);
     if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     if (e && !envById(e.id)) return offer.several ? refuse('The environment of this computer no longer exists', `the environment of the computer “${called}” was deleted while the command waited for the user's OK. Tell the user; they can switch on another computer in the Computer menu (the + button).`)
       : refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
@@ -976,22 +1050,39 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
 // first, as a message is (features/mask.js readForNames): a command can print what is in a file the mask held back. While
 // it reads, a step says so; after, what it masked and what it could not read. Without that reading the step st of the
 // command says the latter.
-function maskOutput(chat, prov, msg, st, signal, queue) {
+// words: what the step says while it reads and once it has; a note written with a Skip has its own (skipAnswer).
+const OUTPUT_WORDS = { reading: 'your local model looks for names in what the command printed', done: 'Looked for names in what the command printed' };
+function maskOutput(chat, prov, msg, st, signal, queue, words = OUTPUT_WORDS) {
   const maskedNow = async t => {
     if (!maskOn(chat, prov)) return t;
     let rs = null;
     const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
     let note;
-    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' }); }
+    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: words.reading }); }
     catch (e) { if (!rs) say(''); heldStep(rs, e); queue(); throw e; }
     // That no local model looks for names, the step about the mask of the turn says once: not each command again.
     if (note === NO_NAMES) note = '';
     const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
-    if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
+    if (rs) { Object.assign(rs, { label: words.done, reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
     else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
     return out;
   };
   return t => inTurn(chat, () => maskedNow(t));
+}
+// What the model gets when the person chose Skip at the question before a command (sandboxAskEl), on a sandbox or a
+// paired device. A note written with Skip and say why… (uiOf(st).note) stays with the step as written, its white space
+// taken together and at most 300 characters (skipNote, which ui/steps.js shows and the chat keeps as it keeps the step's
+// label), and goes to the model with the skip: under the privacy mask read for names first and masked, as what a command
+// prints is, and a reading that fails holds the reply, so that the note never goes out unread. Nothing ran.
+const SKIPPED = 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.';
+const NOTE_WORDS = { reading: 'your local model looks for names in your note', done: 'Looked for names in your note' };
+async function skipAnswer(chat, prov, msg, st, signal, queue) {
+  const u = uiOf(st), note = String(u.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  delete u.note; delete u.noteDraft; delete u.noteField;
+  Object.assign(st, { skipped: true, done: true, ...(note ? { skipNote: note } : {}) }); queue();
+  if (!note) return SKIPPED;
+  const sent = await maskOutput(chat, prov, msg, st, signal, queue, NOTE_WORDS)(note);
+  return `The user looked at this command and chose not to run it, and wrote why or what to do instead: "${sent}". Go on as the user says.`;
 }
 /* ---- a command on a paired device ---- */
 // The device decides whether anything runs (design device-control 2.1): the page asks it, and adds a question of its
@@ -1042,11 +1133,11 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   const risk = mode === 'risky' || crossing ? deviceRiskOf(command, shellOf(d)) : '';
   const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : risk;
   if (why && (crossing || !allowed(msg, key))) {
-    Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id });
+    Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id, prov });
     st.ask = why;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
-    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (answer === 'skip') return skipAnswer(chat, prov, msg, st, signal, queue);
     if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     queue();
   }
@@ -1069,6 +1160,13 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
     delete st.label; delete st.deviceAsks;
     // Stopped once the device had it: it may have run in part, and the step says the command was stopped there.
     if (e.name === 'AbortError') { if (e.started) st.stopped = true; throw e; }
+    // Its answer was lost on the way back (paired/run.js: cut off, or a page in the place of the server's once the job
+    // was known): the device may have run it, in part or to its end. It counts as such above the steps (ui/step-lines.js),
+    // Retry says its commands run again (ui/message-parts.js reads stopped), and the model is told to look first.
+    if (e.lost) {
+      Object.assign(st, { error: `Sleutel lost the answer of “${named}”, so this command may have run`, stopped: true, lost: true, done: true }); queue();
+      return `Sleutel did not get the answer of the device “${called}” (${e.message}): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.`;
+    }
     return said({ label: `Command failed on “${named}”`, error: `Sleutel could not send it: ${e.message}`, text: `Not done: Sleutel could not send the command to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   delete st.label; delete st.deviceAsks;
@@ -1163,6 +1261,7 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     const st = sts[k];
     Object.assign(st, { label: o.label, done: true }); delete st.deviceAsks;
     if (o.stopped) st.stopped = true;
+    if (o.lost) st.lost = true;
     if (o.error) st.error = o.line || 'Not done'; else delete st.error;
     if (o.note) st.note = [st.note, o.note].filter(Boolean).join(' · ');
     results[k] = o.error ? { text: o.text, error: true } : o.picture ? { text: o.text, images: [{ ...o.picture, of: called }] } : o.text;
@@ -1213,8 +1312,11 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     first.ask = why;
     const answer = await answerOf(chat, first, signal, queue);
     if (answer === 'all') { allow(msg, key); allow(msg, key + ACTS); }
+    // Skip: every action of the batch is the person's skip, as its row and the line above the steps say; the model hears
+    // it once, at the first, and for the others what the toolset's rule says of the actions after one that failed.
     if (answer === 'skip') {
-      first.skipped = true;
+      for (const k of send) sts[k].skipped = true;
+      for (const k of send.slice(1)) end(k, { label: `Skipped on “${named}”`, line: 'You chose not to do these actions', error: true, text: toolset ? LATER.toolset : LATER.screen });
       return all({ label: `Skipped on “${named}”`, line: 'You chose not to do these actions', error: true,
         text: `The user looked at ${send.length > 1 ? 'these actions' : 'this action'} on “${called}” and chose not to do ${send.length > 1 ? 'them' : 'it'}. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.` });
     }
@@ -1240,6 +1342,14 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     for (const k of send) { delete sts[k].deviceAsks; sts[k].label = `Using the screen of “${named}”`; }
     // Stopped once the device had it: it may have done part of it, and the steps say they were stopped there.
     if (e.name === 'AbortError') { if (e.started) send.forEach(k => { sts[k].stopped = true; }); queue(); throw e; }
+    // Its answer was lost on the way back (paired/run.js): the device may have done these actions, in part or all. Every
+    // step says so (stopped and lost: the line above the steps and Retry read them), and the model is told to look first.
+    if (e.lost) {
+      const text = `Sleutel did not get the answer of the device “${called}” (${e.message}): these actions may have been done, in part or all, or not at all. Take a screenshot to see where things are before you do anything again.`;
+      for (const k of send) end(k, { label: `Answer lost from “${named}”`, line: 'Sleutel lost the answer of the device, so these actions may have been done', error: true, stopped: true, lost: true, text });
+      at.round.screenBroke = true; later(0);
+      return finish();
+    }
     return all({ label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   if (r && r.status === 'stopped' && signal.aborted) { send.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
