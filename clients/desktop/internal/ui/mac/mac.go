@@ -28,20 +28,30 @@ const (
 	evKeyDown, evKeyUp, evFlagsChanged                                                   = 10, 11, 12
 	evScroll                                                                             = 22
 	evOtherDown, evOtherUp, evOtherDragged                                               = 25, 26, 27
-	evTapDisabledByTimeout                                                               = 0xFFFFFFFE
-	evTapDisabledByUserInput                                                             = 0xFFFFFFFF
+	// The trackpad's and a tablet's (NSEventType): a rotation, a gesture begun and ended, a pen moved and brought
+	// near, a gesture, a pinch, a swipe, a smart zoom, a Quick Look press and a force press.
+	evRotate, evBeginGesture, evEndGesture, evTabletPointer, evTabletProximity = 18, 19, 20, 23, 24
+	evGesture, evMagnify, evSwipe, evSmartMagnify, evQuickLook, evPressure     = 29, 30, 31, 32, 33, 34
+	evTapDisabledByTimeout                                                     = 0xFFFFFFFE
+	evTapDisabledByUserInput                                                   = 0xFFFFFFFF
 )
 
-// heard are the events of the person's hands: presses, moves, drags, the wheel and the modifier keys. A release is
-// heard too (the tap passes it on) but is no take-over: a key the person held from before Sleutel began is let go of.
+// heard are the events of the person's hands: presses, moves, drags, the wheel, the modifier keys, the trackpad's
+// gestures (pinch, rotate, swipe, smart zoom, force press) and a tablet's pen. A release, and the end of a gesture, is
+// heard too (the tap passes it on) but is no take-over: a key the person held, or a gesture begun, from before Sleutel
+// began ends then.
 var heard = map[uint32]bool{evLeftDown: true, evRightDown: true, evMoved: true, evLeftDragged: true, evRightDragged: true,
-	evKeyDown: true, evFlagsChanged: true, evScroll: true, evOtherDown: true, evOtherDragged: true}
+	evKeyDown: true, evFlagsChanged: true, evScroll: true, evOtherDown: true, evOtherDragged: true,
+	evRotate: true, evBeginGesture: true, evTabletPointer: true, evTabletProximity: true, evGesture: true, evMagnify: true,
+	evSwipe: true, evSmartMagnify: true, evQuickLook: true, evPressure: true}
 
 // TapMask is the events the tap hears (CGEventMask: a bit for each type).
 func TapMask() uint64 {
 	var m uint64
 	for _, t := range []uint32{evLeftDown, evLeftUp, evRightDown, evRightUp, evMoved, evLeftDragged, evRightDragged,
-		evKeyDown, evKeyUp, evFlagsChanged, evScroll, evOtherDown, evOtherUp, evOtherDragged} {
+		evKeyDown, evKeyUp, evFlagsChanged, evScroll, evOtherDown, evOtherUp, evOtherDragged,
+		evRotate, evBeginGesture, evEndGesture, evTabletPointer, evTabletProximity, evGesture, evMagnify, evSwipe,
+		evSmartMagnify, evQuickLook, evPressure} {
 		m |= 1 << t
 	}
 	return m

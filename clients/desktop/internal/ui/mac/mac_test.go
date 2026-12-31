@@ -12,8 +12,8 @@ import (
 const self = 4321
 
 // An event whose source process is not the client is the person: the hardware's (process 0) and another program's
-// alike. Presses, moves, drags, the wheel and the modifier keys count; a release does not (a key held from before
-// Sleutel began is let go of then). A tap that macOS turned off for its time is turned on again, and one it turned
+// alike. Presses, moves, drags, the wheel, the modifier keys, the trackpad's gestures and a tablet's pen count; a
+// release does not, nor the end of a gesture (a key held, or a gesture begun, before Sleutel began ends then). A tap that macOS turned off for its time is turned on again, and one it turned
 // off for the person's input is the person.
 func TestAnEventThatIsNotTheClientsOwnIsThePersonTakingOver(t *testing.T) {
 	for _, c := range []struct {
@@ -43,7 +43,19 @@ func TestAnEventThatIsNotTheClientsOwnIsThePersonTakingOver(t *testing.T) {
 		{"another button let go of", 26, 0, TapPass},
 		{"the tap turned off for its time", 0xFFFFFFFE, 0, TapEnable},
 		{"the tap turned off for the person's input", 0xFFFFFFFF, 0, TapPerson},
-		{"an event of another kind", 29, 0, TapPass},
+		{"a pinch on the trackpad", 30, 0, TapPerson},
+		{"a rotation on the trackpad", 18, 0, TapPerson},
+		{"a swipe on the trackpad", 31, 0, TapPerson},
+		{"a smart zoom on the trackpad", 32, 0, TapPerson},
+		{"a gesture on the trackpad", 29, 0, TapPerson},
+		{"a gesture begun on the trackpad", 19, 0, TapPerson},
+		{"a force press on the trackpad", 34, 0, TapPerson},
+		{"a Quick Look press", 33, 0, TapPerson},
+		{"a pen moved on a tablet", 23, 0, TapPerson},
+		{"a pen brought to a tablet", 24, 0, TapPerson},
+		{"a gesture ended, as a release", 20, 0, TapPass},
+		{"the client's own pinch", 30, self, TapPass},
+		{"an event of another kind", 17, 0, TapPass},
 	} {
 		if got := TapOf(c.typ, c.pid, self); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
@@ -51,16 +63,17 @@ func TestAnEventThatIsNotTheClientsOwnIsThePersonTakingOver(t *testing.T) {
 	}
 }
 
-// The tap hears the presses, moves, drags, the wheel and the modifier keys, and the releases (to pass them on).
+// The tap hears the presses, moves, drags, the wheel, the modifier keys, the trackpad's gestures and a tablet's pen,
+// and the releases (to pass them on).
 func TestTheTapHearsTheMouseAndKeyboard(t *testing.T) {
 	m := TapMask()
-	for _, typ := range []uint32{1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27} {
+	for _, typ := range []uint32{1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 18, 19, 20, 22, 23, 24, 25, 26, 27, 29, 30, 31, 32, 33, 34} {
 		if m&(1<<typ) == 0 {
 			t.Errorf("the tap does not hear event type %d", typ)
 		}
 	}
-	if m&(1<<29) != 0 || m&(1<<9) != 0 {
-		t.Errorf("the tap hears more than the mouse and keyboard: %#x", m)
+	if m&(1<<9) != 0 || m&(1<<17) != 0 || m&(1<<14) != 0 {
+		t.Errorf("the tap hears more than the person's hands: %#x", m)
 	}
 }
 
