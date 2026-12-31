@@ -2,8 +2,10 @@
 // 2, threats 7.16 and 7.18), pure: a button acts on the event NSApp.currentEvent holds when it sends its action, and
 // that event counts only when it came from the hardware (its source process is 0), went to that window, is the
 // release of a click on that button (or Return, which says No), is new, and came after the window's first second while
-// no other program's window lay over the button. A press through the Accessibility interface (AXPress), a
-// performClick: or a window message has no event of its own behind it, or only an old one: it does nothing.
+// no other program's window lay over the button; and the press of that click (the same eventNumber), as the window
+// recorded it, came from the hardware too, went down on that same button, and after the window's first second. A press
+// through the Accessibility interface (AXPress), a performClick: or a window message has no event of its own behind
+// it, or only an old one, or the release of a press made elsewhere: it does nothing.
 package mac
 
 // The NSEvent types a button of an alert can be pressed by.
@@ -22,6 +24,19 @@ type Press struct {
 	Time      float64 // its timestamp, in seconds since the Mac started
 	InButton  bool    // a mouse event's place is on the button that acted
 	Key       string  // a key's characters
+	Number    int     // a mouse event's eventNumber: a click's press and its release share it
+	Down      Down    // for a release, the press of the left button with the same eventNumber, as the window saw it
+}
+
+// A Down is a press of the left mouse button that went to one of the client's windows, as the window recorded it when
+// it came (an NSEvent local monitor): AppKit's button tracking consumes the release, so the press is the only part of
+// a click that the client hears before the button acts.
+type Down struct {
+	Seen      bool    // the window recorded a press with this number
+	Number    int     // its eventNumber
+	Time      float64 // its timestamp
+	SourcePID int64   // the source process of its CGEvent: 0 from the hardware
+	Button    int     // the tag of the button it went down on; -1 for none of them
 }
 
 // How old the event behind an action may be: an action follows its event at once.
@@ -70,6 +85,14 @@ func (g *Gate) Judge(button, def int, p Press, now float64, covered bool) string
 		return "keyboard"
 	case p.Type != NSLeftMouseUp || !p.InButton:
 		return "not a click on it"
+	// The release alone does not say that NSButton tracked this click: a press elsewhere (Don't allow, the text) that was
+	// let go over this button leaves its release as the current event without an action, and an AXPress may follow.
+	case !p.Down.Seen || p.Down.Number != p.Number || p.Down.Button != button:
+		return "not a click on it"
+	case p.Down.SourcePID != 0:
+		return "sent by a program"
+	case p.Down.Time-g.shown < readyAfter:
+		return "too soon"
 	case covered:
 		return "covered"
 	}

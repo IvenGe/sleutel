@@ -4,8 +4,9 @@
 // view is a scrolling, non-editable plain NSTextView in Menlo (the question, the confirmation of a wider term, Resume,
 // pairing, the first-run screen), with the notes in amber and the countdown under it. Its buttons' action is the
 // client's own: a button acts only when NSApp.currentEvent, the event behind the action, is the person's own click on
-// it (Gate), so a press through the Accessibility interface (AXPress), a performClick: or an event another program
-// posted does nothing. The window floats above other apps' windows, stays when another app is in front, is the
+// it (Gate), and the press of that click, which a local event monitor records for each of the client's windows as it
+// comes, went down on that same button; so a press through the Accessibility interface (AXPress), a performClick:, an
+// event another program posted, or a press elsewhere let go over the button does nothing. The window floats above other apps' windows, stays when another app is in front, is the
 // client's own by its title, and every AppKit call is made on the main thread, where Main runs the event loop.
 package mac
 
@@ -91,6 +92,8 @@ var (
 	selButtons                 = objc.RegisterName("buttons")
 	selPress                   = objc.RegisterName("sleutelPress:")
 	selWindowChanged           = objc.RegisterName("sleutelWindowChanged:")
+	selAddLocalMonitor         = objc.RegisterName("addLocalMonitorForEventsMatchingMask:handler:")
+	selEventNumber             = objc.RegisterName("eventNumber")
 )
 
 const (
@@ -145,7 +148,68 @@ type dialog struct {
 	al                 Alert
 	mu                 sync.Mutex
 	gate               Gate
+	downs              []Down // the last presses of the left button this window received, the newest last
 	result             chan int
+}
+
+// keptDowns is how many presses a window keeps: a click's release follows its press at once.
+const keptDowns = 8
+
+// watchDowns adds, once a process, the local event monitor that records every press of the left mouse button a window
+// of the client's own receives (recordDown). It sees the press before NSButton's tracking takes the click over, which
+// then consumes the release: the press is the part of a click the client hears for itself. On the main thread.
+var watchDowns = sync.OnceFunc(func() {
+	handler := objc.NewBlock(func(_ objc.Block, ev objc.ID) objc.ID {
+		if ev != 0 {
+			recordDown(ev)
+		}
+		return ev // every event goes on as it came
+	})
+	if m := objc.ID(objc.GetClass("NSEvent")).Send(selAddLocalMonitor, uint64(1)<<NSLeftMouseDown, handler); m != 0 {
+		m.Send(selRetain) // kept for the life of the client
+	}
+})
+
+// recordDown records a press of the left button that went to one of the client's windows: its eventNumber, time,
+// source process and the button it went down on.
+func recordDown(ev objc.ID) {
+	d := dialogOf(objc.Send[int](ev, selWindowNumber))
+	if d == nil {
+		return
+	}
+	dn := Down{Seen: true, Number: objc.Send[int](ev, selEventNumber), Time: objc.Send[float64](ev, selTimestamp), SourcePID: -1, Button: -1}
+	if cg := objc.Send[uintptr](ev, selCGEvent); cg != 0 && loadTap() == nil {
+		dn.SourcePID = cgEventGetIntegerValueField(cg, cgEventSourceUnixProcess)
+	}
+	at := objc.Send[nsPoint](ev, selLocationInWindow)
+	all := d.alert.Send(selButtons)
+	for i := uint(0); all != 0 && i < objc.Send[uint](all, selCount); i++ {
+		if b := all.Send(selObjectAtIndex, i); inButton(b, at) {
+			dn.Button = objc.Send[int](b, selTag)
+		}
+	}
+	d.mu.Lock()
+	d.downs = append(d.downs, dn)
+	if len(d.downs) > keptDowns {
+		d.downs = d.downs[len(d.downs)-keptDowns:]
+	}
+	d.mu.Unlock()
+}
+
+// downOf is the press this window recorded with an eventNumber, none where it recorded none; d.mu held.
+func (d *dialog) downOf(number int) Down {
+	for i := len(d.downs) - 1; i >= 0; i-- {
+		if d.downs[i].Number == number {
+			return d.downs[i]
+		}
+	}
+	return Down{}
+}
+
+// inButton says whether a place in a window's coordinates is on a button.
+func inButton(button objc.ID, at nsPoint) bool {
+	r := objc.Send[nsRect](button, selConvertRectToView, objc.Send[nsRect](button, selBounds), objc.ID(0))
+	return at.X >= r.X && at.X < r.X+r.W && at.Y >= r.Y && at.Y < r.Y+r.H
 }
 
 var (
@@ -172,6 +236,9 @@ func buttonPressed(_ objc.ID, _ objc.SEL, sender objc.ID) {
 	p := currentPress(sender)
 	covered := p.Type == NSLeftMouseUp && d.coveredAt(sender)
 	d.mu.Lock()
+	if p.Type == NSLeftMouseUp {
+		p.Down = d.downOf(p.Number)
+	}
 	ok := d.gate.Decide(button, 0, p, uptime(), covered)
 	d.mu.Unlock()
 	if ok {
@@ -195,9 +262,8 @@ func currentPress(button objc.ID) Press {
 	}
 	switch p.Type {
 	case NSLeftMouseDown, NSLeftMouseUp:
-		at := objc.Send[nsPoint](ev, selLocationInWindow)
-		r := objc.Send[nsRect](button, selConvertRectToView, objc.Send[nsRect](button, selBounds), objc.ID(0))
-		p.InButton = at.X >= r.X && at.X < r.X+r.W && at.Y >= r.Y && at.Y < r.Y+r.H
+		p.InButton = inButton(button, objc.Send[nsPoint](ev, selLocationInWindow))
+		p.Number = objc.Send[int](ev, selEventNumber) // a mouse event's own; other kinds have none to ask for
 	case NSKeyDown:
 		p.Key = macos.GoString(macos.Ref(ev.Send(selCharacters)))
 	}
@@ -348,6 +414,7 @@ func label(text string, width float64, colour objc.ID) (objc.ID, float64) {
 
 // build makes and shows the window of an alert; on the main thread.
 func build(al Alert, t objc.ID, left int) *dialog {
+	watchDowns()
 	alert := objc.ID(objc.GetClass("NSAlert")).Send(selNew)
 	if alert == 0 {
 		return nil
