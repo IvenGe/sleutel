@@ -217,6 +217,11 @@ function stepRefusal(s, step, k, ctx) {
     case 'no-screen': case 'no-input': return said(`Not done on “${shown}”`, 'The Sleutel client there cannot do this',
       `Not done: the Sleutel client on “${name}” cannot ${s.reason === 'no-screen' ? 'see its screen' : 'use its mouse and keyboard'}. Tell the user.`);
   }
+  // A step the device could not do, or a batch it did not take, with its own words of why (PROTOCOL.md, A batch). They
+  // are text: the step draws them as such, and sandbox/tool.js hides secrets in them and masks them (words).
+  const why = typeof s.words === 'string' && s.words.trim() ? s.words.trim().slice(0, 300) : '';
+  if (why && (s.status === 'failed' || s.reason === 'bad-job' || s.reason === 'too-many-keys'))
+    return { label: `Not done on “${shown}”`, line: why, text: `Not done on “${name}”: ${why}`, words: true };
   const no = refusalOf({ ...s, status: s.status === 'done' ? 'failed' : s.status }, { name, shown, act: step.kind === 'screen' ? 'screenshot' : 'batch', at: ctx.at });
   // Its words are those of a command; here they are about actions on the screen.
   return { label: no.label.replace(/^Command (?:failed|not run) on/, 'Not done on'), line: no.error, text: no.text.replace(/\bthis command\b/g, 'these actions'), ...(s.words ? { words: true } : {}) };

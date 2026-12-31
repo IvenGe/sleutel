@@ -787,4 +787,24 @@ test('under the mask, when the local model fails on the device\'s words, each st
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
+// The device says in its own words why it could not do a step (api/lib/paired.js resultFrom passes them on): the step
+// shows them under its label as text, never as markup, also when drawn anew, and the model gets them after the name.
+test('a step the device could not do shows the device\'s own words, as text', async () => {
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  const words = '<img src=x onerror="window.__wordsRan = 1"> 1600, 300 is outside the last screenshot (1456×819).';
+  laptop.answer = () => ({ status: 'failed', decision: null, steps: [{ status: 'done' }, { status: 'failed', words }] });
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('left_click', { coordinate: [1600, 300] }), member('screenshot')] }, { text: 'Outside.' }]);
+  const from = sent().length;
+  await ask('click twice');
+  assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]), [['OK', false], [`Not done on “Laptop”: ${words}`, true], [LATER, true]]);
+  const lines = () => reply().evaluate(m => ({ lines: [...m.querySelectorAll('.step.is-screen')].map(s => (s.querySelector('.cmd-exit') || {}).textContent || ''), imgs: m.querySelectorAll('.steps img').length }));
+  for (const when of ['live', 'drawn anew']) {
+    if (when === 'drawn anew') await drawnAnew();
+    assert.deepEqual(await labelsNow(), ['Clicked on “Laptop”', 'Not done on “Laptop”', 'Not done on “Laptop”'], when);
+    assert.deepEqual(await lines(), { lines: ['', words, 'Not done: an earlier action of this turn did not go through'], imgs: 0 }, when);
+  }
+  assert.equal(await page.evaluate(() => window.__wordsRan), undefined, 'the words ran nothing');
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

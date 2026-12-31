@@ -88,6 +88,46 @@ test('a refused step stops the batch with its own text: a changed app, the clien
   assert.strictEqual(said('locked').text, 'Not done: the screen of “Laptop” is locked. Only the user can unlock it.');
 });
 
+// The device says in its own words why it could not do a step, or why it did not take a batch (PROTOCOL.md, A batch;
+// api/lib/paired.js resultFrom passes them on): the step and the model get them, as text, marked as the device's words
+// (sandbox/tool.js hides secrets in them and masks them under the privacy mask). Without words the text stays as it was.
+test('a step the device could not do, or a batch it did not take, says why in the device\'s own words', async () => {
+  const { screenOutcomes } = await run();
+  const steps = [click(10, 20), { action: 'key', kind: 'input', text: 'Return' }, shot];
+  const KEYS = 'a key can be repeated at most 100 times in one action.';
+  const failed = screenOutcomes(steps, { status: 'failed', decision: null, steps: [{ status: 'done' }, { status: 'failed', words: KEYS }] }, CTX);
+  assert.deepStrictEqual(failed[1], { text: `Not done on “Laptop”: ${KEYS}`, error: true, picture: null, label: 'Not done on “Laptop”', line: KEYS, words: true });
+  assert.strictEqual(failed[2].text, 'Not done: an earlier action in this turn failed or was not allowed.');
+  // A batch refused whole (no step done) for a key repeated too often, or for a step the device does not take.
+  for (const reason of ['too-many-keys', 'bad-job']) {
+    const words = `Action 2: ${KEYS}`;
+    const [first, second] = screenOutcomes(steps.slice(0, 2), { status: 'refused', reason, words }, CTX);
+    assert.deepStrictEqual(first, { text: `Not done on “Laptop”: ${words}`, error: true, picture: null, label: 'Not done on “Laptop”', line: words, words: true }, reason);
+    assert.strictEqual(second.text, 'Not done: an earlier action in this turn failed or was not allowed.', reason);
+  }
+  // The words are trimmed and cut to 300 characters; they are text, never read as markup.
+  const long = `  <b>${'x'.repeat(400)}</b>  `;
+  const [cut] = screenOutcomes([click(1, 1)], { status: 'failed', steps: [{ status: 'failed', words: long }] }, CTX);
+  assert.strictEqual(cut.line, long.trim().slice(0, 300));
+  assert.strictEqual(cut.text, `Not done on “Laptop”: ${long.trim().slice(0, 300)}`);
+  // A screenshot the device could not take (it cannot read where the windows are) says so too.
+  const [blind] = screenOutcomes([shot], { status: 'failed', decision: null, words: 'the client cannot read where the windows are' }, CTX);
+  assert.deepStrictEqual([blind.label, blind.line, blind.text], ['Not done on “Laptop”', 'the client cannot read where the windows are', 'Not done on “Laptop”: the client cannot read where the windows are']);
+  // Under the mask the model knows the device by its placeholder; the step says its name.
+  const [masked] = screenOutcomes([click(1, 1)], { status: 'failed', steps: [{ status: 'failed', words: KEYS }] }, { ...CTX, name: '⟦NAME-1⟧' });
+  assert.deepStrictEqual([masked.label, masked.text], ['Not done on “Laptop”', `Not done on “⟦NAME-1⟧”: ${KEYS}`]);
+  // Without words (or only spaces), a failed step keeps today's text.
+  for (const words of [undefined, '   ']) {
+    const [plain] = screenOutcomes([click(1, 1)], { status: 'failed', steps: [{ status: 'failed', ...(words ? { words } : {}) }] }, CTX);
+    assert.deepStrictEqual([plain.label, plain.line, plain.text, plain.words], ['Not done on “Laptop”', 'The device did not run it', 'Not done: the device “Laptop” did not run this. Tell the user.', words ? true : undefined]);
+  }
+  const [many] = screenOutcomes([click(1, 1)], { status: 'refused', reason: 'too-many-keys' }, CTX);
+  assert.deepStrictEqual([many.line, many.text], ['The device did not run it (too-many-keys)', 'Not done: the device “Laptop” did not run this (too-many-keys). Tell the user.']);
+  // A refusal with its own text keeps it, words or not.
+  const [own] = screenOutcomes([click(1, 1)], { status: 'refused', reason: 'own', steps: [{ status: 'refused', reason: 'own', words: 'a window of this client' }] }, CTX);
+  assert.strictEqual(own.label, 'Not in Sleutel\'s own window');
+});
+
 test('a job the device did not run: the first call says why, the others that they were not done', async () => {
   const { screenOutcomes } = await run();
   const steps = [click(1, 2), shot];
