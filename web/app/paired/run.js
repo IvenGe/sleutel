@@ -37,8 +37,10 @@ const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 
 // job had reached the device (it asked or ran), or the server's answer had begun to come. An answer cut off on its way,
 // or, once the page knew the job, a page in the place of the server's answer or a connection that broke before the
 // answer came (a phone that changes networks during the wait), throws with lost and started: the device may have done
-// the job, in part or all. Any other request that fails throws its words (an act that got no answer at all: the page
-// never knew a job).
+// the job, in part or all. So does a /wait that says the server lost track of the job (failed, lost: the API restarted
+// while the device had it, or heard nothing of it for a long while) once the device had asked or begun; while the job
+// was still queued the server's answer is given as it is (it never reached the device). Any other request that fails
+// throws its words (an act that got no answer at all: the page never knew a job).
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
   const ref = refOf();
@@ -48,6 +50,7 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
       id = a.job;
       if (a.state !== state || a.step != null) { state = a.state; onState(a.state, a.step); }
       a = await post('wait', { job: a.job, state: a.state, ...(a.step != null ? { step: a.step } : {}) }, signal);
+      if (a.done && a.done.reason === 'lost' && state !== 'queued') throw Object.assign(new Error('the Sleutel server lost track of the job after the device had it'), { lost: true, started: true });
     }
     return a.done;
   } catch (e) {

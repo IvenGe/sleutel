@@ -244,3 +244,30 @@ test('a /wait of a known job whose connection breaks before its answer may have 
   assert.strictEqual(first.message, 'the Sleutel server could not be reached');
   assert.ok(!first.lost && !first.started, 'the page never knew a job');
 });
+
+// The server answers a /wait with failed/lost when it no longer knows the job (api/lib/paired.js: the API restarted
+// while the device had it, or it heard nothing of the job for LOST_MS). Once the device had asked or begun, the job may
+// have run on it: lost and started, never "lost track of it on its way". While it was still waiting for the device, the
+// server's answer is passed on as before: the device never had it.
+test('a job the server lost track of after the device asked or began may have been done: lost and started; one still queued says what the server said', async t => {
+  const { actOnDevice, refusalOf } = await load();
+  let state = 'running';
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-7', state });
+    if (route === 'wait') return json(res, { done: { status: 'failed', reason: 'lost' } });
+    json(res, { ok: true });
+  });
+  const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make deploy', timeout: 60 } }, new AbortController().signal).then(r => ({ r }), e => ({ e }));
+  for (const s of ['running', 'asking']) {
+    state = s;
+    const { r, e } = await go();
+    assert.ok(e && !r, `${s}: it rejects`);
+    assert.notStrictEqual(e.name, 'AbortError');
+    assert.deepStrictEqual([e.lost, e.started, e.message], [true, true, 'the Sleutel server lost track of the job after the device had it'], s);
+  }
+  assert.deepStrictEqual(seen.map(x => x.route), ['act', 'wait', 'act', 'wait'], 'nothing is stopped: the page does not know how it went');
+  state = 'queued';
+  const { r } = await go();
+  assert.deepStrictEqual(r, { status: 'failed', reason: 'lost' }, 'still queued: the device never had it');
+  assert.match(refusalOf(r, { name: 'Laptop' }).text, /^Not done: Sleutel lost track of this command on its way to “Laptop”/);
+});
