@@ -2345,3 +2345,19 @@ test('a file the runner sends compressed reaches the caller whole, decoded', asy
     assert.deepEqual([r.headers['content-length'], r.headers['content-disposition'], r.headers['x-content-type-options']], [undefined, 'attachment', 'nosniff']);
   } finally { await app.stop(); }
 });
+
+// Room on the disk (IMPROVE2): with FILES_MIN_FREE_MB far above what the disk has, a project file is refused as a server
+// file is (507 disk), while a batch of a small chat still goes: the floor of sync is the last 64 MB of the disk, or
+// FILES_MIN_FREE_MB if that is lower, so chats and settings keep working inside the room the files leave them.
+test('a full disk by FILES_MIN_FREE_MB refuses project files, and sync goes on until the disk is down to its last 64 MB', async () => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test', FILES_MIN_FREE_MB: String(1024 * 1024 * 1024) });
+  try {
+    const p = who(app);
+    const kb = await p.put('/kb/doc-1', { data: { text: 'y'.repeat(1024 * 1024) } });
+    assert.deepEqual([kb.status, kb.json], [507, { error: 'disk' }]);
+    assert.deepEqual(await ok(p.get('/kb')), { docs: [] });
+    const batch = await p.post('/batch', { put: [{ id: 'chat-room-1', title: 'Still syncs' }] });
+    assert.equal(batch.status, 200, batch.text);
+    assert.equal((await p.put('/settings', { data: { theme: 'dark' } })).status, 200);
+  } finally { await app.stop(); }
+});

@@ -116,8 +116,14 @@ function bufferOf(pieces) {
 // batch was taken (its del a proposal: the record stays), for what the person was told goes with it at once: today's
 // page says the chat's shared link stops working too, so its public links go (server.js: shares.dropChat).
 // isOwner(email): is this the owner of the site (OWNER_EMAIL, owner.js ownerCheck)? /me says so to them alone.
+// free(dir): the free space of the data disk in bytes (file-store.js free), and minFree: what the server files keep free
+// (FILES_MIN_FREE_MB). Chats and settings keep working inside the room that server files and project files leave them,
+// but sync never writes the disk full: a batch, the settings and the projects are refused (507 { error: 'disk' }) when
+// the disk would be left with less than its last 64 MB, or with less than minFree if that is lower. Without free, or
+// with a minFree of 0, nothing of sync is refused.
+const FLOOR = 64 * 1024 * 1024;
 module.exports = function createStorage({ files, now, boot = 0, maxBody, log = () => {}, sync = {}, chatDeleted = () => {}, settingsSaved = () => {}, trashGone = () => {}, oldDeleted = () => {},
-  isOwner = () => false }) {
+  isOwner = () => false, free = null, minFree = 0 }) {
   const syncOld = sync.old === 'closed' ? 'closed' : 'auto', maxChat = limit(sync.maxChat), maxProposals = limit(sync.maxProposals), pageMax = limit(sync.page);
   // When an unlabelled request last came, per account (its folder): kept here, and written into the index (oldSeen)
   // with the next index write (3.5). Newer pages show it, and a lock change waits while one is about (lockGuardP1).
@@ -459,6 +465,11 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
   const p1Refused = idx => { const how = oldRoute(idx, 'p1', syncOld); return how.status ? how : null; };
   // An unlabelled request is refused when the account's old pages are closed (idx.p0) or all are (SYNC_OLD=closed).
   const p0Refused = idx => { const how = oldRoute(idx, 'p0', syncOld); return how.status ? how : null; };
+  // Whether a body would take the disk under the floor of sync (above): its length is what the request names, else
+  // that of its JSON.
+  const floor = Math.min(FLOOR, minFree > 0 ? minFree : 0);
+  const lengthOf = (req, b) => { const n = Number(req && req.headers && req.headers['content-length']); return Number.isSafeInteger(n) && n >= 0 ? n : Buffer.byteLength(JSON.stringify(b)); };
+  const noRoom = (a, req, b) => !!free && floor > 0 && free(a.dir) - lengthOf(req, b) < floor;
 
   const routes = [
     // Who signed in, which sync this server speaks (1: Release 1; 2 comes with version 2, 3.7), the largest chat and the
@@ -486,12 +497,13 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
       res.writeHead(200, JSON_HEADERS);
       return res.end(answer);
     }],
-    ['PUT', new RegExp('^/(' + WHOLE.join('|') + ')$'), async ({ account: a, match, query, body, reply, ua, addr }) => {
+    ['PUT', new RegExp('^/(' + WHOLE.join('|') + ')$'), async ({ account: a, match, query, body, reply, ua, addr, req }) => {
       const b = await body(), name = match[1];
       if (b.data === undefined) return reply(400, { error: 'data missing' });
       const { label, by } = whoSent('/' + name, query, b, { ua, addr });
       if (!by) return reply(400, { error: 'tab' });
       if (label === 'p0') markSeen(a);
+      if (noRoom(a, req, b)) return reply(507, { error: 'disk' });
       const out = settle(a, () => step(a, (idx, io) => {
         if (label === 'p0') return p0Refused(idx) || oldDoc(a, idx, io, name, b.data, by);
         return p1Refused(idx) || p1Doc(a, idx, io, name, b, by);
@@ -506,12 +518,13 @@ module.exports = function createStorage({ files, now, boot = 0, maxBody, log = (
     // Chats that changed (put) and chats that were thrown away (del), in one request, puts first, each on its base, and
     // the proposals a page merged (done). The change reads the index once the body is in: another request of the
     // account (or a scheduled task) may have changed it while this one waited for its body, and the bases tell.
-    ['POST', '/batch', async ({ account: a, query, body, reply, ua, addr }) => {
+    ['POST', '/batch', async ({ account: a, query, body, reply, ua, addr, req }) => {
       const b = await body();
       const { label, by } = whoSent('/batch', query, b, { ua, addr });
       if (!by) return reply(400, { error: 'tab' });
       const puts = (Array.isArray(b.put) ? b.put : []).filter(c => isObject(c) && isId(c.id)), dels = (Array.isArray(b.del) ? b.del : []).filter(isId);
       if (label === 'p0') markSeen(a);
+      if (noRoom(a, req, b)) return reply(507, { error: 'disk' });
       const out = settle(a, () => step(a, (idx, io) => {
         if (label === 'p0') return p0Refused(idx) || oldBatch(a, idx, io, puts, dels, by);
         const no = p1Refused(idx);

@@ -1109,3 +1109,44 @@ test('/me says owner only to the owner', async () => {
   assert.deepEqual(await me(checkOf({ OWNER_EMAIL: 'owner@example.test' }), 'dev@example.test'), plain('dev@example.test'));
   assert.deepEqual(await me(checkOf({ DEV_EMAIL: 'Owner@Example.Test', OWNER_EMAIL: 'owner@example.test' }), 'owner@example.test'), { ...plain('owner@example.test'), owner: true });
 });
+
+// The floor of sync (IMPROVE2): chats and settings keep working inside the room that server files and project files leave
+// them (FILES_MIN_FREE_MB), but sync never writes the disk full: a batch, the settings and the projects are refused 507
+// { error: 'disk' } when the disk would be left with less than its last 64 MB, or with less than FILES_MIN_FREE_MB if
+// that is lower; nothing is written then. With FILES_MIN_FREE_MB 0, and for a part built without free, nothing is refused.
+test('sync is refused when the disk is down to its last 64 MB, and nothing is written; with room, a minimum of 0, or no free, as before', async () => {
+  const MB = 1024 * 1024, asked = [];
+  const routes = [['POST', '/batch', { put: [{ id: 'chat-1', title: 'A chat' }] }], ['PUT', '/settings', { data: { theme: 'dark' } }], ['PUT', '/projects', { data: [] }]];
+  const at = (free, minFree) => setup({ free: dir => { asked.push(dir); return free; }, minFree });
+  for (const [method, route, body] of routes) {
+    const low = at(10 * MB, 2048 * MB);
+    const r = await send(low.storage, method, route, { account: low.account(), body });
+    assert.deepEqual([r.status, r.body], [507, { error: 'disk' }], route);
+    assert.equal(low.files.disk.size, 0, route + ': nothing written');
+    const lower = at(50 * MB, 40 * MB);                                 // a minimum under 64 MB is the floor itself
+    assert.equal((await send(lower.storage, method, route, { account: lower.account(), body })).status, 200, route + ' above a floor of 40 MB');
+    const tight = at(39 * MB, 40 * MB);
+    assert.equal((await send(tight.storage, method, route, { account: tight.account(), body })).status, 507, route + ' under a floor of 40 MB');
+    for (const [free, minFree, why] of [[100 * MB, 2048 * MB, 'room enough'], [0, 0, 'FILES_MIN_FREE_MB 0']]) {
+      const s = at(free, minFree);
+      assert.equal((await send(s.storage, method, route, { account: s.account(), body })).status, 200, `${route}: ${why}`);
+    }
+    const none = setup();
+    assert.equal((await send(none.storage, method, route, { account: none.account(), body })).status, 200, route + ' without free');
+  }
+  assert.ok(asked.every(d => d === ANN));
+  // An old page's upload (a proposal) is refused the same way: it is written to the disk too.
+  const old = at(10 * MB, 2048 * MB);
+  assert.equal((await call(old.storage, 'POST', '/batch', { account: old.account(), body: { put: [{ id: 'chat-1' }] } })).status, 507);
+  assert.equal(old.files.disk.size, 0);
+});
+
+test('the floor of sync counts the body it is sent: one that would take the disk under it is refused', async () => {
+  const MB = 1024 * 1024, big = 'x'.repeat(3 * MB);
+  const s = setup({ free: () => 66 * MB, minFree: 2048 * MB });
+  assert.equal((await send(s.storage, 'PUT', '/settings', { account: s.account(), body: { data: { note: 'small' } } })).status, 200);
+  const r = await send(s.storage, 'POST', '/batch', { account: s.account(), body: { put: [{ id: 'chat-2', text: big }] } });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  const named = await send(s.storage, 'POST', '/batch', { account: s.account(), req: { headers: { 'content-length': String(3 * MB) } }, body: { put: [{ id: 'chat-3', text: 'short' }] } });
+  assert.equal(named.status, 507, 'the length the request names counts');
+});

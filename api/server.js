@@ -69,15 +69,19 @@ const chatFiles = createChatFiles({ store: fileStore, files, accountAt: accounts
 // and comes in pages of PAGE_MB (config.sync.page). GET /me tells the page the largest body (MAX_BODY_MB) and chat. A
 // trash entry removed for good (the plain ones, when the lock is turned on) no longer keeps the files of its chat:
 // they are settled as after a delete (chat-files.js: what is due goes, the rest at its time). /me tells the owner of the
-// site (OWNER_EMAIL) that they are, and nobody else.
+// site (OWNER_EMAIL) that they are, and nobody else. Sync never writes the disk full: a batch, the settings and the
+// projects are refused once the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower.
 const storage = createStorage({ files, now, boot: started, maxBody: config.maxBody, log, sync: config.sync, chatDeleted: (a, id) => { shares.dropChat(a, id); chatFiles.chatDeleted(a, id); },
-  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id), isOwner: ownerCheck(config.ownerEmail) });
+  settingsSaved: audit.settingsSaved, trashGone: (a, id) => chatFiles.chatDeleted(a, id), oldDeleted: (a, id) => shares.dropChat(a, id), isOwner: ownerCheck(config.ownerEmail),
+  free: fileStore.free, minFree: config.files.minFree });
 // The trash of deleted chats, for the page's Trash: listed, fetched to restore one, deleted for good (/api/v2/trash, served
 // to every account although version 2 is not: SYNC-DESIGN 3.4, design gap a). What was deleted TRASH_DAYS ago goes, and
 // past TRASH_MAX_MB the oldest (config.trash); the files of a chat whose entry went are settled as after its delete.
 const trash = createTrash({ files, accountAt: accounts.at, dirs: accounts.dirs, now, days: config.trash.days, maxBytes: config.trash.maxBytes, page: config.sync.page, log,
   trashGone: (a, id) => chatFiles.chatDeleted(a, id) });
-const kb = createKb({ files, nextRev: revisions.next });
+// Project files keep the free space of the disk as the server files do (FILES_MIN_FREE_MB), and at most FILES_QUOTA_MB of
+// them per account (2,048 MB when the file store is off) and 1,000 files; the two are counted apart.
+const kb = createKb({ files, nextRev: revisions.next, free: fileStore.free, minFree: config.files.minFree, quota: config.files.quota || 2048 * 1024 * 1024 });
 const pages = createPageReader({ http, https, privateIp, lookup: createSafeLookup(dns), allowed: createLimiter({ max: 60, now }) });   // per user: at most 60 pages a minute
 const models = createModels({ fetch: webFetch, bases: config.bases, siteKeys: config.siteKeys, log });
 const spend = createSpend({ files });   // what tasks cost: counted here, because no page is open when they run

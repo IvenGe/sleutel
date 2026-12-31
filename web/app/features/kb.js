@@ -138,7 +138,9 @@ function notSent(e) {
   if (e && e.paused) return 'a question about encryption waits for an answer';
   if (e && e.auth) return 'your session has ended';
   if (e && e.status === 413) return 'it is too large for the server';
-  if (e && e.status === 507) return 'the server has no room left';
+  // A 507 says why (core/server.js hands on its body): the person's project files are at what the server keeps for one
+  // person (quota), or the disk is down to what the server keeps free.
+  if (e && e.status === 507) return e.body && e.body.error === 'quota' ? 'your project files have reached what the server keeps for one person' : 'the server has no room left';
   if (e && Number.isFinite(e.status)) return `the server refused it, error ${e.status}`;
   return 'the server cannot be reached';
 }

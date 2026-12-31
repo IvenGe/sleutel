@@ -307,6 +307,11 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
   refused (507). On a small disk, such as a test machine, set it to `0`.
 - `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
 
+The server refuses a project file when its disk is down to FILES_MIN_FREE_MB, as it refuses server files, and keeps at
+most FILES_QUOTA_MB of project files (2,048 MB when the file store is off) and 1,000 of them for each person. Chats and
+settings are refused only when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower. Server files
+and project files are counted apart: neither takes room from the other's quota.
+
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
 waits to be merged. Once a chat the server deleted has left its trash (deleted for good, or by the clean-up of the
 trash after `TRASH_DAYS`), its files go after `FILES_GRACE_DAYS`. A chat a person deletes
