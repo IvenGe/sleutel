@@ -345,3 +345,25 @@ func TestTheTermsPageOffersSeeTheScreenWithAskEveryTime(t *testing.T) {
 		t.Error("the page's script does not read standing")
 	}
 }
+
+func TestTheTermsPageShowsTheLineOfRunCommandsThatTheAgentGives(t *testing.T) {
+	p := newPage(t, nil)
+	for _, k := range p.s.View().Kinds {
+		if k.Text != "" {
+			t.Errorf("Linux: %s has the line %q; the page's own lines stay", k.Kind, k.Text)
+		}
+	}
+	p.a.Windows = true
+	var got string
+	for _, k := range p.s.View().Kinds {
+		if k.Kind == terms.Commands {
+			got = k.Text
+		}
+	}
+	if !strings.HasPrefix(got, "As you, in ") || !strings.Contains(got, ", starting in "+p.a.Runner.Dir()+".") {
+		t.Errorf("Windows: %q", got)
+	}
+	if !strings.Contains(pageJS, "k.text ||") {
+		t.Error("the page does not show the line the client gives")
+	}
+}

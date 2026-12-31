@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -15,7 +16,7 @@ var ErrRunning = errors.New("Sleutel client is already running.")
 
 // Lock takes the lock that keeps the client to one run per user, so that two runs never take turns with one key. It
 // is held while the returned file is open.
-func Lock(p Paths) (*os.File, error) {
+func Lock(p Paths) (io.Closer, error) {
 	if err := os.MkdirAll(p.State, 0o700); err != nil {
 		return nil, err
 	}

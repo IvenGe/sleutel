@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the Sleutel client for Linux (amd64 and arm64) and sleutel-sign, the same bytes every time from the same
-# commit: no cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time (SOURCE_DATE_EPOCH)
-# and no owners. The version is clients/VERSION, or the one in the code while that says none. A release binary that
+# Builds the Sleutel client for Linux and Windows (amd64 and arm64) and sleutel-sign, the same bytes every time from the
+# same commit: no cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time
+# (SOURCE_DATE_EPOCH) and no owners: a .tar.gz for Linux, a .zip with sleutel-client.exe for Windows. The version is clients/VERSION, or the one in the code while that says none. A release binary that
 # holds the test hook (the build tag sleutel_testhooks) stops the build.
 #
 #   clients/build.sh              into clients/dist
@@ -38,6 +38,23 @@ for arch in amd64 arm64; do
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$OUT" -cf - "sleutel-client-linux-$arch" | gzip -n -9 > "$OUT/sleutel-client-linux-$arch.tar.gz"
   rm -rf "$dir"
 done
+# Windows: a program of the Windows desktop (-H windowsgui: no console window at sign-in) with its resources (the
+# manifest, the version information Windows lists it by, the icon), written by the repository's own tools/winres into a
+# copy of the source, so that the checkout stays as it is; -trimpath makes the copy's place leave no trace. Then the
+# program alone in a zip, its time the commit's (read as UTC), without extra fields (-X) or folders (-D).
+SRC=$(mktemp -d "${TMPDIR:-/tmp}/sleutel-client-src.XXXXXX")
+trap 'rm -rf "$SRC"' EXIT
+cp -R "$HERE/desktop/." "$SRC/"
+for arch in amd64 arm64; do
+  dir="$OUT/sleutel-client-windows-$arch"
+  rm -rf "$dir" "$OUT/sleutel-client-windows-$arch.zip"; mkdir -p "$dir"
+  (cd "$SRC" && "$GO" run ./tools/winres -arch "$arch" -version "$VERSION" -o "cmd/sleutel-client/rsrc_windows_$arch.syso")
+  (cd "$SRC" && GOOS=windows GOARCH=$arch "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS -H windowsgui" -o "$dir/sleutel-client.exe" ./cmd/sleutel-client)
+  GO="$GO" "$HERE/check-release.sh" "$dir/sleutel-client.exe"
+  touch -d "@$EPOCH" "$dir/sleutel-client.exe"
+  (cd "$dir" && TZ=UTC zip -q -X -D -9 "$OUT/sleutel-client-windows-$arch.zip" sleutel-client.exe)
+  rm -rf "$dir"
+done
 (cd "$HERE/sign" && "$GO" build -trimpath -buildvcs=false -ldflags "-w -buildid=" -o "$OUT/sleutel-sign" .)
-(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz)
+(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz sleutel-client-windows-*.zip)
 echo "Built sleutel-client $VERSION in $OUT"

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"sleutel/client/internal/proto"
+	"sleutel/client/internal/shell"
 	"sleutel/client/internal/show"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
@@ -21,7 +22,13 @@ type Where struct {
 	// Planted is the file the command's first word runs when a standing grant would allow it but for this: it is one that
 	// commands can change (~/.local/bin/ls).
 	Planted string
+	// Windows: the question names the shell as Windows people know it (PowerShell) and says beforehand that Windows
+	// asks for administrator rights itself (§1.6, §2.7).
+	Windows bool
 }
+
+// UACText is the line of a question on Windows: UAC, not the client, asks for administrator rights (§2.7).
+const UACText = "If this command needs administrator rights, Windows asks you on this computer."
 
 var taintWords = map[string]string{"sandbox": "the output of a sandbox", "device": "the output of another device", "web": "a web page", "files": "an attached file"}
 
@@ -50,12 +57,15 @@ func QuestionFor(j proto.Job, w Where) ui.Question {
 	box := show.Show(j.Act.Command)
 	q := ui.Question{
 		Title:   "Sleutel asks to run a command",
-		Lines:   []string{first, w.Shell + ", in " + w.Dir + ":"},
+		Lines:   []string{first, shell.DisplayName(w.Shell) + ", in " + w.Dir + ":"},
 		Box:     box,
 		Notes:   append([]string{}, box.Warnings...),
 		Buttons: []string{"Allow once", fmt.Sprintf("Allow this chat for %d minutes", w.ChatMinutes), "Don't allow"},
 		Footer:  fmt.Sprintf("If you don't answer within %d seconds, the answer is No.", w.Seconds),
 		Timeout: time.Duration(w.Seconds) * time.Second,
+	}
+	if w.Windows {
+		q.Notes = append([]string{UACText}, q.Notes...)
 	}
 	if line := terms.RiskLine(terms.RisksOf(j.Act.Command, w.Shell)); line != "" {
 		q.Notes = append(q.Notes, line)
@@ -105,4 +115,20 @@ func ScreenQuestionFor(j proto.Job, s terms.Settings) ui.Question {
 		q.Notes = append(q.Notes, line)
 	}
 	return q
+}
+
+// CommandsText is the line under Run commands on the Terms page of Windows (§1.9): the shell as Windows people know it
+// and the whole folder, as the question names them.
+func CommandsText(shellName, dir string) string {
+	return "As you, in " + shellName + ", starting in " + dir + ". A command can reach everything you can, not only that folder, and it can also take screenshots and type, as any program can."
+}
+
+// KindText is the line under a kind on the Terms page where this computer's differs from the page's own: on Windows,
+// Run commands names PowerShell and the whole folder; elsewhere "" (the page says "in your own shell, starting in
+// ~/Sleutel").
+func (a *Agent) KindText(kind string) string {
+	if !a.Windows || kind != terms.Commands || a.Runner == nil {
+		return ""
+	}
+	return CommandsText(shell.DisplayName(shell.Family(a.Runner.ShellPath())), a.shownDir())
 }

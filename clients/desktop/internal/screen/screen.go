@@ -25,6 +25,15 @@ type Window struct {
 	// shape (an overlay, a dimmer, a notification bubble, Sleutel's own frame) lets every click through to the window
 	// below it, which is where a click then goes.
 	Input []image.Rectangle
+	// What a platform that names apps otherwise than X11 says of the window, empty on X11 (winlist.go fills them on
+	// Windows): App, the app's name as the question and the terms name it; Terminal, the terminal or Run dialog it is;
+	// Elevated, that its process runs above the client (a higher integrity level, or a token that cannot be read).
+	App      string
+	Terminal string
+	Elevated bool
+	// TypesCommands names a window that runs what is typed into it though a click there is a click (Windows: File
+	// Explorer, whose address bar runs a command line): typing and keys there are decided as into a terminal.
+	TypesCommands string
 }
 
 // takes says whether a click at a point of the window goes to it.
@@ -55,6 +64,12 @@ type Holder interface {
 // A Focuser tells which window has the keyboard: the ID of the top-level window where keys go now, 0 for none.
 type Focuser interface {
 	Focus() (uint32, error)
+}
+
+// A Desktop tells whether the desktop that takes the input now is not the person's own (Windows: UAC's prompt,
+// Ctrl+Alt+Del or the lock screen on winlogon's secure desktop, or one that cannot be opened): no input is sent then.
+type Desktop interface {
+	Secure() bool
 }
 
 // At is the window a click at a point of the screen goes to: the last of the windows (from the bottom to the top) that
@@ -92,18 +107,22 @@ type Private struct {
 	PID     int
 }
 
+// OwnTitle is how the title of each of the client's own windows starts (§6.3).
+const OwnTitle = "Sleutel client:"
+
 // Own says whether a window is one of the client's own: made by its process, of its class, or the browser's window
-// of its Terms page. A window of another program that calls itself so is painted black too, which hides more, never
-// less.
+// of its Terms page, or one whose title starts as the client's own do. A window of another program that calls itself
+// so is painted black too, which hides more, never less.
 func (p Private) Own(w Window) bool {
-	return (p.PID > 0 && w.PID == p.PID) || w.Instance == OwnClass || strings.Contains(w.Title, TermsTitle)
+	return (p.PID > 0 && w.PID == p.PID) || w.Instance == OwnClass || strings.Contains(w.Title, TermsTitle) || strings.HasPrefix(w.Title, OwnTitle)
 }
 
-// App is the name of a blanked app a window is of, by its WM_CLASS in any case (1Password: 1password and 1Password).
+// App is the name of a blanked app a window is of, by its WM_CLASS in any case (1Password: 1password and 1Password),
+// or on Windows by the name of its program, with or without .exe.
 func (p Private) App(w Window) (string, bool) {
 	for _, b := range p.Blanked {
 		b = strings.TrimSpace(b)
-		if b != "" && (strings.EqualFold(b, w.Class) || strings.EqualFold(b, w.Instance)) {
+		if b != "" && (strings.EqualFold(b, w.Class) || strings.EqualFold(b, w.Instance) || strings.EqualFold(b, w.App)) {
 			return b, true
 		}
 	}

@@ -245,13 +245,16 @@ func stepsOf(raw []json.RawMessage) ([]step, string, string) {
 }
 
 // facts are what a step meets on the screen now: the window at its point (and where a drag ends) or in front, its app as
-// the question names it, and whether it is a terminal, a blanked app or one of the client's own.
+// the question names it, and whether it is a terminal, a blanked app, one of the client's own or one that runs above
+// the client (elevated: its app), and whether the desktop that takes the input is not the person's own (secure).
 type facts struct {
 	wins     []uint32
 	app      string
 	terminal string
 	blanked  string
+	elevated string
 	own      bool
+	secure   bool
 	at, to   image.Point
 	lock     screen.LockState // the lock of the screen now, for a step of the screen or of the mouse and keyboard
 }
@@ -266,8 +269,12 @@ func (f facts) into() uint32 {
 
 var linuxTerminals = protocol.Terminals()["linux"]
 
-// terminalOf names the terminal a window is, by its WM_CLASS (either part, in any case: more is a terminal, never less).
+// terminalOf names the terminal a window is, by its WM_CLASS (either part, in any case: more is a terminal, never less),
+// or as the platform named it (Windows: screen.WinWindows).
 func terminalOf(w screen.Window) string {
+	if w.Terminal != "" {
+		return w.Terminal
+	}
 	for _, t := range linuxTerminals {
 		if strings.EqualFold(t.Match, w.Class) || strings.EqualFold(t.Match, w.Instance) {
 			return t.Name
@@ -276,8 +283,12 @@ func terminalOf(w screen.Window) string {
 	return ""
 }
 
-// appOf names a window's app as the X server does: its class, else its instance, else its title.
+// appOf names a window's app as the X server does: its class, else its instance, else its title; or as the platform
+// named it (Windows: its program).
 func appOf(w screen.Window) string {
+	if w.App != "" {
+		return w.App
+	}
 	for _, n := range []string{w.Class, w.Instance, w.Title} {
 		if n = strings.TrimSpace(n); n != "" {
 			return n
@@ -298,6 +309,9 @@ func meet(f *facts, w screen.Window, ws, dark []screen.Window, p screen.Private)
 		if t := terminalOf(w); t != "" {
 			f.app = t
 		}
+	}
+	if w.Elevated && f.elevated == "" {
+		f.elevated = appOf(w)
 	}
 	if p.Own(w) {
 		f.own = true
@@ -337,6 +351,9 @@ func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint3
 	if !s.pointer() && !s.keyboard() {
 		return f, nil
 	}
+	if d, ok := a.Screen.Src.(screen.Desktop); ok {
+		f.secure = d.Secure()
+	}
 	ws, err := a.Screen.Src.Windows()
 	if err != nil {
 		return f, errors.New("the client cannot read where the windows are, so it cannot tell where this would go")
@@ -367,6 +384,11 @@ func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint3
 			return f, errors.New("the client cannot tell which window has the keyboard here")
 		}
 		meet(&f, w, ws, dark, p)
+		// A window that runs what is typed into it, though a click there is a click (File Explorer's address bar): keys
+		// that go there are decided as into a terminal.
+		if f.terminal == "" && w.TypesCommands != "" && !f.own {
+			f.terminal = w.TypesCommands
+		}
 		return f, nil
 	}
 	pts := [][]int{s.Coordinate}
@@ -447,7 +469,7 @@ func (a *Agent) decideStep(j proto.Job, s step, f facts, bound *facts) terms.Dec
 	// the mouse and keyboard (§6.2), and no standing grant holds for either.
 	locked := f.lock == screen.Locked || (kind == terms.Input && f.lock == screen.LockUnknown)
 	t = noStandingWhile(t, f.lock)
-	st := terms.Step{Terminal: f.terminal != "", Blanked: f.blanked != "", Own: f.own, Locked: locked}
+	st := terms.Step{Terminal: f.terminal != "", Blanked: f.blanked != "", Own: f.own, Locked: locked, SecureDesktop: f.secure, Elevated: f.elevated != ""}
 	if s.Do == "type" {
 		st.Typed = s.Text
 	}
@@ -744,12 +766,20 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		}
 		return st
 	}
-	watch := func() {
+	// watch starts the take-over watch, once; it says whether the person can be heard taking over. Where they cannot
+	// (a watch without a channel), nothing uses the mouse and keyboard: the person would have no hand on it but the
+	// stop key.
+	deaf := false
+	watch := func() bool {
 		if stopWatch != nil || a.Takeover == nil {
-			return
+			return !deaf
 		}
 		person, stop := a.Takeover.Watch()
 		stopWatch = stop
+		if person == nil {
+			deaf = true
+			return false
+		}
 		go func() {
 			for {
 				select {
@@ -765,6 +795,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				}
 			}
 		}()
+		return true
 	}
 	for i := 0; i < len(steps) && !ended; i++ {
 		atMu.Lock()
@@ -882,6 +913,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				via = d.Via
 			}
 		}
+		// The watch begins with the first step of the mouse and keyboard, after its question; where it cannot hear the
+		// person, the step is refused before the frame shows or anything is sent.
+		if s.kind() == terms.Input && !watch() {
+			end(proto.Step{Status: "refused", Reason: "no-input", Words: TakeoverUnheardWords})
+			continue
+		}
 		if !framed {
 			framed = true
 			a.frameOn()
@@ -897,9 +934,6 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		summary = append(summary, logLine(s, f))
 		if s.Do == "type" {
 			typed = append(typed, s.Text)
-		}
-		if s.kind() == terms.Input {
-			watch()
 		}
 		if err := why(); err != nil { // stopped, past a limit or without the server while the step was decided
 			end(stopStep(err, s.kind()))
@@ -958,6 +992,8 @@ func refusedText(reason string, f facts) string {
 		return f.blanked
 	case "terminal":
 		return f.terminal
+	case "elevated":
+		return f.elevated
 	case "changed", "not-in-apps":
 		return f.app
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/godbus/dbus/v5/prop"
 
 	"sleutel/client/internal/app"
+	"sleutel/client/internal/ui"
 )
 
 // A Notifier shows the client's notifications on the desktop.
@@ -68,22 +69,18 @@ func (n *Notifier) OnStatus(fn func(string)) {
 	n.mu.Unlock()
 }
 
-// An Item of the tray's menu: its label, what a click does, and the items under it.
-type Item struct {
-	Label    string
-	On       func()
-	Children []Item
-}
+// An Item of the tray's menu: its label, what a click does, and the items under it (ui.MenuItem, the same on Windows).
+type Item = ui.MenuItem
 
 // The states of the icon (§1.8): grey while paused or not connected, normal when idle, amber while asking or while
-// programs are left running, red while acting.
-type State int
+// programs are left running, red while acting (ui.TrayState, the same on Windows).
+type State = ui.TrayState
 
 const (
-	Off State = iota
-	Idle
-	Asking
-	Acting
+	Off    = ui.TrayOff
+	Idle   = ui.TrayIdle
+	Asking = ui.TrayAsking
+	Acting = ui.TrayActing
 )
 
 var icons = map[State]string{Off: "network-offline", Idle: "network-idle", Asking: "dialog-warning", Acting: "media-record"}

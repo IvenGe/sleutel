@@ -177,7 +177,8 @@ the screen as for a screenshot; a point outside it fails that step. The screensh
 See the screen, `wait` needs nothing, the others as Use the mouse and keyboard, each at its own turn with what is on the
 screen then (§ Batches): the window at the point (both ends of a drag) or the one with the keyboard; one of a blanked
 app or of its process is `blanked`, one of the client's own `own`, a terminal (`terminals.json`) is decided as Run
-commands too. The question names each step it covers with that window's app, and each such step is bound to that very
+commands too (an entry with `typing`, as File Explorer, whose address bar runs what is typed, only for the type and key
+steps into it; one with `dialog` only for that program's dialogs, as Task Manager's Create new task). The question names each step it covers with that window's app, and each such step is bound to that very
 window: another one there by its turn is `changed`, as is a step that asks then but did not when the question was asked,
 and a type or key step in the middle of which another window takes the keyboard (no key goes there; `text` is the app
 that has it now).

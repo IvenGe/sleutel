@@ -48,6 +48,9 @@ func WriteDesktopFiles(p Paths, exe string, autostart bool) error {
 func RemoveDesktopFiles(p Paths) []string {
 	var left []string
 	for _, f := range []string{p.DesktopFile, p.Autostart} {
+		if f == "" {
+			continue // a system without them (Windows starts the client from its Run key)
+		}
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			left = append(left, f+": "+err.Error())
 		}

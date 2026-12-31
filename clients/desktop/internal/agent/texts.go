@@ -78,6 +78,9 @@ var batchWords = map[string]string{
 	"takeover":    "you took over the mouse or keyboard",
 	"locked":      "the screen is locked",
 	"not-in-apps": "that app is not among the allowed ones",
+	// Windows (§2.7): UIPI drops input to such a window without a word, and the secure desktop takes none at all.
+	"elevated":       "that window runs as administrator",
+	"secure-desktop": "Windows shows its secure desktop (a security prompt or the sign-in screen)",
 }
 
 // EscapedText is said when a program that a command started ended that command's sentinel (§2.8).
@@ -91,6 +94,11 @@ func LeftText(n int) string {
 // UnknownLockWords say why the mouse and keyboard are refused where the client cannot tell whether the screen is locked
 // (§6.2).
 const UnknownLockWords = "the client cannot tell whether the screen is locked, so it does not use the mouse and keyboard"
+
+// TakeoverUnheardWords say why the mouse and keyboard are refused where the client cannot hear the person take them
+// over (Windows: it did not let the client's mouse and keyboard hooks in): nothing could stop Sleutel there by the
+// person's own hand (§1.8).
+const TakeoverUnheardWords = "the client cannot hear when you use the mouse or keyboard yourself, so it does not use them"
 
 // NoStandingText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard
 // (§1.9: not offered on X11 while the client cannot tell whether the screen is locked).

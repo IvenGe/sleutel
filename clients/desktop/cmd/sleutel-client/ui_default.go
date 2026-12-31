@@ -1,5 +1,6 @@
-//go:build linux
+//go:build linux || windows
 
+// The desk of a release build: what this computer offers, nothing in between.
 package main
 
 // newDesk gives what the client shows on this computer: its own windows, notifications, the tray, the stop key and

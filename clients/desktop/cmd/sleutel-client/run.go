@@ -1,5 +1,8 @@
-//go:build linux
+//go:build linux || windows
 
+// A run of the client, the same on Linux and Windows (DESIGN device-control §1.2, §1.8): the first start's screens,
+// the agent, the Terms page, the stop key, the tray and its menu, the socket for a second start and the command line,
+// and the poll loop; and the command-line requests when no client runs.
 package main
 
 import (
@@ -9,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,9 +24,7 @@ import (
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
-	"sleutel/client/internal/ui/fallback"
 	"sleutel/client/internal/ui/localui"
-	"sleutel/client/internal/ui/tray"
 )
 
 // run runs the client. A second start shows the first one's window and ends.
@@ -29,9 +32,6 @@ func run() error { return runWith(nil) }
 
 // afterStart is set by the test hook of a test build only.
 var afterStart func(ctx context.Context, c *core)
-
-// firstRunMark says the person went past the first-run screen once.
-func firstRunMark(p store.Paths) string { return filepath.Join(p.State, "first-run-seen") }
 
 func runWith(first func(ctx context.Context, c *core, line func(string))) error {
 	p := store.Default()
@@ -46,28 +46,47 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	var once sync.Once
+	release := func() { once.Do(func() { lock.Close() }) }
+	defer release()
 	if err := shell.Init(); err != nil {
 		return err
 	}
 	shell.HideMemory()
-	d := newDesk(fallback.IsTerminal(os.Stdin))
+	d := newDesk(isTerminal())
 	defer d.close()
 	c := newCore(d)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	exe, _ := os.Executable()
+	_, seen := os.Stat(firstRunMark(p))
+	_, hinted := os.Stat(trayHintMark(p))
+	plan := planStart(runtime.GOOS, seen == nil, hinted == nil, exe, p)
 	// The first-run screen, before anything else (§1.2). Where the client can show no window at all, its text goes to
 	// the terminal, and the screen comes at the first start that can show it.
-	if _, err := os.Stat(firstRunMark(p)); err != nil && d.windows == "none" {
+	if plan.firstRun && d.windows == "none" {
 		title, lines := agent.FirstRun()
 		fmt.Fprintln(os.Stderr, title+"\n"+strings.Join(lines, "\n"))
-	} else if err != nil {
+	} else if plan.firstRun {
 		title, lines := agent.FirstRun()
 		if !c.asker.Confirm(ctx, ui.Confirmation{Title: title, Lines: lines, Yes: "Go on", No: "Quit"}) {
 			return errors.New("Sleutel client was not started: Quit was chosen, or nobody answered its first window.")
 		}
-		os.MkdirAll(p.State, 0o700)
-		os.WriteFile(firstRunMark(p), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600)
+		mark(firstRunMark(p))
+	}
+	// On Windows, the question before it installs itself (§1.2); not in a run that pairs from the command line, whose
+	// pairing would be lost in the restart. Install starts the installed program, and this one ends.
+	installNote := ""
+	if plan.askInstall && first == nil && d.windows == "own" && c.asker.Confirm(ctx, ui.InstallQuestion()) {
+		if err := c.installSelf(exe); err != nil {
+			installNote = "Sleutel client was not installed: " + err.Error() + " It runs once now." // said once the tray is up
+		} else {
+			release()
+			if err := startInstalled(p); err != nil {
+				return errors.New("Sleutel client was installed, but it could not be started: " + err.Error() + " It starts the next time you sign in.")
+			}
+			return nil
+		}
 	}
 	c.mu.Lock()
 	c.setUp = true
@@ -88,7 +107,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 			c.notify.Notify("The stop key Ctrl+Alt+Shift+Esc is taken by another program, so it does not stop Sleutel here. Stop Sleutel in the tray menu instead.")
 		}
 	}
-	var tr *tray.Tray
+	var tr trayLine
 	if d.tray != nil {
 		tr, err = d.tray(c.menu, c.openTerms)
 		c.noTray = err != nil
@@ -102,7 +121,23 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	c.endSocket = endSocket
+	c.mu.Unlock()
 	defer endSocket()
+	if installNote != "" {
+		c.notify.Notify(installNote)
+	}
+	// Windows hides a new tray icon: the first run says how to keep it shown, with a button that opens that page of
+	// Settings (§1.2). It asks nothing, so it does not hold the run up.
+	if plan.trayHint && tr != nil && d.windows == "own" {
+		mark(trayHintMark(p))
+		go func() {
+			if c.asker.Confirm(ctx, ui.TrayHintWindow()) && d.openSystem != nil {
+				d.openSystem(ui.TraySettings)
+			}
+		}()
+	}
 	if !c.a.Paired() {
 		c.notify.Notify(agent.NotPairedText)
 	}
@@ -127,6 +162,12 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	return nil
 }
 
+// mark writes a mark of the client's in its state folder.
+func mark(path string) {
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600)
+}
+
 // notes are the lines of this computer that the Terms page shows.
 func (c *core) notes() []string {
 	var out []string
@@ -142,7 +183,7 @@ func (c *core) notes() []string {
 		out = append(out, "This computer has no window the client can draw and no terminal it runs in, so every question is answered No. Start the client in a terminal, or on a desktop with an X server.")
 	}
 	if c.noTray {
-		out = append(out, tray.ErrNoTray.Error())
+		out = append(out, noTrayText)
 	}
 	if c.stopKeyOK != nil {
 		out = append(out, "Another program holds Ctrl+Alt+Shift+Esc, so the stop key does not work here; stop Sleutel in the tray menu.")
@@ -150,7 +191,7 @@ func (c *core) notes() []string {
 	if t := store.KeyringText(c.st.Keyring); t != "" {
 		out = append(out, t)
 	}
-	return out
+	return append(out, c.osNotes()...)
 }
 
 // openTerms opens the Terms page in the browser, with an address that works once.
@@ -163,21 +204,8 @@ func (c *core) openTerms() {
 	}
 }
 
-// stateOf reads the tray's line as the icon's state (§1.8).
-func stateOf(status string) tray.State {
-	switch {
-	case strings.Contains(status, "paused"), strings.Contains(status, "not connected"):
-		return tray.Off
-	case strings.Contains(status, "asking"), strings.Contains(status, "still running"):
-		return tray.Asking
-	case strings.Contains(status, "running a command"):
-		return tray.Acting
-	}
-	return tray.Idle
-}
-
 // watchStatus keeps the tray's line as the client is; with no tray, it says when the client connects (§1.8).
-func (c *core) watchStatus(ctx context.Context, tr *tray.Tray) {
+func (c *core) watchStatus(ctx context.Context, tr trayLine) {
 	last := ""
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -192,7 +220,7 @@ func (c *core) watchStatus(ctx context.Context, tr *tray.Tray) {
 			continue
 		}
 		if tr != nil {
-			tr.SetStatus(s, stateOf(s))
+			tr.SetStatus(s, ui.TrayStateOf(s))
 		} else if strings.HasPrefix(s, "Sleutel client: connected to ") && (last == "" || strings.Contains(last, "not connected")) {
 			c.notify.Notify(s)
 		}
@@ -203,38 +231,38 @@ func (c *core) watchStatus(ctx context.Context, tr *tray.Tray) {
 
 // menu is the tray's menu as it is now (§1.8). Any program can click a menu, so Resume and Unpair ask the client's own
 // window first; Stop and pause only narrows.
-func (c *core) menu() []tray.Item {
+func (c *core) menu() []ui.MenuItem {
 	ctx := context.Background()
 	st := c.a.State()
-	var items []tray.Item
+	var items []ui.MenuItem
 	if st.Terms.Terms.Paused {
-		items = append(items, tray.Item{Label: "Resume…", On: func() {
+		items = append(items, ui.MenuItem{Label: "Resume…", On: func() {
 			if err := c.a.Resume(ctx, terms.Tray); err != nil && !errors.Is(err, agent.ErrNotChanged) {
 				c.notify.Notify(err.Error())
 			}
 		}})
 	} else {
-		items = append(items, tray.Item{Label: "Stop and pause", On: c.a.StopKey})
+		items = append(items, ui.MenuItem{Label: "Stop and pause", On: c.a.StopKey})
 	}
-	items = append(items, tray.Item{Label: "What Sleutel did", On: c.openTerms}, tray.Item{Label: "Terms…", On: c.openTerms})
+	items = append(items, ui.MenuItem{Label: "What Sleutel did", On: c.openTerms}, ui.MenuItem{Label: "Terms…", On: c.openTerms})
 	if st.Pairing != nil {
-		items = append(items, tray.Item{Label: "Unpair…", On: func() {
+		items = append(items, ui.MenuItem{Label: "Unpair…", On: func() {
 			if c.confirmUnpair(ctx, false) {
 				c.notify.Notify(c.unpair(ctx))
 			}
 		}})
 	}
-	items = append(items, tray.Item{Label: "Unpair and remove…", On: func() {
+	items = append(items, ui.MenuItem{Label: "Unpair and remove…", On: func() {
 		if c.confirmUnpair(ctx, true) {
 			c.notify.Notify(c.removeNow(ctx))
 		}
-	}}, tray.Item{Label: "Quit", On: c.stop})
+	}}, ui.MenuItem{Label: "Quit", On: c.stop})
 	if n := c.a.LeftRunning(); n > 0 {
 		label := "1 program from Sleutel commands is still running"
 		if n > 1 {
 			label = fmt.Sprintf("%d programs from Sleutel commands are still running", n)
 		}
-		items = append(items, tray.Item{Label: label, Children: []tray.Item{{Label: "End them", On: func() { c.a.EndLeft(terms.Tray) }}}})
+		items = append(items, ui.MenuItem{Label: label, Children: []ui.MenuItem{{Label: "End them", On: func() { c.a.EndLeft(terms.Tray) }}}})
 	}
 	return items
 }

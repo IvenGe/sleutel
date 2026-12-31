@@ -1,0 +1,48 @@
+# The Windows client's tests that need Windows (DESIGN device-control §6.6, §8 P7, §9 item 5). Kept here until the
+# owner copies it into .github/workflows/ (clients/README.md). It runs on windows-latest, whose jobs run elevated: the
+# client refuses to start there, so the tests that start it use a build with the test hook, which alone may start
+# elevated, and one test (and the last step) checks that a release build refuses. The release program is built here as
+# clients/build.sh builds it: its resources from tools/winres, a program of the Windows desktop. The tests of the screen, the mouse and keyboard and the
+# client's own windows show windows on the runner's desktop and move its pointer: they run one package at a time (-p 1),
+# so that no two of them use the desktop at once.
+name: Sleutel client on Windows
+on:
+  push:
+    paths: ['clients/**']
+  pull_request:
+    paths: ['clients/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - name: Vet
+        run: go vet ./... ; if ($LASTEXITCODE) { exit 1 } ; go vet -tags wintest ./... ; if ($LASTEXITCODE) { exit 1 }
+      - name: The pure tests
+        run: go test -count=1 ./...
+      - name: The tests that need Windows
+        run: go test -count=1 -p 1 -tags wintest ./...
+      - name: The test hook answers where no program's input does
+        run: go test -count=1 -tags "wintest sleutel_testhooks" ./internal/ui/win/
+      - name: A release build holds no test hook and carries its manifest
+        shell: bash
+        run: |
+          go run ./tools/winres -arch amd64 -o cmd/sleutel-client/rsrc_windows_amd64.syso
+          go build -trimpath -buildvcs=false -ldflags "-w -buildid= -H windowsgui" -o sleutel-client.exe ./cmd/sleutel-client
+          rm cmd/sleutel-client/rsrc_windows_amd64.syso
+          GO=go ../check-release.sh sleutel-client.exe
+      - name: The release program, a program of the Windows desktop, still writes its refusal when started elevated
+        shell: pwsh
+        run: |
+          $out = & .\sleutel-client.exe version 2>&1 | Out-String
+          if ($out -notmatch 'does not run as administrator') { Write-Output $out; exit 1 }

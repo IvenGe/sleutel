@@ -175,10 +175,15 @@ func (g *Gate) Press(k Kind, t uint32, detail uint32, sent bool, now time.Time) 
 // window the focus or change the keyboard map without a key of its own, but typing meant for another program does not
 // make a word of 5 letters it never saw, and the window starts the word again when the keyboard map changes.
 type keyFocus struct {
-	focus int
-	word  string // the word of this window that allows with the keyboard
-	typed int    // how much of it was typed
+	focus    int
+	word     string // the word of this window that allows with the keyboard
+	typed    int    // how much of it was typed
+	mouseOff bool   // a click can only say No here now (Windows: an overlay of another program lies over the window)
 }
+
+// MouseOffNote is what the window says, in the line the keyboard leaves empty, while a click can only say No: another
+// program's window that lets every click through lies over it (Windows), and may show anything over its buttons.
+const MouseOffNote = "Another program's window lies over this one, so a click here can only say No."
 
 // wordLetters are the letters of the words: consonants only, so that no word of a language comes out of them.
 const wordLetters = "bcdfghjkmnpqrstvwxz"
@@ -255,6 +260,9 @@ func keysNote(d Dialog, f keyFocus) [2]string {
 	}
 	first := "With the keyboard: Tab to a button, type “" + f.word + "”, then press space. Enter or Escape says No."
 	if f.focus == d.Default || f.focus < 0 || f.focus >= len(d.Buttons) {
+		if f.mouseOff {
+			return [2]string{first, MouseOffNote}
+		}
 		return [2]string{first, ""}
 	}
 	name := "“" + d.Buttons[f.focus] + "”"
