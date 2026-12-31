@@ -123,10 +123,12 @@ function retryAfterOf(res) {
   const at = Date.parse(t);
   return /[a-z]/i.test(t) && !isNaN(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : null;
 }
-// Whether a 503 on the site's road to Claude is the server's own sentence (api/lib/ledger.js: it could not read, just now,
-// the file of limits or what was used this month), not a busy Anthropic, which was never asked: explain() gives that
-// sentence, and the wait before the next try names the site (send.js).
-export const siteSays = (e, p) => !!e && e.status === 503 && (p || e.provider) === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '');
+// Whether an error on the site's road to Claude is the server's own sentence, not a busy Anthropic, which was never asked:
+// a 503 (api/lib/ledger.js: it could not read, just now, the file of limits or what was used this month), or a 429 of the
+// site's own limit of messages a minute (api/lib/claude-route.js). explain() names the site, and so does the wait before
+// the next try (send.js).
+export const siteSays = (e, p) => !!e && (p || e.provider) === 'anthropic' && (e.status === 503 && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '')
+  || e.status === 429 && /^Too many requests to Claude through this site in a minute\./.test(e.message || ''));
 // What Anthropic said to the key of this site, for someone without a key of their own (core/claude-route.js: a call
 // without one goes by the site's road): the site's key was refused, is over its limit at Anthropic, or is not offered the
 // model. Only an answer of Anthropic itself, which names its type; what the site's road says of its own (a guard of the
@@ -153,6 +155,8 @@ export function explain(e, p) {
   }
   // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
   if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
+  // The site's own limit of messages a minute, once its waits are over: the site's, not Anthropic's; Retry is all there is.
+  if (e.status === 429 && siteSays(e, p)) return 'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.';
   const site = siteKeySays(e, p); if (site) return site;
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;

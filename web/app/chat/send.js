@@ -492,9 +492,11 @@ export async function runAssistant(chat, opts = {}) {
           if (wait == null) throw e;
           back();
           // The site's own 503 (it could not read its file of limits or the month's use just now, chat/api.js siteSays)
-          // names the site and what it could not read: Anthropic was never asked.
+          // names the site and what it could not read, and its own 429 its limit of messages a minute: Anthropic was
+          // never asked.
           const own = siteSays(e, prov), secs = secsOf(wait), n = busy + 2;
-          const st = step(own ? { t: 'route', label: 'This site is trying again', reason: `${e.message.replace(/ Try again in a moment\.$/, '')} Waiting ${secs} s, attempt ${n} of 4` }
+          const why = own && (e.status === 429 ? 'This site lets only so many messages to Claude through in a minute.' : e.message.replace(/ Try again in a moment\.$/, ''));
+          const st = step(own ? { t: 'route', label: 'This site is trying again', reason: `${why} Waiting ${secs} s, attempt ${n} of 4` }
             : { t: 'route', label: 'The service is busy, trying again', reason: `${PROVIDERS[prov].name} answered ${e.status}; waiting ${secs} s, attempt ${n} of 4` });
           await pause(wait, controller.signal);
           st.done = true; queue(); busy++;

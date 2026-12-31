@@ -126,8 +126,9 @@ test('the limit of SITE_ANTHROPIC_PER_MINUTE counts messages: the lists of model
   assert.equal(await footer(ui), 'Anthropic included');
   await ui.say('say: One more.');
   // Since SEND a 429 is waited out as its retry-after asks (60 s here, which the page still waits for) and the step says
-  // so; the site's limit holds all the same: Stop ends the wait, and the second message never reached Anthropic.
-  await ui.page.waitForFunction(() => /answered 429; waiting 60 s, attempt 2 of 4/.test(document.getElementById('thread').innerText), null, { timeout: 15000 });
+  // so, naming the site's limit (not a busy Anthropic, which was never asked); the site's limit holds all the same: Stop
+  // ends the wait, and the second message never reached Anthropic.
+  await ui.page.waitForFunction(() => /This site lets only so many messages to Claude through in a minute\. Waiting 60 s, attempt 2 of 4/.test(document.getElementById('thread').innerText), null, { timeout: 15000 });
   await ui.page.click('#send');
   await ui.reply(/You stopped this reply\./, 5000);
   assert.deepEqual(anthropic.requests.filter(x => x.stream).map(x => x.said), ['say: The one message of this minute.'], 'the second message did not reach Anthropic');

@@ -167,3 +167,33 @@ test('a site key that Anthropic refuses says so and offers a key of one\'s own; 
   assert.deepEqual(ui.errors.filter(e => !/status of (401|403|404|429)/.test(e)), []);
 });
 
+// The site lets only so many messages to Claude through in a minute (SITE_ANTHROPIC_PER_MINUTE, api/lib/claude-route.js).
+// The wait before the next try names the site, not a busy Anthropic that was never asked; once no wait is left, the
+// error says it was the site's limit, with Retry alone.
+test('the site\'s limit of messages a minute: the wait and the error name the site, not Anthropic', async () => {
+  const { ui, anthropic } = await visit('20', { SITE_ANTHROPIC_PER_MINUTE: '2' });
+  await ui.sl(() => { window.__sl.S.autoTitle = false; window.__sl.saveSettings(); });
+  await ui.say('say: one'); await ui.reply(/one/);
+  await ui.say('say: two'); await ui.reply(/two/);
+  await ui.say('say: three');
+  const at = () => ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => [st.label, st.reason]); });
+  try {
+    await ui.page.waitForFunction(() => document.getElementById('thread').innerText.includes('This site is trying again'), null, { timeout: 15000 });
+    assert.deepEqual(await at(), [['This site is trying again', 'This site lets only so many messages to Claude through in a minute. Waiting 60 s, attempt 2 of 4']]);
+    assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /busy|Anthropic answered/);
+  } finally {
+    if (await ui.page.getAttribute('#send', 'aria-label') === 'Stop reply') await ui.page.click('#send');
+  }
+  await ui.reply(/You stopped this reply\./, 5000);
+  // No wait left: the error stands at once.
+  await ui.sl(() => { window.__sl.PATIENCE.busy = []; });
+  try {
+    await ui.say('say: four'); await ui.reply();
+    const last = ui.page.locator('.msg-assistant').last();
+    assert.equal(await last.locator('.msg-error').innerText(), 'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.');
+    assert.equal(await last.locator('.msg-error-box').count(), 0, 'no button next to the note');
+    assert.deepEqual((await last.getByRole('button').allInnerTexts()).map(s => s.trim()).filter(Boolean), ['Retry']);
+  } finally { await ui.sl(() => { window.__sl.PATIENCE.busy = [2000, 6000, 15000]; }); }
+  assert.deepEqual(anthropic.requests.filter(x => x.stream).map(x => x.said), ['say: one', 'say: two'], 'the messages over the limit never reached Anthropic');
+  assert.deepEqual(ui.errors.filter(e => !/status of 429/.test(e)), []);
+});

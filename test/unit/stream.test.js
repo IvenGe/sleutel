@@ -238,3 +238,17 @@ test('an answer of Anthropic to the key of this site says it was the site\'s key
   assert.equal(explain(other, 'openai'), 'The OpenAI key was rejected. Check the key in Settings.');
 });
 
+// The site's own limit of messages to Claude a minute (api/lib/claude-route.js): after its waits the error names the
+// site, with Retry alone; its wait names the site too (chat/send.js), as siteSays tells.
+test('the site\'s limit of messages a minute says it is the site\'s, with Retry alone', async () => {
+  const { apiError, explain, errorKindOf, siteSays } = await loadApi(), { busyOf } = await load();
+  const e = await apiError(answerOf(429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.', { 'retry-after': '60' }), 'anthropic');
+  assert.deepEqual([siteSays(e, 'anthropic'), busyOf(e), e.retryAfter], [true, true, 60]);
+  assert.equal(explain(e, 'anthropic'), 'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.');
+  assert.equal(errorKindOf(explain(e, 'anthropic')), '');
+  // Anthropic's own 429 and the site's other ones are not the site's minute.
+  assert.equal(siteSays(await apiError(answerOf(429, 'rate_limit_error', 'Slow down.'), 'anthropic'), 'anthropic'), false);
+  assert.equal(siteSays(await apiError(answerOf(429, 'rate_limit_error', 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.'), 'anthropic'), 'anthropic'), false);
+  assert.equal(siteSays(Object.assign(new Error('Too many requests to Claude through this site in a minute. Wait a moment, then try again.'), { status: 429 }), 'openai'), false);
+});
+
