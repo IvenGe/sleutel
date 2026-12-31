@@ -129,9 +129,11 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
 
 // A request that never got to the runner, by the code Node gives its failure (fetch puts it on its cause): the connection
 // was refused, there is no such host (the runner's container is not there) or no route to it, or it could not be made in
-// time. Every other failure of a request that went may have reached it.
+// time; or fetch would not use its port at all (a runner address on one of fetch's bad ports, such as 6000: its cause
+// says 'bad port' and has no code). Every other failure of a request that went may have reached it.
 const NEVER_THERE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
-const neverThere = e => !!e && (NEVER_THERE.has(e.cause && e.cause.code) || NEVER_THERE.has(e.code));
+const neverThere = e => !!e && (NEVER_THERE.has(e.cause && e.cause.code) || NEVER_THERE.has(e.code)
+  || (e.name === 'TypeError' && !!e.cause && e.cause.message === 'bad port'));
 
 // A file of the sandbox can be 50 MB (runner/lib/files.js) and several can be fetched at once, so it goes to the caller
 // piece by piece as the runner sends it: the API never holds it whole. A caller that reads slowly holds the runner back
