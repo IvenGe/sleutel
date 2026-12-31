@@ -11,21 +11,34 @@ const path = require('path');
 // their chats encrypted? Gives the fields of the line, or null when there is nothing to write down.
 // The three errors of a run that the API writes itself (sandbox.js): a command given up, one without an answer in time,
 // and one whose runner stopped answering after it took it. They hold nothing of the command, so a private chat's run keeps
-// them; any other error text can quote the command.
+// them, and so does a run while encryption is on; any other error text can quote the command.
 const OWN_ERROR = /^(cancelled before it ended|no answer within \d+ seconds; it may have run in part|no answer from the sandbox; it may have run in part)$/;
+// What an error of a hidden run says (a private chat's, or one while encryption is on): one of those texts, or only its status.
+const hiddenError = (status, error) => (OWN_ERROR.test(String(error)) ? error : `failed (status ${status})`);
+// The error texts of a line that say nothing of the run: the API's own, a status, the exit code of a failed setup.
+const BARE_ERROR = /^(failed \(status \d+\)|setup failed with exit code -?\d+)$/;
+// A line as the log keeps it while encryption is on, also one written before it was turned on: without the command and the
+// hosts it was refused, and with an error that says nothing but that it failed. The lines of paired devices hold no error
+// and no refused hosts (their reason is a code word): of them only the command goes, as it always did.
+function bare({ cmd, blocked, ...e }) {
+  if (typeof e.error === 'string' && !OWN_ERROR.test(e.error) && !BARE_ERROR.test(e.error)) e.error = 'failed';
+  else if (e.error !== undefined && typeof e.error !== 'string') e.error = 'failed';
+  return e;
+}
 const ENTRIES = {
   stop: fwd => ({ box: fwd.box, env: fwd.env, wipe: fwd.wipe || undefined }),
   // A private chat (fwd.private, sandbox.js) leaves nothing of itself here: its runs are written with chat 'private',
   // without the command, the hosts the network list refused it and the runner's error text, as its device jobs are
-  // (paired below). When, where and how it ended stay: the box is a hash of account, environment and chat.
+  // (paired below). When, where and how it ended stay: the box is a hash of account, environment and chat. While
+  // encryption is on (locked), a run leaves out the same, but keeps its chat: an id, nothing of what was said.
   run(fwd, status, buf, locked) {
     let j = {}; try { j = JSON.parse(buf.toString('utf8')); } catch {}
     if (j.resend || j.ask || j.setup === 'running' || j.setup === 'ready') return null;  // the command did not run yet
-    const own = !!fwd.private;
-    const e = { chat: own ? 'private' : fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: own || locked() ? undefined : fwd.command.slice(0, 2000) };
-    if (status !== 200) e.error = !own ? String(j.error || status).slice(0, 300) : OWN_ERROR.test(String(j.error)) ? j.error : `failed (status ${status})`;
+    const own = !!fwd.private, hidden = own || locked();
+    const e = { chat: own ? 'private' : fwd.session, env: j.env || (fwd.env && typeof fwd.env.id === 'string' ? fwd.env.id.slice(0, 40) : 'default'), box: j.box, cmd: hidden ? undefined : fwd.command.slice(0, 2000) };
+    if (status !== 200) e.error = !hidden ? String(j.error || status).slice(0, 300) : hiddenError(status, j.error);
     else if (j.setup === 'failed') e.error = 'setup failed with exit code ' + j.code;
-    else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: own ? undefined : j.blocked, killed: (j.disk && j.disk.killed) || undefined });
+    else Object.assign(e, { exit: j.exit, ms: j.ms, timedOut: j.timedOut || undefined, blocked: hidden ? undefined : j.blocked, killed: (j.disk && j.disk.killed) || undefined });
     return e;
   },
   // Paired devices (paired.js): a line for each job when it ended, and for pairing, confirming, cancelling, renaming,
@@ -92,15 +105,17 @@ module.exports = function createAudit({ settingsOf, now, log }) {
   function read(dir) {
     try { return linesOf(fs.readFileSync(auditFile(dir), 'utf8')).slice(-300).map(entryOf).filter(Boolean).reverse(); } catch { return []; }
   }
-  // Takes the commands out of what the log holds; everything else stays. For when encryption is on: what was written
-  // down before must not stay readable on the server. A line that cannot be read goes as a whole, because it may
-  // hold part of a command. A log without commands is left as it is.
+  // Takes out of what the log holds the commands, the hosts they were refused and the error texts that are not the
+  // API's own (they become 'failed'); everything else stays. For when encryption is on: what was written down before
+  // must not stay readable on the server. A line that cannot be read goes as a whole, because it may hold part of a
+  // command. A log that holds none of these is left as it is, and so is one in which nothing changes.
   function forgetCommands(dir) {
     try {
       const f = auditFile(dir); let text; try { text = fs.readFileSync(f, 'utf8'); } catch { return; }      // no log, nothing to take out
-      if (!text.includes('"cmd"')) return;
-      const kept = linesOf(text).map(entryOf).filter(Boolean).map(({ cmd, ...e }) => JSON.stringify(e) + '\n');
-      fs.writeFileSync(f + '.tmp', kept.join(''), { mode: 0o600 }); fs.renameSync(f + '.tmp', f);      // in one step: never half a log
+      if (!/"(cmd|blocked|error)"/.test(text)) return;
+      const kept = linesOf(text).map(entryOf).filter(Boolean).map(e => JSON.stringify(bare(e)) + '\n').join('');
+      if (kept === text) return;
+      fs.writeFileSync(f + '.tmp', kept, { mode: 0o600 }); fs.renameSync(f + '.tmp', f);      // in one step: never half a log
     } catch (err) { log('sandbox log', err.message); }
   }
   // Told of every save of the settings (see storage.js). Settings with a lock in them mean that encryption is on.
@@ -109,10 +124,10 @@ module.exports = function createAudit({ settingsOf, now, log }) {
   const routes = [
     ['GET', '/sandbox/audit', ({ account: a, reply }) => {
       const text = !locked(a.dir);
-      // With encryption on no command is shown, whatever the file holds: also a log from before the server took
-      // the commands out by itself is put right here.
+      // With encryption on no command, refused host or error text of the runner is shown, whatever the file holds: also
+      // a log from before the server took them out by itself is put right here.
       if (!text) forgetCommands(a.dir);
-      return reply(200, { entries: text ? read(a.dir) : read(a.dir).map(({ cmd, ...e }) => e), text });
+      return reply(200, { entries: text ? read(a.dir) : read(a.dir).map(bare), text });
     }],
     ['DELETE', '/sandbox/audit', ({ account: a, reply }) => { try { fs.unlinkSync(auditFile(a.dir)); } catch {} return reply(200, { ok: true }); }],
   ];

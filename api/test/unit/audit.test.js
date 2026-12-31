@@ -111,6 +111,7 @@ test('nothing is kept per user between two commands', t => {
   assert.deepEqual(lines().map(l => l.cmd), ['ls -la', undefined, 'ls -la']);
 });
 
+// Since IMPROVE2 the error text of the runner goes too (it can quote the command): it becomes 'failed' (below).
 test('when the settings are saved with encryption on, the commands that are in the log go and everything else stays', t => {
   const { dir, audit, lines, file, logged } = setup(t);
   audit.record(dir, 'run', run({ command: 'cat secret.txt' }), 200, answer({ box: 'box-1', exit: 0, ms: 7 }));
@@ -123,7 +124,7 @@ test('when the settings are saved with encryption on, the commands that are in t
   const text = fs.readFileSync(file, 'utf8');
   assert.ok(!/secret|echo half/.test(text), text);
   assert.deepEqual(lines(), [{ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', box: 'box-1', exit: 0, ms: 7 }, { t: 1700000000000, what: 'stop', box: 'box-1' },
-    { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', error: 'No such environment.' }]);
+    { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', error: 'failed' }]);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']); assert.deepEqual(logged, []);
   audit.record(dir, 'stop', { box: 'box-2' }, 200, answer({}));     // and the log goes on after it
   assert.equal(lines().length, 4);
@@ -286,4 +287,71 @@ test('a private run that lost its answer keeps the words that it may have run, a
       { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', ...(lock ? {} : { cmd: 'ls -la' }), error: 'no answer from the sandbox; it may have run in part' }], lock ? 'with encryption on' : 'with encryption off');
     assert.ok(!/diary/.test(fs.readFileSync(file, 'utf8')), 'nothing of the private command is in the file');
   }
+});
+
+// With encryption on, the server keeps nothing readable of a chat (README): a line of a locked account names neither the
+// command, nor the hosts the network list refused it (a host can say what the command was about), nor what the runner
+// said went wrong (it can quote a path or the command); it says that it failed and with which status, as a private chat's
+// line does. Its chat stays (an id, nothing of what was said), and so do the API's own texts, which hold nothing of the run.
+test('with encryption on, a run keeps neither the hosts it was refused nor the error text of the runner', t => {
+  const { dir, audit, settings, lines, file } = setup(t);
+  settings.lock = { salt: 'x' };
+  const fwd = run({ command: 'curl https://clinic.example.test/report' });
+  audit.record(dir, 'run', fwd, 200, answer({ box: 'box-1', exit: 6, ms: 40, blocked: ['clinic.example.test:443'] }));
+  audit.record(dir, 'run', fwd, 400, answer({ error: 'The sandbox could not run this: cannot write /workspace/data/report.pdf' }));
+  audit.record(dir, 'run', fwd, 500, Buffer.from('<html>curl https://clinic.example.test/report</html>'));
+  audit.record(dir, 'run', fwd, 504, answer({ error: 'no answer within 110 seconds; it may have run in part' }));
+  audit.record(dir, 'run', fwd, 200, answer({ box: 'box-1', setup: 'failed', code: 3 }));
+  const of = more => ({ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', ...more });
+  assert.deepEqual(lines(), [of({ box: 'box-1', exit: 6, ms: 40 }), of({ error: 'failed (status 400)' }), of({ error: 'failed (status 500)' }),
+    of({ error: 'no answer within 110 seconds; it may have run in part' }), of({ box: 'box-1', error: 'setup failed with exit code 3' })]);
+  assert.ok(!/clinic|report/.test(fs.readFileSync(file, 'utf8')), 'nothing of what the command did is in the file');
+});
+
+test('with encryption off, a run keeps the hosts it was refused and the error text of the runner, as before', t => {
+  const { dir, audit, lines } = setup(t);
+  audit.record(dir, 'run', run(), 200, answer({ box: 'box-1', exit: 6, blocked: ['clinic.example.test:443'] }));
+  audit.record(dir, 'run', run(), 400, answer({ error: 'The sandbox could not run this: cannot write /workspace/data/report.pdf' }));
+  assert.deepEqual(lines().map(l => [l.cmd, l.blocked, l.error]), [['ls -la', ['clinic.example.test:443'], undefined], ['ls -la', undefined, 'The sandbox could not run this: cannot write /workspace/data/report.pdf']]);
+});
+
+// The lines written before encryption was turned on: when the lock is saved, the commands go (as before), and so do the
+// hosts that were refused and every error text that is not the API's own; such a text becomes 'failed'. What says nothing
+// of the run stays: the API's own texts, 'failed (status N)' and 'setup failed with exit code N'. The lines of paired
+// devices are as they were but for their command (their reason is a code word).
+test('when the lock is saved, the older lines lose their commands, the hosts they were refused and the error texts of the runner', t => {
+  const { dir, audit, file, lines, logged } = setup(t);
+  audit.record(dir, 'run', run({ command: 'curl https://clinic.example.test/a' }), 200, answer({ box: 'box-1', exit: 6, blocked: ['clinic.example.test:443'] }));
+  audit.record(dir, 'run', run(), 400, answer({ error: 'The sandbox could not run this: cannot write /workspace/data/report.pdf' }));
+  audit.record(dir, 'run', run(), 500, Buffer.from('not json'));
+  audit.record(dir, 'run', run(), 504, answer({ error: 'no answer within 110 seconds; it may have run in part' }));
+  audit.record(dir, 'run', run(), 200, answer({ setup: 'failed', code: 2 }));
+  audit.record(dir, 'run', run({ private: true }), 400, answer({ error: 'anything' }));
+  audit.record(dir, 'paired', { dev: 'dev-1', name: 'Laptop', chat: 'chat-1', act: { do: 'run', command: 'ls ~/clinic' }, result: { status: 'refused', reason: 'denied' } }, 200, answer({}));
+  audit.record(dir, 'stop', { box: 'box-1' }, 200, answer({}));
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' } });
+  const of = more => ({ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', ...more });
+  assert.deepEqual(lines(), [of({ box: 'box-1', exit: 6 }), of({ error: 'failed' }), of({ error: 'failed' }), of({ error: 'no answer within 110 seconds; it may have run in part' }),
+    of({ error: 'setup failed with exit code 2' }), of({ chat: 'private', error: 'failed (status 400)' }),
+    { t: 1700000000000, what: 'paired', dev: 'dev-1', name: 'Laptop', chat: 'chat-1', do: 'run', status: 'refused', reason: 'denied' }, { t: 1700000000000, what: 'stop', box: 'box-1' }]);
+  assert.ok(!/clinic|report|not json/.test(fs.readFileSync(file, 'utf8')));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600); assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']); assert.deepEqual(logged, []);
+  const before = fs.statSync(file);
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' } });            // nothing left to take out: the file is not written again
+  assert.equal(fs.statSync(file).ino, before.ino);
+});
+
+test('GET /sandbox/audit with encryption on shows no refused host and no error text of the runner, also when the file cannot be put right', async t => {
+  const { dir, audit, settings, file } = setup(t);
+  audit.record(dir, 'run', run(), 200, answer({ box: 'box-1', exit: 6, blocked: ['clinic.example.test:443'] }));
+  audit.record(dir, 'run', run(), 400, answer({ error: 'cannot write /workspace/data/report.pdf' }));
+  settings.lock = { salt: 'x' };                                     // switched on while an older server ran
+  const of = more => ({ t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', ...more });
+  let r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
+  assert.deepEqual(r.body, { entries: [of({ error: 'failed' }), of({ box: 'box-1', exit: 6 })], text: false });
+  assert.ok(!/clinic|report/.test(fs.readFileSync(file, 'utf8')));
+  fs.mkdirSync(file + '.tmp');                                       // the file cannot be put right now
+  fs.appendFileSync(file, JSON.stringify({ t: 5, what: 'run', cmd: 'ls', blocked: ['clinic.example.test:443'], error: 'cannot write /workspace/x' }) + '\n');
+  r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
+  assert.deepEqual(r.body.entries[0], { t: 5, what: 'run', error: 'failed' });
 });
