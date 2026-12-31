@@ -1576,3 +1576,6 @@ Wed Dec 30 10:55:36 UTC 2026
 - IMPROVE-1 part 1 STARTED: wf_5154016f-1a1 (task wmlvju3ty), plan pkg-args/improve1b.plan.json (= improve1 + alreadyDone hotfix), step share-and-sandbox, lens server-and-privacy, base bda04cf, worktree pkg/improve1-1 (branch pkg-improve1-1), baseline pkg-args/baseline-bda0.txt. Next parts each from main after the previous merge: improve1-2 device-stop-and-skip, -3 chat-error-words, -4 sync-restore-keys, -5 phones-and-fold.
 - Running together: P6 (wf_ce382c8f-9fe, in lenses) and IMPROVE-1 part 1.
 Thu Dec 31 02:38:00 UTC 2026
+- IMPROVE-1 part 1 DONE (wf_5154016f-1a1): pkg-improve1-1 at 1afdc05 (6 commits), recheck closed all; 2 nits cured in merge/improve1-1 test-first (be6ca7d: shares queueFrom 1 MiB; sbxCall NEVER_REACHED 521/523/525/526). Full check with ui running: check-logs/merge-improve1-1.log (task bdhwx0nwk). Then: privacy scan bda04cf..be6ca7d, ff main, push, remove merge tree.
+- Open backlog item from part 1: one view of the largest share copy peaks ~515 MiB (stream the page or cap the copy size).
+- IMPROVE-1 part 2 STARTED from be6ca7d (before main moved, to save time): wf_694b0c73-9b2 (task wxccixkcy), step device-stop-and-skip, lenses person,server-and-privacy, worktree pkg/improve1-2, baseline pkg-args/baseline-be6c.txt, earlier pkg-args/improve1-2.earlier.json.
