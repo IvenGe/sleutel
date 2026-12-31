@@ -78,6 +78,9 @@ var batchWords = map[string]string{
 	"takeover":    "you took over the mouse or keyboard",
 	"locked":      "the screen is locked",
 	"not-in-apps": "that app is not among the allowed ones",
+	// Windows (§2.7): UIPI drops input to such a window without a word, and the secure desktop takes none at all.
+	"elevated":       "that window runs as administrator",
+	"secure-desktop": "Windows shows its secure desktop (a security prompt or the sign-in screen)",
 }
 
 // EscapedText is said when a program that a command started ended that command's sentinel (§2.8).
