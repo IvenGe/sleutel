@@ -230,14 +230,16 @@ function stepRefusal(s, step, k, ctx) {
   // Its words are those of a command; here they are about actions on the screen.
   return { label: no.label.replace(/^Command (?:failed|not run) on/, 'Not done on'), line: no.error, text: no.text.replace(/\bthis command\b/g, 'these actions'), ...(s.words ? { words: true } : {}) };
 }
-// A step that a pause, or its kind turned Off, on the device stopped while it ran (stopped, with reason paused or off):
-// it may have done part of its work (a type step part of its text), so it was stopped, not "not done". Off names the
-// kind of the step, as the device stops a step for Off only when its own kind was turned off.
+// A step that a pause, or its kind turned Off, on the device stopped (stopped, with reason paused or off): it may have
+// done part of its work (a type step part of its text), so it was stopped, not "not done"; or none, as the device says
+// stopped also of a step whose question was still open, or that had not begun. Its text says both, and what the user
+// can do there. Off names the kind of the step, as the device stops a step for Off only when its own kind was turned off.
 function stoppedThere(s, step, { name, shown }) {
   const [kind, Kind] = ACTED[step.kind === 'screen' ? 'screen' : 'input'];
-  const [what, line] = s.reason === 'paused' ? ['Sleutel was paused', 'Sleutel was paused there'] : [`${kind} was turned off`, `${Kind} was turned off there`];
+  const [what, line, then] = s.reason === 'paused' ? ['Sleutel was paused', 'Sleutel was paused there', 'Tell the user; they can resume it there.']
+    : [`${kind} was turned off`, `${Kind} was turned off there`, 'Only the user can turn it on, on the device itself.'];
   return { label: `Stopped on “${shown}”`, line: `${line} before the action ended`,
-    text: `Stopped on “${name}”: ${what} on that computer before the action ended; part of it may have been done. Tell the user.` };
+    text: `Stopped on “${name}”: ${what} on that computer before the action ended; it may not have been done at all, or only in part. ${then}` };
 }
 const pictureOf = i => (i && typeof i === 'object' && typeof i.data === 'string' && i.data && Number.isInteger(i.w) && Number.isInteger(i.h) ? { type: i.type, data: i.data, w: i.w, h: i.h } : null);
 const at2 = p => `${p[0]}, ${p[1]}`;

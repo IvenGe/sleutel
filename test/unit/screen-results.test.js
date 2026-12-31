@@ -228,25 +228,35 @@ test('a step the device stopped while it ran is marked stopped; a take-over and 
 
 // A pause, or the step's kind turned Off, on the device while a step ran stops it there (PROTOCOL.md: stopped, with
 // reason paused or off): it may have done part of it (a type step part of its text), so its text says it was stopped,
-// never that it was not done. A step that never started (refused at its turn, a job stopped before any step, an answer
-// that ends before it) keeps the texts of a pause and of Off.
+// never that it was not done. The device says the same of a step whose question was still open, or that had not begun
+// when the pause came between two steps, so the text says it may not have been done at all, and what the user can do.
+// A step that has no stopped entry (refused at its turn, a job stopped before any step, an answer that ends before it)
+// keeps the texts of a pause and of Off.
 test('a step that a pause or Off on the device stopped while it ran says it was stopped; one that never started keeps its text', async () => {
   const { screenOutcomes } = await run();
   const steps = [click(10, 20), typed('hello world'), shot];
   const paused = screenOutcomes(steps, { status: 'stopped', decision: null, reason: 'paused', steps: [{ status: 'done' }, { status: 'stopped', reason: 'paused' }] }, CTX);
-  assert.deepStrictEqual(paused[1], { text: 'Stopped on “Laptop”: Sleutel was paused on that computer before the action ended; part of it may have been done. Tell the user.',
+  assert.deepStrictEqual(paused[1], { text: 'Stopped on “Laptop”: Sleutel was paused on that computer before the action ended; it may not have been done at all, or only in part. Tell the user; they can resume it there.',
     error: true, picture: null, label: 'Stopped on “Laptop”', line: 'Sleutel was paused there before the action ended', stopped: true });
   assert.deepStrictEqual([paused[0].text, paused[2].text], ['Done.', 'Not done: an earlier action in this turn failed or was not allowed.']);
   // Off names the kind of the step that met it: the mouse and keyboard for a type step, the screen for a screenshot.
   const [, off] = screenOutcomes(steps, { status: 'stopped', decision: null, reason: 'off', steps: [{ status: 'done' }, { status: 'stopped', reason: 'off' }] }, CTX);
-  assert.deepStrictEqual(off, { text: 'Stopped on “Laptop”: using the mouse and keyboard was turned off on that computer before the action ended; part of it may have been done. Tell the user.',
+  assert.deepStrictEqual(off, { text: 'Stopped on “Laptop”: using the mouse and keyboard was turned off on that computer before the action ended; it may not have been done at all, or only in part. Only the user can turn it on, on the device itself.',
     error: true, picture: null, label: 'Stopped on “Laptop”', line: 'Using the mouse and keyboard was turned off there before the action ended', stopped: true });
   const [seeing] = screenOutcomes([shot], { status: 'stopped', reason: 'off', steps: [{ status: 'stopped', reason: 'off' }] }, CTX);
   assert.deepStrictEqual([seeing.line, seeing.text], ['Seeing the screen was turned off there before the action ended',
-    'Stopped on “Laptop”: seeing the screen was turned off on that computer before the action ended; part of it may have been done. Tell the user.']);
+    'Stopped on “Laptop”: seeing the screen was turned off on that computer before the action ended; it may not have been done at all, or only in part. Only the user can turn it on, on the device itself.']);
   // Under the mask the model knows the device by its placeholder; the step says its name.
   const [masked] = screenOutcomes([typed('x')], { status: 'stopped', reason: 'paused', steps: [{ status: 'stopped', reason: 'paused' }] }, { ...CTX, name: '⟦NAME-1⟧' });
-  assert.deepStrictEqual([masked.label, masked.text], ['Stopped on “Laptop”', 'Stopped on “⟦NAME-1⟧”: Sleutel was paused on that computer before the action ended; part of it may have been done. Tell the user.']);
+  assert.deepStrictEqual([masked.label, masked.text], ['Stopped on “Laptop”', 'Stopped on “⟦NAME-1⟧”: Sleutel was paused on that computer before the action ended; it may not have been done at all, or only in part. Tell the user; they can resume it there.']);
+  // The question was still open (the Linux client: stop_test.go TestAPauseOrOffWhileTheBatchAsksClosesTheQuestionAndSaysWhy):
+  // nothing of the step was done, and the text says that may be so.
+  for (const [reason, then] of [['paused', 'Tell the user; they can resume it there.'], ['off', 'Only the user can turn it on, on the device itself.']]) {
+    const [asking] = screenOutcomes([typed('hi')], { status: 'stopped', decision: null, reason, steps: [{ status: 'stopped', reason }] }, CTX);
+    assert.match(asking.text, /; it may not have been done at all, or only in part\. /, `${reason} while the question is open`);
+    assert.ok(asking.text.endsWith(then), asking.text);
+    assert.strictEqual(asking.label, 'Stopped on “Laptop”');
+  }
   // Never started: the texts of a pause and of Off stay, and the step is not marked stopped.
   const NOT = {
     paused: ['Paused on “Laptop”', 'Sleutel is paused on that device', 'Not done: Sleutel is paused on the device “Laptop”. Tell the user; they can resume it there.'],
