@@ -18,16 +18,18 @@ const have = cmd => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status =
 const skip = spawnSync(GO, ['version']).status !== 0 ? 'no Go toolchain here' : !have('zip') ? 'no zip here' : false;
 const env = { ...process.env, GO, GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOFLAGS: '-mod=readonly' };
 
+// Two builds of one commit, under the umask most computers give their users (022) and the one Ubuntu gives its ordinary
+// users (002): the files a build writes take their modes from it, and the archives hold those modes.
 let built;
 function builds() {
   if (built) return built;
-  const outs = [1, 2].map(n => fs.mkdtempSync(path.join(os.tmpdir(), `slt-release-${n}-`)));
-  for (const OUT of outs) {
-    const r = spawnSync('sh', [path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT }, encoding: 'utf8' });
-    assert.equal(r.status, 0, `build.sh failed:\n${r.stdout}\n${r.stderr}`);
+  const outs = [['022', 1], ['002', 2]].map(([umask, n]) => [umask, fs.mkdtempSync(path.join(os.tmpdir(), `slt-release-${n}-`))]);
+  for (const [umask, OUT] of outs) {
+    const r = spawnSync('sh', ['-c', `umask ${umask}; exec sh "$0"`, path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT }, encoding: 'utf8' });
+    assert.equal(r.status, 0, `build.sh under umask ${umask} failed:\n${r.stdout}\n${r.stderr}`);
   }
-  built = outs;
-  return outs;
+  built = outs.map(([, OUT]) => OUT);
+  return built;
 }
 
 // The entries of a zip, read from its central directory.
@@ -71,12 +73,19 @@ function pe(b) {
 const commitTime = () => Number(spawnSync('git', ['-C', CLIENTS, 'log', '-1', '--format=%ct'], { encoding: 'utf8' }).stdout.trim());
 const dos = s => { const d = new Date(s * 1000); return { date: ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate(), time: (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1) }; };
 
-test('build.sh makes the release files of every system, and two builds of one commit are the same bytes', { skip, timeout: 1800000 }, () => {
+test('build.sh makes the release files of every system, and two builds of one commit are the same bytes, whatever the umask of who builds', { skip, timeout: 1800000 }, () => {
   const [a, b] = builds();
   const names = fs.readdirSync(a).sort();
   assert.deepEqual(names, ['sleutel-client-linux-amd64.tar.gz', 'sleutel-client-linux-arm64.tar.gz', 'sleutel-client-windows-amd64.zip', 'sleutel-client-windows-arm64.zip', 'sleutel-sign']);
   assert.deepEqual(fs.readdirSync(b).sort(), names);
-  for (const n of names) assert.ok(fs.readFileSync(path.join(a, n)).equals(fs.readFileSync(path.join(b, n))), `${n} differs between two builds of one commit`);
+  for (const n of names) assert.ok(fs.readFileSync(path.join(a, n)).equals(fs.readFileSync(path.join(b, n))), `${n} differs between two builds of one commit (umask 022 and 002)`);
+  // The program and its folder are rwxr-xr-x in the Linux archive, and the program in the Windows zip.
+  const tv = spawnSync('tar', ['tvzf', path.join(b, 'sleutel-client-linux-amd64.tar.gz')], { encoding: 'utf8' }).stdout.trim().split('\n').map(l => l.split(/\s+/)[0]);
+  assert.deepEqual(tv, ['drwxr-xr-x', '-rwxr-xr-x']);
+  const zipped = fs.readFileSync(path.join(b, 'sleutel-client-windows-amd64.zip'));
+  let c = zipped.length - 22;
+  while (zipped.readUInt32LE(c) !== 0x06054b50) c--;
+  assert.equal((zipped.readUInt32LE(zipped.readUInt32LE(c + 16) + 38) >>> 16) & 0o777, 0o755, 'sleutel-client.exe is rwxr-xr-x in the zip');
 });
 
 // A zip holds a time in whole two seconds. A commit made at an odd second is written as the even second before it, not

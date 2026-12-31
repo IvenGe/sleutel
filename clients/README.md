@@ -402,8 +402,8 @@ does, after the client's own window asked.
 
 `clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz`,
 `sleutel-client-windows-amd64.zip`, `sleutel-client-windows-arm64.zip` and `sleutel-sign` in `clients/dist`, the same
-bytes every time from the same commit (no cgo, `-trimpath`, `-buildvcs=false`, fixed `-ldflags`, archives with the
-commit's time). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else. For Windows it writes the program's
+bytes every time from the same commit, whatever the umask of who builds (no cgo, `-trimpath`, `-buildvcs=false`, fixed
+`-ldflags`, archives with the commit's time and the modes `0755`). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else. For Windows it writes the program's
 resources (manifest, version information, icon) with the repository's own `tools/winres` into a copy of the source,
 and links a program of the Windows desktop (`-H windowsgui`). It stops when a release binary holds the test hook:
 `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has

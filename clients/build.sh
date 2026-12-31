@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Sleutel client for Linux and Windows (amd64 and arm64) and sleutel-sign, the same bytes every time from the
-# same commit: no cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time
-# (SOURCE_DATE_EPOCH) and no owners: a .tar.gz for Linux, a .zip with sleutel-client.exe for Windows. The version is clients/VERSION, or the one in the code while that says none. A release binary that
+# same commit, whatever the umask of who builds: no cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with
+# the commit's time (SOURCE_DATE_EPOCH), no owners and fixed modes (0755): a .tar.gz for Linux, a .zip with
+# sleutel-client.exe for Windows. The version is clients/VERSION, or the one in the code while that says none. A release binary that
 # holds the test hook (the build tag sleutel_testhooks) stops the build.
 #
 #   clients/build.sh              into clients/dist
@@ -34,6 +35,8 @@ for arch in amd64 arm64; do
   (cd "$HERE/desktop" && GOOS=linux GOARCH=$arch "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$dir/sleutel-client" ./cmd/sleutel-client)
   # The symbols stay in (no -s), so that this check can read them.
   GO="$GO" "$HERE/check-release.sh" "$dir/sleutel-client"
+  # Go writes the program, and mkdir its folder, with 0777 less the umask; the archive holds the modes, so they are fixed.
+  chmod 0755 "$dir/sleutel-client" "$dir"
   touch -d "@$EPOCH" "$dir/sleutel-client" "$dir"
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$OUT" -cf - "sleutel-client-linux-$arch" | gzip -n -9 > "$OUT/sleutel-client-linux-$arch.tar.gz"
   rm -rf "$dir"
@@ -53,6 +56,7 @@ for arch in amd64 arm64; do
   (cd "$SRC" && "$GO" run ./tools/winres -arch "$arch" -version "$VERSION" -o "cmd/sleutel-client/rsrc_windows_$arch.syso")
   (cd "$SRC" && GOOS=windows GOARCH=$arch "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS -H windowsgui" -o "$dir/sleutel-client.exe" ./cmd/sleutel-client)
   GO="$GO" "$HERE/check-release.sh" "$dir/sleutel-client.exe"
+  chmod 0755 "$dir/sleutel-client.exe"
   touch -d "@$((EPOCH - EPOCH % 2))" "$dir/sleutel-client.exe"
   (cd "$dir" && TZ=UTC zip -q -X -D -9 "$OUT/sleutel-client-windows-$arch.zip" sleutel-client.exe)
   rm -rf "$dir"
