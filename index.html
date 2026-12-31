@@ -1713,13 +1713,18 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* The words under the name in the sidebar (ui/theme.js paintUser) go on a second line when they need it, instead of being
    cut off: "Server not answering. Changes sync later" is too long for one line at any width. */
 #userState{white-space:normal;overflow-wrap:anywhere}
-/* On a touch screen every button people tap is 40 px at least: the row under a message, the ⋯ and the name of a chat in
-   the list, the tools of a block of code and of the canvas, and the canvas's send button. With a mouse they keep their sizes. */
+/* On a touch screen every button people tap is 40 px at least: the row under a message, New chat, the + of New project
+   (without the margin that lines it up with the heading's words), the ⋯ and the name of a chat in the list, the tools of
+   a block of code, the Download of a document, the tools of the canvas, and the canvas's send button. With a mouse they
+   keep their sizes. */
 @media (pointer:coarse){
   .msg-actions .act{min-height:40px;min-width:40px;justify-content:center}
+  .nav-item{height:40px}
+  .list-head-row .icon-btn{width:40px;height:40px;margin-top:0}
   .chat-more{width:40px;height:40px}
   .chat-link{height:40px}
   .code-head .code-copy,.cv-head button{min-height:40px;min-width:40px}
+  .code-head .doc-get{min-height:40px}
   .cv-foot .send{width:40px;height:40px}
 }
 /* A title too long for the top bar is cut short with …: it never squeezes the button of the sidebar beside it. */
