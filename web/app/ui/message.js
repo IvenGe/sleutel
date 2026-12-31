@@ -60,13 +60,16 @@ function attachmentsEl(m) {
 // question of Continue (.is-step) never folds, and a reply has no bubble to fold.
 const FOLD_LINES = 12, FOLD_CHARS = 1200, FOLDED_EM = 18, opened = new Set(), folds = new WeakMap();
 const longText = t => t.length > FOLD_CHARS || t.split('\n').length > FOLD_LINES;
-// What was opened is known by the chat, the place of the message in it and a hash of its text (never by the text itself),
-// so that a newer copy of the chat, whose messages are new objects (a pull, core/sync.js), keeps it open as a redraw
-// does; a text that was edited folds again. A lock and a sign-out forget all of it, as they forget what was drawn.
+// What was opened is known by the chat, a hash of its text (never by the text itself) and how many earlier questions of
+// the chat have the same text, so that a newer copy of the chat, whose messages are new objects (a pull, core/sync.js),
+// keeps it open as a redraw does, a message deleted above it does not fold it again, and two questions with the same
+// text fold on their own; a text that was edited folds again. A lock and a sign-out forget all of it, as they forget what was drawn.
 const foldKey = (chat, i, text) => {
   let h = 2166136261;
   for (let k = 0; k < text.length; k++) h = Math.imul(h ^ text.charCodeAt(k), 16777619);
-  return `${chat.id}:${i}:${(h >>> 0).toString(36)}`;
+  let same = 0;
+  for (let k = 0; k < i; k++) { const o = chat.messages[k]; if (o && o.role === 'user' && plainText(o) === text) same++; }
+  return `${chat.id}:${same}:${(h >>> 0).toString(36)}`;
 };
 on('keys-emptied', () => opened.clear());
 on('leaving', () => opened.clear());

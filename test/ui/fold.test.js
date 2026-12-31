@@ -73,6 +73,21 @@ test('a fold that was opened stays open when the conversation is drawn anew, and
   assert.equal(await ui.sl(id => JSON.stringify(window.__sl.chats.find(c => c.id === id)).includes('fold'), id), false);
 });
 
+test('a fold that was opened stays open when a question above it is deleted, and after Undo', async () => {
+  await put([['user', 'Hello there'], ['assistant', 'Hi.'], ['user', LONG], ['assistant', 'ok']]);
+  await page.waitForSelector('#thread .bubble-more'); await frame();
+  await more(2).click();
+  assert.equal((await seen(2)).folded, false);
+  // Delete message under the first question takes it and its reply; the opened message is now the first.
+  await page.locator('#thread .msg-user').first().hover();
+  await page.locator('#thread .msg-user').first().getByRole('button', { name: 'Delete message' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#thread > .msg').length === 2); await frame();
+  assert.deepEqual([(await seen(0)).folded, (await seen(0)).more.text], [false, 'Show less']);
+  await page.getByRole('button', { name: 'Undo' }).first().click();
+  await page.waitForFunction(() => document.querySelectorAll('#thread > .msg').length === 4); await frame();
+  assert.deepEqual([(await seen(2)).folded, (await seen(2)).more.text], [false, 'Show less']);
+});
+
 // Reading in the middle of a long message of one's own that was opened, on a phone. The place of the page in the
 // conversation, and what is under the top of the view: a draw from scratch or a newer copy of the chat must not move it.
 const LETTER = Array.from({ length: 100 }, (_, i) => `line ${i + 1}: words of a long letter that the person pasted`).join('\n');
