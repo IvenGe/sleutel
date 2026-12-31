@@ -76,13 +76,41 @@ func Size(w, h int, f Fit) (int, int) {
 }
 
 // Scale draws a picture at another size (Catmull-Rom, which keeps small text readable). A picture of that size already
-// is given back as it is.
+// is given back as it is. A picture more than twice the size on both sides is halved first, as often as it is: the
+// scaler holds a buffer of the target's width times the source's height, 32 bytes a pixel, which for a screen of 4K or
+// 8K would be some hundreds of megabytes for a moment.
 func Scale(src *image.RGBA, w, h int) *image.RGBA {
 	if b := src.Bounds(); b.Dx() == w && b.Dy() == h {
 		return src
 	}
+	for b := src.Bounds(); b.Dx() > 2*w && b.Dy() > 2*h; b = src.Bounds() {
+		src = half(src)
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	return dst
+}
+
+// half is a picture at half the size, each pixel the mean of the four it covers; of an odd size, the last row or column
+// is counted twice.
+func half(src *image.RGBA) *image.RGBA {
+	b := src.Bounds()
+	w, h := (b.Dx()+1)/2, (b.Dy()+1)/2
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		y0 := b.Min.Y + 2*y
+		y1 := min(y0+1, b.Max.Y-1)
+		for x := 0; x < w; x++ {
+			x0 := b.Min.X + 2*x
+			x1 := min(x0+1, b.Max.X-1)
+			a, c := src.PixOffset(x0, y0), src.PixOffset(x1, y0)
+			e, g := src.PixOffset(x0, y1), src.PixOffset(x1, y1)
+			d := dst.PixOffset(x, y)
+			for k := 0; k < 4; k++ {
+				dst.Pix[d+k] = uint8((int(src.Pix[a+k]) + int(src.Pix[c+k]) + int(src.Pix[e+k]) + int(src.Pix[g+k]) + 2) / 4)
+			}
+		}
+	}
 	return dst
 }
 

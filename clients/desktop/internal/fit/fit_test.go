@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math/rand"
+	"runtime"
 	"testing"
 )
 
@@ -256,5 +257,34 @@ func TestAPointOfTheScreenIsThePixelOfTheShotThatShowsIt(t *testing.T) {
 	}
 	if x, y := z.Pixel(image.Pt(300, 200)); x != 400 || y != 200 {
 		t.Errorf("%d, %d", x, y)
+	}
+}
+
+// A screen of 4K or more is fitted without holding a scaler's buffer of the target's width times the screen's height
+// (32 bytes a pixel): it is halved first while it is still more than twice the target on both sides.
+func TestABigScreenIsFittedWithoutAGreatBufferAndKeepsItsColoursWhereTheyAre(t *testing.T) {
+	img := flat(3840, 2160, color.RGBA{0x10, 0x10, 0x10, 0xff})
+	for y := 200; y < 800; y++ {
+		for x := 400; x < 1200; x++ {
+			img.SetRGBA(x, y, color.RGBA{0xd0, 0x30, 0x20, 0xff})
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	out := Scale(img, 1456, 819)
+	runtime.ReadMemStats(&after)
+	if grew := (after.TotalAlloc - before.TotalAlloc) >> 20; grew > 80 {
+		t.Errorf("fitting a 4K screen took %d MB", grew)
+	}
+	if c := out.RGBAAt(303, 189); c.R != 0xd0 || c.G != 0x30 || c.B != 0x20 { // the middle of the window: 800 × 0.379, 500 × 0.379
+		t.Errorf("%v", c)
+	}
+	if c := out.RGBAAt(100, 189); c.R != 0x10 { // left of it
+		t.Errorf("%v", c)
+	}
+	// An odd size is halved with its last row and column too.
+	if h := half(flat(5, 3, color.RGBA{0x40, 0x80, 0xc0, 0xff})); h.Bounds() != image.Rect(0, 0, 3, 2) || h.RGBAAt(2, 1) != (color.RGBA{0x40, 0x80, 0xc0, 0xff}) {
+		t.Errorf("%v %v", h.Bounds(), h.RGBAAt(2, 1))
 	}
 }
