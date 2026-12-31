@@ -11,9 +11,10 @@ This folder holds:
 |---|---|
 | `VERSION` | the client version this checkout of Sleutel goes with, or `none` before the first release. Sleutel's page shows nothing of paired devices while it says `none`. |
 | `protocol/` | how a client talks to the server (`PROTOCOL.md`) and the rules every client shares, with their test cases |
-| `desktop/` | the client for Linux (Windows and macOS follow), in Go: `go test ./...` there |
+| `desktop/` | the client for Linux, Windows and macOS, in Go: `go test ./...` there |
 | `sign/` | `sleutel-sign`, which signs the manifest of a release with the release key |
-| `build.sh` | every build of the Linux client, the same bytes each time |
+| `build.sh` | every build of the desktop client, the same bytes each time |
+| `ci/` | the GitHub workflows of the Windows and macOS tests, kept here until the owner copies them into `.github/workflows/` |
 | `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
@@ -365,6 +366,106 @@ windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the ch
   screenshot shows.
 - `sleutel-client terms` in PowerShell and in cmd; **Unpair and remove…**, and the program folder gone after it.
 
+## Mac
+
+The Mac client runs on macOS 14 and later, on Apple silicon and Intel: one app, `Sleutel client.app`, whose program
+holds both. This version runs **commands**; the screen, the mouse and keyboard, the menu-bar icon and the client's own
+windows come in the next versions.
+
+**Download and start.** Download `sleutel-client-macos.zip` from the release that Settings › Computer › Paired devices
+› **Get the Sleutel client** opens, check its sum against `manifest.json`, unzip it, move `Sleutel client.app` to
+Applications, then open it.
+
+- If the build is not notarized, macOS refuses the first start. Go to System Settings › Privacy & Security and press
+  **Open Anyway**. A build signed ad hoc, or not signed at all (`clients/build.sh` without `rcodesign`), needs this;
+  a notarized one opens at once.
+- After an update of a build that is not notarized, macOS asks once whether Sleutel client may use its Keychain items,
+  and the grants of Screen Recording and Accessibility must be given again: to macOS it is a new program.
+- **Until the client has windows of its own, it asks its questions in the terminal it runs in.** Start it from
+  Terminal: `"/Applications/Sleutel client.app/Contents/MacOS/sleutel-client" run`. Opened from Finder it has no
+  terminal, so every question is answered No and the Terms page says so; grants you give on the Terms page still work.
+- When it is not paired, it opens its Terms page in your browser, which pairs too.
+
+**Commands** run as you, in zsh (`/bin/zsh`, or the shell the terms name), starting in `~/Sleutel`:
+
+- without your start-up files (`~/.zshenv`, `~/.zprofile`, `~/.zshrc`), as on Linux, so that a file one command writes
+  in your home folder is not read by the commands after it. The PATH is the one Terminal's login shells get from
+  `/etc/paths` and `/etc/paths.d`. A folder you add in `~/.zprofile` (Homebrew's `/opt/homebrew/bin`) is not on it:
+  name programs there by their whole path, or list the folder in a file of `/etc/paths.d`.
+- with their responsibility disclaimed: `Commands that Sleutel runs do not get the screen and keyboard rights you give
+  Sleutel client. When a command wants them, macOS asks you.` A command that wants your Documents folder, the screen
+  or the keyboard gets macOS's own question, naming the command. Where this Mac cannot start a command that way, the
+  Terms page says instead: `On this Mac, commands can use the screen and keyboard rights you gave Sleutel client.`
+- in a process group of their own. Stop, the time limit and the stop key end that group and every program the client
+  saw under the command (it reads the process table every second while a command runs); what still runs when the
+  command ends is counted and listed, and **End them** ends it. A program that a command starts and detaches within a
+  second can escape; the risk list asks first for the usual ways (`nohup`, `setsid`, `disown`, a line ending in `&`,
+  `launchctl`, `LaunchAgents`).
+
+**What macOS asks for**, and where you give it (for the screen and the mouse and keyboard, from the next versions; Run
+commands alone needs none of them):
+
+- **Screen & System Audio Recording**, for See the screen: System Settings › Privacy & Security › Screen & System Audio
+  Recording, turn on Sleutel client, then restart the client. macOS asks again every month.
+- **Accessibility**, for Use the mouse and keyboard: System Settings › Privacy & Security › Accessibility (on macOS
+  27.3 and later the pane may be named System & App Protection Override, and macOS may offer **Choose Apps** or **Ask
+  First**; the client respects both as they are), then restart the client.
+- `macOS asks you itself, once for each. Sleutel cannot grant these for you. macOS asks again about screen recording
+  every month.`
+
+**Keys and terms.** The device key, the key that seals the terms, and the terms themselves are items of your login
+keychain, named `Sleutel client: device-key`, `Sleutel client: terms-mac` and `Sleutel client: terms` in Keychain
+Access. Their access list names the client's program, so another program that asks for them makes macOS ask you. A
+change of the terms that the client did not make turns everything off and pauses the client, as on Linux. Where macOS
+gives the client no Keychain to use, it keeps them in files and says so.
+
+**Start at sign-in.** While **Start the client when I sign in** is on (it is, by default), the app registers itself
+with macOS (`SMAppService`), which shows **Background Items Added**; switch it off there or in System Settings ›
+General › Login Items & Extensions. Only the app in a bundle starts at sign-in: run from anywhere else, the Terms page
+says so.
+
+**Uninstall**: `sleutel-client uninstall` in Terminal (or **Unpair and remove…** on the Terms page) unpairs, removes
+the Keychain items, the log, the folders below and the start at sign-in, and resets what macOS allowed Sleutel client
+(`tccutil reset All` for its bundle id). Then check System Settings › Privacy & Security, and move the app to the
+Trash.
+
+**What the Mac client keeps:**
+
+| Where | What |
+|---|---|
+| your login keychain, service `Sleutel client` | the device key, the MAC key of the terms, and the terms, the settings and which Sleutel it is paired with, under the MAC |
+| `~/Library/Application Support/Sleutel client/` | the lock that keeps the client to one run per user, the mark of a running command, its socket; without a Keychain also the keys and `terms.json` |
+| `~/Library/Logs/Sleutel client/log.jsonl` | the local log |
+| `~/Sleutel` | the folder commands start in (they can reach everything you can, not only that folder) |
+
+**The tests that need a Mac** run on GitHub's `macos-latest` from `clients/ci/macos-tests.yml` (tag `mactest`): copy
+it once with `mkdir -p .github/workflows && cp clients/ci/macos-tests.yml .github/workflows/`. It vets every file,
+runs the pure tests and the `mactest` tests (the Keychain item of the terms, a command spawned with its
+responsibility disclaimed getting no screen picture without its own grant, Stop ending a command's children, a
+release build refusing to start as root), lays out the bundle as `clients/build.sh` does, signs it ad hoc with
+`codesign --force --deep --sign -`, checks it with `codesign --verify --deep --strict`, and starts and ends it. Here,
+every decision is tested with `go test ./...` (the start check, the places, the Keychain's items over a stand-in, the
+command line and its environment, the programs of a command in a given process table, and the same follower of a
+command's programs on real Linux processes), the Mac files are checked with `GOOS=darwin go vet ./...` and `GOOS=darwin
+go build ./...` for arm64 and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.sh` makes.
+
+**The owner's checklist on a real Mac** (macOS 14, 15 and 27.3; §8 P8):
+- The Gatekeeper path of an ad-hoc and of a notarized build: Open Anyway for the first, none for the second.
+- A start as root refused with the text; a second start ending at once; the first-run text in Terminal.
+- Pairing from the Terms page; the Terms page saying `As you, in zsh, starting in ~/Sleutel.` and `When a command
+  wants the screen or the keyboard, macOS asks you.`
+- A command that lists `~/Documents`, getting macOS's own question naming the command (not Sleutel client), and
+  `screencapture` from a command getting no picture until the command is allowed in Screen Recording.
+- A command that starts `sleep 600 &`, counted as left and ended by End them; a command stopped from the page, with
+  its children gone (`ps -ax`).
+- The Keychain: the three items in Keychain Access; the question after an update of an ad-hoc build; a terms item
+  changed with `security add-generic-password -U` turning everything off.
+- Start the client when I sign in: Background Items Added, the entry in Login Items & Extensions, a sign-out and
+  sign-in starting it; off again removing it.
+- `sleutel-client uninstall`: the items gone from Keychain Access, the entries gone from Privacy & Security.
+- Later versions add the grants and the client's texts before and after each, the monthly Screen Recording question,
+  27.3's Choose Apps and Ask First, the purple dot and the Live Activity, the stop key, the take-over and the lock.
+
 ## The command line
 
 | Command | Does |
@@ -401,7 +502,8 @@ does, after the client's own window asked.
 ## Building
 
 `clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz`,
-`sleutel-client-windows-amd64.zip`, `sleutel-client-windows-arm64.zip` and `sleutel-sign` in `clients/dist`, the same
+`sleutel-client-windows-amd64.zip`, `sleutel-client-windows-arm64.zip`, `sleutel-client-macos.zip` and `sleutel-sign`
+in `clients/dist`, the same
 bytes every time from the same commit, whatever the umask of who builds (no cgo, `-trimpath`, `-buildvcs=false`, fixed
 `-ldflags`, archives with the commit's time and the modes `0755`). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else. For Windows it writes the program's
 resources (manifest, version information, icon) with the repository's own `tools/winres` into a copy of the source,
@@ -410,9 +512,18 @@ and links a program of the Windows desktop (`-H windowsgui`). It stops when a re
 `sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, and a Windows program without its
 manifest.
 
-The client's dependencies are pure Go, BSD licensed: `golang.org/x/sys`, `github.com/godbus/dbus/v5` (the Secret
-Service, notifications, the tray), `github.com/jezek/xgb` (the X server), `golang.org/x/image` with the Go Mono font
-(the text of the client's own windows) and `golang.org/x/text`, which it needs.
+For macOS it builds the client for arm64 and amd64, joins them into one universal program with the repository's own
+`tools/lipo` (`go tool nm` does not read a universal program, so `check-release.sh` splits it with the same tool and
+checks both slices), writes `Info.plist` with `tools/plist` (both have tests that read their output back with Go's
+`debug/macho` and the tool's own plist reader), and lays out `Sleutel client.app/Contents/{Info.plist,
+MacOS/sleutel-client, Resources/}`. With `rcodesign` on the PATH it signs the bundle ad hoc as a whole; without it the
+bundle stays unsigned and the build says so. A Developer ID signature and notarization need the owner's certificate
+(open question 1).
+
+The client's dependencies are pure Go: `golang.org/x/sys`, `github.com/godbus/dbus/v5` (the Secret Service,
+notifications, the tray), `github.com/jezek/xgb` (the X server), `golang.org/x/image` with the Go Mono font (the text
+of the client's own windows) and `golang.org/x/text`, which it needs, all BSD licensed; and on macOS
+`github.com/ebitengine/purego` v0.10.2 (Apache 2.0), through which the client calls macOS's frameworks without cgo.
 
 The tests: `cd clients/desktop && go vet ./... && go test ./...` (the tests of the client's own windows start an X
 server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...`; from the repository's root, `node

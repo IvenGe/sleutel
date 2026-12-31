@@ -1,0 +1,84 @@
+# The Mac client's tests that need a Mac (DESIGN device-control §6.4, §6.6, §8 P8, §9 item 5). Kept here until the
+# owner copies it into .github/workflows/ (clients/README.md). It runs on macos-latest, as the runner's own user (not
+# root), without cgo, as the release is built. It vets every file of the client, runs the pure tests and the tests
+# with the tag mactest (the Keychain, posix_spawn with the responsibility disclaimed, the process table, the start
+# check), lays out Sleutel client.app as clients/build.sh does (the universal program from tools/lipo, Info.plist from
+# tools/plist), signs it ad hoc with codesign and checks the signature, starts it and ends it. The grants of TCC
+# (Screen Recording, Accessibility) cannot be given on a hosted runner; those checks are on the owner's checklist
+# (clients/README.md).
+name: Sleutel client on macOS
+on:
+  push:
+    paths: ['clients/**']
+  pull_request:
+    paths: ['clients/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags mactest ./...
+          go vet -tags sleutel_testhooks ./...
+      - name: The pure tests
+        run: go test -count=1 ./...
+      - name: The tests that need a Mac
+        run: go test -count=1 -p 1 -v -tags mactest ./internal/store/ ./internal/shell/ ./cmd/sleutel-client/
+      - name: Sleutel client.app, as clients/build.sh lays it out
+        run: |
+          set -eu
+          VERSION=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' internal/app/app.go)
+          LDFLAGS="-w -buildid= -X sleutel/client/internal/app.Version=$VERSION"
+          out=$RUNNER_TEMP/mac; rm -rf "$out"; mkdir -p "$out"
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o "$out/sleutel-client-$arch" ./cmd/sleutel-client
+          done
+          app="$out/Sleutel client.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          go run ./tools/lipo -create -o "$app/Contents/MacOS/sleutel-client" "$out/sleutel-client-arm64" "$out/sleutel-client-amd64"
+          go run ./tools/plist -version "$VERSION" -o "$app/Contents/Info.plist"
+          lipo -info "$app/Contents/MacOS/sleutel-client"
+          plutil -lint "$app/Contents/Info.plist"
+          GO=go ../check-release.sh "$app/Contents/MacOS/sleutel-client"
+      - name: Signed ad hoc, the signature checks
+        run: |
+          set -eu
+          app="$RUNNER_TEMP/mac/Sleutel client.app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --verbose=2 "$app" 2>&1 | grep -E 'Identifier=|Format=|Signature='
+          # Only a notarized build passes spctl; an ad-hoc one is refused, which the README says (Open Anyway).
+          spctl --assess --type execute --verbose "$app" || echo "spctl refuses the ad-hoc build, as it should without notarization"
+      - name: The app starts as the person, and ends when it is told to
+        run: |
+          set -eu
+          exe="$RUNNER_TEMP/mac/Sleutel client.app/Contents/MacOS/sleutel-client"
+          "$exe" version
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          "$exe" run > "$RUNNER_TEMP/run.log" 2>&1 < /dev/null &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill -TERM "$pid"
+          wait "$pid"
+          cat "$RUNNER_TEMP/run.log"
+      - name: As root it refuses to start
+        run: |
+          exe="$RUNNER_TEMP/mac/Sleutel client.app/Contents/MacOS/sleutel-client"
+          if out=$(sudo -n "$exe" version 2>&1); then echo "$out"; exit 1; fi
+          echo "$out" | grep -q 'does not run as administrator (or root)'

@@ -76,7 +76,7 @@ const dos = s => { const d = new Date(s * 1000); return { date: ((d.getUTCFullYe
 test('build.sh makes the release files of every system, and two builds of one commit are the same bytes, whatever the umask of who builds', { skip, timeout: 1800000 }, () => {
   const [a, b] = builds();
   const names = fs.readdirSync(a).sort();
-  assert.deepEqual(names, ['sleutel-client-linux-amd64.tar.gz', 'sleutel-client-linux-arm64.tar.gz', 'sleutel-client-windows-amd64.zip', 'sleutel-client-windows-arm64.zip', 'sleutel-sign']);
+  assert.deepEqual(names, ['sleutel-client-linux-amd64.tar.gz', 'sleutel-client-linux-arm64.tar.gz', 'sleutel-client-macos.zip', 'sleutel-client-windows-amd64.zip', 'sleutel-client-windows-arm64.zip', 'sleutel-sign']);
   assert.deepEqual(fs.readdirSync(b).sort(), names);
   for (const n of names) assert.ok(fs.readFileSync(path.join(a, n)).equals(fs.readFileSync(path.join(b, n))), `${n} differs between two builds of one commit (umask 022 and 002)`);
   // The program and its folder are rwxr-xr-x in the Linux archive, and the program in the Windows zip.
