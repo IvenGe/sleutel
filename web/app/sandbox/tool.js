@@ -555,9 +555,15 @@ export function sendStop(body, keepalive) {
     return false;
   });
 }
+// The kept stop of a deleted environment is dropped, not sent, once an environment of its id is back (Add ARTEX again,
+// whose id is always artex, or a restore): its workspace is in use again, and the stop would wipe it.
 function stopsAgain(keepalive = false) {
   clearTimeout(stopsTimer); stopsTimer = 0; removeEventListener('online', stopsAgain);
-  return [...STOPS_LEFT.keys()].map(k => sendStop(JSON.parse(k), keepalive === true));
+  return [...STOPS_LEFT.keys()].map(k => {
+    const body = JSON.parse(k);
+    if (body.env && envById(body.env)) { STOPS_LEFT.delete(k); return Promise.resolve(null); }
+    return sendStop(body, keepalive === true);
+  });
 }
 export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
   if (!chat || typeof chat.id !== 'string') return;
