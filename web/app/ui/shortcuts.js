@@ -20,28 +20,29 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 // On a Mac the keys are written as a Mac writes them, in its order: ⌥ before ⇧ before ⌘ (Ctrl+Shift+O is ⇧⌘O).
 const MAC = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
 export const kb = s => IS_MAC ? s.replace(/(?:(?:Ctrl|Shift|Alt)\+)+/g, m => MAC.filter(([k]) => m.includes(k + '+')).map(([, c]) => c).join('')) : s;
-// What a shortcut does, and its keys: a key stands in brackets, the words around it say where or which other key.
+// What a shortcut does, with where or when it works in brackets after it, and its keys: each key in square brackets, and
+// "or" between two. The column of keys holds nothing else, so that it never wraps a word under a key.
 const SHORTCUTS = [
   ['New chat', '[Ctrl+Shift+O]'],
   ['Search chats, actions and settings', '[Ctrl+K]'],
-  ['Find in the open chat', '[Ctrl+F], press again for the browser’s own find'],
+  ['Find in the open chat (press again for the browser’s own find)', '[Ctrl+F]'],
   ['Show or hide the sidebar', '[Ctrl+B]'],
   ['Attach files', '[Ctrl+U]'],
   ['Copy the last reply', '[Ctrl+Shift+;]'],
   ['Edit your last message', '[Ctrl+Shift+E]'],
-  ['Undo a delete', '[Ctrl+Z] while it says Undo'],
+  ['Undo a delete (while it says Undo)', '[Ctrl+Z]'],
   ['Jump to the latest message', '[Ctrl+End]'],
-  ['Stop the reply that is being written', '[Esc] (in the message box)'],
+  ['Stop the reply that is being written (in the message box)', '[Esc]'],
   ['Send', '[Enter]'],
   ['New line', '[Shift+Enter]'],
-  ['Prompts and commands', '[/] at the start of the message box'],
+  ['Prompts and commands (at the start of the message box)', '[/]'],
   ['This list', '[Ctrl+/] or [?]'],
   ['Open Settings', '[Ctrl+,]'],
-  ['Open the menu of a chat or project', '[Shift+F10] or the [Menu] key'],
+  ['Open the menu of a chat or project', '[Shift+F10] or [Menu]'],
   // The keys of the list of chats (ui/sidebar.js), which nothing else on the screen names.
-  ['Go to the chat or project above or below', '[↑] or [↓] in the list of chats'],
-  ['Rename a chat', '[F2] in the list of chats'],
-  ['Delete a chat or project', '[Delete] in the list of chats'],
+  ['Go to the chat or project above or below (in the list of chats)', '[↑] or [↓]'],
+  ['Rename a chat (in the list of chats)', '[F2]'],
+  ['Delete a chat or project (in the list of chats)', '[Delete]'],
 ];
 function keysEl(keys) {
   const s = el('span', 'kbd-keys');

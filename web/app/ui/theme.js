@@ -53,7 +53,16 @@ export function paintUser() {
   st.classList.toggle('is-missing', !nKeys && !unsure);
   const sy = SYNC.state();
   if (sy === 'expired') { st.textContent = 'Session ended. Reload to sign in'; st.classList.add('is-missing'); }
-  else if (sy === 'offline' && (nKeys || unsure)) st.textContent = 'Offline. Changes sync later';
+  // Offline is what sync says after a round that got no answer, and after one the Sleutel server answered with an error
+  // of its own (500 or more): then the server is named, as on the Account page (core/sync-status.js), not the connection.
+  // A 507 is the server that answered but has no room for the upload, which the Account page says in a row of its own
+  // with the 413, so neither is called a server that is not answering.
+  else if (sy === 'offline' && (nKeys || unsure)) {
+    const p = SYNC.problem();
+    st.textContent = p && p.status >= 500 && p.status !== 507 ? 'Server not answering. Changes sync later' : 'Offline. Changes sync later';
+  }
+  // The whole line also where a pointer rests on it (it goes on two lines when it needs them, index.html).
+  st.title = st.textContent;
   $('keyHint').classList.toggle('is-on', !nKeys && !unsure);
   const h = new Date().getHours();
   const hello = h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';

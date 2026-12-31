@@ -163,3 +163,66 @@ test('a Stop by the reference of an act stops its job on the device, and one tha
   await sleep(300);
   assert.equal(dev.jobs.length, 1, 'nothing more reached the device');
 });
+
+// IMPROVE1 note (13), recent-2. A restore of everyone from a nightly copy made before a device was unpaired: the device
+// stays unpaired (DATA_DIR/paired/ and the person's paired.json are kept as they are now), and one paired after that night
+// still works. The restore is api/lib/restore.js as the command api/restore.js runs it, on the API's folder while the API
+// is stopped; then a new API starts on it. The devices keep the address they paired at (their origin is signed): their
+// requests reach the API on the port it has after the restart with the Host of that address, as the proxy in front of a
+// server gives it. Seen failing with README's commands of da91658 in place of the restore (find -delete and cp -a, as the
+// probe verify1/r3 of the review did): the unpaired device's poll got 200 and GET /paired listed it as paired again.
+const http = require('http');
+const { createBackup } = require('../lib/backup');
+const { createRestore } = require('../lib/restore');
+const createFiles = require('../lib/files');
+const sameHost = (app, host) => (url, o = {}) => new Promise((resolve, reject) => {
+  const u = new URL(url);
+  const req = http.request({ host: '127.0.0.1', port: app.port, method: o.method || 'GET', path: u.pathname + u.search, headers: { ...(o.headers || {}), host }, signal: o.signal }, res => {
+    const chunks = [];
+    res.on('data', c => chunks.push(c));
+    res.on('end', () => { const b = Buffer.concat(chunks); resolve(new Response(b.length && res.statusCode !== 204 ? b : null, { status: res.statusCode })); });
+    res.on('error', reject);
+  });
+  req.on('error', reject);
+  req.end(o.body);
+});
+test('a restore of everyone from a copy made before a device was unpaired keeps it unpaired, and a device paired since still works', async t => {
+  const app = await api(t);
+  const backups = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-copies-'));
+  t.after(() => fs.rmSync(backups, { recursive: true, force: true }));
+  const host = new URL(app.url).host;
+  const pair = async (name, os_) => {
+    const code = await call(app, 'POST', '/api/paired/code', {});
+    const dev = fakeDevice({ url: app.url, name, os: os_, osText: os_, fetch: sameHost(app, host) });
+    t.after(() => dev.stop());
+    assert.equal((await dev.pair(code.json.code)).status, 200);
+    assert.equal((await call(app, 'POST', '/api/paired/confirm', { id: dev.id })).status, 200);
+    return dev;
+  };
+  const laptop = await pair('Laptop', 'linux');
+  assert.equal((await laptop.request('state', { job: 'job-none' })).status, 200, 'the laptop gets in while it is paired');
+  // The nightly copy, made while the API runs, as lib/backup.js makes it.
+  const night = Date.now(), day = new Date(night).toISOString().slice(0, 10);
+  await createBackup({ dataDir: app.dir, dir: backups, keep: 3, hour: 0, reserve: 0, now: () => night, free: () => 1e15 }).tick();
+  assert.ok(fs.existsSync(path.join(backups, day, 'paired', 'index.json')), 'the copy holds the devices of that night');
+  // The laptop is unpaired while it does not poll; a phone is paired after the copy.
+  assert.equal((await call(app, 'POST', '/api/paired/unpair', { id: laptop.id })).status, 200);
+  const phone = await pair('Phone', 'linux');
+  // sleutel_api stopped, the restore of everyone, the API started again.
+  await app.stop();
+  const done = await createRestore({ dataDir: app.dir, backupDir: backups, files: createFiles({ now: Date.now, pid: process.pid }), free: () => 1e15, uid: 1000 }).restore({ day });
+  assert.match(done.said, new RegExp(`^Put back the nightly copy of ${day} for everyone: `));
+  await app.start();
+  const r = await laptop.request('poll', { report: laptop.report, acked: [] });
+  assert.deepEqual([r.status, r.json], [401, { error: 'revoked' }], 'the unpaired laptop stays unpaired');
+  assert.deepEqual((await call(app, 'GET', '/api/paired')).json.devices.map(d => [d.name, d.state]), [['Phone', 'paired']], 'GET /paired lists the phone and not the laptop');
+  assert.equal(fs.readFileSync(path.join(app.dir, 'paired', 'count'), 'utf8'), '1\n', 'the count the updater reads is today\'s');
+  // The phone takes a command and answers it.
+  phone.start({ answer: job => ({ status: 'done', decision: 'once', output: { text: 'ran: ' + job.act.command, exit: 0, ms: 2 } }) });
+  await until(async () => (await call(app, 'GET', '/api/paired')).json.devices[0].online, 'the phone online');
+  const asked = await call(app, 'POST', '/api/paired/act', { device: phone.id, chat: { id: 'chat-1', title: 'After the restore' }, from: 'model', to: 'Anthropic', tainted: [], job: { do: 'run', command: 'uptime' } });
+  assert.equal(asked.status, 200, asked.text);
+  let finished = asked.json.done;
+  while (!finished) finished = (await call(app, 'POST', '/api/paired/wait', { job: asked.json.job, state: asked.json.state })).json.done;
+  assert.deepEqual(finished, { status: 'done', decision: 'once', output: { text: 'ran: uptime', exit: 0, ms: 2 } });
+});

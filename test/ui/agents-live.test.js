@@ -38,7 +38,8 @@ const PANEL = ['Analyst', 'Critic', 'Pragmatist'];
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const item = label => ui.page.locator('.menu button', { hasText: new RegExp('^' + esc(label)) });
 async function plus(...labels) { await ui.page.click('#attach'); for (const l of labels) await item(l).click(); }
-const shut = () => ui.page.keyboard.press('Escape');
+// Esc, and again while a menu is open: since IMPROVE1 (note 14) Esc in a menu of the + menu goes back to the + menu first.
+const shut = async () => { await ui.page.keyboard.press('Escape'); for (let i = 0; i < 3 && await ui.page.locator('.menu').count(); i++) await ui.page.keyboard.press('Escape'); };
 const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
 const heads = () => ui.page.locator('.menu .menu-head').allInnerTexts();
 const toast = () => ui.page.locator('#toast').textContent();

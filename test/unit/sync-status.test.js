@@ -222,3 +222,25 @@ test('locked, the engine gives the line no chat to count or name, whatever the l
   same({ unsent: out.locked.unsent, names: out.locked.names, lock: out.locked.lock, text: out.locked.text, detail: out.locked.detail },
     { unsent: { chats: 0, deletes: 0, docs: 0 }, names: [], lock: 'LOCKED', text: 'Locked.', detail: [] }, 'locked, none of them is counted or named');
 });
+
+// IMPROVE1 note (12), errors-4: the Sleutel server answered, with an error of its own (500 or more: the API failed, or
+// nginx answered 502 to 504 while the API restarted). The line says so, never 'Offline.', which sent the person to
+// check a connection that works. Seen failing before the cure: 'Offline. 2 changes are only on this device.' for 502.
+test('row 11: the Sleutel server that does not answer is named, not the connection', async () => {
+  const two = { chats: 2, deletes: 0, docs: 0 };
+  await row({ net: 'offline', refused: 502, unsent: two }, 11, 'bad', 'The Sleutel server is not answering right now (error 502). 2 changes are only on this device. Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 500 }, 11, 'bad', 'The Sleutel server is not answering right now (error 500). Sleutel tries again every 20 seconds.');
+  await row({ net: 'offline', refused: 503, unsent: { chats: 1, deletes: 0, docs: 0 } }, 11, 'bad', 'The Sleutel server is not answering right now (error 503). 1 change is only on this device. Sleutel tries again every 20 seconds.');
+  // The exact state of the finding, as core/sync.js status() gives it after a round that met a 502.
+  const s = (await load()).statusOf(frozen({ phase: 'signed-in', net: 'offline', refused: 502, unsent: { chats: 2 }, lastOk: 1 }));
+  is(s.text, 'The Sleutel server is not answering right now (error 502). 2 changes are only on this device. Sleutel tries again every 20 seconds.');
+  // The rows of the refused upload and of plain Offline say what they said.
+  await row({ net: 'offline', refused: 413, unsent: three }, 11, 'bad', 'The server did not take the last upload, as it was too large for it; trying again. 3 changes are only on this device.');
+  await row({ net: 'offline', refused: 507, unsent: three }, 11, 'bad', 'The server did not take the last upload, as it has no room left; trying again. 3 changes are only on this device.');
+  await row({ net: 'offline', unsent: three }, 11, 'waiting', 'Offline. 3 changes are only on this device.');
+  await row({ net: 'offline' }, 11, 'waiting', 'Offline.');
+  // A status under 500 that is no refused upload is no failing server: plain Offline, as before.
+  await row({ net: 'offline', refused: 404 }, 11, 'waiting', 'Offline.');
+  // Only while offline: once a round ended well the refusal is gone from the line.
+  await row({ refused: 502 }, 20, 'ok', 'Everything is on the server. Checked at 09:41.');
+});

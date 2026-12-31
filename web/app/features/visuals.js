@@ -6,7 +6,7 @@ import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { answerOf } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
-import { closeMenu } from '../ui/menu.js';
+import { closeMenu, heldPick } from '../ui/menu.js';
 import { apiError, explain, headers } from '../chat/api.js';
 import { HASHES, loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
@@ -401,11 +401,14 @@ export const diagramCommand = { name: 'diagram', note: 'make a diagram', run: ()
 export const imageCommand = { name: 'image', note: 'make an image', run: () => starter('Make an image of: ') };
 export const slidesCommand = { name: 'slides', note: 'make a presentation', run: () => starter('Make a presentation with nicely designed slides (HTML slides) about: ') };
 // The image model: a pick-one list, which opens on the current choice. Back leads to the Create menu.
+// With a key it asks OpenAI for the image models first: the line that opened it goes along (from), so that Esc goes back
+// to the Create menu, on that line, as Back does (ui/menu.js).
 async function openImageModelMenu() {
+  const from = heldPick();
   if (!ready('openai')) { subMenu([{ label: 'Add an OpenAI key first', icon: I.key(16, 1.8), dialog: true, run: () => { closeMenu(); openKeyFor('openai'); } }], { note: 'Images are made by OpenAI, with your own key.' }, openCreateMenu); return; }
   try { await imageModel(true); } catch (e) { toast(e.message); }
   subMenu((S.imageModels || []).map(id => ({ label: id, checked: id === S.imageModel, run: () => { S.imageModel = id; saveSettings(); openImageModelMenu(); } })),
-    { note: 'The best model is picked automatically when you add a key.', pick: true }, openCreateMenu);
+    { note: 'The best model is picked automatically when you add a key.', pick: true, from }, openCreateMenu);
 }
 
 /* ---- Settings › Tools › Pictures: the image model, the same as + › Create › Image model ---- */
