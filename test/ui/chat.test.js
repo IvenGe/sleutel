@@ -45,12 +45,13 @@ test('an error from the service is shown in plain words', async () => {
   await ui.say('fail: 400 This model does not take that setting.');
   await ui.reply();
   assert.match(await ui.page.locator('.msg-error').last().innerText(), /This model does not take that setting/);
-  // An error the person can do something about has a button for that next to it.
+  // An error the person can do something about has a button for that next to it. Here Claude is the site's, and the
+  // pretend Anthropic refused the site's key: a key of one's own goes on at once.
   await ui.say('fail: 401 invalid x-api-key');
   await ui.reply();
   const box = ui.page.locator('.msg-error-box').last();
-  assert.equal(await box.locator('.msg-error').innerText(), 'The Anthropic key was rejected. Check the key in Settings.');
-  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Check the key']);
+  assert.equal(await box.locator('.msg-error').innerText(), 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.');
+  assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Add your own key']);
 });
 
 test('the conversation is still there after the page is loaded again', async () => {
@@ -140,24 +141,70 @@ test('an interrupted reply that is no longer the last does not ask for Retry', a
 });
 
 // The same for the note of an error: under the last reply it says to choose Retry, which stands under it; under a reply
-// with a question after it, it says what went wrong, without that advice. A note that asks for another step (Check the
-// key) keeps its words and its button there.
+// with a question after it, it says what went wrong, without that advice. A note that asks for another step (a key of
+// one's own) keeps its words and its button there.
 test('an error under a reply that is no longer the last does not ask for Retry', async () => {
   await ui.page.click('#newChat');
   // Each reply as its note and its buttons for Retry and for the step the note asks for.
   const notes = () => ui.page.$$eval('.msg-assistant', ms => ms.map(m => [m.querySelector('.msg-error').textContent,
-    ...[...m.querySelectorAll('button')].map(b => b.textContent.trim()).filter(t => /^(Retry|Check the key)$/.test(t))]));
+    ...[...m.querySelectorAll('button')].map(b => b.textContent.trim()).filter(t => /^(Retry|Check the key|Add your own key)$/.test(t))]));
   await ui.say('fail: 500 boom'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem. Choose Retry to send the message again.", 'Retry']]);
   await ui.say('fail: 529 Overloaded'); await ui.reply();
+  // Claude here is the site's: a 402 is the site's key out of credit at Anthropic (on purpose since IMPROVE1 part 3).
+  const NO_CREDIT = 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
   await ui.say('fail: 402 No credit'); await ui.reply();
-  assert.deepEqual((await notes()).slice(1), [["Anthropic's servers are busy right now."],
-    ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', 'Retry']]);
+  assert.deepEqual((await notes()).slice(1), [["Anthropic's servers are busy right now."], [NO_CREDIT, 'Add your own key', 'Retry']]);
   await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
   await ui.say('fail: 400 This model does not take that setting.'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem."], ["Anthropic's servers are busy right now."],
-    ['Your Anthropic account has no credit left. Add credit at Anthropic.'], ['The Anthropic key was rejected. Check the key in Settings.', 'Check the key'],
+    [NO_CREDIT, 'Add your own key'], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', 'Add your own key'],
     ['This model does not take that setting.', 'Retry']]);
+});
+
+// A message that never got an answer: on a device that is offline the reply says so, with nothing about requests
+// straight from a browser page, which is a guess for a service called at its own address; online, on the site's road
+// to Claude, it says it could not reach this site and to check the connection, and nothing more.
+test('a message that cannot go out says the device is offline, or that this site could not be reached', async () => {
+  const error = () => ui.page.locator('.msg-assistant').last().locator('.msg-error').innerText();
+  await ui.page.click('#newChat');
+  await ui.ctx.setOffline(true);
+  try {
+    await ui.say('say: Hello while offline.');
+    await ui.reply(null, 30000);
+    assert.equal(await error(), 'This device is offline. Choose Retry once it is back online.');
+    // At once: no connection was made, so no step says that one dropped and is tried again.
+    assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
+  } finally { await ui.ctx.setOffline(false); }
+  const away = route => /"stream":true/.test(route.request().postData() || '') ? route.abort('failed') : route.fallback();
+  await ui.page.route('**/anthropic/v1/messages', away);
+  try {
+    await ui.page.click('#newChat');
+    await ui.say('say: Hello to a site that is not there.');
+    await ui.reply(null, 30000);
+    assert.equal(await error(), 'Could not reach this site. Check your internet connection, then choose Retry.');
+  } finally { await ui.page.unroute('**/anthropic/v1/messages', away); }
+  assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /straight from a browser page/);
+  // Retry, now that the site can be reached, brings the reply.
+  await ui.page.locator('.msg-assistant').last().getByRole('button', { name: 'Retry' }).click();
+  assert.match(await ui.reply(/Hello to a site that is not there\./), /Hello to a site that is not there\./);
+});
+
+// A device that is offline for a moment only when a message goes (a phone moving from Wi-Fi to mobile data, a laptop
+// just after waking): the request that could not go out goes again once the device is back online, and the reply comes,
+// with no step of a connection that dropped, as none was made.
+test('a message sent while the device is offline for a moment only gets its reply', async () => {
+  await ui.page.click('#newChat');
+  const stream = r => /\/anthropic\/v1\/messages$/.test(r.url()) && /"stream":true/.test(r.postData() || '');
+  await ui.ctx.setOffline(true);
+  try {
+    const failed = ui.page.waitForEvent('requestfailed', { predicate: stream, timeout: 15000 });
+    await ui.say('say: Hello after the handover.');
+    await failed;                                       // the first request could not go out
+  } finally { await ui.ctx.setOffline(false); }
+  assert.match(await ui.reply(null, 30000), /Hello after the handover\./);
+  assert.equal(await ui.page.locator('.msg-assistant').last().locator('.msg-error').count(), 0);
+  assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
 });
 
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and

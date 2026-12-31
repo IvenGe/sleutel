@@ -101,15 +101,24 @@ export async function askStream(p, q, onText = () => {}) {
 // An error answer as an Error: its message, status and provider, its type when the service named one (error.type, a
 // short word: monthly_limit_error is the site's own limit of Claude, which explain() says as the server words it), and
 // retryAfter, the seconds a busy service asked to wait (chat/stream.js busyWait), when its retry-after header can be read.
+// Where it came from, when the page can tell: site false for an answer from another address than this page's (a service
+// called at its own address: Anthropic with a key of one's own, also one typed in Settings and checked before it is
+// saved), which is never the site's key (siteKeySays); page for a 502, 503 or 504 on the site's road to Claude that is
+// no JSON (the page of nginx in front of the API, which restarts during an update): this site did not answer properly,
+// Anthropic may never have been asked.
 export async function apiError(res, p) {
-  let detail = '', type = null;
+  let detail = '', type = null, notJson = false;
   try {
     const got = await res.json(), j = Array.isArray(got) ? got[0] : got;      // Google answers some errors as a list of one
     detail = j?.error?.message || j?.message || '';
     if (typeof j?.error?.type === 'string' && j.error.type.length <= 64) type = j.error.type;
-  } catch {}
+  } catch (err) { notJson = !!err && err.name === 'SyntaxError'; }
   const e = new Error(detail || `Request failed (${res.status})`); e.status = res.status; e.provider = p;
   if (type) e.type = type;
+  let here = null;
+  try { if (res.url && typeof location !== 'undefined' && location.origin) here = new URL(res.url).origin === location.origin; } catch {}
+  if (here === false) e.site = false;
+  if (here && notJson && p === 'anthropic' && [502, 503, 504].includes(res.status)) e.page = true;
   const wait = retryAfterOf(res); if (wait != null) e.retryAfter = wait;
   return e;
 }
@@ -123,10 +132,30 @@ function retryAfterOf(res) {
   const at = Date.parse(t);
   return /[a-z]/i.test(t) && !isNaN(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : null;
 }
-// Whether a 503 on the site's road to Claude is the server's own sentence (api/lib/ledger.js: it could not read, just now,
-// the file of limits or what was used this month), not a busy Anthropic, which was never asked: explain() gives that
-// sentence, and the wait before the next try names the site (send.js).
-export const siteSays = (e, p) => !!e && e.status === 503 && (p || e.provider) === 'anthropic' && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '');
+// The site's limit of messages to Claude a minute (api/lib/claude-route.js), and its own holds of answers
+// (api/lib/ledger.js: eight answers at once, or answers still running that may use up the month's limit).
+export const PER_MINUTE = /^Too many requests to Claude through this site in a minute\./;
+const SITE_HOLDS = /^(Too many answers from Claude at once through this site\.|Your other answers from Claude through this site are still running )/;
+// Whether an error on the site's road to Claude is the server's own sentence, not a busy Anthropic, which was never asked:
+// a 503 (api/lib/ledger.js: it could not read, just now, the file of limits or what was used this month), or a 429 of the
+// site's own limit of messages a minute or of its holds. explain() names the site, and so does the wait before the next
+// try (send.js).
+export const siteSays = (e, p) => !!e && (p || e.provider) === 'anthropic' && (e.status === 503 && /^The server could not read [^.]+ just now\. Try again in a moment\.$/.test(e.message || '')
+  || e.status === 429 && (PER_MINUTE.test(e.message || '') || SITE_HOLDS.test(e.message || '')));
+// What Anthropic said to the key of this site, for someone without a key of their own (core/claude-route.js: a call
+// without one goes by the site's road): the site's key was refused, has no credit left (402, or a 400 about the credit
+// balance, which older accounts get), is over its limit at Anthropic, or is not offered the model. Only an answer of
+// Anthropic itself, which names its type; what the site's road says of its own (a guard of the API, a sign-in that ran
+// out, its own limits, whose sentences name the site) keeps its words, and so does an answer that came from Anthropic's
+// own address (e.site false: a key typed in Settings, checked before it is saved). null for any other error.
+function siteKeySays(e, p) {
+  if (p !== 'anthropic' || !e.type || e.site === false || / this site\b/.test(e.message || '') || !(claude.road(S.keys.anthropic) || {}).site) return null;
+  if (e.status === 401 || e.status === 403) return 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  if (e.status === 402 || (e.status === 400 && /credit balance/i.test(e.message || ''))) return 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  if (e.status === 429) return 'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.';
+  if (e.status === 404) return 'This model is not offered through this site. Pick another model below the message box.';
+  return null;
+}
 export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
@@ -140,31 +169,47 @@ export function explain(e, p) {
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';
   }
+  // A page of this site instead of an answer (apiError: nginx while the API restarts): the site's, not Anthropic's.
+  if (e.page) return `This site did not answer properly just now (error ${e.status}). Wait a moment, then choose Retry.`;
+  // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
+  if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
+  // The site's own limit of messages a minute, or its holds of answers, once the waits are over: the site's, not
+  // Anthropic's; Retry is all there is.
+  if (e.status === 429 && siteSays(e, p)) return PER_MINUTE.test(e.message) ? 'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.'
+    : e.message.replace(/ then try again\.$/, ' then choose Retry.');
+  const site = siteKeySays(e, p); if (site) return site;
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
-  // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
-  if (e.status === 429 && e.type === 'monthly_limit_error' && e.message) return e.message;
   if (e.status === 429) return 'Rate or spending limit reached.' + detail;
   // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
   // file of limits): the server's sentence says so, with Retry under it, not a busy Anthropic (api/lib/ledger.js).
   if (siteSays(e, p)) return e.message;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
-  if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
+  // A request that never got an answer: a device that is offline says so. On the site's road to Claude it is this site
+  // that could not be reached, which takes the page's own requests; the guess about requests straight from a browser
+  // page goes for a service called at its own address.
+  if (e.name === 'TypeError' && typeof navigator !== 'undefined' && navigator.onLine === false) return 'This device is offline. Choose Retry once it is back online.';
+  if (e.name === 'TypeError' && p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site) return 'Could not reach this site. Check your internet connection, then choose Retry.';
+  if (e.name === 'TypeError') return `Could not reach ${P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
-// 'model' (another model), 'local' (the local model and its address), 'limit' (the site's monthly limit of Claude: a key
-// of one's own), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved before get their
-// step as well, and what is stored stays as it was.
+// 'model' (another model), 'local' (the local model and its address), 'limit' (the site's key of Claude reached its
+// monthly limit, or Anthropic refused it, holds it to its limit or has no credit left for it: a key of one's own),
+// 'maskWait' and 'maskModel' (a message the privacy mask held, features/mask.js heldError: the wait for the local model,
+// or the local model that reads), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved
+// before get their step as well, and what is stored stays as it was.
 export function errorKindOf(text) {
   const t = String(text || '');
-  if (/^You reached this month's spending limit for Claude on this site/.test(t)) return 'limit';
+  if (/^(You reached this month's spending limit for Claude on this site|Anthropic refused the Claude key of this site\.|Claude on this site (is over its limit|has no credit left) at Anthropic\b)/.test(t)) return 'limit';
+  if (/^Your local model did not finish looking for names within /.test(t)) return 'maskWait';
+  if (/^Your local model gave no usable answer when it looked for names/.test(t)) return 'maskModel';
   if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
-  if (/^This model is not available for your key\.|^This AI service is no longer set up/.test(t)) return 'model';
+  if (/^This model is not (available for your key|offered through this site)\.|^This AI service is no longer set up/.test(t)) return 'model';
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';
   return '';
 }

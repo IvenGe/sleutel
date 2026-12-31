@@ -343,6 +343,13 @@ test('a runner that cannot be reached is a 502, and nothing is logged', async ()
     const r = await post('run', { session: 'chat-1', command: 'ls' });
     assert.deepEqual([r.status, r.body, recorded], [502, UNREACHABLE, []], code);
   }
+  // A runner address on a port that fetch refuses to use (its list of bad ports: 6000, 5060, 6665 to 6669 and more):
+  // fetch fails before any connection is made, with a cause that says so and has no code. Nothing was ever sent.
+  for (const e of [Object.assign(new TypeError('fetch failed'), { cause: new Error('bad port') })]) {
+    const { post, recorded } = setup({ answer: e });
+    const r = await post('run', { session: 'chat-1', command: 'ls' });
+    assert.deepEqual([r.status, r.body, recorded], [502, UNREACHABLE, []], 'bad port');
+  }
 });
 
 // The runner took the command and its connection broke before the answer came (the runner restarted in the middle of a

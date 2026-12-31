@@ -112,10 +112,11 @@ test('the wait says what it waits for, and Stop ends it at once', async () => {
 });
 
 // The wait after a lost connection or a silence is a wait as the busy one is: its step is at work while it waits, and a
-// Stop meanwhile ends the reply at once, with the step marked stopped (the reply did not try again).
-for (const [what, answer, label] of [
-  ['a stream that ended early', [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], DROPPED],
-  ['a silence', { hold: true }, 'No answer for 2 s, trying again'],
+// Stop meanwhile ends the reply at once, with the step marked stopped (the reply did not try again). The words the try
+// had written before it broke off come back with the Stop.
+for (const [what, answer, label, words] of [
+  ['a stream that ended early', [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], DROPPED, 'Half'],
+  ['a silence', { hold: true }, 'No answer for 2 s, trying again', ''],
 ]) test(`Stop during the wait after ${what} ends it at once, and its step says it was stopped`, async () => {
   waiting.push(answer, A.said('Should not come.'));
   const had = streamed();
@@ -129,7 +130,7 @@ for (const [what, answer, label] of [
   await ui.reply(/You stopped this reply\./, 1000);
   assert.ok(Date.now() - t0 < 1000, 'Stop ended the wait at once');
   const r = await lastReply();
-  assert.deepEqual([r.stopped, r.error, r.text, r.pending], [true, '', '', false]);
+  assert.deepEqual([r.stopped, r.error, r.text, r.pending], [true, '', words, false]);
   assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => [st.label, st.done, st.stopped]), [[label, true, true]], 'the wait says it was stopped');
   await sleep(2000);
   assert.deepEqual([asked.length, waiting.length, streamed() - had], [1, 1, 0], 'no request went after Stop');
@@ -201,6 +202,33 @@ test('a round that ran a tool of a connector is not asked again', async () => {
   r = await lastReply();
   assert.equal(r.text, 'Part');
   assert.match(r.error, /^The connection to Anthropic dropped while the reply was being written \(after \d+ s\)\. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\./);
+});
+
+// A round whose first try broke off after many words is asked again; when the next try runs a connector (a tool that
+// Anthropic runs itself) and then breaks off too, it is not asked again, and the reply ends with what that try wrote,
+// as a reply that ran a connector does: its words say what the connector did, and Continue goes on from them. The
+// longer words of the try that was taken back, in which no tool ran, do not come back over them.
+test('a try that ran a connector and broke off keeps its own words, not the longer ones of an earlier try', async () => {
+  const long = Array.from({ length: 30 }, (_, i) => `Sentence ${i} of the first try, before any tool.`).join(' ');
+  const first = [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text(long))];
+  const used = [A.start(), A.block(0, { type: 'mcp_tool_use', id: 'mcptoolu_1', name: 'create_issue', server_name: 'github', input: {} }, A.json('{"title":"Bug"}')),
+    A.block(1, { type: 'mcp_tool_result', tool_use_id: 'mcptoolu_1', is_error: false, content: [{ type: 'text', text: 'Issue #7 made' }] }),
+    A.block(2, { type: 'text', text: '' }, A.text('I made issue #7.'))];
+  // The stream of the second try just ends after the tool.
+  waiting.push(first, used, A.said('Should not come.'));
+  await ended(await go(ANTHROPIC, { connectors: CONNECTORS }));
+  let r = await lastReply();
+  assert.deepEqual([asked.length, waiting.length], [2, 1], 'asked again once, then not');
+  assert.equal(r.text, 'I made issue #7.');
+  assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => st.label), [DROPPED]);
+  assert.ok(r.steps.some(st => st.t === 'tool'), 'the step of the connector');
+  assert.match(r.error, /Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\./);
+  // The same when the service is busy after the tool.
+  waiting.length = 0; asked.length = 0;
+  waiting.push(first, [...used, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }], A.said('Should not come.'));
+  await ended(await go(ANTHROPIC, { connectors: CONNECTORS }));
+  r = await lastReply();
+  assert.deepEqual([asked.length, r.text, r.error], [2, 'I made issue #7.', "Anthropic's servers are busy right now. Wait a moment, then choose Retry."]);
 });
 
 // Retry is the one way a command runs a second time: it writes the reply again from the start, as the person asks, and
@@ -737,16 +765,19 @@ test('under the privacy mask the count and the smaller request go masked, as the
 
 test('a 400 that is not about the length stands', async () => {
   const retryOf = async () => { const reply = shown().last(); await reply.hover(); return reply.locator('.msg-actions button', { hasText: 'Retry' }).count(); };
-  // Claude: the count is within the window, so the refusal was about something else. Its words stand, with Retry.
+  // Claude: the count is within the window, so the refusal was about something else. It stands, with Retry: here Claude
+  // is the site's, so a 400 about the credit balance is said as the site's key out of credit (on purpose since IMPROVE1
+  // part 3; with a key of one's own its words stand as they are).
   const WORDS = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const NO_CREDIT = 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
   let from = app.model.requests.length;
   app.model.script(r => r.format === 'count' ? { count: 1200 } : r.stream ? { error: { status: 400, type: 'invalid_request_error', message: WORDS } } : null);
   await ended(await go(ANTHROPIC, {}, 'say: Hello.'));
   let r = await lastReply();
   assert.deepEqual([chatsFrom(from).length, counts(from).length], [1, 1], 'one request, one count');
-  assert.equal(r.error, WORDS);
+  assert.equal(r.error, NO_CREDIT);
   assert.deepEqual(routeSteps(r), []);
-  assert.equal(await shown().last().locator('.msg-error').innerText(), WORDS);
+  assert.equal(await shown().last().locator('.msg-error').innerText(), NO_CREDIT);
   assert.equal(await retryOf(), 1);
   // Claude, too long, with nothing that can be left out: counted, and its words stand.
   from = app.model.requests.length;
@@ -770,6 +801,47 @@ test('a 400 that is not about the length stands', async () => {
   r = await lastReply();
   assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, SAID, []]);
   assert.equal(await retryOf(), 1);
+  app.model.script(null);
+});
+
+// A reply whose stream went silent after many words is asked again from the start of its round, so its words are taken
+// back while it waits (back() in chat/send.js). When the reply then ends without that try ending whole (the connection is
+// gone, or Stop during the wait), it keeps the furthest words it had, with the error or the note of the Stop, and
+// Continue: what was read on screen is not taken away. The steps stay as they were taken back.
+test('a reply that broke off and could not be asked again keeps its words and offers Continue', async () => {
+  const long = Array.from({ length: 50 }, (_, i) => `Paragraph ${i} of a long answer.`).join(' ');
+  const seen = () => page.waitForFunction(() => /Paragraph 49 of a long answer\./.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  const buttons = async () => (await shown().last().getByRole('button').allInnerTexts()).map(s => s.trim()).filter(Boolean);
+  let n = 0;
+  app.model.script(q => q.stream ? (n++ === 0 ? { text: long, hang: true } : { text: 'Should not come.' }) : null);
+  // The connection goes before the reply is asked again: that try cannot reach the service.
+  let had = await go(ANTHROPIC, {}, 'say: anything');
+  await seen();
+  await ui.ctx.setOffline(true);
+  try {
+    await ended(had, 30000);
+    const r = await lastReply();
+    assert.equal(r.text, long, 'the words it had');
+    assert.ok(r.error.length > 0, 'and the error');
+    assert.equal(r.stopped, false);
+    assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => st.label), ['No answer for 2 s, trying again']);
+    assert.equal(await shown().last().locator('.msg-error').innerText(), r.error);
+    assert.match(await shown().last().innerText(), /Paragraph 49 of a long answer\./);
+    assert.ok((await buttons()).includes('Continue'), (await buttons()).join(', '));
+  } finally { await ui.ctx.setOffline(false); }
+  // Stop during the wait before the next try: the words it had, the note of the Stop, and Continue.
+  n = 0;
+  had = await go(ANTHROPIC, {}, 'say: anything');
+  await seen();
+  await page.waitForFunction(() => { const c = window.__sl.current(), m = c && c.messages[c.messages.length - 1];
+    return !!m && m.pending && (m.steps || []).some(st => st.label === 'No answer for 2 s, trying again' && !st.done); }, null, { timeout: 10000, polling: 20 });
+  await page.click('#send');
+  await ui.reply(/You stopped this reply\./, 2000);
+  const r = await lastReply();
+  assert.deepEqual([r.text, r.error, r.stopped], [long, '', true]);
+  assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => [st.label, st.stopped]), [['No answer for 2 s, trying again', true]]);
+  assert.ok((await buttons()).includes('Continue'), (await buttons()).join(', '));
+  assert.equal(n, 1, 'no request went after Stop');
   app.model.script(null);
 });
 
