@@ -2436,7 +2436,7 @@ test('under the mask, a held message offers the setting it names: the wait, or t
     assert.deepEqual((await box.getByRole('button').allInnerTexts()).map(t => t.trim()), [name]);
     assert.equal(await box.getByRole('button').getAttribute('aria-haspopup'), 'dialog');
     await box.getByRole('button', { name }).click();
-    await ui.page.waitForFunction(() => document.getElementById('settings').open && !!document.activeElement && /^(maskWait|saveRouter)$/.test(document.activeElement.id), null, { timeout: 15000 });
+    await ui.page.waitForFunction(() => document.getElementById('settings').open && !!document.activeElement && /^(maskWait|maskOn|saveRouter)$/.test(document.activeElement.id), null, { timeout: 15000 });
     const at = await ui.sl(() => ({ page: document.querySelector('#setTabs .set-tab.is-on').id.replace(/^tab-/, ''), focus: document.activeElement.id }));
     await ui.sl(() => document.getElementById('setClose').click());
     await ui.page.waitForFunction(() => !document.getElementById('settings').open);
@@ -2449,6 +2449,9 @@ test('under the mask, a held message offers the setting it names: the wait, or t
   await ui.reply();
   assert.match(await answer().locator('.msg-error').innerText(), /^Your local model did not finish looking for names within 3 minutes, /);
   assert.deepEqual(await opened('Change the wait'), { page: 'modes', focus: 'maskWait' });
+  // With the mask turned off since, the wait is drawn but cannot be changed: the focus goes to the switch of the mask.
+  await ui.sl(() => { window.__sl.S.mask.on = false; window.__sl.saveSettings(); });
+  assert.deepEqual(await opened('Change the wait'), { page: 'modes', focus: 'maskOn' });
   await fresh({ local: true, set: { mask: { on: true } } });
   app.model.script(r => kind(r) === 'names' ? { text: 'Sorry, I cannot help with listing personal data.' } : null);
   await ui.say('say: Sofie Janssens moved in.');

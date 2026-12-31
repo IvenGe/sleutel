@@ -203,8 +203,9 @@ const ERROR_STEPS = {
   // Over the site's monthly limit of Claude, a key of one's own goes on at once (its calls go straight to Anthropic).
   limit: { label: 'Add your own key', run: () => openKeyFor('anthropic') },
   // The mask held the message: the wait for the local model (Modes › Privacy mask), or the local model that reads
-  // (Modes › Save tokens); a field that is not drawn gives way to its section (ui/settings-pages.js openSettingsAt).
-  maskWait: { label: 'Change the wait', run: () => openSettingsAt('maskWait') },
+  // (Modes › Save tokens); a field that is not drawn gives way to its section (ui/settings-pages.js openSettingsAt). With
+  // the mask turned off since, the wait is drawn but cannot be changed: the switch of the mask has the focus.
+  maskWait: { label: 'Change the wait', run: () => openSettingsAt(S.mask && S.mask.on ? 'maskWait' : 'maskOn') },
   maskModel: { label: 'Choose the local model', run: () => openSettingsAt('saveRouter') },
 };
 // Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it,
