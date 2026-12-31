@@ -7,7 +7,7 @@
 // tells the lock of the session through a pretend logind on a system bus of its own (tools/fakelogind): never the
 // computer's system bus. The test hook answers the client's questions and sets its terms, and the page's side is the
 // API's routes, as the page calls them. Every answer is held against PROTOCOL.md and, where the page's fake device can
-// give one, against the fake device's answer to the same job (test/client/fake-screen.js until P5 is merged).
+// give one, against the fake device's answer to the same job (test/helpers/fake-device.js screenResult).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
@@ -86,8 +86,8 @@ const RULE = (() => {
   const part = (from, to) => result.slice(result.indexOf(from) + from.length, result.indexOf(to));
   return { statuses: words(part('`status` is', '; `decision`')), decisions: words(part('`decision` is', ' or null')), reasons: words(part('one of', '; `words`')) };
 })();
-// The fake device's answer to a job: the helper's own once P5 is merged, else the copy of its rule.
-const fakeScreen = (() => { const f = require('../helpers/fake-device'); return typeof f.screenResult === 'function' ? f.screenResult : require('./fake-screen').screenResult; })();
+// The fake device's answer to a job, by the rule the page's tests run against.
+const { screenResult: fakeScreen } = require('../helpers/fake-device');
 
 // An answer as PROTOCOL.md allows it: its status, decision and reason from the lists, its picture of the two types with
 // its size, its steps with only the keys a step has.
