@@ -4,9 +4,11 @@
 // anything. Everything a user wrote is escaped, because anyone with the link opens this page.
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// A link's words and address hold no bracket, so that each '[' is looked at once: with brackets in them, a text of
+// many '[' took time that grew with its square.
 function inline(t) {
   return esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer nofollow" target="_blank">$1</a>');
+    .replace(/\[([^[\]]+)\]\((https?:\/\/[^\s)[\]]+)\)/g, '<a href="$2" rel="noopener noreferrer nofollow" target="_blank">$1</a>');
 }
 function mdHtml(md) {
   const out = [], lines = String(md || '').replace(/\r/g, '').split('\n'); let i = 0;
@@ -20,7 +22,9 @@ function mdHtml(md) {
     if (/^\s*([-*•]|\d+[.)])\s+/.test(l)) { const ord = /^\s*\d/.test(l), items = []; while (i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*•]|\d+[.)])\s+/, '')); out.push(`<${ord ? 'ol' : 'ul'}>${items.map(x => `<li>${inline(x)}</li>`).join('')}</${ord ? 'ol' : 'ul'}>`); continue; }
     if (/^>\s?/.test(l)) { const q = []; while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, '')); out.push(`<blockquote>${inline(q.join(' '))}</blockquote>`); continue; }
     if (!l.trim()) { i++; continue; }
-    const p = []; while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*•]|\d+[.)])\s|>)/.test(lines[i])) p.push(lines[i++]); out.push(`<p>${inline(p.join('\n')).replace(/\n/g, '<br>')}</p>`);
+    // No block took this line, so it starts a paragraph whatever it starts with: a line the paragraph stops at (one
+    // that starts with '|' but has no last bar, say) must still move the page on, or the loop never ends.
+    const p = [lines[i++]]; while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*\||\s*([-*•]|\d+[.)])\s|>)/.test(lines[i])) p.push(lines[i++]); out.push(`<p>${inline(p.join('\n')).replace(/\n/g, '<br>')}</p>`);
   }
   return out.join('\n');
 }

@@ -91,3 +91,48 @@ test('a copy without one keeps the footer of today', () => {
   const html = sharePage(share({ title: 'T', messages: [] }));
   assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes.</footer>'));
 });
+
+// A line no block takes must still move the page on: before, a line that started with '|' and did not end with one
+// (a table row without its last bar) was no table row for the table branch, while the paragraph branch stopped at
+// it, so mdHtml went round for ever and the API's only event loop with it, on every visit of the link. Each text
+// runs in a child process with a time limit, because a loop never returns to fail the test.
+const { spawnSync } = require('node:child_process');
+const inChild = (fn, arg, ms = 10000) => {
+  const src = `const m = require(${JSON.stringify(require.resolve('../../lib/sharepage'))}); const a = JSON.parse(process.argv[1]);
+process.stdout.write(JSON.stringify((${fn})(m, a)));`;
+  const r = spawnSync(process.execPath, ['-e', src, JSON.stringify(arg)], { timeout: ms, maxBuffer: 64 << 20, encoding: 'utf8' });
+  assert.equal(r.signal, null, `did not return within ${ms} ms`); assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+
+test('mdHtml returns on every line no block takes, with the words of the line as text', () => {
+  const texts = ['| a | b', '  |x', '|', 'Here is the table:\n| a | b\nmore', '#x', '>x', '-x', '1.x', '```py\nnever closed',
+    '# a\u2028b', '| a \u2028 b |', '```js \u2028 x\u2028y\n```'];
+  const html = inChild((m, a) => a.map(t => m.mdHtml(t)), texts);
+  assert.equal(html[0], '<p>| a | b</p>');
+  assert.equal(html[1], '<p>  |x</p>');
+  assert.equal(html[2], '<p>|</p>');
+  assert.equal(html[3], '<p>Here is the table:</p>\n<p>| a | b<br>more</p>');
+  assert.deepEqual(html.slice(4, 8), ['<p>#x</p>', '<blockquote>x</blockquote>', '<p>-x</p>', '<p>1.x</p>']);
+  assert.equal(html[8], '<div class="code"><div class="code-h">py</div><pre>never closed</pre></div>');
+  for (const [k, w] of [[9, 'b'], [10, 'b'], [11, 'y']]) assert.ok(html[k].includes(w), html[k]);
+  assert.equal(mdHtml('| a | b |\n|---|---|\n| 1 | 2 |'), '<div class="tw"><table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></div>');
+});
+
+// The link pattern let '[' into the label and ran the address on into the next link, so a chat full of '[' held the
+// API's event loop for seconds to minutes on each visit (quadratic). Linear text takes a few milliseconds here; the
+// limit leaves room for a loaded machine and is still far under what the old pattern took (15 s for 200,000 '[').
+test('a shared chat of long runs of marks is drawn in linear time', () => {
+  const runs = { '[': 200000, '[a': 100000, '[a](http://': 20000, '[a](https://x.test/': 20000, '*': 200000, '**': 100000, '`': 200000, '|': 200000,
+    '#': 200000, '>': 200000, '-': 200000, '1.': 100000, '*a': 100000, '**a': 100000, '`a': 100000, '|a': 100000, ']': 200000, '](': 100000, '(': 200000 };
+  const ms = inChild((m, a) => Object.fromEntries(Object.entries(a).map(([k, n]) => {
+    const t0 = process.hrtime.bigint(); m.sharePage({ at: 0, owner: 'abc', chat: { title: 'T', messages: [{ role: 'assistant', text: k.repeat(n), files: [], model: '' }] } });
+    return [k, Number(process.hrtime.bigint() - t0) / 1e6];
+  })), runs, 120000);
+  for (const [k, t] of Object.entries(ms)) assert.ok(t < 1000, `${JSON.stringify(k)} x ${runs[k]} took ${Math.round(t)} ms`);
+});
+
+test('links still work, and a link inside brackets links its inner words', () => {
+  assert.equal(inline('[[nested](https://x.test)]'), '[<a href="https://x.test" rel="noopener noreferrer nofollow" target="_blank">nested</a>]');
+  assert.equal(inline('[a](https://x.test/1) and [b](http://y.test/?q=2#z)'), '<a href="https://x.test/1" rel="noopener noreferrer nofollow" target="_blank">a</a> and <a href="http://y.test/?q=2#z" rel="noopener noreferrer nofollow" target="_blank">b</a>');
+});
