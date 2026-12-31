@@ -174,11 +174,15 @@ export function explain(e, p) {
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
 // 'model' (another model), 'local' (the local model and its address), 'limit' (the site's key of Claude reached its
-// monthly limit, or Anthropic refused it or holds it to its limit: a key of one's own), or '' when Retry is all there is.
-// It reads the text a reply keeps, so replies saved before get their step as well, and what is stored stays as it was.
+// monthly limit, or Anthropic refused it or holds it to its limit: a key of one's own), 'maskWait' and 'maskModel' (a
+// message the privacy mask held, features/mask.js heldError: the wait for the local model, or the local model that
+// reads), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved before get their step as
+// well, and what is stored stays as it was.
 export function errorKindOf(text) {
   const t = String(text || '');
   if (/^(You reached this month's spending limit for Claude on this site|Anthropic refused the Claude key of this site\.|Claude on this site is over its limit at Anthropic right now\.)/.test(t)) return 'limit';
+  if (/^Your local model did not finish looking for names within /.test(t)) return 'maskWait';
+  if (/^Your local model gave no usable answer when it looked for names/.test(t)) return 'maskModel';
   if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
   if (/^This model is not (available for your key|offered through this site)\.|^This AI service is no longer set up/.test(t)) return 'model';
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';

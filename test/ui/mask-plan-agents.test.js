@@ -2427,6 +2427,37 @@ test('under the mask, a turn on which the local model is too slow sends nothing,
   assert.equal(await answer().locator('.msg-error').innerText(), 'Your local model did not finish looking for names within 3 minutes, so nothing was sent: the privacy mask sends nothing your local model has not read. Choose Retry, or let it wait longer in Settings › Modes › Privacy mask.');
 });
 
+// The two messages that the mask held offer the setting they name, next to Retry: the wait for the local model (Settings
+// › Modes › Privacy mask) and the local model that reads (Settings › Modes › Save tokens), each with the focus on it.
+// Every other held message keeps Check the local model.
+test('under the mask, a held message offers the setting it names: the wait, or the local model that reads', async () => {
+  const opened = async name => {
+    const box = answer().locator('.msg-error-box');
+    assert.deepEqual((await box.getByRole('button').allInnerTexts()).map(t => t.trim()), [name]);
+    assert.equal(await box.getByRole('button').getAttribute('aria-haspopup'), 'dialog');
+    await box.getByRole('button', { name }).click();
+    await ui.page.waitForFunction(() => document.getElementById('settings').open && !!document.activeElement && /^(maskWait|saveRouter)$/.test(document.activeElement.id), null, { timeout: 15000 });
+    const at = await ui.sl(() => ({ page: document.querySelector('#setTabs .set-tab.is-on').id.replace(/^tab-/, ''), focus: document.activeElement.id }));
+    await ui.sl(() => document.getElementById('setClose').click());
+    await ui.page.waitForFunction(() => !document.getElementById('settings').open);
+    return at;
+  };
+  await fresh({ local: true, set: { mask: { on: true } } });
+  await quick();
+  await hold(forNames);                                            // the local model does not answer at all
+  await ui.say('say: Who was there?');
+  await ui.reply();
+  assert.match(await answer().locator('.msg-error').innerText(), /^Your local model did not finish looking for names within 3 minutes, /);
+  assert.deepEqual(await opened('Change the wait'), { page: 'modes', focus: 'maskWait' });
+  await fresh({ local: true, set: { mask: { on: true } } });
+  app.model.script(r => kind(r) === 'names' ? { text: 'Sorry, I cannot help with listing personal data.' } : null);
+  await ui.say('say: Sofie Janssens moved in.');
+  await ui.reply();
+  assert.match(await answer().locator('.msg-error').innerText(), /^Your local model gave no usable answer when it looked for names, /);
+  assert.deepEqual(await opened('Choose the local model'), { page: 'modes', focus: 'saveRouter' });
+  assert.deepEqual(app.model.requests.filter(r => r.provider !== 'local'), [], 'nothing went to the service');
+});
+
 test('under the mask, the local model gets 3 minutes to look for names, as long as you set, or as long as it takes', async () => {
   await fresh({ local: true, set: { mask: { on: true } } });
   // every time limit the page sets, in milliseconds

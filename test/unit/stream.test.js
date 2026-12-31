@@ -252,3 +252,14 @@ test('the site\'s limit of messages a minute says it is the site\'s, with Retry 
   assert.equal(siteSays(Object.assign(new Error('Too many requests to Claude through this site in a minute. Wait a moment, then try again.'), { status: 429 }), 'openai'), false);
 });
 
+// A message held by the privacy mask (features/mask.js heldError) offers the setting it names: the wait, or the local
+// model that reads. Every other text of the local model keeps Check the local model.
+test('the two held messages of the privacy mask each offer the setting they name', async () => {
+  const { errorKindOf } = await loadApi();
+  const lead = 'so nothing was sent: the privacy mask sends nothing your local model has not read. ';
+  assert.equal(errorKindOf(`Your local model did not finish looking for names within 3 minutes, ${lead}Choose Retry, or let it wait longer in Settings › Modes › Privacy mask.`), 'maskWait');
+  assert.equal(errorKindOf(`Your local model gave no usable answer when it looked for names, ${lead}Choose Retry, or choose another local model in Settings › Modes › Save tokens.`), 'maskModel');
+  for (const t of [`Your local model could not be reached to look for names, ${lead}Check that it runs, then choose Retry.`, `Your local model is not loaded, so it could not look for names, ${lead}Check that it runs, then choose Retry.`,
+    `Your local model gave an error while it looked for names, ${lead}Check that it runs, then choose Retry.`, 'Your local server does not know this model or address.', 'Could not connect to your local model at http://localhost:9/v1.'])
+    assert.equal(errorKindOf(t), 'local', t);
+});

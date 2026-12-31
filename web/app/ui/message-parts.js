@@ -25,7 +25,7 @@ import { actButton } from './message.js';
 import { branchChat } from './thread.js';
 import { editMessage, versionSwitchEl } from './versions.js';
 import { openModelMenu } from './modelmenu.js';
-import { openKeyFor } from './settings.js';
+import { openKeyFor, openSettingsAt } from './settings.js';
 
 /* ---- the files sent with a question ---- */
 // A picture shows small, and opens whole in a panel with Download; any other file shows its name, which downloads it.
@@ -192,16 +192,20 @@ export function sourcesPart({ m }) {
   return sw;
 }
 const note = (cls, text) => { const n = el('div', cls); n.textContent = text; return n; };
-// The step an error asks for, on a button next to it: the key of the service that answered, another model, or the
-// address of the local model. What the error is, is read from its text when the note is drawn, so a reply saved
-// before gets the button as well. The text itself stays as it was. The model menu stands at the model button, where a
-// model is chosen, and gives the focus back to this button when it closes.
+// The step an error asks for, on a button next to it: the key of the service that answered, another model, the
+// address of the local model, or the setting a message held by the privacy mask names. What the error is, is read from
+// its text when the note is drawn, so a reply saved before gets the button as well. The text itself stays as it was. The
+// model menu stands at the model button, where a model is chosen, and gives the focus back to this button when it closes.
 const ERROR_STEPS = {
   key: { label: 'Check the key', run: m => openKeyFor(m.provider || 'anthropic') },
   model: { label: 'Choose a model', menu: true, run: (m, b) => openModelMenu({ returnTo: b }) },
   local: { label: 'Check the local model', run: () => openKeyFor('local') },
   // Over the site's monthly limit of Claude, a key of one's own goes on at once (its calls go straight to Anthropic).
   limit: { label: 'Add your own key', run: () => openKeyFor('anthropic') },
+  // The mask held the message: the wait for the local model (Modes › Privacy mask), or the local model that reads
+  // (Modes › Save tokens); a field that is not drawn gives way to its section (ui/settings-pages.js openSettingsAt).
+  maskWait: { label: 'Change the wait', run: () => openSettingsAt('maskWait') },
+  maskModel: { label: 'Choose the local model', run: () => openSettingsAt('saveRouter') },
 };
 // Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it,
 // as the note of an agent that could not answer does (features/council.js). What is saved stays as it was.

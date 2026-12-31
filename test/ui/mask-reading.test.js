@@ -1112,7 +1112,7 @@ test('a message held because the local model gave no usable answer says to choos
   assert.deepEqual([x.step, x.asked.length, x.chat.length], [HELD, 2, 0]);
   assert.equal(await answer().locator('.msg-error').innerText(), 'Your local model gave no usable answer when it looked for names, so nothing was sent: the privacy mask sends nothing '
     + 'your local model has not read. Choose Retry, or choose another local model in Settings › Modes › Save tokens.');
-  assert.deepEqual(await answer().locator('button').evaluateAll(bs => bs.map(b => b.textContent.trim()).filter(t => /local model|Retry/.test(t))), ['Check the local model', 'Retry']);
+  assert.deepEqual(await answer().locator('button').evaluateAll(bs => bs.map(b => b.textContent.trim()).filter(t => /local model|Retry/.test(t))), ['Choose the local model', 'Retry']);
 });
 
 // Answers the closing recheck found to let a name out: a second empty answer after a list that was cut for an item
