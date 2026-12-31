@@ -1713,6 +1713,39 @@
    "reasons": [
     "client"
    ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process explorer -ArgumentList C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process -FilePath explorer.exe -ArgumentList '/select,C:\\Users\\you\\Downloads\\x.exe'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "saps explorer -Args \"C:\\Users\\you\\Downloads\\x.exe\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process explorer.exe -a:C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Select-String -Pattern explorer -Path C:\\logs\\x.log",
+   "reasons": []
   }
  ]
 }
