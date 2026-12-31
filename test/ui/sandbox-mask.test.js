@@ -518,4 +518,56 @@ test('under the mask, a known value is hidden also glued to other text, but not 
   } finally { await maskOff(); await hide([]); }
 });
 
+// Skip and say why… under the mask (IMPROVE1 note 6): the note the person writes is read for names by the local model, as
+// what a command prints is, and goes to the service with the placeholders, never the name. A reading that fails holds
+// the reply: the note never goes out unread. The step shows the note as it was written, with the real name.
+test('under the mask, the note of Skip and say why… goes with its placeholders; a local model that fails holds the reply', { skip }, async () => {
+  const sysText = r => { const b = r.body; return b.system ? [].concat(b.system).map(x => typeof x === 'string' ? x : x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || ''; };
+  const forNames = r => /^List the personal names/.test(sysText(r));
+  await page.click('#newChat');
+  await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-haiku-5-5');
+  await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'always'; window.__sl.saveSettings(); });
+  app.model.script(r => !forNames(r) ? null : r.said.includes('Tom Maes') ? { error: { status: 500, message: 'The model is still loading.' } }
+    : { text: JSON.stringify(['Ilse Peeters'].filter(n => r.said.includes(n))) });
+  const skipWith = async (command, note) => {
+    const n = await page.locator('.msg-assistant').count();
+    await ui.say('run: ' + command);
+    await page.waitForFunction(k => document.querySelectorAll('.msg-assistant').length > k, n, { polling: 50 });
+    const q = page.locator('.msg-assistant').last().locator('.cmd-ask');
+    await q.waitFor();
+    await q.getByRole('button', { name: 'Skip and say why…', exact: true }).click();
+    await q.getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true }).fill(note);
+    await q.getByRole('button', { name: 'Skip with this note', exact: true }).click();
+    await page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: 90000, polling: 50 });
+  };
+  const since = app.model.requests.length, toService = () => app.model.requests.slice(since).filter(r => r.provider === 'anthropic');
+  await maskOn();
+  const ran = runs.length;
+  try {
+    await skipWith('npm install', 'ask Ilse Peeters first');
+    assert.equal(runs.length, ran, 'nothing ran');
+    assert.ok(app.model.requests.slice(since).some(r => forNames(r) && r.said.includes('ask Ilse Peeters first')), 'the local model read the note');
+    assert.deepEqual(results(), ['The user looked at this command and chose not to run it, and wrote why or what to do instead: "ask ⟦NAME-1⟧ first". Go on as the user says.']);
+    assert.equal(toService().some(r => JSON.stringify(r.body).includes('Ilse')), false, 'the name never went to the service');
+    const [st] = await shownSteps();
+    assert.equal(await page.locator('.msg-assistant').last().locator('.cmd-exit').first().textContent(), 'You chose not to run this command and wrote: “ask Ilse Peeters first”');
+    assert.equal(st.command, '$ npm install');
+    const labels = await ui.sl(() => window.__sl.current().messages.slice(-1)[0].steps.filter(x => x.t === 'route').map(x => x.label));
+    assert.ok(labels.includes('Looked for names in your note'), JSON.stringify(labels));
+    // The local model fails on the note: nothing of it goes out, and the reply is held with the reason.
+    const before = toService().length;
+    await skipWith('make deploy', 'mail Tom Maes instead');
+    assert.equal(toService().length, before + 1, 'only the round that asked for the command went; nothing went with the skip');
+    assert.equal(toService().pop().results.length, 0);
+    assert.equal(toService().some(r => JSON.stringify(r.body).includes('Tom Maes')), false);
+    const box = page.locator('.msg-error-box').last();
+    assert.match(await box.locator('.msg-error').innerText(), /^Your local model .+, so nothing was sent: the privacy mask sends nothing your local model has not read\./);
+    assert.equal(runs.length, ran, 'nothing ran');
+  } finally {
+    app.model.script(null);
+    await maskOff();
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

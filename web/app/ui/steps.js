@@ -73,7 +73,8 @@ function drawCommand(st, { live, isLive, stopped, failed }) {
   if (st.output) body.appendChild(pre(st.output));
   if (st.done) {
     const ex = el('span', 'cmd-exit' + (st.exit || st.error ? ' is-bad' : ''));
-    ex.textContent = st.skipped ? 'You chose not to run this command' : st.error ? st.error
+    // A note the person wrote with Skip and say why… (sandbox/tool.js skipAnswer) is shown as they wrote it.
+    ex.textContent = st.skipped ? (typeof st.skipNote === 'string' && st.skipNote ? `You chose not to run this command and wrote: “${st.skipNote}”` : 'You chose not to run this command') : st.error ? st.error
       : unfinished ? (st.stopped ? 'Stopped: the reply was stopped before it ended, so it may have run in part' : stopped ? 'Not run: the reply was stopped first' : failed ? 'Not run: the reply ended with an error first' : 'Not run')
       : `exit code ${st.exit}${st.timedOut ? ' (stopped: took too long)' : ''}${st.ms != null ? ` · ${(st.ms / 1000).toFixed(1)} s` : ''}`;
     body.appendChild(ex);

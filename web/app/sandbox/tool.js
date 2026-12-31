@@ -260,10 +260,39 @@ export function sandboxAskEl(st) {
   // With several computers in the reply, Run all is for the computer of this command only.
   const all = u.allOn ? pbtn(`Run all on “${u.allOn}”`, go('all')) : pbtn('Run all in this reply', go('all'));
   if (u.allOn) all.title = `Runs the further commands of this reply on “${u.allOn}” without asking`;
-  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
+  w.append(pbtn('Run', go('run'), 'btn btn-primary'), pbtn('Skip', go('skip')), skipNoteEl(u, go('skip')), all, ...(u.lasting ? [lastingEl(st, u)] : []), how);
   keepFocus(w, u);
   firstDrawn(u, [why, where, masked, many, hidden].filter(Boolean).map(x => x.textContent).concat(first ? `The command: ${first}${more ? ' …' : ''}` : []).join(' '));
   return w;
+}
+// Skip and say why… after Skip (IMPROVE1 note 6): a click puts a field in its place for why the person skips the command,
+// or what to do instead, which goes to the model with the skip (skipAnswer). What is typed waits on the page's object of
+// the step (u.noteDraft, then u.note: never in S), so that a drawing anew keeps it, also with the focus (keepFocus).
+// Enter or the field's Skip skips with it; Escape puts the link back, with the focus; an empty note skips as Skip does.
+function skipNoteEl(u, skip) {
+  const link = () => pbtn('Skip and say why…', e => {
+    u.noteDraft = '';
+    const f = field();
+    e.currentTarget.replaceWith(f);
+    f.querySelector('input').focus();
+  }, 'btn-link');
+  const field = () => {
+    const w = el('span', 'skip-why'), inp = el('input', 'input'), go = () => { u.note = inp.value; skip(); };
+    Object.assign(inp, { type: 'text', maxLength: 300, autocomplete: 'off', placeholder: 'What should Sleutel do instead?', value: u.noteDraft || '' });
+    inp.setAttribute('aria-label', 'Why you skip this command, or what to do instead');
+    inp.addEventListener('focus', () => { const n = inp.value.length; inp.setSelectionRange(n, n); }, { once: true });
+    inp.addEventListener('input', () => { u.noteDraft = inp.value; });
+    inp.addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); go(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); delete u.noteDraft; const l = link(); w.replaceWith(l); l.focus(); }
+    });
+    const b = pbtn('Skip', go);
+    b.setAttribute('aria-label', 'Skip with this note');
+    w.append(inp, b);
+    return w;
+  };
+  return 'noteDraft' in u ? field() : link();
 }
 // The page's question before the actions of a turn on the screen of a paired device (design device-control 2.5, 2.6),
 // under the first of their steps: why it asks, each action as the device will do it, and Run, Skip, Run all and When to
@@ -428,7 +457,7 @@ function shotHoldEl(st) {
 // remembers its button while the focus is on it (u.focus), forgets it when the focus goes to something else, and its new
 // drawing takes the focus once the old one is gone, unless something else has it by then.
 function keepFocus(w, u) {
-  const buttons = () => [...w.querySelectorAll('button')];
+  const buttons = () => [...w.querySelectorAll('button, input')];
   w.addEventListener('focusin', e => { u.focus = buttons().indexOf(e.target); });
   w.addEventListener('focusout', e => {
     if (e.relatedTarget) { if (!w.contains(e.relatedTarget)) u.focus = -1; return; }
@@ -746,7 +775,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     st.ask = typeof offerKeep === 'string' ? offerKeep : why; uiOf(st).env = e || null;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
-    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (answer === 'skip') return skipAnswer(chat, prov, msg, st, signal, queue);
     if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     if (e && !envById(e.id)) return offer.several ? refuse('The environment of this computer no longer exists', `the environment of the computer “${called}” was deleted while the command waited for the user's OK. Tell the user; they can switch on another computer in the Computer menu (the + button).`)
       : refuse('The environment of this chat no longer exists', 'the sandbox environment of this chat was deleted while the command waited for the user\'s OK. Tell the user; they can pick another environment for this chat in the Computer menu (the + button).');
@@ -976,22 +1005,39 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
 // first, as a message is (features/mask.js readForNames): a command can print what is in a file the mask held back. While
 // it reads, a step says so; after, what it masked and what it could not read. Without that reading the step st of the
 // command says the latter.
-function maskOutput(chat, prov, msg, st, signal, queue) {
+// words: what the step says while it reads and once it has; a note written with a Skip has its own (skipAnswer).
+const OUTPUT_WORDS = { reading: 'your local model looks for names in what the command printed', done: 'Looked for names in what the command printed' };
+function maskOutput(chat, prov, msg, st, signal, queue, words = OUTPUT_WORDS) {
   const maskedNow = async t => {
     if (!maskOn(chat, prov)) return t;
     let rs = null;
     const say = what => { if (!rs) msg.steps.push(rs = { t: 'route', label: 'Masking private values', reason: '' }); rs.reason = what; queue(); };
     let note;
-    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: 'your local model looks for names in what the command printed' }); }
+    try { note = await readForNames(chat, signal, { texts: [t], keep: false, say, reading: words.reading }); }
     catch (e) { if (!rs) say(''); heldStep(rs, e); queue(); throw e; }
     // That no local model looks for names, the step about the mask of the turn says once: not each command again.
     if (note === NO_NAMES) note = '';
     const before = maskCount(chat), out = maskText(chat, t), more = maskCount(chat) - before;
-    if (rs) { Object.assign(rs, { label: 'Looked for names in what the command printed', reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
+    if (rs) { Object.assign(rs, { label: words.done, reason: [more ? `${more} new` : '', note].filter(Boolean).join(', '), done: true }); queue(); }
     else if (note) { st.note = [st.note, `Privacy mask: ${note}`].filter(Boolean).join(' · '); queue(); }
     return out;
   };
   return t => inTurn(chat, () => maskedNow(t));
+}
+// What the model gets when the person chose Skip at the question before a command (sandboxAskEl), on a sandbox or a
+// paired device. A note written with Skip and say why… (uiOf(st).note) stays with the step as written, its white space
+// taken together and at most 300 characters (skipNote, which ui/steps.js shows and the chat keeps as it keeps the step's
+// label), and goes to the model with the skip: under the privacy mask read for names first and masked, as what a command
+// prints is, and a reading that fails holds the reply, so that the note never goes out unread. Nothing ran.
+const SKIPPED = 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.';
+const NOTE_WORDS = { reading: 'your local model looks for names in your note', done: 'Looked for names in your note' };
+async function skipAnswer(chat, prov, msg, st, signal, queue) {
+  const u = uiOf(st), note = String(u.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  delete u.note; delete u.noteDraft;
+  Object.assign(st, { skipped: true, done: true, ...(note ? { skipNote: note } : {}) }); queue();
+  if (!note) return SKIPPED;
+  const sent = await maskOutput(chat, prov, msg, st, signal, queue, NOTE_WORDS)(note);
+  return `The user looked at this command and chose not to run it, and wrote why or what to do instead: "${sent}". Go on as the user says.`;
 }
 /* ---- a command on a paired device ---- */
 // The device decides whether anything runs (design device-control 2.1): the page asks it, and adds a question of its
@@ -1046,7 +1092,7 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
     st.ask = why;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);
-    if (answer === 'skip') { Object.assign(st, { skipped: true, done: true }); queue(); return 'The user looked at this command and chose not to run it. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.'; }
+    if (answer === 'skip') return skipAnswer(chat, prov, msg, st, signal, queue);
     if (crossing) { const was = at.reach.ok.get(key) || new Set(); crossing.from.forEach(a => was.add(a)); at.reach.ok.set(key, was); }
     queue();
   }

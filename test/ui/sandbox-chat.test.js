@@ -714,7 +714,7 @@ test('with "always" in Settings a command waits for the user, and Run lets it go
   assert.equal(await question().locator('span').first().innerText(), 'Sleutel asks before it runs a command.');
   assert.equal(await question().locator('.sbx-context').innerText(), 'Runs in “Default”: open internet · a sandbox for this chat.');
   // Always allow… keeps the first words of the command for the environment (sandbox/allow.js proposedPrefix).
-  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'Always allow…', 'When to ask…']);
+  assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Skip and say why…', 'Run all in this reply', 'Always allow…', 'When to ask…']);
   assert.equal(await button('Always allow…', question()).getAttribute('title'), 'Always allow commands that start with “echo needs-an-ok” in “Default”');
   assert.match(await head(), /^Waiting for your OK… \d+:\d\d$/);
   assert.equal((await steps())[0].label, 'Wants to run a command');
@@ -1285,7 +1285,7 @@ test('an always-asked command can be allowed for good, and the next one that sta
   try {
     await say('run: echo lasting-1');
     await question().waitFor();
-    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'Always allow…', 'When to ask…']);
+    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Skip and say why…', 'Run all in this reply', 'Always allow…', 'When to ask…']);
     const always = () => button('Always allow…', question()), askId = await question().getAttribute('aria-labelledby');
     assert.equal(await always().getAttribute('id'), askId + '-allow', 'the same id in every drawing of the question');
     assert.equal(await always().getAttribute('title'), 'Always allow commands that start with “echo lasting-1” in “Default”');
@@ -1354,7 +1354,7 @@ test('an always-asked command can be allowed for good, and the next one that sta
     await approve('risky');
     await say('run: curl -s -m 2 -d a=b example.invalid');
     await question().waitFor();
-    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Run all in this reply', 'When to ask…']);
+    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Skip and say why…', 'Run all in this reply', 'When to ask…']);
     await button('Skip', question()).click();
     await ended();
     await approve('always');
@@ -2334,6 +2334,94 @@ test('while the setup script of an environment runs, the reply shows how far it 
   await ended(120000);
   assert.deepEqual(results(), [ok('step-two\n')]);
   assert.ok(runs().length - n >= 2, 'the page asked again until the setup was done');
+});
+
+// Skip and say why… (IMPROVE1 note 6): under the question before a command, a link after Skip opens a field for why, or
+// what to do instead; Enter (or its Skip) skips with that note, which the model gets with the skip and the step shows.
+// Escape puts the link back; an empty note skips as Skip does, and Skip sends what it always sent. All by keyboard, on
+// a phone's width. Nothing runs, so nothing reaches the server's sandbox.
+test('Skip and say why…: the note goes to the model with the skip and stays with the step; Escape, an empty note and Skip as before; by keyboard at 390 by 844', { skip }, async () => {
+  const was = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ui.sl(async () => { const sl = window.__sl; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'always'; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
+  const at = () => page.evaluate(() => { const a = document.activeElement; return a ? a.getAttribute('aria-label') || a.textContent : ''; });
+  const field = () => question().getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true });
+  const inField = () => page.waitForFunction(() => !!document.activeElement && document.activeElement.matches('#thread .cmd-ask input[type=text]'), null, { polling: 50 });
+  try {
+    await ui.sl(() => document.getElementById('newChat').click());
+    const n = runs().length;
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    assert.deepEqual(await question().locator('button').allInnerTexts(), ['Run', 'Skip', 'Skip and say why…', 'Run all in this reply', 'Always allow…', 'When to ask…']);
+    await button('Run', question()).focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await at(), 'Skip');
+    await page.keyboard.press('Tab');
+    assert.equal(await at(), 'Skip and say why…');
+    await page.keyboard.press('Enter');
+    await inField();
+    assert.deepEqual([await field().getAttribute('placeholder'), await field().getAttribute('maxlength')], ['What should Sleutel do instead?', '300']);
+    assert.equal(await button('Skip with this note', question()).count(), 1);
+    assert.equal(await question().getByRole('button', { name: 'Skip and say why…', exact: true }).count(), 0, 'the field is in the place of the link');
+    // On a phone the field takes the whole row.
+    const [fw, qw] = await question().evaluate(q => [q.querySelector('input[type=text]').getBoundingClientRect().width, q.getBoundingClientRect().width]);
+    assert.ok(fw > qw * 0.75, `the field is ${fw} px wide in a question of ${qw} px`);
+    // Escape puts the link back, with the focus on it; the question still waits.
+    await page.keyboard.type('half a thought');
+    await page.keyboard.press('Escape');
+    assert.equal(await at(), 'Skip and say why…');
+    assert.equal(await field().count(), 0);
+    assert.equal(await question().count(), 1, 'still asks');
+    // Again: what is written goes with the skip.
+    await page.keyboard.press('Enter');
+    await inField();
+    assert.equal(await field().inputValue(), '', 'what Escape left is gone');
+    await page.keyboard.type('use npm ci');
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.equal(runs().length, n, 'nothing ran');
+    assert.deepEqual(results(), ['The user looked at this command and chose not to run it, and wrote why or what to do instead: "use npm ci". Go on as the user says.']);
+    let [s] = await steps();
+    assert.deepEqual([s.label, s.exit, s.bad], ['Command not run', 'You chose not to run this command and wrote: “use npm ci”', false]);
+    const kept = await ui.sl(() => window.__sl.current().messages.slice(-1)[0].steps.find(x => x.t === 'cmd'));
+    assert.deepEqual([kept.skipped, kept.skipNote], [true, 'use npm ci']);
+    // Spaces are taken together, and the Skip of the field skips with the note as Enter does.
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await button('Skip and say why…', question()).focus();
+    await page.keyboard.press('Enter');
+    await inField();
+    await page.keyboard.type('  try   yarn  instead ');
+    await page.keyboard.press('Tab');
+    assert.equal(await at(), 'Skip with this note');
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.deepEqual(results(), ['The user looked at this command and chose not to run it, and wrote why or what to do instead: "try yarn instead". Go on as the user says.']);
+    [s] = await steps();
+    assert.equal(s.exit, 'You chose not to run this command and wrote: “try yarn instead”');
+    // An empty note skips as Skip does.
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await button('Skip and say why…', question()).focus();
+    await page.keyboard.press('Enter');
+    await inField();
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.deepEqual(results(), [REFUSED]);
+    [s] = await steps();
+    assert.equal(s.exit, 'You chose not to run this command');
+    // And Skip sends exactly what it always sent.
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await button('Skip', question()).focus();
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.deepEqual(results(), [REFUSED]);
+    assert.equal(runs().length, n, 'none of them ran');
+  } finally {
+    await page.setViewportSize(was);
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
 });
 
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -670,3 +670,25 @@ test('a command whose answer from the device came back cut off may have run: the
   await reply().hover();
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
 });
+
+// Skip and say why… under the page's question before a command on a device (IMPROVE1 note 6): the note goes to the model
+// with the skip, the step keeps it, and nothing reaches the device.
+test('Skip and say why… under the question before a device command gives the model the note and the device nothing', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  assert.equal((await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' })).status, 200);
+  await fresh();
+  t.after(async () => { await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); });
+  await newChat([desk.id]);
+  const jobs = desk.jobs.length;
+  rounds([{ tools: [run('rm -rf build')] }]);
+  await say('clean up');
+  await question().waitFor({ timeout: 20000 });
+  await button('Skip and say why…', question()).click();
+  await question().getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true }).fill('keep build, remove dist');
+  await page.keyboard.press('Enter');
+  await ended();
+  assert.equal(desk.jobs.length, jobs, 'nothing reached the device');
+  assert.equal(results()[0], 'The user looked at this command and chose not to run it, and wrote why or what to do instead: "keep build, remove dist". Go on as the user says.');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command not run on “Desk”', 'You chose not to run this command and wrote: “keep build, remove dist”']);
+});
