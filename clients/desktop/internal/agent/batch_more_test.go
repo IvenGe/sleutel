@@ -86,14 +86,24 @@ func TestWhileTheBatchsQuestionIsOpenThePageHearsAskingNotRunning(t *testing.T) 
 	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
 	withHands(w)
 	w.a.StateEvery = 50 * time.Millisecond
-	w.who.answer = func(context.Context, ui.Question) terms.Answer { time.Sleep(500 * time.Millisecond); return terms.Once }
+	// What the page hears is read while the question is open, past its first 100 ms (a report sent just before the
+	// question opened may still land then); after the answer the batch runs and the page hears its step, as it should.
+	var states, steps []string
+	w.who.answer = func(context.Context, ui.Question) terms.Answer {
+		time.Sleep(100 * time.Millisecond)
+		w.srv.mu.Lock()
+		s0, n0 := len(w.srv.states), len(w.srv.stepped)
+		w.srv.mu.Unlock()
+		time.Sleep(400 * time.Millisecond)
+		w.srv.mu.Lock()
+		states, steps = slices.Clone(w.srv.states[s0:]), slices.Clone(w.srv.stepped[n0:])
+		w.srv.mu.Unlock()
+		return terms.Once
+	}
 	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(700, 500))})
 	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "done" {
 		t.Fatalf("%+v", r)
 	}
-	w.srv.mu.Lock()
-	states, steps := slices.Clone(w.srv.states), slices.Clone(w.srv.stepped)
-	w.srv.mu.Unlock()
 	if len(steps) != 0 {
 		t.Errorf("while the question was open the page heard the batch run, at steps %v", steps)
 	}
