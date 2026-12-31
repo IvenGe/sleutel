@@ -1632,3 +1632,5 @@ Thu Dec 31 13:35:00 UTC 2026
   Open for later: shares (POST/PUT /share) and tasks (PUT /tasks) still written at the disk floor.
 - pkg-args/improve2-2.earlier.json written (3 entries). Part 2 waits for part 1 on main.
 - P8 macOS (wf_50f348ec-842) done: pkg-device-mac 7714bbf. One open should: the widened startup patterns 24/27/29 are quadratic in JS (tab freeze 10-16 s on 100k-char commands). Fix workflow wf_ee3376e8-eb1 (task wfwm3th98) on fix/redos-mac (branch fix-redos-mac): bound runs {0,8}, timing tests, three copies, about text.
+- IMPROVE2 part 1 LANDED: main = eloquent = 42daf4c (second full check: lint 0e/4w, arch 10, unit 1093, api 1228/3s, runner 465, install 134, ui 2073/0/1s; privacy scan 7e806b4..42daf4c 0 hits; no .github). merge/improve2-1 and pkg/improve2-1 removed.
+- IMPROVE2 part 2 (device-and-computer) started: wf_b7ede51d-1c7 (task wrjtkk7g2), worktree pkg/improve2-2 (branch pkg-improve2-2) from 42daf4c, baseline pkg-args/baseline-42da.txt, earlier improve2-2.earlier.json; base references in the generated script pointed at 42daf4c.
