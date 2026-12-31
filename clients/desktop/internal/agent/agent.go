@@ -55,6 +55,13 @@ type Frame interface {
 	Hide()
 }
 
+// A Watcher hears the person at this computer take over the mouse or keyboard while Sleutel acts on them (internal/ui/x11):
+// person gets a value at their first key, button or move of the pointer from the moment Watch is called, and stop ends
+// the watch.
+type Watcher interface {
+	Watch() (person <-chan struct{}, stop func())
+}
+
 // ErrNotChanged: the person did not confirm a widening.
 var ErrNotChanged = errors.New("Nothing was changed.")
 
@@ -79,6 +86,12 @@ type Agent struct {
 	Input input.Device
 	// The limits of a batch, 0 for BatchLimit, ServerLimit and StateEvery (batch.go); the tests make them shorter.
 	BatchLimit, ServerLimit, StateEvery time.Duration
+	// Lock tells whether the screen of this session is locked; nil where nothing here can tell (an unknown lock).
+	Lock screen.Lock
+	// Takeover hears the person take over while a batch acts; nil where the client cannot tell (no X server).
+	Takeover Watcher
+	// TakeoverPause is how long after a take-over Sleutel asks nothing and acts not: 0 for TakeoverPause (batch.go).
+	TakeoverPause time.Duration
 
 	mu      sync.Mutex
 	st      store.State
@@ -91,6 +104,8 @@ type Agent struct {
 	wake    chan struct{}
 	active  map[string]context.CancelFunc
 	stopped map[string]bool
+	keyed   map[string]bool // the jobs the stop key stopped: the person at this computer, a take-over (§1.8)
+	tookAt  int64           // when the person last took over (ms), for the pause after it
 	quit    bool
 	sent    map[string]kept     // the results of the last 10 minutes, for a cancel of a job that is no longer here
 	shots   map[string]fit.Shot // the last screenshot of each chat, whose pixels the model's coordinates are in
@@ -194,6 +209,7 @@ func (a *Agent) Load() error {
 	a.wake = make(chan struct{}, 1)
 	a.active = map[string]context.CancelFunc{}
 	a.stopped = map[string]bool{}
+	a.keyed = map[string]bool{}
 	if why != "" {
 		a.saveLocked()
 	}
@@ -258,7 +274,7 @@ func (a *Agent) Report() any {
 	a.mu.Lock()
 	cloned := a.cloned
 	a.mu.Unlock()
-	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
+	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": a.Screen != nil && a.lockState() == screen.Locked,
 		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
 	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
 		b := a.Screen.Src.Bounds()
@@ -388,11 +404,17 @@ func (a *Agent) forget() {
 
 // stopEverything ends every question and command, every program Sleutel commands started, every chat grant, and the
 // jobs that wait.
-func (a *Agent) stopEverything() int {
+func (a *Agent) stopEverything() int { return a.stopEverythingBy(false) }
+
+// stopEverythingBy stops what runs; byKey says the stop key did it, which a batch that acts says as a take-over.
+func (a *Agent) stopEverythingBy(byKey bool) int {
 	a.mu.Lock()
 	var stop []context.CancelFunc
 	for id, c := range a.active {
 		a.stopped[id] = true
+		if byKey {
+			a.keyed[id] = true
+		}
 		stop = append(stop, c)
 	}
 	for _, j := range a.queue {
@@ -442,9 +464,11 @@ func (a *Agent) SetKeyAt(t int64) {
 	a.mu.Unlock()
 }
 
-// StopKey stops what runs, ends the chat grants and pauses (§1.8).
+// StopKey stops what runs, ends the chat grants and pauses (§1.8). It is the person at this computer: a batch it stops
+// stops as a take-over, the frame's own words ("Ctrl+Alt+Shift+Esc stops it").
 func (a *Agent) StopKey() {
-	n := a.stopEverything()
+	a.tookOver()
+	n := a.stopEverythingBy(true)
 	a.mu.Lock()
 	a.pauseLocked()
 	a.mu.Unlock()
@@ -481,6 +505,7 @@ func (a *Agent) work(ctx context.Context) {
 		a.mu.Lock()
 		a.current, a.asking = nil, false
 		delete(a.stopped, j.ID)
+		delete(a.keyed, j.ID)
 		a.mu.Unlock()
 	}
 }
@@ -845,9 +870,52 @@ func (a *Agent) Can(kind string) bool {
 }
 
 // Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
-// mouse and keyboard it needs a client that shows when it acts and can tell whether the screen is locked (§1.8, §6.2):
-// this one cannot tell yet, so it asks every time.
-func (a *Agent) Standing(kind string) bool { return kind == terms.Commands }
+// mouse and keyboard it needs a client that shows when it acts (the frame) and can tell whether the screen is locked
+// (§1.8, §1.9, §6.2); where it cannot, it asks every time.
+func (a *Agent) Standing(kind string) bool {
+	switch kind {
+	case terms.Commands:
+		return true
+	case terms.Screen, terms.Input:
+		return a.Can(kind) && a.Frame != nil && a.lockState() != screen.LockUnknown
+	}
+	return false
+}
+
+// NoStanding says why Allow without asking is not offered for the screen or the mouse and keyboard here, or nothing
+// when it is (or the kind is not one of the two).
+func (a *Agent) NoStanding(kind string) string {
+	if (kind != terms.Screen && kind != terms.Input) || !a.Can(kind) || a.Standing(kind) {
+		return ""
+	}
+	if a.lockState() == screen.LockUnknown {
+		return NoStandingText(kind)
+	}
+	return NoFrameText(kind)
+}
+
+// lockState is whether the screen is locked now; unknown where nothing here can tell.
+func (a *Agent) lockState() screen.LockState {
+	if a.Lock == nil {
+		return screen.LockUnknown
+	}
+	return a.Lock.State()
+}
+
+// noStandingWhile leaves out the standing grants of the screen and of the mouse and keyboard while the lock cannot be
+// told (§1.9, §6.2): they ask instead.
+func noStandingWhile(t terms.Terms, lock screen.LockState) terms.Terms {
+	if lock != screen.LockUnknown {
+		return t
+	}
+	if t.Screen.Scope == terms.Allow {
+		t.Screen.Scope = terms.Ask
+	}
+	if t.Input.Scope == terms.Allow {
+		t.Input.Scope = terms.Ask
+	}
+	return t
+}
 
 // MayWidenNow says whether the client's window may ask for a widening now (a new pairing is one): not while Sleutel
 // works here, within 30 seconds after it did, or while programs that its commands started still run (§2.8).
@@ -872,7 +940,7 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		for _, k := range []string{terms.Screen, terms.Input} {
 			was, g := cur.Terms.Of(k), next.Terms.Of(k)
 			if g.Scope == terms.Allow && !a.Standing(k) && (was.Scope != terms.Allow || g.Until > was.Until || g.Set != was.Set) {
-				return errors.New(NoStandingText(k))
+				return errors.New(a.NoStanding(k))
 			}
 		}
 		if err := terms.MayWiden(src, a.activity(), now); err != nil {

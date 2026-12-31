@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sleutel/client/internal/fit"
@@ -39,6 +40,10 @@ const (
 	StateEvery  = 10 * time.Second
 )
 
+// TakeoverPause is how long Sleutel asks nothing and does nothing with the mouse and keyboard after the person took over
+// (§1.8): they are at the computer and using it.
+const TakeoverPause = 10 * time.Second
+
 // The most a batch holds, and what one step may ask (PROTOCOL.md; the page splits longer turns).
 const (
 	maxSteps  = 100
@@ -55,7 +60,12 @@ var (
 	errStopped    = errors.New("stopped in Sleutel")
 	errBatchTime  = errors.New("batch-time")
 	errServerLost = errors.New("server-lost")
+	errTakeover   = errors.New("takeover") // the person at this computer used the mouse or keyboard, or the stop key
 )
+
+// answerGrace is how long after the batch's question a press of the person's is still their answer to it, not a
+// take-over: the raw event of the press that answered can reach the watch a moment after the window took it.
+const answerGrace = 250 * time.Millisecond
 
 // A step of a batch, as the page sends it: the computer toolset's action in do, with its inputs.
 type step struct {
@@ -200,6 +210,7 @@ type facts struct {
 	blanked  string
 	own      bool
 	at, to   image.Point
+	lock     screen.LockState // the lock of the screen now, for a step of the screen or of the mouse and keyboard
 }
 
 var linuxTerminals = protocol.Terminals()["linux"]
@@ -262,6 +273,9 @@ func meet(f *facts, w screen.Window, ws, dark []screen.Window, p screen.Private)
 // coordinate, where the pointer is; a drag, both ends); keys meet the window that has the keyboard.
 func (a *Agent) factsOf(s step, shot fit.Shot, p screen.Private) (facts, error) {
 	var f facts
+	if s.kind() != "" {
+		f.lock = a.lockState()
+	}
 	if !s.pointer() && !s.keyboard() {
 		return f, nil
 	}
@@ -327,7 +341,11 @@ func (a *Agent) decideStep(j proto.Job, s step, f facts, bound *facts) terms.Dec
 		}
 		return terms.Decision{Result: terms.Allowed}
 	}
-	st := terms.Step{Terminal: f.terminal != "", Blanked: f.blanked != "", Own: f.own}
+	// A locked screen refuses every step of the screen and of the mouse and keyboard; one that cannot be told refuses
+	// the mouse and keyboard (§6.2), and no standing grant holds for either.
+	locked := f.lock == screen.Locked || (kind == terms.Input && f.lock == screen.LockUnknown)
+	t = noStandingWhile(t, f.lock)
+	st := terms.Step{Terminal: f.terminal != "", Blanked: f.blanked != "", Own: f.own, Locked: locked}
 	if s.Do == "type" {
 		st.Typed = s.Text
 	}
@@ -546,7 +564,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	bctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	a.mu.Lock()
-	a.active[j.ID] = func() { cancel(errStopped) }
+	a.active[j.ID] = func() { cancel(a.stopCause(j.ID)) }
 	stopped := a.stopped[j.ID]
 	a.mu.Unlock()
 	defer func() {
@@ -577,15 +595,41 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		framed   bool
 		typed    []string
 		summary  []string
+		// The take-over watch, from the first step that uses the mouse or keyboard to the end: the person's press
+		// counts as their answer while the question is open and a moment after (heldTill, Unix ns), not as a take-over.
+		stopWatch func()
+		heldTill  atomic.Int64
 	)
 	end := func(st proto.Step) { out = append(out, st); ended = true }
 	why := func() error { return context.Cause(bctx) }
 	stopStep := func(err error) proto.Step {
 		st := proto.Step{Status: "stopped"}
-		if err == errBatchTime || err == errServerLost {
+		if err == errBatchTime || err == errServerLost || err == errTakeover {
 			st.Reason = err.Error()
 		}
 		return st
+	}
+	watch := func() {
+		if stopWatch != nil || a.Takeover == nil {
+			return
+		}
+		person, stop := a.Takeover.Watch()
+		stopWatch = stop
+		go func() {
+			for {
+				select {
+				case <-bctx.Done():
+					return
+				case <-person:
+					if time.Now().UnixNano() < heldTill.Load() {
+						continue
+					}
+					a.tookOver()
+					cancel(errTakeover)
+					return
+				}
+			}
+		}()
 	}
 	for i := 0; i < len(steps) && !ended; i++ {
 		atMu.Lock()
@@ -606,9 +650,14 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			b = &bf
 		}
 		d := a.decideStep(j, s, f, b)
+		// For a while after the person took over, nothing asks and nothing uses the mouse and keyboard (§1.8).
+		if d.Result != terms.Refuse && (s.kind() == terms.Input || d.Result == terms.Asks) && a.inTakeoverPause() {
+			end(proto.Step{Status: "stopped", Reason: errTakeover.Error()})
+			continue
+		}
 		switch {
 		case d.Result == terms.Refuse:
-			end(proto.Step{Status: "refused", Reason: d.Reason, Text: refusedText(d.Reason, f)})
+			end(refusedStep(d, f))
 			continue
 		case d.Result == terms.Asks && b != nil: // named in the question and allowed there
 		case d.Result == terms.Asks && asked: // asks now, but did not when the question was asked: not what the person saw
@@ -628,15 +677,21 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				}
 			}
 			clk.hold(a.now())
+			heldTill.Store(1 << 62)
 			ans, stoppedNow := a.askWith(bctx, j, settings, BatchQuestionFor(j, steps, question, fs, settings))
+			heldTill.Store(time.Now().Add(answerGrace).UnixNano())
 			clk.go_(a.now())
 			a.mu.Lock() // the question had its own stop; a Stop of the page ends the batch again
-			a.active[j.ID] = func() { cancel(errStopped) }
+			a.active[j.ID] = func() { cancel(a.stopCause(j.ID)) }
 			stoppedNow = stoppedNow || a.stopped[j.ID]
 			a.mu.Unlock()
 			asked, answer = true, ans
 			if stoppedNow || (why() != nil && !ans.Allows()) {
-				end(proto.Step{Status: "stopped"})
+				cause := why()
+				if stoppedNow {
+					cause = a.stopCause(j.ID)
+				}
+				end(stopStep(cause))
 				continue
 			}
 			if !ans.Allows() {
@@ -669,7 +724,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			}
 			bf := fs[i]
 			if d2 := a.decideStep(j, s, f, &bf); d2.Result == terms.Refuse {
-				end(proto.Step{Status: "refused", Reason: d2.Reason, Text: refusedText(d2.Reason, f)})
+				end(refusedStep(d2, f))
 				continue
 			}
 		default:
@@ -693,6 +748,9 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		if s.Do == "type" {
 			typed = append(typed, s.Text)
 		}
+		if s.kind() == terms.Input {
+			watch()
+		}
 		st := a.doStep(bctx, j, s, f, &shot, priv, &pictures)
 		if err := why(); err != nil && st.Status != "done" {
 			st = stopStep(err)
@@ -701,6 +759,9 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		if st.Status != "done" {
 			ended = true
 		}
+	}
+	if stopWatch != nil {
+		stopWatch()
 	}
 	a.Input.Release()
 	if framed {
@@ -718,6 +779,15 @@ func kindsOf(steps []step, idx []int) []string {
 		}
 	}
 	return out
+}
+
+// refusedStep is a step the terms refused: the app it met, and why when the lock could not be told.
+func refusedStep(d terms.Decision, f facts) proto.Step {
+	st := proto.Step{Status: "refused", Reason: d.Reason, Text: refusedText(d.Reason, f)}
+	if d.Reason == "locked" && f.lock == screen.LockUnknown {
+		st.Words = UnknownLockWords
+	}
+	return st
 }
 
 // refusedText is what a refused step says back: the app it met (the blanked app, the terminal, the app there now), never
@@ -901,7 +971,7 @@ func (a *Agent) postBatch(ctx context.Context, j proto.Job, steps []step, out []
 // stepWords say in the log why a step (of a kind) ended the batch.
 func stepWords(st proto.Step, kind string) string {
 	switch {
-	case st.Status == "failed":
+	case st.Status == "failed" || st.Words != "":
 		return st.Words
 	case st.Status == "stopped" && st.Reason == "":
 		return "stopped in Sleutel"
@@ -916,4 +986,31 @@ func stepWords(st proto.Step, kind string) string {
 		return w
 	}
 	return st.Reason
+}
+
+// tookOver notes that the person at this computer took over the mouse or keyboard now.
+func (a *Agent) tookOver() {
+	a.mu.Lock()
+	a.tookAt = a.ms()
+	a.mu.Unlock()
+}
+
+// inTakeoverPause says whether the person took over less than TakeoverPause ago: they are at the computer and using it,
+// so Sleutel asks nothing and does not use the mouse and keyboard yet.
+func (a *Agent) inTakeoverPause() bool {
+	a.mu.Lock()
+	at := a.tookAt
+	a.mu.Unlock()
+	return at != 0 && a.ms()-at < or(a.TakeoverPause, TakeoverPause).Milliseconds()
+}
+
+// stopCause is why a job is stopped now: a take-over when the stop key did it (the person at this computer), else Stop
+// in Sleutel.
+func (a *Agent) stopCause(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.keyed[id] {
+		return errTakeover
+	}
+	return errStopped
 }

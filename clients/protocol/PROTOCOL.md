@@ -121,7 +121,7 @@ every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
 - **report** is what the device says about itself, shown in the page and never trusted:
   `{ terms: { commands, input, files, screen: 'off' | 'ask' | 'allow' }, standing: { <kind>: <end time> }, paused,
   locked, screen: [w, h], shell, workdir, can }`; `can` names `screen` and `screen` gives the screen's size in pixels
-  only where the client can take screenshots. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
+  only where the client can take screenshots; `locked` is true while the device's screen is locked. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
   server writes it so in any case).
 - **cancel** lists the jobs the page stopped that the device may have. The device ends them (and every program they
   started) and posts their result as `stopped`. During a batch it posts its state every 10 seconds and stops when an
@@ -179,8 +179,12 @@ commands too. The question names each step it covers with that window's app, and
 window: another one there by its turn is `changed`, as is a step that asks then but did not when the question was asked.
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, stops it when an answer cancels it, after 60 seconds (`batch-time`, the question's
-time not counted) and when it has not reached the server for 30 seconds (`server-lost`), and lets go of every key and
-button it holds. The answer is `{ status, decision, reason?, words?, steps }`: the steps up to the one that ended the
+time not counted), when it has not reached the server for 30 seconds (`server-lost`) and when the person at the device
+uses its mouse or keyboard, or presses the stop key (`takeover`; for 10 seconds after that the device asks nothing and
+does not use the mouse and keyboard, and such a step, or a screenshot that would ask, is `stopped` with `takeover`), and
+lets go of every key and button it holds. A locked screen refuses screenshots and every step of the screen and of the
+mouse and keyboard (`locked`); where the device cannot tell whether its screen is locked, it refuses the mouse and
+keyboard as `locked` with `words`, asks about the screen, and holds no standing grant for either. The answer is `{ status, decision, reason?, words?, steps }`: the steps up to the one that ended the
 batch (`{ status, reason?, text?, words?, image? }`; `text` the app a refused step met, or `x, y` for `cursor_position`),
 the status and reason of that one (else `done`), and `decision` unless that one was not allowed, not answered, stopped
 or failed.

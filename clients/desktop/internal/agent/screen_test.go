@@ -85,8 +85,14 @@ func (f frame) Hidden() func() {
 	return func() { f.d.note("frame back") }
 }
 
+// A pretend lock of the screen: what it says.
+type lockOf screen.LockState
+
+func (l lockOf) State() screen.LockState { return screen.LockState(l) }
+
 func withScreen(w *world) *desk {
 	d := &desk{}
+	w.a.Lock = lockOf(screen.Unlocked)
 	w.a.Screen = &screen.Shooter{Src: d, Hide: frame{d}.Hidden}
 	w.a.Frame = frame{d}
 	w.a.FrameLinger = time.Millisecond

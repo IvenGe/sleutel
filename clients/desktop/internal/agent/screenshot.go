@@ -27,12 +27,14 @@ const frameLinger = 2 * time.Second
 
 // decideOf reads the terms for a job of a kind that is no command (the screen), with what decide needs of it.
 func (a *Agent) decideOf(j proto.Job, kind string) terms.Decision {
+	lock := a.lockState() // a locked screen is refused; one that cannot be told is asked about, never seen by a standing grant
 	a.mu.Lock()
 	t := a.st.Terms.Terms
 	t.Cloned = a.cloned
 	a.mu.Unlock()
 	now := a.ms()
-	return terms.Decide(t, grantsFor(a.Grants.List(now), j), terms.Job{Kind: kind, Chat: grantChat(j), Tainted: j.Tainted}, terms.Step{}, now)
+	return terms.Decide(noStandingWhile(t, lock), grantsFor(a.Grants.List(now), j), terms.Job{Kind: kind, Chat: grantChat(j), Tainted: j.Tainted},
+		terms.Step{Locked: lock == screen.Locked}, now)
 }
 
 // fitOf is the fit a job asks, within its bounds, or the default (1456 pixels, 1568 tokens).
@@ -59,6 +61,13 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 	}
 	via, asked := d.Via, d.Result == terms.Asks
 	settings := a.State().Terms.Settings
+	if asked && a.inTakeoverPause() { // the person took over a moment ago: no question pops up while they work (§1.8)
+		a.post(ctx, proto.Result{Job: j.ID, Status: "stopped", Reason: errTakeover.Error()})
+		e := a.entry(j)
+		e.Result = "Stopped: " + batchWords[errTakeover.Error()]
+		a.note(e)
+		return
+	}
 	if asked {
 		answer, stopped := a.askWith(ctx, j, settings, ScreenQuestionFor(j, settings))
 		if a.notAllowed(ctx, j, answer, stopped) {

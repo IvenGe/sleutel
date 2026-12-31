@@ -3,7 +3,8 @@
 // The batch job on a real X server (xvfb-run -a -s '-screen 0 1920x1080x24' go test -tags x11test), with test windows
 // the test draws itself through xgb: a click on a blanked app's window and on the client's own question window is
 // refused, a window of WM_CLASS xterm counts as a terminal, and a step bound to one window stops as changed when
-// another took the point or the focus. What the windows get is what an app of the person's would get.
+// another took the point or the focus, and XTEST input of another program is no take-over while a key of the X server's
+// own keyboard is. What the windows get is what an app of the person's would get.
 package agent
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/jezek/xgb/xtest"
 
 	"sleutel/client/internal/fit"
 	"sleutel/client/internal/input"
@@ -23,6 +25,7 @@ import (
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/screen/testwin"
 	"sleutel/client/internal/terms"
+	"sleutel/client/internal/testx"
 	"sleutel/client/internal/ui"
 	uix11 "sleutel/client/internal/ui/x11"
 )
@@ -48,6 +51,7 @@ func onX(t *testing.T, w *world) fit.Shot {
 	t.Cleanup(in.Close)
 	w.a.Screen = &screen.Shooter{Src: src}
 	w.a.Input = in
+	w.a.Lock = lockOf(screen.Unlocked)
 	b := src.Bounds()
 	sw, sh := fit.Size(b.Dx(), b.Dy(), fit.Default)
 	return fit.Shot{Screen: b, W: sw, H: sh}
@@ -229,5 +233,58 @@ func TestOnARealScreenAStepBoundToOneWindowStopsAsChangedWhenAnotherTookThePoint
 	}
 	if _, k := pressesOf(evs, 200*time.Millisecond); k != 0 {
 		t.Errorf("%d keys landed", k)
+	}
+}
+
+// XTEST input of another program during a batch is no take-over, as Sleutel's own is not; a key of the X server's own
+// keyboard, which XInput2 tells from the XTEST devices, is the person's and stops the batch as take-over.
+func TestOnARealScreenXTESTInputOfAnotherProgramIsNoTakeOverAndTheRealKeyboardIs(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	s := onX(t, w)
+	w.who.answer = once
+	d, err := uix11.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	w.a.Takeover = d
+	x := testwin.Dial(t)
+	x.Backdrop(t, slate)
+	app := x.Window(t, testwin.Spec{Rect: image.Rect(200, 200, 800, 600), Color: leaf, Instance: "testapp", Class: "TestApp", PID: 782})
+	x.Select(t, app, xproto.EventMaskButtonPress)
+	other, err := xgb.NewConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	hands, err := testx.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := xproto.Setup(other).DefaultScreen(other).Root
+	at := func() map[string]any { return map[string]any{"do": "left_click", "coordinate": pixel(s, 500, 400)} }
+
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", at(), wait(1.5))})
+	time.Sleep(600 * time.Millisecond)
+	xtest.FakeInput(other, xproto.KeyPress, 38, 0, root, 0, 0, 0)
+	xtest.FakeInput(other, xproto.KeyRelease, 38, 0, root, 0, 0, 0)
+	xtest.FakeInput(other, xproto.MotionNotify, 0, 0, root, 900, 700, 0)
+	other.Sync()
+	if r := w.srv.result(t, "j-aaaaaaaaaaaa"); r.Status != "done" {
+		t.Fatalf("XTEST input of another program stopped the batch: %+v %+v", r, r.Steps)
+	}
+
+	start := time.Now()
+	w.a.Jobs([]proto.Job{batchJob("j-bbbbbbbbbbbb", at(), wait(5))})
+	time.Sleep(600 * time.Millisecond)
+	if err := hands.Key(38); err != nil {
+		t.Fatal(err)
+	}
+	r := w.srv.result(t, "j-bbbbbbbbbbbb")
+	if r.Status != "stopped" || r.Reason != "takeover" || len(r.Steps) != 2 || r.Steps[0].Status != "done" || r.Steps[1].Reason != "takeover" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("stopped after %v", took)
 	}
 }

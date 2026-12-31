@@ -492,8 +492,13 @@ func TestTheReportSaysTheClientCanUseTheMouseAndKeyboard(t *testing.T) {
 	w := newWorld(t, nil)
 	withHands(w)
 	rep := w.a.Report().(map[string]any)
-	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Input, terms.Screen}) || !w.a.Can(terms.Input) || w.a.Standing(terms.Input) {
+	// Allow without asking is offered where the client shows when it acts and can tell whether the screen is locked
+	// (lock_test.go has the lock it cannot tell).
+	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Input, terms.Screen}) || !w.a.Can(terms.Input) || !w.a.Standing(terms.Input) {
 		t.Errorf("%v", rep)
+	}
+	if w.a.Lock = nil; w.a.Standing(terms.Input) {
+		t.Error("Allow without asking offered while the lock cannot be told")
 	}
 	if line := w.a.statusFor(&proto.Job{Chat: proto.Chat{Title: "Plan the trip"}, Act: proto.Act{Do: "batch"}}, false); line != "Sleutel client: using the screen for the chat “Plan the trip”. Press Ctrl+Alt+Shift+Esc to stop." {
 		t.Errorf("%q", line)

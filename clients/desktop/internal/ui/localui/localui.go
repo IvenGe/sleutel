@@ -286,7 +286,7 @@ func (s *Server) View() View {
 		g := st.Terms.Terms.Of(k)
 		kv := KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: s.A.Can(k), Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath())), Standing: s.A.Standing(k)}
 		if kv.Can && !kv.Standing {
-			kv.Note = agent.NoStandingText(k)
+			kv.Note = s.A.NoStanding(k)
 		}
 		v.Kinds = append(v.Kinds, kv)
 	}

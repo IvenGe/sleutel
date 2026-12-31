@@ -29,6 +29,7 @@ type desk struct {
 	display *x11.Display
 	shooter *screen.Shooter // screenshots, where the client sees the screen (an X server)
 	hands   input.Device    // the mouse and keyboard, where it can use them (XTEST)
+	lock    screen.Lock     // whether the screen is locked (logind, the screen saver), where the client sees it
 	windows string          // which of the client's windows ask: own, zenity, terminal or none
 	x11     bool
 	close   func()
@@ -61,14 +62,22 @@ func realDesk(interactive bool) *desk {
 		d.asker, d.display, d.windows, d.x11 = disp, disp, "own", true
 		d.stopKey = disp.GrabStopKey
 		d.close = disp.Close
-		// Screenshots on a connection of their own, with the frame hidden for the moment of each capture.
+		// Screenshots on a connection of their own, with the frame hidden for the moment of each capture; on an X11
+		// session only: on a Wayland desktop XWayland shows and takes only the windows of X programs, so the screen
+		// and the mouse and keyboard wait for the desktop's own portals there (§6.2).
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			break
+		}
 		if src, err := screen.OpenX11(); err == nil {
 			d.shooter = &screen.Shooter{Src: src, Hide: disp.Frame().Hidden}
-			d.close = func() { src.Close(); disp.Close() }
+			// The lock of the session, asked over D-Bus at each screenshot and each step (nothing is started for it).
+			lock := screen.OpenLock()
+			d.lock = lock
+			d.close = func() { lock.Close(); src.Close(); disp.Close() }
 			// The mouse and keyboard, on a connection of their own; only where the client also sees where windows are.
 			if in, err := input.OpenX11(); err == nil {
 				d.hands = in
-				d.close = func() { in.Close(); src.Close(); disp.Close() }
+				d.close = func() { in.Close(); lock.Close(); src.Close(); disp.Close() }
 			}
 		}
 	case os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") != "" && fallback.HasZenity():

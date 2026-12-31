@@ -57,6 +57,8 @@ func newCore(d *desk) *core {
 	if d.display != nil && d.shooter != nil {
 		c.a.Frame = d.display.Frame()
 		c.a.Input = d.hands
+		c.a.Lock = d.lock
+		c.a.Takeover = d.display // the raw events of XInput2 its windows read already tell the person's hands
 	}
 	c.runner.OnEscape = c.a.Escaped
 	c.a.Apply = func(s terms.Settings) {

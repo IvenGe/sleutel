@@ -57,6 +57,7 @@ var reasonWords = map[string]string{
 	"bad-job":   "this client does not know that job",
 	"no-screen": "this client cannot see the screen yet",
 	"no-input":  "this client cannot use the mouse and keyboard yet",
+	"locked":    "the screen is locked",
 	"expired":   "the job came too late",
 }
 
@@ -81,6 +82,10 @@ func LeftText(n int) string {
 	return fmt.Sprintf("Programs that Sleutel commands started before the client last ended still run (%d), so it started paused. End them in the tray, or resume it once they are done.", n)
 }
 
+// UnknownLockWords say why the mouse and keyboard are refused where the client cannot tell whether the screen is locked
+// (§6.2).
+const UnknownLockWords = "the client cannot tell whether the screen is locked, so it does not use the mouse and keyboard"
+
 // NoStandingText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard
 // (§1.9: not offered on X11 while the client cannot tell whether the screen is locked).
 func NoStandingText(kind string) string {
@@ -89,4 +94,14 @@ func NoStandingText(kind string) string {
 		what = "use the mouse and keyboard"
 	}
 	return "Sleutel cannot tell here whether the screen is locked, so it does not " + what + " without asking."
+}
+
+// NoFrameText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard, where
+// the client cannot show that it acts (§1.8: no frame can be drawn here).
+func NoFrameText(kind string) string {
+	what := "see the screen"
+	if kind == terms.Input {
+		what = "use the mouse and keyboard"
+	}
+	return "Sleutel cannot show here when it acts, so it does not " + what + " without asking."
 }
