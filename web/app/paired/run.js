@@ -140,6 +140,9 @@ export function refusalOf(r, { name, shown = name, act = 'run', at = t => String
   if (reason === 'paused') return said(`Paused on “${shown}”`, 'Sleutel is paused on that device', `Not done: Sleutel is paused on the device “${name}”. Tell the user; they can resume it there.`);
   if (reason === 'off') return said(`Not allowed on “${shown}”`, `${kind[1]} is off on that device`, `Not done: ${kind[0]} is turned off on the device “${name}”. Only the user can turn it on, on the device itself.`);
   if (reason === 'restarted') return said(`“${shown}” restarted`, 'The Sleutel client there ended while this ran, and started again paused', `Not done: the Sleutel client on “${name}” ended while this ran, and started again paused. Tell the user; they can resume it there.`);
+  // A device that cannot tell whether its screen is locked refuses the mouse and keyboard as locked, and says so.
+  if (reason === 'locked' && typeof r.words === 'string' && r.words.startsWith('the client cannot tell'))
+    return said(`Not done on “${shown}”`, 'The device cannot tell whether its screen is locked', `Not done: the device “${name}” cannot tell whether its screen is locked, so it does not use the mouse and keyboard. Tell the user.`);
   if (reason === 'locked') return said(`The screen of “${shown}” is locked`, 'The screen is locked', `Not done: the screen of “${name}” is locked. Only the user can unlock it.`);
   if (reason === 'refused-by-os') {
     const os = r.os === 'macos' ? 'macOS' : r.os === 'android' ? 'Android' : 'the desktop', words = r.words ? `: ${r.words}` : '';

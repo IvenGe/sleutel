@@ -88,6 +88,28 @@ test('a refused step stops the batch with its own text: a changed app, the clien
   assert.strictEqual(said('locked').text, 'Not done: the screen of “Laptop” is locked. Only the user can unlock it.');
 });
 
+// A device that cannot tell whether its screen is locked refuses the mouse and keyboard as locked, with words that say
+// so (PROTOCOL.md, A batch): the page tells that apart from a screen that is locked, which only the user can unlock.
+test('a locked screen, and a screen the device cannot tell is locked, each say what they are', async () => {
+  const { screenOutcomes, refusalOf } = await run();
+  const TELL = 'the client cannot tell whether the screen is locked, so it does not use the mouse and keyboard';
+  const [locked] = screenOutcomes([click(1, 1)], { status: 'refused', reason: 'locked', steps: [{ status: 'refused', reason: 'locked' }] }, CTX);
+  assert.deepStrictEqual([locked.label, locked.line, locked.text], ['The screen of “Laptop” is locked', 'The screen is locked', 'Not done: the screen of “Laptop” is locked. Only the user can unlock it.']);
+  const [unknown, later] = screenOutcomes([typed('hi'), shot], { status: 'refused', reason: 'locked', words: TELL, steps: [{ status: 'refused', reason: 'locked', words: TELL }] }, CTX);
+  assert.deepStrictEqual([unknown.label, unknown.line, unknown.text, unknown.error], ['Not done on “Laptop”', 'The device cannot tell whether its screen is locked',
+    'Not done: the device “Laptop” cannot tell whether its screen is locked, so it does not use the mouse and keyboard. Tell the user.', true]);
+  assert.strictEqual(later.text, 'Not done: an earlier action in this turn failed or was not allowed.');
+  // A job refused whole for it (no steps) says the same; the model knows the device by its name under the mask.
+  const [whole] = screenOutcomes([click(1, 1)], { status: 'refused', reason: 'locked', words: TELL }, { ...CTX, name: '⟦NAME-1⟧' });
+  assert.deepStrictEqual([whole.label, whole.line, whole.text], ['Not done on “Laptop”', 'The device cannot tell whether its screen is locked',
+    'Not done: the device “⟦NAME-1⟧” cannot tell whether its screen is locked, so it does not use the mouse and keyboard. Tell the user.']);
+  assert.deepStrictEqual(refusalOf({ status: 'refused', reason: 'locked', words: TELL }, { name: 'Laptop' }), { label: 'Not done on “Laptop”', error: 'The device cannot tell whether its screen is locked',
+    text: 'Not done: the device “Laptop” cannot tell whether its screen is locked, so it does not use the mouse and keyboard. Tell the user.' });
+  // Other words of a locked screen keep its text.
+  assert.deepStrictEqual(refusalOf({ status: 'refused', reason: 'locked', words: 'the screen is locked' }, { name: 'Laptop' }), { label: 'The screen of “Laptop” is locked', error: 'The screen is locked',
+    text: 'Not done: the screen of “Laptop” is locked. Only the user can unlock it.' });
+});
+
 // The device says in its own words why it could not do a step, or why it did not take a batch (PROTOCOL.md, A batch;
 // api/lib/paired.js resultFrom passes them on): the step and the model get them, as text, marked as the device's words
 // (sandbox/tool.js hides secrets in them and masks them under the privacy mask). Without words the text stays as it was.
