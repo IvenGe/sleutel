@@ -183,3 +183,37 @@ func TestTheMacLineOfRunCommandsSaysWhoMacOSAsks(t *testing.T) {
 		t.Errorf("not disclaimed: %q", MacRightsLine(false))
 	}
 }
+
+// A Mac reads a program's environment from sysctl kern.procargs2: the count of its arguments, the path it was started
+// from, padding, its arguments, then its environment up to an empty string, then macOS's own strings. The marks are
+// read from the environment alone: an argument that looks like one is not a mark.
+func TestTheMarksOfAProgramAreReadFromItsArgumentsBlock(t *testing.T) {
+	block := func(argc uint32, parts ...string) []byte {
+		b := []byte{byte(argc), byte(argc >> 8), byte(argc >> 16), byte(argc >> 24)}
+		for _, p := range parts {
+			b = append(b, p...)
+			b = append(b, 0)
+		}
+		return b
+	}
+	cases := []struct {
+		name       string
+		b          []byte
+		job, owner string
+		ok         bool
+	}{
+		{"marked", block(2, "/bin/zsh", "", "", "zsh", "-c", "HOME=/Users/x", "SLEUTEL_JOB=j-1", "SLEUTEL_OWNER=0123456789abcdef", "", "executable_path=/bin/zsh"),
+			"j-1", "0123456789abcdef", true},
+		{"an argument that looks like a mark", block(3, "/usr/bin/env", "env", "SLEUTEL_JOB=j-1", "sleep", "PATH=/usr/bin", "", "ptr_munge="), "", "", true},
+		{"no environment", block(1, "/bin/sleep", "sleep"), "", "", true},
+		{"macOS's own strings after the environment are not read", block(1, "/x", "x", "", "SLEUTEL_JOB=j-9"), "", "", true},
+		{"too short", []byte{1, 0}, "", "", false},
+		{"more arguments than the block holds", block(9, "/bin/zsh", "zsh"), "", "", false},
+	}
+	for _, c := range cases {
+		job, owner, ok := ProcArgsMarks(c.b)
+		if job != c.job || owner != c.owner || ok != c.ok {
+			t.Errorf("%s: %q %q %v, want %q %q %v", c.name, job, owner, ok, c.job, c.owner, c.ok)
+		}
+	}
+}

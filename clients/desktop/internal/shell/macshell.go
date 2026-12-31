@@ -185,3 +185,46 @@ func MacRightsLine(disclaimed bool) string {
 	}
 	return "On this Mac, commands can use the screen and keyboard rights you gave Sleutel client."
 }
+
+// ProcArgsMarks reads the marks of a job (SLEUTEL_JOB, SLEUTEL_OWNER) from a program's block of sysctl kern.procargs2:
+// the count of its arguments (32 bits, little-endian on both of the Mac's processors), the path it was started from,
+// the NUL padding after it, its arguments, then its environment up to an empty string. ok is false where the block is
+// not whole. An argument that looks like a mark is not read as one.
+func ProcArgsMarks(b []byte) (job, owner string, ok bool) {
+	if len(b) < 4 {
+		return "", "", false
+	}
+	argc := int(uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24)
+	rest := b[4:]
+	next := func() (string, bool) { // the next NUL-ended string
+		i := strings.IndexByte(string(rest), 0)
+		if i < 0 {
+			return "", false
+		}
+		s := string(rest[:i])
+		rest = rest[i+1:]
+		return s, true
+	}
+	if _, ok := next(); !ok { // the path it was started from
+		return "", "", false
+	}
+	for len(rest) > 0 && rest[0] == 0 { // its padding
+		rest = rest[1:]
+	}
+	for i := 0; i < argc; i++ {
+		if _, ok := next(); !ok {
+			return "", "", false
+		}
+	}
+	for {
+		kv, more := next()
+		if !more || kv == "" {
+			return job, owner, true
+		}
+		if v, found := strings.CutPrefix(kv, markVar+"="); found {
+			job = v
+		} else if v, found := strings.CutPrefix(kv, ownerVar+"="); found {
+			owner = v
+		}
+	}
+}

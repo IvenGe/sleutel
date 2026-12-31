@@ -95,6 +95,38 @@ func TestStopEndsACommandsChildren(t *testing.T) {
 	}
 }
 
+// A program that leaves the command's group and tree between two looks (a double fork with a new session, whose
+// middle program ends at once) is found by its marks (kern.procargs2): Stop ends it, and one left after the command is
+// counted and ended by End them.
+func TestADoubleForkThatLeftTheGroupIsStoppedAndCounted(t *testing.T) {
+	r := macRunner(t)
+	dir := t.TempDir()
+	escape := func(file string) string {
+		return "perl -e 'use POSIX; exit if fork; setsid(); exit if fork; open(F, \">" + file + "\"); print F $$; close F; sleep 60'"
+	}
+	done := make(chan Result)
+	go func() {
+		done <- r.Run(context.Background(), Spec{Job: "j-mac06", Command: escape(dir+"/stopped") + "; sleep 60", Timeout: 60 * time.Second})
+	}()
+	stopped := pidIn(t, filepath.Join(dir, "stopped"))
+	time.Sleep(1500 * time.Millisecond)
+	r.Stop("j-mac06")
+	<-done
+	if runs(stopped) {
+		syscall.Kill(stopped, syscall.SIGKILL)
+		t.Error("Stop left a program that left the command's group running")
+	}
+	res := r.Run(context.Background(), Spec{Job: "j-mac07", Command: escape(dir+"/left") + "; sleep 1.5", Timeout: 20 * time.Second})
+	left := pidIn(t, filepath.Join(dir, "left"))
+	defer syscall.Kill(left, syscall.SIGKILL)
+	if res.Left != 1 || len(r.Left()) != 1 {
+		t.Fatalf("left %+v %+v", res, r.Left())
+	}
+	if n := r.EndLeft(); n != 1 || runs(left) {
+		t.Errorf("End them ended %d", n)
+	}
+}
+
 func TestTheTimeLimitEndsACommandAndWhatIsLeftIsCountedAndEnded(t *testing.T) {
 	r := macRunner(t)
 	dir := t.TempDir()

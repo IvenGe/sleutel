@@ -5,9 +5,11 @@ package shell
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -244,4 +246,154 @@ func TestAProgramThatKeepsTheOutputOpenDoesNotHoldUpTheResult(t *testing.T) {
 	if res.Text != "first\n" || res.Left != 1 || time.Since(t0) > 3*time.Second {
 		t.Errorf("result %+v after %v", res, time.Since(t0))
 	}
+}
+
+// environMark reads a program's marks from /proc as the Mac reads them with sysctl kern.procargs2.
+func environMark(pid int) (job, owner string, ok bool) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return "", "", false
+	}
+	for _, kv := range strings.Split(string(b), "\x00") {
+		if v, found := strings.CutPrefix(kv, markVar+"="); found {
+			job = v
+		} else if v, found := strings.CutPrefix(kv, ownerVar+"="); found {
+			owner = v
+		}
+	}
+	return job, owner, true
+}
+
+const testOwner = "0123456789abcdef"
+
+// markedRunner follows by group, by tree and by the marks, and looks once a second, as the Mac client does.
+func markedRunner(t *testing.T) *Follower {
+	t.Helper()
+	f := &Follower{Spawn: groupSpawn, Scan: procTable, Uid: os.Getuid(), Mark: environMark, Owner: testOwner}
+	t.Cleanup(func() { f.StopAll() })
+	return f
+}
+
+func runMarked(f *Follower, ctx context.Context, s Spec, dir string) Result {
+	env := macEnvironment(os.Environ(), s.Job, testOwner, os.Getenv("PATH"))
+	return f.Run(ctx, s, "/bin/sh", shellArgs("/bin/sh", s.Command), env, dir)
+}
+
+// A program that leaves the command's tree and group between two looks at the table (a double fork with a new
+// session) is still the command's by its marks: it is counted as left, and End them ends it.
+func TestADoubleForkWithANewSessionBetweenTwoLooksIsFoundByItsMarks(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3 here")
+	}
+	f := markedRunner(t)
+	dir := t.TempDir()
+	esc := filepath.Join(dir, "esc")
+	cmd := `python3 -c 'import os,time
+if os.fork()==0:
+    os.setsid()
+    if os.fork()==0:
+        open("` + esc + `","w").write(str(os.getpid())); time.sleep(60)
+    os._exit(0)
+'; sleep 2`
+	res := runMarked(f, context.Background(), Spec{Job: "j-esc", Command: cmd, Timeout: 30 * time.Second}, dir)
+	pid, alive := alivePid(t, esc)
+	defer syscall.Kill(pid, syscall.SIGKILL)
+	if !alive || res.Left != 1 || len(f.Left()) != 1 {
+		t.Fatalf("the program that left: alive %v, result %+v, Left %+v", alive, res, f.Left())
+	}
+	if n := f.EndLeft(); n != 1 {
+		t.Errorf("End them ended %d", n)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, alive := alivePid(t, esc); alive {
+		t.Error("End them left the program running")
+	}
+}
+
+// Stop ends a program that left the command's group with setpgrp and whose parent ended, between two looks.
+func TestStopEndsADoubleForkWithANewGroupBetweenTwoLooks(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("no perl here")
+	}
+	f := markedRunner(t)
+	dir := t.TempDir()
+	esc := filepath.Join(dir, "esc")
+	cmd := `perl -e 'exit if fork; setpgrp(0,0); exit if fork; open(F,">` + esc + `"); print F $$; close F; sleep 60'; sleep 60`
+	done := make(chan Result, 1)
+	go func() {
+		done <- runMarked(f, context.Background(), Spec{Job: "j-esc2", Command: cmd, Timeout: 30 * time.Second}, dir)
+	}()
+	pid, _ := alivePid(t, esc)
+	defer syscall.Kill(pid, syscall.SIGKILL)
+	time.Sleep(2500 * time.Millisecond) // two looks or more while it runs
+	f.Stop("j-esc2")
+	res := <-done
+	time.Sleep(200 * time.Millisecond)
+	if _, alive := alivePid(t, esc); alive || !res.Stopped {
+		t.Errorf("Stop: %+v; the program that left still runs: %v", res, alive)
+	}
+}
+
+// A program of another job, or of another client's (another owner), is never this job's by its marks.
+func TestAProgramMarkedForAnotherJobOrOwnerIsNotTheCommands(t *testing.T) {
+	f := markedRunner(t)
+	dir := t.TempDir()
+	other := exec.Command("sleep", "30")
+	other.Env = macEnvironment(os.Environ(), "j-other", testOwner, os.Getenv("PATH"))
+	stranger := exec.Command("sleep", "30")
+	stranger.Env = macEnvironment(os.Environ(), "j-mine", "fedcba9876543210", os.Getenv("PATH"))
+	for _, c := range []*exec.Cmd{other, stranger} {
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
+	res := runMarked(f, context.Background(), Spec{Job: "j-mine", Command: "sleep 1.5", Timeout: 10 * time.Second}, dir)
+	_ = res
+	for _, c := range []*exec.Cmd{other, stranger} {
+		c.Start()
+		defer c.Process.Kill()
+	}
+	res = runMarked(f, context.Background(), Spec{Job: "j-mine", Command: "sleep 1.5", Timeout: 10 * time.Second}, dir)
+	if res.Left != 0 || len(f.Left()) != 0 {
+		t.Errorf("programs of another job or owner counted as this one's: %+v %+v", res, f.Left())
+	}
+}
+
+// A fork in a followed program that the Mac tells of (kqueue's NOTE_FORK) makes the follower read the table at once,
+// not at the next look, and every program it follows is watched for forks in turn.
+func TestAForkTheSystemTellsOfMakesTheFollowerLookAtOnce(t *testing.T) {
+	var mu sync.Mutex
+	scans, watched := 0, map[int]bool{}
+	forked := make(chan struct{}, 1)
+	f := &Follower{Spawn: groupSpawn, Uid: os.Getuid(), Every: time.Hour,
+		Scan: func() []Proc { mu.Lock(); scans++; mu.Unlock(); return procTable() },
+		Forks: func(stop <-chan struct{}) (func(int), <-chan struct{}) {
+			return func(pid int) { mu.Lock(); watched[pid] = true; mu.Unlock() }, forked
+		}}
+	t.Cleanup(func() { f.StopAll() })
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+	done := make(chan Result, 1)
+	go func() {
+		done <- f.Run(context.Background(), Spec{Job: "j-fork", Command: "sleep 3 & echo $! > " + child + "; wait", Timeout: 10 * time.Second},
+			"/bin/sh", shellArgs("/bin/sh", "sleep 3 & echo $! > "+child+"; wait"), os.Environ(), dir)
+	}()
+	pid, _ := alivePid(t, child)
+	mu.Lock()
+	before := scans
+	mu.Unlock()
+	forked <- struct{}{}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n, w := scans, watched[pid]
+		mu.Unlock()
+		if n > before && w {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after a fork the follower read the table %d times more and watches the child: %v", n-before, w)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.Stop("j-fork")
+	<-done
 }

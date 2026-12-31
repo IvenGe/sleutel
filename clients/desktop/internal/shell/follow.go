@@ -3,8 +3,11 @@
 // Commands followed by their process group and by the programs the client saw under them while they ran: how the Mac
 // client runs commands (DESIGN device-control §6.4), where there is no systemd scope, no subreaper and no job object.
 // The shell starts as the leader of a group of its own; while it runs the client reads the process table every second
-// and keeps every program it finds under it (Follow); the time limit, Stop, End them and the stop key end the group and
-// every program seen; what still runs when the shell has ended is counted (left). How the shell is started and how the
+// and keeps every program it finds under it (Follow), and every program of the person's that started after the shell
+// and carries the job's marks in its environment (one that left the group and the tree between two looks: a double
+// fork with setsid); the time limit, Stop, End them and the stop key end the group and every program seen; what still
+// runs when the shell has ended is counted (left). A program that clears its environment and leaves the group within
+// a moment is not seen (clients/README.md, Stopping commands). How the shell is started and how the
 // table is read are given (run_darwin.go: posix_spawn with the responsibility disclaimed, sysctl kern.proc), so that
 // this part is the same code that the tests run on Linux with fork and exec and /proc (follow_linux_test.go).
 package shell
@@ -27,6 +30,15 @@ type Follower struct {
 	Scan  func() []Proc
 	Every time.Duration // how often the table is read while a command runs; 0: every second
 	Uid   int           // the person's user: no other's program is ever a command's
+	// Mark reads the marks a program carries in its environment (SLEUTEL_JOB, SLEUTEL_OWNER; ok when it could be read):
+	// a program that left its command's group and tree between two looks (a double fork with setsid) still carries
+	// them, unless it cleared its environment. Owner is the mark of this client's commands. nil: no marks are read.
+	Mark  func(pid int) (job, owner string, ok bool)
+	Owner string
+	// Forks, where given, tells of a fork in a program it watches as it happens (kqueue's NOTE_FORK on a Mac): the
+	// follower then reads the table at once, not at the next look, and watches every program it follows. It ends when
+	// stop is closed. nil: the table is read every Every.
+	Forks func(stop <-chan struct{}) (watch func(pid int), forked <-chan struct{})
 
 	mu   sync.Mutex
 	jobs map[string]*fjob // running, and those whose programs still run
@@ -36,11 +48,15 @@ type fjob struct {
 	id      string
 	shell   ProcID
 	seen    map[ProcID]Proc
-	gone    bool // its group's id is no longer read
+	other   map[ProcID]bool // programs whose marks were read and are not this job's: not read again
+	gone    bool            // its group's id is no longer read
 	running bool
 	stop    chan struct{}
 	once    sync.Once
 }
+
+// forkGap is the least time between two looks that forks set off.
+const forkGap = 20 * time.Millisecond
 
 func (f *Follower) every() time.Duration {
 	if f.Every > 0 {
@@ -59,10 +75,41 @@ func (f *Follower) look(j *fjob, t []Proc) map[ProcID]Proc {
 	if len(t) == 0 { // a table that could not be read (it always holds launchd): what was seen stands
 		return maps.Clone(j.seen)
 	}
+	f.marked(j, t)
 	now, gone := Follow(t, Followed{Shell: j.shell, Pgid: j.shell.Pid, Uid: f.Uid, Seen: j.seen, GroupGone: j.gone, Skip: skip()})
 	j.gone = gone
 	j.seen = now // what ended is no longer the job's
 	return now
+}
+
+// marked adds to what the client saw of a job the person's programs that started after its shell and carry its marks
+// (the job and this client's owner): a program that left the command's group and tree between two looks. Each other
+// program's marks are read once; one whose environment cannot be read now is read again at the next look. f.mu held.
+func (f *Follower) marked(j *fjob, t []Proc) {
+	if f.Mark == nil || j.id == "" {
+		return
+	}
+	sk := skip()
+	for _, p := range t {
+		id := p.id()
+		if p.Uid != f.Uid || p.Zombie || sk[p.Pid] || p.Start < j.shell.Start || id == j.shell || j.other[id] {
+			continue
+		}
+		if _, in := j.seen[id]; in {
+			continue
+		}
+		job, owner, ok := f.Mark(p.Pid)
+		switch {
+		case !ok:
+		case job == j.id && owner == f.Owner:
+			j.seen[id] = p
+		default:
+			if j.other == nil {
+				j.other = map[ProcID]bool{}
+			}
+			j.other[id] = true
+		}
+	}
 }
 
 // live gives the programs of jobs that run now, in one look at the table.
@@ -113,14 +160,28 @@ func (f *Follower) Run(ctx context.Context, s Spec, path string, argv, env []str
 	exited := make(chan int, 1)
 	go func() { exited <- waitExit(pid) }()
 	looking := make(chan struct{})
+	watch, forked := func(int) {}, (<-chan struct{})(nil)
+	if f.Forks != nil {
+		watch, forked = f.Forks(looking)
+		watch(pid)
+	}
 	go func() {
+		var last time.Time
 		for {
 			select {
 			case <-looking:
 				return
 			case <-time.After(f.every()):
-				f.look(j, f.Scan())
+			case <-forked:
+				// A program that forks without end must not keep the table read without a pause.
+				if wait := forkGap - time.Since(last); wait > 0 {
+					time.Sleep(wait)
+				}
 			}
+			for id := range f.look(j, f.Scan()) {
+				watch(id.Pid)
+			}
+			last = time.Now()
 		}
 	}()
 
