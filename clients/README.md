@@ -442,8 +442,10 @@ Terminal, the client opens its own windows and its menu-bar icon as when it is o
   command runs, and at once when a program it follows forks. What still runs when the command ends is counted and
   listed, and **End them** ends it. A program that clears its environment and leaves the group within a moment can
   still escape; the risk list asks first for the usual ways (`nohup`, `setsid`, `disown`, a line ending in `&`, zsh's
-  `&!` and `&|`, `launchctl`, `LaunchAgents`, `open` with something to open, `osascript` telling an app what to do,
-  `brew services start`, and code that calls `setsid` or `setpgrp` or starts a detached child).
+  `&!` and `&|`, `launchctl`, `LaunchAgents`, `open` with something to open, also after `if`, `!`, `env`, `nice`, a
+  variable set before it, `xargs`, find's `-exec` or `sh -c`, and in quotes, `osascript` telling an app what to do or
+  running a script file, `brew services start`, and code that calls `setsid` or `setpgrp` or starts a detached child).
+  As a Mac's disk does not tell capital letters from small ones, `OPEN`, `Osascript` or `/usr/bin/NOHUP` count too.
 
 **What macOS asks for**, and where you give it (Run commands alone needs none of them):
 

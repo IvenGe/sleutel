@@ -446,10 +446,14 @@ same commands. On Windows, `startup` knows the usual ways a command starts a pro
 Scheduler, WMI, COM, Explorer with something to open, and `shell:` or `ms-*:` addresses opened through Start-Process,
 Invoke-Item, Process.Start, rundll32 or WScript.Shell), not an address of another scheme (`calculator:`) nor what a
 variable holds, except that it asks about Process.Start of a variable. On a Mac, `startup` knows the usual ways a command
-starts a program outside its process group (`open` with something to open, `osascript` telling an app to do something or
-running a script from a file, a pipe or its input, `brew services start`, code that calls `setsid`, `setpgrp` or
-`setpgid` or starts a child in a new session or detached, zsh's `&!` and `&|`, and a background job inside `( )` or
-`{ }`), not what an app or a script file does once it runs.
+starts a program outside its process group (`open` with something to open where a command starts, also after `if`,
+`while`, `!`, `then`, `do`, `exec`, `eval`, `command`, `nice`, `caffeinate`, `arch`, `sudo`, `env`, a variable set before
+it, `xargs`, find's `-exec` or a shell's `-c`, and with a backslash or quotes around it; `osascript` telling an app to do
+something or running a script from a file, also after its options, a pipe or its input; `brew services start`; code that
+calls `setsid`, `setpgrp` or `setpgid` or starts a child in a new session or detached; zsh's `&!` and `&|`; and a
+background job inside `( )` or `{ }`). A Mac's disk does not tell capital letters from small ones, so `open`,
+`osascript`, `brew`, `launchctl`, `crontab`, `nohup`, `screen` and `tmux` count in any case. It does not see what an app
+or a script file does once it runs, nor `open` given by a variable or after a program it does not list.
 
 ## Hiding keys and tokens
 

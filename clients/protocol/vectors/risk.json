@@ -2089,6 +2089,316 @@
   },
   {
    "shell": "zsh",
+   "command": "if open -a Calculator; then echo ok; fi",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "while open -a Calculator; do sleep 1; done",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "until open -a Calculator; do sleep 1; done",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "! open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "FOO=1 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "env FOO=1 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice -n 10 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "caffeinate -i open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "noglob open ~/Desktop/x.app",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "arch -x86_64 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "\\open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "\"open\" -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "'/usr/bin/open' -a Terminal",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "echo x.app | xargs open",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "ls -d ~/Applications/*.app | xargs -n 1 open",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "ls ~/Desktop | xargs -I {} open {}",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "find ~/Desktop -name '*.command' -exec open {} +",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "find . -name '*.app' -execdir open {} \\;",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "zsh -c \"open -a Calculator\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "sh -c 'open -a Calculator'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "eval \"open -a Calculator\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "Open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "/usr/bin/OPEN -a Terminal",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "OSASCRIPT ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -s o ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -i ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -l JavaScript -s o run.js",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -so ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "\"osascript\" ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "Brew services start redis",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "LAUNCHCTL submit -l x -- /bin/sleep 999",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "CRONTAB ~/jobs.txt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "NOHUP sleep 999",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "/usr/bin/Nohup sleep 999",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "ls | xargs grep open",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "find . -name '*.go' -exec grep -l open {} +",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "command -v open",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "echo Open the door",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -s o -e 'display dialog \"hi\"'",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "FOO=open make",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "git commit -m \"Open the file dialog on start\"",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "nice make -j4",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "python3 -c 'open(\"notes.txt\").read()'",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "xargs -0 grep open < files.txt",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "echo $TMUX",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "python3 -c \"print('open the file')\"",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "node -e \"console.log('open me')\"",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
    "command": "cat open.txt",
    "reasons": []
   },
