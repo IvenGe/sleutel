@@ -426,6 +426,38 @@ test('a click beside the buttons of a question lets go of them, also when the th
   }
 });
 
+// IMPROVE1 note (14), gui-9. The column of keys of the shortcuts (the panel of Ctrl+/ and ?, and Settings › Prompts &
+// commands › Keyboard shortcuts) holds only keys, with "or" between two: where or when a shortcut works is in its words.
+// Seen failing before the cure, at both widths: ", press again for the browser’s own find", " while it says Undo",
+// " (in the message box)", " at the start of the message box", " or the ", " key" and " in the list of chats" stood
+// beside the keys, and at 360 px the first ones wrapped onto a line of their own under the key (the probe
+// verify1/g-all 'gui-9' of the review of 05d7843).
+test('the keys of the shortcuts are only keys, with or between two, in the panel and in Settings, at 360 and 1280 px', async () => {
+  // Every child of a column of keys that is no kbd and no text of "+" or "or" alone.
+  const extra = (u, sel) => u.page.$$eval(sel, ss => ss.flatMap(s => [...s.childNodes]
+    .filter(n => !(n.nodeType === 1 && n.tagName === 'KBD') && !(n.nodeType === 3 && /^\s*(\+|or)?\s*$/.test(n.textContent)))
+    .map(n => (n.nodeType === 3 ? n.textContent : n.outerHTML))));
+  for (const viewport of [{ width: 360, height: 740 }, { width: 1280, height: 860 }]) {
+    const u = await open(app, { viewport });
+    try {
+      await u.page.evaluate(() => document.activeElement && document.activeElement.blur());
+      await u.page.keyboard.press('?');
+      await u.page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
+      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 19, 'every shortcut is there');
+      assert.deepEqual(await extra(u, '#panel .kbd-keys'), [], `${viewport.width} px, the panel`);
+      // The words say where: the row of Find, of Undo and of the list of chats.
+      const words = await u.page.$$eval('#panel .kbd-list > span:not(.kbd-keys)', ss => ss.map(s => s.textContent));
+      for (const w of ['Find in the open chat (press again for the browser’s own find)', 'Undo a delete (while it says Undo)', 'Rename a chat (in the list of chats)'])
+        assert.ok(words.includes(w), `${w} in ${JSON.stringify(words)}`);
+      await u.page.click('#pnClose');
+      await u.sl(() => window.__sl.openSettingsTab('prompts'));
+      await u.page.waitForSelector('#setKeys .set-row .kbd-keys');
+      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 19);
+      assert.deepEqual(await extra(u, '#setKeys .kbd-keys'), [], `${viewport.width} px, Settings`);
+    } finally { await u.close(); }
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });
