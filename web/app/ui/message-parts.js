@@ -10,7 +10,7 @@ import { priceText, replyCost, roughCost } from '../core/prices.js';
 import { S } from '../core/settings.js';
 import { b64ToBytes, blockKind, fileBody, isStored, kindOf, saveName, thumbOf } from '../core/stored-rules.js';
 import { bytesOf, inMemory, materialize, whyNot } from '../core/stored.js';
-import { toast } from './toast.js';
+import { confirmDialog, toast } from './toast.js';
 import { openMenu } from './menu.js';
 import { openPanel, pbtn } from './panel.js';
 import { keptBytes } from './attachments.js';
@@ -207,19 +207,32 @@ const ERROR_STEPS = {
   // the mask turned off since, the wait is drawn but cannot be changed: the switch of the mask has the focus.
   maskWait: { label: 'Change the wait', run: () => openSettingsAt(S.mask && S.mask.on ? 'maskWait' : 'maskOn') },
   maskModel: { label: 'Choose the local model', run: () => openSettingsAt('saveRouter') },
-  // Signed out of this site: the page loads again, which signs in anew. It opens nothing (plain): the chat, the reply and
-  // the draft are kept, as on any reload.
-  reload: { label: 'Reload', plain: true, run: () => location.reload() },
+  // Signed out of this site: the page loads again with this chat open (?chat=, ui/install.js), which signs in anew (a
+  // sign-in page sends the browser back to the address it was asked for) and shows the chat with its Retry and its draft,
+  // as on any reload. It opens nothing (plain). A private chat is kept nowhere and ends with the page: there Reload asks
+  // first, so it says it opens a dialog, and the note says how to go on without it (PRIVATE_SIGNED_OUT).
+  reload: { label: 'Reload', plain: chat => !chat.private, run: async (m, b, chat) => {
+    if (chat.private) {
+      if (await confirmDialog('Reload the page?', 'This private chat is kept nowhere: it ends when the page loads again. To go on with it, open this site in another tab to sign in again, then choose Retry here.', 'Reload', { danger: true })) location.reload();
+      return;
+    }
+    const to = new URL(location.href); to.searchParams.set('chat', chat.id); location.assign(to.href);
+  } },
 };
+// What the note of a sign-in to this site that ran out says in a private chat, in place of the reload: signing in from
+// another tab keeps the chat, and Retry then sends the question again. The reply keeps the words explain() wrote.
+const PRIVATE_SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again, then choose Retry. Reloading this page ends this private chat.';
 // Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it
 // (chat/api.js withoutRetry), as the note of an agent that could not answer does (features/council.js). What is saved
 // stays as it was.
 export function errorNote({ chat, m, i, isLast }) {
   if (!m.error) return null;
-  const text = note('msg-error', isLast ? m.error : withoutRetry(m.error)), step = ERROR_STEPS[errorKindOf(m.error)];
+  const kind = errorKindOf(m.error), said = kind === 'reload' && chat.private ? PRIVATE_SIGNED_OUT : m.error;
+  const text = note('msg-error', isLast ? said : withoutRetry(said)), step = ERROR_STEPS[kind];
   if (!step) return text;
   const box = el('div', 'msg-error-box'), b = el('button', 'btn btn-small'); b.type = 'button';
-  b.textContent = step.label; b.addEventListener('click', () => step.run(m, b));
+  const plain = typeof step.plain === 'function' ? step.plain(chat) : step.plain;
+  b.textContent = step.label; b.addEventListener('click', () => step.run(m, b, chat));
   // A button that opens a menu says so, and whether its menu is open (ui/modelmenu.js keeps that up to date). A dialog
   // that a line of its menu opens gives the focus back to it, or to the model button when the conversation was drawn
   // anew while the dialog was open (data-home, ui/dialog.js).
@@ -227,7 +240,7 @@ export function errorNote({ chat, m, i, isLast }) {
   // A button that opens Settings says so too. Settings draws the conversation anew while it is open (after a sync), so
   // the button has an id of its own, the chat and the place of the reply in it, which the button drawn in its place has
   // as well: the focus comes back to it when Settings closes (ui/dialog.js), as to Download reply.
-  else if (!step.plain) { b.setAttribute('aria-haspopup', 'dialog'); b.id = `error-step-${chat.id}-${i}`; }
+  else if (!plain) { b.setAttribute('aria-haspopup', 'dialog'); b.id = `error-step-${chat.id}-${i}`; }
   box.append(text, b);
   return box;
 }

@@ -1263,6 +1263,26 @@ test('a change that failed before any text came puts the request back in its box
   await heldButton('Discard').click();
 });
 
+// Signed out of this site while a change was asked on the site's road to Claude (review of IMPROVE2 part 3): a reload
+// would close the canvas and lose the request that is back in its box, so the toast says how to sign in again without
+// one, and to send the request again; nothing of the canvas changed.
+test('a change asked while signed out of this site says to sign in from another tab, with the request back in its box', async () => {
+  const id = await chat('say: The chat whose change meets the sign-in.');
+  await trees(id); await editMode(); await noToast();
+  const ASK = '#canvas [aria-label="Change request"]';
+  const out = async route => { if (!isChange(bodyOf(route))) return route.fallback();
+    return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }); };
+  await page.route(MODEL, out);
+  try {
+    await change('Add a line about the bark');
+    await ended();
+    await until(async () => !!(await toastText()), 'the toast');
+    assert.equal(await toastText(), 'You are signed out of this site. Open this site in another tab to sign in again, then send your request again. Your request is back in the box below the canvas.');
+    assert.equal(await page.inputValue(ASK), 'Add a line about the bark');
+    assert.deepEqual((await canvasOf(id)).texts, TREES);
+  } finally { await page.unroute(MODEL, out); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

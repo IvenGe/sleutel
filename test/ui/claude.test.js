@@ -7,7 +7,7 @@
 // No test reaches the real Anthropic: its address is caught in the browser and answered by the pretend models.
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { stack, open, done } = require('./lib');
+const { stack, open, done, sleep } = require('./lib');
 const mock = require('../mock/server');
 const OWN_KEY = ['sk', 'ant', 'own-key-for-tests'].join('-');          // made up, and put together here: no file holds a key-shaped literal
 
@@ -229,11 +229,19 @@ test('a sign-in to this site that ran out says so with Reload, after one request
     assert.equal(await ui.page.evaluate(() => [...document.querySelectorAll('.msg-assistant')].slice(-2)[0].querySelector('.msg-error').textContent),
       'You are signed out of this site. Reload the page to sign in again.');
     await ui.page.unroute(MESSAGES);
-    // Reload loads the page again: the chat and its replies are kept, as on any reload.
+    // Reload loads the page again with this chat open (?chat=, ui/install.js), its replies, its Retry and what was typed
+    // in its box kept, as on any reload; the address is clean again once the chat is open.
     const id = await ui.sl(() => window.__sl.current().id);
+    await ui.page.fill('#input', 'A draft before the reload');
+    await sleep(400);
     await Promise.all([ui.page.waitForEvent('load'), ui.page.locator('.msg-assistant').last().getByRole('button', { name: 'Reload', exact: true }).click()]);
     await ui.ready();
     assert.equal(await ui.sl(i => (window.__sl.app.chats.find(c => c.id === i).messages.at(-1) || {}).error, id), SIGNED_OUT);
+    await ui.page.waitForFunction(i => window.__sl.current() && window.__sl.current().id === i, id, { timeout: 15000 });
+    assert.equal(await ui.page.evaluate(() => location.search), '');
+    assert.equal(await ui.page.inputValue('#input'), 'A draft before the reload');
+    assert.deepEqual((await note()).buttons, ['Reload']);
+    await ui.page.fill('#input', '');
     // Anthropic refuses the key of the site: its words, as before.
     await ui.sl(() => window.__sl.newChat());
     app.model.script(r => r.stream ? { error: { status: 401, type: 'authentication_error', message: 'invalid x-api-key' } } : null);
@@ -251,5 +259,44 @@ test('a sign-in to this site that ran out says so with Reload, after one request
     app.model.script(null);
     await ui.sl(() => { delete window.__sl.S.keys.anthropic; window.__sl.saveSettings(); });
   }
+  assert.deepEqual(ui.errors.filter(e => !/status of 401|Failed to load resource/.test(e)), []);
+});
+
+// A private chat is kept nowhere: it ends when the page loads again (features/private.js). Signed out of this site in a
+// private chat, the note says how to go on without losing it (sign in from another tab, then Retry), and Reload asks
+// first, as a dialog: Cancel keeps the chat and gives the focus back to Reload (review of IMPROVE2 part 3).
+const PRIVATE_SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again, then choose Retry. Reloading this page ends this private chat.';
+test('signed out of this site in a private chat: the note says how to keep it, and Reload asks first', async () => {
+  const { ui } = await visit();
+  await reload(ui);
+  const MESSAGES = '**/anthropic/v1/messages';
+  await ui.page.route(MESSAGES, route => route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }));
+  await ui.page.click('#newChat'); await ui.page.click('#privBtn');
+  await ui.say('say: A private question.');
+  await ui.reply(null, 30000);
+  const id = await ui.sl(() => window.__sl.current().id);
+  assert.equal(await ui.sl(() => !!window.__sl.current().private), true);
+  const last = ui.page.locator('.msg-assistant').last(), reloadBtn = last.getByRole('button', { name: 'Reload', exact: true });
+  assert.equal(await last.locator('.msg-error').innerText(), PRIVATE_SIGNED_OUT);
+  // What is kept of the reply stays as explain() wrote it; only the note reads it for a private chat.
+  assert.equal(await ui.sl(() => window.__sl.current().messages.at(-1).error), SIGNED_OUT);
+  assert.equal(await reloadBtn.getAttribute('aria-haspopup'), 'dialog');
+  // Reload asks; Cancel keeps the chat and puts the focus back on Reload.
+  await reloadBtn.click();
+  await ui.page.waitForSelector('#confirm[open]');
+  assert.deepEqual(await ui.page.evaluate(() => [document.getElementById('cfTitle').textContent, document.getElementById('cfText').textContent, document.getElementById('cfYes').textContent]),
+    ['Reload the page?', 'This private chat is kept nowhere: it ends when the page loads again. To go on with it, open this site in another tab to sign in again, then choose Retry here.', 'Reload']);
+  await ui.page.click('#cfNo');
+  await ui.page.waitForFunction(() => !document.getElementById('confirm').open);
+  assert.equal(await ui.sl(() => window.__sl.current() && window.__sl.current().id), id, 'the private chat is still open');
+  assert.equal(await ui.page.evaluate(() => document.activeElement && document.activeElement.textContent), 'Reload');
+  // Reload once more, and yes: the page loads again, and the private chat is gone with it.
+  await reloadBtn.click();
+  await ui.page.waitForSelector('#confirm[open]');
+  await Promise.all([ui.page.waitForEvent('load'), ui.page.click('#cfYes')]);
+  await ui.ready();
+  assert.equal(await ui.sl(i => window.__sl.app.chats.some(c => c.id === i), id), false);
+  assert.equal(await ui.page.evaluate(() => location.search), '');
+  await ui.page.unroute(MESSAGES);
   assert.deepEqual(ui.errors.filter(e => !/status of 401|Failed to load resource/.test(e)), []);
 });

@@ -630,8 +630,10 @@ async function canvasAsk(q, ask) {
     if (text.trim()) hold(stopped ? 'stopped' : 'broke', stopped ? ENDS.stopped : brokeLine(e), text);
     else if (stopped) failed = 'The change was stopped. The canvas is as it was.';
     // A connection that broke off once the service had answered (chat/api.js askStream e.came) was not a service that
-    // could not be reached, which is what explain() says of a TypeError.
-    else failed = e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work';
+    // could not be reached, which is what explain() says of a TypeError. A sign-in to this site that ran out (e.auth): a
+    // reload would close the canvas and lose the request given back to its box, so another tab signs in.
+    else failed = e.auth ? 'You are signed out of this site. Open this site in another tab to sign in again, then send your request again.'
+      : e.name === 'TypeError' && e.came ? brokeLine(e) : e.message ? explain(e, S.provider) : 'The change did not work';
   } finally {
     // A rewrite stopped because its canvas was replaced is already out of busy, where the next one may stand by now.
     if (busy.get(id) === job) busy.delete(id);

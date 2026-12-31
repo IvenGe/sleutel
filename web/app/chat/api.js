@@ -182,7 +182,9 @@ export function explain(e, p) {
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';
   }
-  // A sign-in to this site that ran out (apiError): a reload signs in again, and keeps the chat, the reply and the draft.
+  // A sign-in to this site that ran out (apiError): a reload signs in again, and keeps the chat, the reply and the draft
+  // (ui/message-parts.js Reload opens this chat again; a private chat, which a reload ends, and the canvas say instead to
+  // sign in from another tab).
   if (e.auth) return 'You are signed out of this site. Reload the page to sign in again, then choose Retry.';
   // A page of this site instead of an answer (apiError: nginx while the API restarts): the site's, not Anthropic's. A
   // page of 429 is said below, with the site's other 429s that name none of its limits.
