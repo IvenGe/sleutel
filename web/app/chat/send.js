@@ -460,7 +460,9 @@ export async function runAssistant(chat, opts = {}) {
     // asked again do not count. At the limit the reply ends with what it has and says so, with Continue.
     // best: the furthest the reply came in a try of this round that was taken back (back()). When the reply ends with an
     // error or a Stop before a try of the round ended whole, it keeps those words, with Continue (chat/cutoff.js), rather
-    // than the fewer of the try it ended in; the steps stay as taken back. A round that ends whole forgets them.
+    // than the fewer of the try it ended in; the steps stay as taken back. Not after a try that ran a tool the service
+    // runs itself (toolRan, below): what that try wrote says what the tool did, and stays. A round that ends whole
+    // forgets them.
     let drops = 0, busy = 0, toolRounds = 0, pauses = 0, best = '';
     const patience = PROVIDERS[prov].onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
     const secsOf = ms => ms % 1000 ? +(ms / 1000).toFixed(1) : ms / 1000;
@@ -528,7 +530,7 @@ export async function runAssistant(chat, opts = {}) {
         again = true; round--; continue;
       } finally {
         dog.stop(); controller.signal.removeEventListener('abort', follow);
-        if (!whole && !again && best.length > msg.content[0].text.length) msg.content[0].text = best;
+        if (!whole && !again && best.length > msg.content[0].text.length && !msg.steps.slice(stepsBefore).some(st => st.t === 'tool')) msg.content[0].text = best;
       }
       best = '';
       // The model may ask for the tools it was offered: run them, hand the results over and let it go on.

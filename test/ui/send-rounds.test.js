@@ -204,6 +204,33 @@ test('a round that ran a tool of a connector is not asked again', async () => {
   assert.match(r.error, /^The connection to Anthropic dropped while the reply was being written \(after \d+ s\)\. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\./);
 });
 
+// A round whose first try broke off after many words is asked again; when the next try runs a connector (a tool that
+// Anthropic runs itself) and then breaks off too, it is not asked again, and the reply ends with what that try wrote,
+// as a reply that ran a connector does: its words say what the connector did, and Continue goes on from them. The
+// longer words of the try that was taken back, in which no tool ran, do not come back over them.
+test('a try that ran a connector and broke off keeps its own words, not the longer ones of an earlier try', async () => {
+  const long = Array.from({ length: 30 }, (_, i) => `Sentence ${i} of the first try, before any tool.`).join(' ');
+  const first = [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text(long))];
+  const used = [A.start(), A.block(0, { type: 'mcp_tool_use', id: 'mcptoolu_1', name: 'create_issue', server_name: 'github', input: {} }, A.json('{"title":"Bug"}')),
+    A.block(1, { type: 'mcp_tool_result', tool_use_id: 'mcptoolu_1', is_error: false, content: [{ type: 'text', text: 'Issue #7 made' }] }),
+    A.block(2, { type: 'text', text: '' }, A.text('I made issue #7.'))];
+  // The stream of the second try just ends after the tool.
+  waiting.push(first, used, A.said('Should not come.'));
+  await ended(await go(ANTHROPIC, { connectors: CONNECTORS }));
+  let r = await lastReply();
+  assert.deepEqual([asked.length, waiting.length], [2, 1], 'asked again once, then not');
+  assert.equal(r.text, 'I made issue #7.');
+  assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => st.label), [DROPPED]);
+  assert.ok(r.steps.some(st => st.t === 'tool'), 'the step of the connector');
+  assert.match(r.error, /Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\./);
+  // The same when the service is busy after the tool.
+  waiting.length = 0; asked.length = 0;
+  waiting.push(first, [...used, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }], A.said('Should not come.'));
+  await ended(await go(ANTHROPIC, { connectors: CONNECTORS }));
+  r = await lastReply();
+  assert.deepEqual([asked.length, r.text, r.error], [2, 'I made issue #7.', "Anthropic's servers are busy right now. Wait a moment, then choose Retry."]);
+});
+
 // Retry is the one way a command runs a second time: it writes the reply again from the start, as the person asks, and
 // its commands run again. Under a reply that ran one, its title and its name for a screen reader say so; under a reply
 // whose commands did not run (skipped) and under one without commands it is the plain Retry.
