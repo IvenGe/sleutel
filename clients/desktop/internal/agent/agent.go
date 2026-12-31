@@ -103,10 +103,10 @@ type Agent struct {
 	queue   []proto.Job
 	wake    chan struct{}
 	active  map[string]context.CancelFunc
-	stopped map[string]bool
-	keyed   map[string]bool // the jobs the stop key stopped: the person at this computer, a take-over (§1.8)
-	acting  map[string]bool // the batches that use the screen or the mouse and keyboard now
-	tookAt  int64           // when the person last took over (ms), for the pause after it
+	stopped map[string]bool  // the jobs that are stopped, whoever stopped them: every path reads this one mark
+	why     map[string]error // why a job was stopped when not by Stop in Sleutel: the stop key (a take-over, §1.8), a pause or Off here
+	acting  map[string]bool  // the batches that use the screen or the mouse and keyboard now
+	tookAt  int64            // when the person last took over (ms), for the pause after it
 	quit    bool
 	sent    map[string]kept     // the results of the last 10 minutes, for a cancel of a job that is no longer here
 	shots   map[string]fit.Shot // the last screenshot of each chat, whose pixels the model's coordinates are in
@@ -211,7 +211,7 @@ func (a *Agent) Load() error {
 	a.active = map[string]context.CancelFunc{}
 	a.acting = map[string]bool{}
 	a.stopped = map[string]bool{}
-	a.keyed = map[string]bool{}
+	a.why = map[string]error{}
 	if why != "" {
 		a.saveLocked()
 	}
@@ -255,7 +255,7 @@ func (a *Agent) tampered(why string) {
 	a.Grants.EndAll()
 	a.saveLocked()
 	a.mu.Unlock()
-	a.stopEverything()
+	a.stopEverythingBy(errPausedHere) // the terms are all Off and paused: a batch that acts says it was paused here
 	a.note(logbook.Entry{From: "terms", Event: why})
 	a.say(why)
 }
@@ -406,17 +406,15 @@ func (a *Agent) forget() {
 
 // stopEverything ends every question and command, every program Sleutel commands started, every chat grant, and the
 // jobs that wait.
-func (a *Agent) stopEverything() int { return a.stopEverythingBy(false) }
+func (a *Agent) stopEverything() int { return a.stopEverythingBy(nil) }
 
-// stopEverythingBy stops what runs; byKey says the stop key did it, which a batch that acts says as a take-over.
-func (a *Agent) stopEverythingBy(byKey bool) int {
+// stopEverythingBy stops what runs; cause is why, when it is not Stop in Sleutel (nil): the stop key (errTakeover) or
+// the terms paused here, which a batch that acts says in its result.
+func (a *Agent) stopEverythingBy(cause error) int {
 	a.mu.Lock()
 	var stop []context.CancelFunc
 	for id, c := range a.active {
-		a.stopped[id] = true
-		if byKey {
-			a.keyed[id] = true
-		}
+		a.stopLocked(id, cause)
 		stop = append(stop, c)
 	}
 	for _, j := range a.queue {
@@ -474,7 +472,7 @@ func (a *Agent) StopKey() {
 	a.mu.Lock()
 	a.pauseLocked()
 	a.mu.Unlock()
-	n := a.stopEverythingBy(true)
+	n := a.stopEverythingBy(errTakeover)
 	a.note(logbook.Entry{From: "stop key", Event: fmt.Sprintf("Stopped and paused; ended %s", programs(n))})
 	a.say(StopText)
 }
@@ -508,7 +506,7 @@ func (a *Agent) work(ctx context.Context) {
 		a.mu.Lock()
 		a.current, a.asking = nil, false
 		delete(a.stopped, j.ID)
-		delete(a.keyed, j.ID)
+		delete(a.why, j.ID)
 		a.mu.Unlock()
 	}
 }
@@ -976,8 +974,8 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if a.Apply != nil {
 		a.Apply(next.Settings)
 	}
-	if stopsActing(cur, next) {
-		a.stopActing()
+	if cause := stopsActing(cur, next); cause != nil {
+		a.stopActing(cause)
 	}
 	for _, c := range changes {
 		a.note(logbook.Entry{From: "terms", Event: c.Line(src)})
@@ -985,23 +983,32 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	return nil
 }
 
-// stopsActing says whether a change of the terms ends what Sleutel does on the screen now: a pause, or the screen or the
-// mouse and keyboard turned Off. A narrowing works at once, also in the middle of a step that types a long text (§1.9).
-// An app added to the blanked ones counts from the next thing the batch reads of the screen (privateNow), so that a
-// question open meanwhile can still be answered with that app black.
-func stopsActing(cur, next terms.File) bool {
-	off := func(kind string) bool {
-		return next.Terms.Of(kind).Scope == terms.Off && cur.Terms.Of(kind).Scope != terms.Off
+// stopsActing says whether a change of the terms ends what Sleutel does on the screen now, and why: a pause, or the
+// screen or the mouse and keyboard turned Off (nil: it goes on). A narrowing works at once, also in the middle of a step
+// that types a long text (§1.9). An app added to the blanked ones counts from the next thing the batch reads of the
+// screen (privateNow), so that a question open meanwhile can still be answered with that app black.
+func stopsActing(cur, next terms.File) error {
+	if next.Terms.Paused && !cur.Terms.Paused {
+		return errPausedHere
 	}
-	return (next.Terms.Paused && !cur.Terms.Paused) || off(terms.Screen) || off(terms.Input)
+	var off []string
+	for _, kind := range []string{terms.Screen, terms.Input} {
+		if next.Terms.Of(kind).Scope == terms.Off && cur.Terms.Of(kind).Scope != terms.Off {
+			off = append(off, kind)
+		}
+	}
+	if len(off) > 0 {
+		return &hereStop{reason: "off", kinds: off}
+	}
+	return nil
 }
 
-// stopActing stops every batch that acts now, as Stop in Sleutel does, and lets go of every key and button.
-func (a *Agent) stopActing() {
+// stopActing stops every batch that acts now, for cause (paused or Off here), and lets go of every key and button.
+func (a *Agent) stopActing(cause error) {
 	a.mu.Lock()
 	var stop []context.CancelFunc
 	for id := range a.acting {
-		a.stopped[id] = true
+		a.stopLocked(id, cause)
 		if c, ok := a.active[id]; ok {
 			stop = append(stop, c)
 		}
@@ -1013,6 +1020,15 @@ func (a *Agent) stopActing() {
 	if a.Input != nil {
 		a.Input.Release()
 	}
+}
+
+// stopLocked marks a job stopped, with its cause unless that is Stop in Sleutel (nil); a.mu is held. A job keeps the
+// cause of the first stop: its batch's context keeps that one too, and the question's path reads it here.
+func (a *Agent) stopLocked(id string, cause error) {
+	if cause != nil && !a.stopped[id] {
+		a.why[id] = cause
+	}
+	a.stopped[id] = true
 }
 
 // LeftRunning counts the programs that Sleutel commands started and that still run.

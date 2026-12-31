@@ -50,6 +50,12 @@ var offWords = map[string]string{
 	terms.Files:    "reading and writing files is off",
 }
 
+// actWords name what Sleutel does on the screen, by kind, in the log line of a batch that turning it off stopped.
+var actWords = map[string]string{
+	terms.Screen: "seeing the screen",
+	terms.Input:  "using the mouse and keyboard",
+}
+
 var reasonWords = map[string]string{
 	"off":       "running commands is off",
 	"paused":    "Sleutel is paused here",

@@ -433,6 +433,30 @@ t('XTEST input of another program during a batch is no take-over; the X server\'
   assert.match(cli('log').out, /Stopped at action 2 of 2: you took over the mouse or keyboard/);
 });
 
+// sleutel-client pause in a terminal while a batch acts: the batch stops at once, and Sleutel hears that the device is
+// paused (the page says so to the model), not a plain stop; the log here says what happened here.
+t('pausing on the command line stops a batch at once, and Sleutel hears that the device is paused', async () => {
+  await sleep(10500); // past the 10 seconds after the take-over above, in which Sleutel acts not
+  answer('once');
+  const job = { do: 'batch', space: [1456, 819], steps: [clickEditor, { do: 'wait', duration: 8 }] };
+  const clicks = W.editor.got.filter(l => l.startsWith('click')).length, start = Date.now();
+  const pending = screenshot(job, other);
+  await until(() => W.editor.got.filter(l => l.startsWith('click')).length > clicks, 'the click', 10000);
+  await sleep(300);
+  const p = cli('pause');
+  assert.equal(p.code, 0, p.out);
+  const stopped = await pending;
+  assert.equal(stopped.status, 'stopped', JSON.stringify(stopped));
+  assert.equal(stopped.reason, 'paused');
+  assert.deepEqual(stopped.steps, [{ status: 'done' }, { status: 'stopped', reason: 'paused' }]);
+  assert.equal(stopped.decision, null);
+  assert.ok(Date.now() - start < 6000, 'stopped at once, not at the end of the wait');
+  protocolOK(stopped);
+  assert.match(cli('log').out, /Stopped at action 2 of 2: Sleutel was paused on this computer/);
+  // The person resumes in the client's own window: the test sets the terms again, as that window does.
+  await setTerms(termsOf({ input: { scope: 'ask' }, screen: { scope: 'ask' } }, { blanked: ['1Password'] }));
+});
+
 t('the stop key, which the frame names, stops a batch as a take-over and pauses the client', async () => {
   await sleep(10500); // past the 10 seconds after the take-over above, in which Sleutel acts not
   answer('once');

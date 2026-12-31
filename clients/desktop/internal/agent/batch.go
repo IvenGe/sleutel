@@ -61,7 +61,41 @@ var (
 	errBatchTime  = errors.New("batch-time")
 	errServerLost = errors.New("server-lost")
 	errTakeover   = errors.New("takeover") // the person at this computer used the mouse or keyboard, or the stop key
+	errPausedHere = &hereStop{reason: "paused"}
 )
+
+// hereStop is a stop that the terms on this computer made: Sleutel paused here, or See the screen or Use the mouse and
+// keyboard turned Off (kinds). The batch's result says so (reason paused or off), so that the page and the model learn
+// that the device is paused or Off, not that Sleutel stopped it; its error text is what the log here says.
+type hereStop struct {
+	reason string
+	kinds  []string
+}
+
+func (h *hereStop) Error() string {
+	if h.reason == "paused" {
+		return "Sleutel was paused on this computer"
+	}
+	var what []string
+	for _, k := range h.kinds {
+		what = append(what, actWords[k])
+	}
+	verb := "was"
+	if len(what) > 1 {
+		verb = "were"
+	}
+	return strings.Join(what, " and ") + " " + verb + " turned off on this computer"
+}
+
+// stepReason is the reason a step of kind gives for this stop: paused for any step; off only for a step whose own kind
+// was turned off, as the page names the kind that is off by the step (a type step stopped because See the screen was
+// turned off is a plain stop; the log here says what was turned off).
+func (h *hereStop) stepReason(kind string) string {
+	if h.reason == "off" && !slices.Contains(h.kinds, kind) {
+		return ""
+	}
+	return h.reason
+}
 
 // answerGrace is how long after the batch's question a press of the person's is still their answer to it, not a
 // take-over: the raw event of the press that answered can reach the watch a moment after the window took it.
@@ -624,7 +658,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		a.mu.Unlock()
 	}()
 	if stopped {
-		cancel(errStopped)
+		cancel(a.stopCause(j.ID))
 	}
 
 	clk := &clock{deadline: a.now().Add(or(a.BatchLimit, BatchLimit)), reached: a.now()}
@@ -649,13 +683,20 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		// counts as their answer while the question is open and a moment after (heldTill, Unix ns), not as a take-over.
 		stopWatch func()
 		heldTill  atomic.Int64
+		stoppedBy error // why the step that ended the batch was stopped, for the log
 	)
 	end := func(st proto.Step) { out = append(out, st); ended = true }
 	why := func() error { return context.Cause(bctx) }
-	stopStep := func(err error) proto.Step {
+	// stopStep is the step a stop (of a step of kind) ended the batch with.
+	stopStep := func(err error, kind string) proto.Step {
+		stoppedBy = err
 		st := proto.Step{Status: "stopped"}
-		if err == errBatchTime || err == errServerLost || err == errTakeover {
+		var here *hereStop
+		switch {
+		case err == errBatchTime || err == errServerLost || err == errTakeover:
 			st.Reason = err.Error()
+		case errors.As(err, &here):
+			st.Reason = here.stepReason(kind)
 		}
 		return st
 	}
@@ -686,7 +727,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		at = i
 		atMu.Unlock()
 		if err := why(); err != nil {
-			end(stopStep(err))
+			end(stopStep(err, steps[i].kind()))
 			break
 		}
 		s := steps[i]
@@ -741,7 +782,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				if stoppedNow {
 					cause = a.stopCause(j.ID)
 				}
-				end(stopStep(cause))
+				end(stopStep(cause, s.kind()))
 				continue
 			}
 			if !ans.Allows() {
@@ -803,12 +844,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			watch()
 		}
 		if err := why(); err != nil { // stopped, past a limit or without the server while the step was decided
-			end(stopStep(err))
+			end(stopStep(err, s.kind()))
 			break
 		}
 		st := a.doStep(bctx, j, s, f, &shot, a.privateNow(), &pictures)
 		if err := why(); err != nil && st.Status != "done" {
-			st = stopStep(err)
+			st = stopStep(err, s.kind())
 		}
 		out = append(out, st)
 		if st.Status != "done" {
@@ -822,7 +863,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	if framed {
 		a.frameLater()
 	}
-	a.postBatch(ctx, j, steps, out, asked, answer, via, settings, summary, typed)
+	a.postBatch(ctx, j, steps, out, asked, answer, via, settings, summary, typed, stoppedBy)
 }
 
 // privateNow is what a screenshot must not show and a step must not touch, by the terms as they are now: an app added to
@@ -1013,8 +1054,8 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 
 // postBatch posts what a batch came to (PROTOCOL.md, A result) and writes its line in the log: its steps up to the one
 // that ended it; the status of that one, or done; and the decision that let it go, when none of its steps was
-// not allowed, not answered, stopped or failed.
-func (a *Agent) postBatch(ctx context.Context, j proto.Job, steps []step, out []proto.Step, asked bool, answer terms.Answer, via string, s terms.Settings, summary, typed []string) {
+// not allowed, not answered, stopped or failed. stoppedBy is why a stopped last step was stopped (nil: not known).
+func (a *Agent) postBatch(ctx context.Context, j proto.Job, steps []step, out []proto.Step, asked bool, answer terms.Answer, via string, s terms.Settings, summary, typed []string, stoppedBy error) {
 	r := proto.Result{Job: j.ID, Status: "done", Steps: out}
 	if asked && answer.Allows() {
 		via = string(answer)
@@ -1042,7 +1083,7 @@ func (a *Agent) postBatch(ctx context.Context, j proto.Job, steps []step, out []
 		e.Decision = "Asked: not allowed"
 	case last.Status == "timeout":
 		e.Decision = "No answer"
-	case asked:
+	case asked && answer.Allows(): // a question that a stop closed was not answered
 		e.Decision = decisionWords(string(answer), true, s.ChatMinutes)
 	case via != "":
 		e.Decision = decisionWords(via, false, s.ChatMinutes)
@@ -1052,7 +1093,12 @@ func (a *Agent) postBatch(ctx context.Context, j proto.Job, steps []step, out []
 	if last.Status == "done" {
 		e.Result = fmt.Sprintf("Done: %d of %d actions", len(out), len(steps))
 	} else if !(last.Status == "refused" && len(out) == 1) && last.Status != "denied" && last.Status != "timeout" {
-		e.Result = fmt.Sprintf("Stopped at action %d of %d: %s", len(out), len(steps), stepWords(last, steps[len(out)-1].kind()))
+		words := stepWords(last, steps[len(out)-1].kind())
+		var here *hereStop
+		if last.Status == "stopped" && errors.As(stoppedBy, &here) {
+			words = here.Error() // what happened on this computer, also where the step's reason cannot say it
+		}
+		e.Result = fmt.Sprintf("Stopped at action %d of %d: %s", len(out), len(steps), words)
 	}
 	a.note(e)
 }
@@ -1093,13 +1139,13 @@ func (a *Agent) inTakeoverPause() bool {
 	return at != 0 && a.ms()-at < or(a.TakeoverPause, TakeoverPause).Milliseconds()
 }
 
-// stopCause is why a job is stopped now: a take-over when the stop key did it (the person at this computer), else Stop
-// in Sleutel.
+// stopCause is why a job is stopped now: what this computer stopped it for (the stop key, a take-over; a pause or Off
+// here), else Stop in Sleutel.
 func (a *Agent) stopCause(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.keyed[id] {
-		return errTakeover
+	if c := a.why[id]; c != nil {
+		return c
 	}
 	return errStopped
 }
