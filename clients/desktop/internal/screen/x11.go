@@ -135,6 +135,36 @@ func (x *X11) Windows() ([]Window, error) {
 	return out, nil
 }
 
+// Focus is the top-level window that has the keyboard: where keys go now. When the keyboard follows the pointer
+// (PointerRoot, as on a desktop without a window manager), it is the window under the pointer; 0 when keys go nowhere
+// or to the desktop itself. A window manager gives the keyboard to the app's own window inside its frame: the frame,
+// the top-level window, is the one Windows names.
+func (x *X11) Focus() (uint32, error) {
+	f, err := xproto.GetInputFocus(x.c).Reply()
+	if err != nil {
+		return 0, err
+	}
+	w := f.Focus
+	if w == xproto.Window(xproto.InputFocusPointerRoot) {
+		q, err := xproto.QueryPointer(x.c, x.root).Reply()
+		if err != nil {
+			return 0, err
+		}
+		w = q.Child
+	}
+	for depth := 0; w != 0 && w != x.root && depth < 32; depth++ {
+		t, err := xproto.QueryTree(x.c, w).Reply()
+		if err != nil {
+			return 0, err
+		}
+		if t.Parent == x.root || t.Parent == 0 {
+			return uint32(w), nil
+		}
+		w = t.Parent
+	}
+	return 0, nil
+}
+
 // client finds the window of an app in a top-level window: the window itself when it names its app, else the first
 // window below it that does, down to depth levels.
 func (x *X11) client(win xproto.Window, depth int) xproto.Window {

@@ -25,13 +25,15 @@ type Chat struct {
 	Title string `json:"title"`
 }
 
-// Act is what a job asks: run (a command and its time limit), screenshot (fitted to fit, as format), batch or files.
+// Act is what a job asks: run (a command and its time limit), screenshot (fitted to fit, as format), batch (its steps, in
+// the pixels of space: the last screenshot the model saw) or files.
 type Act struct {
 	Do      string            `json:"do"`
 	Command string            `json:"command,omitempty"`
 	Timeout int               `json:"timeout,omitempty"`
 	Fit     *Fit              `json:"fit,omitempty"`
 	Format  string            `json:"format,omitempty"`
+	Space   []int             `json:"space,omitempty"`
 	Steps   []json.RawMessage `json:"steps,omitempty"`
 }
 
@@ -50,6 +52,18 @@ type Result struct {
 	Words    string  `json:"words,omitempty"`
 	Output   *Output `json:"output,omitempty"`
 	Image    *Image  `json:"image,omitempty"`
+	Steps    []Step  `json:"steps,omitempty"`
+}
+
+// A Step is what one step of a batch came to (PROTOCOL.md, A result): done, denied, timeout, refused, failed or stopped,
+// with its reason; text: what it says back (where the pointer is) or the app a refused step met; words: why it failed;
+// image: the picture of a screenshot or a zoom. Steps after the one that ended the batch are not posted.
+type Step struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Words  string `json:"words,omitempty"`
+	Image  *Image `json:"image,omitempty"`
 }
 
 // An Image is a screenshot in a result: image/jpeg or image/png, as base64, and its size in pixels.
@@ -86,6 +100,16 @@ func (c *Client) State(ctx context.Context, job, state string) ([]string, error)
 		Cancel []string `json:"cancel"`
 	}
 	err := c.Do(ctx, "state", map[string]string{"job": job, "state": state}, &a)
+	return a.Cancel, err
+}
+
+// Step says the device is at a step of a batch (counted from 0): sent every 10 seconds while a batch runs, so that the
+// page sees how far it is, and the answer's cancels stop it within that time.
+func (c *Client) Step(ctx context.Context, job string, step int) ([]string, error) {
+	var a struct {
+		Cancel []string `json:"cancel"`
+	}
+	err := c.Do(ctx, "state", map[string]any{"job": job, "state": "running", "step": step}, &a)
 	return a.Cancel, err
 }
 

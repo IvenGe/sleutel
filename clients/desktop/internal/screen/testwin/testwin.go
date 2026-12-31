@@ -38,6 +38,9 @@ type X struct {
 	red    uint32
 	green  uint32
 	blue   uint32
+
+	evOnce sync.Once
+	events chan xgb.Event
 }
 
 // Dial connects to the X server of DISPLAY; the test fails without one (these tests run only under xvfb-run).
@@ -140,6 +143,43 @@ func (x *X) Window(t *testing.T, s Spec) xproto.Window {
 // desktop shows a pattern of its own.
 func (x *X) Backdrop(t *testing.T, c color.RGBA) xproto.Window {
 	return x.Window(t, Spec{Rect: x.Bounds(), Color: c, Instance: "backdrop", Class: "Backdrop"})
+}
+
+// Select asks for events of a test window (xproto.EventMask…): they come on Events, as an app of the person's gets them.
+func (x *X) Select(t *testing.T, w xproto.Window, mask uint32) {
+	t.Helper()
+	if err := xproto.ChangeWindowAttributesChecked(x.C, w, xproto.CwEventMask, []uint32{mask}).Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Events gives every event the test's connection gets, in the order the server sent them: those of the windows it
+// selected, and the changes of the keyboard map, which the server tells every connection.
+func (x *X) Events() <-chan xgb.Event {
+	x.evOnce.Do(func() {
+		x.events = make(chan xgb.Event, 4096)
+		go func() {
+			defer close(x.events)
+			for {
+				ev, err := x.C.WaitForEvent()
+				if ev == nil && err == nil {
+					return
+				}
+				if ev != nil {
+					x.events <- ev
+				}
+			}
+		}()
+	})
+	return x.events
+}
+
+// Focus gives a test window the keyboard, as a window manager does when the person clicks it.
+func (x *X) Focus(t *testing.T, w xproto.Window) {
+	t.Helper()
+	if err := xproto.SetInputFocusChecked(x.C, xproto.InputFocusPointerRoot, w, xproto.TimeCurrentTime).Check(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Sync waits until the server has done everything the test asked.

@@ -237,3 +237,24 @@ func TestScaleKeepsColoursWhereTheyAre(t *testing.T) {
 		t.Error("a picture of the right size is not drawn again")
 	}
 }
+
+func TestAPointOfTheScreenIsThePixelOfTheShotThatShowsIt(t *testing.T) {
+	s := Shot{Screen: image.Rect(0, 0, 1920, 1080), W: 1456, H: 819}
+	for _, c := range [][2]int{{0, 0}, {412, 300}, {1455, 818}, {728, 409}, {1, 817}} {
+		p, _ := s.Point(c[0], c[1])
+		if x, y := s.Pixel(p); x != c[0] || y != c[1] {
+			t.Errorf("%v maps to %v, which is the pixel %d, %d", c, p, x, y)
+		}
+	}
+	if x, y := s.Pixel(image.Pt(543, 396)); x != 412 || y != 300 {
+		t.Errorf("543, 396 is %d, %d", x, y)
+	}
+	// A point outside the part the shot shows is its nearest pixel.
+	z := Shot{Screen: image.Rect(100, 100, 500, 300), W: 800, H: 400}
+	if x, y := z.Pixel(image.Pt(0, 1000)); x != 0 || y != 399 {
+		t.Errorf("%d, %d", x, y)
+	}
+	if x, y := z.Pixel(image.Pt(300, 200)); x != 400 || y != 200 {
+		t.Errorf("%d, %d", x, y)
+	}
+}

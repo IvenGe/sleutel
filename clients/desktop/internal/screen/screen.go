@@ -30,6 +30,31 @@ type Source interface {
 	Grab(r image.Rectangle) (*image.RGBA, error)
 }
 
+// A Focuser tells which window has the keyboard: the ID of the top-level window where keys go now, 0 for none.
+type Focuser interface {
+	Focus() (uint32, error)
+}
+
+// At is the window on top at a point of the screen: the last of the windows (from the bottom to the top) that holds it.
+func At(ws []Window, p image.Point) (Window, bool) {
+	for i := len(ws) - 1; i >= 0; i-- {
+		if p.In(ws[i].Rect) {
+			return ws[i], true
+		}
+	}
+	return Window{}, false
+}
+
+// Find is the window of an ID among the windows.
+func Find(ws []Window, id uint32) (Window, bool) {
+	for i := len(ws) - 1; i >= 0; i-- {
+		if ws[i].ID == id {
+			return ws[i], true
+		}
+	}
+	return Window{}, false
+}
+
 // OwnClass is the instance of WM_CLASS of the client's own windows (internal/ui/x11).
 const OwnClass = "sleutel-client"
 

@@ -205,3 +205,21 @@ func (s Shot) Region(x0, y0, x1, y1 int) (image.Rectangle, bool) {
 	r := image.Rect(x0*sw/s.W, y0*sh/s.H, (x1*sw+s.W-1)/s.W, (y1*sh+s.H-1)/s.H)
 	return r.Add(s.Screen.Min).Intersect(s.Screen), true
 }
+
+// Pixel is the pixel of the shot that shows a point of the screen (the way back of Point): where the pointer is, in the
+// pixels the model knows. A point outside the part the shot shows is given as the nearest pixel of it.
+func (s Shot) Pixel(p image.Point) (int, int) {
+	sw, sh := s.Screen.Dx(), s.Screen.Dy()
+	if sw <= 0 || sh <= 0 || s.W <= 0 || s.H <= 0 {
+		return 0, 0
+	}
+	x := (2*(p.X-s.Screen.Min.X)*s.W + sw) / (2 * sw)
+	y := (2*(p.Y-s.Screen.Min.Y)*s.H + sh) / (2 * sh)
+	if p.X < s.Screen.Min.X {
+		x = 0
+	}
+	if p.Y < s.Screen.Min.Y {
+		y = 0
+	}
+	return min(max(x, 0), s.W-1), min(max(y, 0), s.H-1)
+}
