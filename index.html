@@ -1747,8 +1747,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* The placeholders of fields ('sk-…') in the muted colour of the theme, which reaches 4.5:1 on a field in the dark theme
    and with More contrast (the browser's own grey reached 3.4:1 there), and more than before in the light theme. */
 .input::placeholder,.field textarea::placeholder{color:var(--muted)}
-/* The name of a Settings page fits beside Back and Close on a narrow phone: Prompts & commands too. */
+/* The name of a Settings page fits beside Back and Close on a narrow phone: Prompts & commands too, at 320 px as well. */
 @media (max-width:400px){#settings .dlg-head h2{font-size:20px}}
+@media (max-width:340px){#settings .dlg-head h2{font-size:17px}}
 /* A long message of one's own folded behind Show more (ui/message.js questionEl): the first 18em of its bubble, fading
    out at the foot, and the button under it at the right, as the bubble is (40 px high on a touch screen, as every
    .btn-link). A screen reader reads the whole text. In forced colours, where a mask is not drawn, a dashed edge says that
