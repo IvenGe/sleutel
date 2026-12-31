@@ -5,6 +5,8 @@ const path = require('path');
 
 // The most project files one account keeps on the server.
 const MAX_DOCS = 1000;
+// What sync leaves free on the disk at the least (storage.js FLOOR): a file kept again as the lock now is goes up to it.
+const SYNC_FLOOR = 64 * 1024 * 1024;
 
 // nextRev(): the next revision number. The room on the disk, all three optional (a part built without them refuses
 // nothing): free(dir): the free space of the data disk in bytes (file-store.js free); minFree: what a save must leave
@@ -16,13 +18,21 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
   const fileOf = (a, id) => path.join(a.dir, 'kb', id + '.json');
   // Why a record of bytes cannot be written as file id now, or null: the disk would be left under its minimum ('disk'),
   // or the account's other project files (their sizes on the disk, never read) and this one would be more than the quota
-  // or more than MAX_DOCS files ('quota'). A record that replaces one counts with its new size only.
+  // or more than MAX_DOCS files ('quota'), also when it is the account's only one. A record that replaces one counts with
+  // its new size only. One that replaces a record and is at most half again as large (again) is the same file kept as the
+  // lock now is: sealed as encryption is turned on it goes up again about a third larger (core/seal.js), and refused, its
+  // readable copy would stay on the server after the person was told that encryption is on. Such a record is held to the
+  // floor of sync on what it adds (storage.js: the last SYNC_FLOOR bytes, or minFree if that is lower), and may take the
+  // account to half again its quota; the disk is still never written full.
   function noRoom(a, id, bytes) {
-    if (free && free(a.dir) - bytes < minFree) return 'disk';
+    const old = files.size(fileOf(a, id)), again = old > 0 && bytes <= old * 1.5 + 4096;
+    if (free && free(a.dir) - (again ? Math.max(0, bytes - old) : bytes) < (again ? Math.min(SYNC_FLOOR, minFree) : minFree)) return 'disk';
     const dir = path.join(a.dir, 'kb'), others = files.names(dir).filter(f => f.endsWith('.json') && f !== id + '.json');
     if (others.length + 1 > MAX_DOCS) return 'quota';
+    const most = again ? quota * 1.5 : quota;
     let used = bytes;
-    for (const f of others) { used += files.size(path.join(dir, f)); if (used > quota) return 'quota'; }
+    if (used > most) return 'quota';
+    for (const f of others) { used += files.size(path.join(dir, f)); if (used > most) return 'quota'; }
     return null;
   }
   const routes = [

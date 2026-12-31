@@ -115,3 +115,79 @@ test('under the minimum of the disk and the quota a project file is saved as bef
   assert.deepEqual([r.status, r.body], [200, { rev: 101 }]);
   assert.deepEqual(files.disk.get('/users/ann/kb/doc-1.json'), { rev: 101, size: 35, data: { name: 'notes.txt', text: 'hello' } });
 });
+
+// The quota holds for the first file of an account too, and for the only one saved again larger (more than half again
+// its size: see below), not only when the account has other files to count.
+test('a first project file over the quota is refused, and so is the only one saved again much larger', async () => {
+  const { files, kb, account } = roomy({ quota: 1 * MB });
+  const put = (id, data) => call(kb, 'PUT', '/kb/' + id, { account, body: { data } });
+  let r = await put('doc-1', { text: 'z'.repeat(MB + 10) });
+  assert.deepEqual([r.status, r.body], [507, { error: 'quota' }]);
+  assert.equal(files.disk.size, 0);
+  assert.equal((await put('doc-1', { text: 'z'.repeat(MB / 4) })).status, 200);
+  r = await put('doc-1', { text: 'z'.repeat(MB + 10) });
+  assert.deepEqual([r.status, r.body], [507, { error: 'quota' }]);
+  assert.equal(files.disk.get('/users/ann/kb/doc-1.json').data.text.length, MB / 4, 'the file as it was stays');
+});
+
+// A file sealed as encryption is turned on goes up again about a third larger (core/seal.js: base64 of the ciphertext).
+// Refused, its readable copy would stay on the server after the person was told that encryption is on; so a record that
+// replaces one and is at most half again as large is held to the floor of sync on what it adds (as chats and settings are,
+// storage.js: the last 64 MB, or minFree if that is lower) and may take the account to half again its quota. A new file,
+// and one saved again more than half again as large, are checked as before.
+const sealedOf = text => ({ enc: { iv: 'A'.repeat(16), data: Buffer.from(JSON.stringify({ text })).toString('base64') } });
+test('a project file saved again sealed, about a third larger, is taken under the minimum of the disk and past the quota', async () => {
+  let free = 90 * MB;
+  const { files, kb, account } = roomy({ free: () => free, minFree: 100 * MB, quota: 3 * MB });
+  const put = (id, data) => call(kb, 'PUT', '/kb/' + id, { account, body: { data } });
+  free = 200 * MB;
+  const one = 'r'.repeat(MB), two = 's'.repeat(1.9 * MB);
+  assert.equal((await put('doc-1', { text: one })).status, 200);
+  assert.equal((await put('doc-2', { text: two })).status, 200);
+  free = 90 * MB;                                                      // under minFree (100 MB), above the floor of sync (64 MB)
+  let r = await put('doc-3', { text: 'n' });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }], 'a new file is still refused under the minimum');
+  r = await put('doc-2', sealedOf(two));                              // 1.9 MB a third larger: the account at about 3.5 MB of 3
+  assert.deepEqual([r.status, r.body], [200, { rev: 104 }]);
+  assert.ok(files.disk.get('/users/ann/kb/doc-2.json').data.enc, 'the sealed copy replaced the readable one');
+  r = await put('doc-1', sealedOf(one));                              // the account at about 4 MB, under half again its quota
+  assert.deepEqual([r.status, r.body], [200, { rev: 105 }]);
+  assert.ok(files.disk.get('/users/ann/kb/doc-1.json').data.enc);
+  r = await put('doc-1', { text: 'w'.repeat(2.5 * MB) });             // more than half again as large: checked as a new file
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  free = 200 * MB;
+  r = await put('doc-1', { text: 'w'.repeat(2.5 * MB) });
+  assert.deepEqual([r.status, r.body], [507, { error: 'quota' }]);
+  // Under the floor of sync even a copy sealed again is refused, and the disk is never written full.
+  assert.equal((await put('doc-1', { text: one })).status, 200, 'readable again (encryption turned off)');
+  free = 63 * MB;
+  r = await put('doc-1', sealedOf(one));
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }]);
+  assert.equal(files.disk.get('/users/ann/kb/doc-1.json').data.text, one);
+  free = 64.5 * MB;
+  assert.equal((await put('doc-1', sealedOf(one))).status, 200, 'what it adds (about 0.33 MB) is counted, not its whole size');
+});
+
+test('past half again the quota a copy sealed again is refused, and with no minimum only the free space counts', async () => {
+  const { files, kb, account } = roomy({ free: () => 30 * MB, minFree: 0, quota: 2 * MB });
+  const put = (id, data) => call(kb, 'PUT', '/kb/' + id, { account, body: { data } });
+  const text = 'a'.repeat(0.3 * MB);
+  files.disk.set('/users/ann/kb/big-1.json', { rev: 1, size: 1, data: 'b'.repeat(2.8 * MB) });   // the quota was lowered since
+  assert.equal((await put('doc-1', { text: 'x' })).status, 507, 'a new file past the quota');
+  files.disk.set('/users/ann/kb/doc-1.json', { rev: 2, size: 1, data: { text } });
+  let r = await put('doc-1', sealedOf(text));                         // 2.8 + 0.4 MB: past 3 MB, half again the quota
+  assert.deepEqual([r.status, r.body], [507, { error: 'quota' }]);
+  assert.equal(files.disk.get('/users/ann/kb/doc-1.json').data.text, text);
+  files.disk.set('/users/ann/kb/big-1.json', { rev: 1, size: 1, data: 'b'.repeat(2.5 * MB) });
+  r = await put('doc-1', sealedOf(text));                             // 2.5 + 0.4 MB: under 3 MB
+  assert.equal(r.status, 200);
+  assert.ok(files.disk.get('/users/ann/kb/doc-1.json').data.enc);
+  const tight = roomy({ free: () => 0.2 * MB, minFree: 0, quota: 1024 * MB });
+  const one = 'c'.repeat(MB);
+  tight.files.disk.set('/users/ann/kb/doc-1.json', { rev: 1, size: 1, data: { text: one } });
+  r = await call(tight.kb, 'PUT', '/kb/doc-1', { account: tight.account, body: { data: sealedOf(one) } });
+  assert.deepEqual([r.status, r.body], [507, { error: 'disk' }], 'what it adds (about 0.33 MB) is more than the disk has');
+  const room = roomy({ free: () => 0.5 * MB, minFree: 0, quota: 1024 * MB });
+  room.files.disk.set('/users/ann/kb/doc-1.json', { rev: 1, size: 1, data: { text: one } });
+  assert.equal((await call(room.kb, 'PUT', '/kb/doc-1', { account: room.account, body: { data: sealedOf(one) } })).status, 200);
+});

@@ -310,7 +310,10 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 The server refuses a project file when its disk is down to FILES_MIN_FREE_MB, as it refuses server files, and keeps at
 most FILES_QUOTA_MB of project files (2,048 MB when the file store is off) and 1,000 of them for each person. Chats and
 settings are refused only when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower. Server files
-and project files are counted apart: neither takes room from the other's quota.
+and project files are counted apart: neither takes room from the other's quota. A project file kept again as the lock now
+is (sealed when encryption is turned on, which makes it about a third larger) is held only to that last room of chats and
+settings, on what it adds, and may take a person's project files to half again FILES_QUOTA_MB, so that no readable copy
+stays on the server once encryption is on.
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
 waits to be merged. Once a chat the server deleted has left its trash (deleted for good, or by the clean-up of the
