@@ -264,8 +264,6 @@ func environMark(pid int) (job, owner string, ok bool) {
 	return job, owner, true
 }
 
-const testOwner = "0123456789abcdef"
-
 // markedRunner follows by group, by tree and by the marks, and looks once a second, as the Mac client does.
 func markedRunner(t *testing.T) *Follower {
 	t.Helper()
@@ -295,7 +293,7 @@ if os.fork()==0:
         open("` + esc + `","w").write(str(os.getpid())); time.sleep(60)
     os._exit(0)
 '; sleep 2`
-	res := runMarked(f, context.Background(), Spec{Job: "j-esc", Command: cmd, Timeout: 30 * time.Second}, dir)
+	res := runMarked(f, context.Background(), Spec{Job: testJob("esc"), Command: cmd, Timeout: 30 * time.Second}, dir)
 	pid, alive := alivePid(t, esc)
 	defer syscall.Kill(pid, syscall.SIGKILL)
 	if !alive || res.Left != 1 || len(f.Left()) != 1 {
@@ -321,12 +319,12 @@ func TestStopEndsADoubleForkWithANewGroupBetweenTwoLooks(t *testing.T) {
 	cmd := `perl -e 'exit if fork; setpgrp(0,0); exit if fork; open(F,">` + esc + `"); print F $$; close F; sleep 60'; sleep 60`
 	done := make(chan Result, 1)
 	go func() {
-		done <- runMarked(f, context.Background(), Spec{Job: "j-esc2", Command: cmd, Timeout: 30 * time.Second}, dir)
+		done <- runMarked(f, context.Background(), Spec{Job: testJob("esc2"), Command: cmd, Timeout: 30 * time.Second}, dir)
 	}()
 	pid, _ := alivePid(t, esc)
 	defer syscall.Kill(pid, syscall.SIGKILL)
 	time.Sleep(2500 * time.Millisecond) // two looks or more while it runs
-	f.Stop("j-esc2")
+	f.Stop(testJob("esc2"))
 	res := <-done
 	time.Sleep(200 * time.Millisecond)
 	if _, alive := alivePid(t, esc); alive || !res.Stopped {
@@ -334,26 +332,57 @@ func TestStopEndsADoubleForkWithANewGroupBetweenTwoLooks(t *testing.T) {
 	}
 }
 
-// A program of another job, or of another client's (another owner), is never this job's by its marks.
+// A program of another job, or of another client's (another owner), is never this job's by its marks. Both start after
+// the command's shell, while it runs, as a program that left it would: only their marks tell them apart.
 func TestAProgramMarkedForAnotherJobOrOwnerIsNotTheCommands(t *testing.T) {
 	f := markedRunner(t)
 	dir := t.TempDir()
+	job, started := testJob("mine"), filepath.Join(dir, "started")
 	other := exec.Command("sleep", "30")
-	other.Env = macEnvironment(os.Environ(), "j-other", testOwner, os.Getenv("PATH"))
+	other.Env = macEnvironment(os.Environ(), testJob("other"), testOwner, os.Getenv("PATH"))
 	stranger := exec.Command("sleep", "30")
-	stranger.Env = macEnvironment(os.Environ(), "j-mine", "fedcba9876543210", os.Getenv("PATH"))
+	stranger.Env = macEnvironment(os.Environ(), job, otherOwner(), os.Getenv("PATH"))
+	done := make(chan Result, 1)
+	go func() {
+		done <- runMarked(f, context.Background(), Spec{Job: job, Command: "echo $$ > " + started + "; sleep 2.5", Timeout: 10 * time.Second}, dir)
+	}()
+	alivePid(t, started)
 	for _, c := range []*exec.Cmd{other, stranger} {
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	}
-	res := runMarked(f, context.Background(), Spec{Job: "j-mine", Command: "sleep 1.5", Timeout: 10 * time.Second}, dir)
-	_ = res
-	for _, c := range []*exec.Cmd{other, stranger} {
-		c.Start()
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
 		defer c.Process.Kill()
 	}
-	res = runMarked(f, context.Background(), Spec{Job: "j-mine", Command: "sleep 1.5", Timeout: 10 * time.Second}, dir)
-	if res.Left != 0 || len(f.Left()) != 0 {
+	if res := <-done; res.Left != 0 || len(f.Left()) != 0 {
 		t.Errorf("programs of another job or owner counted as this one's: %+v %+v", res, f.Left())
+	}
+}
+
+// Two runs of the tests by marks at once (other people's runs of this package on a shared machine) never follow,
+// count or end each other's programs: a run's commands carry an owner mark of its own process, as two clients' commands
+// carry the owners of their two homes. The test binary runs those tests in two processes at the same time.
+func TestTwoRunsOfTheTestsByMarksAtOnceLeaveEachOthersProgramsAlone(t *testing.T) {
+	for _, p := range []string{"python3", "perl"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("no " + p + " here")
+		}
+	}
+	tests := "^(TestADoubleForkWithANewSessionBetweenTwoLooksIsFoundByItsMarks|TestStopEndsADoubleForkWithANewGroupBetweenTwoLooks|" +
+		"TestAProgramMarkedForAnotherJobOrOwnerIsNotTheCommands)$"
+	var runs [2]*exec.Cmd
+	var outs [2]strings.Builder
+	for i := range runs {
+		runs[i] = exec.Command(os.Args[0], "-test.run", tests, "-test.count=1", "-test.v")
+		runs[i].Stdout, runs[i].Stderr = &outs[i], &outs[i]
+		if err := runs[i].Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range runs {
+		if err := c.Wait(); err != nil {
+			t.Errorf("run %d of two at once: %v\n%s", i+1, err, outs[i].String())
+		}
 	}
 }
 

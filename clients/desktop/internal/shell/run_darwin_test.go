@@ -58,7 +58,7 @@ func TestACommandRunsInZshWithItsOutputAndExitCode(t *testing.T) {
 	if !r.Disclaims() {
 		t.Error("macOS 14 and later have responsibility_spawnattrs_setdisclaim: commands should start with it")
 	}
-	res := r.Run(context.Background(), Spec{Job: "j-mac01", Command: `printf 'héllo 😀\n'; echo $SLEUTEL $TERM; echo err >&2; exit 3`, Timeout: 20 * time.Second})
+	res := r.Run(context.Background(), Spec{Job: testJob("mac01"), Command: `printf 'héllo 😀\n'; echo $SLEUTEL $TERM; echo err >&2; exit 3`, Timeout: 20 * time.Second})
 	if res.Text != "héllo 😀\n1 dumb\nerr\n" || res.Exit != 3 || res.Left != 0 {
 		t.Errorf("result %+v", res)
 	}
@@ -74,14 +74,14 @@ func TestStopEndsACommandsChildren(t *testing.T) {
 	cmd := "sleep 60 & echo $! > " + dir + "/in-group; perl -e 'use POSIX; setsid(); open(F, \">" + dir + "/left\"); print F $$; close F; sleep 61' & (sleep 62 & echo $! > " + dir + "/orphan); sleep 60"
 	done := make(chan Result)
 	go func() {
-		done <- r.Run(context.Background(), Spec{Job: "j-mac02", Command: cmd, Timeout: 60 * time.Second})
+		done <- r.Run(context.Background(), Spec{Job: testJob("mac02"), Command: cmd, Timeout: 60 * time.Second})
 	}()
 	var pids []int
 	for _, n := range []string{"in-group", "left", "orphan"} {
 		pids = append(pids, pidIn(t, filepath.Join(dir, n)))
 	}
 	time.Sleep(1500 * time.Millisecond) // a look at the process table while they run
-	if !r.Stop("j-mac02") {
+	if !r.Stop(testJob("mac02")) {
 		t.Fatal("the command was running")
 	}
 	if res := <-done; !res.Stopped {
@@ -106,17 +106,17 @@ func TestADoubleForkThatLeftTheGroupIsStoppedAndCounted(t *testing.T) {
 	}
 	done := make(chan Result)
 	go func() {
-		done <- r.Run(context.Background(), Spec{Job: "j-mac06", Command: escape(dir+"/stopped") + "; sleep 60", Timeout: 60 * time.Second})
+		done <- r.Run(context.Background(), Spec{Job: testJob("mac06"), Command: escape(dir+"/stopped") + "; sleep 60", Timeout: 60 * time.Second})
 	}()
 	stopped := pidIn(t, filepath.Join(dir, "stopped"))
 	time.Sleep(1500 * time.Millisecond)
-	r.Stop("j-mac06")
+	r.Stop(testJob("mac06"))
 	<-done
 	if runs(stopped) {
 		syscall.Kill(stopped, syscall.SIGKILL)
 		t.Error("Stop left a program that left the command's group running")
 	}
-	res := r.Run(context.Background(), Spec{Job: "j-mac07", Command: escape(dir+"/left") + "; sleep 1.5", Timeout: 20 * time.Second})
+	res := r.Run(context.Background(), Spec{Job: testJob("mac07"), Command: escape(dir+"/left") + "; sleep 1.5", Timeout: 20 * time.Second})
 	left := pidIn(t, filepath.Join(dir, "left"))
 	defer syscall.Kill(left, syscall.SIGKILL)
 	if res.Left != 1 || len(r.Left()) != 1 {
@@ -130,11 +130,11 @@ func TestADoubleForkThatLeftTheGroupIsStoppedAndCounted(t *testing.T) {
 func TestTheTimeLimitEndsACommandAndWhatIsLeftIsCountedAndEnded(t *testing.T) {
 	r := macRunner(t)
 	dir := t.TempDir()
-	res := r.Run(context.Background(), Spec{Job: "j-mac03", Command: "sleep 60 & echo $! > " + dir + "/child; sleep 60", Timeout: time.Second})
+	res := r.Run(context.Background(), Spec{Job: testJob("mac03"), Command: "sleep 60 & echo $! > " + dir + "/child; sleep 60", Timeout: time.Second})
 	if !res.TimedOut || runs(pidIn(t, filepath.Join(dir, "child"))) {
 		t.Errorf("the time limit: %+v", res)
 	}
-	res = r.Run(context.Background(), Spec{Job: "j-mac04", Command: "sleep 60 & echo $! > " + dir + "/left; sleep 1.5", Timeout: 20 * time.Second})
+	res = r.Run(context.Background(), Spec{Job: testJob("mac04"), Command: "sleep 60 & echo $! > " + dir + "/left; sleep 1.5", Timeout: 20 * time.Second})
 	if res.Left != 1 || len(r.Left()) != 1 {
 		t.Fatalf("left %+v %+v", res, r.Left())
 	}
@@ -160,7 +160,7 @@ func TestACommandSpawnedByTheClientIsResponsibleForItself(t *testing.T) {
 	dir := t.TempDir()
 	done := make(chan Result, 1)
 	go func() {
-		done <- r.Run(context.Background(), Spec{Job: "j-mac08", Command: "echo $$ > " + dir + "/shell; sleep 30 & echo $! > " + dir + "/child; wait", Timeout: 30 * time.Second})
+		done <- r.Run(context.Background(), Spec{Job: testJob("mac08"), Command: "echo $$ > " + dir + "/shell; sleep 30 & echo $! > " + dir + "/child; wait", Timeout: 30 * time.Second})
 	}()
 	shell, child := pidIn(t, filepath.Join(dir, "shell")), pidIn(t, filepath.Join(dir, "child"))
 	if got := responsible(shell); got != shell {
@@ -172,7 +172,7 @@ func TestACommandSpawnedByTheClientIsResponsibleForItself(t *testing.T) {
 	if !r.Disclaims() {
 		t.Error("the Terms page says commands have the client's rights")
 	}
-	r.Stop("j-mac08")
+	r.Stop(testJob("mac08"))
 	<-done
 	null, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	defer null.Close()
@@ -199,7 +199,7 @@ func TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant(t *testing.T) {
 	direct := filepath.Join(dir, "direct.png")
 	exec.Command("/usr/sbin/screencapture", "-x", "-t", "png", direct).Run()
 	cmdShot := filepath.Join(dir, "command.png")
-	res := r.Run(context.Background(), Spec{Job: "j-mac05", Command: "/usr/sbin/screencapture -x -t png " + cmdShot + "; echo exit $?", Timeout: 30 * time.Second})
+	res := r.Run(context.Background(), Spec{Job: testJob("mac05"), Command: "/usr/sbin/screencapture -x -t png " + cmdShot + "; echo exit $?", Timeout: 30 * time.Second})
 	t.Logf("the command: %+v", res)
 	a, b := picture(direct), picture(cmdShot)
 	t.Logf("direct: %s; as a disclaimed command: %s", a, b)
