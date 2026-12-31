@@ -11,7 +11,7 @@ import { saveSettings } from '../core/save.js';
 import { blockKind } from '../core/stored-rules.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { allModels, modelList, modelName } from '../chat/models.js';
-import { ask, explain } from '../chat/api.js';
+import { ask, explain, withoutRetry } from '../chat/api.js';
 import { ownSystem, ownTexts } from '../chat/system.js';
 import { forgetSeen, heldStep, MASK_HINT, maskCount, maskFiles, maskLabel, maskMessages, maskOn, maskText, noteSent, readForNames, unmaskText } from './mask.js';
 import { addSpend } from './costs.js';
@@ -223,7 +223,7 @@ async function hideSaid(chat, heard, seats, reply, more, step, queue, signal) {
 // service in the mix. Only the chat model is picked below the message box; an agent on the model Save tokens picked
 // ('route') is told as one on the chat model, as the reply on that model is.
 function whyNot(e, prov, a, how) {
-  let why = explain(e, prov).replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
+  let why = withoutRetry(explain(e, prov));
   const at = how === 'own' ? a.name : how === 'mix' ? svcName(prov) : '';
   if (at && e.status === 404) {
     why = why.replace(/\s*Pick another model below the message box\./, '');

@@ -186,3 +186,70 @@ test('a server with neither road: Claude needs a key like every other service, a
   // The API's road answers 404 ("not included"): the browser notes that failed request, and nothing else went wrong.
   assert.deepEqual(ui.errors.filter(e => !/status of 404/.test(e)), []);
 });
+
+// A sign-in to this site that ran out while someone uses Claude through the site (IMPROVE2 errors-1): the API's own 401
+// (api/lib/app.js, no error type in its body) and the sign-in page of Cloudflare Access (a redirect to another site) say
+// that the person is signed out, with Reload, after one request: it is neither a busy service nor a connection that
+// dropped. A refusal of Anthropic keeps its words: of the site's key on the site's road, of a key of one's own at
+// Anthropic itself.
+const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again, then choose Retry.';
+test('a sign-in to this site that ran out says so with Reload, after one request; Anthropic\'s refusals of a key keep their words', async () => {
+  const { app, ui } = await visit();
+  await reload(ui);
+  const MESSAGES = '**/anthropic/v1/messages';
+  let asked = 0;
+  const counted = answer => route => { const b = route.request().postDataJSON() || {}; if (b.stream) asked++; return route.fulfill(answer); };
+  // The note under the last reply, its buttons, and what a screen reader hears of the button.
+  const note = () => ui.page.evaluate(() => {
+    const m = [...document.querySelectorAll('.msg-assistant')].pop(), box = m && m.querySelector('.msg-error-box, .msg-error');
+    const b = box && box.querySelector('button');
+    return { text: (m.querySelector('.msg-error') || {}).textContent || '', all: m.innerText, buttons: [...m.querySelectorAll('.msg-error-box button')].map(x => x.textContent),
+      popup: b ? b.getAttribute('aria-haspopup') : null, id: b ? b.id : null };
+  });
+  try {
+    // The API's own 401.
+    await ui.page.route(MESSAGES, counted({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }));
+    await ui.say('say: Are you there?');
+    await ui.reply(null, 30000);
+    let n = await note();
+    assert.deepEqual([n.text, n.buttons, n.popup, n.id], [SIGNED_OUT, ['Reload'], null, ''], 'the API\'s 401');
+    assert.doesNotMatch(n.all, /Check the key/);
+    assert.equal(asked, 1, 'one request, not asked again');
+    await ui.page.unroute(MESSAGES);
+    // The sign-in page of Cloudflare Access: a redirect to another site, which the page does not follow.
+    asked = 0;
+    await ui.page.route(MESSAGES, counted({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }));
+    await ui.say('say: And now?');
+    await ui.reply(null, 30000);
+    n = await note();
+    assert.deepEqual([n.text, n.buttons, n.popup, n.id], [SIGNED_OUT, ['Reload'], null, ''], 'a redirect to the sign-in page');
+    assert.doesNotMatch(n.all, /The connection dropped|trying again/);
+    assert.equal(asked, 1, 'one request, not asked again');
+    // Under the earlier reply the note leaves Retry out.
+    assert.equal(await ui.page.evaluate(() => [...document.querySelectorAll('.msg-assistant')].slice(-2)[0].querySelector('.msg-error').textContent),
+      'You are signed out of this site. Reload the page to sign in again.');
+    await ui.page.unroute(MESSAGES);
+    // Reload loads the page again: the chat and its replies are kept, as on any reload.
+    const id = await ui.sl(() => window.__sl.current().id);
+    await Promise.all([ui.page.waitForEvent('load'), ui.page.locator('.msg-assistant').last().getByRole('button', { name: 'Reload', exact: true }).click()]);
+    await ui.ready();
+    assert.equal(await ui.sl(i => (window.__sl.app.chats.find(c => c.id === i).messages.at(-1) || {}).error, id), SIGNED_OUT);
+    // Anthropic refuses the key of the site: its words, as before.
+    await ui.sl(() => window.__sl.newChat());
+    app.model.script(r => r.stream ? { error: { status: 401, type: 'authentication_error', message: 'invalid x-api-key' } } : null);
+    await ui.say('say: Hello?');
+    await ui.reply(null, 30000);
+    n = await note();
+    assert.deepEqual([n.text, n.buttons], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', ['Add your own key']]);
+    // A key of one's own, refused at Anthropic itself.
+    await ui.sl(k => { window.__sl.S.keys.anthropic = k; window.__sl.saveSettings(); }, OWN_KEY);
+    await ui.say('say: Hello again?');
+    await ui.reply(null, 30000);
+    n = await note();
+    assert.deepEqual([n.text, n.buttons], ['The Anthropic key was rejected. Check the key in Settings.', ['Check the key']]);
+  } finally {
+    app.model.script(null);
+    await ui.sl(() => { delete window.__sl.S.keys.anthropic; window.__sl.saveSettings(); });
+  }
+  assert.deepEqual(ui.errors.filter(e => !/status of 401|Failed to load resource/.test(e)), []);
+});

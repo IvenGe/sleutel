@@ -13,7 +13,7 @@ import { secretIn } from '../core/passwords.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { stepsEl, updateSteps } from '../ui/steps.js';
 import { maxInputOf, modelList, modelName } from './models.js';
-import { apiError, ask, explain, headers, PER_MINUTE, settle, siteSays } from './api.js';
+import { apiError, ask, explain, headers, onRoad, PER_MINUTE, settle, siteSays } from './api.js';
 import { allowedOptions, routeQuestion, routerModel, shortenHistory } from './router.js';
 import { formatFor } from './formats/index.js';
 import { TURN_LEAD } from './formats/shared.js';
@@ -400,11 +400,12 @@ export async function runAssistant(chat, opts = {}) {
     // as much as count_tokens says it was over the model's context window (max_input_tokens, from the list of models;
     // where the list did not say, the window is not known), asked with what the refused request held, as it went;
     // OpenAI and the chat-completions kinds by half. When the count finds it within the window, or nothing more can be
-    // left out, the error stands with the service's words.
+    // left out, the error stands with the service's words. On the site's road to Claude a redirect is not followed
+    // (chat/api.js onRoad): it is the sign-in page of a sign-in that ran out.
     const open = async (signal, dog) => {
       for (;; vi++) {
         const body = wire.body(tries[vi]);
-        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(body), signal });
+        const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(body), signal, ...onRoad(prov) });
         if (res.ok) { askedAt.set(chat.id, Date.now()); return res; }
         const said = res.status === 400 ? await res.clone().json().catch(() => null) : null;
         const err = await apiError(res, prov);
@@ -431,7 +432,7 @@ export async function runAssistant(chat, opts = {}) {
           let limit = 0;
           if (how === 'half') limit = Math.floor(fitSize / 2);
           else if (fitSize > 0 && maxInputOf(prov, model)) {
-            const counted = await fetch(wire.url + '/count_tokens', { method: 'POST', headers: wire.headers, body: JSON.stringify(countBody(body)), signal })
+            const counted = await fetch(wire.url + '/count_tokens', { method: 'POST', headers: wire.headers, body: JSON.stringify(countBody(body)), signal, ...onRoad(prov) })
               .then(r => r.ok ? r.json() : null).catch(e => { if (controller.signal.aborted) throw e; return null; });
             limit = smallerFor(fitSize, counted && counted.input_tokens, maxInputOf(prov, model));
           }
@@ -513,7 +514,9 @@ export async function runAssistant(chat, opts = {}) {
           st.done = true; queue(); busy++;
           again = true; round--; continue;
         }
-        const dropped = e.silent != null || (e.name !== 'AbortError' && !e.status && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || '')));
+        // A sign-in to this site that ran out (chat/api.js apiError, e.auth) is no connection that dropped: asking again
+        // meets the same sign-in page, so the reply says it at once.
+        const dropped = e.silent != null || (!e.auth && e.name !== 'AbortError' && !e.status && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || '')));
         if (!dropped) throw e;
         const secs = Math.round((Date.now() - t0) / 1000);
         if (toolRan) { e.dropped = secs; e.toolRan = true; throw e; }

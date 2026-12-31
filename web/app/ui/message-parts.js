@@ -17,7 +17,7 @@ import { keptBytes } from './attachments.js';
 import { hostOf } from './steps.js';
 import { screenWorking } from './step-lines.js';
 import { modelName } from '../chat/models.js';
-import { errorKindOf } from '../chat/api.js';
+import { errorKindOf, withoutRetry } from '../chat/api.js';
 import { continueReply, retry } from '../chat/send.js';
 import { canContinue } from '../chat/cutoff.js';
 import { copyText, mdToPage, saveAll, saveAs, saveFile, slug } from '../files/save.js';
@@ -207,10 +207,13 @@ const ERROR_STEPS = {
   // the mask turned off since, the wait is drawn but cannot be changed: the switch of the mask has the focus.
   maskWait: { label: 'Change the wait', run: () => openSettingsAt(S.mask && S.mask.on ? 'maskWait' : 'maskOn') },
   maskModel: { label: 'Choose the local model', run: () => openSettingsAt('saveRouter') },
+  // Signed out of this site: the page loads again, which signs in anew. It opens nothing (plain): the chat, the reply and
+  // the draft are kept, as on any reload.
+  reload: { label: 'Reload', plain: true, run: () => location.reload() },
 };
-// Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it,
-// as the note of an agent that could not answer does (features/council.js). What is saved stays as it was.
-const withoutRetry = t => t.replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
+// Retry stands under the last reply only (retryReply): under an earlier one the note leaves out the advice to choose it
+// (chat/api.js withoutRetry), as the note of an agent that could not answer does (features/council.js). What is saved
+// stays as it was.
 export function errorNote({ chat, m, i, isLast }) {
   if (!m.error) return null;
   const text = note('msg-error', isLast ? m.error : withoutRetry(m.error)), step = ERROR_STEPS[errorKindOf(m.error)];
@@ -224,7 +227,7 @@ export function errorNote({ chat, m, i, isLast }) {
   // A button that opens Settings says so too. Settings draws the conversation anew while it is open (after a sync), so
   // the button has an id of its own, the chat and the place of the reply in it, which the button drawn in its place has
   // as well: the focus comes back to it when Settings closes (ui/dialog.js), as to Download reply.
-  else { b.setAttribute('aria-haspopup', 'dialog'); b.id = `error-step-${chat.id}-${i}`; }
+  else if (!step.plain) { b.setAttribute('aria-haspopup', 'dialog'); b.id = `error-step-${chat.id}-${i}`; }
   box.append(text, b);
   return box;
 }

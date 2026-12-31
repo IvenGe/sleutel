@@ -377,3 +377,40 @@ test('a page of this site instead of an answer on the site\'s road is the site\'
   // Without a page (no location: not in a browser) nothing is the site's page.
   assert.equal('page' in await apiError(at(ORIGIN + '/api/anthropic/v1/messages', html(502)), 'anthropic'), false);
 });
+
+// A sign-in to this site that ran out, for someone who reaches Claude by the site's road (IMPROVE2 errors-1): the API's
+// own 401 (api/lib/app.js: its body names no error type), or the sign-in page of Cloudflare Access, which answers with
+// a redirect that a request with redirect: 'manual' sees as opaqueredirect. Both say the person is signed out, with
+// Reload; what Anthropic says to a key always names its type and keeps its words, and so does an answer from another
+// address than this page's. Under an earlier reply the note leaves out Retry, as every note does there.
+const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again, then choose Retry.';
+test('a sign-in to this site that ran out says so, with Reload; a refusal of a key keeps its words', async () => {
+  const { apiError, explain, errorKindOf, withoutRetry } = await loadApi();
+  const API_401 = () => new Response(JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }), { status: 401, headers: { 'content-type': 'application/json' } });
+  // What fetch gives for a redirect that it did not follow: no status, no headers, no body.
+  const redirect = url => ({ type: 'opaqueredirect', status: 0, ok: false, url, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected end of JSON input'); } });
+  await onPage(async () => {
+    for (const e of [await apiError(at(ORIGIN + '/anthropic/v1/messages', API_401()), 'anthropic'), await apiError(redirect(ORIGIN + '/api/anthropic/v1/messages'), 'anthropic')]) {
+      assert.equal(e.auth, true);
+      const t = explain(e, 'anthropic');
+      assert.equal(t, SIGNED_OUT);
+      assert.equal(errorKindOf(t), 'reload');
+      assert.equal(withoutRetry(t), 'You are signed out of this site. Reload the page to sign in again.');
+    }
+    // Anthropic's refusal of the site's key names its type: the site's words, as before.
+    const site = await apiError(at(ORIGIN + '/api/anthropic/v1/messages', answerOf(401, 'authentication_error', 'invalid x-api-key')), 'anthropic');
+    assert.equal('auth' in site, false);
+    assert.equal(explain(site, 'anthropic'), 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.');
+    // A 401 from another address is the service's, with or without a type: the key that went there was refused.
+    for (const res of [answerOf(401, 'authentication_error', 'invalid x-api-key'), new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } })]) {
+      const away = await apiError(at('https://api.openai.com/v1/chat/completions', res), 'openai');
+      assert.equal('auth' in away, false);
+      assert.equal(explain(away, 'openai'), 'The OpenAI key was rejected. Check the key in Settings.');
+    }
+  });
+  // An error that says so by itself, as one of chat/send.js or of another page would.
+  assert.equal(explain(Object.assign(new Error('Request failed (0)'), { status: 0, auth: true, provider: 'anthropic' })), SIGNED_OUT);
+  assert.equal(errorKindOf('You are signed out of this site. Reload the page to sign in again.'), 'reload', 'also the words under an earlier reply');
+  // The local model says its own words first.
+  assert.match(explain(Object.assign(new TypeError('Failed to fetch'), { auth: true }), 'local'), /^Could not connect to your local model/);
+});

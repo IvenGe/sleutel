@@ -9,6 +9,13 @@ import { PATIENCE, readEvents, silence } from './stream.js';
 
 // The headers of a call to p with key. A call to Claude through this site also carries what that road asks for.
 export const headers = (p, key) => p === 'anthropic' ? { ...PROVIDERS[p].headers(key), ...(claude.road(key) || { headers: {} }).headers } : PROVIDERS[p].headers(key);
+// What a request of a reply on the site's road to Claude adds to its options (chat/send.js, ask, askStream): it is not
+// sent on to another address. Once the sign-in to this site ran out, its sign-in page (Cloudflare Access) answers with a
+// redirect, which fetch would follow to a page it cannot read and take for a connection that dropped; unfollowed, it
+// comes back as it is (opaqueredirect), as for the road finder and the page's own calls (core/claude-route.js askRoad,
+// core/server.js), and apiError reads it as a sign-in that ran out. A request to a service at its own address goes as
+// before. Nothing of it is part of what the request sends.
+export const onRoad = p => p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? { redirect: 'manual' } : {};
 // A call to Claude without a key of one's own waits until this page knows whether the site offers Claude
 // (core/claude-route.js); when it does not, the call ends here with what the person can do. A call to a service that
 // was turned off or removed while the question waited (an agent's next round, the final answer after a discussion)
@@ -29,7 +36,7 @@ export async function settle(p) {
 export async function ask(p, q) {
   await settle(p);
   const provider = PROVIDERS[p], call = formatFor(provider).ask({ ...q, provider, base: baseOf(p), headers: headers(p, keyOf(p)) });
-  const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal });
+  const res = await fetch(call.url, { method: 'POST', headers: call.headers, body: JSON.stringify(call.body), signal: q.signal, ...onRoad(p) });
   if (!res.ok) throw await apiError(res, p);
   const got = call.read(await res.json());
   return { text: splitThink(got.text).text, usage: got.usage, ...(got.stop ? { stop: got.stop } : {}) };
@@ -77,7 +84,7 @@ export async function askStream(p, q, onText = () => {}) {
     } }));
   };
   try {
-    const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[tries.length - 1])), signal: own.signal });
+    const res = await fetch(wire.url, { method: 'POST', headers: wire.headers, body: JSON.stringify(wire.body(tries[tries.length - 1])), signal: own.signal, ...onRoad(p) });
     if (!res.ok) throw await apiError(res, p);
     came = true;
     await readEvents(provider.quietEnd ? watched(res.body) : res.body, ev => wire.read(ev), dog.poke);
@@ -105,7 +112,10 @@ export async function askStream(p, q, onText = () => {}) {
 // called at its own address: Anthropic with a key of one's own, also one typed in Settings and checked before it is
 // saved), which is never the site's key (siteKeySays); page for a 502, 503 or 504 on the site's road to Claude that is
 // no JSON (the page of nginx in front of the API, which restarts during an update): this site did not answer properly,
-// Anthropic may never have been asked.
+// Anthropic may never have been asked. auth for a sign-in to this site that ran out, read as core/server.js reads it: a
+// redirect to the sign-in page that came back unfollowed (onRoad), or a 401 of this page's own address whose body names
+// no type of error (the API without a sign-in, api/lib/app.js). What Anthropic says to a key always names its type, so
+// its refusal of the site's key keeps its words (siteKeySays).
 export async function apiError(res, p) {
   let detail = '', type = null, notJson = false;
   try {
@@ -119,6 +129,7 @@ export async function apiError(res, p) {
   try { if (res.url && typeof location !== 'undefined' && location.origin) here = new URL(res.url).origin === location.origin; } catch {}
   if (here === false) e.site = false;
   if (here && notJson && p === 'anthropic' && [502, 503, 504].includes(res.status)) e.page = true;
+  if (res.type === 'opaqueredirect' || (here && res.status === 401 && !type)) e.auth = true;
   const wait = retryAfterOf(res); if (wait != null) e.retryAfter = wait;
   return e;
 }
@@ -169,6 +180,8 @@ export function explain(e, p) {
     if (e.status === 404) return 'Your local server does not know this model or address.' + detail;
     return e.message || 'Your local model returned an error.';
   }
+  // A sign-in to this site that ran out (apiError): a reload signs in again, and keeps the chat, the reply and the draft.
+  if (e.auth) return 'You are signed out of this site. Reload the page to sign in again, then choose Retry.';
   // A page of this site instead of an answer (apiError: nginx while the API restarts): the site's, not Anthropic's.
   if (e.page) return `This site did not answer properly just now (error ${e.status}). Wait a moment, then choose Retry.`;
   // The site's monthly limit of Claude: the server's sentence says what was spent, when it starts again and what to do.
@@ -201,10 +214,12 @@ export function explain(e, p) {
 // 'model' (another model), 'local' (the local model and its address), 'limit' (the site's key of Claude reached its
 // monthly limit, or Anthropic refused it, holds it to its limit or has no credit left for it: a key of one's own),
 // 'maskWait' and 'maskModel' (a message the privacy mask held, features/mask.js heldError: the wait for the local model,
-// or the local model that reads), or '' when Retry is all there is. It reads the text a reply keeps, so replies saved
-// before get their step as well, and what is stored stays as it was.
+// or the local model that reads), 'reload' (signed out of this site: the page loads again), or '' when Retry is all
+// there is. It reads the text a reply keeps, so replies saved before get their step as well, and what is stored stays as
+// it was.
 export function errorKindOf(text) {
   const t = String(text || '');
+  if (/^You are signed out of this site\./.test(t)) return 'reload';
   if (/^(You reached this month's spending limit for Claude on this site|Anthropic refused the Claude key of this site\.|Claude on this site (is over its limit|has no credit left) at Anthropic\b)/.test(t)) return 'limit';
   if (/^Your local model did not finish looking for names within /.test(t)) return 'maskWait';
   if (/^Your local model gave no usable answer when it looked for names/.test(t)) return 'maskModel';
@@ -213,3 +228,7 @@ export function errorKindOf(text) {
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';
   return '';
 }
+// An error text without its advice to choose Retry, where there is no Retry: under a reply that is not the last
+// (ui/message-parts.js errorNote), an agent that could not answer (features/council.js), a toast with a step of its own
+// (features/voice.js, features/canvas.js). What is saved stays as it was.
+export const withoutRetry = t => String(t || '').replace(/\s*(?:Wait a moment, then c|C)hoose Retry[^.]*\./g, '').replace(/,? then choose Retry/g, '').trim();
