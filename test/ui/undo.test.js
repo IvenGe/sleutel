@@ -865,3 +865,64 @@ test('Lock now while a delete can be undone makes the delete first: once unlocke
   assert.equal(await seenUnder(BETA), null, 'the names found in the deleted skill were forgotten before the lock sealed them');
   await until(async () => { await S(() => window.__sl.sync.push()); return !(await onServer('skills')).includes('beta'); }, 'the delete on the server');
 });
+
+/* ================= a toast with a step of its own ================= */
+
+// A toast that offers one step (ui/toast.js toastAction, IMPROVE2: Try again after a dictation that could not be turned
+// into text): its words, the button and Close message, in the look and with the rules of the Undo toast. It stays until it
+// is closed, replaced or used, two minutes at most; that time stops while the pointer rests on it or the focus is in it,
+// and leaves 3 s at least once they go. The button runs its step once and closes the toast. It never takes the focus.
+test('a toast with a step of its own stays while it is used, runs its step once, and never takes the focus', async () => {
+  const TEXT = 'Your recording could not be turned into text. Choose Try again: the recording is kept until then.';
+  const show = () => page.evaluate(async t => { window.__ran = 0; (await import('/app/ui/toast.js')).toastAction(t, 'Try again', () => { window.__ran++; }); }, TEXT);
+  const ran = () => page.evaluate(() => window.__ran);
+  const shown = { on: true, role: 'status', text: TEXT, buttons: ['Try again', 'Close message'], undo: '' };
+  await page.focus('#input');
+  await show();
+  assert.deepEqual(await toastNow(), shown);
+  assert.equal(await focused(), 'input', 'the toast did not take the focus');
+  // Two minutes, then it goes; its step never ran.
+  await page.clock.fastForward(119000);
+  assert.equal((await toastNow()).on, true, 'still there after 1 min 59 s');
+  await page.clock.fastForward(2000);
+  assert.equal((await toastNow()).on, false, 'gone after 2 minutes');
+  assert.equal(await ran(), 0);
+  // The pointer on it holds it; once it leaves, the time left runs on.
+  await show();
+  await page.clock.fastForward(100000);
+  await page.hover('#toast .toast-text');
+  await page.clock.fastForward(60000);
+  assert.equal((await toastNow()).on, true, 'held while the pointer rests on it');
+  await page.mouse.move(5, 5);
+  await page.clock.fastForward(19000);
+  assert.equal((await toastNow()).on, true, 'the 20 s that were left are not over yet');
+  await page.clock.fastForward(1500);
+  assert.equal((await toastNow()).on, false, 'gone once they are');
+  // The focus in it holds it too.
+  await show();
+  await page.focus('#toast .toast-x');
+  await page.clock.fastForward(150000);
+  assert.equal((await toastNow()).on, true, 'held while the focus is in it');
+  await page.focus('#input');
+  await page.clock.fastForward(119000);
+  assert.equal((await toastNow()).on, true);
+  await page.clock.fastForward(2000);
+  assert.equal((await toastNow()).on, false);
+  // Close message closes it, and its step does not run.
+  await show();
+  await closeIt();
+  assert.equal((await toastNow()).on, false);
+  assert.equal(await ran(), 0);
+  assert.equal(await focused(), 'input', 'the focus is back where it was');
+  // The button runs the step once and closes the toast.
+  await show();
+  await page.click('#toast .toast-act');
+  assert.deepEqual([(await toastNow()).on, await ran()], [false, 1]);
+  await page.evaluate(() => document.querySelector('#toast .toast-act').click());
+  assert.equal(await ran(), 1, 'once');
+  // A toast after it takes its place, and the step of the one before is gone with it.
+  await show();
+  await page.evaluate(async () => { const b = document.querySelector('#toast .toast-act'); (await import('/app/ui/toast.js')).toast('Something else'); b.click(); });
+  assert.deepEqual(await toastNow(), { on: true, role: 'status', text: 'Something else', buttons: [], undo: null });
+  assert.equal(await ran(), 0);
+});

@@ -1772,6 +1772,12 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .term-foot .term-state{flex:1 1 200px;min-width:0}
 .term-foot .term-ask{flex:none;margin-top:6px}
 .term-foot .term-ask[hidden]{display:none}
+/* A toast with a step of its own (ui/toast.js toastAction: Try again after a dictation that could not be turned into
+   text) has the look of the toast that offers Undo: its button is drawn as Undo is, and while it shows the whole toast
+   takes the pointer, so that resting on it holds it; on a phone, where the toast stands over the top bar, it lets taps
+   through beside its two buttons. */
+.toast.is-on.is-act{pointer-events:auto}
+@media (max-width:820px) and (hover:none){.toast.is-on.is-act{pointer-events:none}}
 </style>
 </head>
 <body>

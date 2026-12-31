@@ -29,7 +29,7 @@ new MutationObserver(records => {
     const d = r.target; if (d.tagName !== 'DIALOG') continue;
     const at = opened.indexOf(d); if (at >= 0) opened.splice(at, 1);
     if (d.open) opened.push(d);
-    if (d.open && d.id === 'unlock') endUndo();
+    if (d.open && d.id === 'unlock') { endUndo(); dropAction(); }
   }
   place();
 }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
@@ -80,7 +80,7 @@ const closeButton = () => {
 export function toast(msg) {
   const t = T, text = String(msg), stay = stays();
   if (!t) return;
-  endUndo();
+  endUndo(); endAction();
   place();
   clearTimeout(toastT);
   // The close button of the toast before goes with it: when it had the focus, the new close button takes it, or the
@@ -94,7 +94,7 @@ export function toast(msg) {
     t.replaceChildren(words, x);
     if (had) x.focus({ preventScroll: true });
   } else t.textContent = text;
-  t.classList.toggle('is-stay', stay); t.classList.remove('is-undo');
+  t.classList.toggle('is-stay', stay); t.classList.remove('is-undo', 'is-act');
   position(t);
   t.classList.add('is-on');
   if (!stay) toastT = setTimeout(() => t.classList.remove('is-on'), text.length > 60 ? Math.min(15000, Math.max(4500, text.length * 45)) : 3200);
@@ -140,7 +140,7 @@ function settle(u) {
   return true;
 }
 export function undoable(label, remove, restore, commit = () => {}) {
-  endUndo();
+  endUndo(); endAction();
   const a = document.activeElement, focusId = a && a !== document.body && !(T && T.contains(a)) ? a.id || '' : '';
   remove();
   // Set only now: a toast that remove() itself caused (a full storage) is replaced by this one and ends nothing.
@@ -157,7 +157,7 @@ export function undoable(label, remove, restore, commit = () => {}) {
   x.addEventListener('click', () => { if (pending === u) endUndo(); closeToast(); });
   t.replaceChildren(words, back, x);
   if (had) x.focus({ preventScroll: true });
-  t.classList.add('is-stay', 'is-undo');
+  t.classList.remove('is-act'); t.classList.add('is-stay', 'is-undo');
   position(t);
   t.classList.add('is-on');
   u.most = setTimeout(() => overdue(u), UNDO_MOST);
@@ -173,10 +173,10 @@ function hold(u) {
   clearTimeout(u.timer); u.timer = 0; u.left = Math.max(u.until - Date.now(), UNDO_REST);
 }
 if (T) {
-  T.addEventListener('pointerenter', () => hold(pending));
-  T.addEventListener('focusin', () => hold(pending));
-  T.addEventListener('pointerleave', () => { if (pending && !stays()) run(pending); });
-  T.addEventListener('focusout', e => { if (pending && !stays() && !T.contains(e.relatedTarget)) setTimeout(() => run(pending)); });
+  T.addEventListener('pointerenter', () => { hold(pending); holdAction(acting); });
+  T.addEventListener('focusin', () => { hold(pending); holdAction(acting); });
+  T.addEventListener('pointerleave', () => { if (pending && !stays()) run(pending); if (acting) runAction(acting); });
+  T.addEventListener('focusout', e => { if (!T.contains(e.relatedTarget)) setTimeout(() => { if (pending && !stays()) run(pending); if (acting) runAction(acting); }); });
 }
 // Two minutes on: the delete is made. The toast keeps its words and Close message, as a toast that stays does; one that
 // goes by itself goes a moment later.
@@ -227,6 +227,49 @@ export function undoNow() {
   });
   return true;
 }
+/* ---- A toast with a step of its own ---- */
+// A toast whose words come with one thing to do about them (Try again, after a dictation that could not be turned into
+// text: features/voice.js): the words, a button with label, and Close message, in the look and with the rules of the
+// Undo toast. It stays until it is closed, replaced or used, two minutes at most; that time stops while the pointer rests
+// on it or the focus is in it, and 3 s at least are left once they go. The button runs run once and closes the toast.
+// It never takes the focus (when the close button of the toast before had it, the new one takes it, as toast() does),
+// and a toast after it takes its place, as one does today. Sleutel locking ends it: what it offered may not outlast the
+// lock. Gives { close }, which closes it while it is still the one that shows.
+const ACT_MOST = 120000;
+let acting = null;             // { left, until, timer }
+function endAction() { const a = acting; if (!a) return false; acting = null; clearTimeout(a.timer); return true; }
+function dropAction() { if (endAction() && T) T.classList.remove('is-on', 'is-act'); }
+function runAction(a) {
+  if (acting !== a || a.timer || T.matches(':hover') || T.contains(document.activeElement)) return;
+  a.until = Date.now() + a.left; a.timer = setTimeout(() => { if (acting === a) dropAction(); }, a.left);
+}
+function holdAction(a) {
+  if (!a || acting !== a || !a.timer) return;
+  clearTimeout(a.timer); a.timer = 0; a.left = Math.max(a.until - Date.now(), UNDO_REST);
+}
+export function toastAction(msg, label, run) {
+  const t = T;
+  if (!t) return { close() {} };
+  endUndo(); endAction();
+  place(); clearTimeout(toastT);
+  const had = t.contains(document.activeElement);
+  if (!had) focusBefore = document.activeElement;
+  const a = { left: ACT_MOST, until: 0, timer: 0 };
+  acting = a;
+  const words = el('span', 'toast-text'), go = el('button', 'toast-undo toast-act'), x = closeButton();
+  words.textContent = String(msg);
+  go.type = 'button'; go.textContent = label;
+  go.addEventListener('click', () => { if (acting !== a) return; endAction(); closeToast(); t.classList.remove('is-act'); tryRun(run); });
+  x.addEventListener('click', () => { if (acting === a) endAction(); closeToast(); t.classList.remove('is-act'); });
+  t.replaceChildren(words, go, x);
+  if (had) x.focus({ preventScroll: true });
+  t.classList.remove('is-undo'); t.classList.add('is-stay', 'is-act');
+  position(t);
+  t.classList.add('is-on');
+  runAction(a);
+  return { close: () => { if (acting === a) dropAction(); } };
+}
+
 // A page that is left (a reload, another address) or hidden (another tab, the phone's home screen) makes the delete: the
 // Undo would otherwise be lost with the page, and with it the delete's place in what goes to the server.
 addEventListener('pagehide', () => endUndo(true));
