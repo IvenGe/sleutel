@@ -22,6 +22,10 @@ import (
 // DefaultTimeout is how long a request waits for the desktop: the first time, it shows the person a dialog.
 const DefaultTimeout = 60 * time.Second
 
+// OpenTimeout is how long each question that opens the portal may take (Register, its owner, the versions): the client
+// opens it as it starts, and a portal that hangs must not hold the start.
+var OpenTimeout = 10 * time.Second
+
 // A Portal is the client's connection to xdg-desktop-portal, with its app id registered when the portal has the host
 // app registry (Registered).
 type Portal struct {
@@ -55,7 +59,9 @@ func Open(bus *dbus.Conn, appID string) (*Portal, error) {
 		waits: map[dbus.ObjectPath]chan *dbus.Signal{}, sessions: map[dbus.ObjectPath]*Session{}}
 	bus.Signal(p.sigs)
 	go p.route()
-	err := p.obj.Call(Registry+".Register", 0, appID, map[string]dbus.Variant{}).Err
+	ctx, cancel := context.WithTimeout(context.Background(), OpenTimeout)
+	defer cancel()
+	err := p.obj.CallWithContext(ctx, Registry+".Register", 0, appID, map[string]dbus.Variant{}).Err
 	switch {
 	case err == nil:
 		p.Registered = true
@@ -69,7 +75,7 @@ func Open(bus *dbus.Conn, appID string) (*Portal, error) {
 	}
 	// Register started the portal where the bus starts it on demand: now it has an owner to listen to.
 	var owner string
-	if err := bus.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, Name).Store(&owner); err != nil {
+	if err := bus.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, Name).Store(&owner); err != nil {
 		p.Close()
 		return nil, fmt.Errorf("%w: %v", ErrMissing, err)
 	}
@@ -121,9 +127,11 @@ func (p *Portal) Close() {
 // Versions are the versions of the portal's interfaces the client uses; one the desktop does not have is absent.
 func (p *Portal) Versions() map[string]uint32 {
 	out := map[string]uint32{}
+	ctx, cancel := context.WithTimeout(context.Background(), OpenTimeout)
+	defer cancel()
 	for _, iface := range Interfaces {
 		var v dbus.Variant
-		if err := p.obj.Call("org.freedesktop.DBus.Properties.Get", 0, iface, "version").Store(&v); err != nil {
+		if err := p.obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, iface, "version").Store(&v); err != nil {
 			continue
 		}
 		if n, ok := v.Value().(uint32); ok {

@@ -327,3 +327,18 @@ func TestAnAnswerSentByAnotherProgramThanThePortalDoesNotCount(t *testing.T) {
 		t.Errorf("a made-up answer was taken: %q, %v", uri, err)
 	}
 }
+
+func TestAPortalThatDoesNotAnswerAtAllHoldsTheClientUpOnlyForAMoment(t *testing.T) {
+	// The client opens the portal as it starts: a portal that hangs must not hold its start.
+	fake, conn, _ := bus(t, nil)
+	fake.HoldRegister = 3 * time.Second
+	defer func(d time.Duration) { OpenTimeout = d }(OpenTimeout)
+	OpenTimeout = 200 * time.Millisecond
+	start := time.Now()
+	if _, err := Open(conn, testAppID); err == nil {
+		t.Error("a portal that does not answer was opened")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("it waited %v", d)
+	}
+}

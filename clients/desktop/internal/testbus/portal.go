@@ -91,6 +91,8 @@ type Portal struct {
 	DesktopDirs []string
 	// Streams are the monitors RemoteDesktop.Start names; Token the restore token it gives with persist_mode 2.
 	Streams []Stream
+	// HoldRegister keeps Register from answering for a while (a portal that hangs).
+	HoldRegister time.Duration
 }
 
 // DefaultVersions are the interfaces and versions of a current GNOME or KDE portal.
@@ -336,6 +338,10 @@ type registry struct{ p *Portal }
 
 func (r registry) Register(sender dbus.Sender, appID string, opts map[string]dbus.Variant) *dbus.Error {
 	r.p.record(PortalCall{Sender: string(sender), Method: RegistryIface + ".Register", Path: PortalPath, Options: opts, Args: []any{appID}})
+	r.p.mu.Lock()
+	hold := r.p.HoldRegister
+	r.p.mu.Unlock()
+	time.Sleep(hold)
 	r.p.mu.Lock()
 	defer r.p.mu.Unlock()
 	if r.p.called[string(sender)] || r.p.registered[string(sender)] != "" {
