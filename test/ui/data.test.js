@@ -781,6 +781,37 @@ test('Storage: a chat that went since the page was drawn is not opened, download
   assert.deepEqual(downloads, []);
 });
 
+/* ================= usage & costs ================= */
+
+// IMPROVE1 note (14), gui-10. With nothing used in the last 30 days, Usage & costs says so where the chart of the days
+// would stand, instead of 30 empty bars; with one day used the chart is drawn as before. Seen failing before the cure: a
+// .bars element of 110 px with 30 bars of 1 px and no such words (the probe verify1/g-all 'gui-10' of the review).
+test('Usage & costs says Nothing used in the last 30 days in place of an empty chart, and draws the chart once a day is used', async () => {
+  const had = await ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S.spend)));
+  try {
+    await ui.sl(() => { const S = window.__sl.S; S.spend = { days: {}, budget: 0 }; window.__sl.saveSettings(); });
+    const usage = async () => {
+      await settings('usage');
+      await page.waitForSelector('#setUsage .pn-big');
+      await sleep(300);      // the second drawing, once the server's count came in
+      return page.evaluate(() => {
+        const box = document.getElementById('setUsage'), bars = box.querySelector('.bars');
+        return { bars: bars ? bars.children.length : null, notes: [...box.querySelectorAll('.pn-note')].map(n => n.textContent).slice(0, 2),
+          last: bars ? bars.lastElementChild.style.height : null };
+      });
+    };
+    assert.deepEqual(await usage(), { bars: null, notes: ['Last 30 days', 'Nothing used in the last 30 days.'], last: null }, 'a fresh account');
+    await page.keyboard.press('Escape'); await closed();
+    await ui.sl(async () => (await import('/app/features/costs.js')).addSpend('anthropic', 'claude-sonnet-5', { in: 1000, out: 500 }));
+    const used = await usage();
+    assert.deepEqual([used.bars, used.notes[0], used.last], [30, 'Last 30 days', '100%'], 'with today used, the 30 bars as before');
+    assert.ok(!used.notes.includes('Nothing used in the last 30 days.'));
+    await page.keyboard.press('Escape'); await closed();
+  } finally {
+    await ui.sl(had => { window.__sl.S.spend = had; window.__sl.saveSettings(); }, had);
+  }
+});
+
 /* ================= account ================= */
 
 test('Account: no repeated label, and the help says encrypted while encryption is on', async () => {
