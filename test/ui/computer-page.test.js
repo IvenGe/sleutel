@@ -1002,4 +1002,46 @@ test('Stop all says the Sleutel server could not be reached, or did not answer p
   }
 });
 
+// The API's own answers of 500 and more keep their words (api/lib/sandbox.js: the sandbox service that cannot be
+// reached, the sandbox that is not installed, with what to do about it): the Sleutel server did answer, and properly.
+// Only a page of nginx or Cloudflare in the place of its answer, of any status, is said to be no proper answer. The
+// Setup log of a sandbox says the same as Stop all, never 'HTTP 502'.
+test('the refusals of the API of 500 and more keep their words in Stop all and the Setup log; a page in their place is no proper answer', async () => {
+  const NGINX = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+  const own = (status, error) => r => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ error }) });
+  const ANSWERS = [
+    [own(502, 'The sandbox service is not reachable.'), 'The sandbox service is not reachable.'],
+    [own(503, 'The sandbox is not installed on the server. Run install.sh again.'), 'The sandbox is not installed on the server. Run install.sh again.'],
+    [r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX }), 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+    [r => r.fulfill({ status: 429, contentType: 'text/html', body: '<html><body>429 Too Many Requests</body></html>' }), 'The Sleutel server did not answer properly (error 429). Try again in a moment.'],
+    [r => r.abort('internetdisconnected'), 'The Sleutel server could not be reached. Try again in a moment.'],
+  ];
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-own' })] });
+  try {
+    for (const [answer, want] of ANSWERS) {
+      await page.route('**/api/sandbox/stop', answer);
+      await computer();
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await button('Stop all', running()).click();
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
+      assert.equal(await page.evaluate(() => document.getElementById('toast').textContent), want, 'Stop all');
+      await page.unroute('**/api/sandbox/stop');
+      await page.route('**/api/sandbox/log', answer);
+      await computer();
+      await option('Default · sandbox of one chat', 'Setup log');
+      await page.waitForFunction(() => { const d = document.getElementById('panel'); return d.open && !/Loading…/.test(d.innerText); }, null, { timeout: 10000, polling: 50 });
+      assert.equal(await page.locator('#pnBody').innerText(), want, 'the Setup log');
+      await page.unroute('**/api/sandbox/log');
+      await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    }
+  } finally {
+    await page.unroute('**/api/sandbox/stop').catch(() => {});
+    await page.unroute('**/api/sandbox/log').catch(() => {});
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await page.evaluate(() => { const d = document.getElementById('panel'); if (d.open) d.close(); });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
