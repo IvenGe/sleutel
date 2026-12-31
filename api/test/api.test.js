@@ -21,6 +21,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), http = require('http'), crypto = require('crypto'), zlib = require('zlib'), util = require('util');
 const mock = require('../../test/mock/server');
+const { memoryOf, canMeasure, peakDuring } = require('../../test/helpers/api-proc');      // the memory of an API process, from /proc
 
 const SERVER = path.join(__dirname, '..', 'server.js');
 const SLOW = process.env.SLEUTEL_SLOW ? false : 'waits for a real timer: run it with SLEUTEL_SLOW=1';
@@ -2269,6 +2270,31 @@ test('the API answers everyone else while one visitor opens a long shared chat',
     assert.deepEqual([health.status, shown.status], [200, 200]);
     assert.ok(health.at < shown.at, `the health check was answered after ${health.at} ms, and the page began after ${shown.at} ms`);
     assert.ok(inMain(shown.text).includes('<p>| a</p>\n<p>| a<br>end 39</p></div></main>'), inMain(shown.text).slice(-200));
+  } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
+});
+
+// Visitors who open a long shared chat at the same moment have their pages drawn one at a time, in the order they came
+// (shares.js servePublic): the API holds the page of one of them at a time, and the first ones have their page while the
+// later ones wait. Drawn side by side, as on ce3f204, ten visitors of a chat whose page is 5 MB grew the API about three
+// and a half times as much as one visitor (290 MB against 82 MB), and every page came at the end; twelve visitors of a
+// page of 26 MB ran an API with the 384 MB install.sh gives it out of memory. One at a time, the ten grow it by about one
+// and a half times what one visitor does (115 to 130 MB, also while the other suites run). The memory is read from /proc
+// (test/helpers/api-proc.js).
+test('visitors who open a long shared chat at the same moment have their pages drawn one at a time', async t => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test' });
+  try {
+    const p = who(app), lines = '| a\n'.repeat(49000), pid = app.child.pid, measure = canMeasure(pid), K = 10;
+    const made = await share(p, { title: 'Long', messages: Array.from({ length: 10 }, (_, k) => ({ role: 'assistant', text: lines + 'end ' + k })) });
+    const views = k => { const t0 = Date.now(); return Promise.all(Array.from({ length: k }, () => fetch(app.url + made.url, { signal: AbortSignal.timeout(60000) }).then(async r => ({ status: r.status, text: await r.text(), at: Date.now() - t0 })))); };
+    const base = measure ? memoryOf(pid).rss : 0;
+    const one = measure ? await peakDuring({ pid }, () => views(1)) : { result: await views(1) };
+    const many = measure ? await peakDuring({ pid }, () => views(K)) : { result: await views(K) };
+    for (const v of [...one.result, ...many.result]) { assert.equal(v.status, 200); assert.ok(inMain(v.text).endsWith('<p>| a</p>\n<p>| a<br>end 9</p></div></main>'), inMain(v.text).slice(-200)); }
+    const at = many.result.map(v => v.at).sort((a, b) => a - b);
+    assert.ok(at[0] < at[K - 1] / 2, `the ${K} pages came after ${at.join(', ')} ms: the first one did not come before the others were drawn`);
+    if (!measure) return t.skip('this machine does not let a test read the memory of a process');
+    const MB = 1048576, grewOne = one.peak - base, grewMany = many.peak - base;
+    assert.ok(grewMany < 2.5 * grewOne, `${K} visitors at once grew the API by ${Math.round(grewMany / MB)} MB, one visitor by ${Math.round(grewOne / MB)} MB`);
   } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
 });
 

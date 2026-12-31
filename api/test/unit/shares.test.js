@@ -725,3 +725,32 @@ test('a link stopped, ended or swept while its page was drawn answers as it is t
   res = await visit(left, () => {});
   assert.equal(res.status, 200); assert.ok(res.text.includes('<p>Line 39</p>')); assert.deepEqual(files.disk.get(OPENED(left.id)), { at: AT });
 });
+
+// Visitors who open long shared chats at the same moment are drawn one at a time, in the order they came, so that the API
+// holds the page of one of them at a time, not of each (with each drawn at once, a few visitors of one long chat ran the
+// API out of memory). The copy of a visit is read only once the page before it is answered; a visitor who left while
+// waiting is drawn nothing and its copy is not read; and a visit that fails does not hold up the ones after it.
+test('visits at the same moment are drawn one at a time, in the order they came, each copy read only once the page before is answered', async () => {
+  const { shares, files, account } = setup();
+  const one = await make(shares, account, { c: long() }), two = await make(shares, account, { c: long() }), three = await make(shares, account, { c: long() });
+  const name = f => [one, two, three].findIndex(r => f === `/data/shares/${r.id}.json`) + 1;
+  const seen = [], read = files.readJson;
+  files.readJson = (f, d) => { if (name(f)) seen.push('read ' + name(f)); return read(f, d); };
+  const visit = (r, k) => { const res = fakeRes(), end = res.end; res.end = b => { seen.push(res.status + ' ' + k); end(b); }; return { res, done: shares.publicPage.serve(res, r.url) }; };
+  let v = [visit(one, 1), visit(two, 2), visit(three, 3)];
+  await Promise.all(v.map(x => x.done));
+  assert.deepEqual(seen, ['read 1', '200 1', 'read 2', '200 2', 'read 3', '200 3']);
+  for (const x of v) assert.ok(x.res.text.includes('<p>Line 39</p>'));
+  // A visitor who left while waiting for their turn is drawn nothing, and the one after them is drawn.
+  seen.length = 0;
+  v = [visit(one, 1), visit(two, 2), visit(three, 3)];
+  v[1].res.destroy();
+  await Promise.all(v.map(x => x.done));
+  assert.deepEqual(seen, ['read 1', '200 1', 'read 3', '200 3']); assert.deepEqual([v[1].res.status, v[1].res.text], [null, null]);
+  // A visit that fails (here a read that throws) fails alone: the visit after it still has its turn.
+  seen.length = 0;
+  files.readJson = (f, d) => { if (name(f) === 1) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }); if (name(f)) seen.push('read ' + name(f)); return read(f, d); };
+  v = [visit(one, 1), visit(two, 2)];
+  await assert.rejects(v[0].done, /EIO/); await v[1].done;
+  assert.deepEqual(seen, ['read 2', '200 2']);
+});

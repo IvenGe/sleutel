@@ -54,7 +54,18 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   }
   // Answers a visitor who opened a link. pathname: the path of the address, as it came in. The page is drawn a message at
   // a time (sharepage.js sharePageSoon), so that the API answers everyone else while a long shared chat is drawn.
-  async function servePublic(res, pathname) {
+  // Visitors who open links at the same moment have their pages drawn one at a time, in the order they came: the API
+  // then holds the copy and the page of one visit at a time, not of each (a few visitors of one long chat drawn side by
+  // side ran it out of memory), and the first visitors get their page while the later ones wait, not all of them at the
+  // end. A visit's copy is read only when its turn comes, a visitor who left while waiting is drawn nothing, and a visit
+  // that fails fails alone: the one after it still has its turn.
+  let turns = Promise.resolve();
+  function servePublic(res, pathname) {
+    const mine = turns.then(() => (res.destroyed ? undefined : serveNow(res, pathname)));
+    turns = mine.catch(() => {});
+    return mine;
+  }
+  async function serveNow(res, pathname) {
     const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
     const sh = id ? files.readJson(copyFile(id), null) : null;
     // An ended link says so, with nothing of the chat, and with the headers of a link that is not there.
