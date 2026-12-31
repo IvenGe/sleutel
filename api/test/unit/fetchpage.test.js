@@ -314,3 +314,62 @@ test('POST /fetch: what the network or the other side calls a failure is said in
     assert.deepEqual([r.status, r.body.error], [502, words], e.message);
   }
 });
+
+// A made-up web whose sites answer only when the test says so: each request waits in held ({ u, req, answer(page) }).
+function heldWeb() {
+  const held = [];
+  const mod = { request(u, options, cb) {
+    const req = new EventEmitter(), seen = { u, req };
+    req.destroy = () => { req.destroyed = true; if (seen.res) seen.res.destroy(); };
+    seen.answer = (body = 'ok', type = 'text/plain') => { const res = seen.res = Readable.from([Buffer.from(body)], { objectMode: false }); res.statusCode = 200; res.headers = { 'content-type': type }; cb(res); };
+    req.end = () => held.push(seen);
+    return req;
+  } };
+  return { held, http: mod, https: mod };
+}
+const waitFor = async (fn, what) => { for (let n = 0; n < 200; n++) { if (fn()) return; await new Promise(r => setTimeout(r, 5)); } throw new Error('waited in vain for ' + what); };
+// A page read holds up to 8 MB, and a PDF its base64 as well, in the memory of the one process that serves everyone: at
+// most four are read at once on the whole server. A fifth is refused at once, before the person's 60 a minute are
+// counted (it is no read of theirs), and once a read ended, whatever ended it, there is room for the next.
+test('POST /fetch reads at most four pages at once; a read that ended, also by an error or a time-out, makes room', async () => {
+  const web = heldWeb(), asked = [];
+  const reader = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: email => { asked.push(email); return true; } });
+  const ask = n => call(reader, 'POST', '/fetch', { email: 'ann@example.com', body: { url: `http://site-${n}.example/` } });
+  const BUSY = [429, { error: 'Many pages are being read on this server right now. Try again in a moment.' }];
+  const reads = [1, 2, 3, 4].map(ask);
+  await waitFor(() => web.held.length === 4, 'four reads under way');
+  let r = await ask(5);
+  assert.deepEqual([r.status, r.body], BUSY);
+  assert.equal(asked.length, 4, 'a refused read is not one of the person\'s 60 a minute');
+  assert.equal(web.held.length, 4, 'nothing is asked of the fifth site');
+  web.held[0].answer('Hello');                                          // a read that ends with the page
+  assert.deepEqual([(await reads[0]).status, (await reads[0]).body.text], [200, 'Hello']);
+  reads.push(ask(6));
+  await waitFor(() => web.held.length === 5, 'the sixth read taken');
+  assert.deepEqual([(await ask(7)).status], [429]);
+  web.held[1].req.emit('error', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));      // one that fails
+  assert.deepEqual([(await reads[1]).status, (await reads[1]).body.error], [502, 'That website refused the connection.']);
+  reads.push(ask(8));
+  await waitFor(() => web.held.length === 6, 'the eighth read taken');
+  web.held[2].req.emit('timeout');                                      // one whose site stays silent too long
+  assert.deepEqual([(await reads[2]).status, (await reads[2]).body.error], [502, 'The page took too long to answer.']);
+  reads.push(ask(9));
+  await waitFor(() => web.held.length === 7, 'the ninth read taken');
+  for (const h of web.held.slice(3)) h.answer();
+  for (const x of await Promise.all(reads.slice(3))) assert.equal(x.status, 200);
+  r = await ask(10); assert.equal(r.status, 502, 'room again: the tenth site is asked (it does not exist here)');
+  // An address that is not read at all (400) and a request that cannot be read leave the count as it was.
+  for (let n = 0; n < 6; n++) assert.equal((await call(reader, 'POST', '/fetch', { body: { url: 'nonsense' } })).status, 400);
+});
+
+test('POST /fetch: the reads under way are counted for the whole server, and the most at once can be set', async () => {
+  const web = heldWeb();
+  const reader = createPageReader({ http: web.http, https: web.https, privateIp, lookup: () => {}, allowed: () => true, maxAtOnce: 2 });
+  const reads = [call(reader, 'POST', '/fetch', { email: 'ann@example.com', body: { url: 'http://a.example/' } }), call(reader, 'POST', '/fetch', { email: 'bob@example.com', body: { url: 'http://b.example/' } })];
+  await waitFor(() => web.held.length === 2, 'two reads under way');
+  assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } })).status, 429, 'another person waits too');
+  web.held.forEach(h => h.answer());
+  await Promise.all(reads);
+  assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } })).status, 502);
+});
+

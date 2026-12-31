@@ -26,7 +26,10 @@ function inWords(e) {
 // http, https: what makes the request (node's modules). privateIp(ip): is this address private?
 // lookup: finds the address of a name and refuses private ones. allowed(email): may this person read one more page?
 // timeoutMs: how long a site may stay silent. totalMs: how long reading one page may take in all, redirects included.
-module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000, totalMs = 30000 }) {
+// maxAtOnce: how many pages the whole server reads at once. A read holds its page (up to maxBytes, and a file its base64
+// as well) in the memory of the one process that serves everyone: four reads of 8 MB PDFs take about 92 MB.
+module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000, totalMs = 30000, maxAtOnce = 4 }) {
+  let reading = 0;      // the reads under way, on the whole server
   // One request; a redirect is given back, not followed. late: a signal that fires when the reading as a whole took too long.
   function getOnce(u, late) {
     return new Promise((resolve, reject) => {
@@ -100,11 +103,16 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
   }
 
   const routes = [
+    // While maxAtOnce pages are being read, a read is refused at once: before the person's own limit is asked, so that it
+    // is not one of their 60 a minute. The count goes down whatever ended the read (an answer, an error, its time).
     ['POST', '/fetch', async ({ email, body, reply }) => {
       const b = await body();
+      if (reading >= maxAtOnce) return reply(429, { error: 'Many pages are being read on this server right now. Try again in a moment.' });
       if (!allowed(email)) return reply(429, { error: 'Too many pages read in a minute. Wait a moment.' });
+      reading++;
       try { return reply(200, await fetchPage(String(b.url || ''))); }
       catch (e) { return reply(e.code === 400 ? 400 : 502, { error: inWords(e) }); }
+      finally { reading--; }
     }],
   ];
   return { fetchPage, routes };
