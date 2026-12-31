@@ -263,3 +263,23 @@ test('the two held messages of the privacy mask each offer the setting they name
     `Your local model gave an error while it looked for names, ${lead}Check that it runs, then choose Retry.`, 'Your local server does not know this model or address.', 'Could not connect to your local model at http://localhost:9/v1.'])
     assert.equal(errorKindOf(t), 'local', t);
 });
+
+// A request that never got an answer: a device that is offline says so; one that is online but could not reach the
+// site's road to Claude says to check the connection, without the guess about requests straight from a browser page,
+// which goes for a service called at its own address only.
+test('a request that never got an answer says the device is offline when it is, and names the site on its road', async () => {
+  const { explain } = await loadApi(), { S } = await import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'core', 'settings.js')));
+  const lost = () => new TypeError('Failed to fetch');
+  assert.equal(explain(lost(), 'anthropic'), 'Could not reach this site. Check your internet connection, then choose Retry.');
+  assert.equal(explain(lost(), 'openai'), 'Could not reach api.openai.com. Check your internet connection, then choose Retry. If the connection is fine, OpenAI may be refusing requests that come straight from a browser page.');
+  S.keys.anthropic = 'own-' + 'test-key';
+  try { assert.match(explain(lost(), 'anthropic'), /^Could not reach api\.anthropic\.com\. Check your internet connection, then choose Retry\. If the connection is fine, Anthropic may be refusing/); }
+  finally { delete S.keys.anthropic; }
+  Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+  try {
+    for (const p of ['anthropic', 'openai', 'gemini']) assert.equal(explain(lost(), p), 'This device is offline. Choose Retry once it is back online.', p);
+    // A silence and a connection that dropped while the reply was written keep their words; so does the local model.
+    assert.match(explain(Object.assign(new TypeError('No answer for 90 s'), { silent: 90 }), 'anthropic'), /^Anthropic sent nothing for 90 s/);
+    assert.match(explain(lost(), 'local'), /^Could not connect to your local model/);
+  } finally { delete navigator.onLine; }
+});

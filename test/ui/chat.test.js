@@ -161,6 +161,32 @@ test('an error under a reply that is no longer the last does not ask for Retry',
     ['This model does not take that setting.', 'Retry']]);
 });
 
+// A message that never got an answer: on a device that is offline the reply says so, with nothing about requests
+// straight from a browser page, which is a guess for a service called at its own address; online, on the site's road
+// to Claude, it says it could not reach this site and to check the connection, and nothing more.
+test('a message that cannot go out says the device is offline, or that this site could not be reached', async () => {
+  const error = () => ui.page.locator('.msg-assistant').last().locator('.msg-error').innerText();
+  await ui.page.click('#newChat');
+  await ui.ctx.setOffline(true);
+  try {
+    await ui.say('say: Hello while offline.');
+    await ui.reply(null, 30000);
+    assert.equal(await error(), 'This device is offline. Choose Retry once it is back online.');
+  } finally { await ui.ctx.setOffline(false); }
+  const away = route => /"stream":true/.test(route.request().postData() || '') ? route.abort('failed') : route.fallback();
+  await ui.page.route('**/anthropic/v1/messages', away);
+  try {
+    await ui.page.click('#newChat');
+    await ui.say('say: Hello to a site that is not there.');
+    await ui.reply(null, 30000);
+    assert.equal(await error(), 'Could not reach this site. Check your internet connection, then choose Retry.');
+  } finally { await ui.page.unroute('**/anthropic/v1/messages', away); }
+  assert.doesNotMatch(await ui.page.locator('#thread').innerText(), /straight from a browser page/);
+  // Retry, now that the site can be reached, brings the reply.
+  await ui.page.locator('.msg-assistant').last().getByRole('button', { name: 'Retry' }).click();
+  assert.match(await ui.reply(/Hello to a site that is not there\./), /Hello to a site that is not there\./);
+});
+
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
 // stays open. The press and the release are apart, as from a hand: several words come in between. A chat of its own,
 // short enough that the thread does not scroll under the pointer.

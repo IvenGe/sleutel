@@ -169,7 +169,12 @@ export function explain(e, p) {
   if (siteSays(e, p)) return e.message;
   if (e.status === 529 || e.status === 503) return `${P.name}'s servers are busy right now. Wait a moment, then choose Retry.`;
   if (e.status >= 500) return `${P.name}'s API had a problem. Choose Retry to send the message again.`;
-  if (e.name === 'TypeError') return `Could not reach ${p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site ? 'this site' : P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
+  // A request that never got an answer: a device that is offline says so. On the site's road to Claude it is this site
+  // that could not be reached, which takes the page's own requests; the guess about requests straight from a browser
+  // page goes for a service called at its own address.
+  if (e.name === 'TypeError' && typeof navigator !== 'undefined' && navigator.onLine === false) return 'This device is offline. Choose Retry once it is back online.';
+  if (e.name === 'TypeError' && p === 'anthropic' && (claude.road(S.keys.anthropic) || {}).site) return 'Could not reach this site. Check your internet connection, then choose Retry.';
+  if (e.name === 'TypeError') return `Could not reach ${P.host}. Check your internet connection, then choose Retry. If the connection is fine, ${P.name} may be refusing requests that come straight from a browser page.`;
   return e.message || 'Something went wrong. Choose Retry to send the message again.';
 }
 // What the person can do about an error that explain() wrote, read from its text: 'key' (the key of the service),
