@@ -281,7 +281,9 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   // A Stop of the page names its act by the reference the page sent with it (24 hex characters, never sent on to the
   // device), also before the page knows the job's id. One that names no job of the account came before its act (the
   // page stopped while the act was on its way): it is kept for the act's 2 seconds and a minute, at most 100 per
-  // account (the oldest go first), and the act that then comes with it makes no job (stoppedBefore).
+  // account (the oldest go first), and the act that then comes with it makes no job (stoppedBefore). No timer of its own
+  // for each: a Stop after Stop of made-up references would fill the memory with them. One past its time goes at the
+  // next Stop of the account, at its act, or at the hourly sweep (stopsPast).
   function stopLater(dir, ref) {
     const t = now();
     let m = stops.get(dir);
@@ -289,7 +291,10 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     for (const [r, until] of m) if (until <= t) m.delete(r);
     m.delete(ref); m.set(ref, t + STOP_MS);
     while (m.size > STOPS_MAX) m.delete(m.keys().next().value);
-    later(() => { const x = stops.get(dir); if (x && x.get(ref) <= now()) x.delete(ref); if (x && !x.size) stops.delete(dir); }, STOP_MS);
+  }
+  function stopsPast() {
+    const t = now();
+    for (const [dir, m] of stops) { for (const [r, until] of m) if (until <= t) m.delete(r); if (!m.size) stops.delete(dir); }
   }
   function stoppedBefore(dir, ref) {
     const m = stops.get(dir), until = m ? m.get(ref) : undefined;
@@ -728,6 +733,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   // Devices unseen for 180 days are unpaired; what the index keeps of an unpaired device goes after 30 days, and so does
   // an entry whose account no longer holds that device.
   function sweep() {
+    stopsPast();
     try {
       const t = now(), before = readIndex(), next = { ...before }, unseen = [];
       let gone = false;

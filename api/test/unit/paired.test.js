@@ -1031,3 +1031,27 @@ test('a Stop whose reference names no job yet stops the act that comes with it a
   assert.equal(got.jobs.length, 1, 'the 101st of one Stop was never kept');
   await o.after(2000, past);
 });
+
+// A Stop by references that name no job keeps them in a map of at most 100 per account, and nothing more: no timer of its
+// own for each (a person who sends Stop after Stop of made-up references would else fill the API's memory until the
+// container is killed, for everyone). An expired one goes at the next Stop of the account, at its act, or at the sweep.
+test('Stops by references that name no job keep at most 100 per account and start no timer each: the API\'s memory stays bounded', async t => {
+  const s = server(t), d = await pairOne(s);
+  const p = d.poll(); await flush();
+  const before = s.timers.pending();
+  let last = [];
+  for (let k = 0; k < 50; k++) {
+    last = Array.from({ length: 100 }, () => hex(12));
+    assert.deepEqual((await s.page('POST', '/paired/stop', { refs: last })).body, { ok: true, stopped: 0 });
+  }
+  assert.equal(s.timers.pending(), before, 'no timer for each reference kept');
+  assert.deepEqual((await s.after(2000, act(s, d, RUN, { ref: last[99] }))).body, STOPPED_HERE, 'one of the last 100 is still kept');
+  assert.deepEqual((await s.after(2000, act(s, d, RUN, { ref: last[0] }))).body, STOPPED_HERE, 'and the oldest of them');
+  // Past its time a reference is gone at the sweep too, with nothing left of the account in memory.
+  s.clock.set(s.clock.now() + 2e3 + 60e3);
+  s.paired.sweep();
+  const late = act(s, d, RUN, { ref: last[50] });
+  const { jobs } = await take(d, p);
+  assert.equal(jobs.length, 1, 'past its time the act makes its job');
+  await s.after(2000, late);
+});
