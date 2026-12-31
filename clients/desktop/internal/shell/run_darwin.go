@@ -32,6 +32,9 @@ type Runner struct {
 	// Passwd is read for the home folders a folder of the PATH names with ~ (Program); empty: /etc/passwd, which on a
 	// Mac lists the system's own users only, so such a folder counts as one commands can change.
 	Passwd string
+	// OnDisclaimLost is told once when macOS shows that a command it started does not answer for itself: from then on
+	// the Terms page says commands can use the client's rights (Disclaims).
+	OnDisclaimLost func()
 
 	once sync.Once
 	f    *Follower
@@ -40,7 +43,11 @@ type Runner struct {
 
 func (r *Runner) follower() *Follower {
 	r.once.Do(func() {
-		r.sp = newSpawner()
+		r.sp = newSpawner(func() {
+			if r.OnDisclaimLost != nil {
+				r.OnDisclaimLost()
+			}
+		})
 		r.f = &Follower{Spawn: r.sp.spawn, Scan: procTable, Uid: os.Getuid(), Mark: procMark, Owner: r.owner(), Forks: forks}
 	})
 	return r.f
@@ -50,10 +57,11 @@ func (r *Runner) follower() *Follower {
 func (r *Runner) ShellPath() string { return MacShellPath(r.Shell, executable) }
 
 // Disclaims says whether commands start with their responsibility disclaimed, so that macOS asks for their own
-// rights; where this macOS has no way to, they start with fork and exec and have the client's (MacRightsLine).
+// rights, as macOS last showed it; where this macOS has no way to, or ignored it, they have the client's
+// (MacRightsLine).
 func (r *Runner) Disclaims() bool {
 	r.follower()
-	return r.sp.disclaims
+	return r.sp.disclaim.On()
 }
 
 // commandPath is the PATH commands run with: that of macOS's login shells (MacPath, from root's /etc/paths and

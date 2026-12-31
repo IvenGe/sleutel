@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // MacShell is the shell of commands on a Mac: the one macOS gives every account.
@@ -227,4 +229,41 @@ func ProcArgsMarks(b []byte) (job, owner string, ok bool) {
 			owner = v
 		}
 	}
+}
+
+// DisclaimLostText is the local log's line when macOS made the client answerable for a command it started.
+const DisclaimLostText = "macOS did not let a command answer for itself, so on this Mac commands can use the screen and keyboard rights you gave Sleutel client."
+
+// A Disclaim is whether commands start with their responsibility disclaimed, as macOS last showed it: the call to
+// disclaim can be there and take the attribute, and a later macOS could still ignore it. After each start the client
+// asks macOS which program is responsible for the command (Saw); one that is not the command itself turns the Terms
+// page's line to the client's rights for the rest of this run, and is logged once (OnLost).
+type Disclaim struct {
+	on     atomic.Bool
+	once   sync.Once
+	onLost func()
+}
+
+// NewDisclaim is the state of a Mac whose spawner disclaims (on) or not, with what to do when macOS shows otherwise.
+func NewDisclaim(on bool, onLost func()) *Disclaim {
+	d := &Disclaim{onLost: onLost}
+	d.on.Store(on)
+	return d
+}
+
+// On says whether commands start as programs that answer for themselves.
+func (d *Disclaim) On() bool { return d != nil && d.on.Load() }
+
+// Saw records what macOS said is responsible for a command just started (responsibility_get_pid_responsible_for_pid):
+// the command itself, another program, or nothing it could say (0 or less).
+func (d *Disclaim) Saw(pid, responsible int) {
+	if d == nil || responsible <= 0 || responsible == pid || !d.on.Load() {
+		return
+	}
+	d.on.Store(false)
+	d.once.Do(func() {
+		if d.onLost != nil {
+			d.onLost()
+		}
+	})
 }

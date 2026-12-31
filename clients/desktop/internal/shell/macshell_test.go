@@ -217,3 +217,31 @@ func TestTheMarksOfAProgramAreReadFromItsArgumentsBlock(t *testing.T) {
 		}
 	}
 }
+
+// Commands count as disclaimed only while macOS shows it: after each start the client asks macOS which program is
+// responsible for the command (responsibility_get_pid_responsible_for_pid). The command itself keeps the Terms page's
+// line; another program (a macOS that took the call and ignored it) turns it to the line of the client's rights from
+// then on, and that is logged once; where macOS cannot say, nothing changes.
+func TestADisclaimMacOSIgnoredTurnsTheTermsLineToTheClientsRights(t *testing.T) {
+	lost := 0
+	d := NewDisclaim(true, func() { lost++ })
+	d.Saw(501, 501)
+	d.Saw(502, -1) // macOS could not say (the command already ended)
+	if !d.On() || lost != 0 || MacRightsLine(d.On()) != "When a command wants the screen or the keyboard, macOS asks you." {
+		t.Fatalf("a command responsible for itself: on %v, lost %d", d.On(), lost)
+	}
+	d.Saw(503, 77) // the client, or its own responsible program, is answerable for the command
+	d.Saw(504, 504)
+	d.Saw(505, 77)
+	if d.On() || lost != 1 || MacRightsLine(d.On()) != "On this Mac, commands can use the screen and keyboard rights you gave Sleutel client." {
+		t.Errorf("after a command macOS did not let answer for itself: on %v, lost %d", d.On(), lost)
+	}
+	if off := NewDisclaim(false, func() { lost++ }); off.On() {
+		t.Error("a Mac without the call starts with the client's rights")
+	} else if off.Saw(9, 77); lost != 1 {
+		t.Error("a Mac that never disclaimed has nothing to lose")
+	}
+	if DisclaimLostText != "macOS did not let a command answer for itself, so on this Mac commands can use the screen and keyboard rights you gave Sleutel client." {
+		t.Errorf("the log's text: %q", DisclaimLostText)
+	}
+}

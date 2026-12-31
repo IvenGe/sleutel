@@ -135,3 +135,6 @@ const stopKeyName = "Ctrl+Alt+Shift+Esc"
 func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
 	return nil, nil
 }
+
+// osWire hands the runner what only some systems' runners tell; Windows has nothing more.
+func (c *core) osWire() {}

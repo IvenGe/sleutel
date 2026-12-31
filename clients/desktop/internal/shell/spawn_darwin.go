@@ -4,8 +4,11 @@
 // of a process group of its own, with its signals set back to their defaults, nothing to read and its output on the
 // client's pipe, and with its responsibility disclaimed (responsibility_spawnattrs_setdisclaim): macOS then counts the
 // command, not Sleutel client, as the program that asks for the screen, the keyboard or a folder, and asks the person
-// about it for itself. Where this macOS has no such call, the shell starts with fork and exec, in a group of its own,
-// and the Terms page says commands can use the client's rights.
+// about it for itself. That the call took is not taken on trust: once at the start (a short program) and after every
+// command's start the client asks macOS which program is responsible for it (responsibility_get_pid_responsible_for_pid),
+// and a command that is not responsible for itself turns the Terms page's line to the client's rights (Disclaim). Where
+// this macOS has no such call, the shell starts with fork and exec, in a group of its own, and the Terms page says
+// commands can use the client's rights.
 package shell
 
 import (
@@ -38,19 +41,49 @@ type spawnCalls struct {
 	faAddchdir            func(fa *uintptr, path string) int32
 	spawn                 func(pid *int32, path string, fa *uintptr, attr *uintptr, argv **byte, envp **byte) int32
 	disclaim              func(attr *uintptr, disclaim int32) int32
+	responsible           func(pid int32) int32 // nil where this macOS cannot say which program answers for another
 }
 
 // A spawner starts shells, and says whether it disclaims their responsibility.
 type spawner struct {
-	spawn     func(path string, argv, env []string, dir string, out *os.File) (int, error)
-	disclaims bool
+	spawn    func(path string, argv, env []string, dir string, out *os.File) (int, error)
+	disclaim *Disclaim
 }
 
-func newSpawner() spawner {
-	if c, err := loadSpawn(); err == nil {
-		return spawner{spawn: c.posixSpawn, disclaims: true}
+// newSpawner starts shells with posix_spawn and their responsibility disclaimed where macOS can, else with fork and
+// exec; onLost is told once when macOS shows that a command does not answer for itself.
+func newSpawner(onLost func()) spawner {
+	c, err := loadSpawn()
+	if err != nil {
+		return spawner{spawn: forkSpawn, disclaim: NewDisclaim(false, nil)}
 	}
-	return spawner{spawn: forkSpawn}
+	d := NewDisclaim(true, onLost)
+	checked := func(path string, argv, env []string, dir string, out *os.File) (int, error) {
+		pid, err := c.posixSpawn(path, argv, env, dir, out)
+		if err == nil && c.responsible != nil {
+			d.Saw(pid, int(c.responsible(int32(pid))))
+		}
+		return pid, err
+	}
+	c.probe(checked)
+	return spawner{spawn: checked, disclaim: d}
+}
+
+// probe starts a short program the way commands start, so that the Terms page's line is right before the first
+// command; it ends it at once.
+func (c *spawnCalls) probe(spawn func(path string, argv, env []string, dir string, out *os.File) (int, error)) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	defer null.Close()
+	pid, err := spawn("/bin/sleep", []string{"sleep", "5"}, []string{"PATH=/usr/bin:/bin"}, "/", null)
+	if err != nil {
+		return
+	}
+	syscall.Kill(pid, syscall.SIGKILL)
+	var ws syscall.WaitStatus
+	syscall.Wait4(pid, &ws, 0, nil)
 }
 
 // loadSpawn finds posix_spawn and responsibility_spawnattrs_setdisclaim in libSystem, and proves the second takes an
@@ -74,6 +107,9 @@ func loadSpawn() (*spawnCalls, error) {
 			return nil, errors.New(name + " is not in this macOS")
 		}
 		purego.RegisterFunc(fn, sym)
+	}
+	if sym, err := purego.Dlsym(lib, "responsibility_get_pid_responsible_for_pid"); err == nil && sym != 0 {
+		purego.RegisterFunc(&c.responsible, sym)
 	}
 	var attr uintptr
 	if rc := c.attrInit(&attr); rc != 0 {

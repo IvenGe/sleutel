@@ -67,6 +67,7 @@ func newCore(d *desk) *core {
 		c.a.Takeover = d.takeover
 	}
 	c.runner.OnEscape = c.a.Escaped
+	c.osWire()
 	c.a.Apply = func(s terms.Settings) {
 		c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell
 		c.mu.Lock()

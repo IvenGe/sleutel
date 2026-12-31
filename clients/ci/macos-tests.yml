@@ -50,7 +50,7 @@ jobs:
       - name: The first hour's probes (what this macOS answers; read the log)
         run: |
           sw_vers
-          go test -count=1 -p 1 -tags mactest -v -run 'Probe|TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant|TestTheGrantsAndTheLayoutAreRead|TestAnAXPressOnAllowAnswersNothing' ./internal/ui/mac/ ./internal/shell/
+          go test -count=1 -p 1 -tags mactest -v -run 'Probe|TestACommandSpawnedByTheClientIsResponsibleForItself|TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant|TestTheGrantsAndTheLayoutAreRead|TestAnAXPressOnAllowAnswersNothing|TestTheWindowRecordsWhereAPressWentDown' ./internal/ui/mac/ ./internal/shell/
       - name: Sleutel client.app, as clients/build.sh lays it out
         run: |
           set -eu

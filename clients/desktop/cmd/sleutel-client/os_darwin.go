@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"sleutel/client/internal/app"
+	"sleutel/client/internal/logbook"
+	"sleutel/client/internal/shell"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui/fallback"
 	"sleutel/client/internal/ui/localui"
@@ -137,3 +139,9 @@ func (c *core) installSelf(exe string) error { return errors.New("moved to Appli
 
 // startInstalled is the Windows client's.
 func startInstalled(p store.Paths) error { return errors.New("not on this system") }
+
+// osWire hands the runner what only a Mac's runner tells: when macOS shows that a command does not answer for itself,
+// the local log says so once; the Terms page's line follows on its own (Runner.Disclaims).
+func (c *core) osWire() {
+	c.runner.OnDisclaimLost = func() { c.a.Log.Add(logbook.Entry{From: "terms", Event: shell.DisclaimLostText}) }
+}

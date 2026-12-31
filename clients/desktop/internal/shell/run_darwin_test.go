@@ -143,6 +143,49 @@ func TestTheTimeLimitEndsACommandAndWhatIsLeftIsCountedAndEnded(t *testing.T) {
 	}
 }
 
+// macOS holds a command the client started responsible for itself, and a program the command starts the command's
+// shell; a program started with fork and exec is the client's (the test's). This needs no grant of macOS's, so it
+// shows on every runner that the disclaim took, which the screen probe below can only show where the runner gives
+// the test a picture.
+func TestACommandSpawnedByTheClientIsResponsibleForItself(t *testing.T) {
+	c, err := loadSpawn()
+	if err != nil {
+		t.Skip("this macOS has no responsibility_spawnattrs_setdisclaim: commands have the client's rights")
+	}
+	if c.responsible == nil {
+		t.Fatal("this macOS cannot say which program answers for another (responsibility_get_pid_responsible_for_pid)")
+	}
+	responsible := func(pid int) int { return int(c.responsible(int32(pid))) }
+	r := macRunner(t)
+	dir := t.TempDir()
+	done := make(chan Result, 1)
+	go func() {
+		done <- r.Run(context.Background(), Spec{Job: "j-mac08", Command: "echo $$ > " + dir + "/shell; sleep 30 & echo $! > " + dir + "/child; wait", Timeout: 30 * time.Second})
+	}()
+	shell, child := pidIn(t, filepath.Join(dir, "shell")), pidIn(t, filepath.Join(dir, "child"))
+	if got := responsible(shell); got != shell {
+		t.Errorf("the command's shell %d: macOS holds %d responsible", shell, got)
+	}
+	if got := responsible(child); got != shell {
+		t.Errorf("a program the command started (%d): macOS holds %d responsible, not the command's shell %d", child, got, shell)
+	}
+	if !r.Disclaims() {
+		t.Error("the Terms page says commands have the client's rights")
+	}
+	r.Stop("j-mac08")
+	<-done
+	null, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	defer null.Close()
+	pid, err := forkSpawn("/bin/sleep", []string{"sleep", "5"}, nil, "/", null)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { syscall.Kill(pid, syscall.SIGKILL); syscall.Wait4(pid, nil, 0, nil) }()
+	if got, own := responsible(pid), responsible(os.Getpid()); got == pid || got != own {
+		t.Errorf("a program started with fork and exec (%d): macOS holds %d responsible, the test %d", pid, got, own)
+	}
+}
+
 // The first hour's probe (DESIGN device-control P8): screencapture run by the test itself has the test's
 // responsibility (the runner's terminal, which may hold a grant); run as a command of the client, with its
 // responsibility disclaimed, it has its own, and gets no picture of other apps' windows without one. Where the runner
