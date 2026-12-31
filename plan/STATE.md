@@ -1610,3 +1610,11 @@ Thu Dec 31 13:35:00 UTC 2026
 - Full check with ui on 9257baa running: check-logs/merge-device-win2.log (runner2); client checks: check-logs/client-device-win2.out. Also run Windows vet/build/wintest compile by hand (all ok on a30a188). Then privacy scan 5d60994..HEAD (only clients/**, test/client/**, web/app/paired/risk.js, web/app/sandbox/allow.js expected), ff main, push.
 - IMPROVE-1 part 5 STARTED from 5d60994: wf_0900ae7b-c55 (task wrwu7z45g), step phones-and-fold, lenses person,server-and-privacy, worktree pkg/improve1-5 (branch pkg-improve1-5), baseline pkg-args/baseline-5d60.txt, earlier pkg-args/improve1-5.earlier.json (6 entries).
 - Next after P7 lands: P8 macOS (device generator, like make-dc5.js), then P9 Wayland, P10 Android, P11 Files, P12 releases.
+
+## 2026-12-31, later (UTC)
+- P7 Windows client LANDED: main = eloquent = 9257baa (merge of pkg-device-win + risk-list cures + solid 5d60994). Full check on 9257baa: lint 0e/4w, arch 10, unit 1092, api 1203/3s, runner 465, install 134, ui 2033/0/1s; client: gofmt clean, vet ok, go test 347, x11test 387, client node 38, vectors 9. Privacy scan 5d60994..9257baa: 0 hits. merge/device-win and fix/risk-win removed.
+- P8 macOS started: wf_50f348ec-842 (task woxxq54by), worktree pkg/device-mac (branch pkg-device-mac) from 9257baa, generator pkg-args/make-dc6.js with pkg-args/device-3c.earlier.json (P7 build results), report ux/build/device-control/pkg-3d.
+- IMPROVE1 part 5 (wf_0900ae7b-c55) done: 16 commits on pkg-improve1-5 (0c07d67), recheck closed all 9 findings, 1 new nit (fold key by place). Merge tree merge/improve1-5: 3b658be merge + 7e806b4 cure (fold key by count of earlier same questions; new fold test seen failing 9/1, after 10/0). Full check running: check-logs/merge-improve1-5.log.
+- Disk: docker builder prune --keep-storage 6gb freed 14.7 GB (22 GB free).
+- IMPROVE2 review started: wf_6c553014-535 (task wtvn7j06o), script wf-review-improve2.js, base 7e806b4, out review-7e80/out, plan to pkg-args/improve2.plan.json. All lenses on the shared runner 18790.
+- Next: land part 5 when green (privacy scan 9257baa..HEAD, ff solid, push); then build IMPROVE2 from its plan with make-pkg2.js; land P8 when done; then P9 Wayland.
