@@ -1746,6 +1746,142 @@
    "shell": "powershell",
    "command": "Select-String -Pattern explorer -Path C:\\logs\\x.log",
    "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git add packages/explorer package.json",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git diff packages/explorer README.md",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git log --oneline -- src/explorer src/index.ts",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git checkout main -- src/explorer src/app.ts",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "npx eslint src/explorer src/app.ts",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "npx prettier --write packages/explorer src/index.ts",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "rg TODO src/explorer src/app.ts",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "pytest tests/explorer tests/test_api.py",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Copy-Item -Recurse .\\packages\\explorer .\\dist\\",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "cp -r packages/explorer ./tmp",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "xcopy /e /i src\\explorer C:\\backup\\explorer",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "robocopy C:\\src\\explorer D:\\backup\\explorer /E",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "code C:\\src\\explorer C:\\src\\wallet",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "npm install @graphiql/explorer chart.js",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Move-Item .\\explorer .\\explorer-old",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "git add src\\explorer package.json",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process explorer -WindowStyle Hidden -ArgumentList C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process explorer -PassThru -ArgumentList $f",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process -FilePath explorer.exe -Wait -ArgumentList \"/select,C:\\x.exe\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start(\n  'ms-settings:')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[System.Diagnostics.Process]::Start(\r\n  \"shell:AppsFolder\")",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = 'ms-settings:'; [void]$p.Start()",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$p = [Diagnostics.Process]::new(); $p.StartInfo.FileName = 'shell:AppsFolder'; $p.Start()",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$psi = New-Object System.Diagnostics.ProcessStartInfo 'ms-settings:'; $p = New-Object System.Diagnostics.Process; $p.StartInfo = $psi; $p.Start()",
+   "reasons": [
+    "startup"
+   ]
   }
  ]
 }
