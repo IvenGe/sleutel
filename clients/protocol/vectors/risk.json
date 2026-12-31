@@ -1652,6 +1652,67 @@
    "reasons": [
     "startup"
    ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process\u00a0ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "explorer.exe\u00a0C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "start\u000bms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Remove-Item\u00a0C:\\work\u00a0-Recurse",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Remove-Item C:\\work\u2003-Recurse",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-ChildItem\u00a0C:\\work",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "sleep 30 &\r\necho started",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "\u017fudo apt update",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "p\u212aill -f sleutel",
+   "reasons": [
+    "client"
+   ]
   }
  ]
 }

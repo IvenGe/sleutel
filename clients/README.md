@@ -275,7 +275,10 @@ Terms page once. A second start opens the Terms page of the client that runs, an
   program in it when it is closed and lets none leave it; the command starts suspended and runs only once it is in
   its job. The limit, Stop and the stop key close the job. Programs a command leaves running are counted (`left`),
   shown, and ended by **End them**, by the stop key, or when the client ends. A program started through Explorer,
-  the Task Scheduler or WMI is outside the job; the risk list asks first for the usual ways. The question says
+  the Task Scheduler, WMI, COM, or a `shell:` or `ms-*:` address (Start-Process, Invoke-Item, Process.Start,
+  rundll32, WScript.Shell) is outside the job; the risk list asks first for those usual ways, also when the program
+  is named by its path or with `.exe`, but not for an address of another scheme (`calculator:`) nor for what a
+  variable holds (it asks about Process.Start of a variable). The question says
   `PowerShell, in C:\Users\you\Sleutel:` and `If this command needs administrator rights, Windows asks you on this
   computer.`
 - **What it keeps**: the terms and the keys in `%APPDATA%\Sleutel client\` (the keys protected with DPAPI for you

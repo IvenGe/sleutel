@@ -438,7 +438,14 @@ Text is always shown as plain text, never as markup, in a scrolling box, in full
 meets a reason when one of its patterns for the command's shell family (`posix` for bash, sh, zsh and fish;
 `powershell`; `cmd`), or for the family of a shell the command starts (bash, sh, zsh, dash, ksh, mksh, fish, csh,
 tcsh, ash or wsl; powershell or pwsh; cmd with /c, /k or /r), matches anywhere in it. The question says `Sleutel asks although you allowed commands, because
-this command <text>.` It is a help, not a guarantee, and only adds questions.
+this command <text>.` It is a help, not a guarantee, and only adds questions. The patterns read the command with each
+carriage return, vertical tab and Unicode space but the plain one (U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
+U+2029, U+202F, U+205F, U+3000, U+FEFF) as a plain space, the long s (U+017F) as s and the Kelvin sign (U+212A) as k:
+RE2, Java and JavaScript then read `\s`, `^`, `$` and the flag `i` alike, so the page and every client ask about the
+same commands. On Windows, `startup` knows the usual ways a command starts a program outside its job (the Task
+Scheduler, WMI, COM, Explorer with something to open, and `shell:` or `ms-*:` addresses opened through Start-Process,
+Invoke-Item, Process.Start, rundll32 or WScript.Shell), not an address of another scheme (`calculator:`) nor what a
+variable holds, except that it asks about Process.Start of a variable.
 
 ## Hiding keys and tokens
 

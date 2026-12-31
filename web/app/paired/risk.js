@@ -28,10 +28,16 @@ function familiesOf(shell) {
 // read with that shell's patterns too, or Before risky commands would not ask about `bash -c "rm -rf ~"` on Windows.
 const CALLS = [[/(^|[^A-Za-z0-9_.-])((ba|z|da|k|mk|fi|c|tc|a)?sh|wsl)(\.exe)?\s/i, 'posix'], [/(^|[^A-Za-z0-9_.-])(powershell|pwsh)(\.exe)?\s/i, 'powershell'],
   [/(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(\/\S+\s+)*\/[ckr]\b/i, 'cmd']];
+// The text the patterns read (risk.json's about): a carriage return, a vertical tab and every Unicode space but the plain
+// one become a plain space, the long s an s and the Kelvin sign a k. JavaScript's \s would see those spaces and RE2's
+// (the Go client's) would not, and RE2's i folds the two letters into s and k where JavaScript's does not: so the page
+// and the client ask about the same commands.
+const SPACES = /[\v\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g;
+const riskText = command => String(command || '').replace(SPACES, ' ').replace(/\u017f/g, 's').replace(/\u212a/g, 'k');
 // The reasons a command meets, in the order of the list. A device always has the person's network and their own home
 // folder, so nothing here reads a network or a workspace, unlike a sandbox's list (sandbox/risk.js riskOf).
 export function deviceRisksOf(command, shell) {
-  const text = String(command || ''), fam = [...new Set([...familiesOf(shell), ...CALLS.filter(([re]) => re.test(text)).map(([, f]) => f)])];
+  const text = riskText(command), fam = [...new Set([...familiesOf(shell), ...CALLS.filter(([re]) => re.test(text)).map(([, f]) => f)])];
   return RULES.filter(r => r.patterns.some(p => (!p.shells || p.shells.some(s => fam.includes(s))) && p.re.test(text))).map(({ id, text: t }) => ({ id, text: t }));
 }
 // What the page question says: the words of the first reason ('deletes many files or a disk'), or '' for none.

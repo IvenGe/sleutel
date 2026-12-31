@@ -7197,6 +7197,35 @@
    "out": {
     "result": "ask"
    }
+  },
+  {
+   "name": "PowerShell: a flagged command under a standing grant asks also with no-break spaces between its words (Remove-Item -Recurse)",
+   "terms": {
+    "commands": {
+     "scope": "allow",
+     "set": 1766646400000,
+     "until": 1766653600000
+    },
+    "input": {
+     "scope": "off"
+    },
+    "files": {
+     "scope": "off"
+    },
+    "screen": {
+     "scope": "off"
+    }
+   },
+   "job": {
+    "kind": "commands",
+    "command": "Remove-Item C:\\work -Recurse",
+    "shell": "powershell",
+    "chat": "c1"
+   },
+   "now": 1766650000000,
+   "out": {
+    "result": "ask"
+   }
   }
  ]
 }

@@ -56,9 +56,29 @@ var shellCalls = []struct {
 	{regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])cmd(\.exe)?\s+(/\S+\s+)*/[ckr]\b`), "cmd"},
 }
 
+// riskText is the text the patterns read (risk.json's about): a carriage return, a vertical tab and every Unicode space
+// but the plain one become a plain space, the long s an s and the Kelvin sign a k. RE2's \s is only [\t\n\f\r ] where
+// JavaScript's is every Unicode space, and RE2's (?i) folds those two letters into s and k where JavaScript's does not:
+// so the client and the page (web/app/paired/risk.js riskText) ask about the same commands.
+func riskText(command string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\v' || r == '\r' || r == 0x85 || r == 0xa0 || r == 0x1680 || (r >= 0x2000 && r <= 0x200a) ||
+			r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000 || r == 0xfeff:
+			return ' '
+		case r == 0x17f:
+			return 's'
+		case r == 0x212a:
+			return 'k'
+		}
+		return r
+	}, command)
+}
+
 // RisksOf gives the reasons of the device risk list (risk.json) that a command meets, in the list's order. It counts
 // whatever the device's network: the risk list only adds questions.
 func RisksOf(command, shell string) []Risk {
+	command = riskText(command)
 	// A command can start another shell (bash -c, wsl, pwsh -c, powershell -Command, cmd /c): what it hands that shell is
 	// read with that shell's patterns too, as the page reads it (web/app/paired/risk.js), or Before risky commands would
 	// not ask about bash -c "rm -rf ~" in PowerShell.
