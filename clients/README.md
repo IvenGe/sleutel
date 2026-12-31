@@ -397,10 +397,12 @@ in Sleutel's screenshots, and never clicked or typed in by Sleutel):
   it. The amber line under the box says why it asks again, and the last lines count down the time.
 - **Don't allow** (or Cancel, Stay paused, Quit) is on the right and is the default: Return says No.
 - **Only your own click answers**: a button acts only when the click that pressed it came from your mouse or trackpad
-  (macOS gives such an event no program as its source), on that button, at least a second after the window showed or
-  came to the front, and while no other program's window lies over the button. A press through the Accessibility
-  interface (VoiceOver, AXPress, a script), a click another program posts, and the keyboard do nothing; the keyboard
-  only says No: `Allow with the mouse: the keyboard only says No.`
+  (macOS gives such an event no program as its source), went down and was let go on that button, at least a second
+  after the window showed or came to the front, and while no other program's window lies over the button. The
+  window records each press it receives, so a press on Don't allow (or in the text) that you drag onto Allow and let
+  go there answers nothing, and neither does a press made in the window's first second. A press through the
+  Accessibility interface (VoiceOver, AXPress, a script), a click another program posts, and the keyboard do nothing;
+  the keyboard only says No: `Allow with the mouse: the keyboard only says No.`
 - The window stays above other apps' windows, also when another app is in front; it is on every Space.
 
 **The menu-bar icon** shows that the client runs: a key, in the menu bar's own colour while all is quiet, grey while
@@ -428,13 +430,20 @@ Terminal, the client opens its own windows and its menu-bar icon as when it is o
   name programs there by their whole path, or list the folder in a file of `/etc/paths.d`.
 - with their responsibility disclaimed: `Commands that Sleutel runs do not get the screen and keyboard rights you give
   Sleutel client. When a command wants them, macOS asks you.` A command that wants your Documents folder, the screen
-  or the keyboard gets macOS's own question, naming the command. Where this Mac cannot start a command that way, the
-  Terms page says instead: `On this Mac, commands can use the screen and keyboard rights you gave Sleutel client.`
-- in a process group of their own. Stop, the time limit and the stop key end that group and every program the client
-  saw under the command (it reads the process table every second while a command runs); what still runs when the
-  command ends is counted and listed, and **End them** ends it. A program that a command starts and detaches within a
-  second can escape; the risk list asks first for the usual ways (`nohup`, `setsid`, `disown`, a line ending in `&`,
-  `launchctl`, `LaunchAgents`).
+  or the keyboard gets macOS's own question, naming the command. The client does not take this on trust: it asks
+  macOS which program answers for each command it starts (and for a short program at its own start). Where this Mac
+  cannot start a command that way, or macOS shows that a command does not answer for itself, the Terms page says
+  instead: `On this Mac, commands can use the screen and keyboard rights you gave Sleutel client.`, and the log says
+  why.
+- in a process group of their own. **Stopping commands**: Stop, the time limit and the stop key end that group, every
+  program the client saw under the command, and every program of yours that started after the command and carries
+  the command's marks (`SLEUTEL_JOB`, `SLEUTEL_OWNER`) in its environment, so that a program that double-forks out of
+  the group (with `setsid` or `setpgrp`) is still found. The client reads the process table every second while a
+  command runs, and at once when a program it follows forks. What still runs when the command ends is counted and
+  listed, and **End them** ends it. A program that clears its environment and leaves the group within a moment can
+  still escape; the risk list asks first for the usual ways (`nohup`, `setsid`, `disown`, a line ending in `&`, zsh's
+  `&!` and `&|`, `launchctl`, `LaunchAgents`, `open` with something to open, `osascript` telling an app what to do,
+  `brew services start`, and code that calls `setsid` or `setpgrp` or starts a detached child).
 
 **What macOS asks for**, and where you give it (Run commands alone needs none of them):
 
@@ -469,9 +478,9 @@ runs macOS's event loop for the frame and the stop key:
 - While Sleutel acts, a red frame of 4 points runs round every display, with `Sleutel is using this computer · ⌃⌥⇧⎋
   stops it` in the top right corner of the main one. The frame takes no click.
 - **The stop key** is Control+Option+Shift+Esc; it works wherever you are, also when Sleutel's server cannot be reached.
-- **Taking over**: while Sleutel acts, the client listens for your own mouse and keyboard (an event tap that exists
-  only for the seconds of a batch, under the Accessibility grant input needs anyway); when you move the mouse or type,
-  Sleutel stops. Where macOS gives no tap, the client does not use the mouse and keyboard.
+- **Taking over**: while Sleutel acts, the client listens for your own mouse, keyboard, trackpad and pen (an event tap
+  that exists only for the seconds of a batch, under the Accessibility grant input needs anyway); when you move the
+  mouse, type, pinch, swipe or rotate on the trackpad, or bring a tablet's pen near, Sleutel stops. Where macOS gives no tap, the client does not use the mouse and keyboard.
 - On a locked screen, or while another user's session has the screen, nothing is seen or done.
 
 **Keys and terms.** The device key, the key that seals the terms, and the terms themselves are items of your login
@@ -502,12 +511,13 @@ Trash.
 **The tests that need a Mac** run on GitHub's `macos-latest` from `clients/ci/macos-tests.yml` (tag `mactest`): copy
 it once with `mkdir -p .github/workflows && cp clients/ci/macos-tests.yml .github/workflows/`. It vets every file,
 runs the pure tests and the `mactest` tests (the Keychain item of the terms, a command spawned with its
-responsibility disclaimed getting no screen picture without its own grant, Stop ending a command's children, a
+responsibility disclaimed answering to macOS for itself and getting no screen picture without its own grant, Stop
+ending a command's children and a program that double-forked out of its group, a
 release build refusing to start as root; screencapture showing a test window and blacking the client's own, the
 window list and the focus, CGEventPost clicking and typing into a test window, the frame and the client's own windows
 kept out of the shot, the take-over tap hearing another program and not the client, the stop key, the lock, the
-grants and the keyboard's layout; the client's own window, which a press through performClick: (what AXPress does)
-and a click this program posts do not answer, a question that ends as No when its time is up, the menu-bar item's
+grants and the keyboard's layout; the client's own window, which a press through performClick: (what AXPress does),
+a click this program posts and a press dragged onto Allow do not answer, a question that ends as No when its time is up, the menu-bar item's
 line, no notifications outside an app, and the test hook's answer; a test that needs a grant the runner lacks skips
 and says which), shows the first hour's probes (also NSApplication, NSStatusItem and NSAlert with an accessory view
 through purego), shows the first-run screen in the client's own window with the test hook, lays out the bundle as `clients/build.sh` does, signs it ad hoc with `codesign --force --deep --sign -`,
@@ -528,8 +538,9 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
   window, with Go on and Quit.
 - The client's own windows: a click on Allow answers; a click within the first second, a click while another app's
   window (or a notification banner) lies over the button, Return on Allow after Tab (with Full Keyboard Access on),
-  VoiceOver's press (Control+Option+Space) on Allow, and `osascript -e 'tell application "System Events" to click
-  button "Allow once" of window 1 of process "Sleutel client"'` do not; Return says No; a long command scrolls; the
+  VoiceOver's press (Control+Option+Space) on Allow, a press on Don't allow (or in the text) dragged onto Allow and
+  let go there, then VoiceOver's press on Allow within half a second, and `osascript -e 'tell application "System
+  Events" to click button "Allow once" of window 1 of process "Sleutel client"'` do not; Return says No; a long command scrolls; the
   window stays in front of Safari and on another Space; the countdown runs.
 - The menu-bar icon: light and dark menu bar; grey, amber and red; the menu's line and items; Resume… asking in the
   client's own window; End them; hidden behind the notch, and the Terms page's line about it.
@@ -540,7 +551,8 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 - A command that lists `~/Documents`, getting macOS's own question naming the command (not Sleutel client), and
   `screencapture` from a command getting no picture until the command is allowed in Screen Recording.
 - A command that starts `sleep 600 &`, counted as left and ended by End them; a command stopped from the page, with
-  its children gone (`ps -ax`).
+  its children gone (`ps -ax`); `perl -e 'use POSIX; exit if fork; setsid(); exit if fork; sleep 600'` (asked about
+  first, then allowed) counted as left and ended by End them and by the stop key.
 - The Keychain: the three items in Keychain Access; the question after an update of an ad-hoc build; a terms item
   changed with `security add-generic-password -U` turning everything off.
 - Start the client when I sign in: Background Items Added, the entry in Login Items & Extensions, a sign-out and
@@ -557,7 +569,8 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 - Typing into Terminal refused while Run commands is off; typing é, 😀 and a tab into TextEdit; cmd+a and ctrl+a on
   a US and an AZERTY layout; the wheel up, down, left and right (that left and right scroll the way they say).
 - The frame on every display and Space, the label's place under the menu bar (a MacBook with a notch too).
-- The stop key, also with the server unreachable; the take-over (your own mouse stops Sleutel at once); the lock
+- The stop key, also with the server unreachable, and its notification naming the menu in the menu bar; the
+  take-over (your own mouse, a pinch or a swipe on the trackpad stops Sleutel at once); the lock
   (nothing seen or done on a locked screen or with another user's session in front).
 
 ## The command line
