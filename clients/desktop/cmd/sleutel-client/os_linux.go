@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"sleutel/client/internal/agent"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui/fallback"
 	"sleutel/client/internal/ui/localui"
@@ -82,3 +83,6 @@ func (c *core) grants() (func() []localui.GrantView, func(context.Context, strin
 
 // osWire hands the runner what only some systems' runners tell; Linux has nothing more.
 func (c *core) osWire() {}
+
+// menuName is the menu the client's icon opens on this system, where Stop and Resume are.
+const menuName = agent.TrayMenu

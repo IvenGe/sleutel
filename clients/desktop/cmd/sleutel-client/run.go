@@ -105,7 +105,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	if d.stopKey != nil {
 		if err := d.stopKey(c.a.StopKey); err != nil {
 			c.stopKeyOK = err
-			c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in the tray menu instead.")
+			c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in " + menuName + " instead.")
 		}
 	}
 	var tr trayLine
@@ -187,7 +187,7 @@ func (c *core) notes() []string {
 		out = append(out, noTrayText)
 	}
 	if c.stopKeyOK != nil {
-		out = append(out, "Another program holds "+stopKeyName+", so the stop key does not work here; stop Sleutel in the tray menu.")
+		out = append(out, "Another program holds "+stopKeyName+", so the stop key does not work here; stop Sleutel in "+menuName+".")
 	}
 	if t := store.KeyringText(c.st.Keyring); t != "" {
 		out = append(out, t)

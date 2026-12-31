@@ -448,3 +448,14 @@ func TestAProgramThatRunsWhatItIsGivenIsRefusedAndNamesWhatItRuns(t *testing.T) 
 		t.Errorf("the refusal of env python3: %q", v.Text)
 	}
 }
+
+// The text of a widening refused while Sleutel is busy here names the stop key of this computer: Control+Option+
+// Shift+Esc on a Mac, Ctrl+Alt+Shift+Esc on Linux and Windows (§1.8).
+func TestTheBusyTextNamesTheStopKeyOfThisComputer(t *testing.T) {
+	if got := BusyText("Control+Option+Shift+Esc"); got != "Wait until Sleutel is done here (or stop it with Control+Option+Shift+Esc), then change this." {
+		t.Errorf("a Mac: %q", got)
+	}
+	if ErrBusy.Error() != BusyText(stopKey) {
+		t.Errorf("this computer's: %q", ErrBusy)
+	}
+}

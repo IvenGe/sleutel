@@ -495,7 +495,7 @@ func (a *Agent) StopKey() {
 	a.mu.Unlock()
 	n := a.stopEverythingBy(errTakeover)
 	a.note(logbook.Entry{From: "stop key", Event: fmt.Sprintf("Stopped and paused; ended %s", programs(n))})
-	a.say(StopText)
+	a.say(StopTextIn(a.menuName()))
 }
 
 func programs(n int) string {
@@ -1169,6 +1169,14 @@ func (a *Agent) stopKeyName() string {
 		return "Control+Option+Shift+Esc"
 	}
 	return "Ctrl+Alt+Shift+Esc"
+}
+
+// menuName is the menu the client's icon opens here: the one in the menu bar on a Mac, the tray's elsewhere.
+func (a *Agent) menuName() string {
+	if a.Mac {
+		return MenuBarMenu
+	}
+	return TrayMenu
 }
 
 // statusFor is the tray's line while the client is at a job: asking about it, or at work on it.

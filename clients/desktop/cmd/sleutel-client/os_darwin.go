@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"sleutel/client/internal/agent"
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/shell"
@@ -145,3 +146,6 @@ func startInstalled(p store.Paths) error { return errors.New("not on this system
 func (c *core) osWire() {
 	c.runner.OnDisclaimLost = func() { c.a.Log.Add(logbook.Entry{From: "terms", Event: shell.DisclaimLostText}) }
 }
+
+// menuName is the menu the client's icon opens on this system, where Stop and Resume are.
+const menuName = agent.MenuBarMenu

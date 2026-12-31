@@ -11,9 +11,20 @@ const (
 	RootText      = "Sleutel client does not run as administrator (or root), because every command it runs would then have those rights. Start it as yourself."
 	RestartText   = "Sleutel client ended while a command was running, so it started paused. Resume it if that was you."
 	UnpairedText  = "This computer was unpaired from Sleutel. Pair it again to use it."
-	StopText      = "Sleutel stopped and is paused on this computer. Resume it in the tray menu."
+	StopText      = "Sleutel stopped and is paused on this computer. Resume it in " + TrayMenu + "."
 	NotPairedText = "This computer is not paired with a Sleutel. In Sleutel: Settings › Computer › Paired devices › Pair a device…, then run: sleutel-client pair <the pairing link> --name <a name for this computer>"
 )
+
+// The menu the client's icon opens, as the person at this computer knows it (§1.8): a Mac has a menu-bar icon, no tray.
+const (
+	TrayMenu    = "the tray menu"
+	MenuBarMenu = "its menu in the menu bar"
+)
+
+// StopTextIn is the stop key's notification, naming the menu where Resume is.
+func StopTextIn(menu string) string {
+	return "Sleutel stopped and is paused on this computer. Resume it in " + menu + "."
+}
 
 // FirstRun is the client's first-run screen (§1.2).
 func FirstRun() (title string, lines []string) { return FirstRunWith("Ctrl+Alt+Shift+Esc") }

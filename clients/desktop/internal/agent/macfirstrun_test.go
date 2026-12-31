@@ -22,3 +22,17 @@ func TestTheFirstRunScreenNamesTheStopKeyOfThisComputer(t *testing.T) {
 		}
 	}
 }
+
+// The stop key's notification names the menu the client's icon opens on this computer: the tray's on Linux and
+// Windows, the one in the menu bar on a Mac, which has no tray (§1.8).
+func TestTheStopNotificationNamesTheMenuOfThisComputer(t *testing.T) {
+	if StopTextIn(TrayMenu) != StopText || StopText != "Sleutel stopped and is paused on this computer. Resume it in the tray menu." {
+		t.Errorf("Linux and Windows: %q", StopTextIn(TrayMenu))
+	}
+	if got := StopTextIn(MenuBarMenu); got != "Sleutel stopped and is paused on this computer. Resume it in its menu in the menu bar." {
+		t.Errorf("a Mac: %q", got)
+	}
+	if (&Agent{Mac: true}).menuName() != MenuBarMenu || (&Agent{}).menuName() != TrayMenu {
+		t.Error("the agent names the wrong menu")
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"sleutel/client/internal/agent"
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
@@ -138,3 +139,6 @@ func (c *core) grants() (func() []localui.GrantView, func(context.Context, strin
 
 // osWire hands the runner what only some systems' runners tell; Windows has nothing more.
 func (c *core) osWire() {}
+
+// menuName is the menu the client's icon opens on this system, where Stop and Resume are.
+const menuName = agent.TrayMenu
