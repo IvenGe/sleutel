@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -16,6 +17,8 @@ import (
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui/fallback"
+	"sleutel/client/internal/ui/localui"
+	"sleutel/client/internal/ui/mac"
 )
 
 const osName = "macos"
@@ -62,15 +65,64 @@ const noTrayText = "This version of the Sleutel client for Mac shows no menu-bar
 // noWindowsText says why every question is a No.
 const noWindowsText = "This version of the Sleutel client for Mac has no window of its own yet, and it does not run in a terminal, so every question is answered No. Start it in Terminal: \"/Applications/Sleutel client.app/Contents/MacOS/sleutel-client\" run"
 
-// osNotes are the Terms page's lines of this system: a start at sign-in that waits for the person.
+// osNotes are the Terms page's lines of this system: macOS's own grants for the screen and the mouse and keyboard,
+// each given or not as macOS answered at the client's start (where the client can use them at all), and a start at
+// sign-in that waits for the person.
 func (c *core) osNotes() []string {
+	var out []string
+	if c.desk.shooter != nil {
+		out = append(out, app.MacGrantLines(mac.Grants())...)
+	}
 	if !c.a.State().Terms.Settings.StartAtSignIn {
-		return nil
+		return out
 	}
 	if t := store.SignInText(store.SignInStatus()); t != "" {
-		return []string{t}
+		out = append(out, t)
 	}
-	return nil
+	return out
+}
+
+// stopKeyName is the stop key as a Mac's keyboard names it.
+const stopKeyName = mac.StopKeyName
+
+// The Terms page's buttons for macOS's grants that are missing.
+const (
+	askScreenButton = "Ask macOS and open Screen & System Audio Recording"
+	askInputButton  = "Ask macOS and open Accessibility"
+)
+
+// grants are macOS's grants the Terms page offers to have asked, where the client can use the screen at all: each one
+// missing has a button that has macOS show its own question (it shows it once) and opens its pane of System Settings.
+// macOS asks the person; nothing is granted here.
+func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
+	if c.desk.shooter == nil {
+		return nil, nil
+	}
+	views := func() []localui.GrantView {
+		g := mac.Grants()
+		var out []localui.GrantView
+		if g.Read && !g.Screen {
+			out = append(out, localui.GrantView{ID: "screen", Text: app.ScreenMissingText, Button: askScreenButton})
+		}
+		if g.Read && (!g.PostEvents || !g.Trusted) {
+			out = append(out, localui.GrantView{ID: "input", Text: app.InputMissingText, Button: askInputButton})
+		}
+		return out
+	}
+	ask := func(_ context.Context, id string) (string, error) {
+		switch id {
+		case "screen":
+			mac.AskScreen()
+			c.desk.openSystem(app.ScreenPane)
+		case "input":
+			mac.AskInput()
+			c.desk.openSystem(app.AccessibilityPane)
+		default:
+			return "", errors.New("There is no such permission to ask for.")
+		}
+		return app.RestartText, nil
+	}
+	return views, ask
 }
 
 // installSelf is the Windows client's: a Mac's app is moved to Applications by the person.

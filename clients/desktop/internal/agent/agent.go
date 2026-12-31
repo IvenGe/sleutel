@@ -598,6 +598,28 @@ func (a *Agent) entry(j proto.Job) logbook.Entry {
 	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: kindOf(j), Act: j.Act.Do, What: j.Act.Command}
 }
 
+// A permitter is a screen or a mouse and keyboard that says what the system does not let the client do with it (macOS:
+// Screen & System Audio Recording, Accessibility), empty where it allows. Where it does not, a job is refused as
+// refused-by-os with what is missing, before anything is asked or done: the client says which grant is missing and never
+// works round it (§2.7). A platform without such grants has no permitter.
+type permitter interface{ Permitted() string }
+
+// permitWords is what the system does not let the client do with a screen or a mouse and keyboard, empty where it lets.
+func permitWords(v any) string {
+	if p, ok := v.(permitter); ok {
+		return p.Permitted()
+	}
+	return ""
+}
+
+// refuseWords refuses a job for a reason with what was said of it (the system's words), and logs them.
+func (a *Agent) refuseWords(ctx context.Context, j proto.Job, reason, words string) {
+	a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: reason, Words: words})
+	e := a.entry(j)
+	e.Decision = "Not allowed: " + words
+	a.note(e)
+}
+
 func (a *Agent) refuse(ctx context.Context, j proto.Job, reason string) {
 	a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: reason})
 	e := a.entry(j)
@@ -1141,6 +1163,14 @@ func (a *Agent) Status() string {
 	return "Sleutel client: connected to " + host + ". Nothing is happening."
 }
 
+// stopKeyName is the stop key as the person at this computer presses it: Control+Option+Shift+Esc on a Mac (§1.8).
+func (a *Agent) stopKeyName() string {
+	if a.Mac {
+		return "Control+Option+Shift+Esc"
+	}
+	return "Ctrl+Alt+Shift+Esc"
+}
+
 // statusFor is the tray's line while the client is at a job: asking about it, or at work on it.
 func (a *Agent) statusFor(j *proto.Job, asking bool) string {
 	chat := "“" + OneLine(j.Chat.Title) + "”"
@@ -1148,7 +1178,7 @@ func (a *Agent) statusFor(j *proto.Job, asking bool) string {
 	case asking:
 		return "Sleutel client: asking you about the chat " + chat + "."
 	case j.Act.Do == "screenshot" || j.Act.Do == "batch":
-		return "Sleutel client: using the screen for the chat " + chat + ". Press Ctrl+Alt+Shift+Esc to stop."
+		return "Sleutel client: using the screen for the chat " + chat + ". Press " + a.stopKeyName() + " to stop."
 	}
 	return "Sleutel client: running a command for the chat " + chat + "."
 }

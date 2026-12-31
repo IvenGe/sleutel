@@ -14,6 +14,7 @@ import (
 	"sleutel/client/internal/agent"
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/shell"
+	"sleutel/client/internal/ui/mac"
 )
 
 func init() { runtime.LockOSThread() }
@@ -32,6 +33,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, agent.RootText)
 		os.Exit(1)
 	}
-	shell.Init()
-	dispatch(os.Args[1:])
+	args := app.MacArgs(os.Args[1:])
+	if len(args) > 0 && args[0] != "run" {
+		shell.Init()
+		dispatch(args)
+		return
+	}
+	// The client itself: AppKit's event loop on this, the first thread, for its frame, its stop key and its windows;
+	// the client on a goroutine of its own. The process ends when it does.
+	mac.Main(func() {
+		shell.Init()
+		dispatch(args)
+	})
 }

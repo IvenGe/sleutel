@@ -367,3 +367,50 @@ func TestTheTermsPageShowsTheLineOfRunCommandsThatTheAgentGives(t *testing.T) {
 		t.Error("the page does not show the line the client gives")
 	}
 }
+
+// Where the system has grants of its own (macOS), the Terms page lists each one that is missing with a button, and the
+// button asks the client to have the system ask the person (and open its pane); the page itself grants nothing. The
+// page names the stop key of this computer.
+func TestTheTermsPageOffersTheSystemsMissingGrantsAndHasThemAsked(t *testing.T) {
+	p := newPage(t, nil)
+	var asked []string
+	p.s.Do.Grants = func() []GrantView {
+		return []GrantView{{ID: "screen", Text: "macOS does not let Sleutel client record the screen.", Button: "Ask macOS"}}
+	}
+	p.s.Do.Grant = func(_ context.Context, id string) (string, error) {
+		asked = append(asked, id)
+		return "After you allow one, quit Sleutel client and open it again.", nil
+	}
+	p.s.Do.StopKey = "Control+Option+Shift+Esc"
+	cookie := p.signIn(t)
+	w := p.do("GET", "/api/view", "", map[string]string{"Cookie": cookie})
+	var v View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Grants) != 1 || v.Grants[0].ID != "screen" || v.Grants[0].Button != "Ask macOS" || v.StopKey != "Control+Option+Shift+Esc" {
+		t.Fatalf("%+v", v)
+	}
+	if code, out := post(t, p, cookie, "/api/grant", map[string]any{"id": "screen"}); code != 200 || out["text"] != "After you allow one, quit Sleutel client and open it again." || len(asked) != 1 || asked[0] != "screen" {
+		t.Fatalf("%d %v %v", code, out, asked)
+	}
+	// Without a cookie nothing is asked.
+	if w := p.do("POST", "/api/grant", `{"id":"screen"}`, map[string]string{"Content-Type": "application/json"}); w.Code == 200 || len(asked) != 1 {
+		t.Fatalf("%d %v", w.Code, asked)
+	}
+	// A computer without such grants: none listed, the stop key of every other system, and the route refuses.
+	q := newPage(t, nil)
+	c2 := q.signIn(t)
+	w = q.do("GET", "/api/view", "", map[string]string{"Cookie": c2})
+	var v2 View
+	json.Unmarshal(w.Body.Bytes(), &v2)
+	if len(v2.Grants) != 0 || v2.StopKey != "Ctrl+Alt+Shift+Esc" {
+		t.Fatalf("%+v", v2)
+	}
+	if code, _ := post(t, q, c2, "/api/grant", map[string]any{"id": "screen"}); code != 400 {
+		t.Fatalf("%d", code)
+	}
+	if !strings.Contains(pageHTML, `id="grants"`) || !strings.Contains(pageHTML, `id="stopkey"`) {
+		t.Fatal("the page has no place for the grants or the stop key")
+	}
+}

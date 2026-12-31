@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
+	"sleutel/client/internal/ui/localui"
 )
 
 const osName = "windows"
@@ -124,4 +126,12 @@ func (c *core) osNotes() []string {
 		return []string{ui.NotInstalledNote}
 	}
 	return nil
+}
+
+// stopKeyName is the stop key as this system's keyboards name it.
+const stopKeyName = "Ctrl+Alt+Shift+Esc"
+
+// grants are the system's own grants the Terms page offers to have asked: this system has none the client asks for.
+func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
+	return nil, nil
 }

@@ -5,12 +5,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui/fallback"
+	"sleutel/client/internal/ui/localui"
 	"sleutel/client/internal/ui/tray"
 )
 
@@ -69,3 +71,11 @@ func (c *core) installSelf(exe string) error {
 
 // startInstalled is the Windows client's.
 func startInstalled(p store.Paths) error { return errors.New("not on this system") }
+
+// stopKeyName is the stop key as this system's keyboards name it.
+const stopKeyName = "Ctrl+Alt+Shift+Esc"
+
+// grants are the system's own grants the Terms page offers to have asked: this system has none the client asks for.
+func (c *core) grants() (func() []localui.GrantView, func(context.Context, string) (string, error)) {
+	return nil, nil
+}

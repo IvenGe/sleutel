@@ -64,3 +64,15 @@ func BundleOf(exe string) (bundle string, ok bool) {
 	}
 	return app, true
 }
+
+// MacArgs are the client's arguments without the one macOS may give an app started from the Finder (-psn_…, the
+// process serial number of old): started so, the client runs as when it gets none.
+func MacArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-psn_") {
+			out = append(out, a)
+		}
+	}
+	return out
+}

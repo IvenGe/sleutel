@@ -96,7 +96,8 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	}
 	c.desktopFiles(c.a.State().Terms.Settings.StartAtSignIn)
 	c.page = localui.New(c.a, c.asker, localui.Actions{Pair: c.pairFromPage, PairingLine: c.pairingLine, Unpair: c.unpair, Remove: c.removeNow,
-		Rotate: c.rotate, Notes: c.notes()})
+		Rotate: c.rotate, Notes: c.notes(), StopKey: stopKeyName})
+	c.page.Do.Grants, c.page.Do.Grant = c.grants()
 	if err := c.page.Listen(); err != nil {
 		return err
 	}
@@ -104,7 +105,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	if d.stopKey != nil {
 		if err := d.stopKey(c.a.StopKey); err != nil {
 			c.stopKeyOK = err
-			c.notify.Notify("The stop key Ctrl+Alt+Shift+Esc is taken by another program, so it does not stop Sleutel here. Stop Sleutel in the tray menu instead.")
+			c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in the tray menu instead.")
 		}
 	}
 	var tr trayLine
@@ -186,7 +187,7 @@ func (c *core) notes() []string {
 		out = append(out, noTrayText)
 	}
 	if c.stopKeyOK != nil {
-		out = append(out, "Another program holds Ctrl+Alt+Shift+Esc, so the stop key does not work here; stop Sleutel in the tray menu.")
+		out = append(out, "Another program holds "+stopKeyName+", so the stop key does not work here; stop Sleutel in the tray menu.")
 	}
 	if t := store.KeyringText(c.st.Keyring); t != "" {
 		out = append(out, t)

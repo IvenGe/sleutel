@@ -141,6 +141,18 @@ func (s step) kind() string {
 	return terms.Input
 }
 
+// osRefusal is what the system does not let the client do for a step (macOS: the grant it lacks): a screenshot or a
+// zoom needs the screen's grant, a step of the mouse and keyboard the input's; the pointer's place and a wait need none.
+func (a *Agent) osRefusal(s step) string {
+	switch {
+	case s.Do == "screenshot" || s.Do == "zoom":
+		return permitWords(a.Screen.Src)
+	case s.pointer() || s.keyboard():
+		return permitWords(a.Input)
+	}
+	return ""
+}
+
 // pointer says whether a step acts where the pointer is or goes; keyboard whether it acts where the keys go.
 func (s step) pointer() bool {
 	_, c := clicks[s.Do]
@@ -806,6 +818,17 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			break
 		}
 		s := steps[i]
+		// What the system does not let the client do is refused by it, before the step meets the screen (without the
+		// grant it cannot read where keys go) and before any question; the terms of its kind decide first.
+		if words := a.osRefusal(s); words != "" {
+			f := facts{lock: a.lockState()}
+			if d := a.decideOf(j, s.kind()); d.Result == terms.Refuse {
+				end(refusedStep(d, f))
+			} else {
+				end(proto.Step{Status: "refused", Reason: "refused-by-os", Words: words})
+			}
+			continue
+		}
 		f, err := a.factsOf(s, shot, a.privateNow())
 		if err != nil {
 			end(proto.Step{Status: "failed", Words: err.Error()})
