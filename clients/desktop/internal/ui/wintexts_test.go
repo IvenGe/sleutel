@@ -21,3 +21,19 @@ func TestTheFirstRunSaysWhereWindowsHidesTheTrayIcon(t *testing.T) {
 		t.Errorf("TraySettings = %q", TraySettings)
 	}
 }
+
+func TestTheTrayHintHasAButtonThatOpensTheTaskbarSettings(t *testing.T) {
+	c := TrayHintWindow()
+	if c.Title != TrayHint || len(c.Lines) != 0 || c.Yes != "Open the taskbar settings" || c.No != "Close" {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestTheWindowsUninstallSaysWhenItsProgramFolderGoes(t *testing.T) {
+	if RemovedLater != "Its program folder is removed a moment after the client has ended." {
+		t.Errorf("%q", RemovedLater)
+	}
+	if NotInstalledNote != "Start the client when I sign in works once the client is installed: start it again and choose Install." {
+		t.Errorf("%q", NotInstalledNote)
+	}
+}

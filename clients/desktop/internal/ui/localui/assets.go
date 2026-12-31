@@ -110,7 +110,7 @@ function kindBox(k, g) {
   for (const [v, t] of scopes) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); }
   sel.value = g.scope || 'off'; sel.disabled = !k.can;
   h.append(name, sel); box.append(h);
-  const p = document.createElement('p'); p.className = 'sub'; p.textContent = k.can ? kindText[k.kind] : 'This version of the client cannot do this yet.'; box.append(p);
+  const p = document.createElement('p'); p.className = 'sub'; p.textContent = k.can ? (k.text || kindText[k.kind]) : 'This version of the client cannot do this yet.'; box.append(p);
   if (k.note) { const n = document.createElement('p'); n.className = 'sub'; n.textContent = k.note; box.append(n); }
   if (k.can) {
     const until = document.createElement('label'); until.textContent = 'Until ';

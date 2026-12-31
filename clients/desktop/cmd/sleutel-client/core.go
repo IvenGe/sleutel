@@ -1,5 +1,8 @@
-//go:build linux
+//go:build linux || windows
 
+// The client's parts put together, the same on Linux and Windows (DESIGN device-control §3, §6): the store, the
+// agent, the runner of commands, the poll loop, pairing, unpairing and removal. What differs per system (its name for
+// the pairing, its start at sign-in, how its program is removed) is in os_linux.go and os_windows.go.
 package main
 
 import (
@@ -7,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +50,7 @@ type core struct {
 	quitOnce  sync.Once
 	stopKeyOK error
 	noTray    bool
+	endSocket func() // ends the socket of a run of the client
 }
 
 func newCore(d *desk) *core {
@@ -53,12 +58,13 @@ func newCore(d *desk) *core {
 	c := &core{p: p, desk: d, asker: d.asker, notify: d.notify, paired: make(chan struct{}, 1), quit: make(chan struct{})}
 	c.st = store.Open(p, store.OpenKeyring(p.Config))
 	c.runner = &shell.Runner{Home: p.Home}
-	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}, Screen: d.shooter}
-	if d.display != nil && d.shooter != nil {
-		c.a.Frame = d.display.Frame()
+	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}, Screen: d.shooter,
+		Windows: runtime.GOOS == "windows"}
+	if d.frame != nil && d.shooter != nil {
+		c.a.Frame = d.frame
 		c.a.Input = d.hands
 		c.a.Lock = d.lock
-		c.a.Takeover = d.display // the raw events of XInput2 its windows read already tell the person's hands
+		c.a.Takeover = d.takeover
 	}
 	c.runner.OnEscape = c.a.Escaped
 	c.a.Apply = func(s terms.Settings) {
@@ -71,14 +77,6 @@ func newCore(d *desk) *core {
 		}
 	}
 	return c
-}
-
-// desktopFiles writes the .desktop file, by which the desktop knows the client, and the autostart file while Start
-// the client when I sign in is on.
-func (c *core) desktopFiles(autostart bool) {
-	if exe, err := os.Executable(); err == nil {
-		store.WriteDesktopFiles(c.p, exe, autostart)
-	}
 }
 
 // stop ends this run of the client.
@@ -186,16 +184,6 @@ func (c *core) housekeeping(ctx context.Context, cl *proto.Client) {
 	}
 }
 
-func osText() string {
-	b, _ := os.ReadFile("/etc/os-release")
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
-			return strings.Trim(v, `"'`)
-		}
-	}
-	return "Linux"
-}
-
 // pair pairs with a Sleutel: the client's own question first, then the new key with its proof, the check code, and
 // the page's confirm. A pairing replaces the one before, and starts with everything off.
 func (c *core) pair(ctx context.Context, args []string, line func(string)) (string, error) {
@@ -240,7 +228,7 @@ func (c *core) pair(ctx context.Context, args []string, line func(string)) (stri
 	if err != nil {
 		return "", err
 	}
-	got, err := proto.Pair(ctx, nil, origin, proto.Pairing{Code: code, Name: name, OS: "linux", OSText: osText(), Client: app.Version, Can: []string{terms.Commands}}, key)
+	got, err := proto.Pair(ctx, nil, origin, proto.Pairing{Code: code, Name: name, OS: osName, OSText: osText(), Client: app.Version, Can: []string{terms.Commands}}, key)
 	if err != nil {
 		return "", errors.New(proto.Text(err, host))
 	}
@@ -308,17 +296,18 @@ func (c *core) uninstall(ctx context.Context) string {
 	}
 	// Nothing writes in the log from now on (a command that ends now, a server that answers late): it is removed.
 	c.a.Log.Close()
-	left := c.st.Remove()
-	if exe, err := os.Executable(); err == nil {
-		if home := c.p.Home; home != "" && strings.HasPrefix(exe, home+"/") {
-			if err := os.Remove(exe); err != nil {
-				left = append(left, exe+": "+err.Error())
-			}
-		} else {
-			left = append(left, "the program itself, "+exe+": remove it with your package manager (sudo apt remove sleutel-client), or delete it")
-		}
+	// The socket of a running client is a file in its state folder on Windows, which cannot be removed while it listens.
+	c.mu.Lock()
+	end := c.endSocket
+	c.mu.Unlock()
+	if end != nil {
+		end()
 	}
+	left := c.st.Remove()
+	later, notRemoved := c.removeProgram()
+	left = append(left, notRemoved...)
 	lines = append(lines, "Sleutel client is removed: its key, its terms, its log and its start at sign-in.")
+	lines = append(lines, later...)
 	if len(left) > 0 {
 		lines = append(lines, "What it could not remove:")
 		for _, l := range left {

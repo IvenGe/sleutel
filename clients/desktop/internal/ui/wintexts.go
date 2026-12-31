@@ -12,3 +12,16 @@ const (
 	TrayHint     = "Windows may hide the Sleutel icon. To see it always: Settings › Personalization › Taskbar › Other system tray icons › Sleutel client."
 	TraySettings = "ms-settings:taskbar"
 )
+
+// TrayHintWindow is the first run's window with the tray hint, and its button that opens Windows' taskbar settings.
+func TrayHintWindow() Confirmation {
+	return Confirmation{Title: TrayHint, Yes: "Open the taskbar settings", No: "Close"}
+}
+
+// The Windows client's lines about its own program: the folder an uninstall removes after the client has ended (a
+// program that runs cannot be removed on Windows), and why Start at sign-in waits for an install (only the installed
+// program starts at sign-in, never a copy in Downloads).
+const (
+	RemovedLater     = "Its program folder is removed a moment after the client has ended."
+	NotInstalledNote = "Start the client when I sign in works once the client is installed: start it again and choose Install."
+)

@@ -1,4 +1,4 @@
-//go:build linux && sleutel_testhooks
+//go:build (linux || windows) && sleutel_testhooks
 
 package main
 
@@ -9,7 +9,6 @@ import (
 
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/testhook"
-	"sleutel/client/internal/ui/x11"
 )
 
 // In a build with the test hook, a client started with SLEUTEL_CLIENT_TESTHOOK answers its questions from that
@@ -23,8 +22,8 @@ func init() {
 	newDesk = func(interactive bool) *desk {
 		d := real(interactive)
 		h := &testhook.Hook{Dir: dir, Real: d.asker, Notes: d.notify}
-		if d.display != nil {
-			d.display.OnShown = func(s x11.Shown) { h.Shown(s) }
+		if d.onShown != nil {
+			d.onShown(h.Shown)
 		}
 		d.asker, d.notify, d.open = h, h, h.Open
 		if d.windows == "none" {

@@ -216,9 +216,13 @@ type Display struct {
 	dialogs            map[uintptr]*dialog
 	watchers           map[chan struct{}]bool
 	frame              *Frame
+	tray               *Tray
 	stop               func()
 	closed             bool
 	heardQueue         []heardEvent
+
+	ending  chan struct{} // closed when Windows ends the session (sign-out, shutdown)
+	endOnce sync.Once
 }
 
 // A heardEvent is an event of the hooks and when it came.
@@ -240,7 +244,7 @@ var (
 // Open starts the thread of the client's own windows. A process has one: a second Open gives the same.
 func Open() (*Display, error) {
 	openOnce.Do(func() {
-		d := &Display{calls: make(chan func(), 64), done: make(chan struct{}), dialogs: map[uintptr]*dialog{}, watchers: map[chan struct{}]bool{}, self: uint32(os.Getpid())}
+		d := &Display{calls: make(chan func(), 64), done: make(chan struct{}), ending: make(chan struct{}), dialogs: map[uintptr]*dialog{}, watchers: map[chan struct{}]bool{}, self: uint32(os.Getpid())}
 		d.lock.Store(int32(screen.LockUnknown))
 		ready := make(chan error, 1)
 		go d.loop(ready)
@@ -349,6 +353,12 @@ func (d *Display) do(f func()) {
 // Done is closed when the thread of windows has ended.
 func (d *Display) Done() <-chan struct{} { return d.done }
 
+// Ending is closed when Windows ends the session (the person signs out, or the computer shuts down): the client then
+// ends as Quit ends it, before Windows ends it without a word.
+func (d *Display) Ending() <-chan struct{} { return d.ending }
+
+func (d *Display) end() { d.endOnce.Do(func() { close(d.ending) }) }
+
 // Close ends every window, the hooks, the stop key and the thread.
 func (d *Display) Close() {
 	d.do(func() {
@@ -361,6 +371,9 @@ func (d *Display) Close() {
 		}
 		if d.frame != nil {
 			d.frame.destroy()
+		}
+		if d.tray != nil {
+			d.tray.remove()
 		}
 		d.hookUsers = 1
 		d.useHooks(-1)
@@ -487,7 +500,25 @@ func wndProc(hwnd, m, wParam, lParam uintptr) uintptr {
 	}
 	switch {
 	case hwnd == d.msgW:
+		if taskbarCreated != 0 && uint32(m) == taskbarCreated && d.tray != nil {
+			d.tray.added = false
+			d.tray.add() // Explorer started again: the notification area is new, and empty
+			return 0
+		}
 		switch m {
+		case wmTray:
+			if d.tray != nil {
+				d.tray.event(lParam)
+			}
+			return 0
+		case wmQueryEndSess:
+			d.end()
+			return 1
+		case wmEndSession:
+			if wParam != 0 {
+				d.end()
+			}
+			return 0
 		case wmApp:
 			for drained := false; !drained; {
 				select {
@@ -776,20 +807,14 @@ func (d *Display) open(dg *dialog, title string) error {
 	if dg.drawn.Img == nil {
 		return errors.New("the client cannot draw its window")
 	}
-	if procGetDpiForSystem.Find() == nil { // Windows 10 1607 and later
-		if dpi, _, _ := procGetDpiForSystem.Call(); dpi >= 192 {
-			dg.scale = int(dpi / 96) // the picture is drawn at 96 dpi; whole steps keep its text sharp
-		}
-	}
-	w, h := dg.drawn.Img.Bounds().Dx()*dg.scale, dg.drawn.Img.Bounds().Dy()*dg.scale
 	style, ex := uintptr(wsPopup|wsCaption|wsSysMenu), uintptr(wsExTopmost|wsExDlgModalFrame)
-	rc := windows.Rect{Right: int32(w), Bottom: int32(h)}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, ex)
-	ww, wh := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
-	x, y := (metric(0)-ww)/2, (metric(1)-wh)/2 // the middle of the main monitor (SM_CXSCREEN, SM_CYSCREEN)
+	// On the monitor the pointer is on, at its DPI and Windows' text size, in the middle of its work area (layout.go).
+	work, dpi := pointerMonitor()
+	l := LayoutFor(dg.drawn.Img.Bounds().Size(), dpi, textScale(), windowBorder(style, ex, dpi), work)
+	dg.scale = l.Scale
 	t, _ := windows.UTF16PtrFromString(title)
 	hwnd, _, err := procCreateWindowExW.Call(ex, uintptr(unsafe.Pointer(classes.dialog)), uintptr(unsafe.Pointer(t)), style,
-		uintptr(int32(x)), uintptr(int32(y)), uintptr(ww), uintptr(wh), 0, 0, d.inst, 0)
+		uintptr(int32(l.Window.Min.X)), uintptr(int32(l.Window.Min.Y)), uintptr(l.Window.Dx()), uintptr(l.Window.Dy()), 0, 0, d.inst, 0)
 	if hwnd == 0 {
 		return err
 	}

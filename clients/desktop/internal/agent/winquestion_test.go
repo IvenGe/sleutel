@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"sleutel/client/internal/proto"
+	"sleutel/client/internal/terms"
 )
 
 func TestTheQuestionOnWindowsNamesPowerShellAndSaysWindowsAsksForAdministratorRights(t *testing.T) {
@@ -38,5 +39,19 @@ func TestOnWindowsThePersonReadsTheWholeFolderAndTheServerNoAccountName(t *testi
 	l := &Agent{}
 	if got := l.shownIn("/home/you/Sleutel", "/home/you", "/"); got != "~/Sleutel" {
 		t.Errorf("shown on Linux: %q", got)
+	}
+}
+
+func TestTheTermsPageOnWindowsSaysCommandsRunInPowerShellInTheWholeFolder(t *testing.T) {
+	want := `As you, in PowerShell, starting in C:\Users\you\Sleutel. A command can reach everything you can, not only that folder, and it can also take screenshots and type, as any program can.`
+	if got := CommandsText("PowerShell", `C:\Users\you\Sleutel`); got != want {
+		t.Errorf("%q", got)
+	}
+	// On Linux the page keeps its own line ("in your own shell, starting in ~/Sleutel"): the agent gives none.
+	if got := (&Agent{}).KindText(terms.Commands); got != "" {
+		t.Errorf("Linux: %q", got)
+	}
+	if got := (&Agent{Windows: true}).KindText(terms.Screen); got != "" {
+		t.Errorf("a kind whose line is the same everywhere: %q", got)
 	}
 }

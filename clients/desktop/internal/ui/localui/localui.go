@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package localui is the client's Terms page (DESIGN device-control §1.9, §6.2, §7.13): a page the client serves on
 // the loopback address only, opened in the person's browser. The address it opens carries a token that works once and
 // is exchanged at once for a cookie (HttpOnly, SameSite=Strict); the page then loads again without it, so the
@@ -249,6 +247,8 @@ type KindView struct {
 	// Standing says whether Allow without asking is offered for the kind here; Note says why not, when it is not.
 	Standing bool   `json:"standing"`
 	Note     string `json:"note,omitempty"`
+	// Text is the line under the kind where this computer's differs from the page's own (Windows: PowerShell, C:\...).
+	Text string `json:"text,omitempty"`
 }
 
 // Paired is the server the client is paired with.
@@ -284,7 +284,7 @@ func (s *Server) View() View {
 	}
 	for _, k := range terms.Kinds {
 		g := st.Terms.Terms.Of(k)
-		kv := KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: s.A.Can(k), Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath())), Standing: s.A.Standing(k)}
+		kv := KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: s.A.Can(k), Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath())), Standing: s.A.Standing(k), Text: s.A.KindText(k)}
 		if kv.Can && !kv.Standing {
 			kv.Note = s.A.NoStanding(k)
 		}

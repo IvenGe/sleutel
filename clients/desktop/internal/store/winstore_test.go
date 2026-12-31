@@ -200,3 +200,21 @@ func TestRemovingTheDesktopFilesOfASystemWithoutThemRemovesNothing(t *testing.T)
 		t.Errorf("RemoveDesktopFiles(no files) = %q", left)
 	}
 }
+
+func TestOnlyTheInstalledProgramCountsAsInstalled(t *testing.T) {
+	p := WindowsPathsFor(map[string]string{"LOCALAPPDATA": `C:\Users\you\AppData\Local`, "APPDATA": `C:\Users\you\AppData\Roaming`, "USERPROFILE": `C:\Users\you`})
+	for exe, want := range map[string]bool{
+		`C:\Users\you\AppData\Local\Programs\Sleutel client\sleutel-client.exe`: true,
+		`c:\users\YOU\appdata\local\programs\sleutel client\SLEUTEL-CLIENT.EXE`: true,
+		`C:\Users\you\Downloads\sleutel-client.exe`:                             false,
+		`C:\Users\you\AppData\Local\Programs\Sleutel client\other.exe`:          false,
+		``: false,
+	} {
+		if got := IsInstalled(p, exe); got != want {
+			t.Errorf("%q: %v", exe, got)
+		}
+	}
+	if IsInstalled(Paths{}, `C:\x\sleutel-client.exe`) {
+		t.Error("a computer whose folder for programs is unknown has nothing installed")
+	}
+}

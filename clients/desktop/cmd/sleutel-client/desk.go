@@ -1,11 +1,10 @@
 //go:build linux
 
+// What the Linux client finds on its desktop (DESIGN device-control §6.2): the client's own windows on an X server, the
+// screen and the mouse and keyboard on an X11 session, notifications and the tray over D-Bus, the browser by xdg-open.
 package main
 
 import (
-	"errors"
-	"fmt"
-	"html"
 	"os"
 	"os/exec"
 	"time"
@@ -19,42 +18,6 @@ import (
 	"sleutel/client/internal/ui/x11"
 )
 
-// A desk is what the client shows on this computer.
-type desk struct {
-	asker   ui.Asker
-	notify  ui.Notifier
-	open    func(address string) error // the person's browser
-	stopKey func(stop func()) error    // nil where there is no X server
-	tray    func(menu func() []tray.Item, activate func()) (*tray.Tray, error)
-	display *x11.Display
-	shooter *screen.Shooter // screenshots, where the client sees the screen (an X server)
-	hands   input.Device    // the mouse and keyboard, where it can use them (XTEST)
-	lock    screen.Lock     // whether the screen is locked (logind, the screen saver), where the client sees it
-	windows string          // which of the client's windows ask: own, zenity, terminal or none
-	x11     bool
-	// gone is closed when the X server the client's own windows are on has gone away (the person signed out); nil
-	// where the client has none.
-	gone  <-chan struct{}
-	close func()
-}
-
-// noDesk is the desk of the command line when no client runs: it asks nothing and writes to the terminal.
-func noDesk() *desk {
-	n := ui.None{}
-	return &desk{asker: n, notify: n, open: printAddress, windows: "none", close: func() {}}
-}
-
-func printAddress(address string) error {
-	fmt.Fprintln(os.Stderr, "Open the Terms page of the Sleutel client in your browser: "+address)
-	return nil
-}
-
-// stderrNotes writes notifications to the terminal, where the desktop has no notification server.
-type stderrNotes struct{}
-
-func (stderrNotes) Notify(text string) { fmt.Fprintln(os.Stderr, text) }
-func (stderrNotes) Status(string)      {}
-
 // realDesk finds what this desktop offers: the client's own window on an X server (XWayland too), else zenity on a
 // desktop without one, else the terminal the client runs in, else nothing (every question is a No, and the Terms page
 // says why); notifications and the tray over the session bus.
@@ -62,7 +25,8 @@ func realDesk(interactive bool) *desk {
 	d := &desk{open: browser, close: func() {}, windows: "none"}
 	switch disp, err := x11.Open(); {
 	case err == nil:
-		d.asker, d.display, d.windows, d.x11 = disp, disp, "own", true
+		d.asker, d.windows, d.x11 = disp, "own", true
+		d.onShown = func(fn func(any)) { disp.OnShown = func(s x11.Shown) { fn(s) } }
 		d.gone = disp.Done()
 		d.stopKey = disp.GrabStopKey
 		d.close = disp.Close
@@ -74,6 +38,8 @@ func realDesk(interactive bool) *desk {
 		}
 		if src, err := screen.OpenX11(); err == nil {
 			d.shooter = &screen.Shooter{Src: src, Hide: disp.Frame().Hidden}
+			d.frame = disp.Frame()
+			d.takeover = disp // the raw events of XInput2 its windows read already tell the person's hands
 			// The lock of the session, asked over D-Bus at each screenshot and each step (nothing is started for it).
 			lock := screen.OpenLock()
 			d.lock = lock
@@ -97,8 +63,12 @@ func realDesk(interactive bool) *desk {
 			if n := tray.NewNotifier(conn); n != nil {
 				d.notify = n
 			}
-			d.tray = func(menu func() []tray.Item, activate func()) (*tray.Tray, error) {
-				return tray.Start(conn, menu, activate)
+			d.tray = func(menu func() []ui.MenuItem, activate func()) (trayLine, error) {
+				t, err := tray.Start(conn, menu, activate)
+				if err != nil {
+					return nil, err
+				}
+				return t, nil
 			}
 		}
 	}
@@ -121,8 +91,7 @@ func browser(address string) error {
 	if err != nil {
 		return printAddress(address)
 	}
-	a := html.EscapeString(address)
-	fmt.Fprintf(f, "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url=%s\"><title>Sleutel client: terms</title><p><a href=\"%s\">Open the Terms page</a></p>\n", a, a)
+	f.WriteString(redirectPage(address))
 	f.Close()
 	time.AfterFunc(time.Minute, func() { os.Remove(f.Name()) })
 	cmd := exec.Command("xdg-open", "file://"+f.Name())
@@ -134,7 +103,3 @@ func browser(address string) error {
 	go cmd.Wait()
 	return nil
 }
-
-var errNoTray = tray.ErrNoTray
-
-func isNoTray(err error) bool { return errors.Is(err, errNoTray) }

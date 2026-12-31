@@ -1,10 +1,12 @@
 //go:build windows && wintest
 
 // Tested only on windows-latest (tag wintest), whose jobs run elevated: a release build refuses to start there with
-// the design's text, and only a build with the test hook, started for a test, may (DESIGN device-control §2.7, §6.6).
+// the design's text, and only a build with the test hook, started for a test, may (DESIGN device-control §2.7, §6.6);
+// a second run ends at once; the socket of the command line answers a process of this same user.
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"sleutel/client/internal/agent"
+	"sleutel/client/internal/store"
 	"sleutel/client/internal/winsec"
 )
 
@@ -59,8 +62,33 @@ func TestASecondRunEndsAtOnce(t *testing.T) {
 		t.Skip("elevated here: the client refuses to start, so its mutex is tested in internal/store")
 	}
 	exe := build(t)
+	// This test holds the one run of this user: the program finds it, asks it to show its window, and ends.
+	lock, err := store.Lock(store.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
 	out, err := exec.Command(exe).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), NotYetText) {
+	if err == nil || !strings.Contains(string(out), "Sleutel client is already running") {
 		t.Errorf("err %v, output %q", err, out)
+	}
+}
+
+func TestTheSocketAnswersAProcessOfThisUser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	end, err := listen(ctx, path, func(_ context.Context, r request, line func(string)) (string, error) {
+		line("a line")
+		return "done: " + r.Do, nil
+	})
+	if err != nil {
+		t.Fatalf("a Unix socket on this Windows: %v", err)
+	}
+	defer end()
+	var lines []string
+	text, err := call(path, request{Do: "terms-show"}, func(s string) { lines = append(lines, s) })
+	if err != nil || text != "done: terms-show" || len(lines) != 1 {
+		t.Errorf("text %q, lines %q, err %v: the other end is this user's own process, read by its token", text, lines, err)
 	}
 }

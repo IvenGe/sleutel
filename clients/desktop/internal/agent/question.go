@@ -116,3 +116,19 @@ func ScreenQuestionFor(j proto.Job, s terms.Settings) ui.Question {
 	}
 	return q
 }
+
+// CommandsText is the line under Run commands on the Terms page of Windows (§1.9): the shell as Windows people know it
+// and the whole folder, as the question names them.
+func CommandsText(shellName, dir string) string {
+	return "As you, in " + shellName + ", starting in " + dir + ". A command can reach everything you can, not only that folder, and it can also take screenshots and type, as any program can."
+}
+
+// KindText is the line under a kind on the Terms page where this computer's differs from the page's own: on Windows,
+// Run commands names PowerShell and the whole folder; elsewhere "" (the page says "in your own shell, starting in
+// ~/Sleutel").
+func (a *Agent) KindText(kind string) string {
+	if !a.Windows || kind != terms.Commands || a.Runner == nil {
+		return ""
+	}
+	return CommandsText(shell.DisplayName(shell.Family(a.Runner.ShellPath())), a.shownDir())
+}

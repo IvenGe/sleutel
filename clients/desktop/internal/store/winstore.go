@@ -220,3 +220,9 @@ func touchesTerms(names []string) bool {
 	}
 	return false
 }
+
+// IsInstalled says whether exe is the client installed in the person's own folder for programs: only that one starts at
+// sign-in, and only a start of another one asks whether to install (§1.2).
+func IsInstalled(p Paths, exe string) bool {
+	return p.Program != "" && exe != "" && SameProgram(exe, p.Program)
+}

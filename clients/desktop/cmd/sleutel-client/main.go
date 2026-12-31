@@ -20,16 +20,12 @@ package main
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 
 	"sleutel/client/internal/agent"
-	"sleutel/client/internal/app"
 	"sleutel/client/internal/shell"
 )
-
-const usage = `Usage: sleutel-client [run | pair <link> [--name N] | pair <address> <code> [--name N] | terms [<what> <value>] | pause | log | unpair | uninstall | version]`
 
 // privileged says whether this process has rights beyond a person's own: root as its user or group (also among its
 // groups), or a capability that it holds or would pass on (CapEff, CapPrm, CapAmb in /proc/self/status).
@@ -60,39 +56,5 @@ func main() {
 		os.Exit(1)
 	}
 	shell.Init() // the sentinel of a command: it serves as one and ends there
-	args := os.Args[1:]
-	cmd := "run"
-	if len(args) > 0 {
-		cmd, args = args[0], args[1:]
-	}
-	var err error
-	switch cmd {
-	case "run":
-		err = run()
-	case "pair":
-		err = pairCommand(args)
-	case "terms":
-		err = termsCommand(args)
-	case "pause":
-		err = pauseCommand()
-	case "resume":
-		err = resumeCommand()
-	case "log":
-		err = logCommand(args)
-	case "unpair":
-		err = unpairCommand()
-	case "uninstall":
-		err = uninstallCommand()
-	case "version", "--version":
-		fmt.Printf("sleutel-client %s (%s/%s)\n", app.Version, runtime.GOOS, runtime.GOARCH)
-	case "help", "--help", "-h":
-		fmt.Println(usage)
-	default:
-		fmt.Fprintln(os.Stderr, usage)
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err.Error())
-		os.Exit(1)
-	}
+	dispatch(os.Args[1:])
 }
