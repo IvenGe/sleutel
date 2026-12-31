@@ -30,7 +30,8 @@ func TestTheRiskPatternsCompileAndReadALongCommandInLinearTime(t *testing.T) {
 	for _, c := range []struct{ name, head, unit, end string }{
 		{"a=( after (", "(", " a=(", ""}, {"a=` after `", "`", " a=`", ""}, {"nice -( after (", "(", " nice -(", ""},
 		{"find -exec nice", "", " -exec nice", ""}, {"osascript -s osascript", "osascript", " -s osascript", " -"},
-		{"a=( in one word", "(", "a=(", ""}, {"backticks before nohup", "FO", "`", "\n"}, {"rm -r options", "rm", " -r", " x"},
+		{"a=( in one word", "(", "a=(", ""}, {"a=( values of 66", "(", " " + strings.Repeat("a=(", 22), ""},
+		{"backticks before nohup", "FO", "`", "\n"}, {"rm -r options", "rm", " -r", " x"},
 		{"env a===", "| env a", "=", " x"}, {"git push and tabs", "git push ", "\t", "_"}, {"dd", "", " dd", ""},
 		{"curl -", "", " curl -", "|"}, {"ii in a word", "", "/ii", ""},
 	} {

@@ -457,8 +457,8 @@ calls `setsid`, `setpgrp` or `setpgid` or starts a child in a new session or det
 background job inside `( )` or `{ }`). A Mac's disk does not tell capital letters from small ones, so `open`,
 `osascript`, `brew`, `launchctl`, `crontab`, `nohup`, `screen` and `tmux` count in any case. It does not see what an app
 or a script file does once it runs, nor `open` given by a variable or after a program it does not list. It reads at
-most eight command words or options in a row, and of a variable's value at most 64 characters after a `(`, `{` or
-`` ` ``.
+most eight command words, options or option values in a row (`xargs -n 1` is two), and a variable's value with no
+more than three `(`, `{` or `` ` `` after its first.
 
 ## Hiding keys and tokens
 

@@ -76,6 +76,9 @@ const SLOW = {
   'env -` after `': ['`', ' env -`', ''], 'find -exec nice': ['', ' -exec nice', ''], 'osascript -s osascript': ['osascript', ' -s osascript', ' -'],
   'osascript -l': ['', ' osascript -l', ' -'], 'a=( in one word': ['(', 'a=(', ''], 'a=` in one word': ['`', 'a=`', ''], 'nice -( in one word': ['(', 'nice -(', ''],
   'backticks before nohup': ['FO', '`', '\n'], '`x/ paths': ['', '`x/', ''], '`/usr/bin/ paths': ['', '`/usr/bin/', ''],
+  // Values that each hold many starts, each of which would read the next eight values again (sixteen around xargs).
+  'a=( values of 66': ['(', ' ' + 'a=('.repeat(22), ' ' + 'x'.repeat(34)],
+  'a=( values of 66 then xargs': ['(', (' ' + 'a=('.repeat(22)).repeat(8) + ' xargs', ' ' + 'x'.repeat(270)],
   // Runs of options, letters and spaces that two parts of a pattern can share.
   'rm -r options': ['rm', ' -r', ' x'], 'rm -rrr': ['rm -', 'r', ''], 'chmod -RRR': ['chmod -', 'R', '_'], 'base64 -ddd': ['base64 -', 'd', ''], 'spaces after |': ['|', '\t', ' '],
   'env a===': ['| env a', '=', ' x'], 'env a=| values': ['| env', ' a=|env', ''], 'sudo -a| options': ['| sudo', ' -a|sudo', ''], 'git push and tabs': ['git push ', '\t', '_'],

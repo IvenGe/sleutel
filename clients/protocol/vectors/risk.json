@@ -1,5 +1,5 @@
 {
- "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words or options in a row (cmd's switches before /c too), 32 words after a program's name; one more and the command meets none.",
+ "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words, options or option values in a row (cmd's switches before /c too), 32 words after a program's name, three (, { or ` in a variable's value after its first; one more and the command meets none.",
  "cases": [
   {
    "shell": "bash",
@@ -2508,6 +2508,34 @@
   },
   {
    "shell": "zsh",
+   "command": "PATH=${PATH}:/opt/homebrew/bin:/usr/local/bin:/Users/me/.local/bin:/Users/me/go/bin open -a \"Visual Studio Code\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "SSL_CERT_FILE=${HOME}/.config/company-vpn/certificates/corporate-root-ca-2026.pem open -a \"Company VPN\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "KUBECONFIG=${HOME}/.kube/config:${HOME}/.kube/config-staging:${HOME}/.kube/config-production open -a Lens",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "ls *.pdf | xargs -0 -r -n 1 -P 4 -I {} open -a Preview {}",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
    "command": "nice nice nice nice nice nice nice nice open -a Calculator",
    "reasons": [
     "startup"
@@ -2576,6 +2604,18 @@
   {
    "shell": "bash",
    "command": "cmd /s /s /s /s /s /s /s /s /s /c rd /s /q C:\\work",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "A=${a}${b}${c}${d} open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "A=${a}${b}${c}${d}${e} open -a Calculator",
    "reasons": []
   }
  ]
