@@ -247,6 +247,48 @@ test('a kill or a failure while it takes away what it left at its end keeps the 
   }
 });
 
+// Two ends of a run whose data folder is as it should be, but whose words did not say so (recheck-1 of part 4, nit):
+// (1) only the last fsync of the data folder fails, when nothing of the run is left: undo has nothing to do, so the
+// words do not send the owner to it; (2) a kill in the clean-up after plan.json went and before .restore did, or one
+// before the plan was written, leaves an empty .restore: that holds nothing of a copy, so a new restore runs and undo
+// says there is nothing to undo.
+test('a restore whose last fsync fails, or that left an empty .restore, says what is true and does not send the owner to undo', async t => {
+  for (const person of [undefined, folderOf(ANN)]) {
+    const w = world(t), what = person ? 'one person' : 'everyone', work = path.join(w.data, '.restore');
+    w.person(ANN); w.person(BOB);
+    w.chat(ANN, 'c', 'Night');
+    await w.nightly();
+    w.chat(ANN, 'c', 'Afternoon');
+    let armed = true;
+    const fsp = { ...fs.promises, open: async (p, f) => {
+      const h = await fs.promises.open(p, f);
+      if (!(armed && p === w.data && !fs.existsSync(work))) return h;
+      armed = false;
+      return { sync: async () => { throw Object.assign(new Error('i/o error on ' + p), { code: 'EIO' }); }, close: () => h.close() };
+    } };
+    await assert.rejects(w.restore({ fsp }).restore({ day: DAY, person }), e => {
+      assert.equal(e.refused, true, `${what}: refused with words`);
+      assert.match(e.said, new RegExp(`^Put back the nightly copy of 2026-12-30 for ${person ? 'one person' : 'everyone'}: .* But the disk did not confirm that the data folder is written \\(EIO\\)\\. Nothing of the run is left to take away: check the disk of the data folder before the API starts again\\.$`), what);
+      assert.doesNotMatch(e.said, /undo/, `${what}: undo has nothing to do`);
+      return true;
+    });
+    assert.equal(armed, false, `${what}: the last fsync was the one refused`);
+    assert.equal(fs.existsSync(work), false, `${what}: nothing of the run is left`);
+    assert.equal(w.chatText(ANN, 'c'), 'Night', `${what}: the copy is in`);
+    const r = w.restore();
+    assert.deepEqual(await r.undo(), { said: 'There is nothing to undo: no restore was left unfinished.' }, what);
+    // (2) An empty .restore, as a kill leaves it after plan.json went, or before it was written.
+    fs.mkdirSync(work, { mode: 0o700 });
+    assert.deepEqual(await r.undo(), { said: 'There is nothing to undo: no restore was left unfinished.' }, `${what}: an empty .restore`);
+    assert.equal(fs.existsSync(work), false, `${what}: undo takes the empty .restore away`);
+    w.chat(ANN, 'c', 'Evening');
+    fs.mkdirSync(work, { mode: 0o700 });
+    assert.match((await r.restore({ day: DAY, person })).said, /^Put back the nightly copy of 2026-12-30 /, `${what}: a restore runs over an empty .restore`);
+    assert.equal(w.chatText(ANN, 'c'), 'Night', `${what}: and puts the copy back`);
+    assert.equal(fs.existsSync(work), false, `${what}: nothing of the run is left`);
+  }
+});
+
 // A failure while copying is rolled back, and that rollback is stopped in its turn once it has put back what the data
 // folder held (or a part of it): the disk refuses (EIO) or the run is killed at the fsync of users/, at the rename of the
 // last entry moved back, or at the rm of .restore/before or of .restore. Then undo, which runs the rollback again, only

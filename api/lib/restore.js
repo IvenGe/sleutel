@@ -177,6 +177,9 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     await fsp.rm(work, { recursive: true, force: true });
     await syncFolder(dataDir);
   }
+  // A folder of a run that holds nothing: the run was stopped before it wrote its plan, or its clean-up was stopped after
+  // the plan went. Nothing of a copy is in the data folder then, and nothing is aside.
+  const holdsNothing = async () => await kind(work) === 'dir' && (await fsp.readdir(work)).length === 0;
   // The plan a run left, or null when there is none or it cannot be read.
   const planLeft = () => { const p = files.readJson(planFile, null); return p && typeof p === 'object' && (!p.one || HEX.test(p.person)) ? p : null; };
 
@@ -184,6 +187,7 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
   async function undo() {
     if (uid === 0) refuse(ROOT);
     if (!(await kind(work))) return { said: 'There is nothing to undo: no restore was left unfinished.' };
+    if (await holdsNothing()) { await fsp.rm(work, { recursive: true, force: true }); return { said: 'There is nothing to undo: no restore was left unfinished.' }; }
     const plan = planLeft();
     if (!plan) {
       // The plan is written before anything is moved: a run without one moved nothing.
@@ -210,6 +214,7 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     if (one && (typeof person !== 'string' || !HEX.test(person))) refuse('Name the person by the 32 hex characters of their folder (users/<32 hex>, the start of the sha256 of their address), in small letters.');
     if (one && await kind(path.join(copy, 'users', person)) !== 'dir') refuse(`The nightly copy of ${day} has no folder of that person.`);
     if (await kind(dataDir) !== 'dir') refuse(`There is no data folder at ${dataDir}.`);
+    if (await holdsNothing()) await fsp.rm(work, { recursive: true, force: true });
     if (await kind(work)) { const left = planLeft(); refuse(left && left.stage === 'done' ? DONE(left.day) : UNFINISHED); }
     const src = one ? path.join(copy, 'users', person) : copy, skip = one ? personSkip : wholeSkip;
     const need = await sizeOf(src, skip) + minFree, has = free(dataDir);
@@ -242,9 +247,15 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     const passed = n.passed ? ` ${many(n.passed, 'link', 'links')} in the copy ${n.passed === 1 ? 'was' : 'were'} left out, as the nightly copy never makes one.` : '';
     const said = `Put back the nightly copy of ${day} for ${one ? 'one person' : 'everyone'}: ${many(n.folders, 'folder', 'folders')} and ${many(n.files, 'file', 'files')} (${mb(n.bytes)} MB) came from the copy, `
       + `and ${many(n.kept, 'file was', 'files were')} kept as ${n.kept === 1 ? 'it is' : 'they are'} now (${KEPT_WORDS}).${passed}`;
-    // A failure of this last clean-up leaves the restore as it is: it says so, and how what is left goes.
+    // A failure of this last clean-up leaves the restore as it is: it says so, and how what is left goes. When nothing of
+    // the run is left (only the last fsync of the data folder failed), there is nothing for undo to do.
     try { await clearDone(); }
-    catch (e) { refuse(`${said} But what the run left in ${work} could not all be taken away (${codeOf(e)}): run "node restore.js undo" (in the same docker run line) to take it away. The data folder stays as this restore made it.`); }
+    catch (e) {
+      let left = true;
+      try { left = await kind(work) !== null; } catch { /* a disk that refuses the look: say what holds when something is left */ }
+      if (!left) refuse(`${said} But the disk did not confirm that the data folder is written (${codeOf(e)}). Nothing of the run is left to take away: check the disk of the data folder before the API starts again.`);
+      refuse(`${said} But what the run left in ${work} could not all be taken away (${codeOf(e)}): run "node restore.js undo" (in the same docker run line) to take it away. The data folder stays as this restore made it.`);
+    }
     return { n, said };
   }
   return { restore, undo };
