@@ -40,6 +40,10 @@ func (k *Keys) Key(d Dialog, sym string) int { return k.f.key(d, sym) }
 // Reset forgets what was typed of the word.
 func (k *Keys) Reset() { k.f.reset() }
 
+// MouseOff says whether a click can only say No in this window now (Windows: while another program's window that lets
+// every click through lies over it): the window then says so under its buttons, and the keyboard allows as before.
+func (k *Keys) MouseOff(on bool) { k.f.mouseOff = on }
+
 // Draw draws a dialog: pressed is the button held down (-1: none), scroll the first row of the box shown, left the
 // seconds left (negative: no countdown), ready whether the buttons take input now.
 func Draw(d Dialog, k *Keys, pressed, scroll, left int, ready bool) (Drawn, error) {

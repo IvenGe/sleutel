@@ -291,15 +291,25 @@ Terms page once. A second start opens the Terms page of the client that runs, an
   - a window that runs as administrator, or whose process the client cannot read (Task Manager, an installer):
     `elevated`. Windows itself drops such input without a word; the client says so instead;
   - a window of the client's own, or one whose title starts with `Sleutel client:`: `own`;
-  - a console window, Windows Terminal, the Run dialog, the Start menu and Windows Search are terminals: typing there is
-    decided as a command too.
+  - a console window, Windows Terminal, the Run dialog, Task Manager's Create new task, the Start menu, Windows Search,
+    PowerToys Run, ConEmu (and Cmder) and Tabby are terminals: a click or typing there is decided as a command too.
+    File Explorer runs what is typed into its address bar: typing and keys there are decided as a command, a click
+    there is a click.
+  - and where Windows does not let the client hear the mouse and keyboard (its low-level hooks), it does not use them:
+    `no-input`, with `the client cannot hear when you use the mouse or keyboard yourself, so it does not use them`.
 - **The client's own windows**: the first-run window, the question before it installs itself, the questions and the
   confirmations, drawn by the client itself as on Linux, on the monitor the pointer is on, at the whole multiple of
   their size nearest to that monitor's scale and your text size (Settings › Accessibility › Text size). They have no
   button that another program could press with a message: a button acts only on your own press and release over it,
-  seen by the client's low-level hooks without the injected flag, not in the window's first second, and not while
-  another window covers it. Enter and Escape say No. They are kept out of screenshots and screen sharing
-  (`SetWindowDisplayAffinity`), and black in Sleutel's own anyway.
+  seen by the client's low-level hooks without the injected flag, on the window that is on top at that point (one
+  press never answers two of the client's windows), not in the window's first second, and not while another window
+  covers it (one of the client's own as well, as its tray hint). Where a window of another program that lets every
+  click through lies over it (the overlays of graphics drivers, game bars and recorders), a click can only say No and
+  the window says `Another program's window lies over this one, so a click here can only say No.`: Tab, the word and
+  space still allow. A button other than the default counts only while the window shows what the client drew there,
+  read back at the press; the window is painted anew every 200 ms. Enter and Escape say No. They are kept out of
+  screenshots and screen sharing (`SetWindowDisplayAffinity`, from Windows 10 2004; before, they and the frame are
+  black in captures, and the frame is hidden for the moment of each screenshot), and black in Sleutel's own anyway.
 - **While Sleutel acts**: a red frame round every monitor with the label `Sleutel is using this computer ·
   Ctrl+Alt+Shift+Esc stops it`, kept out of captures and letting every click through; the stop key
   Ctrl+Alt+Shift+Esc; and the take-over: a move, a click or a key of yours that no program sent stops the batch.
@@ -321,8 +331,9 @@ parts are tested with `go test ./...` (the layout of the client's windows over a
 texts, pictures and menu, the start's plan, the resources read back), the Windows files are checked with `GOOS=windows
 go vet ./...` and `GOOS=windows go vet -tags wintest ./...`, and `test/client/windows-release.test.js` reads the zips
 `clients/build.sh` makes. The runner has nobody at its keyboard: that your own press answers a question, and that your
-own move stops a batch, are tested over given hook events only (`internal/ui/win/gate_test.go`), and on a real PC by
-the checklist below.
+own move stops a batch, are tested over given hook events only (`internal/ui/win/gate_test.go`), and that one press
+answers one window, that an overlay leaves the mouse only No and that a drawing over a question is seen, over given
+windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the checklist below.
 
 **The owner's checklist on a real PC** (§8 P7):
 - SmartScreen and Smart App Control with an unsigned and a signed build; Defender with a fresh unsigned build, and the
@@ -339,6 +350,13 @@ the checklist below.
   while a UAC prompt shows.
 - The question window answered with the mouse, and with Tab, the word and space, and not by Enter; at 100, 150 and 200
   percent and with a larger text size, on a second monitor with another scale.
+- With the first-run tray hint open over a question, a click on the hint's button answers nothing in the question.
+  With an overlay on (the NVIDIA, AMD or Xbox Game Bar overlay, or a recorder's), the question says a click can only
+  say No, Allow once by the mouse does nothing, and Tab, the word and space allow.
+- Typing into File Explorer's address bar refused as `terminal` while Run commands is Off, and a click on a file in it
+  asked about as a click.
+- On Windows 10 1809 (LTSC 2019) or 1909, if one is at hand: the frame black in a capture by another program and not
+  in Sleutel's screenshots.
 - The frame on every monitor and not in a screenshot; the stop key during a batch; a move of the mouse during a batch
   stopping it (take-over); a click at the edges of a second monitor left of or above the main one landing where the
   screenshot shows.

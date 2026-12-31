@@ -318,3 +318,31 @@ func TestEveryWindowHasAWordOfItsOwn(t *testing.T) {
 		t.Errorf("20 words, %d different", len(seen))
 	}
 }
+
+// Where a click can only say No (Windows: another program's window that lets every click through lies over the
+// client's window), the window says so under its buttons, in the line the keyboard leaves empty, and the keys allow as
+// before.
+func TestTheWindowSaysWhenAClickCanOnlySayNo(t *testing.T) {
+	d := Dialog{Buttons: []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}, Default: 2}
+	k := NewKeys(d, "kxvqz")
+	if n := keysNote(d, k.f); n[1] != "" {
+		t.Fatalf("a window a click can answer: %q", n[1])
+	}
+	k.MouseOff(true)
+	n := keysNote(d, k.f)
+	if n[1] != MouseOffNote || !strings.Contains(n[0], "Tab to a button, type “kxvqz”") {
+		t.Errorf("a window only the keyboard can allow in says %q", n)
+	}
+	if l := len([]rune(MouseOffNote)); l > (winWidth-2*margin)/cell {
+		t.Errorf("the note is %d characters, wider than the window", l)
+	}
+	k.Key(d, "Tab")
+	if n := keysNote(d, k.f); n[1] != "Type the word to choose “Allow once”." {
+		t.Errorf("on Allow once: %q", n[1])
+	}
+	k.MouseOff(false)
+	k.Key(d, "ISO_Left_Tab")
+	if n := keysNote(d, k.f); n[1] != "" {
+		t.Errorf("the overlay went: %q", n[1])
+	}
+}

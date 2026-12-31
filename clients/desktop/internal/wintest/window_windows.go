@@ -52,6 +52,10 @@ const (
 	wsPopup       = 0x80000000
 	wsVisible     = 0x10000000
 	wsExTopmost   = 0x00000008
+	wsExLayered   = 0x00080000
+	wsExTransp    = 0x00000020
+	wsExToolWin   = 0x00000080
+	lwaAlpha      = 0x2
 )
 
 type wndClassEx struct {
@@ -128,6 +132,18 @@ func wndProc(hwnd, m, wParam, lParam uintptr) uintptr {
 // Open shows a test window of one colour (a COLORREF, 0x00BBGGRR) at r of the screen, until the test ends.
 func Open(t *testing.T, title string, r image.Rectangle, colour uint32) *Window {
 	t.Helper()
+	return open(t, title, r, colour, wsExTopmost)
+}
+
+// OpenOverlay shows a window as the overlays of graphics drivers, game bars and recorders are: topmost, half
+// transparent, and letting every click through to the window below it.
+func OpenOverlay(t *testing.T, title string, r image.Rectangle, colour uint32) *Window {
+	t.Helper()
+	return open(t, title, r, colour, wsExTopmost|wsExLayered|wsExTransp|wsExToolWin)
+}
+
+func open(t *testing.T, title string, r image.Rectangle, colour, ex uint32) *Window {
+	t.Helper()
 	w := &Window{Rect: r, done: make(chan struct{})}
 	made := make(chan error, 1)
 	go func() {
@@ -142,13 +158,16 @@ func Open(t *testing.T, title string, r image.Rectangle, colour uint32) *Window 
 		})
 		w.brush, _, _ = procCreateSolidBrush.Call(uintptr(colour))
 		tt, _ := windows.UTF16PtrFromString(title)
-		h, _, err := procCreateWindowExW.Call(wsExTopmost, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(tt)), wsPopup|wsVisible,
+		h, _, err := procCreateWindowExW.Call(uintptr(ex), uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(tt)), wsPopup|wsVisible,
 			uintptr(int32(r.Min.X)), uintptr(int32(r.Min.Y)), uintptr(r.Dx()), uintptr(r.Dy()), 0, 0, inst, 0)
 		if h == 0 {
 			made <- err
 			return
 		}
 		w.HWND = h
+		if ex&wsExLayered != 0 {
+			procSetLayeredWindowAttributes.Call(h, 0, 128, lwaAlpha)
+		}
 		wins.Store(h, w)
 		procInvalidateRect.Call(h, 0, 1)
 		made <- nil
@@ -170,9 +189,10 @@ func Open(t *testing.T, title string, r image.Rectangle, colour uint32) *Window 
 }
 
 var (
-	procInvalidateRect = user32.NewProc("InvalidateRect")
-	procGetClientRect  = user32.NewProc("GetClientRect")
-	procFillRect       = user32.NewProc("FillRect")
+	procSetLayeredWindowAttributes = user32.NewProc("SetLayeredWindowAttributes")
+	procInvalidateRect             = user32.NewProc("InvalidateRect")
+	procGetClientRect              = user32.NewProc("GetClientRect")
+	procFillRect                   = user32.NewProc("FillRect")
 )
 
 // Close closes the window and ends its thread.

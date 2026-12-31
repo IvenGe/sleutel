@@ -70,6 +70,14 @@ var (
 	procEnumDisplayMonitors         = user32.NewProc("EnumDisplayMonitors")
 	procFillRect                    = user32.NewProc("FillRect")
 	procDrawTextW                   = user32.NewProc("DrawTextW")
+	procWindowFromPoint             = user32.NewProc("WindowFromPoint")
+	procGetAncestor                 = user32.NewProc("GetAncestor")
+	procGetClientRect               = user32.NewProc("GetClientRect")
+	procGetDC                       = user32.NewProc("GetDC")
+	procReleaseDC                   = user32.NewProc("ReleaseDC")
+	procCreateCompatibleDC          = gdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC                    = gdi32.NewProc("DeleteDC")
+	procBitBlt                      = gdi32.NewProc("BitBlt")
 	procStretchDIBits               = gdi32.NewProc("StretchDIBits")
 	procCreateSolidBrush            = gdi32.NewProc("CreateSolidBrush")
 	procSetBkMode                   = gdi32.NewProc("SetBkMode")
@@ -111,6 +119,7 @@ const (
 	swpNoMove            = 0x0002
 	swpNoActivate        = 0x0010
 	gwHwndPrev           = 3
+	gaRoot               = 2
 	whKeyboardLL         = 13
 	whMouseLL            = 14
 	lwaAlpha             = 2
@@ -445,7 +454,8 @@ func (d *Display) queue(e Event) {
 	}
 }
 
-// heard takes one event of the hooks, on the thread of windows.
+// heard takes one event of the hooks, on the thread of windows. Every open window of the client's hears it; a press
+// of the mouse reaches only the window on top at its point (Over).
 func (d *Display) heard(e Event, now time.Time) {
 	if TakesOver(e) {
 		for ch := range d.watchers {
@@ -455,9 +465,25 @@ func (d *Display) heard(e Event, now time.Time) {
 			}
 		}
 	}
-	for _, dg := range d.dialogs {
-		dg.heard(e, now)
+	var top uintptr
+	if e.Mouse && len(d.dialogs) > 0 {
+		top = rootAt(e.X, e.Y)
 	}
+	for _, dg := range d.dialogs {
+		dg.heard(e, top, now)
+	}
+}
+
+// rootAt is the top-level window at a point of the screen, as Windows would send a click there: WindowFromPoint
+// passes over windows that let every click through, hidden and disabled ones, and its root is the window itself.
+func rootAt(x, y int) uintptr {
+	// A POINT goes by value, in one register: x in the low half, y in the high one.
+	h, _, _ := procWindowFromPoint.Call(uintptr(uint32(int32(x))) | uintptr(uint32(int32(y)))<<32)
+	if h == 0 {
+		return 0
+	}
+	r, _, _ := procGetAncestor.Call(h, gaRoot)
+	return r
 }
 
 // Watch starts hearing the person take over: person gets a value at the first key or button they press, the wheel they
@@ -595,21 +621,22 @@ func metric(i uintptr) int {
 
 // A dialog is one window of the client's own that asks.
 type dialog struct {
-	d       *Display
-	hwnd    uintptr
-	dl      x11.Dialog
-	keys    *x11.Keys
-	word    string
-	gate    *Gate
-	drawn   x11.Drawn
-	scroll  int
-	pressed int
-	scale   int
-	origin  image.Point // the top left of the picture on the screen
-	end     time.Time   // the question's time, for the countdown
-	result  chan int
-	ready   bool
-	bgra    []byte
+	d        *Display
+	hwnd     uintptr
+	dl       x11.Dialog
+	keys     *x11.Keys
+	word     string
+	gate     *Gate
+	drawn    x11.Drawn
+	scroll   int
+	pressed  int
+	scale    int
+	origin   image.Point // the top left of the picture on the screen
+	end      time.Time   // the question's time, for the countdown
+	result   chan int
+	ready    bool
+	overlaid bool // another program's window that lets every click through lies over this one
+	bgra     []byte
 }
 
 func (dg *dialog) left() int {
@@ -659,10 +686,10 @@ func (dg *dialog) at(x, y int) int {
 	return -1
 }
 
-// heard takes an event of the hooks for this window.
-func (dg *dialog) heard(e Event, now time.Time) {
+// heard takes an event of the hooks for this window; top is the window on top at a mouse event's point.
+func (dg *dialog) heard(e Event, top uintptr, now time.Time) {
 	if e.Mouse {
-		over := dg.at(e.X, e.Y)
+		over := Over(dg.hwnd, top, dg.at(e.X, e.Y))
 		pressed := dg.pressed
 		if e.Msg == wmLButtonDown {
 			pressed = -1
@@ -673,7 +700,9 @@ func (dg *dialog) heard(e Event, now time.Time) {
 			pressed = -1
 		}
 		if c := dg.gate.Mouse(e, over, now); c >= 0 {
-			dg.finish(c)
+			dg.pressed = -1
+			dg.choose(c, true, now)
+			return
 		}
 		if pressed != dg.pressed {
 			dg.pressed = pressed
@@ -686,46 +715,129 @@ func (dg *dialog) heard(e Event, now time.Time) {
 		c := dg.keys.Key(dg.dl, sym)
 		dg.draw(now)
 		if c >= 0 {
-			dg.finish(c)
+			dg.choose(c, false, now)
 		}
 	}
 }
 
-// covered says whether another program's window above this one in the order of windows overlaps it: the person may
-// then not see what they press, or see something else drawn over it. A window that lets every click through (the
-// overlays of graphics drivers, game bars and recorders lie over the whole screen so) or that DWM does not show is
-// not counted: it takes no press, and counting it would leave the person no way to answer.
-func (dg *dialog) covered() bool {
-	if !windows.IsWindowVisible(windows.HWND(dg.hwnd)) {
+// choose takes the person's choice of a button, by the mouse or by the keyboard, as it stands now. The default only
+// narrows and always counts. Another counts only while nothing covers the window, while no other program's window that
+// lets clicks through lies over it for a click (such a window may show anything over the buttons), and while the window
+// shows what the client drew (any program may draw on another's window); else the window takes no input for its first
+// second again, and the word starts again.
+func (dg *dialog) choose(c int, mouse bool, now time.Time) {
+	if c == dg.dl.Default {
+		dg.finish(c)
+		return
+	}
+	covered, overlaid := dg.coverage()
+	dg.setOverlaid(overlaid)
+	if !covered && MayChoose(c, dg.dl.Default, mouse && overlaid, dg.asDrawn()) {
+		dg.finish(c)
+		return
+	}
+	dg.gate.Visible(false, now)
+	dg.gate.Visible(!covered, now)
+	dg.keys.Reset()
+	dg.draw(now)
+}
+
+// setOverlaid notes whether another program's click-through window lies over this one, and the window says what that
+// means for a click (x11.MouseOffNote).
+func (dg *dialog) setOverlaid(on bool) bool {
+	if on == dg.overlaid {
+		return false
+	}
+	dg.overlaid = on
+	dg.keys.MouseOff(on)
+	return true
+}
+
+// asDrawn says whether the window shows what the client painted there: its client area read back (GetDC on the window
+// itself, which DWM keeps whole whatever lies over it) against the picture, as far as the client area shows it (a
+// window larger than its monitor's work area is cut there). Where Windows gives nothing to compare, the window cannot
+// be told apart and the choice stands: the hooks have heard the person's own press, and the window was not covered.
+func (dg *dialog) asDrawn() bool {
+	img := dg.drawn.Img
+	if img == nil || len(dg.bgra) == 0 {
+		return false
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	var rc windows.Rect
+	procGetClientRect.Call(dg.hwnd, uintptr(unsafe.Pointer(&rc)))
+	if cw, ch := int(rc.Right-rc.Left)/dg.scale, int(rc.Bottom-rc.Top)/dg.scale; cw > 0 && ch > 0 && (cw < w || ch < h) {
+		// Only the part of the picture the client area holds: its rows cut to the width that shows.
+		vw, vh := min(w, cw), min(h, ch)
+		part := make([]byte, vw*vh*4)
+		for y := 0; y < vh; y++ {
+			copy(part[y*vw*4:(y+1)*vw*4], dg.bgra[y*w*4:])
+		}
+		return dg.readsAs(part, vw, vh)
+	}
+	return dg.readsAs(dg.bgra, w, h)
+}
+
+// readsAs reads back the top left w×h of the picture's place at the window's scale and compares it with bgra.
+func (dg *dialog) readsAs(bgra []byte, w, h int) bool {
+	W, H := w*dg.scale, h*dg.scale
+	hdc, _, _ := procGetDC.Call(dg.hwnd)
+	if hdc == 0 {
 		return true
 	}
-	own := rectOf(dg.hwnd)
+	defer procReleaseDC.Call(dg.hwnd, hdc)
+	mem, _, _ := procCreateCompatibleDC.Call(hdc)
+	if mem == 0 {
+		return true
+	}
+	defer procDeleteDC.Call(mem)
+	bi := bitmapInfo{width: int32(W), height: -int32(H), planes: 1, bitCount: 32}
+	bi.size = uint32(unsafe.Sizeof(bi))
+	var bits unsafe.Pointer
+	bmp, _, _ := procCreateDIBSection.Call(mem, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == nil {
+		return true
+	}
+	defer deleteObject(bmp)
+	old, _, _ := procSelectObject.Call(mem, bmp)
+	defer procSelectObject.Call(mem, old)
+	if ok, _, _ := procBitBlt.Call(mem, 0, 0, uintptr(W), uintptr(H), hdc, 0, 0, srcCopy); ok == 0 {
+		return true
+	}
+	same, readable := ShowsAsDrawn(unsafe.Slice((*byte)(bits), W*H*4), W*4, bgra, w, h, dg.scale)
+	return same || !readable
+}
+
+// coverage reads the windows above this one in the order of windows (Coverage decides): whether one covers it, so
+// that the person may not see what they press (another program's, or another window of the client's, such as its tray
+// hint), and whether another program's window that lets every click through lies over it. A window that does not
+// show, or that DWM cloaks, is none. A window of the client's that does not show counts as covered.
+func (dg *dialog) coverage() (covered, overlaid bool) {
+	if !windows.IsWindowVisible(windows.HWND(dg.hwnd)) {
+		return true, false
+	}
+	var above []Above
 	for h, _, _ := procGetWindow.Call(dg.hwnd, gwHwndPrev); h != 0; h, _, _ = procGetWindow.Call(h, gwHwndPrev) {
-		if !windows.IsWindowVisible(windows.HWND(h)) {
-			continue
-		}
-		ex, _, _ := procGetWindowLongW.Call(h, uintptr(gwlExStyle))
-		if ex&wsExLayered != 0 && ex&wsExTransparent != 0 {
+		a := Above{Shows: windows.IsWindowVisible(windows.HWND(h))}
+		if !a.Shows {
 			continue
 		}
 		var cloaked uint32
 		if windows.DwmGetWindowAttribute(windows.HWND(h), 14, unsafe.Pointer(&cloaked), 4) == nil && cloaked != 0 { // DWMWA_CLOAKED
 			continue
 		}
-		var pid uint32
-		windows.GetWindowThreadProcessId(windows.HWND(h), &pid)
-		if pid == dg.d.self {
-			continue
-		}
-		if rectOf(h).Overlaps(own) {
-			return true
-		}
+		ex, _, _ := procGetWindowLongW.Call(h, uintptr(gwlExStyle))
+		a.ExStyle = uint32(ex)
+		windows.GetWindowThreadProcessId(windows.HWND(h), &a.PID)
+		a.Frame = a.PID == dg.d.self && dg.d.frame != nil && dg.d.frame.has(h)
+		a.Rect = rectOf(h)
+		above = append(above, a)
 	}
-	return false
+	return Coverage(rectOf(dg.hwnd), dg.d.self, above)
 }
 
-// look reads where the window is and whether it is covered; a window that moved or was covered takes no input for its
-// first second again.
+// look reads where the window is and what lies over it; a window that moved or was covered takes no input for its
+// first second again. It paints the window anew each time (every 200 ms), so that what another program drew on it does
+// not stay there.
 func (dg *dialog) look(now time.Time) {
 	var p struct{ x, y int32 }
 	procClientToScreen.Call(dg.hwnd, uintptr(unsafe.Pointer(&p)))
@@ -733,10 +845,13 @@ func (dg *dialog) look(now time.Time) {
 		dg.origin = o
 		dg.gate.Visible(false, now)
 	}
-	dg.gate.Visible(!dg.covered(), now)
-	if dg.gate.ready(now) != dg.ready || !dg.end.IsZero() {
+	covered, overlaid := dg.coverage()
+	dg.gate.Visible(!covered, now)
+	if dg.setOverlaid(overlaid) || dg.gate.ready(now) != dg.ready || !dg.end.IsZero() {
 		dg.draw(now)
+		return
 	}
+	procInvalidateRect.Call(dg.hwnd, 0, 0)
 }
 
 // proc handles a message of this window; false leaves it to Windows.
@@ -850,10 +965,15 @@ func (d *Display) open(dg *dialog, title string) error {
 }
 
 // excludeFromCapture keeps a window out of every capture (Windows 10 2004 and later), else black in captures; it says
-// whether the window is out of them.
+// whether the window is out of them. Before 2004 the call for WDA_EXCLUDEFROMCAPTURE succeeds and acts as WDA_MONITOR
+// (ExcludesFromCapture), so the build decides: there the window is set to WDA_MONITOR and said to be in captures, black,
+// and the frame is hidden for the moment of each screenshot.
 func excludeFromCapture(hwnd uintptr) bool {
-	if r, _, _ := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapure); r != 0 {
-		return true
+	build := windows.RtlGetVersion().BuildNumber
+	if ExcludesFromCapture(build, true) {
+		if r, _, _ := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapure); ExcludesFromCapture(build, r != 0) {
+			return true
+		}
 	}
 	procSetWindowDisplayAffinity.Call(hwnd, wdaMonitor)
 	return false
