@@ -35,9 +35,11 @@ function screens(mine) {
   const used = mine.filter(usedScreen).length, stopped = mine.filter(x => x.stopped).length, notDone = mine.length - used - stopped;
   const rest = `${used && stopped ? `, ${plural(stopped, 'action')} stopped` : ''}${notDone ? `, ${plural(notDone, 'action')} not done` : ''}`;
   if (used) return `used ${on} ${used === 1 ? 'once' : `${used} times`}${rest}`;
-  // None used: a batch the person skipped at the page's question (sandbox/tool.js marks its first step skipped) says so,
-  // for every action of it; one whose answer was lost on its way back (its steps are stopped and lost) may have been done.
-  if (!stopped && mine.some(x => x.skipped)) return `skipped ${plural(mine.length, 'action')} on ${on}`;
+  // None used: a batch the person skipped at the page's question (sandbox/tool.js marks each of its steps skipped) says
+  // so, for the actions skipped; the others (the device refused them, a batch before failed) are not done, never counted
+  // as the person's skip. One whose answer was lost on its way back (its steps are stopped and lost) may have been done.
+  const skipped = mine.filter(x => x.skipped).length;
+  if (!stopped && skipped) return `skipped ${plural(skipped, 'action')} on ${on}${mine.length > skipped ? `, ${plural(mine.length - skipped, 'action')} not done` : ''}`;
   if (stopped && mine.every(x => !x.stopped || x.lost)) return `may have used ${on}${rest}`;
   return stopped ? `stopped on ${on}${rest}` : `could not use ${on}`;
 }

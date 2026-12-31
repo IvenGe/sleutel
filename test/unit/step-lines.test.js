@@ -387,11 +387,20 @@ test('steps the reply ended while they waited say in the line above them that th
 test('a skipped batch says Skipped, a lost one says it may have used the screen', async () => {
   const { summary } = await load();
   const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', label: 'Clicked on “Laptop”', done: true, ...more });
-  const skipped = [screen({ skipped: true, label: 'Skipped on “Laptop”', error: 'You chose not to do these actions' }), screen({ label: 'Not done on “Laptop”', error: 'An earlier action of this turn did not go through' })];
+  // Every step of a skipped batch is marked skipped (sandbox/tool.js), and the line counts those.
+  const skip = () => screen({ skipped: true, label: 'Skipped on “Laptop”', error: 'You chose not to do these actions' });
+  const skipped = [skip(), skip()];
   assert.strictEqual(summary(skipped), 'Skipped 2 actions on the screen of “Laptop”');
-  assert.strictEqual(summary([screen({ skipped: true, label: 'Skipped on “Laptop”', error: 'You chose not to do these actions' })]), 'Skipped 1 action on the screen of “Laptop”');
+  assert.strictEqual(summary([skip()]), 'Skipped 1 action on the screen of “Laptop”');
   assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), ...skipped]), 'Ran 1 command and skipped 2 actions on the screen of “Laptop”');
   assert.strictEqual(summary([think(), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, thought it through');
+  // What the device or the network did is no skip of the person's: a batch that failed (the device was offline) or that
+  // the device refused before the skipped one counts as not done, and so does the rest of a batch an older page marked
+  // skipped only at its first step.
+  const notDone = more => screen({ label: 'Not done on “Laptop”', error: 'Not done', ...more });
+  assert.strictEqual(summary([notDone(), notDone(), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, 2 actions not done');
+  assert.strictEqual(summary([notDone({ label: 'Not allowed on “Laptop”', error: 'You did not allow it on the device' }), ...skipped]), 'Skipped 2 actions on the screen of “Laptop”, 1 action not done');
+  assert.strictEqual(summary([skip(), notDone({ error: 'An earlier action of this turn did not go through' })]), 'Skipped 1 action on the screen of “Laptop”, 1 action not done');
   // A batch whose answer was lost on its way back: every step is stopped and lost.
   const lost = more => screen({ label: 'Answer lost from “Laptop”', error: 'Sleutel lost the answer of the device, so these actions may have been done', stopped: true, lost: true, ...more });
   assert.strictEqual(summary([lost(), lost()]), 'May have used the screen of “Laptop”');

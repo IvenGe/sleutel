@@ -1293,8 +1293,11 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     first.ask = why;
     const answer = await answerOf(chat, first, signal, queue);
     if (answer === 'all') { allow(msg, key); allow(msg, key + ACTS); }
+    // Skip: every action of the batch is the person's skip, as its row and the line above the steps say; the model hears
+    // it once, at the first, and for the others what the toolset's rule says of the actions after one that failed.
     if (answer === 'skip') {
-      first.skipped = true;
+      for (const k of send) sts[k].skipped = true;
+      for (const k of send.slice(1)) end(k, { label: `Skipped on “${named}”`, line: 'You chose not to do these actions', error: true, text: toolset ? LATER.toolset : LATER.screen });
       return all({ label: `Skipped on “${named}”`, line: 'You chose not to do these actions', error: true,
         text: `The user looked at ${send.length > 1 ? 'these actions' : 'this action'} on “${called}” and chose not to do ${send.length > 1 ? 'them' : 'it'}. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.` });
     }

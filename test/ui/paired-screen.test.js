@@ -467,8 +467,9 @@ test('the page asks on top: Before every command and action asks once for the ac
   assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]), [
     ['The user looked at these actions on “Laptop” and chose not to do them. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.', true],
     [LATER, true]]);
-  assert.deepEqual(await stepRows(), [{ label: 'Skipped on “Laptop”', sub: 'at 10, 20' }, { label: 'Not done on “Laptop”', sub: '2 characters' }]);
-  // The line above the steps says what the person chose, as the rows do (IMPROVE1 note 5).
+  // Every action of the batch says it was skipped, and so does the line above the steps (IMPROVE1 note 5).
+  assert.deepEqual(await stepRows(), [{ label: 'Skipped on “Laptop”', sub: 'at 10, 20' }, { label: 'Skipped on “Laptop”', sub: '2 characters' }]);
+  assert.deepEqual(await reply().locator('.step.is-screen .cmd-exit').allTextContents(), ['You chose not to do these actions', 'You chose not to do these actions']);
   assert.equal(await headLine(), 'Skipped 2 actions on the screen of “Laptop”');
   // Run all in this reply: the next turn's actions go without a question.
   rounds([{ tools: [member('left_click', { coordinate: [10, 20] })] }, { tools: [member('screenshot')] }, { text: 'Done.' }]);
