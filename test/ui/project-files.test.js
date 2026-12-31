@@ -88,3 +88,60 @@ test('a project file the server has no room for in what it keeps for one person 
   assert.deepEqual((await filesMenu('p-quota')).lines.map(([, sub]) => /only on this device/.test(sub)), [true, true]);
   await page.keyboard.press('Escape');
 });
+
+// A file removed from a project (+ › Project files › the file › Remove) while the server could not be reached: the page
+// says so, keeps a note of it in this browser (LSK('kbGone'), as for the files of a deleted project), and sends the delete
+// again after a round of sync that ended well, also after a reload, until the server has it. Seen failing before
+// IMPROVE2: the toast said 'File removed', the delete was never asked again, and the text stayed on the server.
+const notes = () => page.evaluate(() => Object.keys(localStorage).filter(k => /(^|\.)kbGone$/.test(k)).flatMap(k => JSON.parse(localStorage.getItem(k) || '[]')).map(n => n.id));
+test('a project file removed while the server cannot be reached says so, and is removed there once it can be', async () => {
+  const id = (await add('legal', 'Legal', [{ name: 'lease.txt', text: 'The rent of the flat at Example Street 1 is 900 a month.' }]))['lease.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  let deletes = 0;
+  await page.route(KB, r => { if (r.request().method() === 'DELETE') { deletes++; return r.abort('internetdisconnected'); } return r.fallback(); });
+  await remove('legal', 'lease.txt');
+  await toastIs(/lease\.txt|File removed/);
+  assert.equal(await toastText(), '“lease.txt” was removed here. Sleutel removes it from the server too once it can reach it.');
+  assert.equal(deletes, 1);
+  assert.deepEqual(await notes(), [id], 'noted in this browser');
+  assert.equal((await filesMenu('legal')).lines.length, 0, 'the project no longer lists it'); await page.keyboard.press('Escape');
+  assert.ok((await serverIds()).includes(id), 'still on the server for now');
+  await page.unroute(KB);
+  await roundOk();
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+  assert.equal(await serverHas(id), 404);
+  await until(async () => (await notes()).length === 0, 'the note gone once the server has the delete');
+});
+
+test('the same with a reload before the server can be reached again', async () => {
+  const id = (await add('legal', 'Legal', [{ name: 'deed.txt', text: 'The deed of the house at Example Street 1.' }]))['deed.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  await page.route(KB, r => (r.request().method() === 'DELETE' ? r.abort('internetdisconnected') : r.fallback()));
+  await remove('legal', 'deed.txt');
+  await toastIs(/deed\.txt|File removed/);
+  assert.equal(await toastText(), '“deed.txt” was removed here. Sleutel removes it from the server too once it can reach it.');
+  await ui.reload();
+  await roundOk();                                                       // the delete is asked again, and cannot go yet
+  assert.deepEqual(await notes(), [id], 'the note stays while the server has not answered');
+  assert.ok((await serverIds()).includes(id));
+  await page.unroute(KB);
+  await roundOk();
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+  assert.equal(await serverHas(id), 404);
+  await until(async () => (await notes()).length === 0, 'the note gone');
+});
+
+test('a project file removed while the server can be reached is removed there at once, and the page says File removed', async () => {
+  const id = (await add('legal', 'Legal', [{ name: 'will.txt', text: 'The last will, a draft.' }]))['will.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  await remove('legal', 'will.txt');
+  await toastIs(/^File removed$/);
+  assert.equal(await serverHas(id), 404);
+  assert.ok(!(await serverIds()).includes(id));
+  assert.deepEqual(await notes(), []);
+});
+
+
+test('the page logged no errors', () => {
+  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of 507 \(Insufficient Storage\))$/.test(e)), []);
+});

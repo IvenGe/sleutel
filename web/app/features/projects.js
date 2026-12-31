@@ -5,12 +5,10 @@ import { app, holdChat } from '../core/app.js';
 import { current } from '../core/chats.js';
 import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { on } from '../core/events.js';
-import { LSK } from '../core/storage.js';
-import { afterRound, toast, undoable, UNDO_MOST } from '../ui/toast.js';
+import { afterRound, toast, undoable } from '../ui/toast.js';
 import { renderAll } from '../ui/navigation.js';
 import { menuOnRow } from '../ui/sidebar.js';
-import { kbForget, openKnowledge } from './kb.js';
+import { kbForget, kbNote, kbUnnote, openKnowledge } from './kb.js';
 import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
@@ -62,7 +60,8 @@ export function editProject(pr, then) {
 // names the privacy mask found in it. Undo puts it back in its place, with its chats in it again (one put in another
 // project meanwhile stays there). From the list at the side the focus goes to the project that took its place, or the one
 // before, or New project, and after Undo back to its row. Its files are noted in this browser at the delete (kbNote,
-// below), so that a page that goes while Undo shows, or as the delete is made, still has them deleted on the server.
+// features/kb.js), so that a page that goes while Undo shows, or as the delete is made, still has them deleted on the
+// server, and they stay noted until the server has their delete.
 // What it takes along is decided after the round that the delete asks for (with an account; at once when the page goes
 // or Sleutel locks): when the project is back here then (another device changed it meanwhile, and the merge of the
 // projects kept that change over a delete the server never got, also when this page had not pulled that change before),
@@ -113,38 +112,6 @@ function deleteProject(pr) {
   }
   return true;
 }
-// The files of a deleted project, noted in this browser (LSK('kbGone'): [{id, at, made}]) from the delete on: the delete
-// of a file on the server that kbForget asks for when the delete is made can be lost with the page (a reload often drops
-// what is asked as the page goes), and a page that stopped while Undo showed (a crash) asked for none. Once a round of
-// sync ended well (the projects as the server has them are here), a noted file that no project lists is deleted, here
-// and on the server, when its delete was made, or when its Undo would long be over (a younger one may be the Undo of
-// another tab of this browser, still showing); without an account at the start, and once unlocked. A noted file that a
-// project lists again (the projects of another device brought it back) only loses its note. A file deleted twice on the
-// server is no harm: the server answers the same.
-const KB_GONE = LSK('kbGone'), KB_OVER = UNDO_MOST + 60000;
-function kbNotes() {
-  try { const v = JSON.parse(localStorage.getItem(KB_GONE) || '[]'); return Array.isArray(v) ? v.filter(n => n && typeof n.id === 'string') : []; }
-  catch { return []; }
-}
-function kbKeepNotes(list) { try { if (list.length) localStorage.setItem(KB_GONE, JSON.stringify(list)); else localStorage.removeItem(KB_GONE); } catch {} }
-function kbNote(ids, made) {
-  if (!ids.length) return;
-  const set = new Set(ids), now = Date.now();
-  kbKeepNotes([...kbNotes().filter(n => !set.has(n.id)), ...ids.map(id => ({ id, at: now, made }))]);
-}
-function kbUnnote(ids) { if (ids.length) { const set = new Set(ids); kbKeepNotes(kbNotes().filter(n => !set.has(n.id))); } }
-function kbSweep() {
-  const notes = kbNotes();
-  if (!notes.length || SYNC.paused()) return;
-  const listed = new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id))), over = Date.now() - KB_OVER;
-  const due = n => !listed.has(n.id) && (n.made || !(n.at > over));
-  notes.filter(due).forEach(n => kbForget(n.id));
-  // Written only when it changed: another tab of this browser may be writing its own notes meanwhile.
-  const keep = notes.filter(n => !listed.has(n.id) && !due(n));
-  if (keep.length !== notes.length) kbKeepNotes(keep);
-}
-on('sync-state-changed', s => { if (s === 'ok') kbSweep(); });
-if (!SYNC.account()) { on('unlocked', kbSweep); setTimeout(kbSweep); }
 // The control of a row in the list at the side, by its data-key (the list is drawn anew for every change).
 const keyed = key => (key ? [...$('chatList').querySelectorAll('[data-key]')].find(n => n.dataset.key === key) || null : null);
 // When the focus is on the row of this project in the list at the side (its name, or its ⋯): its key, and the key of the

@@ -1,7 +1,7 @@
 // Project files: the knowledge base of a project, searched for what fits the question.
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
-import { ACCT, kbBase } from '../core/storage.js';
+import { ACCT, kbBase, LSK } from '../core/storage.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { emit, on } from '../core/events.js';
@@ -10,7 +10,7 @@ import { forgetFiles } from '../core/account.js';
 import { plainText, projectById } from '../core/chats.js';
 import { saveProjects } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
-import { confirmDialog, toast } from '../ui/toast.js';
+import { confirmDialog, toast, UNDO_MOST } from '../ui/toast.js';
 import { heldPick, openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
 import { extOf, officeText, readAs } from '../ui/attachments.js';
@@ -277,7 +277,59 @@ async function againUp() {
 }
 on('relocked', key => { relocking = kbOpenAgain(key).catch(() => {}); });
 on('encryption-off-elsewhere', kbOpenAgain);
-export function kbForget(id) { KBDB.del(id); kbIndex.delete(id); if (SYNC.on()) SYNC.api('DELETE', '/kb/' + id, {}).catch(() => {}); }
+// A file that goes (removed from its project, or with a deleted project): here at once, and on the server. While sync is
+// on, it is noted in this browser (below) before its delete is sent: an answer 2xx or 404 takes the note off, and so does
+// any other refusal of the server (4xx: sending it again would not help); no answer, a session that ended, a lock that
+// holds the request and an error of the server (5xx) keep it, so that the sweep sends it again after the next round of
+// sync that ended well, also after a reload. Gives true when the server answered 2xx or 404, or sync is off; else false.
+export async function kbForget(id) {
+  KBDB.del(id); kbIndex.delete(id);
+  if (!SYNC.on()) { kbUnnote([id]); return true; }
+  kbNote([id], true);
+  try { await SYNC.api('DELETE', '/kb/' + id, {}); kbUnnote([id]); return true; }
+  catch (e) {
+    const status = e && !e.paused && !e.auth && Number.isFinite(e.status) ? e.status : null;
+    if (status === 404) { kbUnnote([id]); return true; }
+    if (status >= 400 && status < 500) kbUnnote([id]);
+    return false;
+  }
+}
+// The files that went, noted in this browser (LSK('kbGone'): [{id, at, made}]) until the server has their delete: one
+// removed from its project (made), and the files of a deleted project from the delete on (features/projects.js: made
+// once the delete is made). The delete kbForget asks for can be lost with the page (a reload often drops what is asked as
+// the page goes), the server may not be reachable then, and a page that stopped while Undo showed (a crash) asked for
+// none. Once a round of sync ended well (the projects as the server has them are here), a noted file that no project
+// lists is deleted, here and on the server, when its delete was made, or when its Undo would long be over (a younger one
+// may be the Undo of another tab of this browser, still showing); without an account at the start, and once unlocked. A
+// noted file that a project lists again (the projects of another device brought it back) only loses its note. A file
+// deleted twice on the server is no harm: the server answers the same.
+const KB_GONE = LSK('kbGone'), KB_OVER = UNDO_MOST + 60000;
+function kbNotes() {
+  try { const v = JSON.parse(localStorage.getItem(KB_GONE) || '[]'); return Array.isArray(v) ? v.filter(n => n && typeof n.id === 'string') : []; }
+  catch { return []; }
+}
+function kbKeepNotes(list) { try { if (list.length) localStorage.setItem(KB_GONE, JSON.stringify(list)); else localStorage.removeItem(KB_GONE); } catch {} }
+export function kbNote(ids, made) {
+  if (!ids.length) return;
+  const set = new Set(ids), now = Date.now();
+  kbKeepNotes([...kbNotes().filter(n => !set.has(n.id)), ...ids.map(id => ({ id, at: now, made }))]);
+}
+// Written only when it changes: another tab of this browser may be writing its own notes meanwhile.
+export function kbUnnote(ids) {
+  if (!ids.length) return;
+  const set = new Set(ids), notes = kbNotes(), keep = notes.filter(n => !set.has(n.id));
+  if (keep.length !== notes.length) kbKeepNotes(keep);
+}
+function kbSweep() {
+  const notes = kbNotes();
+  if (!notes.length || SYNC.paused()) return;
+  const listed = listedIds(), over = Date.now() - KB_OVER;
+  kbUnnote(notes.filter(n => listed.has(n.id)).map(n => n.id));
+  // kbForget keeps the note of each until the server has its delete.
+  notes.filter(n => !listed.has(n.id) && (n.made || !(n.at > over))).forEach(n => kbForget(n.id));
+}
+on('sync-state-changed', s => { if (s === 'ok') kbSweep(); });
+if (!SYNC.account()) { on('unlocked', kbSweep); setTimeout(kbSweep); }
 async function fileText(f) {
   const ext = extOf(f.name || '');
   if (ext === 'pdf' || f.type === 'application/pdf') { const url = await readAs(f, 'readAsDataURL'); return pdfText({ type: 'document', fileName: f.name, source: { type: 'base64', media_type: 'application/pdf', data: url.split(',')[1] } }); }
@@ -350,7 +402,12 @@ export async function openKnowledge(pr, anchor) {
     ...(anchor ? [] : [{ label: 'Back', icon: I.back, run: openPlusMenu, back: true }]),
     { heading: list.length ? `Files in ${pr.name}` : `No files in ${pr.name} yet` },
     ...list.map((d, i) => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters · ${marks[i] ? 'only on this device · ' : ''}tap to remove`, icon: I.doc,
-      run: async () => { if (await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove')) { pr.kb = pr.kb.filter(x => x.id !== d.id); kbForget(d.id); saveProjects(); renderAll(); toast('File removed'); } } })),
+      run: async () => {
+        if (!(await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove'))) return;
+        pr.kb = pr.kb.filter(x => x.id !== d.id); const gone = kbForget(d.id); saveProjects(); renderAll();
+        // A delete the server did not get yet is sent again once it can be (kbForget): the page says so.
+        toast((await gone) ? 'File removed' : `“${d.name}” was removed here. Sleutel removes it from the server too once it can reach it.`);
+      } })),
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
   ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.', from, ...(anchor ? {} : { back: openPlusMenu }) });
 }
