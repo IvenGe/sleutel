@@ -9,6 +9,7 @@ package win
 import (
 	"errors"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -47,11 +48,7 @@ const (
 	notifyVersion4   = 4
 	niifNone         = 0
 	wmTray           = wmApp + 2
-	wmContextMenu    = 0x007b
-	wmLButtonUpMsg   = 0x0202
 	wmNull           = 0x0000
-	ninSelect        = 0x0400
-	ninKeySelect     = 0x0401
 	mfString         = 0x0000
 	mfPopup          = 0x0010
 	tpmReturnCmd     = 0x0100
@@ -96,10 +93,11 @@ type Tray struct {
 	activate func()
 
 	// Read and written on the thread of windows only.
-	icons map[ui.TrayState]uintptr
-	state ui.TrayState
-	tip   string
-	added bool
+	icons  map[ui.TrayState]uintptr
+	state  ui.TrayState
+	tip    string
+	added  bool
+	opened Activations // one Terms page for each click or Enter
 
 	mu sync.Mutex
 }
@@ -255,13 +253,18 @@ func (t *Tray) remove() {
 	}
 }
 
-// event takes the icon's callback (NOTIFYICON_VERSION_4: the event in the low word of lParam), on the thread of windows.
+// event takes the icon's callback (NOTIFYICON_VERSION_4: the event in the low word of lParam), on the thread of windows
+// (TrayActionOf decides; a left click comes as WM_LBUTTONUP and NIN_SELECT, and only the second opens the Terms page).
 func (t *Tray) event(lParam uintptr) {
-	switch uint32(lParam & 0xffff) {
-	case wmContextMenu:
+	t.eventAt(uint32(lParam&0xffff), time.Now())
+}
+
+func (t *Tray) eventAt(code uint32, now time.Time) {
+	switch TrayActionOf(code) {
+	case TrayMenu:
 		t.popup()
-	case ninSelect, ninKeySelect, wmLButtonUpMsg:
-		if t.activate != nil {
+	case TrayActivate:
+		if t.activate != nil && t.opened.Take(now) {
 			go t.activate()
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"sleutel/client/internal/ui"
@@ -135,5 +136,45 @@ func TestTheTrayMenuIsNumberedForWindowsAndEachNumberDoesItsItem(t *testing.T) {
 	}
 	if acts[0] != nil || acts[999] != nil {
 		t.Error("a number of no item does something (0 is TrackPopupMenu's: nothing chosen)")
+	}
+}
+
+func TestOneClickOrOneEnterOnTheTrayIconOpensTheTermsPageOnce(t *testing.T) {
+	// NOTIFYICON_VERSION_4 sends a left click as WM_LBUTTONUP and then NIN_SELECT, both to the icon's message.
+	cases := []struct {
+		name  string
+		code  uint32
+		wants TrayAction
+	}{
+		{"NIN_SELECT", 0x0400, TrayActivate},
+		{"NIN_KEYSELECT", 0x0401, TrayActivate},
+		{"WM_CONTEXTMENU", 0x007b, TrayMenu},
+		{"WM_LBUTTONUP", 0x0202, TrayNothing},
+		{"WM_LBUTTONDOWN", 0x0201, TrayNothing},
+		{"WM_MOUSEMOVE", 0x0200, TrayNothing},
+		{"WM_RBUTTONUP", 0x0205, TrayNothing},
+	}
+	for _, c := range cases {
+		if got := TrayActionOf(c.code); got != c.wants {
+			t.Errorf("%s: %v, want %v", c.name, got, c.wants)
+		}
+	}
+	// A left click as Windows sends it, and Enter, which may come as NIN_KEYSELECT twice: one Terms page each.
+	t0 := time.Unix(1000, 0)
+	var a Activations
+	opened := 0
+	for i, code := range []uint32{0x0202, 0x0400} {
+		if TrayActionOf(code) == TrayActivate && a.Take(t0.Add(time.Duration(i)*time.Millisecond)) {
+			opened++
+		}
+	}
+	if opened != 1 {
+		t.Errorf("one click opened the Terms page %d times", opened)
+	}
+	if a.Take(t0.Add(100 * time.Millisecond)) {
+		t.Error("a second NIN_KEYSELECT of the same Enter opened it again")
+	}
+	if !a.Take(t0.Add(2 * time.Second)) {
+		t.Error("a click two seconds later opens it again")
 	}
 }

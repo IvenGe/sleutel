@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"sleutel/client/internal/app"
@@ -129,4 +130,44 @@ func MenuOf(items []ui.MenuItem) ([]MenuEntry, map[uint32]func()) {
 		return out
 	}
 	return walk(items), acts
+}
+
+// A TrayAction is what one notification of the tray icon does.
+type TrayAction int
+
+const (
+	TrayNothing  TrayAction = iota
+	TrayActivate            // the Terms page opens
+	TrayMenu                // the menu shows
+)
+
+func (a TrayAction) String() string { return [...]string{"nothing", "activate", "menu"}[a] }
+
+// TrayActionOf is what a notification of the icon does (NOTIFYICON_VERSION_4: its code in the low word of lParam). A
+// left click comes as WM_LBUTTONUP and then NIN_SELECT, Enter as NIN_KEYSELECT: only NIN_SELECT and NIN_KEYSELECT
+// open the Terms page, so that one click opens it once; a right click, or the menu key, is WM_CONTEXTMENU.
+func TrayActionOf(code uint32) TrayAction {
+	switch code {
+	case 0x0400, 0x0401: // NIN_SELECT, NIN_KEYSELECT
+		return TrayActivate
+	case 0x007b: // WM_CONTEXTMENU
+		return TrayMenu
+	}
+	return TrayNothing
+}
+
+// Activations lets one opening of the Terms page through for each press: Windows may send NIN_KEYSELECT twice for
+// one Enter, and each opening makes a one-use address and a browser tab.
+type Activations struct{ last time.Time }
+
+// ActivationGap is how long after one opening another is taken for the same press.
+const ActivationGap = 500 * time.Millisecond
+
+// Take says whether an activation at now opens the Terms page.
+func (a *Activations) Take(now time.Time) bool {
+	if !a.last.IsZero() && now.Sub(a.last) >= 0 && now.Sub(a.last) < ActivationGap {
+		return false
+	}
+	a.last = now
+	return true
 }

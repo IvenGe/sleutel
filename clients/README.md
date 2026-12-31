@@ -257,8 +257,8 @@ you sign in.` with **Install** and **Run once without installing**.
 idle, amber while asking or while programs are left running, red while acting) with the client's line as its tooltip
 and the same menu (**Stop and pause** or **Resume…**, **What Sleutel did**, **Terms…**, **Unpair…**, **Unpair and
 remove…**, **Quit**, and **End them** while programs are left running); notifications as Windows notifications; the
-question and confirmation windows; the frame and the stop key. A left click on the icon opens the Terms page. A second
-start opens the Terms page of the client that runs, and ends.
+question and confirmation windows; the frame and the stop key. A left click on the icon, or Enter on it, opens the
+Terms page once. A second start opens the Terms page of the client that runs, and ends.
 
 - **The start check**: `sleutel-client.exe` refuses to start with an elevated token, or with a token it cannot read
   whole, with the text `Sleutel client does not run as administrator (or root), because every command it runs would
