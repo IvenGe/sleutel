@@ -151,7 +151,11 @@ taken:
 - the whole screen (on X11 the root window, every display on it), with every window of a blanked app (by its app name:
   `WM_CLASS` on X11, either part, in any case), every other window of that app's process, and every window of the
   client's own (its questions, its frame, the browser's window of its Terms page) painted black before anything else
-  reads the picture; a device that cannot read where the windows are takes none (`failed`, with `words`);
+  reads the picture; a device that cannot read where the windows are takes none (`failed`, with `words`). A Wayland
+  desktop tells no app where windows are: there the device takes the screen through the desktop's Screenshot portal
+  only while no app is blanked (else `failed`, with `words`), with its own windows taken away for the moment of the
+  capture instead of painted black; the desktop's no in its own dialog is `refused` with `refused-by-os` and `words`
+  that start `refused by your desktop`, and a batch asks that desktop nothing more after it;
 - the frame the device shows while Sleutel acts is hidden for the moment of the capture;
 - fitted: at most `fit.edge` pixels on its long side (default 1456; 64 to 2048 taken) and `fit.tokens` visual tokens of
   ceil(w/28) × ceil(h/28) (default 1568; 16 to 4096 taken), keeping the screen's shape, never larger than the screen
