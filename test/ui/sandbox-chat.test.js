@@ -2496,6 +2496,44 @@ test('Skip and say why…: the plain Skip takes the note, a key in the note asks
   }
 });
 
+// The focus follows the questions of a reply: after Allow and run (Always allow…) it goes to the message box, as after
+// Run, and the next question of the same reply takes it back from there, so a keyboard user is at that question. Once
+// the last one is answered, the focus is in the message box.
+test('after Allow and run, the next question of the same reply has the focus, and after the last one the message box', { skip }, async () => {
+  await ui.sl(async () => { const sl = window.__sl; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'always'; sl.S.sandbox.allow = []; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
+  const at = () => page.evaluate(() => {
+    const a = document.activeElement, q = a && a.closest('#thread .cmd-ask');
+    return !a || a === document.body ? 'nothing' : q ? `${a.textContent} of ${q.getAttribute('aria-labelledby')}` : a.id || a.tagName;
+  });
+  const asked = async before => {
+    await page.waitForFunction(id => { const q = [...document.querySelectorAll('#thread .cmd-ask')].pop(); return !!q && q.getAttribute('aria-labelledby') !== id; }, before, { timeout: 60000, polling: 50 });
+    return question().last().getAttribute('aria-labelledby');
+  };
+  const left = [{ tools: [run('echo allow-then-1')] }, { tools: [run('printf second-one')] }];
+  again = () => left.shift() || null;
+  try {
+    await ui.sl(() => document.getElementById('newChat').click());
+    const n = runs().length;
+    await say('allow it, then ask again');
+    const first = await asked(null);
+    await button('Always allow…', question()).click();
+    await editorOpen();
+    assert.equal(await tryPrefix('echo allow-then-1'), '');
+    const second = await asked(first);
+    await page.waitForFunction(w => { const a = document.activeElement, q = a && a.closest('#thread .cmd-ask'); return !!q && `${a.textContent} of ${q.getAttribute('aria-labelledby')}` === w; }, `Run of ${second}`, { timeout: 3000, polling: 50 }).catch(() => {});
+    assert.equal(await at(), `Run of ${second}`, 'the second question has the focus');
+    await page.keyboard.press('Tab');
+    assert.equal(await at(), `Skip of ${second}`);
+    await page.keyboard.press('Enter');
+    await ended();
+    assert.equal(await at(), 'input', 'after the last question the focus is in the message box');
+    assert.deepEqual(runs().slice(n).map(r => r.body.command), ['echo allow-then-1'], 'only the allowed command ran');
+  } finally {
+    again = null;
+    await ui.sl(() => { const S = window.__sl.S; S.sandbox.allow = []; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
 
 /* ---------------- a server without a sandbox ---------------- */

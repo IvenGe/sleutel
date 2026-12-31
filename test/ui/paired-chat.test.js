@@ -720,3 +720,55 @@ test('a command whose answer is lost when the connection to the server breaks ma
   await reply().hover();
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
 });
+
+// The focus follows the questions of a reply. An answered question puts the focus in the message box when no other one
+// waits (not at the top of the page), and the next question of the same reply takes it back from there, as it would
+// from the top of the page: a keyboard user goes on from question to question. A message box the person typed in since
+// keeps the focus, and after the last question the focus stays in the message box.
+test('a keyboard Run, then the next question of the same reply has the focus; typing in the message box meanwhile keeps it there', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  assert.equal((await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'always' })).status, 200);
+  await fresh();
+  t.after(async () => { desk.answer = ANSWER; await page.fill('#input', ''); await api('POST', '/paired/asks', { id: desk.id, pageAsks: 'never' }); await fresh(); });
+  const at = () => page.evaluate(() => {
+    const a = document.activeElement, q = a && a.closest('#thread .cmd-ask');
+    return !a || a === document.body ? 'nothing' : q ? `${a.textContent} of ${q.getAttribute('aria-labelledby')}` : a.id || a.tagName;
+  });
+  // The next question of the reply, once it is drawn: its id (the id of its first line).
+  const asked = async before => {
+    await page.waitForFunction(id => { const q = [...document.querySelectorAll('#thread .cmd-ask')].pop(); return !!q && q.getAttribute('aria-labelledby') !== id; }, before, { timeout: 20000, polling: 50 });
+    return question().getAttribute('aria-labelledby');
+  };
+  const focusOn = want => page.waitForFunction(w => { const a = document.activeElement, q = a && a.closest('#thread .cmd-ask'); return !!q && `${a.textContent} of ${q.getAttribute('aria-labelledby')}` === w; }, want, { timeout: 3000, polling: 50 }).catch(() => {});
+  await newChat([desk.id]);
+  rounds([{ tools: [run('ls')] }, { tools: [run('pwd')] }, { text: 'Done.' }]);
+  await say('two steps');
+  const first = await asked(null);
+  await button('Run', question()).focus();
+  await page.keyboard.press('Enter');
+  const second = await asked(first);
+  await focusOn(`Run of ${second}`);
+  assert.equal(await at(), `Run of ${second}`, 'the second question has the focus');
+  await page.keyboard.press('Enter');
+  await ended();
+  assert.deepEqual((await steps()).map(s => s.command), ['$ ls', '$ pwd']);
+  assert.equal(await at(), 'input', 'after the last question the focus is in the message box');
+  // Typed in the message box while the first command runs: the next question leaves the focus there.
+  const g = gate();
+  desk.answer = async job => { if (job.act.command === 'ls') await g.p; return ANSWER(job); };
+  rounds([{ tools: [run('ls')] }, { tools: [run('pwd')] }, { text: 'Done.' }]);
+  await say('two steps again');
+  const third = await asked(second);
+  await button('Run', question()).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await at(), 'input');
+  await page.keyboard.type('a note for later');
+  g.open();
+  const fourth = await asked(third);
+  await sleep(300);
+  assert.equal(await at(), 'input', 'the message box the person typed in keeps the focus');
+  assert.equal(await page.inputValue('#input'), 'a note for later');
+  assert.ok(fourth);
+  await button('Skip', question()).click();
+  await ended();
+});

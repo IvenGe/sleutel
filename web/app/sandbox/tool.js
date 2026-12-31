@@ -241,12 +241,12 @@ export function sandboxAskEl(st) {
     if (where && v !== 'skip' && where.textContent !== now()) { where.textContent = now(); toast('Where this command runs has changed. Check it, then choose again.'); return; }
     // Two computers can each ask at once: as this question goes, the focus goes on to the Run of one that still waits,
     // not to the top of the page. Its step is unchanged, so the thread drawn anew keeps that question as it is. When none
-    // waits, the focus goes to the message box on a computer (as after Allow and run: runAllowed), and on a phone nowhere,
-    // so that its keyboard stays down.
+    // waits, the focus goes to the message box on a computer (as after Allow and run: runAllowed), where the next question
+    // of the reply takes it back (parkFocus), and on a phone nowhere, so that its keyboard stays down.
     const had = w.contains(document.activeElement), next = had ? [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w) : null;
     u.answer(v);
     if (next) next.querySelector('button').focus({ preventScroll: true });
-    else if (had && !isSmall()) $('input').focus({ preventScroll: true });
+    else if (had && !isSmall()) parkFocus();
   };
   // Settings › Computer at the choice of when to ask (#sbxApprove of sandbox/settings.js, named here by its id: that
   // module imports this one). Settings draws the thread again while it is open (it fetches what changed on the server),
@@ -413,7 +413,7 @@ function runAllowed(u) {
   const next = [...document.querySelectorAll('#thread .cmd-ask')].find(q => q !== w);
   u.answer('run');
   if (next) next.querySelector('button').focus({ preventScroll: true });
-  else if (!isSmall()) $('input').focus();
+  else if (!isSmall()) parkFocus();
   else if (w && w.contains(document.activeElement)) document.activeElement.blur();
 }
 // The lines of a command as its question counts them (trailing empty lines are no lines), and its first line that is not
@@ -431,6 +431,9 @@ function linesOf(command) {
 // what is Stop reply while the reply is written, which keeps it. That chance is used up at the first drawing whatever it did
 // (uiOf(st).firstFocus), so that a later drawing, after a click beside the buttons let go of them, never takes the focus,
 // where a Space or an Enter meant for the page would answer the question (keepFocus keeps a focus that is on it).
+// The message box is no "something else" while an answered question put the focus there (parkFocus) and the person has
+// not used it since: the next question of the reply takes the focus from it as from the top of the page, so a keyboard
+// user goes on from question to question.
 function firstDrawn(u, said) {
   const first = !u.firstFocus;
   u.firstFocus = true;
@@ -440,8 +443,24 @@ function firstDrawn(u, said) {
     const line = $('replyNews');
     if (!u.announced && line) { u.announced = true; line.textContent = said; }
     const a = document.activeElement, run = q.querySelector('button');
-    if (first && run && (!a || a === document.body)) run.focus({ preventScroll: true });
+    if (first && run && (!a || a === document.body || (parked && a === parked))) { parked = null; run.focus({ preventScroll: true }); }
   });
+}
+// The focus put in the message box after a question was answered (go in sandboxAskEl, runAllowed), held for the next
+// question of the reply (firstDrawn) until the person uses the box: types or presses a key in it, clicks or taps it, or
+// moves the focus from it to something else. A window that loses the focus and gets it back (another app meanwhile)
+// is no use of the box.
+let parked = null, unpark = null;
+function parkFocus() {
+  if (unpark) unpark.abort();
+  parked = unpark = null;
+  const box = $('input');
+  box.focus({ preventScroll: true });
+  if (document.activeElement !== box) return;
+  const off = unpark = new AbortController(), used = () => { parked = null; off.abort(); };
+  parked = box;
+  for (const k of ['input', 'keydown', 'pointerdown']) box.addEventListener(k, used, { signal: off.signal });
+  box.addEventListener('focusout', e => { if (e.relatedTarget) used(); }, { signal: off.signal });
 }
 // The question under a command on a paired device whose output waits for an OK under the privacy mask (design
 // device-control 5.2): it shows the output above it, says why the mask cannot vouch for it, and sends it only on Send.
