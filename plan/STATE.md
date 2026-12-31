@@ -1562,3 +1562,4 @@ Wed Dec 30 10:55:36 UTC 2026
 - Note for the user: before the update, a capital outside A-Z in OWNER_EMAIL, DEV_EMAIL or ALLOWED_EMAILS of /etc/sleutel/api.env must be written in lower case (É as é), else the API stops at start and install.sh puts the old containers back.
 - P6 generator ready: pkg-args/make-dc4.js 3b <base> -> wf-pkg-device-3b.js (worktree pkg/device-x11, branch pkg-device-x11; steps p6a-shot, p6b-input, p6c-guards; lenses consent-device, x11-real, protocol-e2e, 2 at a time). Launch after device 3a (P5) is on main.
 - Device 3a (wf_04277672-cc9) is in its second recheck.
+- DEVICE RUN 3b STARTED (P6, X11 screen and input in the Linux client): wf_ce382c8f-9fe (task wex2s0ayo), base 32e6185, worktree pkg/device-x11. P5 (wf_04277672-cc9) still in recheck-2; its merge lines touch web/app, api/lib/claude-route.js, api/lib/audit.js, test/unit/sync-merge3.test.js, none in clients/.
