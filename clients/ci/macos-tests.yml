@@ -4,7 +4,9 @@
 # with the tag mactest (the Keychain, posix_spawn with the responsibility disclaimed, the process table, the start
 # check; screencapture of a test window, the window list and the focus, CGEventPost clicking and typing into a test
 # window, the frame and the client's own windows kept out of the shot, the take-over tap, the stop key, the lock, the
-# grants and the keyboard's layout), shows the first hour's probes, lays out Sleutel client.app as clients/build.sh
+# grants and the keyboard's layout; the client's own windows, which a press through the Accessibility interface or a
+# posted click does not answer, the menu-bar item and the notifications), the test hook's answer, shows the first
+# hour's probes, lays out Sleutel client.app as clients/build.sh
 # does (the universal program from tools/lipo, Info.plist from tools/plist), signs it ad hoc with codesign and checks
 # the signature, starts it and ends it. The grants of TCC (Screen Recording, Accessibility) cannot be given on a
 # hosted runner by a workflow: a test that needs one skips where the runner lacks it and says which; those checks are
@@ -38,14 +40,17 @@ jobs:
           go vet ./...
           go vet -tags mactest ./...
           go vet -tags sleutel_testhooks ./...
+          go vet -tags 'mactest sleutel_testhooks' ./...
       - name: The pure tests
         run: go test -count=1 ./...
       - name: The tests that need a Mac
         run: go test -count=1 -p 1 -tags mactest ./...
+      - name: The test hook answers; an AXPress on Allow does not
+        run: go test -count=1 -p 1 -tags 'mactest sleutel_testhooks' -run 'TestTheTestHooksAnswerDoesAndAnAXPressDoesNot' ./internal/ui/mac/
       - name: The first hour's probes (what this macOS answers; read the log)
         run: |
           sw_vers
-          go test -count=1 -p 1 -tags mactest -v -run 'Probe|TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant|TestTheGrantsAndTheLayoutAreRead' ./internal/ui/mac/ ./internal/shell/
+          go test -count=1 -p 1 -tags mactest -v -run 'Probe|TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant|TestTheGrantsAndTheLayoutAreRead|TestAnAXPressOnAllowAnswersNothing' ./internal/ui/mac/ ./internal/shell/
       - name: Sleutel client.app, as clients/build.sh lays it out
         run: |
           set -eu
@@ -77,6 +82,9 @@ jobs:
           exe="$RUNNER_TEMP/mac/Sleutel client.app/Contents/MacOS/sleutel-client"
           "$exe" version
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          # Past the first-run window (it waits for a person's own click), as after a first start.
+          mkdir -p "$HOME/Library/Application Support/Sleutel client"
+          date > "$HOME/Library/Application Support/Sleutel client/first-run-seen"
           "$exe" run > "$RUNNER_TEMP/run.log" 2>&1 < /dev/null &
           pid=$!
           sleep 5
@@ -84,6 +92,22 @@ jobs:
           kill -TERM "$pid"
           wait "$pid"
           cat "$RUNNER_TEMP/run.log"
+      - name: The first start shows the first-run screen in the client's own window
+        run: |
+          set -eu
+          out=$RUNNER_TEMP/hook; rm -rf "$out"; mkdir -p "$out/answers"
+          GOOS=darwin go build -tags sleutel_testhooks -o "$out/sleutel-client" ./cmd/sleutel-client
+          echo window > "$out/answers/answer-1"
+          export HOME="$RUNNER_TEMP/home-first"; mkdir -p "$HOME"
+          SLEUTEL_CLIENT_TESTHOOK="$out/answers" "$out/sleutel-client" run > "$out/run.log" 2>&1 < /dev/null &
+          pid=$!
+          for i in $(seq 1 30); do [ -f "$out/answers/window.json" ] && break; sleep 1; done
+          cat "$out/answers/asked.jsonl" "$out/answers/window.json"
+          grep -q '"title":"Sleutel client"' "$out/answers/asked.jsonl"
+          grep -q 'Control+Option+Shift+Esc stops it at once' "$out/answers/asked.jsonl"
+          grep -q '"Title":"Sleutel client: confirmation"' "$out/answers/window.json"
+          kill -TERM "$pid"; wait "$pid" || true
+          cat "$out/run.log"
       - name: As root it refuses to start
         run: |
           exe="$RUNNER_TEMP/mac/Sleutel client.app/Contents/MacOS/sleutel-client"

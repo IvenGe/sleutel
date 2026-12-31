@@ -369,9 +369,8 @@ windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the ch
 ## Mac
 
 The Mac client runs on macOS 14 and later, on Apple silicon and Intel: one app, `Sleutel client.app`, whose program
-holds both. This version runs **commands**, sees the **screen** and uses the **mouse and keyboard** after you allow
-them in macOS, with the frame and the stop key; the menu-bar icon and the client's own windows come in the next
-version.
+holds both. It runs **commands**, sees the **screen** and uses the **mouse and keyboard** after you allow them in
+macOS, asks in **windows of its own**, shows an **icon in the menu bar**, and has the frame and the stop key.
 
 **Download and start.** Download `sleutel-client-macos.zip` from the release that Settings › Computer › Paired devices
 › **Get the Sleutel client** opens, check its sum against `manifest.json`, unzip it, move `Sleutel client.app` to
@@ -382,10 +381,44 @@ Applications, then open it.
   a notarized one opens at once.
 - After an update of a build that is not notarized, macOS asks once whether Sleutel client may use its Keychain items,
   and the grants of Screen Recording and Accessibility must be given again: to macOS it is a new program.
-- **Until the client has windows of its own, it asks its questions in the terminal it runs in.** Start it from
-  Terminal: `"/Applications/Sleutel client.app/Contents/MacOS/sleutel-client" run`. Opened from Finder it has no
-  terminal, so every question is answered No and the Terms page says so; grants you give on the Terms page still work.
+- The first start shows the client's **first-run screen** in its own window (the same text as on Linux and Windows,
+  with Control+Option+Shift+Esc as the stop key): **Go on** or **Quit**.
 - When it is not paired, it opens its Terms page in your browser, which pairs too.
+- The bundle id is `io.github.ivenge.sleutel` (`AppID` in `clients/desktop/internal/app/app.go`). It is the owner's
+  choice (open question 3 of the design) and must not change after the first release: macOS keys your grants, the
+  Keychain items and Login Items on it.
+
+**The client's own windows.** Questions, the confirmation before a term widens, Resume, pairing and the first-run
+screen are the client's own macOS alerts, titled `Sleutel client: question` or `Sleutel client: confirmation` (black
+in Sleutel's screenshots, and never clicked or typed in by Sleutel):
+
+- The text is in a scrolling box in Menlo, as plain text: `<b>` or `&amp;` shows as typed, every character that is
+  hard to see shows as a mark such as `⟦U+202E⟧`, and a command has line numbers and `N lines, M characters` under
+  it. The amber line under the box says why it asks again, and the last lines count down the time.
+- **Don't allow** (or Cancel, Stay paused, Quit) is on the right and is the default: Return says No.
+- **Only your own click answers**: a button acts only when the click that pressed it came from your mouse or trackpad
+  (macOS gives such an event no program as its source), on that button, at least a second after the window showed or
+  came to the front, and while no other program's window lies over the button. A press through the Accessibility
+  interface (VoiceOver, AXPress, a script), a click another program posts, and the keyboard do nothing; the keyboard
+  only says No: `Allow with the mouse: the keyboard only says No.`
+- The window stays above other apps' windows, also when another app is in front; it is on every Space.
+
+**The menu-bar icon** shows that the client runs: a key, in the menu bar's own colour while all is quiet, grey while
+paused or not connected, amber while it asks or while programs from Sleutel commands are still running, red while
+Sleutel acts. Its menu starts with the client's line (`Sleutel client: connected to sleutel.example.org. Nothing is
+happening.`), then **Stop and pause** (or **Resume…**), **What Sleutel did**, **Terms…**, **Unpair…**, **Unpair and
+remove…**, **Quit**, and while there are any, **2 programs from Sleutel commands are still running › End them**.
+Resume… and Unpair… open the client's own window first, because any program can click a menu.
+- macOS can hide menu-bar items (too many, or a notch). The Terms page says: `If you do not see the Sleutel icon in the
+  menu bar, macOS has hidden it: System Settings › Menu Bar.`
+
+**Notifications** are macOS's own: macOS asks once whether Sleutel client may show them. If you say no, the Terms page
+says `macOS does not show the Sleutel client's notifications. To see them: System Settings › Notifications › Sleutel
+client.` Without them you still see the line in the menu bar and the frame while Sleutel acts.
+
+**In Terminal.** The subcommands (`sleutel-client terms`, `pause`, `log`, `unpair`, `uninstall`) run in Terminal as on
+Linux: `"/Applications/Sleutel client.app/Contents/MacOS/sleutel-client" pause`. Started with `run` or `pair` from
+Terminal, the client opens its own windows and its menu-bar icon as when it is opened from Finder.
 
 **Commands** run as you, in zsh (`/bin/zsh`, or the shell the terms name), starting in `~/Sleutel`:
 
@@ -473,20 +506,35 @@ responsibility disclaimed getting no screen picture without its own grant, Stop 
 release build refusing to start as root; screencapture showing a test window and blacking the client's own, the
 window list and the focus, CGEventPost clicking and typing into a test window, the frame and the client's own windows
 kept out of the shot, the take-over tap hearing another program and not the client, the stop key, the lock, the
-grants and the keyboard's layout; a test that needs a grant the runner lacks skips and says which), shows the first
-hour's probes, lays out the bundle as `clients/build.sh` does, signs it ad hoc with `codesign --force --deep --sign -`,
+grants and the keyboard's layout; the client's own window, which a press through performClick: (what AXPress does)
+and a click this program posts do not answer, a question that ends as No when its time is up, the menu-bar item's
+line, no notifications outside an app, and the test hook's answer; a test that needs a grant the runner lacks skips
+and says which), shows the first hour's probes (also NSApplication, NSStatusItem and NSAlert with an accessory view
+through purego), shows the first-run screen in the client's own window with the test hook, lays out the bundle as `clients/build.sh` does, signs it ad hoc with `codesign --force --deep --sign -`,
 checks it with `codesign --verify --deep --strict`, and starts and ends it. Here, every decision is tested with `go
 test ./...` (the start check, the places, the Keychain's items over a stand-in, the command line and its environment,
 the programs of a command in a given process table, the same follower of a command's programs on real Linux
 processes; the displays' space and the point Quartz clicks for every pixel, the screenshot put together from each
 display's, the window list, the focus and the lock from given dictionaries, typed text as UTF-16 chunks, every key
 name as a virtual key code or none, the chords, the take-over decision over given tap events, the frame's places and
-the grant texts), the Mac files are checked with `GOOS=darwin go vet ./...` and `GOOS=darwin go build ./...` for arm64
+the grant texts; the texts of the client's windows and of its menu, the size of each window's box for a text size,
+which press of a button is the person's, the menu-bar icon of each state, and whether another window covers a
+button), the Mac files are checked with `GOOS=darwin go vet ./...` and `GOOS=darwin go build ./...` for arm64
 and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.sh` makes.
 
 **The owner's checklist on a real Mac** (macOS 14, 15 and 27.3; §8 P8):
 - The Gatekeeper path of an ad-hoc and of a notarized build: Open Anyway for the first, none for the second.
-- A start as root refused with the text; a second start ending at once; the first-run text in Terminal.
+- A start as root refused with the text; a second start ending at once; the first-run screen in the client's own
+  window, with Go on and Quit.
+- The client's own windows: a click on Allow answers; a click within the first second, a click while another app's
+  window (or a notification banner) lies over the button, Return on Allow after Tab (with Full Keyboard Access on),
+  VoiceOver's press (Control+Option+Space) on Allow, and `osascript -e 'tell application "System Events" to click
+  button "Allow once" of window 1 of process "Sleutel client"'` do not; Return says No; a long command scrolls; the
+  window stays in front of Safari and on another Space; the countdown runs.
+- The menu-bar icon: light and dark menu bar; grey, amber and red; the menu's line and items; Resume… asking in the
+  client's own window; End them; hidden behind the notch, and the Terms page's line about it.
+- Notifications: macOS's question at the first start; a notification for a command run under a grant; switched off in
+  System Settings › Notifications, and the Terms page's line about it.
 - Pairing from the Terms page; the Terms page saying `As you, in zsh, starting in ~/Sleutel.` and `When a command
   wants the screen or the keyboard, macOS asks you.`
 - A command that lists `~/Documents`, getting macOS's own question naming the command (not Sleutel client), and
