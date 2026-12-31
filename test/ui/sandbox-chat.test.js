@@ -1678,6 +1678,45 @@ test('an answer cut off on its way back, or one the sandbox did not give in time
   } finally { await page.unroute('**/api/sandbox/run'); }
 });
 
+// The command ran, but what came back was not the answer of the API: nginx answered with a 502 page of its own (the API
+// restarted while the command ran), or the API says the sandbox stopped answering while it ran (api/lib/sandbox.js
+// answers 502 with lost then). Either may have run, and the step and the model say why. A 502 page on a request that
+// starts no command (the status of the sandbox) changes nothing of what the page said of it before.
+const GATEWAY = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+test('a command whose answer was a 502 page of the Sleutel server, or whose sandbox stopped answering, may have run too', { skip }, async () => {
+  const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
+  const there = async file => (await server('POST', 'sandbox/file', { session: await chatId(), path: file })).status;
+  await page.click('#newChat');
+  await pick('Default');
+  await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 502, contentType: 'text/html', body: GATEWAY }); });
+  try {
+    await ask('run: echo behind-the-gateway > /workspace/out/gateway.txt');
+    let [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit, s.bad], ['May have run 1 command', 'Command may have run',
+      'Sleutel lost the answer of the sandbox (the Sleutel server answered 502 instead), so this command may have run', true]);
+    assert.deepEqual(results(), [LOST('the Sleutel server answered 502 instead')]);
+    assert.equal(await retryName(), RETRY_AGAIN);
+    assert.equal(await there('gateway.txt'), 200, 'it did run');
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 502, contentType: 'application/json',
+      body: JSON.stringify({ error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true }) }); });
+    await ask('run: echo dropped > /workspace/out/dropped.txt');
+    [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit], ['May have run 1 command', 'Command may have run', 'Sleutel lost the answer of the sandbox (it stopped answering while the command ran), so this command may have run']);
+    assert.deepEqual(results(), [LOST('it stopped answering while the command ran')]);
+    assert.equal(await retryName(), RETRY_AGAIN);
+    assert.equal(await there('dropped.txt'), 200, 'it did run');
+  } finally { await page.unroute('**/api/sandbox/run'); }
+  await page.route('**/api/sandbox/status', route => route.fulfill({ status: 502, contentType: 'text/html', body: GATEWAY }));
+  try {
+    assert.equal(await ui.sl(() => window.__sl.sbxLoad(true)), null);
+    await menu('Computer');
+    assert.equal(lines(await page.locator('.menu [role=menuitemcheckbox]').first().innerText()), 'Computer | Does not answer right now');
+    await page.keyboard.press('Escape');
+    assert.equal(await pill().getAttribute('title'), 'The sandbox of this Sleutel server does not answer right now, so commands cannot run. Sleutel tries again in a minute.');
+  } finally { await page.unroute('**/api/sandbox/status'); await ui.sl(() => window.__sl.sbxLoad(true)); }
+});
+
 /* ---------------- environments ---------------- */
 // Environments of this test, put straight into the settings: making one by hand is the subject of other tests.
 const ENVS = [

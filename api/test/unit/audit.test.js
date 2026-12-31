@@ -269,3 +269,21 @@ test('a run of a chat that is not private is written as before', t => {
   assert.deepEqual(l.slice(0, 2).map(e => [e.chat, e.cmd, e.error]), Array(2).fill(['chat-1', 'ls -la', 'No such environment.']));
   assert.deepEqual(l[2], { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', box: 'box-1', cmd: 'ls -la', exit: 0, blocked: ['example.com'] });
 });
+
+// The API's own text for a command whose runner stopped answering after it took it (sandbox.js, a 502 with lost) holds
+// nothing of the command either, so a private chat keeps it, as the two above; a text that only starts like it is the
+// runner's and says nothing but its status.
+test('a private run that lost its answer keeps the words that it may have run, and nothing else of the run', t => {
+  for (const lock of [undefined, { salt: 'x' }]) {
+    const { dir, audit, settings, lines, file } = setup(t);
+    if (lock) settings.lock = lock;
+    const mine = run({ command: 'cat ~/diary.txt', private: true, env: { id: 'python' } });
+    audit.record(dir, 'run', mine, 502, answer({ error: 'no answer from the sandbox; it may have run in part' }));
+    audit.record(dir, 'run', mine, 502, answer({ error: 'no answer from the sandbox; it may have run in part: cat ~/diary.txt' }));
+    audit.record(dir, 'run', run(), 502, answer({ error: 'no answer from the sandbox; it may have run in part' }));
+    const of = more => ({ t: 1700000000000, what: 'run', chat: 'private', env: 'python', ...more });
+    assert.deepEqual(lines(), [of({ error: 'no answer from the sandbox; it may have run in part' }), of({ error: 'failed (status 502)' }),
+      { t: 1700000000000, what: 'run', chat: 'chat-1', env: 'default', ...(lock ? {} : { cmd: 'ls -la' }), error: 'no answer from the sandbox; it may have run in part' }], lock ? 'with encryption on' : 'with encryption off');
+    assert.ok(!/diary/.test(fs.readFileSync(file, 'utf8')), 'nothing of the private command is in the file');
+  }
+});

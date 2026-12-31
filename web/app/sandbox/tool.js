@@ -814,16 +814,18 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   const leadNotes = () => [replacedNote(), allowedNote()].filter(Boolean).map(t => t + '\n').join('');
   // A request that may have reached the sandbox and whose answer did not come back: the browser had a connection when it
   // sent it, and the fetch failed without an answer of the server (the connection dropped, the page was being left); the
-  // server answered, but the body did not arrive whole (sandbox/api.js sbxCall reads it as { error: 'HTTP 200' }); or the
-  // server says the sandbox took the command and did not answer in time (api/lib/sandbox.js: a 504 with lost). The
-  // command may then have run, and its step and the model are told so (below). Any other answer with a status is a
-  // refusal of the server: nothing ran. why: what the step and the model are told of it.
+  // server answered, but the body did not arrive whole (sandbox/api.js sbxCall reads it as { error: 'HTTP 200' }); the
+  // server says the sandbox took the command and did not answer in time (api/lib/sandbox.js: a 504 with lost) or stopped
+  // answering while it ran (a 502 with lost); or nginx answered in the place of the server (sbxCall: a 502, 503 or 504
+  // that is no JSON, with its why). The command may then have run, and its step and the model are told so (below). Any
+  // other answer with a status is a refusal of the server: nothing ran. why: what the step and the model are told of it.
   const lostOn = async req => {
     const online = navigator.onLine !== false;
     let j;
     try { j = await req; } catch (err) {
       if (online && err && !err.status && err.name === 'TypeError') err.lost = true;
-      if (err && err.lost && err.status === 504) err.why = 'it did not answer in time';
+      if (err && err.lost && !err.why && err.status === 504) err.why = 'it did not answer in time';
+      if (err && err.lost && !err.why && err.status === 502) err.why = 'it stopped answering while the command ran';
       throw err;
     }
     if (j && j.exit === undefined && /^HTTP 2\d\d$/.test(String(j.error || ''))) throw Object.assign(new TypeError('its answer came back cut off'), { lost: true });

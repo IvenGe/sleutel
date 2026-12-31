@@ -330,10 +330,42 @@ test('without a runner the sandbox says it is not installed, before anything is 
   }
 });
 
+// What Node's fetch throws: a request that never reached the runner names why in the code of its cause (the connection
+// was refused, there is no such host, no route to it, it could not be made in time); one the runner took and then
+// dropped says only that the other side closed (UND_ERR_SOCKET), as does an answer that broke off while it was read.
+const failed = (code, message = 'fetch failed') => Object.assign(new TypeError(message), { cause: Object.assign(new Error(code), { code }) });
+const NEVER = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
+const UNREACHABLE = { error: 'The sandbox service is not reachable.' };
+// On purpose since IMPROVE1: a failure that shows it never reached the runner, not any failure, is this 502.
 test('a runner that cannot be reached is a 502, and nothing is logged', async () => {
-  const { post, recorded } = setup({ answer: new TypeError('fetch failed') });
-  const r = await post('run', { session: 'chat-1', command: 'ls' });
-  assert.equal(r.status, 502); assert.deepEqual(r.body, { error: 'The sandbox service is not reachable.' }); assert.deepEqual(recorded, []);
+  for (const code of NEVER) for (const e of [failed(code), Object.assign(new Error('connect ' + code), { code })]) {
+    const { post, recorded } = setup({ answer: e });
+    const r = await post('run', { session: 'chat-1', command: 'ls' });
+    assert.deepEqual([r.status, r.body, recorded], [502, UNREACHABLE, []], code);
+  }
+});
+
+// The runner took the command and its connection broke before the answer came (the runner restarted in the middle of a
+// command, say): the command may have run, at least in part. As for a time-out, the log keeps a line and the page hears
+// lost, so that it says the command may have run, not that it could not run (web/app/sandbox/tool.js).
+const LOST = { error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true };
+test('a command whose runner connection breaks after it took the command, or while it answers, may have run: a 502 with lost, and a line in the log', async () => {
+  for (const answer of [failed('UND_ERR_SOCKET'), new TypeError('fetch failed'), { status: 200, type: 'application/json', chunks: ['{"exit":0,"std', failed('UND_ERR_SOCKET', 'terminated')] }]) {
+    const { post, recorded } = setup({ answer });
+    const r = await post('run', { session: 'chat-1', command: 'echo once >> log.txt' });
+    assert.deepEqual([r.status, r.body], [502, LOST]);
+    assert.equal(recorded.length, 1);
+    assert.deepEqual(recorded[0].slice(0, 2), ['/data/users/0123abcd', 'run']); assert.equal(recorded[0][2].command, 'echo once >> log.txt'); assert.equal(recorded[0][3], 502);
+    assert.equal(recorded[0][4].toString(), '{"error":"no answer from the sandbox; it may have run in part"}');
+  }
+});
+
+test('any other request the runner drops keeps the 502 of a runner that cannot be reached, and nothing is logged', async () => {
+  for (const what of ['stop', 'status', 'log', 'file']) {
+    const { post, recorded } = setup({ answer: failed('UND_ERR_SOCKET') });
+    const r = await post(what, { box: 'box-1' });
+    assert.deepEqual([r.status, r.body, recorded], [502, UNREACHABLE, []], what);
+  }
 });
 
 // The runner took the command and did not answer in time: it may have run, at least in part. The log says so, and so

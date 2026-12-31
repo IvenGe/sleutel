@@ -2007,8 +2007,12 @@ test('what the runner answers comes through as it is; a runner that cannot be re
     let r = await run(); assert.equal(r.status, 409); assert.deepEqual(r.json, { error: 'This sandbox belongs to another environment.' });
     runner.answer = () => ({ status: 500, type: 'text/plain', body: 'the runner broke' });
     r = await run(); assert.deepEqual([r.status, r.type, r.text], [500, 'text/plain', 'the runner broke']);
+    // On purpose since IMPROVE1: a runner that took the command and then dropped the connection may have run it, so the
+    // answer says so (lost); any other request it drops is one of a runner that cannot be reached, as before.
     runner.answer = () => ({ drop: true });
-    for (const what of ['run', 'status']) { r = await sandbox(p, what, { session: 'chat-0001', command: 'ls' }); assert.equal(r.status, 502, what); assert.deepEqual(r.json, { error: 'The sandbox service is not reachable.' }); }
+    r = await sandbox(p, 'run', { session: 'chat-0001', command: 'ls' });
+    assert.deepEqual([r.status, r.json], [502, { error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true }]);
+    r = await sandbox(p, 'status', { session: 'chat-0001', command: 'ls' }); assert.equal(r.status, 502); assert.deepEqual(r.json, { error: 'The sandbox service is not reachable.' });
   } finally { runner.answer = null; }
 });
 
@@ -2247,4 +2251,26 @@ test('the API keeps answering while a shared chat of table rows without their la
     assert.equal(r.status, 200, r.failed);
     assert.ok(inMain(r.text).includes('<div class="a"><p>Here is the table:</p>\n<p>| a | b<br>more</p></div>'), inMain(r.text).slice(0, 400));
   } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
+});
+
+/* ---------------- a command whose answer was lost ---------------- */
+// The runner took a command and its connection broke before it answered (a restart or a crash of the runner in the
+// middle of a command): the command may have run, so the page hears lost, and the log of the sandbox keeps a line, as
+// for one that did not answer in time. A runner that refuses the connection never got the command: that is the 502 of
+// a runner that cannot be reached, and nothing is logged.
+test('a command whose runner connection breaks after it took it may have run, and the log says so; a refused connection is not reachable', async () => {
+  const p = who();
+  try {
+    runner.answer = seen => (seen.route === '/run' ? { drop: true } : null);
+    const r = await sandbox(p, 'run', { session: 'chat-lost-1', command: 'echo once >> /workspace/log.txt' });
+    assert.deepEqual([r.status, r.json], [502, { error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true }]);
+    assert.deepEqual(asked(p).map(x => x.route), ['/run'], 'the runner got it once');
+  } finally { runner.answer = null; }
+  assert.deepEqual(await logOf(p), [{ what: 'run', chat: 'chat-lost-1', env: 'default', cmd: 'echo once >> /workspace/log.txt', error: 'no answer from the sandbox; it may have run in part' }]);
+  const app = await api({ DEV_EMAIL: 'owner@example.test', RUNNER_URL: 'http://127.0.0.1:' + await freePort(), RUNNER_TOKEN: 'nobody-listens' });
+  try {
+    const q = who(app), r = await sandbox(q, 'run', { session: 'chat-lost-2', command: 'ls' });
+    assert.deepEqual([r.status, r.json], [502, { error: 'The sandbox service is not reachable.' }]);
+    assert.deepEqual(await logOf(q), []);
+  } finally { await app.stop(); }
 });

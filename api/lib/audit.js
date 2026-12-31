@@ -9,9 +9,10 @@ const path = require('path');
 // What is written down for each kind of request, next to the time and the kind. A kind that is not here is not
 // logged. fwd: what was sent to the runner; status, buf: what the runner answered; locked(): does this user keep
 // their chats encrypted? Gives the fields of the line, or null when there is nothing to write down.
-// The two errors of a run that the API writes itself (sandbox.js): a command given up, and one without an answer in time.
-// They hold nothing of the command, so a private chat's run keeps them; any other error text can quote the command.
-const OWN_ERROR = /^(cancelled before it ended|no answer within \d+ seconds; it may have run in part)$/;
+// The three errors of a run that the API writes itself (sandbox.js): a command given up, one without an answer in time,
+// and one whose runner stopped answering after it took it. They hold nothing of the command, so a private chat's run keeps
+// them; any other error text can quote the command.
+const OWN_ERROR = /^(cancelled before it ended|no answer within \d+ seconds; it may have run in part|no answer from the sandbox; it may have run in part)$/;
 const ENTRIES = {
   stop: fwd => ({ box: fwd.box, env: fwd.env, wipe: fwd.wipe || undefined }),
   // A private chat (fwd.private, sandbox.js) leaves nothing of itself here: its runs are written with chat 'private',

@@ -20,9 +20,13 @@ export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC
 /* ---- what the server offers ---- */
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
-  const j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js).
-  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : {}) });
+  let notJson = false;
+  const j = await res.json().catch(() => { notJson = true; return { error: `HTTP ${res.status}` }; });
+  // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 502, 503
+  // or 504 that is no JSON is not an answer of the API but a page of nginx in front of it (the API restarted while the
+  // command ran, say): the request may have reached the API, and why says so (sandbox/tool.js lostOn).
+  const gateway = notJson && [502, 503, 504].includes(res.status);
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
 }
 // Images, network modes, limits and this user's sandboxes. Kept for a minute; detail also asks how each sandbox's setup stands.

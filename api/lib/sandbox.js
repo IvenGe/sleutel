@@ -107,6 +107,13 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
         const late = !left.signal.aborted && e && e.name === 'TimeoutError', secs = Math.round(timeoutMs / 1000);
         if (late && kind.logged) record(a.dir, what, fwd, 504, Buffer.from(JSON.stringify({ error: `no answer within ${secs} seconds; it may have run in part` })));
         if (late && what === 'run') return reply(504, { error: `The sandbox did not answer within ${secs} seconds, so the command may have run in part.`, lost: true });
+        // So is a command whose request may have reached the runner: the connection broke after it went (the runner
+        // restarted in the middle of a command, say), or the answer broke off while it was read. Only a failure that shows
+        // the request never got there (neverThere) is a runner that cannot be reached, as is any other kind of request.
+        if (!left.signal.aborted && !late && what === 'run' && !neverThere(e)) {
+          record(a.dir, what, fwd, 502, Buffer.from(JSON.stringify({ error: 'no answer from the sandbox; it may have run in part' })));
+          return reply(502, { error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true });
+        }
         if (!left.signal.aborted) return reply(502, { error: 'The sandbox service is not reachable.' });
         if (kind.loggedWhenLeft) record(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
         return;
@@ -119,6 +126,12 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
   ];
   return { routes };
 };
+
+// A request that never got to the runner, by the code Node gives its failure (fetch puts it on its cause): the connection
+// was refused, there is no such host (the runner's container is not there) or no route to it, or it could not be made in
+// time. Every other failure of a request that went may have reached it.
+const NEVER_THERE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+const neverThere = e => !!e && (NEVER_THERE.has(e.cause && e.cause.code) || NEVER_THERE.has(e.code));
 
 // A file of the sandbox can be 50 MB (runner/lib/files.js) and several can be fetched at once, so it goes to the caller
 // piece by piece as the runner sends it: the API never holds it whole. A caller that reads slowly holds the runner back
