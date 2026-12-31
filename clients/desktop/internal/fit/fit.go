@@ -14,6 +14,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"math"
 
 	"golang.org/x/image/draw"
 )
@@ -76,9 +77,10 @@ func Size(w, h int, f Fit) (int, int) {
 }
 
 // Scale draws a picture at another size (Catmull-Rom, which keeps small text readable). A picture of that size already
-// is given back as it is. A picture more than twice the size on both sides is halved first, as often as it is: the
-// scaler holds a buffer of the target's width times the source's height, 32 bytes a pixel, which for a screen of 4K or
-// 8K would be some hundreds of megabytes for a moment.
+// is given back as it is. A picture more than twice the size on both sides is halved first, as often as it is. The
+// scaler draws the target in bands of its rows, each from the rows of the source it needs: a scaler of the whole would
+// hold the target's width times the source's height at 32 bytes a pixel, some 140 MB for a fit of edge 2048 of a 4K
+// screen.
 func Scale(src *image.RGBA, w, h int) *image.RGBA {
 	if b := src.Bounds(); b.Dx() == w && b.Dy() == h {
 		return src
@@ -87,8 +89,173 @@ func Scale(src *image.RGBA, w, h int) *image.RGBA {
 		src = half(src)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	catmullRom(dst, src)
 	return dst
+}
+
+// band is how many rows of the target one pass of the scaler draws.
+const band = 64
+
+// catmullRom draws src over all of dst as draw.CatmullRom.Scale does (Src, no masks), pixel for pixel the same: the
+// same weights, summed in the same order. Only it goes in bands of the target's rows: for each band it scales the
+// source rows the band needs across (their kernel's margin included), then down.
+func catmullRom(dst, src *image.RGBA) {
+	sr, dw, dh := src.Bounds(), dst.Bounds().Dx(), dst.Bounds().Dy()
+	if sr.Empty() || dw <= 0 || dh <= 0 {
+		return
+	}
+	across, down := spread(int32(dw), int32(sr.Dx())), spread(int32(dh), int32(sr.Dy()))
+	// The source rows each band needs, lo to hi, and the most of them: one buffer of that many rows serves every band.
+	type rows struct{ lo, hi int32 }
+	var bands []rows
+	most := 0
+	for y0 := 0; y0 < dh; y0 += band {
+		r := rows{int32(sr.Dy()), 0}
+		for _, s := range down.sources[y0:min(y0+band, dh)] {
+			for _, c := range down.contribs[s.i:s.j] {
+				r.lo, r.hi = min(r.lo, c.coord), max(r.hi, c.coord+1)
+			}
+		}
+		r.hi = max(r.hi, r.lo)
+		bands, most = append(bands, r), max(most, int(r.hi-r.lo))
+	}
+	buf := make([][4]float64, most*dw)
+	for b, r := range bands {
+		y0, y1, lo, hi := b*band, min(b*band+band, dh), r.lo, r.hi
+		tmp := buf[:int(hi-lo)*dw]
+		// Across: as kernelScaler.scaleX_RGBA, for the rows lo to hi.
+		t := 0
+		for y := lo; y < hi; y++ {
+			row := (sr.Min.Y+int(y)-src.Rect.Min.Y)*src.Stride + (sr.Min.X-src.Rect.Min.X)*4
+			for _, s := range across.sources {
+				var pr, pg, pb, pa float64
+				for _, c := range across.contribs[s.i:s.j] {
+					pi := row + int(c.coord)*4
+					pru := uint32(src.Pix[pi+0]) * 0x101
+					pgu := uint32(src.Pix[pi+1]) * 0x101
+					pbu := uint32(src.Pix[pi+2]) * 0x101
+					pau := uint32(src.Pix[pi+3]) * 0x101
+					pr += float64(float64(pru) * c.weight)
+					pg += float64(float64(pgu) * c.weight)
+					pb += float64(float64(pbu) * c.weight)
+					pa += float64(float64(pau) * c.weight)
+				}
+				tmp[t] = [4]float64{pr * s.invTotalWeightFFFF, pg * s.invTotalWeightFFFF, pb * s.invTotalWeightFFFF, pa * s.invTotalWeightFFFF}
+				t++
+			}
+		}
+		// Down: as kernelScaler.scaleY_RGBA_Src, for the rows y0 to y1 of the target.
+		for dx := 0; dx < dw; dx++ {
+			d := dst.PixOffset(dst.Rect.Min.X+dx, dst.Rect.Min.Y+y0)
+			for _, s := range down.sources[y0:y1] {
+				var pr, pg, pb, pa float64
+				for _, c := range down.contribs[s.i:s.j] {
+					p := &tmp[int(c.coord-lo)*dw+dx]
+					pr += float64(p[0] * c.weight)
+					pg += float64(p[1] * c.weight)
+					pb += float64(p[2] * c.weight)
+					pa += float64(p[3] * c.weight)
+				}
+				if pr > pa {
+					pr = pa
+				}
+				if pg > pa {
+					pg = pa
+				}
+				if pb > pa {
+					pb = pa
+				}
+				dst.Pix[d+0] = uint8(ftou(pr*s.invTotalWeight) >> 8)
+				dst.Pix[d+1] = uint8(ftou(pg*s.invTotalWeight) >> 8)
+				dst.Pix[d+2] = uint8(ftou(pb*s.invTotalWeight) >> 8)
+				dst.Pix[d+3] = uint8(ftou(pa*s.invTotalWeight) >> 8)
+				d += dst.Stride
+			}
+		}
+	}
+}
+
+// A source is the range of contribs of one column or row of the target, and their inverse total weight (also divided
+// by 0xffff); a contrib is the weight of a column or row of the source. As golang.org/x/image/draw has them.
+type (
+	source struct {
+		i, j               int32
+		invTotalWeight     float64
+		invTotalWeightFFFF float64
+	}
+	contrib struct {
+		coord  int32
+		weight float64
+	}
+	distrib struct {
+		sources  []source
+		contribs []contrib
+	}
+)
+
+// spread is how sw columns (or rows) of the source go over dw of the target under the Catmull-Rom kernel, as
+// golang.org/x/image/draw's newDistrib works it out: shrinking, the kernel is widened, so that every source pixel
+// counts.
+func spread(dw, sw int32) distrib {
+	q := draw.CatmullRom
+	scale := float64(sw) / float64(dw)
+	halfWidth, kernelArgScale := q.Support, 1.0
+	if scale > 1 {
+		halfWidth *= scale
+		kernelArgScale = 1 / scale
+	}
+	n, sources := int32(0), make([]source, dw)
+	for x := range sources {
+		center := float64((float64(x)+0.5)*scale) - 0.5
+		i := int32(math.Floor(center - halfWidth))
+		if i < 0 {
+			i = 0
+		}
+		j := int32(math.Ceil(center + halfWidth))
+		if j > sw {
+			j = sw
+			if j < i {
+				j = i
+			}
+		}
+		sources[x] = source{i: i, j: j, invTotalWeight: center}
+		n += j - i
+	}
+	contribs := make([]contrib, 0, n)
+	for k, b := range sources {
+		totalWeight := 0.0
+		l := int32(len(contribs))
+		for coord := b.i; coord < b.j; coord++ {
+			t := (b.invTotalWeight - float64(coord)) * kernelArgScale
+			if t < 0 {
+				t = -t
+			}
+			if t >= q.Support {
+				continue
+			}
+			weight := q.At(t)
+			if weight == 0 {
+				continue
+			}
+			totalWeight += weight
+			contribs = append(contribs, contrib{coord, weight})
+		}
+		totalWeight = 1 / totalWeight
+		sources[k] = source{i: l, j: int32(len(contribs)), invTotalWeight: totalWeight, invTotalWeightFFFF: totalWeight / 0xffff}
+	}
+	return distrib{sources, contribs}
+}
+
+// ftou turns 0.0 to 1.0 into 0 to 0xffff, as golang.org/x/image/draw does.
+func ftou(f float64) uint16 {
+	i := int32(float64(0xffff*f) + 0.5)
+	if i > 0xffff {
+		return 0xffff
+	}
+	if i > 0 {
+		return uint16(i)
+	}
+	return 0
 }
 
 // half is a picture at half the size, each pixel the mean of the four it covers; of an odd size, the last row or column

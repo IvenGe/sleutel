@@ -12,6 +12,8 @@ import (
 	"math/rand"
 	"runtime"
 	"testing"
+
+	"golang.org/x/image/draw"
 )
 
 func TestSizeFitsTheEdgeAndTheTokens(t *testing.T) {
@@ -261,7 +263,8 @@ func TestAPointOfTheScreenIsThePixelOfTheShotThatShowsIt(t *testing.T) {
 }
 
 // A screen of 4K or more is fitted without holding a scaler's buffer of the target's width times the screen's height
-// (32 bytes a pixel): it is halved first while it is still more than twice the target on both sides.
+// (32 bytes a pixel): it is halved first while it is still more than twice the target on both sides, and scaled in
+// bands.
 func TestABigScreenIsFittedWithoutAGreatBufferAndKeepsItsColoursWhereTheyAre(t *testing.T) {
 	img := flat(3840, 2160, color.RGBA{0x10, 0x10, 0x10, 0xff})
 	for y := 200; y < 800; y++ {
@@ -286,5 +289,68 @@ func TestABigScreenIsFittedWithoutAGreatBufferAndKeepsItsColoursWhereTheyAre(t *
 	// An odd size is halved with its last row and column too.
 	if h := half(flat(5, 3, color.RGBA{0x40, 0x80, 0xc0, 0xff})); h.Bounds() != image.Rect(0, 0, 3, 2) || h.RGBAAt(2, 1) != (color.RGBA{0x40, 0x80, 0xc0, 0xff}) {
 		t.Errorf("%v %v", h.Bounds(), h.RGBAAt(2, 1))
+	}
+}
+
+// scaleLimit is the most the scaler may take for a moment besides the picture it draws and the halved copies of a
+// screen more than twice its size: it works in bands of the picture's rows, each with the rows of the screen it needs,
+// not on the picture's width times the whole screen's height at 32 bytes a pixel (some 140 MB for a fit of edge 2048 of
+// a 4K screen).
+const scaleLimit = 24 << 20
+
+func TestAFitOfEdge2048OfA4KOr8KScreenTakesLittleMemory(t *testing.T) {
+	for _, c := range []struct{ sw, sh int }{{3840, 2160}, {7680, 4320}, {2160, 3840}} {
+		img := noise(c.sw, c.sh, 7)
+		w, h := Size(c.sw, c.sh, Fit{Edge: 2048, Tokens: 4096})
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		out := Scale(img, w, h)
+		runtime.ReadMemStats(&after)
+		own := uint64(4 * w * h) // the picture, and the halved copies of the screen
+		for hw, hh := c.sw, c.sh; hw > 2*w && hh > 2*h; {
+			hw, hh = (hw+1)/2, (hh+1)/2
+			own += uint64(4 * hw * hh)
+		}
+		if took := after.TotalAlloc - before.TotalAlloc - own; out.Bounds() != image.Rect(0, 0, w, h) || took > scaleLimit {
+			t.Errorf("%d×%d to %d×%d: %v, the scaler took %d MB (at most %d MB)", c.sw, c.sh, w, h, out.Bounds(), took>>20, scaleLimit>>20)
+		}
+	}
+}
+
+// The scaler in bands draws the very pixels the Catmull-Rom scaler of golang.org/x/image draws in one go, after the same
+// halving of a picture more than twice the size: smaller and larger, of every shape, and from a part of a picture.
+func TestScaleDrawsWhatTheCatmullRomScalerDraws(t *testing.T) {
+	big := noise(700, 500, 3)
+	for _, c := range []struct {
+		src  *image.RGBA
+		w, h int
+	}{
+		{noise(1920, 1080, 1), 1456, 819},
+		{noise(1920, 1080, 2), 1389, 868},
+		{noise(301, 211, 4), 150, 97},
+		{noise(97, 61, 5), 200, 130},
+		{noise(640, 64, 6), 64, 13},
+		{noise(13, 400, 8), 5, 333},
+		{noise(1, 1, 9), 5, 3},
+		{noise(600, 300, 10), 600, 150},
+		{big.SubImage(image.Rect(123, 45, 611, 432)).(*image.RGBA), 301, 239},
+	} {
+		ref := c.src
+		for b := ref.Bounds(); b.Dx() > 2*c.w && b.Dy() > 2*c.h; b = ref.Bounds() {
+			ref = half(ref)
+		}
+		want := image.NewRGBA(image.Rect(0, 0, c.w, c.h))
+		draw.CatmullRom.Scale(want, want.Bounds(), ref, ref.Bounds(), draw.Src, nil)
+		got := Scale(c.src, c.w, c.h)
+		if !bytes.Equal(got.Pix, want.Pix) || got.Bounds() != want.Bounds() {
+			n := 0
+			for i := range got.Pix {
+				if i < len(want.Pix) && got.Pix[i] != want.Pix[i] {
+					n++
+				}
+			}
+			t.Errorf("%v to %d×%d: %d bytes differ", c.src.Bounds(), c.w, c.h, n)
+		}
 	}
 }
