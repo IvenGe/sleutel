@@ -1820,13 +1820,18 @@ test('the formatting of an answer is kept on the shared page, and nothing in the
   assert.equal(/[<>]/.test(rest), false, rest.slice(0, 300)); assert.equal(/href="(?!https?:\/\/)/.test(html), false);
 });
 
+// On purpose since IMPROVE2: the copy keeps the last 500 messages (here the first ten go, and the page says so), and a
+// message cut to 200,000 characters says that the rest is not in the copy.
 test('a shared chat is cut to size: its title, the number of messages, their text, file names and model name', async () => {
   const p = who(), files = Array.from({ length: 25 }, () => 'f'.repeat(210));
-  const made = await share(p, { id: 'not a chat!', title: 't'.repeat(200), messages: Array.from({ length: 510 }, (_, i) => i === 0 ? { role: 'user', text: 'x'.repeat(200010), files } : i === 1 ? { role: 'assistant', text: 'short', model: 'm'.repeat(100) } : { role: 'user', text: 'message ' + i }) });
+  const made = await share(p, { id: 'not a chat!', title: 't'.repeat(200), messages: Array.from({ length: 510 }, (_, i) => i === 10 ? { role: 'user', text: 'x'.repeat(200010), files } : i === 11 ? { role: 'assistant', text: 'short', model: 'm'.repeat(100) } : { role: 'user', text: 'message ' + i }) });
   assert.deepEqual((await ok(p.get('/shares'))).shares.map(s => [s.title, s.chatId]), [['t'.repeat(120), '']]);
+  assert.equal(made.cut, 10);
   const html = (await call(main, 'GET', made.url)).text;
   assert.equal(html.split('<div class="u">').length - 1 + html.split('<div class="a">').length - 1, 500);
-  assert.ok(html.includes(`<div class="bubble">${'x'.repeat(200000)}</div>`)); assert.ok(html.includes(`<div class="meta">${'m'.repeat(80)}</div>`));
+  assert.ok(html.includes('<main><p class="left">The first 10 messages of this chat are not in this copy.</p><div class="u">'));
+  assert.ok(!html.includes('>message 9<') && html.includes('>message 12<') && html.includes('>message 509<'));
+  assert.ok(html.includes(`<div class="bubble">${'x'.repeat(200000)}<br><br>[The rest of this message is not in the shared copy.]</div>`)); assert.ok(html.includes(`<div class="meta">${'m'.repeat(80)}</div>`));
   assert.ok(html.includes('<div class="u">' + `<span class="file">${'f'.repeat(200)}</span>`.repeat(20) + '<div class="bubble">'));
 });
 

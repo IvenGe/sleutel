@@ -169,3 +169,22 @@ test('a shared chat is made a message at a time, giving the event loop a turn af
   let asked = 0;
   assert.equal(await sharePageSoon(sh, () => ++asked > 3), null); assert.equal(asked, 4);
 });
+
+// A copy of a chat of more than 500 messages keeps its last 500 (shares.js cleanOf), and the number of those before them
+// (left): the page says so above the first message, in the look of its other notes. A copy made before (no left) and a
+// left that is no whole number above 0 (damaged, or written by hand) show no such line.
+test('a copy that left out the first messages of the chat says how many, above the first one', async () => {
+  const messages = [{ role: 'user', text: 'message 101', files: [], model: '' }, { role: 'assistant', text: 'message 102', files: [], model: 'claude-x' }];
+  const html = sharePage(share({ title: 'Long', messages, left: 100 }));
+  const note = '<p class="left">The first 100 messages of this chat are not in this copy.</p>';
+  assert.ok(html.includes(note), html.slice(html.indexOf('<main>'), html.indexOf('<main>') + 300));
+  assert.ok(html.indexOf(note) < html.indexOf('message 101'));
+  assert.ok(html.includes('.left{'), 'the line has a look of its own');
+  assert.ok(sharePage(share({ title: 'Long', messages, left: 1 })).includes('<p class="left">The first message of this chat is not in this copy.</p>'));
+  assert.equal(await sharePageSoon(share({ title: 'Long', messages, left: 100 })), html);
+  for (const left of [undefined, 0, -3, 1.5, '100', null, Infinity, NaN, [100], { n: 100 }]) {
+    const page = sharePage(share({ title: 'Long', messages, ...(left === undefined ? {} : { left }) }));
+    assert.equal(page.includes('class="left"'), false, JSON.stringify(left));
+    assert.ok(page.includes('<main><div class="u">'), JSON.stringify(left));
+  }
+});

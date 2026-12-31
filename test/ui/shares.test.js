@@ -368,6 +368,28 @@ test('a link of no chat has no Update link', async () => {
   await closeSettings();
 });
 
+// A chat of more than 500 messages: the copy holds its last 500 (api/lib/shares.js), and the question, the toast after
+// it and Update link say so; a shorter chat keeps the words of before (the tests above).
+test('sharing a chat of more than 500 messages says that only its last 500 go into the copy', async () => {
+  const c = chat('c-long', 'Long garden diary');
+  c.messages = Array.from({ length: 600 }, (_, i) => (i % 2 ? { role: 'assistant', content: [{ type: 'text', text: `answer ${i + 1}` }], provider: 'anthropic', model: 'claude-sonnet-5' }
+    : { role: 'user', content: [{ type: 'text', text: `question ${i + 1}` }] }));
+  await put(c);
+  await menu('Long garden diary', 'Share link'); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). Only its last 500 messages go into the copy. You can stop sharing at any time.');
+  await page.click('#edSave');
+  await toast(/^Link copied\. Anyone with it can read the last 500 messages of this chat; the 100 before them are not in the copy\.$/);
+  const mine = (await links()).find(x => x.title === 'Long garden diary');
+  const html = await (await fetch(app.url + 'share/' + mine.id)).text();
+  assert.ok(html.includes('The first 100 messages of this chat are not in this copy.'));
+  assert.ok(html.includes('answer 600')); assert.equal(html.includes('>question 1<'), false);
+  await lineOf('Long garden diary');
+  await rowOptions('Long garden diary', 'Update link');
+  await page.waitForSelector('#confirm[open]');
+  await page.click('#cfYes'); await toast(/^Link updated\. It shows the last 500 messages of the chat as it is now\.$/);
+  await closeSettings();
+});
+
 // The refusals of an update of a link that ended (410), was stopped (404) or whose chat was deleted (409) are asked
 // for above: the browser logs those.
 test('the page logged no errors', () => {

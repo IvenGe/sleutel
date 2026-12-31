@@ -32,8 +32,19 @@ function refusalOf(c) {
   if (c.messages.some(m => !m || typeof m !== 'object')) return 'Every message of a shared chat has to be an object.';
   return null;
 }
-// What a copy keeps of the chat the browser sent: only what the page shows, each part cut to size.
-const cleanOf = c => ({ title: String(c.title || '').slice(0, 120), messages: c.messages.slice(0, 500).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: String(m.text || '').slice(0, 200000), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })) });
+// What a copy keeps of the chat the browser sent: only what the page shows, each part cut to size. Of a chat of more than
+// 500 messages it keeps the last 500, so that the link shows how the chat goes on now, and left: how many came before
+// them, which the page says (sharepage.js; only when there were some). A message longer than 200,000 characters keeps
+// its first 200,000 and a line that says the rest is not in the copy.
+const MOST_MESSAGES = 500, MOST_TEXT = 200000, REST = '\n\n[The rest of this message is not in the shared copy.]';
+const textOf = m => { const t = String(m.text || ''); return t.length > MOST_TEXT ? t.slice(0, MOST_TEXT) + REST : t; };
+const cleanOf = c => {
+  const left = Math.max(0, c.messages.length - MOST_MESSAGES);
+  return { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(-MOST_MESSAGES).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: textOf(m), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })),
+    ...(left ? { left } : {}) };
+};
+// What the answer of a new or updated link adds when the copy left messages out: how many (cut), so that the page says so.
+const cutOf = clean => (clean.left ? { cut: clean.left } : {});
 
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
 // visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
@@ -223,7 +234,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), life = lifeOf(b.ttl), end = life === null ? {} : { endsAt: at + life };
       files.writeJson(copyFile(id), { at, ...end, owner: path.basename(a.dir), chat: clean });
       saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]);
-      return reply(200, { id, url: '/share/' + id, ...end });
+      return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
     }],
     // Update link: the chat as it is now under the same address, with the day it was first shared and its end as they
     // were. Only the one who shared it, only with that same chat, and only while the link works.
@@ -245,7 +256,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       // As POST: the copy first, then its line, which says when it was brought up to date.
       files.writeJson(copyFile(id), { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chat: clean });
       saveList(a, list.map(x => (x === line ? { ...x, title: clean.title, updatedAt: t } : x)));
-      return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t });
+      return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t, ...cutOf(clean) });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {
       const list = listOf(a); if (!list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });

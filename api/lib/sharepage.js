@@ -31,6 +31,13 @@ function mdHtml(md) {
 // A link with an end says on its page until when it works, so that whoever keeps the address knows; one until stopped
 // says nothing about it.
 const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(new Date(sh.endsAt).toLocaleDateString('en-GB', { dateStyle: 'long' }))}.` : '');
+// A copy that left out the first messages of a long chat (shares.js cleanOf: left, a whole number above 0) says how many,
+// above the first message; a copy of before, or a left that is anything else, says nothing.
+const leftOut = sh => {
+  const n = sh.chat.left;
+  if (!Number.isSafeInteger(n) || n < 1) return '';
+  return `<p class="left">${n === 1 ? 'The first message of this chat is not in this copy.' : `The first ${n} messages of this chat are not in this copy.`}</p>`;
+};
 // One message of the chat, as the page shows it.
 const msgHtml = m => (m.role === 'user'
   ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
@@ -67,8 +74,9 @@ main{max-width:46rem;margin:0 auto;padding:24px 16px 80px}.u{display:flex;flex-d
 pre{margin:0;padding:12px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospace}code{font:.88em ui-monospace,monospace;background:var(--sf);padding:1px 4px;border-radius:4px}
 .tw{overflow:auto}table{border-collapse:collapse;font:14px system-ui,sans-serif;margin:10px 0}td,th{border:1px solid var(--ln);padding:6px 10px;text-align:left}
 a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;padding-left:12px;color:var(--mu)}footer{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;padding:20px}
+.left{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;margin:0 0 8px;padding-bottom:16px;border-bottom:1px solid var(--ln)}
 </style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(new Date(sh.at).toLocaleDateString('en-GB', { dateStyle: 'long' }))}</span></header>
-<main>${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
+<main>${leftOut(sh)}${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
 }
 // The page of a link whose end has come (shares.js answers it with 410): it says so, and nothing of the chat.
 const endedPage = () => '<!doctype html><meta charset="utf-8"><title>Link ended</title><p style="font-family:system-ui;padding:40px">This link has ended. The person who shared the chat can share it again.</p>';

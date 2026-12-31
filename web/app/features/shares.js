@@ -44,6 +44,13 @@ const shareUrl = x => location.origin + '/share/' + x.id;
 const copyOf = c => ({ id: c.id, title: c.title, messages: c.messages.filter(m => !m.pending).map(m => m.role === 'user'
   ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
   : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length)) });
+// The most messages a copy holds (api/lib/shares.js): of a longer chat only the last ones go into it, and the server
+// answers how many came before them (cut).
+const MOST = 500;
+// What the person hears once a link is made or brought up to date: that only the last messages are in the copy when the
+// server left some out (cut: how many), else the words of before.
+const madeWords = cut => (cut > 0 ? `Link copied. Anyone with it can read the last ${MOST} messages of this chat; ${cut === 1 ? 'the one before them is' : `the ${cut} before them are`} not in the copy.` : 'Link copied. Anyone with it can read this chat.');
+const updatedWords = cut => (cut > 0 ? `Link updated. It shows the last ${MOST} messages of the chat as it is now.` : 'Link updated. It shows the chat as it is now.');
 // How long a new link works, as the server takes it (api/lib/shares.js): a week unless the person picks another.
 const TTLS = [['day', 'A day'], ['week', 'A week'], ['month', 'A month'], ['none', 'Until you stop sharing']];
 // A chat of which this device has only the list entry yet (sync.js fetches the rest): a copy of it would be empty.
@@ -54,7 +61,8 @@ const WAIT = 20000;
 export function shareChat(c) {
   if (!SYNC.on()) { toast('Sharing needs the Sleutel server: open Sleutel through its own web address.'); return; }
   if (c._slim) { toast(SLIM); return; }
-  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
+  const long = copyOf(c).messages.length > MOST;
+  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${long ? `. Only its last ${MOST} messages go into the copy` : ''}${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
   openEditor({ title: 'Share this chat?', size: 's', saveLabel: 'Create link', values: { ttl: 'week' },
     fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
     onSave: v => makeLink(c, v.ttl) });
@@ -66,7 +74,7 @@ async function makeLink(c, ttl) {
   try {
     const j = await SYNC.api('POST', '/share', { chat: copyOf(c), ttl }, stop.signal);
     keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}) }]);
-    await copyText(location.origin + j.url, null); toast('Link copied. Anyone with it can read this chat.');
+    await copyText(location.origin + j.url, null); toast(madeWords(Number.isSafeInteger(j.cut) ? j.cut : 0));
     return null;
   } catch (e) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
@@ -176,7 +184,7 @@ async function updateLink(x, box) {
   try {
     const j = await SYNC.api('PUT', '/share/' + x.id, { chat: copyOf(c) });
     keep(shares.map(y => (y.id === x.id ? { ...y, title: c.title || '', ...(Number.isFinite(j.updatedAt) ? { updatedAt: j.updatedAt } : {}) } : y)));
-    toast('Link updated. It shows the chat as it is now.');
+    toast(updatedWords(Number.isSafeInteger(j.cut) ? j.cut : 0));
     // The row stays, with its new day: the focus goes back to its ⋯, where Update link was picked.
     await drawAgain(box, drawShares, null, () => { const r = shownRows(box).find(r => r.dataset.key === x.id); return (r && r.querySelector('.row-menu')) || document.getElementById('ss-setShares'); });
   } catch (e) {
