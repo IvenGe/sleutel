@@ -7,7 +7,7 @@ import { answerOf } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { closeMenu, heldPick } from '../ui/menu.js';
-import { apiError, explain, headers } from '../chat/api.js';
+import { apiError, explain, headers, withoutRetry } from '../chat/api.js';
 import { HASHES, loadLib } from '../files/libs.js';
 import { saveFile } from '../files/save.js';
 import { renderThread } from '../ui/thread.js';
@@ -320,7 +320,8 @@ async function makeImage(chat, m, key, prompt, size) {
     const j = await res.json(), d = j.data && j.data[0];
     if (!d || !d.b64_json) throw new Error('The image service sent no picture.');
     out = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
-  } catch (e) { out = { error: e.needKey ? e.message : explain(e, 'openai'), needKey: !!e.needKey, at: Date.now() }; }
+  // The block has Try again, not the Retry of a reply: its words name none (chat/api.js withoutRetry).
+  } catch (e) { out = { error: e.needKey ? e.message : withoutRetry(explain(e, 'openai')), needKey: !!e.needKey, at: Date.now() }; }
   finally {
     // Into the message as it is kept now: a picture written into a copy that a pull replaced would be lost, and its
     // block would start a second request.

@@ -8,7 +8,7 @@ import { answerOf, current } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
-import { explain } from '../chat/api.js';
+import { explain, withoutRetry } from '../chat/api.js';
 import { renderProse } from '../ui/markdown.js';
 import { nearBottom, renderThread, toBottom } from '../ui/thread.js';
 import { copyText } from '../files/save.js';
@@ -89,7 +89,8 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
       // An answer of a service under the mask came back with placeholders, like the reply (features/mask.js cameMasked);
       // one of the local model did not, and is read for names once it is chosen. With the mask off it gets no mark.
       .then(t => { const text = stripMemory(unmaskText(chat, t)); done({ text, ...usage(), ...(maskOn(chat, c.prov) ? { masked: readAll(signal) } : {}), ...(text ? {} : { error: 'No answer came back.' }) }); })
-      .catch(e => done({ error: e.name === 'AbortError' ? 'Stopped.' : explain(e, c.prov) }));
+      // A card has no Retry: its words name none (chat/api.js withoutRetry).
+      .catch(e => done({ error: e.name === 'AbortError' ? 'Stopped.' : withoutRetry(explain(e, c.prov)) }));
   });
 }
 // The answers of the other models, after the buttons of the reply: a quiet heading, then a card for each model, with its

@@ -224,7 +224,8 @@ test('checking a key of one\'s own in Settings speaks of that key, not of the si
   };
   assert.equal(await check(403, 'permission_error', 'Your API key does not have permission to use the specified resource.'),
     'This key is not allowed to do that. Your API key does not have permission to use the specified resource.');
-  assert.equal(await check(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'Anthropic is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your Anthropic account. Number of requests has exceeded your rate limit.');
+  // Settings has no Retry: its line says what to do without it (chat/api.js withoutRetry), next to Check key and Save anyway.
+  assert.equal(await check(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'Anthropic is over a rate or spending limit of your key. Wait a minute. If it keeps happening, check the limits of your Anthropic account. Number of requests has exceeded your rate limit.');
   assert.equal(await check(404, 'not_found_error', 'Not found'), 'This model is not available for your key. Pick another model below the message box.');
   assert.equal(await ui.sl(() => window.__sl.S.keys.anthropic || ''), '', 'nothing was saved');
   assert.deepEqual(ui.errors.filter(e => !/status of (403|404|429)/.test(e)), []);

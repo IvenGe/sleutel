@@ -1536,7 +1536,8 @@ test('a compared model that fails says what went wrong and cannot be chosen', as
   assert.equal(await ui.page.locator('.cmp-head').innerText(), 'Same question, other models');
   assert.deepEqual(await ui.page.locator('.cmp-name').allInnerTexts(), ['gpt-6-sol · OpenAI', 'Claude Haiku 5.5']);
   const cards = ui.page.locator('.cmp-card');
-  assert.equal(await cards.nth(0).locator('.cmp-body.is-err').innerText(), 'OpenAI is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your OpenAI account. Slow down.');
+  // A card has no Retry (nor any button): its words name none (chat/api.js withoutRetry).
+  assert.equal(await cards.nth(0).locator('.cmp-body.is-err').innerText(), 'OpenAI is over a rate or spending limit of your key. Wait a minute. If it keeps happening, check the limits of your OpenAI account. Slow down.');
   assert.equal(await cards.nth(0).locator('button').count(), 0);
   assert.equal(await cards.nth(1).locator('.cmp-body').innerText(), 'Second answer.');
   assert.deepEqual(await cards.nth(1).locator('button').allInnerTexts(), ['Use this answer', 'Copy']);

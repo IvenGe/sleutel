@@ -1032,5 +1032,26 @@ test('a picture is made once: an older one on a click, the last one by itself, a
   }
 });
 
+// A picture that OpenAI did not make, over a rate limit of the key: the block says why with the words of a reply, but
+// without its Retry, which the block does not have; its own button is Try again (review of IMPROVE2 part 3).
+test('a picture refused over a rate limit says what to do without Retry, next to Try again', async () => {
+  const had = await S(() => { const s = window.__sl.S; return JSON.stringify({ key: s.keys.openai || null, model: s.imageModel || null, models: s.imageModels || null }); });
+  const refuse = r => r.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: { message: 'Rate limit reached for images per minute.' } }) });
+  await page.route('**/images/generations', refuse);
+  let id = null;
+  try {
+    await S(() => { const s = window.__sl.S; s.keys.openai = 'sk-test-openai'; s.imageModel = 'gpt-image-1'; s.imageModels = ['gpt-image-1']; window.__sl.saveSettings(); });
+    id = await chatWith('Here it is.\n\n' + FENCE + 'image\nA green door in a white wall\n' + FENCE);
+    await page.waitForSelector('.vis-err');
+    assert.equal(await page.locator('.vis-err').innerText(), 'OpenAI is over a rate or spending limit of your key. Wait a minute. If it keeps happening, check the limits of your OpenAI account. Rate limit reached for images per minute.');
+    assert.deepEqual(await page.locator('.vis-image .code-tools button').allInnerTexts(), ['Description', 'Try again']);
+  } finally {
+    await page.unroute('**/images/generations', refuse);
+    if (id) await dropChat(id);
+    await S(h => { const s = window.__sl.S, x = JSON.parse(h); if (x.key) s.keys.openai = x.key; else delete s.keys.openai;
+      if (x.model) s.imageModel = x.model; else delete s.imageModel; if (x.models) s.imageModels = x.models; else delete s.imageModels; window.__sl.saveSettings(); }, had);
+  }
+});
+
 // The policy of a preview refuses the pictures of pictures.example.org on purpose (a preview loads nothing from elsewhere).
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|^(Refused to load|Loading) the image 'https:\/\/pictures\.example\.org\//.test(e)), []); });

@@ -13,7 +13,7 @@ import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from './toast.js';
 import { paintUser, setSide } from './theme.js';
 import { ensureModel, fetchModels, refreshModels, tryKey } from '../chat/models.js';
-import { explain } from '../chat/api.js';
+import { explain, withoutRetry } from '../chat/api.js';
 import { openSettingsAt, pageWith, refreshTab, setTab, showHome, showTab } from './settings-pages.js';
 import { paintLock } from './lock.js';
 import { showModal } from './dialog.js';
@@ -334,11 +334,12 @@ export function wireKeyFields() {
 /* ---------------- keys ---------------- */
 
 // Why a key did not pass its check, said where it was typed: the service refused it (a chat says that its own way,
-// chat/api.js explain), the service could not be reached, or what explain makes of the rest.
+// chat/api.js explain), the service could not be reached, or what explain makes of the rest, without its advice to
+// choose Retry: the line has Check key and Save anyway, no Retry (chat/api.js withoutRetry).
 export function keyProblem(e, p) {
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return keyRefused(p);
   if (e.name === 'TypeError') return `Could not reach ${PROVIDERS[p].name}. Try again in a moment.`;
-  return explain(e, p);
+  return withoutRetry(explain(e, p));
 }
 // A key is saved by checking it with its service. A failed check says why and offers to save it all the same; an emptied
 // field asks before the key is removed. With Claude included by this site, an empty Anthropic field checks that key.
