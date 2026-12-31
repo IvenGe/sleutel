@@ -11,6 +11,7 @@ import { hitsIn, parseQuery } from './find.js';
 import { SEARCH_MS } from './sidebar.js';
 import { openChat } from './navigation.js';
 import { setSide } from './theme.js';
+import { unfold } from './message.js';
 
 // ui/thread.js imports this module, and ui/sidebar.js and ui/navigation.js import that one: in such a ring nothing of
 // the ring may be read while the modules load, so what comes from ui/ is read only inside the functions below. The
@@ -272,10 +273,12 @@ function around(x) {
   return (b + x.range.toString() + a).trim();
 }
 // The current match in the middle of the conversation (at once when motion is reduced, as ui/events.js wireThread does),
-// and in sight in a block that scrolls sideways, such as a long line of code.
+// and in sight in a block that scrolls sideways, such as a long line of code. A match in a long message of one's own
+// that is folded behind Show more opens that fold first (ui/message.js unfold), so that the mark is in sight.
 function toView() {
   const x = shown && shown.matches[shown.now];
   if (!x || !x.node.isConnected) return;
+  unfold(x.node);
   const s = $('scroll'), r = x.range.getBoundingClientRect();
   if (!r.width && !r.height) return;
   for (let p = x.node.parentElement; p && p !== s; p = p.parentElement) {

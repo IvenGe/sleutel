@@ -2,7 +2,7 @@
 // what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
 // kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
-import { el } from '../core/dom.js';
+import { el, uid } from '../core/dom.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { stepsEl } from './steps.js';
 import { renderProse } from './markdown.js';
@@ -50,6 +50,37 @@ function attachmentsEl(m) {
   });
   return fw;
 }
+// A long question of one's own folds behind Show more: a text of more than FOLD_LINES lines or FOLD_CHARS characters
+// shows the first 18em of its bubble (index.html .bubble.is-folded), and the button after it opens it whole and folds it
+// again. The whole text stays in the page (only clipped), so a screen reader reads it, and Copy, Edit, downloads and the
+// share page take the message as it is. What was opened is kept per message object in this page only (opened), so that
+// a redraw keeps it open; nothing is stored or synced. One look after the first paint takes the fold and its button
+// away from a bubble whose text fits in the folded height after all (a narrow script on a wide screen). A step of a
+// work plan or the question of Continue (.is-step) never folds, and a reply has no bubble to fold.
+const FOLD_LINES = 12, FOLD_CHARS = 1200, opened = new WeakSet(), folds = new WeakMap();
+const longText = t => t.length > FOLD_CHARS || t.split('\n').length > FOLD_LINES;
+function foldEl(b, m) {
+  b.id = 'bubble-' + uid();
+  const more = el('button', 'btn-link bubble-more'); more.type = 'button'; more.setAttribute('aria-controls', b.id);
+  const show = open => { b.classList.toggle('is-folded', !open); more.textContent = open ? 'Show less' : 'Show more'; more.setAttribute('aria-expanded', String(open)); };
+  more.addEventListener('click', () => { const open = b.classList.contains('is-folded'); if (open) opened.add(m); else opened.delete(m); show(open); });
+  folds.set(b, () => { opened.add(m); show(true); });
+  show(opened.has(m));
+  requestAnimationFrame(() => {
+    if (!b.isConnected || !b.getClientRects().length || !more.isConnected) return;
+    const was = b.classList.contains('is-folded'); b.classList.add('is-folded');
+    const fits = b.scrollHeight <= b.clientHeight + 1;
+    if (fits) { b.classList.remove('is-folded'); b.removeAttribute('id'); more.remove(); folds.delete(b); } else if (!was) b.classList.remove('is-folded');
+  });
+  return more;
+}
+// Opens the fold of the bubble that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js
+// toView); it counts as opened, as a click on Show more does. Says whether it opened one.
+export function unfold(node) {
+  const b = node && (node.nodeType === 1 ? node : node.parentElement), bubble = b && b.closest('.bubble.is-folded'), open = bubble && folds.get(bubble);
+  if (!open) return false;
+  open(); return true;
+}
 // What stands under the text of a message reads the messages around it as well (whether it is the last, what its Delete
 // takes, Continue), so ui/thread.js can keep the rest of a message and have only that part made anew (refreshTail): the
 // box keeps where that part starts (_tailFrom, the number of children before it) and the files of a reply (_files).
@@ -57,7 +88,10 @@ function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
   const text = plainText(m);
-  if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }
+  if (text) {
+    const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b);
+    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, m));
+  }
   box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
