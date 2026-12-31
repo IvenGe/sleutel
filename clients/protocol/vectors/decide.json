@@ -4198,6 +4198,96 @@
    "shell": "cmd",
    "prefix": "DIR /s",
    "verdict": "ok"
+  },
+  {
+   "shell": "powershell",
+   "prefix": "explorer",
+   "verdict": "refuse",
+   "text": "“explorer” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "explorer.exe",
+   "verdict": "refuse",
+   "text": "“explorer.exe” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "conhost",
+   "verdict": "refuse",
+   "text": "“conhost” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "wmic",
+   "verdict": "refuse",
+   "text": "“wmic” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Invoke-CimMethod",
+   "verdict": "refuse",
+   "text": "“Invoke-CimMethod” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "icim",
+   "verdict": "refuse",
+   "text": "“icim” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "Invoke-WmiMethod",
+   "verdict": "refuse",
+   "text": "“Invoke-WmiMethod” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "iwmi",
+   "verdict": "refuse",
+   "text": "“iwmi” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "wt",
+   "verdict": "refuse",
+   "text": "“wt” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "powershell",
+   "prefix": "pcalua",
+   "verdict": "refuse",
+   "text": "“pcalua” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "explorer",
+   "verdict": "refuse",
+   "text": "“explorer” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "conhost",
+   "verdict": "refuse",
+   "text": "“conhost” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "wmic",
+   "verdict": "refuse",
+   "text": "“wmic” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "wt",
+   "verdict": "refuse",
+   "text": "“wt” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
+  },
+  {
+   "shell": "cmd",
+   "prefix": "pcalua",
+   "verdict": "refuse",
+   "text": "“pcalua” runs whatever it is given, and the client cannot tell from its words what that is: commands that start with it are asked about each time."
   }
  ],
  "decide": [

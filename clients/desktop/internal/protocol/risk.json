@@ -90,6 +90,59 @@
      "shells": [
       "powershell"
      ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Invoke-CimMethod|icim|Invoke-WmiMethod|iwmi|Start-ScheduledTask)([^A-Za-z0-9_.-]|$)",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "\\[wmiclass\\]|Win32_Process\\b[^\\n]*\\bCreate\\b|Win32_ScheduledJob",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])wmic(\\.exe)?\\s[^\\n]*\\bcall\\b",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "Shell\\.Application|ShellExecute|MMC20\\.Application|ShellBrowserWindow|ShellWindows|Schedule\\.Service|GetTypeFromCLSID",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[\\s;&|(])explorer(\\.exe)?\\s+\\S",
+     "flags": "im",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps|start|Invoke-Item|ii)\\b[^\\n]*\\s[\"']?(shell:|ms-[a-z0-9-]+:)",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "Diagnostics\\.Process\\]::Start\\(\\s*[\"'](shell:|ms-[a-z0-9-]+:)",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
     }
    ]
   },

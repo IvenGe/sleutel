@@ -894,6 +894,200 @@
    "shell": "powershell",
    "command": "ssh-add -l",
    "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='notepad.exe'}",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "icim -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='notepad.exe'}",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList notepad.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "([wmiclass]'Win32_Process').Create('notepad.exe')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "(Get-WmiObject -List Win32_Process).Create('notepad.exe')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "wmic process call create notepad.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "wmic.exe /node:localhost process call create notepad.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "(New-Object -ComObject Shell.Application).ShellExecute('notepad.exe')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[activator]::CreateInstance([type]::GetTypeFromProgID('MMC20.Application')).Document.ActiveView.ExecuteShellCommand('notepad.exe',$null,$null,'7')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "explorer C:\\Users\\you\\Downloads",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-ScheduledTask -TaskName Backup",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "start \"\" ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-Item 'shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "ii ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start('ms-settings:')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[System.Diagnostics.Process]::Start(\"shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App\")",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "ii .\\notes.txt",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start('notepad.exe')",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-CimInstance Win32_OperatingSystem",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-CimInstance Win32_Process | Select-Object Name, CreationDate",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process notepad",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "start notepad",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-ChildItem C:\\Users\\you\\explorer-notes",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "$s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\\').GetTask('Backup').Run($null)",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$w = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('C08AFD90-F2A1-11D1-8455-00A0C91F3880'))",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[System.Activator]::CreateInstance([System.Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39'))",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-ScheduledTask -TaskName Backup | Get-ScheduledTaskInfo",
+   "reasons": []
   }
  ]
 }

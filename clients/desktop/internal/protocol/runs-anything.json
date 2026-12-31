@@ -314,7 +314,16 @@
    "schtasks",
    "runas",
    "gsudo",
-   "sudo"
+   "sudo",
+   "explorer",
+   "conhost",
+   "wmic",
+   "Invoke-CimMethod",
+   "icim",
+   "Invoke-WmiMethod",
+   "iwmi",
+   "wt",
+   "pcalua"
   ],
   "cmd": [
    "cmd",
@@ -338,7 +347,12 @@
    "schtasks",
    "runas",
    "gsudo",
-   "sudo"
+   "sudo",
+   "explorer",
+   "conhost",
+   "wmic",
+   "wt",
+   "pcalua"
   ]
  },
  "refusePatterns": {
