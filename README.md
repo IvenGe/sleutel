@@ -1149,7 +1149,7 @@ off, and nginx needs no change: `/api/client/` is under the `/api/` it already p
 | Route | Purpose |
 |---|---|
 | `GET /api/paired`, `POST /api/paired/{code,pending,confirm,cancel,rename,asks,unpair,pause}` | The page: the devices of the account, pairing with a code and its check code, the row menu, Pause all paired devices (signed in, as every route) |
-| `POST /api/paired/{act,wait,stop}` | The page: a job for one of the account's own devices (60 a minute per device, 120 per account, 20 waiting per device), its state and result, and Stop |
+| `POST /api/paired/{act,wait,stop}` | The page: a job for one of the account's own devices (60 a minute per device, 120 per account, 20 waiting per device), its state and result, and Stop, which names a job by its id or by the reference the page sent with act (a Stop that comes before its act stops that act too; the device never gets the reference) |
 | `POST /api/client/{pair,poll,state,result,rotate,bye}`, `GET /api/client/version` | The Sleutel client: no sign-in, each request signed by the device's key (`clients/protocol/PROTOCOL.md`) |
 
 ### Updates of a server with paired devices

@@ -92,3 +92,129 @@ test('what the terminal shows of a device\'s answer: the output and its lines, o
   assert.deepStrictEqual(terminalOf({ status: 'stopped' }, words), { text: '', lines: ['Stopped on the device'] });
   assert.deepStrictEqual(terminalOf(null, words), { text: '', lines: ['The device did not run it'] }, 'an answer it cannot read');
 });
+
+/* ---- Stop, and an answer cut off on its way (design device-control 1.10; IMPROVE1 note 4) ---- */
+// The real run.js against a server of this test, reached through globalThis.fetch as the page reaches /api/paired/.
+// route(req, body, res) answers each request; what the page sent is kept in order (route and JSON body).
+async function relay(t, route) {
+  const http = require('http'), seen = [];
+  const server = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', c => { text += c; });
+    req.on('end', () => {
+      const body = JSON.parse(text || '{}');
+      seen.push({ route: req.url.replace('/api/paired/', ''), body });
+      route(req.url.replace('/api/paired/', ''), body, res);
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`, real = globalThis.fetch;
+  globalThis.fetch = (u, o) => real(base + u, o);
+  t.after(() => { globalThis.fetch = real; server.closeAllConnections(); server.close(); });
+  return seen;
+}
+const json = (res, v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
+const until = async (fn, what, ms = 5000) => { for (const end = Date.now() + ms; !fn();) { if (Date.now() > end) throw new Error('waited in vain for ' + what); await new Promise(r => setTimeout(r, 10)); } };
+const BATCH = { do: 'batch', steps: [{ do: 'left_click', coordinate: [1, 1] }, { do: 'screenshot' }] };
+const REF = /^[0-9a-f]{24}$/;
+
+test('a Stop while the answer of the device comes in is a Stop of a job the device had: AbortError, started, and /stop names the job and the reference of the act', async t => {
+  const { actOnDevice } = await load();
+  let half;
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-1', state: 'running' });
+    if (route === 'wait') {
+      // The batch is done on the device: its result, with a screenshot, comes slowly.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"done":{"status":"done","steps":[{"status":"done"},{"status":"done","image":{"type":"image/png","data":"' + 'A'.repeat(200000));
+      half = true;
+      return;
+    }
+    if (route === 'stop') return json(res, { ok: true, stopped: 1 });
+    json(res, {}, 404);
+  });
+  const ctl = new AbortController(), states = [];
+  const run = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: BATCH }, ctl.signal, s => states.push(s));
+  await until(() => half, 'the head of the answer');
+  await new Promise(r => setTimeout(r, 100));
+  ctl.abort();
+  const err = await run.then(() => null, e => e);
+  assert.ok(err, 'it rejects');
+  assert.strictEqual(err.name, 'AbortError', `${err.name}: ${err.message}`);
+  assert.strictEqual(err.started, true, 'the device had the job');
+  assert.deepStrictEqual(states, ['running']);
+  await until(() => seen.some(s => s.route === 'stop'), 'the /stop');
+  const ref = seen[0].body.ref, stop = seen.find(s => s.route === 'stop');
+  assert.match(ref, REF, 'the act carries a reference of 24 hex characters');
+  assert.deepStrictEqual(stop.body, { jobs: ['j-1'], refs: [ref] });
+  assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait', 'stop']);
+});
+
+test('an answer of the device cut off on its way, without a Stop, may have been done: lost and started, never "the Sleutel server answered 200"', async t => {
+  const { actOnDevice } = await load();
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-2', state: 'running' });
+    if (route === 'wait') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"done":{"status":"done","output":{"text":"half of it');
+      setTimeout(() => res.destroy(), 50);
+      return;
+    }
+    json(res, { ok: true });
+  });
+  const err = await actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  assert.ok(err, 'it rejects');
+  assert.notStrictEqual(err.name, 'AbortError');
+  assert.strictEqual(err.lost, true, `${err.name}: ${err.message}`);
+  assert.strictEqual(err.started, true);
+  assert.strictEqual(err.message, 'its answer came back cut off');
+  assert.doesNotMatch(err.message, /answered 200/);
+  assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait'], 'nothing is stopped: the page does not know how it went');
+});
+
+test('a page of nginx in the place of the answer of a job the page knew may have been done too; on the act itself it says what came back, as before', async t => {
+  const { actOnDevice } = await load();
+  let waitWith = 502;
+  await relay(t, (route, body, res) => {
+    if (route === 'act' && body.job.command === 'first') { res.writeHead(502, { 'content-type': 'text/html' }); return res.end('<html><body>502 Bad Gateway</body></html>'); }
+    if (route === 'act') return json(res, { job: 'j-3', state: 'asking' });
+    if (route === 'wait') { res.writeHead(waitWith, { 'content-type': 'text/html' }); return res.end('<html><body>Bad Gateway</body></html>'); }
+    json(res, { ok: true });
+  });
+  const go = command => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command, timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  const before = await go('first');
+  assert.strictEqual(before.message, 'the Sleutel server answered 502');
+  assert.ok(!before.lost, 'the job was never known to the page: it says what came back');
+  const known = await go('second');
+  assert.strictEqual(known.lost, true);
+  assert.strictEqual(known.started, true);
+  waitWith = 404;
+  assert.strictEqual((await go('third')).lost, true, 'any page that is not the server\'s answer');
+});
+
+test('a Stop before the act was answered stops by the reference the act carried, and says the device did not have it', async t => {
+  const { actOnDevice } = await load();
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return;                                  // the server holds the act (its 2 seconds)
+    json(res, { ok: true, stopped: 0 });
+  });
+  const ctl = new AbortController();
+  const run = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, ctl.signal);
+  await until(() => seen.length === 1, 'the act');
+  ctl.abort();
+  const err = await run.then(() => null, e => e);
+  assert.strictEqual(err && err.name, 'AbortError');
+  assert.strictEqual(err.started, false, 'not known to have reached the device');
+  await until(() => seen.some(s => s.route === 'stop'), 'the /stop');
+  assert.deepStrictEqual(seen.find(s => s.route === 'stop').body, { jobs: [], refs: [seen[0].body.ref] });
+  assert.match(seen[0].body.ref, REF);
+  // Every act has a reference of its own.
+  const ctl2 = new AbortController();
+  const again = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, ctl2.signal);
+  await until(() => seen.filter(s => s.route === 'act').length === 2, 'a second act');
+  ctl2.abort();
+  await again.catch(() => {});
+  const refs = seen.filter(s => s.route === 'act').map(s => s.body.ref);
+  assert.match(refs[1], REF);
+  assert.notStrictEqual(refs[1], refs[0]);
+});

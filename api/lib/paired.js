@@ -17,9 +17,9 @@ const PICKUP_MS = 2 * MIN, LOST_MS = 10 * MIN, ONLINE_MS = 70e3;             // 
 const POLL_MS = 50e3, ACT_MS = 2e3, WAIT_MS = 25e3;                          // the waits, all below Cloudflare's 100 s
 const SKEW_MS = 120e3, NONCE_MS = 5 * MIN, NONCES_MAX = 10000, RUNS_MS = 10 * MIN;
 const REVOKED_MS = 30 * DAY, UNSEEN_MS = 180 * DAY, DONE_MS = 5 * MIN, SEEN_WRITE_MS = 3600e3;
-const QUEUE_MAX = 20, DEVICES_MAX = 50, RESENDS = 3;
+const QUEUE_MAX = 20, DEVICES_MAX = 50, RESENDS = 3, STOPS_MAX = 100, STOP_MS = ACT_MS + 60e3;   // a Stop kept for an act still on its way
 const PAIR_BODY_MAX = 16384, ADDRESSES_MAX = 10000;      // a pairing is about 600 bytes; the per-address helps keep no more callers than this
-const JOB = /^j-[0-9abcdefghjkmnpqrstvwxyz]{12}$/;
+const JOB = /^j-[0-9abcdefghjkmnpqrstvwxyz]{12}$/, REF = /^[0-9a-f]{24}$/;
 const ABC = '0123456789abcdefghjkmnpqrstvwxyz';                              // Crockford's base32, lower case
 const DEVICE = /^pd-[0-9abcdefghjkmnpqrstvwxyz]{16}$/, HEX32 = /^[0-9a-f]{32}$/, FOLDER = /^[0-9a-f]{32}$/, VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const OSES = ['linux', 'windows', 'macos', 'android'], KINDS = ['commands', 'input', 'files', 'screen'], SCOPES = ['off', 'ask', 'allow'];
@@ -223,6 +223,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   const dropped = new Map();        // device id → { why, until }: a pairing that was cancelled or expired
   const hubs = new Map();           // device id → its jobs, polls, nonces and runs
   const jobs = new Map();           // job id → job
+  const stops = new Map();          // account folder → Map(reference of an act → until when): Stops that came before their act
   let blockedAll = 0; const blockedFrom = new Map();      // too many bad signatures: until when (the whole server, an address)
   // A request signed before this part started may have been taken by the process before it: the nonces it saw are gone.
   const started = now();
@@ -276,6 +277,25 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     const h = hubs.get(j.dev);
     if (h) wake(h);
     return true;
+  }
+  // A Stop of the page names its act by the reference the page sent with it (24 hex characters, never sent on to the
+  // device), also before the page knows the job's id. One that names no job of the account came before its act (the
+  // page stopped while the act was on its way): it is kept for the act's 2 seconds and a minute, at most 100 per
+  // account (the oldest go first), and the act that then comes with it makes no job (stoppedBefore).
+  function stopLater(dir, ref) {
+    const t = now();
+    let m = stops.get(dir);
+    if (!m) stops.set(dir, m = new Map());
+    for (const [r, until] of m) if (until <= t) m.delete(r);
+    m.delete(ref); m.set(ref, t + STOP_MS);
+    while (m.size > STOPS_MAX) m.delete(m.keys().next().value);
+    later(() => { const x = stops.get(dir); if (x && x.get(ref) <= now()) x.delete(ref); if (x && !x.size) stops.delete(dir); }, STOP_MS);
+  }
+  function stoppedBefore(dir, ref) {
+    const m = stops.get(dir), until = m ? m.get(ref) : undefined;
+    if (until === undefined) return false;
+    m.delete(ref); if (!m.size) stops.delete(dir);
+    return until > now();
   }
   const cancelsOf = h => jobsOf(h).filter(j => j.cancelled && !j.done && j.deliveredTo).map(j => j.id);
   const payloadOf = j => ({ id: j.id, chat: { id: j.chat.id, title: j.chat.title }, ...(j.private ? { private: true } : {}), from: j.from, to: j.to, tainted: j.tainted,
@@ -655,15 +675,16 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       return reply(200, { pausedAll: on });
     }],
     ['POST', '/paired/act', async ({ account: a, body, reply, res }) => {
-      const b = await body(), dev = deviceOf(a, b.device);
+      const b = await body(), dev = deviceOf(a, b.device), ref = typeof b.ref === 'string' && REF.test(b.ref) ? b.ref : null;
       if (!dev) return reply(200, { done: { status: 'refused', reason: 'unpaired' } });
       if (dev.state === 'cloned') return reply(200, { done: { status: 'refused', reason: 'cloned' } });
       if (readRec(a.dir).pausedAll) return reply(200, { done: { status: 'refused', reason: 'paused-all' } });
       const job = actOf(b.job);
       if (!job) return reply(400, { error: 'This is no act a device can do.' });
+      if (ref && stoppedBefore(a.dir, ref)) return reply(200, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } });
       if (!limits.acts(dev.id) || !limits.actsOfAccount(a.dir)) return reply(429, { error: 'Too many actions on your devices in a minute. Wait a moment.' });
       const h = hubOf(dev.id), t = now(), chat = b.chat && typeof b.chat === 'object' ? b.chat : {}, secret = chat.private === true;
-      const j = { id: 'j-' + base32(random(8), 12), dev: dev.id, dir: a.dir, name: dev.name, private: secret,
+      const j = { id: 'j-' + base32(random(8), 12), dev: dev.id, dir: a.dir, name: dev.name, private: secret, ref,
         chat: { id: isId(chat.id) ? chat.id : null, title: secret ? 'A private chat' : clean(chat.title, 200) || 'A chat' },
         from: b.from === 'terminal' ? 'terminal' : 'model', to: clean(b.to, 60), tainted: Array.isArray(b.tainted) ? TAINTS.filter(x => b.tainted.includes(x)) : [],
         act: job, created: t, state: 'queued', step: null, deliveredTo: null, sends: 0, picked: false, cancelled: false, toldCancel: new Set(), done: null, waiters: new Set(), timers: {} };
@@ -692,6 +713,12 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       const b = await body();
       let stopped = 0;
       for (const id of Array.isArray(b.jobs) ? b.jobs.slice(0, 100) : []) { const j = ownJob(a, id); if (j && cancel(j)) stopped++; }
+      for (const ref of Array.isArray(b.refs) ? b.refs.slice(0, 100) : []) {
+        if (typeof ref !== 'string' || !REF.test(ref)) continue;
+        const named = [...jobs.values()].filter(j => j.dir === a.dir && j.ref === ref);
+        for (const j of named) if (cancel(j)) stopped++;
+        if (!named.length) stopLater(a.dir, ref);
+      }
       return reply(200, { ok: true, stopped });
     }],
   ];

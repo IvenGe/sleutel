@@ -637,3 +637,36 @@ test('on a touch phone the page\'s question before a device command and the one 
   await p.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message', null, { timeout: 30000, polling: 50 });
   await phoneUi.sl(() => { const sl = window.__sl; sl.S.mask.on = false; sl.saveSettings(); });
 });
+
+// The answer of a command on a device that ends cut off on its way to the page (IMPROVE1 note 4): the device ran it, the
+// server has its end, and the page has half of it. The step and the model say it may have run, never that it could not
+// be sent; Retry warns that its commands run again. The body of /api/paired/wait that ends the job is cut in half.
+test('a command whose answer from the device came back cut off may have run: the step, the line, the model and Retry say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  await page.evaluate(() => {
+    window.__cutWait = true;
+    if (window.__cutWrapped) return;
+    window.__cutWrapped = true;
+    const real = window.fetch;
+    window.fetch = async (u, o) => {
+      if (!window.__cutWait || !/\/api\/paired\/wait$/.test(String(u))) return real(u, o);
+      const res = await real(u, o), text = await res.text(), head = { status: res.status, headers: { 'content-type': 'application/json' } };
+      if (!text.startsWith('{"done"')) return new Response(text, head);
+      const half = new TextEncoder().encode(text.slice(0, text.length >> 1));
+      return new Response(new ReadableStream({ start(c) { c.enqueue(half); setTimeout(() => c.error(new TypeError('network error')), 50); } }), head);
+    };
+  });
+  t.after(() => page.evaluate(() => { window.__cutWait = false; }));
+  await newChat([desk.id]);
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(200); return { status: 'done', decision: 'once', output: { text: 'built\n'.repeat(40), exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('make build')] }, { text: 'I will look first.' }]);
+  await ask('build it');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (its answer came back cut off): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+  const [st] = (await chatNow()).messages.slice(-1)[0].steps.filter(x => x.t === 'cmd');
+  assert.deepEqual([st.stopped, st.lost, st.done], [true, true, true]);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
+});

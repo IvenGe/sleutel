@@ -160,7 +160,9 @@ test('a line is sent from terminal', async () => {
   const was = { acts: acts.length, jobs: desk.jobs.length, models: sent().length };
   await typeIn('git status');
   await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
-  assert.deepEqual(acts.slice(was.acts), [{ device: desk.id, chat: { id: c.id, title: c.title, private: false }, from: 'terminal', to: '', tainted: [], job: { do: 'run', command: 'git status', timeout: 90 } }]);
+  // Every act carries a reference of its own, which a Stop names it by (IMPROVE1 note 4); the device never gets it.
+  assert.match(String((acts[was.acts] || {}).ref), /^[0-9a-f]{24}$/);
+  assert.deepEqual(acts.slice(was.acts).map(({ ref, ...a }) => a), [{ device: desk.id, chat: { id: c.id, title: c.title, private: false }, from: 'terminal', to: '', tainted: [], job: { do: 'run', command: 'git status', timeout: 90 } }]);
   const job = desk.jobs[was.jobs];
   assert.deepEqual([job.from, job.chat, job.to, job.tainted, job.act], ['terminal', { id: c.id, title: c.title }, '', [], { do: 'run', command: 'git status', timeout: 90 }]);
   open();

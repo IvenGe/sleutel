@@ -7,24 +7,40 @@ import { describe, LATER } from './actions.js';
 import { imageSize } from '../chat/vision.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+// An answer whose body is no JSON: a Stop while it came in (inBody: the server had answered, so a job the device had
+// may well have run, a batch with its screenshots takes a while to come), one cut off on its way (cut: the server
+// answered 2xx, and its body broke off), or a page of nginx or Cloudflare in the place of the server's (notOurs).
 async function post(route, body, signal) {
   let res;
   try {
     res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
   } catch (e) { if (signal && signal.aborted) throw aborted(); throw new Error('the Sleutel server could not be reached'); }
-  const j = await res.json().catch(() => null);
+  let j;
+  try { j = await res.json(); } catch {
+    if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
+    if (res.ok) throw Object.assign(new Error('its answer came back cut off'), { cut: true });
+    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true });
+  }
   if (!res.ok || !j || typeof j !== 'object') throw new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`);
   return j;
 }
+// A reference of one act, 24 hex characters, made by the page (design device-control 1.10): a Stop names the job by it
+// before the page knows the job's id, and the server stops the job it names, or one an act still on its way makes.
+// It stays between the page and the server: the device never gets it (api/lib/paired.js payloadOf).
+const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 // Sends a job to a device and waits for its result, which it gives ({ status, … } as PROTOCOL.md says, or the server's
 // own: offline, busy, refused, failed). onState(state, step) hears 'queued', 'asking' and 'running' as the device says
-// them. Stop (signal) ends the request, which the server takes as a cancel too, and says so with /stop as well; it
-// throws an AbortError then, with started: the job had reached the device. A request that fails throws its words.
+// them. Stop (signal) ends the request, which the server takes as a cancel too, and says so with /stop as well, by the
+// job's id once the page knows it and always by the act's reference; it throws an AbortError then, with started: the
+// job had reached the device (it asked or ran), or the server's answer had begun to come. An answer cut off on its way,
+// or a page in the place of the server's answer once the page knew the job, throws with lost and started: the device
+// may have done the job, in part or all. Any other request that fails throws its words.
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
+  const ref = refOf();
   try {
-    let a = await post('act', { device: device.id, chat, from, to, tainted, job }, signal);
+    let a = await post('act', { device: device.id, chat, from, to, tainted, job, ref }, signal);
     while (!a.done) {
       id = a.job;
       if (a.state !== state || a.step != null) { state = a.state; onState(a.state, a.step); }
@@ -32,8 +48,10 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
     }
     return a.done;
   } catch (e) {
-    if (e.name === 'AbortError' && id) post('stop', { jobs: [id] }).catch(() => {});
-    if (e.name === 'AbortError') e.started = state !== 'queued';
+    if (e.name === 'AbortError') {
+      post('stop', { jobs: id ? [id] : [], refs: [ref] }).catch(() => {});
+      e.started = state !== 'queued' || !!e.inBody;
+    } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
     throw e;
   }
 }

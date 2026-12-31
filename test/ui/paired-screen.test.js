@@ -789,4 +789,75 @@ test('under the mask, when the local model fails on the device\'s words, each st
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
+// The answer of /api/paired/wait that ends a job, cut in half on its way to the page (IMPROVE1 note 4): how 'cut' breaks
+// its body off, how 'stop' holds it until the request's own Stop ends it, as a browser does with an answer that is still
+// coming in (a batch's answer holds its screenshots, which take a while). Every other request goes as it is; null ends it.
+// The answer the server sent is whole: the device did the job, and the server has its end.
+const cutWait = how => page.evaluate(h => {
+  window.__cutWait = h; window.__waitHalf = 0;
+  if (window.__cutWrapped) return;
+  window.__cutWrapped = true;
+  const real = window.fetch;
+  window.fetch = async (u, o) => {
+    const cut = window.__cutWait;
+    if (!cut || !/\/api\/paired\/wait$/.test(String(u))) return real(u, o);
+    const res = await real(u, o), text = await res.text(), head = { status: res.status, headers: { 'content-type': 'application/json' } };
+    if (!text.startsWith('{"done"')) return new Response(text, head);
+    const signal = o && o.signal, half = new TextEncoder().encode(text.slice(0, text.length >> 1));
+    window.__waitHalf++;
+    return new Response(new ReadableStream({ start(c) {
+      c.enqueue(half);
+      if (cut === 'cut') setTimeout(() => c.error(new TypeError('network error')), 50);
+      else if (signal) signal.addEventListener('abort', () => c.error(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+    } }), head);
+  };
+}, how);
+// A device that says it runs the batch, then answers it a moment later: the page waits for its answer with /wait.
+const runningThen = (job, dev) => dev.state(job.id, 'running').then(() => sleep(200)).then(() => dev.screen(job, { decide: () => ({ result: 'allow', via: 'standing' }) }));
+
+test('a Stop while the answer of a batch comes in says the steps were stopped on the device, and Retry warns that they run again', async t => {
+  t.after(() => cutWait(null));
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = runningThen;
+  await cutWait('stop');
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'abc' })] }, { text: 'Done.' }]);
+  const jobs = laptop.jobs.length;
+  await say('click and type');
+  await page.waitForFunction(() => window.__waitHalf === 1, null, { timeout: 15000, polling: 50 });
+  await sleep(100);
+  await page.click('#send');                 // Stop, while the rest of the answer is on its way
+  await ended();
+  assert.equal(laptop.jobs.length - jobs, 1, 'the device had the batch');
+  assert.deepEqual(await labelsNow(), ['Stopped on “Laptop”', 'Stopped on “Laptop”']);
+  assert.equal(await headLine(), 'Stopped on the screen of “Laptop”');
+  assert.deepEqual((await lastSteps()).map(st => [st.stopped, !!st.lost]), [[true, false], [true, false]]);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
+});
+
+test('a batch whose answer is cut off on its way may have been done: each step says the answer was lost, the line says so, and the model is told to look first', async t => {
+  t.after(() => cutWait(null));
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = runningThen;
+  await cutWait('cut');
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'abc' })] }, { text: 'I will look first.' }]);
+  const from = sent().length;
+  await ask('click and type');
+  assert.deepEqual(await stepRows(), [{ label: 'Answer lost from “Laptop”', sub: 'at 5, 5' }, { label: 'Answer lost from “Laptop”', sub: '3 characters' }]);
+  assert.deepEqual(await reply().locator('.step.is-screen .cmd-exit').allTextContents(),
+    ['Sleutel lost the answer of the device, so these actions may have been done', 'Sleutel lost the answer of the device, so these actions may have been done']);
+  assert.equal(await headLine(), 'May have used the screen of “Laptop”');
+  assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]), [
+    ['Sleutel did not get the answer of the device “Laptop” (its answer came back cut off): these actions may have been done, in part or all, or not at all. Take a screenshot to see where things are before you do anything again.', true],
+    [LATER, true]]);
+  assert.deepEqual((await lastSteps()).map(st => [st.stopped, st.lost]), [[true, true], [true, true]]);
+  await drawnAnew();
+  assert.deepEqual(await labelsNow(), ['Answer lost from “Laptop”', 'Answer lost from “Laptop”'], 'as the chat keeps it');
+  assert.equal(await headLine(), 'May have used the screen of “Laptop”');
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

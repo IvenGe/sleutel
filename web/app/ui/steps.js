@@ -99,7 +99,8 @@ function drawScreen(st, { live }) {
   // job) did nothing there: it says Not done, not what it would have done. send.js marks every step done when the reply
   // ends, so the label of one still at work tells it apart.
   const working = screenWorking(st);
-  let label = st.stopped ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
+  // One whose answer was lost on the way back (lost, also stopped: it may have been done) keeps its own label.
+  let label = st.stopped && !st.lost ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
   if (st.done && px && !st.error && !pic) label += ` (${px[0]}×${px[1]}); the picture was not kept.`;
   const body = el('div', 'step-body screen-body');
   if (pic) {

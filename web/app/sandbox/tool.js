@@ -1069,6 +1069,13 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
     delete st.label; delete st.deviceAsks;
     // Stopped once the device had it: it may have run in part, and the step says the command was stopped there.
     if (e.name === 'AbortError') { if (e.started) st.stopped = true; throw e; }
+    // Its answer was lost on the way back (paired/run.js: cut off, or a page in the place of the server's once the job
+    // was known): the device may have run it, in part or to its end. It counts as such above the steps (ui/step-lines.js),
+    // Retry says its commands run again (ui/message-parts.js reads stopped), and the model is told to look first.
+    if (e.lost) {
+      Object.assign(st, { error: `Sleutel lost the answer of “${named}”, so this command may have run`, stopped: true, lost: true, done: true }); queue();
+      return `Sleutel did not get the answer of the device “${called}” (${e.message}): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.`;
+    }
     return said({ label: `Command failed on “${named}”`, error: `Sleutel could not send it: ${e.message}`, text: `Not done: Sleutel could not send the command to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   delete st.label; delete st.deviceAsks;
@@ -1163,6 +1170,7 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     const st = sts[k];
     Object.assign(st, { label: o.label, done: true }); delete st.deviceAsks;
     if (o.stopped) st.stopped = true;
+    if (o.lost) st.lost = true;
     if (o.error) st.error = o.line || 'Not done'; else delete st.error;
     if (o.note) st.note = [st.note, o.note].filter(Boolean).join(' · ');
     results[k] = o.error ? { text: o.text, error: true } : o.picture ? { text: o.text, images: [{ ...o.picture, of: called }] } : o.text;
@@ -1240,6 +1248,14 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     for (const k of send) { delete sts[k].deviceAsks; sts[k].label = `Using the screen of “${named}”`; }
     // Stopped once the device had it: it may have done part of it, and the steps say they were stopped there.
     if (e.name === 'AbortError') { if (e.started) send.forEach(k => { sts[k].stopped = true; }); queue(); throw e; }
+    // Its answer was lost on the way back (paired/run.js): the device may have done these actions, in part or all. Every
+    // step says so (stopped and lost: the line above the steps and Retry read them), and the model is told to look first.
+    if (e.lost) {
+      const text = `Sleutel did not get the answer of the device “${called}” (${e.message}): these actions may have been done, in part or all, or not at all. Take a screenshot to see where things are before you do anything again.`;
+      for (const k of send) end(k, { label: `Answer lost from “${named}”`, line: 'Sleutel lost the answer of the device, so these actions may have been done', error: true, stopped: true, lost: true, text });
+      at.round.screenBroke = true; later(0);
+      return finish();
+    }
     return all({ label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   if (r && r.status === 'stopped' && signal.aborted) { send.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
