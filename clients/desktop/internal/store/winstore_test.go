@@ -4,6 +4,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"sleutel/client/internal/terms"
 )
 
 var winVars = map[string]string{"APPDATA": `C:\Users\you\AppData\Roaming`, "LOCALAPPDATA": `C:\Users\you\AppData\Local`, "USERPROFILE": `C:\Users\you`}
@@ -86,9 +89,18 @@ func TestTheProgramFolderIsRemovedOnlyWhereTheClientInstalledItself(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	// It waits for the client to end (it cannot remove a program that runs), then removes that folder and nothing else.
-	if !strings.HasPrefix(line, `"`+cmd+`" /d /s /c "`) || !strings.Contains(line, `rmdir /s /q "`+dir+`"`) || strings.Count(line, "rmdir") != 1 {
-		t.Errorf("RemoveLaterCommandLine = %s", line)
+	// It waits for the client to end (it cannot remove a program that runs), then removes that folder and nothing else;
+	// a folder still there (the client, or a removal started from the folder, had not ended yet) is tried once more
+	// after another wait.
+	want := `"` + cmd + `" /d /s /c "ping -n 3 127.0.0.1 >nul & rmdir /s /q "` + dir + `" & if exist "` + dir + `" (ping -n 6 127.0.0.1 >nul & rmdir /s /q "` + dir + `")"`
+	if line != want {
+		t.Errorf("RemoveLaterCommandLine =\n%s\nwant\n%s", line, want)
+	}
+	// It runs with a console that never shows (CREATE_NO_WINDOW, which Windows ignores together with DETACHED_PROCESS:
+	// then ping, a console program, opens a window of its own while the client removes itself).
+	const createNoWindow, detachedProcess = 0x08000000, 0x00000008
+	if RemoveLaterFlags != createNoWindow || RemoveLaterFlags&detachedProcess != 0 {
+		t.Errorf("RemoveLaterFlags = %#x", RemoveLaterFlags)
 	}
 	for _, bad := range []string{``, `Programs\Sleutel client`, `C:\Users\you`, `C:\`, `C:\Programs\Sleutel client\..`, `C:\x"\Programs\Sleutel client`, `C:\x&del\Programs\Sleutel client`} {
 		if _, err := RemoveLaterCommandLine(cmd, bad); err == nil {
@@ -216,5 +228,63 @@ func TestOnlyTheInstalledProgramCountsAsInstalled(t *testing.T) {
 	}
 	if IsInstalled(Paths{}, `C:\x\sleutel-client.exe`) {
 		t.Error("a computer whose folder for programs is unknown has nothing installed")
+	}
+}
+
+// The watch of the terms on Windows (watch_windows.go reads ReadDirectoryChangesW for it): a change of the terms the
+// client did not make is told, and so is a watch that ends while the client runs (Windows could not read the folder's
+// changes any more, or the folder was taken away), so that a watch that hears nothing more never lets another program
+// change the terms unseen. One that ends because the client ends tells nothing.
+func TestTheWatchOnWindowsTellsAChangeAndAWatchThatStoppedHearing(t *testing.T) {
+	dir := t.TempDir()
+	st := Open(Paths{Config: dir, State: dir}, FileKeyring(dir))
+	if err := st.Save(State{Terms: terms.Defaults()}); err != nil {
+		t.Fatal(err)
+	}
+	type read struct {
+		names []string
+		all   bool
+		err   error
+	}
+	run := func(ctx context.Context, reads ...read) []string {
+		var told []string
+		i := 0
+		st.watchLoop(ctx, func() ([]string, bool, error) {
+			if i == len(reads) {
+				return nil, false, errors.New("the test's reads ran out")
+			}
+			r := reads[i]
+			i++
+			return r.names, r.all, r.err
+		}, func(why string) { told = append(told, why) })
+		return told
+	}
+	ctx := context.Background()
+	// The client's own write, and a log beside the terms: nothing to tell; then Windows stops reading the folder.
+	if got := run(ctx, read{names: []string{"terms.json"}}, read{names: []string{"other.txt"}}, read{err: errors.New("ReadDirectoryChangesW: the folder is gone")}); !slices.Equal(got, []string{ChangedText}) {
+		t.Errorf("a watch that stopped hearing told %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "terms.json"), []byte(`{"state":{},"mac":"00"}`), 0o600)
+	if got := run(ctx, read{names: []string{"TERMS.JSON"}}, read{err: errors.New("ended")}); len(got) != 2 || got[0] != ChangedText {
+		t.Errorf("another program's write told %q", got)
+	}
+	// Too many changes for the buffer: the terms are looked at.
+	if got := run(ctx, read{all: true}, read{err: errors.New("ended")}); len(got) != 2 {
+		t.Errorf("an overflow told %q", got)
+	}
+	// The client ends: its watch ends with an error of the cancelled read, and tells nothing.
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := run(done, read{err: errors.New("the read was cancelled")}); len(got) != 0 {
+		t.Errorf("the client's own end told %q", got)
+	}
+}
+
+// The watched folder is held so that no other program can rename it or remove it while the client runs: the watch
+// would follow it to its new name and hear nothing of a new folder put in its place.
+func TestTheWatchedFolderIsHeldAgainstARenameOrARemoval(t *testing.T) {
+	const fileShareDelete = 0x4
+	if WatchShare&fileShareDelete != 0 || WatchShare != 0x1|0x2 {
+		t.Errorf("the state folder is opened to watch with share mode %#x: another program may rename it", WatchShare)
 	}
 }

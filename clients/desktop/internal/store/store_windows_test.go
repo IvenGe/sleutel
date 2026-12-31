@@ -84,6 +84,45 @@ func TestTheWatchSeesAWriteTheClientDidNotMake(t *testing.T) {
 	}
 }
 
+// Another program cannot move the watched state folder away and put a new one in its place: the rename is refused
+// while the client watches it, or, where Windows lets it through, the watch tells it as a change of the terms. And the
+// client's own removal lets the folder go first, so that it goes.
+func TestTheWatchedFolderCannotBeMovedAwayUnseenAndRemoveTakesIt(t *testing.T) {
+	p := winTestPaths(t)
+	st := Open(p, OpenKeyring(p.Config))
+	if err := st.Save(State{Terms: terms.Defaults()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen := make(chan string, 4)
+	if err := st.Watch(ctx, func(why string) { seen <- why }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p.Config, p.Config+" old"); err == nil {
+		select {
+		case w := <-seen:
+			if w != ChangedText {
+				t.Errorf("said %q", w)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the watched folder was renamed, and the watch said nothing")
+		}
+		os.Rename(p.Config+" old", p.Config)
+	}
+	if left := st.Remove(); len(left) != 0 {
+		t.Errorf("Remove left %q", left)
+	}
+	if _, err := os.Stat(p.Config); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the state folder is still there after Remove: %v", err)
+	}
+	select {
+	case w := <-seen:
+		t.Errorf("the client's own removal was told: %q", w)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
 func TestTheRunKeyStartsTheInstalledProgramAndIsRemoved(t *testing.T) {
 	before := StartsAtSignIn()
 	p := winTestPaths(t)

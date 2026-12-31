@@ -90,7 +90,8 @@ func (c *core) removeProgram() (lines, left []string) {
 		if err == nil {
 			cmd := exec.Command(filepath.Join(sys, "cmd.exe"))
 			cmd.Dir = sys // not inside the folder it removes
-			cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.DETACHED_PROCESS}
+			// A console that never shows, which the ping it starts shares (store.RemoveLaterFlags).
+			cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, HideWindow: true, CreationFlags: store.RemoveLaterFlags}
 			err = cmd.Start()
 			if err == nil {
 				cmd.Process.Release()

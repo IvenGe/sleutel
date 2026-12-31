@@ -279,7 +279,8 @@ Terms page once. A second start opens the Terms page of the client that runs, an
   `PowerShell, in C:\Users\you\Sleutel:` and `If this command needs administrator rights, Windows asks you on this
   computer.`
 - **What it keeps**: the terms and the keys in `%APPDATA%\Sleutel client\` (the keys protected with DPAPI for you
-  alone, the folder watched while the client runs), the log, the marks and the socket of the command line in
+  alone; the folder watched while the client runs, and held so that no other program can rename or remove it then; a
+  watch that stops hearing turns everything off and pauses, as a change of the terms does), the log, the marks and the socket of the command line in
   `%LOCALAPPDATA%\Sleutel client\`, and the program in `%LOCALAPPDATA%\Programs\Sleutel client\`.
 - **The screen and the mouse and keyboard**: screenshots of the whole virtual screen (every monitor, also one left of
   or above the main one) with GDI, fitted as on Linux, with the blanked apps and every window of the client's own
@@ -306,7 +307,8 @@ Terms page once. A second start opens the Terms page of the client that runs, an
 
 **Uninstall**: the tray menu's **Unpair and remove…**, or `sleutel-client uninstall` in a terminal. It unpairs (and
 tells Sleutel), removes the keys, the terms, the log and the Run value, and removes its program folder a moment after
-it has ended (a program that runs cannot be removed on Windows). A copy run once from elsewhere is yours to delete;
+it has ended (a program that runs cannot be removed on Windows; a hidden `cmd` waits two seconds, and five more where
+the folder is still there). A copy run once from elsewhere is yours to delete;
 it says so.
 
 **In a terminal**: the program writes to the terminal it was started from, but `cmd` does not wait for a program of

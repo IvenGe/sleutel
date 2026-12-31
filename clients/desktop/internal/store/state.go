@@ -42,6 +42,9 @@ type Store struct {
 	last    [32]byte // the sha256 of the last file this client wrote
 	writes  int      // how many files this client wrote: a look at the file that one of them overtook is taken again
 	removed bool     // uninstalled: the client keeps nothing more
+	// endWatch ends the watch of the folder and waits until it is let go (Windows holds the folder against a rename
+	// while it is watched, so the client lets it go before it removes it); nil where nothing holds it.
+	endWatch func()
 }
 
 func (s *Store) gone() bool {
@@ -189,7 +192,12 @@ func (s *Store) Marked() (string, bool) {
 func (s *Store) Remove() []string {
 	s.mu.Lock()
 	s.removed = true
+	end := s.endWatch
+	s.endWatch = nil
 	s.mu.Unlock()
+	if end != nil {
+		end()
+	}
 	var left []string
 	for _, n := range Secrets {
 		if err := s.Keyring.Delete(n); err != nil {

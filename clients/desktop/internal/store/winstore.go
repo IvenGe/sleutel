@@ -6,6 +6,7 @@
 package store
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -121,15 +122,50 @@ func InstallProgram(p Paths, exe string) error {
 }
 
 // RemoveLaterCommandLine is the command line that removes the client's program folder once the client has ended (a
-// program that runs cannot be removed on Windows): cmd waits two seconds, then removes that one folder. It refuses any
-// folder but a client's own program folder, written plainly: a whole path ending in \Programs\Sleutel client, without
-// quotes, ampersands or other characters cmd reads as its own, and without "..".
+// program that runs cannot be removed on Windows): cmd waits two seconds, then removes that one folder, and where it
+// is still there (the client, or a removal started from the folder, had not ended yet) waits five seconds more and
+// tries once again. It refuses any folder but a client's own program folder, written plainly: a whole path ending in
+// \Programs\Sleutel client, without quotes, ampersands or other characters cmd reads as its own, and without "..".
 func RemoveLaterCommandLine(cmdPath, dir string) (string, error) {
 	bad := errors.New("not the Sleutel client's own program folder: " + dir)
 	if !winWhole(dir) || !strings.HasSuffix(strings.ToLower(dir), `\programs\sleutel client`) || strings.Contains(dir, "..") || strings.ContainsAny(dir, "\"&|<>^%!()\r\n\t/") {
 		return "", bad
 	}
-	return `"` + cmdPath + `" /d /s /c "ping -n 3 127.0.0.1 >nul & rmdir /s /q "` + dir + `""`, nil
+	q := `"` + dir + `"`
+	return `"` + cmdPath + `" /d /s /c "ping -n 3 127.0.0.1 >nul & rmdir /s /q ` + q + ` & if exist ` + q + ` (ping -n 6 127.0.0.1 >nul & rmdir /s /q ` + q + `)"`, nil
+}
+
+// RemoveLaterFlags are the process creation flags of that cmd: CREATE_NO_WINDOW alone, a console that never shows,
+// which the ping it starts shares. Windows ignores CREATE_NO_WINDOW together with DETACHED_PROCESS, and then ping, a
+// console program, opens a console window of its own while the client removes itself.
+const RemoveLaterFlags = 0x08000000
+
+// WatchShare is how the state folder is opened to watch it (FILE_SHARE_READ | FILE_SHARE_WRITE): without
+// FILE_SHARE_DELETE, so that no other program can rename the folder or remove it while the client watches it. The
+// watch would follow a renamed folder to its new name, and hear nothing of a new one put in its place, with the
+// protected keys copied into it and terms another program wrote. The client ends its watch before it removes the
+// folder itself (Remove).
+const WatchShare = 0x1 | 0x2
+
+// watchLoop reads the changes Windows tells of the state folder until ctx ends (read is ReadDirectoryChangesW in
+// watch_windows.go: the names a change touched, or all when there were too many for the buffer): a change of the terms
+// that the client did not make is told, and so is a watch that ends while the client runs, since a watch that hears
+// nothing more would let another program change the terms unseen. Once the client ends (ctx, or its folder removed by
+// Remove), nothing is told.
+func (s *Store) watchLoop(ctx context.Context, read func() (names []string, all bool, err error), onChange func(why string)) {
+	for {
+		names, all, err := read()
+		if ctx.Err() != nil || s.gone() {
+			return
+		}
+		if err != nil {
+			onChange(ChangedText)
+			return
+		}
+		if (all || touchesTerms(names)) && !s.ours() && ctx.Err() == nil {
+			onChange(ChangedText)
+		}
+	}
 }
 
 // A protectedKeyring keeps each secret in a file of its own, protected for this user alone (DPAPI on Windows,
