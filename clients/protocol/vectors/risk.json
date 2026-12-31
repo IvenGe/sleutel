@@ -1882,6 +1882,305 @@
    "reasons": [
     "startup"
    ]
+  },
+  {
+   "shell": "zsh",
+   "command": "open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "open -g -j -a Terminal",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "open /Applications/Utilities/Terminal.app",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "open -b com.apple.Terminal ~/x.command",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "open ~/Desktop/run.command",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "cd ~/Downloads && open .",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "/usr/bin/open -a Safari https://example.org",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "ls; open notes.txt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'tell application \"Terminal\" to do script \"echo hi\"'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'tell app \"Calculator\" to activate'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -l JavaScript -e \"Application('Terminal').doScript('ls')\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript ~/bin/start.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -l JavaScript run.js",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "echo 'tell application \"Finder\" to open home' | osascript",
+   "reasons": [
+    "startup",
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript <<EOF\ntell application \"Terminal\" to do script \"top\"\nEOF",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "brew services start redis",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "brew services restart postgresql@16",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "brew services run nginx",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "python3 -c 'import os,time\nif os.fork()==0:\n    os.setsid()\n    time.sleep(60)\n'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "perl -e 'exit if fork; setpgrp(0,0); exit if fork; sleep 60'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "python3 -c 'import subprocess; subprocess.Popen([\"sleep\",\"60\"], start_new_session=True)'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "node -e \"require('child_process').spawn('sleep',['60'],{detached: true}).unref()\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "(sleep 999 &)",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "sleep 999 &!",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "sleep 999 &|",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "{ sleep 999 & }",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "x=$(sleep 99 &)",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'launch application \"Calculator\"'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'activate application \"Terminal\"'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "cat open.txt",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'display dialog \"hi\"'",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "opendiff a b",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "echo open sesame",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "git log --oneline | head",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "ls -la 2>&1 | tee x",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "make 2>&1 || echo failed",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "brew services list",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "brew install wget",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "a && b || c",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "grep -c open src/*.go",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "cat x |& less",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "echo hi &> /dev/null",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "(cd src && make)",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -e 'display notification \"done\"' -e 'beep'",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "vim open.go",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "sw_vers",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "python3 -c 'from x import Application; Application().run()'",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "echo run apps",
+   "reasons": []
   }
  ]
 }

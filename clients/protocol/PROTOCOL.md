@@ -445,7 +445,11 @@ RE2, Java and JavaScript then read `\s`, `^`, `$` and the flag `i` alike, so the
 same commands. On Windows, `startup` knows the usual ways a command starts a program outside its job (the Task
 Scheduler, WMI, COM, Explorer with something to open, and `shell:` or `ms-*:` addresses opened through Start-Process,
 Invoke-Item, Process.Start, rundll32 or WScript.Shell), not an address of another scheme (`calculator:`) nor what a
-variable holds, except that it asks about Process.Start of a variable.
+variable holds, except that it asks about Process.Start of a variable. On a Mac, `startup` knows the usual ways a command
+starts a program outside its process group (`open` with something to open, `osascript` telling an app to do something or
+running a script from a file, a pipe or its input, `brew services start`, code that calls `setsid`, `setpgrp` or
+`setpgid` or starts a child in a new session or detached, zsh's `&!` and `&|`, and a background job inside `( )` or
+`{ }`), not what an app or a script file does once it runs.
 
 ## Hiding keys and tokens
 
