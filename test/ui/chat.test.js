@@ -173,6 +173,8 @@ test('a message that cannot go out says the device is offline, or that this site
     await ui.say('say: Hello while offline.');
     await ui.reply(null, 30000);
     assert.equal(await error(), 'This device is offline. Choose Retry once it is back online.');
+    // At once: no connection was made, so no step says that one dropped and is tried again.
+    assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
   } finally { await ui.ctx.setOffline(false); }
   const away = route => /"stream":true/.test(route.request().postData() || '') ? route.abort('failed') : route.fallback();
   await ui.page.route('**/anthropic/v1/messages', away);

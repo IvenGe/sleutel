@@ -515,8 +515,9 @@ export async function runAssistant(chat, opts = {}) {
         const secs = Math.round((Date.now() - t0) / 1000);
         if (toolRan) { e.dropped = secs; e.toolRan = true; throw e; }
         // A request that did not reach the service goes once more. When that one does not either, the service cannot
-        // be reached, and explain() says that instead of a connection that broke off.
-        if (!started && drops >= 1 && e.silent == null) throw e;
+        // be reached, and explain() says that instead of a connection that broke off. On a device that is offline it
+        // does not go again: explain() says so at once, with no step of a connection that dropped, as none was made.
+        if (!started && e.silent == null && (drops >= 1 || (typeof navigator !== 'undefined' && navigator.onLine === false))) throw e;
         if (drops >= 2) { e.dropped = secs; throw e; }
         drops++; back();
         // At work while it waits, as the busy step: a Stop meanwhile marks it stopped (the finally below), as no request went.
