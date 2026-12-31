@@ -925,18 +925,26 @@ func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel conte
 		defer telling.Store(false)
 		sctx, done := context.WithTimeout(ctx, server)
 		defer done()
-		var cancels []string
-		var err error
 		s, steps := a.Server.(stepper)
-		switch {
-		case clk.asking(): // the question is open: the page says the device asks, not that Sleutel acts
-			cancels, err = a.Server.State(sctx, j.ID, "asking")
-		case steps:
-			cancels, err = s.Step(sctx, j.ID, at())
-		default:
-			cancels, err = a.Server.State(sctx, j.ID, "running")
+		post := func(asking bool) ([]string, error) {
+			switch {
+			case asking: // the question is open: the page says the device asks, not that Sleutel acts
+				return a.Server.State(sctx, j.ID, "asking")
+			case steps:
+				return s.Step(sctx, j.ID, at())
+			}
+			return a.Server.State(sctx, j.ID, "running")
 		}
-		if err == nil {
+		asking := clk.asking()
+		cancels, err := post(asking)
+		reached := err == nil
+		if asking && !clk.asking() {
+			// The person answered while that report was on its way: it may have reached the server after the batch
+			// said that it runs, so the page hears again, after it, that Sleutel acts.
+			more, err := post(false)
+			cancels, reached = append(cancels, more...), reached || err == nil
+		}
+		if reached {
 			clk.reach(a.now())
 			if len(cancels) > 0 {
 				go a.Cancel(cancels)

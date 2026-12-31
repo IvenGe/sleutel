@@ -8,8 +8,10 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,6 +112,109 @@ func TestWhileTheBatchsQuestionIsOpenThePageHearsAskingNotRunning(t *testing.T) 
 	if n := len(slices.DeleteFunc(slices.Clone(states), func(s string) bool { return s != "j-aaaaaaaaaaaa:asking" })); n < 3 {
 		t.Errorf("states %v", states)
 	}
+}
+
+// A far server: the batch's reports reach it in the order it hears them, and a report that the device asks can be held
+// on its way (hold) until the test lets it go.
+type farServer struct {
+	*posts
+	mu       sync.Mutex
+	heard    []string
+	hold     bool
+	onWay    chan struct{} // told when a report that the device asks is held
+	letGo    chan struct{}
+	heardNow chan struct{} // told at every report heard
+}
+
+func (f *farServer) note(s string) {
+	f.mu.Lock()
+	f.heard = append(f.heard, s)
+	f.mu.Unlock()
+	select {
+	case f.heardNow <- struct{}{}:
+	default:
+	}
+}
+
+func (f *farServer) State(ctx context.Context, job, state string) ([]string, error) {
+	f.mu.Lock()
+	hold := f.hold && state == "asking"
+	f.mu.Unlock()
+	if hold {
+		f.onWay <- struct{}{}
+		<-f.letGo
+	}
+	f.note(state)
+	return f.posts.State(ctx, job, state)
+}
+
+func (f *farServer) Step(ctx context.Context, job string, step int) ([]string, error) {
+	f.note(fmt.Sprintf("step %d", step))
+	return f.posts.Step(ctx, job, step)
+}
+
+func (f *farServer) last() (string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.heard) == 0 {
+		return "", nil
+	}
+	return f.heard[len(f.heard)-1], slices.Clone(f.heard)
+}
+
+// A report that the device asks is on its way to a far server when the person answers: it reaches the server after the
+// batch said that it runs. The page then hears at once again that Sleutel acts, not that the device asks until the
+// next report. The batch's clock stands still but when the test moves it, so no report of its own comes in between.
+func TestAReportThatTheDeviceAsksThatArrivesAfterTheAnswerIsFollowedAtOnceByOneThatItActs(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	_, h := withHands(w)
+	var clockMu sync.Mutex
+	at := time.Now()
+	w.a.Now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return at }
+	w.a.StateEvery = time.Minute
+	far := &farServer{posts: w.srv, onWay: make(chan struct{}), letGo: make(chan struct{}), heardNow: make(chan struct{}, 1)}
+	w.a.Server = far
+	w.who.answer = func(context.Context, ui.Question) terms.Answer {
+		far.mu.Lock()
+		far.hold = true
+		far.mu.Unlock()
+		for { // the batch's report that the device asks is due, and goes
+			clockMu.Lock()
+			at = at.Add(time.Minute)
+			clockMu.Unlock()
+			select {
+			case <-far.onWay: // it is on its way when the person answers
+				return terms.Once
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(700, 500), wait(10))})
+	defer w.a.Cancel([]string{"j-aaaaaaaaaaaa"})
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		if l, _ := far.last(); l == "running" && slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "click") }) {
+			break // the batch said that it runs, and clicked: it waits now
+		}
+		if time.Now().After(end) {
+			_, heard := far.last()
+			t.Fatalf("the batch did not go on after the answer: %v, did %q", heard, h.seen())
+		}
+	}
+	far.mu.Lock()
+	far.hold = false
+	far.mu.Unlock()
+	close(far.letGo) // the late report reaches the server
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+		select {
+		case <-far.heardNow:
+		case <-time.After(50 * time.Millisecond):
+		}
+		if l, heard := far.last(); l != "asking" && slices.Index(heard, "running") < len(heard)-1 {
+			return // after the late report, the page heard that Sleutel acts
+		}
+	}
+	_, heard := far.last()
+	t.Errorf("while Sleutel acts, the page last heard that the device asks: the server heard %v", heard)
 }
 
 func TestABatchThatOnlySeesTheScreenAsksTheScreensQuestion(t *testing.T) {
