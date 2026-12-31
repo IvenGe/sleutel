@@ -215,6 +215,26 @@ test('on a touch screen the buttons of the top bar are as large as the button of
   } finally { await touch.close(); }
 });
 
+// A chat added through the test hook (in a project, when given), opened.
+const addChat = (u, title, projectId) => u.sl(([title, projectId]) => {
+  const sl = window.__sl, id = 'tb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at = Date.now();
+  sl.chats.push({ id, title, pinned: false, createdAt: at, updatedAt: at, titled: true, ...(projectId ? { projectId } : {}),
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }, { role: 'assistant', content: [{ type: 'text', text: 'hello' }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+  sl.saveChats(); sl.renderAll(); sl.openChat(id); return id;
+}, [title, projectId || null]);
+
+// A title too long for the top bar is cut short with … and never squeezes the button of the sidebar beside it.
+test('on a phone a long chat title leaves the Show sidebar button 40px wide', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await addChat(touch, 'A chat whose title is far too long to fit on the top bar of any phone at all');
+    await p.waitForFunction(() => document.getElementById('topTitle').textContent.startsWith('A chat whose title'));
+    const r = await p.evaluate(() => { const b = document.getElementById('openSide').getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; });
+    assert.ok(r[0] >= 40 && r[1] >= 40, `Show sidebar is ${r[0]}x${r[1]}`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
