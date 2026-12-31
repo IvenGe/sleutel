@@ -437,8 +437,11 @@ Text is always shown as plain text, never as markup, in a scrolling box, in full
 `risk.json`: commands that are asked about although a grant covers them, whatever the device's network. A command
 meets a reason when one of its patterns for the command's shell family (`posix` for bash, sh, zsh and fish;
 `powershell`; `cmd`), or for the family of a shell the command starts (bash, sh, zsh, dash, ksh, mksh, fish, csh,
-tcsh, ash or wsl; powershell or pwsh; cmd with /c, /k or /r), matches anywhere in it. The question says `Sleutel asks although you allowed commands, because
-this command <text>.` It is a help, not a guarantee, and only adds questions. The patterns read the command with each
+tcsh, ash or wsl; powershell or pwsh; cmd with /c, /k or /r after at most eight other switches), matches anywhere in
+it. The question says `Sleutel asks although you allowed commands, because this command <text>.` It is a help, not a
+guarantee, and only adds questions. So that a long command is read at once, a pattern reads at most 32 words of the
+rest of a line after a program's name, and at most eight options in a row where an option could hold the start of what
+it looks for. The patterns read the command with each
 carriage return, vertical tab and Unicode space but the plain one (U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
 U+2029, U+202F, U+205F, U+3000, U+FEFF) as a plain space, the long s (U+017F) as s and the Kelvin sign (U+212A) as k:
 RE2, Java and JavaScript then read `\s`, `^`, `$` and the flag `i` alike, so the page and every client ask about the
@@ -453,7 +456,9 @@ something or running a script from a file, also after its options, a pipe or its
 calls `setsid`, `setpgrp` or `setpgid` or starts a child in a new session or detached; zsh's `&!` and `&|`; and a
 background job inside `( )` or `{ }`). A Mac's disk does not tell capital letters from small ones, so `open`,
 `osascript`, `brew`, `launchctl`, `crontab`, `nohup`, `screen` and `tmux` count in any case. It does not see what an app
-or a script file does once it runs, nor `open` given by a variable or after a program it does not list.
+or a script file does once it runs, nor `open` given by a variable or after a program it does not list. It reads at
+most eight command words, options or option values in a row (`xargs -n 1` is two), and a variable's value with no
+more than three `(`, `{` or `` ` `` after its first.
 
 ## Hiding keys and tokens
 

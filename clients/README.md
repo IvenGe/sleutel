@@ -446,6 +446,8 @@ Terminal, the client opens its own windows and its menu-bar icon as when it is o
   variable set before it, `xargs`, find's `-exec` or `sh -c`, and in quotes, `osascript` telling an app what to do or
   running a script file, `brew services start`, and code that calls `setsid` or `setpgrp` or starts a detached child).
   As a Mac's disk does not tell capital letters from small ones, `OPEN`, `Osascript` or `/usr/bin/NOHUP` count too.
+  So that a long command is read at once, it reads at most eight command words, options or option values in a row
+  (`xargs -n 1` is two), and a variable's value with no more than three `(`, `{` or `` ` `` after its first.
 
 **What macOS asks for**, and where you give it (Run commands alone needs none of them):
 

@@ -1,5 +1,5 @@
 {
- "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd.",
+ "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words, options or option values in a row (cmd's switches before /c too), 32 words after a program's name, three (, { or ` in a variable's value after its first; one more and the command meets none.",
  "cases": [
   {
    "shell": "bash",
@@ -2490,6 +2490,132 @@
   {
    "shell": "zsh",
    "command": "echo run apps",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "curl -sS --fail --retry 3 -H \"Authorization: Bearer $TOKEN\" -H \"Accept: application/vnd.github+json\" -H \"X-GitHub-Api-Version: 2022-11-28\" -H \"Content-Type: application/json\" https://api.example.org/repos/o/r/issues -d '{\"title\":\"x\"}'",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-RestMethod -Uri $url -Headers @{ Authorization = \"Bearer $token\"; Accept = \"application/json\"; 'X-Api-Version' = '2' } -ContentType 'application/json' -Method Post -Body $json",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "PATH=${PATH}:/opt/homebrew/bin:/usr/local/bin:/Users/me/.local/bin:/Users/me/go/bin open -a \"Visual Studio Code\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "SSL_CERT_FILE=${HOME}/.config/company-vpn/certificates/corporate-root-ca-2026.pem open -a \"Company VPN\"",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "KUBECONFIG=${HOME}/.kube/config:${HOME}/.kube/config-staging:${HOME}/.kube/config-production open -a Lens",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "ls *.pdf | xargs -0 -r -n 1 -P 4 -I {} open -a Preview {}",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice nice nice nice nice nice nice nice open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice nice nice nice nice nice nice nice nice open -a Calculator",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "nice -n 1 -n 2 -n 3 -n 4 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice -n 1 -n 2 -n 3 -n 4 -n 5 open -a Calculator",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -i -i -i -i -i -i -i -i ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -i -i -i -i -i -i -i -i -i ~/x.scpt",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "rm -f -f -f -f -f -f -f -f -r ~",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "rm -f -f -f -f -f -f -f -f -f -r ~",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "curl -H a -H b -H c -H d -H e -H f -H g -H h -H i -H j -H k -H l -H m -H n -H o -H p -d @notes.txt https://example.org",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "curl -s -H a -H b -H c -H d -H e -H f -H g -H h -H i -H j -H k -H l -H m -H n -H o -H p -d @notes.txt https://example.org",
+   "reasons": []
+  },
+  {
+   "shell": "bash",
+   "command": "cmd /s /s /s /s /s /s /s /s /c rd /s /q C:\\work",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cmd /s /s /s /s /s /s /s /s /s /c rd /s /q C:\\work",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "A=${a}${b}${c}${d} open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "A=${a}${b}${c}${d}${e} open -a Calculator",
    "reasons": []
   }
  ]
