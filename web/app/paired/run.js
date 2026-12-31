@@ -21,7 +21,7 @@ async function post(route, body, signal) {
   try { j = await res.json(); } catch {
     if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
     if (res.ok) throw Object.assign(new Error('its answer came back cut off'), { cut: true });
-    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true });
+    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true, status: res.status });
   }
   if (!res.ok || !j || typeof j !== 'object') throw new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`);
   return j;
@@ -39,11 +39,18 @@ const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 
 // answer came (a phone that changes networks during the wait), throws with lost and started: the device may have done
 // the job, in part or all. So does a /wait that says the server lost track of the job (failed, lost: the API restarted
 // while the device had it, or heard nothing of it for a long while) once the device had asked or begun; while the job
-// was still queued the server's answer is given as it is (it never reached the device). Any other request that fails
-// throws its words (an act that got no answer at all: the page never knew a job).
+// was still queued the server's answer is given as it is (it never reached the device). An act whose connection broke
+// before any answer came, while the browser was online when it went (IMPROVE2 note 8), may have reached the server and
+// the device: it is stopped there by its reference, as a Stop does (the server cancels its job, or keeps the reference
+// for the act's time and a minute, so that the act makes none), and throws with lost and started, as it may have run
+// all the same. Offline when it went, nothing left this device, so it says the server could not be reached. So is an act
+// answered by a page of 500 or more of nginx or Cloudflare in the place of the server's (nginx's 502 when the API
+// restarted under it, Cloudflare's 520 or 524): it may have come after the API had the act. Cloudflare's 521, 523, 525
+// and 526 say it never reached the server, and a page under 500 comes before the API (a limit of nginx, a sign-in in
+// front of it): those say what came back, as sandbox/api.js sbxCall has it. Any other request that fails throws its words.
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
-  const ref = refOf();
+  const ref = refOf(), online = typeof navigator === 'undefined' || !navigator || navigator.onLine !== false;
   try {
     let a = await post('act', { device: device.id, chat, from, to, tainted, job, ref }, signal);
     while (!a.done) {
@@ -59,6 +66,10 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
       e.started = state !== 'queued' || !!e.inBody;
     } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
     else if (e.unreached && id) Object.assign(e, { lost: true, started: true, message: 'the connection to the Sleutel server broke' });
+    else if ((e.unreached && online) || (e.notOurs && e.status >= 500 && ![521, 523, 525, 526].includes(e.status))) {
+      post('stop', { jobs: [], refs: [ref] }).catch(() => {});
+      Object.assign(e, { lost: true, started: true, message: e.unreached ? 'the connection broke while the command was being sent' : `the Sleutel server answered ${e.status} while the command was being sent` });
+    }
     throw e;
   }
 }

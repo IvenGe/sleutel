@@ -20,8 +20,17 @@ export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC
 /* ---- what the server offers ---- */
 // Cloudflare's pages that say it never reached the Sleutel server (sbxCall).
 const NEVER_REACHED = [521, 523, 525, 526];
+// A request that got no answer at all and was not stopped (no connection, or one that broke before the answer came)
+// says so in the words of the page, never the browser's own ('Failed to fetch'): unreached, without a status. Whether
+// it reached the server first, the page cannot tell (lostWhy). A Stop stays an AbortError.
 export async function sbxCall(route, body, signal) {
-  const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
+  let res;
+  try {
+    res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
+  } catch (e) {
+    if ((e && e.name === 'AbortError') || (signal && signal.aborted)) throw e;
+    throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true });
+  }
   let notJson = false;
   const j = await res.json().catch(() => { notJson = true; return { error: `HTTP ${res.status}` }; });
   // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 5xx
@@ -36,6 +45,18 @@ export async function sbxCall(route, body, signal) {
   const gateway = notJson && res.status >= 500 && !NEVER_REACHED.includes(res.status);
   if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
+}
+// Whether the failed request err of a command (a run) may have reached the sandbox, and why its answer was lost: a
+// request that got no answer while the browser was online (online: read before it went) may have, as the connection
+// can break after it went; so may one the server says it lost (a 504 or 502 with lost, api/lib/sandbox.js) and one a
+// page of nginx or Cloudflare answered (sbxCall). It sets err.lost and err.why for those, and gives err back. Offline
+// when it went, nothing left this device: err is what it was.
+export function lostWhy(err, online) {
+  if (!err || typeof err !== 'object') return err;
+  if (online && !err.status && (err.unreached || err.name === 'TypeError')) { err.lost = true; if (!err.why) err.why = 'the connection to the Sleutel server broke'; }
+  if (err.lost && !err.why && err.status === 504) err.why = 'it did not answer in time';
+  if (err.lost && !err.why && err.status === 502) err.why = 'it stopped answering while the command ran';
+  return err;
 }
 // Images, network modes, limits and this user's sandboxes. Kept for a minute; detail also asks how each sandbox's setup stands.
 export let sbxInfo = null, sbxInfoAt = 0, sbxInfoBusy = null;

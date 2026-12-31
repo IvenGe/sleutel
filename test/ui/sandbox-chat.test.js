@@ -1640,9 +1640,11 @@ test('a command whose answer was lost may have run: the step and the model say s
   try {
     await ask('run: echo lost-on-the-way > /workspace/out/lost.txt');
     const [s] = await steps();
+    // Changed on purpose by IMPROVE2 (note 10, errors-4): the why was the browser's own 'Failed to fetch'.
     assert.deepEqual([await head(), s.label, s.exit, s.bad], ['May have run 1 command', 'Command may have run',
-      'Sleutel lost the answer of the sandbox (Failed to fetch), so this command may have run', true]);
-    assert.deepEqual(results(), [LOST('Failed to fetch')]);
+      'Sleutel lost the answer of the sandbox (the connection to the Sleutel server broke), so this command may have run', true]);
+    assert.deepEqual(results(), [LOST('the connection to the Sleutel server broke')]);
+    assert.doesNotMatch(s.exit + results().join(''), /Failed to fetch/);
     assert.equal(await retryName(), RETRY_AGAIN);
     assert.equal((await server('POST', 'sandbox/file', { session: await chatId(), path: 'lost.txt' })).status, 200, 'it did run');
     // The server answered with a status: it was refused before it ran.

@@ -28,7 +28,7 @@ import { secretIn } from '../core/passwords.js';
 import { pictureFits, seesPictures, smallerPicture } from '../chat/vision.js';
 import { deviceRiskOf } from '../paired/risk.js';
 import { atText, KEPT, untilText } from '../paired/words.js';
-import { sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { lostWhy, sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { riskOf } from './risk.js';
 import { ALLOW_MAX, allowing, DAY, heldIn, keptAs, keptFor, lastsUntilRemoved, prefixRefusal, proposedPrefix, startsWithPrefix, warnText } from './allow.js';
 import { placeLine, replacedLine } from './words.js';
@@ -536,6 +536,8 @@ export function keepChatBox(chat, e, box) {
 // online again, a minute later, or with the next stop of a private chat, for an hour at most: the server would keep the
 // sandbox with its files until its idle time. Any other answer is the last word. The page that goes sends a chat's stop
 // once (features/private.js leaves at beforeunload and again at pagehide): the second time nothing new of it is known.
+// Delete environment sends its stop this way too (sandbox/editor.js). sendStop resolves true when the server answered
+// 2xx, false when the stop is kept to be sent again, and null when the server refused it otherwise (or after an hour).
 const stopKept = body => fetch('/api/sandbox/stop', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) })
   .then(res => { if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status }); });
 const STOPS_LEFT = new Map();             // a stop that got no answer, as sent (JSON) -> how often it went
@@ -543,18 +545,25 @@ const LEFT_WITH_PAGE = new Set();         // the chats whose stop went as the pa
 let stopsTimer = 0;
 const STOP_TRIES = 60;                    // one a minute, for an hour
 const unanswered = err => !err || !err.status || err.status === 502 || err.status === 504;
-function sendStop(body, keepalive) {
+export function sendStop(body, keepalive) {
   const k = JSON.stringify(body);
-  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); }, err => {
+  return (keepalive ? stopKept(body) : sbxCall('stop', body)).then(() => { STOPS_LEFT.delete(k); return true; }, err => {
     const tries = (STOPS_LEFT.get(k) || 0) + 1;
-    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return; }
+    if (!unanswered(err) || tries > STOP_TRIES) { STOPS_LEFT.delete(k); return null; }
     STOPS_LEFT.set(k, tries);
     if (!stopsTimer) { stopsTimer = setTimeout(stopsAgain, 60000); addEventListener('online', stopsAgain); }
+    return false;
   });
 }
+// The kept stop of a deleted environment is dropped, not sent, once an environment of its id is back (Add ARTEX again,
+// whose id is always artex, or a restore): its workspace is in use again, and the stop would wipe it.
 function stopsAgain(keepalive = false) {
   clearTimeout(stopsTimer); stopsTimer = 0; removeEventListener('online', stopsAgain);
-  return [...STOPS_LEFT.keys()].map(k => sendStop(JSON.parse(k), keepalive === true));
+  return [...STOPS_LEFT.keys()].map(k => {
+    const body = JSON.parse(k);
+    if (body.env && envById(body.env)) { STOPS_LEFT.delete(k); return Promise.resolve(null); }
+    return sendStop(body, keepalive === true);
+  });
 }
 export async function dropChatSandboxes(chat, { keepalive = false } = {}) {
   if (!chat || typeof chat.id !== 'string') return;
@@ -896,12 +905,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   const lostOn = async req => {
     const online = navigator.onLine !== false;
     let j;
-    try { j = await req; } catch (err) {
-      if (online && err && !err.status && err.name === 'TypeError') err.lost = true;
-      if (err && err.lost && !err.why && err.status === 504) err.why = 'it did not answer in time';
-      if (err && err.lost && !err.why && err.status === 502) err.why = 'it stopped answering while the command ran';
-      throw err;
-    }
+    try { j = await req; } catch (err) { throw lostWhy(err, online); }    // sandbox/api.js: the why of each of these
     if (j && j.exit === undefined && /^HTTP 2\d\d$/.test(String(j.error || ''))) throw Object.assign(new TypeError('its answer came back cut off'), { lost: true });
     return j;
   };

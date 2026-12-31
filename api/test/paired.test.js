@@ -226,3 +226,32 @@ test('a restore of everyone from a copy made before a device was unpaired keeps 
   while (!finished) finished = (await call(app, 'POST', '/api/paired/wait', { job: asked.json.job, state: asked.json.state })).json.done;
   assert.deepEqual(finished, { status: 'done', decision: 'once', output: { text: 'ran: uptime', exit: 0, ms: 2 } });
 });
+
+// IMPROVE2 note 8 (recent-1): the act of the page whose connection broke on its way. The page got no answer, but the
+// API may have the act (nginx keeps its side open): the page's /stop by the act's reference, which comes while the API
+// still holds the act or once the device has the job, stops that job on the device, which got it once; and one that
+// came before the act makes no job (the test above). Nothing the device is sent changes: it never gets the reference.
+test('a Stop by the reference of an act the API still holds stops its job on the device, which got it once and never the reference', async t => {
+  const app = await api(t);
+  const code = await call(app, 'POST', '/api/paired/code', {});
+  const dev = fakeDevice({ url: app.url, name: 'Laptop', os: 'linux', osText: 'Ubuntu 24.04' });
+  t.after(() => dev.stop());
+  assert.equal((await dev.pair(code.json.code)).status, 200);
+  assert.equal((await call(app, 'POST', '/api/paired/confirm', { id: dev.id })).status, 200);
+  dev.start({ answer: () => null, onCancel: () => ({ status: 'stopped', decision: null }) });       // it runs until it is stopped
+  await until(async () => (await call(app, 'GET', '/api/paired')).json.devices[0].online, 'the device online');
+  const ref = require('crypto').randomBytes(12).toString('hex');
+  // The act goes; its answer is not waited for, as the page whose connection broke never gets it.
+  const held = call(app, 'POST', '/api/paired/act', { device: dev.id, chat: { id: 'chat-1', title: 'Migrate' }, from: 'model', to: 'Anthropic', tainted: [], job: { do: 'run', command: 'make migrate' }, ref });
+  await until(() => dev.jobs.length === 1, 'the device to have the job');
+  assert.deepEqual((await call(app, 'POST', '/api/paired/stop', { jobs: [], refs: [ref] })).json, { ok: true, stopped: 1 });
+  const id = dev.jobs[0].id;
+  await until(() => dev.cancelled.includes(id), 'the device to hear the Stop');
+  const answered = (await held).json;
+  let done = answered.done;
+  while (!done) done = (await call(app, 'POST', '/api/paired/wait', { job: answered.job, state: answered.state || 'queued' })).json.done;
+  assert.deepEqual(done, { status: 'stopped', decision: null });
+  await sleep(300);
+  assert.equal(dev.jobs.length, 1, 'the device got the job once');
+  assert.equal(JSON.stringify(dev.jobs).includes(ref), false, 'the job the device got has no reference');
+});

@@ -418,3 +418,77 @@ test('a command whose answer is lost on its way back says in the terminal that i
   assert.doesNotMatch(await printed(), /could not send it/);
   await closePanel();
 });
+
+// IMPROVE2 note 11 (ideas-6): Ask about this under the output of the terminal of a chat on a paired device puts the
+// command and what the device printed in the message box, with the device's name and its exit code; nothing is sent.
+test('Ask about this puts the line typed on the device and what it printed in the message box, and sends nothing', async () => {
+  const laptop = await paired({ name: 'Laptop', os: 'linux' });
+  await newChat([laptop.id]);
+  await terminalOn();
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  assert.equal(await ask.isVisible(), false, 'not before the first command');
+  laptop.answer = () => ({ status: 'done', decision: 'once', output: { text: 'ls: cannot access /missing\n', exit: 2, ms: 5 } });
+  const models = sent().length, before = (await chatNow()).messages.length;
+  await typeIn('ls /missing', '[exit code 2]\n');
+  await ask.waitFor();
+  await ask.click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  assert.equal(await page.inputValue('#input'), 'I ran this on my device “Laptop”, and it ended with exit code 2:\n\n```console\n$ ls /missing\nls: cannot access /missing\n[exit code 2]\n```\n\n');
+  assert.equal(await page.evaluate(() => { const i = document.getElementById('input'); return document.activeElement === i && i.selectionStart === i.value.length; }), true, 'the focus at its end');
+  // Exit code 0: the words without it.
+  await terminalOn();
+  laptop.answer = ANSWER;
+  await typeIn('uptime', 'ran uptime\n');
+  await ask.click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  assert.match(await page.inputValue('#input'), /\[exit code 2\]\n```\n\nI ran this on my device “Laptop”:\n\n```console\n\$ uptime\nran uptime\n```\n\n$/);
+  assert.equal(sent().length, models, 'nothing goes to the model');
+  assert.equal((await chatNow()).messages.length, before, 'nothing is added to the chat');
+  await page.fill('#input', '');
+});
+
+// A line whose act is answered by a page of nginx in the place of the server's (502, no JSON) after the API had it: the
+// device may have run it, so the terminal says so, never that Sleutel could not send it.
+test('a line whose act is answered by a page of nginx says in the terminal that it may have run', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  const handler = async route => { await route.fetch(); return route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body><h1>502 Bad Gateway</h1>nginx</body></html>' }); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  const was = desk.jobs.length;
+  await typeIn('touch ~/gateway', '$ touch ~/gateway\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.equal(desk.jobs.length - was, 1, 'the device had it');
+  assert.doesNotMatch(await printed(), /could not send it/);
+  await closePanel();
+});
+
+// Ask about this never says 'I ran this' of a line the page knows did not run on the device: one that could not be sent
+// (offline), and one the device answered it did not run (not allowed there). Those read 'I tried to run this'. A line
+// that ran, or may have (its answer lost), keeps 'I ran this'.
+test('Ask about this says I tried to run this for a line that was not sent or not run on the device', async t => {
+  await newChat([desk.id]);
+  const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
+  const asked = async () => {
+    await ask.click();
+    await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+    const v = await page.inputValue('#input'); await page.fill('#input', ''); return v;
+  };
+  await terminalOn();
+  t.after(() => ui.ctx.setOffline(false));
+  await ui.ctx.setOffline(true);
+  await typeIn('touch ~/offline', '$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n');
+  await ui.ctx.setOffline(false);
+  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n```\n\n');
+  await terminalOn();
+  desk.answer = () => ({ status: 'denied', decision: 'deny' });
+  await typeIn('rm -rf ~/old', '$ rm -rf ~/old\n[You did not allow it on the device]\n');
+  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ rm -rf ~/old\n[You did not allow it on the device]\n```\n\n');
+  // Its answer lost on the way back: it may have run.
+  await terminalOn();
+  desk.answer = ANSWER;
+  const handler = async route => { await route.fetch(); return route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' }); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  await typeIn('make all', '$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.equal(await asked(), 'I ran this on my device “Desk”:\n\n```console\n$ make all\n[Sleutel lost the answer of the device, so this command may have run]\n```\n\n');
+});

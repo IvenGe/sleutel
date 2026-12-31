@@ -218,9 +218,18 @@ function drawRunning(body, info, opened) {
   const about = serverFold(info, body, opened); if (about) body.appendChild(about);
 }
 // Stops, removes or resets on the server, then shows the list again. The button that was used is gone with its row, so
-// the focus goes to Refresh.
+// the focus goes to Refresh. What it says when that did not work: no answer at all (sandbox/api.js sbxCall), a page of
+// nginx or Cloudflare in the place of the server's answer (sbxCall gives it why, or the words 'HTTP N' of an answer that
+// is no JSON), of any status, or the server's own words: its refusals of 500 and more too, which say what is wrong (the
+// sandbox service that cannot be reached, the sandbox that is not installed and what to do about it, api/lib/sandbox.js).
+// The Setup log says the same (openSetupLog).
+const sentence = t => t.charAt(0).toUpperCase() + t.slice(1);
+const notOurs = err => !!err.why || /^HTTP \d+$/.test(err.message || '');
+const actFailed = err => !err || !err.status ? 'The Sleutel server could not be reached. Try again in a moment.'
+  : notOurs(err) ? `The Sleutel server did not answer properly (error ${err.status}). Try again in a moment.`
+    : sentence(err.message || 'The Sleutel server could not be reached. Try again in a moment.');
 async function act(body, what, done) {
-  try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(err.message || 'The server could not be reached.'); }
+  try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(actFailed(err)); }
   if (body.isConnected) fillRunning(body, true);
 }
 async function stopAll(body) {
@@ -309,7 +318,7 @@ function openSetupLog(s) {
   show('', 'Loading…');
   const still = stillShown();
   sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.state === 'due' ? 'The scripts of this environment have not run since this sandbox started. They start with the next command Sleutel asks you about.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
-    err => still() && show('', err.message || 'The server could not be reached.'));
+    err => still() && show('', actFailed(err)));
 }
 // The activity log, in the panel: what ran in the sandboxes and on the paired devices, newest first. A command longer
 // than the line it shows opens whole under it (the server keeps 2,000 characters of it). A line of a chat of this page

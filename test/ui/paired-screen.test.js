@@ -910,6 +910,35 @@ test('a batch whose answer is lost when the connection to the server breaks may 
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
+// IMPROVE2 note 8 (recent-1): the connection breaks while the act of a batch is on its way. The server and the device
+// had it, the page got no answer and knew no job: it is stopped there by the reference of the act, and every step says
+// the answer was lost and the actions may have been done; the model is told so and to look first, never to try again.
+test('a batch whose act gets no answer because its connection breaks may have been done: it is stopped by its reference, and the rows and the model say so', async t => {
+  let broke = 0;
+  const stops = [], refs = [];
+  const onRequest = r => { const p = new URL(r.url()).pathname; if (p === '/api/paired/stop') stops.push(r.postDataJSON()); if (p === '/api/paired/act') refs.push(r.postDataJSON().ref); };
+  page.on('request', onRequest);
+  const handler = async route => { await route.fetch(); broke++; return route.abort('connectionreset'); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => { page.off('request', onRequest); return page.unroute('**/api/paired/act', handler); });
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  laptop.answer = runningThen;
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'abc' })] }, { text: 'I will look first.' }]);
+  const from = sent().length, jobs = laptop.jobs.length;
+  await ask('click and type');
+  assert.equal(broke, 1);
+  assert.equal(laptop.jobs.length - jobs, 1, 'the device had the batch');
+  assert.deepEqual(await stepRows(), [{ label: 'Answer lost from “Laptop”', sub: 'at 5, 5' }, { label: 'Answer lost from “Laptop”', sub: '3 characters' }]);
+  assert.equal(await headLine(), 'May have used the screen of “Laptop”');
+  const [heard] = resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]);
+  assert.deepEqual(heard, ['Sleutel did not get the answer of the device “Laptop” (the connection broke while the command was being sent): these actions may have been done, in part or all, or not at all. Take a screenshot to see where things are before you do anything again.', true]);
+  assert.doesNotMatch(heard[0], /Try again in a moment/);
+  await until(() => stops.length, 'the /stop by the reference of the act');
+  assert.deepEqual(stops, [{ jobs: [], refs: [refs[0]] }], 'stopped by the reference the act carried');
+  assert.deepEqual((await lastSteps()).map(st => [st.stopped, st.lost]), [[true, true], [true, true]]);
+});
+
 // The device's own words are hidden of saved secrets in the line under the step as well as in what the model gets
 // (as a command's refused-by-os words are): an app's name can hold a token, and the chat keeps the line. Saved secrets
 // are only kept with encryption on (core/passwords.js canKeep): this test, the last of the file, turns it on.
