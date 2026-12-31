@@ -282,17 +282,21 @@ on('encryption-off-elsewhere', kbOpenAgain);
 // any other refusal of the server (4xx: sending it again would not help); no answer, a session that ended, a lock that
 // holds the request and an error of the server (5xx) keep it, so that the sweep sends it again after the next round of
 // sync that ended well, also after a reload. Gives true when the server answered 2xx or 404, or sync is off; else false.
+// The delete is sent in the file's turn: an upload of it under way (sent again by againUp, or kept anew by kbKeep) lands
+// first, so that the delete is the last the server hears of the file.
 export async function kbForget(id) {
   KBDB.del(id); kbIndex.delete(id);
   if (!SYNC.on()) { kbUnnote([id]); return true; }
   kbNote([id], true);
-  try { await SYNC.api('DELETE', '/kb/' + id, {}); kbUnnote([id]); return true; }
-  catch (e) {
-    const status = e && !e.paused && !e.auth && Number.isFinite(e.status) ? e.status : null;
-    if (status === 404) { kbUnnote([id]); return true; }
-    if (status >= 400 && status < 500) kbUnnote([id]);
-    return false;
-  }
+  return inTurn(id, async () => {
+    try { await SYNC.api('DELETE', '/kb/' + id, {}); kbUnnote([id]); return true; }
+    catch (e) {
+      const status = e && !e.paused && !e.auth && Number.isFinite(e.status) ? e.status : null;
+      if (status === 404) { kbUnnote([id]); return true; }
+      if (status >= 400 && status < 500) kbUnnote([id]);
+      return false;
+    }
+  });
 }
 // The files that went, noted in this browser (LSK('kbGone'): [{id, at, made}]) until the server has their delete: one
 // removed from its project (made), and the files of a deleted project from the delete on (features/projects.js: made
@@ -301,9 +305,13 @@ export async function kbForget(id) {
 // none. Once a round of sync ended well (the projects as the server has them are here), a noted file that no project
 // lists is deleted, here and on the server, when its delete was made, or when its Undo would long be over (a younger one
 // may be the Undo of another tab of this browser, still showing); without an account at the start, and once unlocked. A
-// noted file that a project lists again (the projects of another device brought it back) only loses its note. A file
-// deleted twice on the server is no harm: the server answers the same.
-const KB_GONE = LSK('kbGone'), KB_OVER = UNDO_MOST + 60000;
+// noted file that a project lists again (the projects of another device brought it back) only loses its note, and only in
+// the page that wrote the note (tab: each load of the page has its own): another tab of this browser may list the file
+// because it pulled the projects before the tab that removed it could send its own, and its note has to stay for that
+// tab (a note of before, without a tab, goes as it did). A file deleted twice on the server is no harm: the server
+// answers the same. When the page leaves as the account is forgotten here (Sign out, core/account.js forget), the deletes
+// of the noted files that were made are sent once more, on requests that outlive the page: the notes go with the account.
+const KB_GONE = LSK('kbGone'), KB_OVER = UNDO_MOST + 60000, TAB = uid();
 function kbNotes() {
   try { const v = JSON.parse(localStorage.getItem(KB_GONE) || '[]'); return Array.isArray(v) ? v.filter(n => n && typeof n.id === 'string') : []; }
   catch { return []; }
@@ -312,7 +320,7 @@ function kbKeepNotes(list) { try { if (list.length) localStorage.setItem(KB_GONE
 export function kbNote(ids, made) {
   if (!ids.length) return;
   const set = new Set(ids), now = Date.now();
-  kbKeepNotes([...kbNotes().filter(n => !set.has(n.id)), ...ids.map(id => ({ id, at: now, made }))]);
+  kbKeepNotes([...kbNotes().filter(n => !set.has(n.id)), ...ids.map(id => ({ id, at: now, made, tab: TAB }))]);
 }
 // Written only when it changes: another tab of this browser may be writing its own notes meanwhile.
 export function kbUnnote(ids) {
@@ -324,11 +332,18 @@ function kbSweep() {
   const notes = kbNotes();
   if (!notes.length || SYNC.paused()) return;
   const listed = listedIds(), over = Date.now() - KB_OVER;
-  kbUnnote(notes.filter(n => listed.has(n.id)).map(n => n.id));
+  kbUnnote(notes.filter(n => listed.has(n.id) && (!n.tab || n.tab === TAB)).map(n => n.id));
   // kbForget keeps the note of each until the server has its delete.
   notes.filter(n => !listed.has(n.id) && (n.made || !(n.at > over))).forEach(n => kbForget(n.id));
 }
 on('sync-state-changed', s => { if (s === 'ok') kbSweep(); });
+// A DELETE as SYNC.api sends it (core/server.js), kept alive past the page. It carries a file id only; after another
+// address signed in here (core/account.js switchAccount) it reaches that account, where no file has that id.
+on('leaving', () => {
+  for (const n of kbNotes()) if (n.made) {
+    try { fetch('/api/kb/' + encodeURIComponent(n.id), { method: 'DELETE', keepalive: true, credentials: 'same-origin', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: '{}' }).catch(() => {}); } catch {}
+  }
+});
 if (!SYNC.account()) { on('unlocked', kbSweep); setTimeout(kbSweep); }
 async function fileText(f) {
   const ext = extOf(f.name || '');
@@ -413,6 +428,8 @@ function kbPick(pr) {
 // server yet, as features/kb.js keeps it to send); a tap removes it.
 // Opened from the + menu (no anchor) it has a Back line, and Esc goes back there as Back does (ui/menu.js), also after the
 // wait for which files are only on this device.
+// How long Remove waits for the answer of the server before it says what it knows (the delete goes on meanwhile).
+const REMOVE_WAIT = 4000;
 export async function openKnowledge(pr, anchor) {
   const from = heldPick();
   const list = pr.kb || [], marks = SYNC.on() && list.length ? await Promise.all(list.map(d => notUp(d.id))) : [];
@@ -423,8 +440,10 @@ export async function openKnowledge(pr, anchor) {
       run: async () => {
         if (!(await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove'))) return;
         pr.kb = pr.kb.filter(x => x.id !== d.id); const gone = kbForget(d.id); saveProjects(); renderAll();
-        // A delete the server did not get yet is sent again once it can be (kbForget): the page says so.
-        toast((await gone) ? 'File removed' : `“${d.name}” was removed here. Sleutel removes it from the server too once it can reach it.`);
+        // A delete the server did not get yet is sent again once it can be (kbForget): the page says so, also when the
+        // server holds the answer for more than a few seconds (the delete goes on meanwhile, and its note stays until then).
+        const ok = await Promise.race([gone, new Promise(r => setTimeout(() => r(null), REMOVE_WAIT))]);
+        toast(ok ? 'File removed' : `“${d.name}” was removed here. Sleutel removes it from the server too once it can reach it.`);
       } })),
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
   ], { note: `For every question in this project, Sleutel searches these files and sends the matching passages along, so even large documents can be used, up to ${MOST_WORDS} characters each.`, from, ...(anchor ? {} : { back: openPlusMenu }) });

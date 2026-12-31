@@ -190,6 +190,100 @@ test('a cut file that is only on this device says both', async () => {
   await page.keyboard.press('Escape');
 });
 
+// The answer of a delete the server holds does not keep the page quiet: after a few seconds it says that the file was
+// removed here and goes from the server once it can, and the delete goes on meanwhile. Seen failing before: nothing was
+// said until the server answered (behind the nginx of install.sh up to 5 minutes).
+test('a remove whose delete the server holds says so after a few seconds, and the file still goes from the server', async () => {
+  const id = (await add('legal', 'Legal', [{ name: 'memo.txt', text: 'A memo about the boundary of the garden.' }]))['memo.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  await page.route(KB, async r => { if (r.request().method() !== 'DELETE') return r.fallback(); await sleep(8000); return r.fallback().catch(() => {}); });
+  const t0 = Date.now();
+  await remove('legal', 'memo.txt');
+  await toastIs(/memo\.txt|File removed/, 6500);
+  assert.ok(Date.now() - t0 < 7000, 'said before the server answered');
+  assert.equal(await toastText(), '“memo.txt” was removed here. Sleutel removes it from the server too once it can reach it.');
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server once the delete was answered');
+  await until(async () => (await notes()).length === 0, 'the note gone');
+  await page.unroute(KB);
+});
+
+// A file removed while an upload of it is under way (sent again after a refusal, or kept anew after a change of the lock,
+// features/kb.js kbKeep): its delete goes after that upload, so that the server does not end up with the file. Seen
+// failing before: the small delete was answered first, then the upload landed and the text stayed on the server for good.
+test('a project file removed while an upload of it is under way is gone from the server once both are answered', async () => {
+  const id = (await add('legal', 'Legal', [{ name: 'claim.txt', text: 'The claim against the builder of the roof.' }]))['claim.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  let held = 0, through = 0;
+  await page.route('**/api/kb/' + id, async r => {
+    if (r.request().method() !== 'PUT') return r.fallback();
+    held++; await sleep(3000); through++;
+    return r.fallback().catch(() => {});
+  });
+  // The file is kept anew and sent up, as after a change of the lock.
+  await ui.sl(async id => {
+    const kb = await import('/app/features/kb.js'), pr = window.__sl.projects.find(p => p.id === 'legal'), d = pr.kb.find(x => x.id === id);
+    kb.kbKeep(Promise.resolve([{ id, projectId: pr.id, name: d.name, size: d.size, at: d.at, text: 'The claim against the builder of the roof.', unsynced: true }]));
+  }, id);
+  await until(async () => held === 1, 'the upload under way');
+  await remove('legal', 'claim.txt');
+  await toastIs(/claim\.txt|File removed/);
+  await until(async () => through === 1, 'the upload through');
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server after its upload');
+  await sleep(1000);
+  assert.ok(!(await serverIds()).includes(id), 'and it stays gone');
+  await until(async () => (await notes()).length === 0, 'the note gone');
+  await page.unroute('**/api/kb/' + id);
+});
+
+// Two tabs of one browser share the notes. A tab whose round ends first, with the projects as the server still has them
+// (they list the file), must not take the note of the tab that removed it: only that tab, which knows that its own
+// projects no longer list the file, sends the delete. Seen failing before: tab B dropped the note as if another device had
+// brought the file back, and the file stayed on the server for good.
+test('a file removed in one tab while the server cannot be reached is removed there also when another tab syncs first', async () => {
+  const other = await ui.ctx.newPage();
+  try {
+    await other.goto(app.url);
+    await other.waitForFunction(() => window.__sl && window.__sl.sync && window.__sl.sync.fresh(), null, { timeout: 30000 });
+    const id = (await add('p-tabs', 'Tabs', [{ name: 'b1.txt', text: 'The text of the file seen in two tabs.' }]))['b1.txt'];
+    await until(async () => (await serverIds()).includes(id), 'the file on the server');
+    await until(async () => { await pushed(); await other.evaluate(async () => { await window.__sl.sync.pull(); }); return other.evaluate(id => window.__sl.projects.some(p => (p.kb || []).some(d => d.id === id)), id); }, 'the other tab lists it');
+    const bad = r => r.fulfill({ status: 502, contentType: 'text/html', body: '502 Bad Gateway' });
+    await page.route('**/api/**', bad); await other.route('**/api/**', bad);
+    await remove('p-tabs', 'b1.txt');
+    await toastIs(/b1\.txt|File removed/);
+    assert.deepEqual(await notes(), [id]);
+    // The server comes back, and the other tab happens to end a round first.
+    await other.unroute('**/api/**');
+    await other.evaluate(() => new Promise(ok => { import('/app/core/events.js').then(({ on }) => { const off = on('sync-state-changed', s => { if (s === 'ok') { if (typeof off === 'function') off(); ok(); } }); window.__sl.sync.pull(); }); }));
+    await sleep(500);
+    assert.deepEqual(await notes(), [id], 'the note stays after the round of the other tab');
+    await page.unroute('**/api/**');
+    await roundOk();
+    await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+    await until(async () => (await notes()).length === 0, 'the note gone');
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await other.close(); }
+});
+
+// Sign out forgets the account in this browser, the notes with it (core/account.js forget, which tells the page it is
+// leaving): a delete that was still to go is sent then, on a request that outlives the page. Seen failing before: the note
+// went with the account's keys, and the file stayed on the server. Last of the file: the page is left as Sign out leaves it.
+test('when the page leaves as Sign out forgets the account, a delete still to go is sent', async () => {
+  const id = (await add('p-leave', 'Leave', [{ name: 'letter.txt', text: 'A private letter about the lease.' }]))['letter.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  // No round of sync ends now (it would send the delete by the sweep): only what the page sends as it leaves can.
+  await page.route(/\/api\/(?!kb\/)/, r => r.abort('internetdisconnected'));
+  await ui.sl(async id => {
+    const kb = await import('/app/features/kb.js'), { emit } = await import('/app/core/events.js');
+    window.__sl.projects.find(p => p.id === 'p-leave').kb = [];
+    kb.kbNote([id], true);               // removed, and its delete not sent yet
+    emit('leaving');
+  }, id);
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server', 10000);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await ui.reload();
+});
+
 test('the page logged no errors', () => {
-  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of 507 \(Insufficient Storage\))$/.test(e)), []);
+  // The refusals the tests make on purpose: no connection, a full server, and a Sleutel server that fails (502).
+  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (507 \(Insufficient Storage\)|502 \(Bad Gateway\)))$/.test(e)), []);
 });
