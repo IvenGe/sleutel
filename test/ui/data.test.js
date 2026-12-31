@@ -786,6 +786,9 @@ test('Storage: a chat that went since the page was drawn is not opened, download
 // IMPROVE1 note (14), gui-10. With nothing used in the last 30 days, Usage & costs says so where the chart of the days
 // would stand, instead of 30 empty bars; with one day used the chart is drawn as before. Seen failing before the cure: a
 // .bars element of 110 px with 30 bars of 1 px and no such words (the probe verify1/g-all 'gui-10' of the review).
+// What counts is use, not cost: requests to a model that costs nothing (a local model, or one with no price) draw the 30
+// bars as before, with the table of those requests under them. Seen failing before that cure (review of part 4, person):
+// five requests to a local model said 'Nothing used in the last 30 days.' above the table row of those five requests.
 test('Usage & costs says Nothing used in the last 30 days in place of an empty chart, and draws the chart once a day is used', async () => {
   const had = await ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S.spend)));
   try {
@@ -802,6 +805,11 @@ test('Usage & costs says Nothing used in the last 30 days in place of an empty c
     };
     assert.deepEqual(await usage(), { bars: null, notes: ['Last 30 days', 'Nothing used in the last 30 days.'], last: null }, 'a fresh account');
     await page.keyboard.press('Escape'); await closed();
+    await ui.sl(async () => (await import('/app/features/costs.js')).addSpend('local', 'llama-4', { in: 1000, out: 500 }));
+    const free = await usage();
+    assert.deepEqual([free.bars, free.notes[0], parseFloat(free.last)], [30, 'Last 30 days', 0], 'a request to a local model, which costs nothing: the 30 bars as before');
+    assert.ok(!free.notes.includes('Nothing used in the last 30 days.'), 'never Nothing used above the table of what was used');
+    await page.keyboard.press('Escape'); await closed();
     await ui.sl(async () => (await import('/app/features/costs.js')).addSpend('anthropic', 'claude-sonnet-5', { in: 1000, out: 500 }));
     const used = await usage();
     assert.deepEqual([used.bars, used.notes[0], used.last], [30, 'Last 30 days', '100%'], 'with today used, the 30 bars as before');
@@ -809,6 +817,9 @@ test('Usage & costs says Nothing used in the last 30 days in place of an empty c
     await page.keyboard.press('Escape'); await closed();
   } finally {
     await ui.sl(had => { window.__sl.S.spend = had; window.__sl.saveSettings(); }, had);
+    // The settings go up before the next test reads the Account line (review of part 4, person: on a loaded machine it
+    // read '1 change is not on the server yet.' once in three runs).
+    await ui.sl(() => window.__sl.sync.push());
   }
 });
 
