@@ -59,3 +59,37 @@ test('a command that starts another shell is read with that shell\'s patterns as
   for (const [command, shell] of [['Remove-Item .\\build -Recurse', 'bash'], ['rm -rf ~', 'PowerShell'], ['rd /s /q C:\\work', 'bash'],
     ['ssh-add -l', 'PowerShell'], ['cmdlet /c', 'bash'], ['flash rm -rf ~', 'PowerShell'], ['echo bash is a shell', 'PowerShell']]) assert.strictEqual(deviceRiskOf(command, shell), '', `${shell}: ${command}`);
 });
+
+// The page reads every device command on its main thread before it asks (sandbox/tool.js, when the device asks before
+// risky commands or the reach question applies), and a command may be as long as the API takes (100,000 characters,
+// api/lib/paired.js). A pattern whose run can hold a start of the pattern (a variable's or an option's value that holds
+// ( { or `, a run of options or command words) read such a command again from every start, in a time that grows with
+// the square of its length: 10 to 16 seconds for one command, and the tab froze. Each command here is read in a child
+// process with a time limit, so that a slow pattern fails this test instead of holding the suite; each reading must
+// take under 200 ms.
+const { spawnSync } = require('node:child_process');
+const LONG = 100000, LIMIT = 5000, SHELLS = ['bash', '/bin/zsh', 'powershell', 'cmd', ''];
+// name: [start, the part repeated up to LONG characters, end]
+const SLOW = {
+  // A start of a command inside a variable's or an option's value, or in a run of command words (startup on a Mac).
+  'a=( after (': ['(', ' a=(', ''], 'a=` after `': ['`', ' a=`', ''], 'a={ after {': ['{', ' a={', ''], 'nice -( after (': ['(', ' nice -(', ''],
+  'env -` after `': ['`', ' env -`', ''], 'find -exec nice': ['', ' -exec nice', ''], 'osascript -s osascript': ['osascript', ' -s osascript', ' -'],
+  'osascript -l': ['', ' osascript -l', ' -'], 'a=( in one word': ['(', 'a=(', ''], 'a=` in one word': ['`', 'a=`', ''], 'nice -( in one word': ['(', 'nice -(', ''],
+  'backticks before nohup': ['FO', '`', '\n'], '`x/ paths': ['', '`x/', ''], '`/usr/bin/ paths': ['', '`/usr/bin/', ''],
+};
+test('the page reads a command of 100,000 characters at once, whatever it repeats', () => {
+  const src = `const { deviceRisksOf } = await import(${JSON.stringify(pathToFileURL(FILE).href)});
+const [head, unit, end, n, shells] = JSON.parse(process.argv[1]);
+const command = head + unit.repeat(Math.floor((n - head.length - end.length) / unit.length)) + end;
+process.stdout.write(JSON.stringify([command.length, shells.map(s => { const t0 = performance.now(); deviceRisksOf(command, s); return performance.now() - t0; })]));`;
+  const slow = [];
+  for (const [name, [head, unit, end]] of Object.entries(SLOW)) {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', src, JSON.stringify([head, unit, end, LONG, SHELLS])], { timeout: LIMIT, encoding: 'utf8' });
+    if (r.signal) { slow.push(`${name}: did not return within ${LIMIT} ms`); continue; }
+    assert.strictEqual(r.status, 0, r.stderr);
+    const [length, ms] = JSON.parse(r.stdout);
+    assert.ok(length > LONG - 20 && length <= LONG, `${name}: ${length} characters`);
+    ms.forEach((t, i) => { if (t >= 200) slow.push(`${name} (${SHELLS[i] || 'a shell it does not know'}): ${Math.round(t)} ms`); });
+  }
+  assert.deepStrictEqual(slow, [], 'these take long');
+});

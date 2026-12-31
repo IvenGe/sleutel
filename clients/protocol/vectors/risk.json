@@ -1,5 +1,5 @@
 {
- "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd.",
+ "about": "Commands and the reasons of the device risk list (risk.json) each meets, in the order of that list; none for a command that meets none (DESIGN device-control §2.3). shell is bash, sh, zsh, fish, powershell or cmd. The last cases sit at the bounds of what a pattern reads (risk.json's about): eight command words or options in a row; one more and the command meets none.",
  "cases": [
   {
    "shell": "bash",
@@ -2490,6 +2490,42 @@
   {
    "shell": "zsh",
    "command": "echo run apps",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "nice nice nice nice nice nice nice nice open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice nice nice nice nice nice nice nice nice open -a Calculator",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "nice -n 1 -n 2 -n 3 -n 4 open -a Calculator",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "nice -n 1 -n 2 -n 3 -n 4 -n 5 open -a Calculator",
+   "reasons": []
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -i -i -i -i -i -i -i -i ~/x.scpt",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "zsh",
+   "command": "osascript -i -i -i -i -i -i -i -i -i ~/x.scpt",
    "reasons": []
   }
  ]
