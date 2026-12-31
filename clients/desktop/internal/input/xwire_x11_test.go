@@ -71,52 +71,85 @@ func TestThePointerMayGoWhereTheScreenIsNowAfterItChangedItsSize(t *testing.T) {
 	}
 }
 
-// typedAs reads key presses as an app of today does (GTK, Qt: they use XKB): the group of the keyboard in bits 13 and
-// 14 of the event's state picks the columns of the key's keysyms, Shift the second of them, and Caps Lock turns the
-// case of a letter.
+// keyAs is the character a key press types as an app of today reads it (GTK, Qt: they use XKB): the group of the
+// keyboard in bits 13 and 14 of the event's state picks the columns of the key's keysyms, Shift the second of them, and
+// Caps Lock turns the case of a letter. False for other events, and for a key that types nothing (a modifier).
+func keyAs(t *testing.T, x *testwin.X, ev xgb.Event) (rune, bool) {
+	b := ev.Bytes()
+	if b[0]&0x7f != xproto.KeyPress {
+		return 0, false
+	}
+	code, state := xproto.Keycode(b[1]), uint16(b[28])|uint16(b[29])<<8
+	r, err := xproto.GetKeyboardMapping(x.C, code, 1).Reply()
+	if err != nil {
+		t.Error(err)
+		return 0, false
+	}
+	cols := r.Keysyms
+	if g := int(state>>13) & 3; g == 1 && len(cols) >= 4 && (cols[2] != 0 || cols[3] != 0) {
+		cols = cols[2:]
+	}
+	sym := uint32(cols[0])
+	if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] != 0 {
+		sym = uint32(cols[1])
+	}
+	if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 || sym == 0 { // a modifier, AltGr, or none: nothing typed
+		return 0, false
+	}
+	c := rune(sym)
+	if sym > 0x1000000 {
+		c = rune(sym - 0x1000000)
+	}
+	if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] == 0 {
+		c = unicode.ToUpper(c)
+	}
+	if state&xproto.ModMaskLock != 0 && unicode.IsLetter(c) {
+		if unicode.IsUpper(c) {
+			c = unicode.ToLower(c)
+		} else {
+			c = unicode.ToUpper(c)
+		}
+	}
+	return c, true
+}
+
+// typedAs reads what an XKB app reads (keyAs) until no event has come for quiet.
 func typedAs(t *testing.T, x *testwin.X, evs <-chan xgb.Event, quiet time.Duration) string {
 	var out []rune
 	for {
 		select {
 		case ev := <-evs:
-			b := ev.Bytes()
-			if b[0]&0x7f != xproto.KeyPress {
-				continue
+			if c, ok := keyAs(t, x, ev); ok {
+				out = append(out, c)
 			}
-			code, state := xproto.Keycode(b[1]), uint16(b[28])|uint16(b[29])<<8
-			r, err := xproto.GetKeyboardMapping(x.C, code, 1).Reply()
-			if err != nil {
-				t.Error(err)
-				return string(out)
-			}
-			cols := r.Keysyms
-			if g := int(state>>13) & 3; g == 1 && len(cols) >= 4 && (cols[2] != 0 || cols[3] != 0) {
-				cols = cols[2:]
-			}
-			sym := uint32(cols[0])
-			if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] != 0 {
-				sym = uint32(cols[1])
-			}
-			if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 || sym == 0 { // a modifier, AltGr, or none: nothing typed
-				continue
-			}
-			c := rune(sym)
-			if sym > 0x1000000 {
-				c = rune(sym - 0x1000000)
-			}
-			if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] == 0 {
-				c = unicode.ToUpper(c)
-			}
-			if state&xproto.ModMaskLock != 0 && unicode.IsLetter(c) {
-				if unicode.IsUpper(c) {
-					c = unicode.ToLower(c)
-				} else {
-					c = unicode.ToUpper(c)
-				}
-			}
-			out = append(out, c)
 		case <-time.After(quiet):
 			return string(out)
+		}
+	}
+}
+
+// typedDuring runs typ (a type step) and reads what an XKB app reads while it runs and after, until no event has come
+// for quiet once typ has ended: a key that comes late on a busy machine (the map changed first for a letter it lacks)
+// is still read with its text, not missed or read with the next one.
+func typedDuring(t *testing.T, x *testwin.X, evs <-chan xgb.Event, quiet time.Duration, typ func() error) (string, error) {
+	done := make(chan error, 1)
+	go func() { done <- typ() }()
+	var out []rune
+	var err error
+	var after <-chan time.Time // the quiet time, from the end of typ and of each event after it
+	for ended := done; ; {
+		select {
+		case ev := <-evs:
+			if c, ok := keyAs(t, x, ev); ok {
+				out = append(out, c)
+			}
+			if ended == nil {
+				after = time.After(quiet)
+			}
+		case err = <-ended:
+			ended, after = nil, time.After(quiet)
+		case <-after:
+			return string(out), err
 		}
 	}
 }
@@ -151,12 +184,12 @@ func TestWithCapsLockOnTheTextIsTypedAsAsked(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	typedAs(t, x, evs, 100*time.Millisecond)
 	text := "Hello World, my password is hunter2"
-	got := make(chan string, 1)
-	go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
-	if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+	into := focused(t, x)
+	g, err := typedDuring(t, x, evs, 400*time.Millisecond, func() error { return d.Type(context.Background(), text, into) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	if g := <-got; g != text {
+	if g != text {
 		t.Errorf("with Caps Lock on, asked %q, the app got %q", text, g)
 	}
 }
@@ -198,12 +231,12 @@ func TestWithCapsLockOnOrOffLettersOfEveryScriptAreTypedAsAskedAndCapsLockStaysA
 		time.Sleep(50 * time.Millisecond)
 		typedAs(t, x, evs, 100*time.Millisecond)
 		for _, text := range []string{"Hello World, Straße 42", "Привет мир", "zażółć gęślą jaźń", "Ελλάδα"} {
-			got := make(chan string, 1)
-			go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
-			if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+			into := focused(t, x)
+			g, err := typedDuring(t, x, evs, 400*time.Millisecond, func() error { return d.Type(context.Background(), text, into) })
+			if err != nil {
 				t.Fatal(err)
 			}
-			if g := <-got; g != text {
+			if g != text {
 				t.Errorf("Caps Lock on %v: asked %q, the app got %q", on, text, g)
 			}
 			if capsLockOn(t, x) != on {
@@ -277,12 +310,12 @@ func TestWithTheSecondLayoutOnTheTextIsTypedAsAsked(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	typedAs(t, x, evs, 100*time.Millisecond)
 	for _, text := range []string{"yz-/hello", "Zürich: Straße"} {
-		got := make(chan string, 1)
-		go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
-		if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+		into := focused(t, x)
+		g, err := typedDuring(t, x, evs, 400*time.Millisecond, func() error { return d.Type(context.Background(), text, into) })
+		if err != nil {
 			t.Fatal(err)
 		}
-		if g := <-got; g != text {
+		if g != text {
 			t.Errorf("layouts us,de with de on: asked %q, the app got %q", text, g)
 		}
 	}
@@ -473,12 +506,12 @@ func TestWithCapsLockOnAndTheCapsLockKeySwitchingTheLayoutTheTextAndTheLayoutSta
 	}
 	typedAs(t, x, evs, 100*time.Millisecond)
 	for _, text := range []string{"hello", "Привет мир"} {
-		got := make(chan string, 1)
-		go func() { got <- typedAs(t, x, evs, 600*time.Millisecond) }()
-		if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+		into := focused(t, x)
+		g, err := typedDuring(t, x, evs, 600*time.Millisecond, func() error { return d.Type(context.Background(), text, into) })
+		if err != nil {
 			t.Fatal(err)
 		}
-		if g := <-got; g != text {
+		if g != text {
 			t.Errorf("Caps Lock on, its key switching the layout: asked %q, the app got %q", text, g)
 		}
 		if g := groupNow(t, x); g != 0 {
@@ -487,5 +520,25 @@ func TestWithCapsLockOnAndTheCapsLockKeySwitchingTheLayoutTheTextAndTheLayoutSta
 		if !capsLockOn(t, x) {
 			t.Errorf("Caps Lock is off after typing %q; the person left it on", text)
 		}
+	}
+}
+
+// On a busy machine the first key of a text can come a while after the test began to read, longer than the reader's
+// quiet time (the map changed for a letter it lacks, say): the text is still read whole.
+func TestATextWhoseFirstKeyComesLateIsStillReadWhole(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	typedAs(t, x, evs, 100*time.Millisecond)
+	into := focused(t, x)
+	g, err := typedDuring(t, x, evs, 400*time.Millisecond, func() error {
+		time.Sleep(600 * time.Millisecond) // the machine is busy
+		return d.Type(context.Background(), "Ελλάδα", into)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g != "Ελλάδα" {
+		t.Errorf("asked %q, the app got %q", "Ελλάδα", g)
 	}
 }
