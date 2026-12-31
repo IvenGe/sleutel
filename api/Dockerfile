@@ -1,6 +1,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY server.js .
+COPY restore.js .
 COPY lib ./lib
 # The data, and the nightly copies of it (install.sh mounts the volume sleutel_backups here and sets BACKUP_DIR): an empty
 # named volume takes the owner of the image's folder, so the API can write its first copy.
