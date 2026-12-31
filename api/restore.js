@@ -3,9 +3,11 @@
 // data). In the image of the API, as its own user (never --user 0, so that what it puts back belongs to the API):
 //   docker run --rm --network none -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api node restore.js 2026-12-30
 //   ... node restore.js 2026-12-30 <32 hex>    one person (users/<32 hex>, the start of the sha256 of their address)
-//   ... node restore.js undo                    what a restore that did not finish left, put back as it was before
+//   ... node restore.js undo                    what a restore that did not finish left, put back as it was before (or,
+//                                               when only its clean-up at the end stopped, what it left taken away)
 // DATA_DIR (default /data), BACKUP_DIR (default /backups) and FILES_MIN_FREE_MB (default 2048, as the API reads it: the
-// room the restore leaves free on the disk). Says what it did in counts; exits 1 when it did not do it.
+// room the restore leaves free on the disk; the server's own value, of /etc/sleutel/api.env, is given with -e). Says what it
+// did in counts; exits 1 when it did not do it, or when what a run left could not all be taken away at its end.
 const fs = require('fs');
 const path = require('path');
 const createFiles = require('./lib/files');

@@ -795,12 +795,14 @@ their own data only.
 
 A copy is made while the server runs. Put it back only while `sleutel_api` is stopped (see above, under the API): when
 it starts again, each account is repaired at its first request as after a crash, and each page sends again what the
-server lost. Put back with `cp -a`, never with links (`cp -l`, `cp -al`, `rsync --link-dest`, `ln`): the copies share
-their files, and the sandbox log is appended in place, so a linked file would change every copy with it. One person's
-folder (`users/<32 hex>`, the start of the sha256 of their address) can be put back alone; a whole copy takes everyone
-back to that night. A restore keeps what was spent on the site's Claude key this month, the paired devices and the
-shared links as they are now: a device unpaired or a link stopped since that night stays so, and what was spent since
-then still counts.
+server lost. Put it back with the commands below: `restore.js` copies each file as `cp -a` does and never makes a link
+(`cp -l`, `cp -al`, `rsync --link-dest` and `ln` would share the files with the copies, and the sandbox log is appended
+in place, so a linked file would change every copy with it). One person's folder (`users/<32 hex>`, the start of the
+sha256 of their address) can be put back alone; a whole copy takes everyone back to that night. A restore keeps what was
+spent on the site's Claude key this month, the paired devices and the shared links as they are now: a device unpaired
+or a link stopped since that night stays so, and what was spent since then still counts. It leaves free on the disk what
+the server keeps free, `FILES_MIN_FREE_MB` (2048 MB unless you give it): where `/etc/sleutel/api.env` sets another
+value, give the same to the restore with `-e FILES_MIN_FREE_MB=<MB>` in its `docker run` line.
 
 ```
 docker stop sleutel_api
@@ -808,6 +810,8 @@ docker stop sleutel_api
 docker run --rm --network none -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api node restore.js 2026-12-30 <32 hex>
 # or everyone:
 docker run --rm --network none -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api node restore.js 2026-12-30
+# a restore that did not finish (a kill, a power cut): put back what was there, or take away what it left
+docker run --rm --network none -v sleutel_data:/data -v sleutel_backups:/backups sleutel-api node restore.js undo
 docker start sleutel_api
 ```
 

@@ -3,7 +3,8 @@
 // while sleutel_api is stopped (README, Nightly copy of the data):
 //   node restore.js <day>             everyone, as on the night of <day> (as 2026-12-30)
 //   node restore.js <day> <32 hex>    one person's folder: users/<32 hex>, the start of the sha256 of their address
-//   node restore.js undo              what a restore that did not finish (a kill, a power cut) left, as it was before
+//   node restore.js undo              what a restore that did not finish (a kill, a power cut) left, as it was before; after
+//                                     one whose copy was in and only its clean-up stopped, what it left taken away
 // Kept as they are now, and never taken from the copy: each person's site-ledger.json (what they spent this month on the
 // site's Claude key, lib/ledger.js), paired.json (their devices, lib/paired.js) and shares.json (their list of shared
 // links, lib/shares.js), and the folders paired/ (which account a device belongs to and the devices unpaired lately, and
@@ -14,7 +15,9 @@
 // copy is copied in as cp -a does (modes and times kept; a link is never followed and never made, and a file that is a
 // hard link between the copies becomes a file of its own, so a change of it never changes a copy), backup.json left out,
 // the kept files are moved back in (a person whose folder the copy lacks gets a folder with only those), and .restore
-// goes. A failure on the way puts back what was there. .restore/plan.json says how far a run came, for undo.
+// goes. A failure on the way puts back what was there. .restore/plan.json says how far a run came, for undo: once the copy
+// is in, it says 'done' before anything is taken away, and .restore/before goes ahead of the plan, so that a kill during
+// that last clean-up never leaves a part of what was there before without a plan that says the restore had finished.
 // What it says is in counts: never an address, and never a path under users/.
 const fs = require('fs');
 const path = require('path');
@@ -40,6 +43,8 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
   const users = path.join(dataDir, 'users');
   const UNFINISHED = `A restore that did not finish left ${work}: the data folder may hold a part of a copy, and what it held before is kept there. `
     + 'Run "node restore.js undo" (in the same docker run line) to put back what was there, then the restore again.';
+  const DONE = day => `The restore of the nightly copy of ${day} had finished, but what it left in ${work} is not all taken away yet. `
+    + 'Run "node restore.js undo" (in the same docker run line) to take it away: the data folder stays as that restore made it.';
 
   // 'dir', 'file', 'other' (a link, or anything else) or null for nothing there. A look the disk refuses throws.
   async function kind(p) {
@@ -156,6 +161,13 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
       }
       for (const name of await names(before)) await fsp.rename(path.join(before, name), path.join(dataDir, name));
     }
+    await fsp.rm(before, { recursive: true, force: true });      // empty by now; it goes ahead of the plan all the same
+    await fsp.rm(work, { recursive: true, force: true });
+    await syncFolder(dataDir);
+  }
+  // What a run whose copy is in left (its plan says 'done'): what the data folder held before goes first, the plan last.
+  async function clearDone() {
+    await fsp.rm(before, { recursive: true, force: true });
     await fsp.rm(work, { recursive: true, force: true });
     await syncFolder(dataDir);
   }
@@ -169,10 +181,11 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     const plan = planLeft();
     if (!plan) {
       // The plan is written before anything is moved: a run without one moved nothing.
-      if (await kind(before)) refuse(`${work} holds no plan that can be read, so what it holds is not touched. What the data folder held before the restore is in ${before}: move it back by hand.`);
+      if (await kind(before) && (await kind(before) !== 'dir' || (await fsp.readdir(before)).length)) refuse(`${work} holds no plan that can be read, so what it holds is not touched. What the data folder held before the restore is in ${before}: move it back by hand.`);
       await fsp.rm(work, { recursive: true, force: true });
       return { said: 'The restore that did not finish had moved nothing yet; what it left is taken away.' };
     }
+    if (plan.stage === 'done') { await clearDone(); return { said: `The restore of the nightly copy of ${plan.day} had finished; what it left is taken away.` }; }
     await putBack(plan);
     return { said: `What the data folder held before the restore of the nightly copy of ${plan.day} is back${plan.one ? ' for that person' : ''}.` };
   }
@@ -191,10 +204,10 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     if (one && (typeof person !== 'string' || !HEX.test(person))) refuse('Name the person by the 32 hex characters of their folder (users/<32 hex>, the start of the sha256 of their address), in small letters.');
     if (one && await kind(path.join(copy, 'users', person)) !== 'dir') refuse(`The nightly copy of ${day} has no folder of that person.`);
     if (await kind(dataDir) !== 'dir') refuse(`There is no data folder at ${dataDir}.`);
-    if (await kind(work)) refuse(UNFINISHED);
+    if (await kind(work)) { const left = planLeft(); refuse(left && left.stage === 'done' ? DONE(left.day) : UNFINISHED); }
     const src = one ? path.join(copy, 'users', person) : copy, skip = one ? personSkip : wholeSkip;
     const need = await sizeOf(src, skip) + minFree, has = free(dataDir);
-    if (has < need) refuse(`The disk of the data folder has ${mb(has)} MB free, and this restore needs ${mb(need)} MB: the copy, and the ${mb(minFree)} MB the server keeps free (FILES_MIN_FREE_MB). Make room first.`);
+    if (has < need) refuse(`The disk of the data folder has ${mb(has)} MB free, and this restore needs ${mb(need)} MB: the copy, and the ${mb(minFree)} MB the server keeps free (FILES_MIN_FREE_MB). Make room first, or give the value your server uses with -e FILES_MIN_FREE_MB=<MB> in the docker run line.`);
 
     const plan = { day, one, ...(one ? { person } : {}), at: now(), stage: 'moving' };
     const n = { folders: 0, files: 0, bytes: 0, kept: 0, passed: 0 };
@@ -212,17 +225,21 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
       savePlan({ ...plan, stage: 'keeping' });
       if (one) await keepFiles(path.join(before, person), mine, n);
       else await keepAll(n);
+      // The copy is in: from here on only what the run left goes, and the plan says so first.
+      savePlan({ ...plan, stage: 'done' });
     } catch (e) {
       // Everything goes back as it was; when even that stops, what is left says how to finish it.
       try { await putBack(files.readJson(planFile, plan)); }
       catch (r) { refuse(`Putting the copy back stopped (${codeOf(e)}), and what the data folder held could not all be put back (${codeOf(r)}). ${UNFINISHED}`); }
       refuse(`Putting the copy back stopped (${codeOf(e)}): the data folder is as it was before.`);
     }
-    await fsp.rm(work, { recursive: true, force: true });
-    await syncFolder(dataDir);
     const passed = n.passed ? ` ${many(n.passed, 'link', 'links')} in the copy ${n.passed === 1 ? 'was' : 'were'} left out, as the nightly copy never makes one.` : '';
-    return { n, said: `Put back the nightly copy of ${day} for ${one ? 'one person' : 'everyone'}: ${many(n.folders, 'folder', 'folders')} and ${many(n.files, 'file', 'files')} (${mb(n.bytes)} MB) came from the copy, `
-      + `and ${many(n.kept, 'file was', 'files were')} kept as ${n.kept === 1 ? 'it is' : 'they are'} now (${KEPT_WORDS}).${passed}` };
+    const said = `Put back the nightly copy of ${day} for ${one ? 'one person' : 'everyone'}: ${many(n.folders, 'folder', 'folders')} and ${many(n.files, 'file', 'files')} (${mb(n.bytes)} MB) came from the copy, `
+      + `and ${many(n.kept, 'file was', 'files were')} kept as ${n.kept === 1 ? 'it is' : 'they are'} now (${KEPT_WORDS}).${passed}`;
+    // A failure of this last clean-up leaves the restore as it is: it says so, and how what is left goes.
+    try { await clearDone(); }
+    catch (e) { refuse(`${said} But what the run left in ${work} could not all be taken away (${codeOf(e)}): run "node restore.js undo" (in the same docker run line) to take it away. The data folder stays as this restore made it.`); }
+    return { n, said };
   }
   return { restore, undo };
 }

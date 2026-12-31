@@ -190,6 +190,63 @@ test('a failure while copying leaves the data folder as it was, for everyone and
   }
 });
 
+// The run killed (Ctrl-C, a power cut, docker kill) while it takes away what it left at its very end, once the copy is
+// in: a recursive rm takes a folder's files away one by one, so a part of what the data folder held before is still in
+// .restore/before. Then undo only takes away what is left, and the data folder stays as the restore made it. A new
+// restore tried before that says so. The same when the disk refuses that last clean-up (EIO): the copy is in, and undo
+// takes away what is left.
+// Seen failing before the cure (review of part 4, server-and-privacy: restore-kill.js on 18,027 files, rm-order.js): the
+// rm of .restore took plan.json first, so undo refused with "holds no plan that can be read, ... move it back by hand",
+// which would put a part of the old data over the finished restore, and a new restore refused with the words of a run
+// that did not finish. An EIO there threw the bare error ("The restore stopped (EIO)." from the command).
+test('a kill or a failure while it takes away what it left at its end keeps the restore, and undo takes away the rest', async t => {
+  for (const how of ['kill', 'EIO']) for (const person of [undefined, folderOf(ANN)]) {
+    const w = world(t), what = `${how}, ${person ? 'one person' : 'everyone'}`;
+    w.person(ANN); w.person(BOB);
+    for (let i = 0; i < 20; i++) { w.chat(ANN, 'chat-' + i, 'Night ' + i); w.chat(BOB, 'chat-' + i, 'Night ' + i); }
+    const ledger = w.ledger();
+    w.spend(ledger, ANN, 2);
+    await w.nightly();
+    for (let i = 0; i < 20; i++) { w.chat(ANN, 'chat-' + i, 'Afternoon ' + i); w.chat(BOB, 'chat-' + i, 'Afternoon ' + i); }
+    w.spend(ledger, ANN, 3);
+    const work = path.join(w.data, '.restore');
+    // The first rm of anything in .restore does what Node's recursive rm does when it is stopped half way: plan.json
+    // goes at once when the whole folder of the run is taken away, and half of the files of before go. Then the run is
+    // killed there (that rm never comes back) or the disk refuses (EIO).
+    let cut = false;
+    const fsp = { ...fs.promises, rm: async (p, o) => {
+      if (cut || !(p === work || p.startsWith(work + path.sep))) return fs.promises.rm(p, o);
+      cut = true;
+      if (p === work) fs.rmSync(path.join(work, 'plan.json'), { force: true });
+      const files = [], walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) walk(path.join(d, e.name)); else files.push(path.join(d, e.name)); };
+      if (fs.existsSync(path.join(work, 'before'))) walk(path.join(work, 'before'));
+      assert.ok(files.length > 10, `${what}: what the data folder held before is still there when the clean-up starts`);
+      for (const f of files.slice(0, Math.ceil(files.length / 2))) fs.rmSync(f);
+      if (how === 'kill') return new Promise(() => {});
+      throw Object.assign(new Error('i/o error on ' + p), { code: 'EIO' });
+    } };
+    const run = w.restore({ fsp }).restore({ day: DAY, person });
+    if (how === 'kill') { void run.catch(() => {}); for (let i = 0; i < 400 && !cut; i++) await new Promise(res => setTimeout(res, 5)); }
+    else {
+      await assert.rejects(run, e => {
+        assert.equal(e.refused, true, `${what}: refused with words, not a bare ${e.code}`);
+        assert.match(e.said, new RegExp(`^Put back the nightly copy of 2026-12-30 for ${person ? 'one person' : 'everyone'}: .* But what the run left in ${work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} could not all be taken away \\(EIO\\): run "node restore\\.js undo" \\(in the same docker run line\\) to take it away\\. The data folder stays as this restore made it\\.$`));
+        return true;
+      });
+    }
+    assert.equal(cut, true, `${what}: it came to the clean-up at its end`);
+    const r = w.restore();
+    await refusal(r.restore({ day: DAY, person }), `The restore of the nightly copy of 2026-12-30 had finished, but what it left in ${work} is not all taken away yet. `
+      + 'Run "node restore.js undo" (in the same docker run line) to take it away: the data folder stays as that restore made it.');
+    assert.deepEqual(await r.undo(), { said: 'The restore of the nightly copy of 2026-12-30 had finished; what it left is taken away.' }, what);
+    assert.equal(fs.existsSync(work), false, `${what}: nothing of the run is left`);
+    assert.equal(w.chatText(ANN, 'chat-7'), 'Night 7', `${what}: the restore stays`);
+    assert.equal(w.chatText(BOB, 'chat-7'), person ? 'Afternoon 7' : 'Night 7', `${what}: bob's chats`);
+    assert.equal(w.ledger().spent(w.dir(ANN)) / 1e6, 5, `${what}: what was spent since still counts`);
+    assert.match((await r.restore({ day: DAY, person })).said, /^Put back the nightly copy of 2026-12-30 /, `${what}: a restore runs again`);
+  }
+});
+
 test('it refuses root, a day that is no whole copy, a person who is not in the copy, a hex that is a path, too little room and an unfinished run, each with its words', async t => {
   const w = world(t);
   w.person(ANN);
@@ -208,7 +265,8 @@ test('it refuses root, a day that is no whole copy, a person who is not in the c
   const hexWords = 'Name the person by the 32 hex characters of their folder (users/<32 hex>, the start of the sha256 of their address), in small letters.';
   for (const person of ['../x', '../../' + folderOf(ANN), folderOf(ANN).toUpperCase(), folderOf(ANN) + '0', '', 'users/' + folderOf(ANN)]) await refusal(r.restore({ day: DAY, person }), hexWords);
   await refusal(w.restore({ free: () => 300 * 1024 * 1024, minFree: 2048 * 1024 * 1024 }).restore({ day: DAY }),
-    'The disk of the data folder has 300 MB free, and this restore needs 2049 MB: the copy, and the 2048 MB the server keeps free (FILES_MIN_FREE_MB). Make room first.');
+    'The disk of the data folder has 300 MB free, and this restore needs 2049 MB: the copy, and the 2048 MB the server keeps free (FILES_MIN_FREE_MB). '
+    + 'Make room first, or give the value your server uses with -e FILES_MIN_FREE_MB=<MB> in the docker run line.');
   assert.deepEqual(tree(w.data), was, 'nothing was touched');
   // A run that did not finish (stopped while it copied: its copyFile never comes back, as a kill or a power cut).
   let copies = 0;
