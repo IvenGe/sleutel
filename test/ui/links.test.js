@@ -40,3 +40,31 @@ test('a saved page in a form gives the same text as the page without it (files a
   assert.match(plain.text, /^# Opening hours\n\nThe town hall is open/);
   assert.deepEqual(wrapped, plain);
 });
+
+// A file cut at the size limit is no file a reader can open. Since IMPROVE2 the server refuses one (413, with words that
+// say why); an older server answers it cut, as base64 with cut: true. Either way the step says the file was not read,
+// and the model gets no half document.
+const stepsOf = () => ui.page.evaluate(() => [...[...document.querySelectorAll('.msg-assistant')].pop().querySelectorAll('.step-row')].map(r => [...r.querySelectorAll('.step-label, .step-sub')].map(x => x.textContent).join(' | ')));
+test('a file larger than the limit is not read, also when an older server sends it cut', async () => {
+  await ui.page.route('**/api/fetch', route => route.fulfill({ contentType: 'application/json',
+    body: JSON.stringify({ url: route.request().postDataJSON().url, status: 200, type: 'application/pdf', cut: true, base64: Buffer.from('%PDF-1.7 the first part only').toString('base64') }) }));
+  await ui.say('say: The report is long.\n\nWhat does https://reports.example/annual.pdf say?');
+  await ui.reply(/The report is long/);
+  assert.ok((await stepsOf()).includes('Could not read reports.example | the file is larger than 8 MB, so it was not read'), JSON.stringify(await stepsOf()));
+  const sent = JSON.stringify(app.model.requests.filter(r => r.body.stream).pop().body.messages);
+  assert.doesNotMatch(sent, /"type":"document"/);
+  assert.doesNotMatch(sent, /JVBERi0xLjcgdGhlIGZpcnN0/);
+  // The server of this package refuses such a file: its words are the step's.
+  await ui.page.unroute('**/api/fetch');
+  await ui.page.route('**/api/fetch', route => route.fulfill({ status: 413, contentType: 'application/json', body: JSON.stringify({ error: 'That file is larger than 8 MB, so it was not read.' }) }));
+  await ui.say('say: Still long.\n\nAnd https://reports.example/other.pdf?');
+  await ui.reply(/Still long/);
+  assert.ok((await stepsOf()).includes('Could not read reports.example | That file is larger than 8 MB, so it was not read.'), JSON.stringify(await stepsOf()));
+  // A server that reads many pages at once refuses a moment: its words are the step's too.
+  await ui.page.unroute('**/api/fetch');
+  await ui.page.route('**/api/fetch', route => route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Many pages are being read on this server right now. Try again in a moment.' }) }));
+  await ui.say('say: Busy.\n\nAnd https://reports.example/third.pdf?');
+  await ui.reply(/Busy/);
+  assert.ok((await stepsOf()).includes('Could not read reports.example | Many pages are being read on this server right now. Try again in a moment.'), JSON.stringify(await stepsOf()));
+  await ui.page.unroute('**/api/fetch');
+});

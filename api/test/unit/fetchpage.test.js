@@ -373,3 +373,22 @@ test('POST /fetch: the reads under way are counted for the whole server, and the
   assert.equal((await call(reader, 'POST', '/fetch', { email: 'eve@example.com', body: { url: 'http://c.example/' } })).status, 502);
 });
 
+// A file (a PDF, a picture, anything that is no text) cut at the size limit is no file a reader can open: it is refused,
+// in words that say why, never handed on cut. A page of text cut at the limit is still read, with its cut.
+test('a file larger than the size limit is refused, not handed on cut; a page of text is still cut', async () => {
+  const MB = 1024 * 1024, big = Buffer.alloc(8 * MB + 1, 0x25);
+  const { reader } = setup({ 'http://example.com/report.pdf': { headers: { 'content-type': 'application/pdf' }, chunks: [big] },
+    'http://example.com/photo.png': { headers: { 'content-type': 'image/png' }, chunks: [big.subarray(0, 4 * MB), big.subarray(4 * MB)] },
+    'http://example.com/fits.pdf': { headers: { 'content-type': 'application/pdf' }, chunks: [big.subarray(1)] },
+    'http://example.com/long.txt': { headers: { 'content-type': 'text/plain' }, chunks: [big] } });
+  const ask = async url => { const r = await call(reader, 'POST', '/fetch', { body: { url } }); return [r.status, r.body]; };
+  assert.deepEqual(await ask('http://example.com/report.pdf'), [413, { error: 'That file is larger than 8 MB, so it was not read.' }]);
+  assert.deepEqual(await ask('http://example.com/photo.png'), [413, { error: 'That file is larger than 8 MB, so it was not read.' }]);
+  const fits = await ask('http://example.com/fits.pdf');
+  assert.deepEqual([fits[0], fits[1].cut, Buffer.from(fits[1].base64, 'base64').length], [200, false, 8 * MB]);
+  const long = await ask('http://example.com/long.txt');
+  assert.deepEqual([long[0], long[1].cut, long[1].text.length], [200, true, 8 * MB]);
+  await fails(reader.fetchPage('http://example.com/report.pdf'), 413, 'That file is larger than 8 MB, so it was not read.');
+  const small = setup({ 'http://example.com/a.pdf': { headers: { 'content-type': 'application/pdf' }, chunks: [Buffer.alloc(3 * MB)] } }, { maxBytes: 2 * MB });
+  await fails(small.reader.fetchPage('http://example.com/a.pdf'), 413, 'That file is larger than 2 MB, so it was not read.');
+});

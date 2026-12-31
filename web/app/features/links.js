@@ -42,6 +42,9 @@ async function getPage(u, signal) {
     } catch (e) { if (e.name === 'AbortError') throw e; throw new Error('this site does not let a browser read it directly; open Sleutel through its own address so the server can read it'); }
   }
   if (j.status >= 400) throw new Error(`the site answered with error ${j.status}`);
+  // A file cut at the size limit is no file a reader can open: the server refuses one (413, with its own words), and one
+  // that an older server sent cut is not read here either.
+  if (j.base64 && j.cut) throw new Error('the file is larger than 8 MB, so it was not read');
   if (j.base64 && /pdf/i.test(j.type)) return { url: j.url, pdf: j.base64 };
   if (j.base64) throw new Error(`it is a ${j.type || 'binary'} file, not a page`);
   if (/html|xml/i.test(j.type) || /^\s*</.test(j.text || '')) { const h = htmlToText(j.text || ''); return { url: j.url, title: h.title, text: h.text, cut: j.cut }; }

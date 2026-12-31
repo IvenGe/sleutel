@@ -29,6 +29,7 @@ function inWords(e) {
 // maxAtOnce: how many pages the whole server reads at once. A read holds its page (up to maxBytes, and a file its base64
 // as well) in the memory of the one process that serves everyone: four reads of 8 MB PDFs take about 92 MB.
 module.exports = function createPageReader({ http, https, privateIp, lookup, allowed, maxBytes = 8 * 1024 * 1024, timeoutMs = 15000, totalMs = 30000, maxAtOnce = 4 }) {
+  const MB = 1024 * 1024;
   let reading = 0;      // the reads under way, on the whole server
   // One request; a redirect is given back, not followed. late: a signal that fires when the reading as a whole took too long.
   function getOnce(u, late) {
@@ -91,6 +92,9 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
         const r = await getOnce(u, late.signal);
         if (r.redirect) { u = r.redirect; continue; }
         const binary = !/^(text\/|application\/(json|xml|xhtml\+xml|rss\+xml|atom\+xml|javascript|ld\+json))/i.test(r.type) || /pdf/i.test(r.type);
+        // A file cut at the size limit is no file a reader can open (a PDF without its end): it is refused, not handed on
+        // cut. A page of text cut there is read, and says it was cut.
+        if (binary && r.cut) throw fail(`That file is larger than ${Math.max(1, Math.round(maxBytes / MB))} MB, so it was not read.`, 413);
         return { url: u.href, status: r.status, type: r.type.split(';')[0].trim(), cut: r.cut, ...(binary ? { base64: r.body.toString('base64') } : { text: decodeBody(r.body, r.type) }) };
       }
       throw fail('Too many redirects.', 400);
@@ -111,7 +115,7 @@ module.exports = function createPageReader({ http, https, privateIp, lookup, all
       if (!allowed(email)) return reply(429, { error: 'Too many pages read in a minute. Wait a moment.' });
       reading++;
       try { return reply(200, await fetchPage(String(b.url || ''))); }
-      catch (e) { return reply(e.code === 400 ? 400 : 502, { error: inWords(e) }); }
+      catch (e) { return reply(e.code === 400 ? 400 : e.code === 413 ? 413 : 502, { error: inWords(e) }); }
       finally { reading--; }
     }],
   ];
