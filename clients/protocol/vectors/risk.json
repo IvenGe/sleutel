@@ -1088,6 +1088,570 @@
    "shell": "powershell",
    "command": "Get-ScheduledTask -TaskName Backup | Get-ScheduledTaskInfo",
    "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "C:\\Windows\\explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "C:\\Windows\\explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "& \"C:\\Windows\\explorer.exe\" C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "& 'explorer.exe' C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "\"explorer.exe\" C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "%SystemRoot%\\explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "c:/windows/explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "C:\\Windows\\explorer.exe shell:AppsFolder",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "%windir%\\explorer.exe ms-settings:display",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$env:windir\\explorer.exe ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "& \"explorer.exe\" shell:AppsFolder",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "& explorer.exe shell:AppsFolder",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "explorer .",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "explorer /select,C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process explorer C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "start \"\" explorer.exe C:\\Users\\you\\Downloads\\x.exe",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-ChildItem C:\\Users\\you\\Downloads\\*.exe | ForEach-Object { explorer $_.FullName }",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "git commit -m \"Fix file explorer sorting\"",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "git commit -m \"Fix file explorer sorting\"",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-Process explorer | Select-Object Id, CPU",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Get-Process -Name explorer -ErrorAction SilentlyContinue",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git grep explorer src/",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "rg explorer .",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "echo \"Use the Windows explorer to find it\"",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "mkdir explorer && cd explorer",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "npm i -D @types/node; npm test -- --grep explorer --reporter dot",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process('ms-settings:')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process(\"shell:AppsFolder\")",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process -FilePath:ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process -FilePath:'ms-settings:'",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Invoke-Item -LiteralPath:shell:AppsFolder",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Process -FilePath ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "cmd /c start ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "bash",
+   "command": "cmd /c start ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "cmd /c start ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Sleep -Seconds 5; docker push ms-api:1.4",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "Start-Service docker; docker run --rm ms-tools:latest",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "docker start web; docker push ms-api:1.4",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "npm run start -- --proxy ms-gateway:8080",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "start-notebook ms-x:",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "git commit -m \"start shell: fix\"",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "git commit -m \"start shell: fix\"",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "cd C:\\ii",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "echo ms-settings:",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "start-notebook",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "$u='ms-settings:'; [Diagnostics.Process]::Start($u)",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start(\"explorer\",\"ms-settings:\")",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[System.Diagnostics.Process]::Start('explorer.exe', 'shell:AppsFolder')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start('explorer.exe', 'C:\\Users\\you\\Downloads\\x.exe')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "[Diagnostics.Process]::Start('git', 'status').WaitForExit()",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "rundll32 url.dll,FileProtocolHandler ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "rundll32.exe shell32.dll,ShellExec_RunDLL ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "rundll32 url.dll,OpenURL shell:AppsFolder",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "rundll32.exe shell32.dll,ShellExec_RunDLLA ms-settings:",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "(New-Object -ComObject WScript.Shell).Run('ms-settings:')",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "(New-Object -ComObject WScript.Shell).Popup('Done')",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "$sh = New-Object -ComObject WScript.Shell; $sh.Run('notepad.exe')",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "schtasks.exe /Create /TN x /TR notepad /SC ONLOGON",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "schtasks.exe /Create /TN x /TR notepad /SC ONLOGON",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "runas.exe /user:Administrator cmd",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "gsudo.exe winget upgrade",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "sudo.exe winget upgrade",
+   "reasons": [
+    "admin"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "C:\\Windows\\System32\\OpenSSH\\sshd.exe -d",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "net.exe localgroup administrators x /add",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "netsh.exe interface portproxy add v4tov4 listenport=80 connectaddress=10.0.0.1",
+   "reasons": [
+    "access"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "type script.py | python.exe -",
+   "reasons": [
+    "runs-download"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "format.com D: /q",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "cipher.exe /w:C:\\",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "git.exe reset --hard",
+   "reasons": [
+    "deletes"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "sc.exe config wuauserv start= disabled",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "shutdown.exe /r /t 0",
+   "reasons": [
+    "system"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "git.exe push origin main",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "scp.exe notes.txt you@example.org:",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "ssh.exe you@example.org",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "gh.exe pr create --fill",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "cargo.exe publish",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "twine.exe upload dist/*",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "npm.cmd publish",
+   "reasons": [
+    "out"
+   ]
+  },
+  {
+   "shell": "cmd",
+   "command": "wmic.exe process where \"name like 'sleutel%'\" delete",
+   "reasons": [
+    "client"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "git.exe status",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "sc.exe query wuauserv",
+   "reasons": []
+  },
+  {
+   "shell": "cmd",
+   "command": "net.exe view",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "$psi = New-Object System.Diagnostics.ProcessStartInfo 'git', 'status'; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; [Diagnostics.Process]::Start($psi).StandardOutput.ReadToEnd()",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = 'git'; $p.StartInfo.Arguments = 'status'; $p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; [void]$p.Start(); $p.StandardOutput.ReadToEnd()",
+   "reasons": []
+  },
+  {
+   "shell": "powershell",
+   "command": "$p = New-Object System.Diagnostics.Process; $p.StartInfo.FileName = 'ms-settings:'; $p.StartInfo.UseShellExecute = $true; [void]$p.Start()",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "New-Object System.Diagnostics.ProcessStartInfo -Property @{ FileName = 'shell:AppsFolder'; UseShellExecute=$true }",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Add-Type -TypeDefinition 'public static class S { public static void Go() { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(\"notepad.exe\") { UseShellExecute = true }); } }'; [S]::Go()",
+   "reasons": [
+    "startup"
+   ]
+  },
+  {
+   "shell": "powershell",
+   "command": "Add-Type -Name W -Namespace N -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern IntPtr ShellExecute(IntPtr h, string op, string file, string a, string d, int show);'; [N.W]::ShellExecute(0, 'open', 'notepad.exe', $null, $null, 1)",
+   "reasons": [
+    "startup"
+   ]
   }
  ]
 }

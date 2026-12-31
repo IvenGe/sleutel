@@ -6,7 +6,7 @@
    "text": "runs as administrator",
    "patterns": [
     {
-     "re": "(^|[^A-Za-z0-9_.-])(sudo|sudo-rs|doas|pkexec|gsudo|run0)([^A-Za-z0-9_.-]|$)",
+     "re": "(^|[^A-Za-z0-9_.-])(sudo|sudo-rs|doas|pkexec|gsudo|run0)(\\.exe)?([^A-Za-z0-9_.-]|$)",
      "flags": "i"
     },
     {
@@ -17,7 +17,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])runas([^A-Za-z0-9_.-]|$)",
+     "re": "(^|[^A-Za-z0-9_.-])runas(\\.exe)?([^A-Za-z0-9_.-]|$)",
      "flags": "i"
     },
     {
@@ -44,7 +44,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(schtasks|Register-ScheduledTask|New-ScheduledTask|Set-ScheduledTask|Register-ScheduledJob)([^A-Za-z0-9_.-]|$)",
+     "re": "(^|[^A-Za-z0-9_.-])(schtasks(\\.exe)?|Register-ScheduledTask|New-ScheduledTask|Set-ScheduledTask|Register-ScheduledJob)([^A-Za-z0-9_.-]|$)",
      "flags": "i"
     },
     {
@@ -114,7 +114,7 @@
      ]
     },
     {
-     "re": "Shell\\.Application|ShellExecute|MMC20\\.Application|ShellBrowserWindow|ShellWindows|Schedule\\.Service|GetTypeFromCLSID",
+     "re": "Shell\\.Application|(^|[^A-Za-z0-9_])ShellExecute|UseShellExecute\\s*=\\s*\\$?true|MMC20\\.Application|ShellBrowserWindow|ShellWindows|Schedule\\.Service|GetTypeFromCLSID",
      "flags": "i",
      "shells": [
       "powershell",
@@ -122,7 +122,15 @@
      ]
     },
     {
-     "re": "(^|[\\s;&|(])explorer(\\.exe)?\\s+\\S",
+     "re": "(^|[^A-Za-z0-9_.-])explorer(\\.exe)?[\"']?[\\s,]+[\"']?([A-Za-z]:|[\\\\~%$]|/[A-Za-z]+,|\\.\\.?[\\\\/]|(shell:[^\\s\"';|&]|ms-[a-z0-9-]+:([^0-9]|$))|[^\\s\"';|&,*?]+\\.[A-Za-z0-9]+([\"'\\s;|&),]|$))",
+     "flags": "i",
+     "shells": [
+      "powershell",
+      "cmd"
+     ]
+    },
+    {
+     "re": "(^|[;&|({])[ \\t]*(&[ \\t]*)?[\"']?([^\\s\"';|&(){}]*[\\\\/])?explorer(\\.exe)?[\"']?[ \\t]+[^\\s;|&)}]",
      "flags": "im",
      "shells": [
       "powershell",
@@ -130,7 +138,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps|start|Invoke-Item|ii)\\b[^\\n]*\\s[\"']?(shell:|ms-[a-z0-9-]+:)",
+     "re": "(^|[^A-Za-z0-9_.-])(Start-Process|saps|start|Invoke-Item|ii|FileProtocolHandler[AW]?|OpenURL[AW]?|ShellExec_RunDLL[AW]?)([ \\t(:,\"']|[^A-Za-z0-9_.\\n;|&-][^\\n;|&]*[\\s(:,\"'])(shell:[^\\s\"';|&]|ms-[a-z0-9-]+:([^0-9]|$))",
      "flags": "i",
      "shells": [
       "powershell",
@@ -138,7 +146,14 @@
      ]
     },
     {
-     "re": "Diagnostics\\.Process\\]::Start\\(\\s*[\"'](shell:|ms-[a-z0-9-]+:)",
+     "re": "Diagnostics\\.Process\\]::Start\\(\\s*\\$",
+     "flags": "i",
+     "shells": [
+      "powershell"
+     ]
+    },
+    {
+     "re": "(Diagnostics\\.Process\\]::Start|\\.Run)\\([^\\n()]*[\"'](shell:[^\\s\"';|&]|ms-[a-z0-9-]+:([^0-9]|$))",
      "flags": "i",
      "shells": [
       "powershell"
@@ -151,14 +166,14 @@
    "text": "changes who can sign in or connect",
    "patterns": [
     {
-     "re": "authorized_keys|\\.ssh[\\\\/]|ssh-keygen|ssh-copy-id|(^|[^A-Za-z0-9_.-])sshd([^A-Za-z0-9_.-]|$)"
+     "re": "authorized_keys|\\.ssh[\\\\/]|ssh-keygen|ssh-copy-id|(^|[^A-Za-z0-9_.-])sshd(\\.exe)?([^A-Za-z0-9_.-]|$)"
     },
     {
      "re": "(^|[^A-Za-z0-9_.-])(New-LocalUser|Set-LocalUser|Add-LocalGroupMember|Enable-LocalUser|Enable-PSRemoting|Set-MpPreference|Add-MpPreference|New-NetFirewallRule|Set-NetFirewallRule|Disable-NetFirewallRule)([^A-Za-z0-9_.-]|$)",
      "flags": "i"
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])net\\s+(user|localgroup)\\b|netsh\\s+(advfirewall|firewall|interface\\s+portproxy)",
+     "re": "(^|[^A-Za-z0-9_.-])net(\\.exe)?\\s+(user|localgroup)\\b|netsh(\\.exe)?\\s+(advfirewall|firewall|interface\\s+portproxy)",
      "flags": "i"
     },
     {
@@ -177,7 +192,7 @@
    "text": "runs code it downloads or decodes",
    "patterns": [
     {
-     "re": "\\|\\s*(sudo\\s+(-\\S+\\s+)*)?(env\\s+(\\S+=\\S*\\s+)*)?(/usr/bin/|/bin/)?(sh|bash|zsh|dash|ksh|fish|python[0-9.]*|perl|ruby|node|php|lua|osascript|source|\\.)(\\s|$)",
+     "re": "\\|\\s*(sudo\\s+(-\\S+\\s+)*)?(env\\s+(\\S+=\\S*\\s+)*)?(/usr/bin/|/bin/)?(sh|bash|zsh|dash|ksh|fish|python[0-9.]*|perl|ruby|node|php|lua|osascript|source|\\.)(\\.exe)?(\\s|$)",
      "flags": "m"
     },
     {
@@ -262,7 +277,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(format\\s+[A-Za-z]:|Format-Volume|Clear-Disk|Initialize-Disk|diskpart|cipher\\s+/w)",
+     "re": "(^|[^A-Za-z0-9_.-])(format(\\.com)?\\s+[A-Za-z]:|Format-Volume|Clear-Disk|Initialize-Disk|diskpart|cipher(\\.exe)?\\s+/w)",
      "flags": "i",
      "shells": [
       "powershell",
@@ -282,7 +297,7 @@
      ]
     },
     {
-     "re": "git\\s+(reset\\s+--hard|clean\\s+-[A-Za-z]*f|push\\s+[^\\n]*--force|branch\\s+-D)"
+     "re": "git(\\.exe)?\\s+(reset\\s+--hard|clean\\s+-[A-Za-z]*f|push\\s+[^\\n]*--force|branch\\s+-D)"
     },
     {
      "re": "(^|[^A-Za-z0-9_.-])dropdb\\b|\\bdrop\\s+(database|table|schema)\\b",
@@ -310,7 +325,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(Set-ExecutionPolicy|bcdedit|Restart-Computer|Stop-Computer|Set-Service|Stop-Service|sc\\s+(config|delete|stop|create))\\b",
+     "re": "(^|[^A-Za-z0-9_.-])(Set-ExecutionPolicy|bcdedit|Restart-Computer|Stop-Computer|Set-Service|Stop-Service|sc(\\.exe)?\\s+(config|delete|stop|create))\\b",
      "flags": "i",
      "shells": [
       "powershell",
@@ -318,7 +333,7 @@
      ]
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(shutdown|reboot|poweroff|halt)([^A-Za-z0-9_.-]|$)",
+     "re": "(^|[^A-Za-z0-9_.-])(shutdown|reboot|poweroff|halt)(\\.exe)?([^A-Za-z0-9_.-]|$)",
      "flags": "i"
     },
     {
@@ -348,17 +363,17 @@
    "text": "sends data out",
    "patterns": [
     {
-     "re": "\\bgit\\s+(push|send-email)\\b"
+     "re": "\\bgit(\\.exe)?\\s+(push|send-email)\\b"
     },
     {
      "re": "\\b(curl|wget|http|https|xh)\\b[^|;&\\n]*\\s(-X\\s*(POST|PUT|PATCH|DELETE)|--request[= ]\\s*(POST|PUT|PATCH|DELETE)|-d\\b|--data\\S*|-F\\b|--form\\S*|-T\\b|--upload-file|--post-data|--post-file|--body-data|--body-file|--method)",
      "flags": "i"
     },
     {
-     "re": "\\b(scp|sftp|rsync|ssh|nc|ncat|netcat|telnet|ftp|lftp)\\s"
+     "re": "\\b(scp|sftp|rsync|ssh|nc|ncat|netcat|telnet|ftp|lftp)(\\.exe)?\\s"
     },
     {
-     "re": "\\b(npm|pnpm|yarn)\\s+publish\\b|\\btwine\\s+upload\\b|\\bcargo\\s+publish\\b|\\bgh\\s+\\w+\\s+(create|merge|delete|close|edit|comment)\\b"
+     "re": "\\b(npm|pnpm|yarn)(\\.cmd|\\.exe)?\\s+publish\\b|\\btwine(\\.exe)?\\s+upload\\b|\\bcargo(\\.exe)?\\s+publish\\b|\\bgh(\\.exe)?\\s+\\w+\\s+(create|merge|delete|close|edit|comment)\\b"
     },
     {
      "re": "(Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget)\\b[^\\n]*\\s-(Method\\s+'?\"?(Post|Put|Patch|Delete)|Body|InFile)\\b",
@@ -385,7 +400,7 @@
      "flags": "i"
     },
     {
-     "re": "(^|[^A-Za-z0-9_.-])(pkill|killall|kill|taskkill|Stop-Process|spps|tskill|wmic\\s+process)\\b[^\\n]*sleutel",
+     "re": "(^|[^A-Za-z0-9_.-])(pkill|killall|kill|taskkill|Stop-Process|spps|tskill|wmic(\\.exe)?\\s+process)\\b[^\\n]*sleutel",
      "flags": "i"
     }
    ]
