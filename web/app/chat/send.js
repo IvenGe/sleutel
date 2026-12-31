@@ -463,7 +463,8 @@ export async function runAssistant(chat, opts = {}) {
     // than the fewer of the try it ended in; the steps stay as taken back. Not after a try that ran a tool the service
     // runs itself (toolRan, below): what that try wrote says what the tool did, and stays. A round that ends whole
     // forgets them.
-    let drops = 0, busy = 0, toolRounds = 0, pauses = 0, best = '';
+    // waited: a request went again after a wait while the device was offline, which is not one of the tries counted.
+    let drops = 0, busy = 0, toolRounds = 0, pauses = 0, best = '', waited = false;
     const patience = PROVIDERS[prov].onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
     const secsOf = ms => ms % 1000 ? +(ms / 1000).toFixed(1) : ms / 1000;
     for (let round = 0; ; round++) {
@@ -520,16 +521,22 @@ export async function runAssistant(chat, opts = {}) {
         // be reached, and explain() says that instead of a connection that broke off. On a device that is offline no
         // connection was made, so no step says that one dropped: it waits as long, and goes again only when the device
         // is back online by then (a phone between two networks, a laptop just awake); otherwise explain() says it is
-        // offline. A Stop during that wait stops the reply, as no request went.
-        if (!started && e.silent == null && drops >= 1) throw e;
-        const offline = !started && e.silent == null && typeof navigator !== 'undefined' && navigator.onLine === false;
-        if (offline) { await pause(1500, controller.signal); if (navigator.onLine === false) throw e; }
+        // offline. A Stop during that wait stops the reply, as no request went. That wait is not one of the tries the
+        // steps count: a request that then breaks off says attempt 2, as on a device that was online.
+        if (!started && e.silent == null && (drops >= 1 || waited)) throw e;
+        if (!started && e.silent == null && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          await pause(1500, controller.signal);
+          if (navigator.onLine === false) throw e;
+          waited = true; back();
+          again = true; round--; continue;
+        }
         if (drops >= 2) { e.dropped = secs; throw e; }
         drops++; back();
         // At work while it waits, as the busy step: a Stop meanwhile marks it stopped (the finally below), as no request went.
-        const st = offline ? null : step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3` }
+        const st = step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3` }
           : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3` });
-        if (st) { await pause(1500 * drops, controller.signal); st.done = true; queue(); }
+        await pause(1500 * drops, controller.signal);
+        st.done = true; queue();
         again = true; round--; continue;
       } finally {
         dog.stop(); controller.signal.removeEventListener('abort', follow);
@@ -543,14 +550,14 @@ export async function runAssistant(chat, opts = {}) {
         const most = roundsFor(offer), limit = toolRounds > most;
         const results = await sandboxCalls(chat, prov, calls, offer, controller.signal, queue, msg, { limit });
         wire.answer(calls, results, msg.content[0].text.slice(textBefore.length));
-        delete msg.stopReason; drops = busy = 0;
+        delete msg.stopReason; drops = busy = 0; waited = false;
         if (msg.content[0].text && !/\n\n$/.test(msg.content[0].text)) msg.content[0].text += '\n\n';
         keepSoFar(chat);
         if (limit && toolRounds > most + 1) break;
         continue;
       }
       // A long search turn can pause; hand the work so far back and let the model continue.
-      if (wire.paused() && pauses < PATIENCE.pauses) { pauses++; wire.resume(); delete msg.stopReason; drops = busy = 0; continue; }
+      if (wire.paused() && pauses < PATIENCE.pauses) { pauses++; wire.resume(); delete msg.stopReason; drops = busy = 0; waited = false; continue; }
       break;
     }
   } catch (e) {

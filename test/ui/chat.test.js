@@ -173,7 +173,7 @@ test('a message that cannot go out says the device is offline, or that this site
     await ui.say('say: Hello while offline.');
     await ui.reply(null, 30000);
     assert.equal(await error(), 'This device is offline. Choose Retry once it is back online.');
-    // At once: no connection was made, so no step says that one dropped and is tried again.
+    // After a short wait, still offline: no connection was made, so no step says that one dropped and is tried again.
     assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
   } finally { await ui.ctx.setOffline(false); }
   const away = route => /"stream":true/.test(route.request().postData() || '') ? route.abort('failed') : route.fallback();
@@ -205,6 +205,34 @@ test('a message sent while the device is offline for a moment only gets its repl
   assert.match(await ui.reply(null, 30000), /Hello after the handover\./);
   assert.equal(await ui.page.locator('.msg-assistant').last().locator('.msg-error').count(), 0);
   assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
+});
+
+// The wait while the device was offline is not one of the tries the reply shows: when the first request that then gets
+// out breaks off, the step that says so counts from attempt 2, after the first wait, as on a device that was online.
+test('a reply that breaks off after a moment offline counts its tries from 2', async () => {
+  const { A } = require('../mock/events');
+  await ui.page.click('#newChat');
+  const answers = [[A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Lost one'))], A.said('Whole after the moment offline.')];
+  let offline = true;
+  const stream = r => /\/anthropic\/v1\/messages$/.test(r.url()) && /"stream":true/.test(r.postData() || '');
+  const answer = async route => {
+    if (offline || !stream(route.request()) || !answers.length) return route.fallback();
+    await route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/event-stream' },
+      body: answers.shift().flat(Infinity).map(e => `data: ${JSON.stringify(e)}\n\n`).join('') });
+  };
+  await ui.page.route(/\/anthropic\/v1\/messages$/, answer);
+  try {
+    await ui.ctx.setOffline(true);
+    try {
+      const failed = ui.page.waitForEvent('requestfailed', { predicate: stream, timeout: 15000 });
+      await ui.say('say: Hello after a moment offline.');
+      await failed;                                     // the first request could not go out
+    } finally { offline = false; await ui.ctx.setOffline(false); }
+    assert.match(await ui.reply(/Whole after the moment offline\./, 30000), /Whole after the moment offline\./);
+    assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label + ' / ' + st.reason); }),
+      ['The connection dropped, trying again / after 0 s, attempt 2 of 3']);
+    assert.equal(answers.length, 0);
+  } finally { await ui.page.unroute(/\/anthropic\/v1\/messages$/, answer); }
 });
 
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
