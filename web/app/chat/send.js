@@ -458,12 +458,16 @@ export async function runAssistant(chat, opts = {}) {
     // is asked again never ran one; once they ran, their results go to the next round, which is never this one again.
     // A turn that paused (a long search turn) is taken up again up to PATIENCE.pauses times; rounds of tools and rounds
     // asked again do not count. At the limit the reply ends with what it has and says so, with Continue.
-    let drops = 0, busy = 0, toolRounds = 0, pauses = 0;
+    // best: the furthest the reply came in a try of this round that was taken back (back()). When the reply ends with an
+    // error or a Stop before a try of the round ended whole, it keeps those words, with Continue (chat/cutoff.js), rather
+    // than the fewer of the try it ended in; the steps stay as taken back. A round that ends whole forgets them.
+    let drops = 0, busy = 0, toolRounds = 0, pauses = 0, best = '';
     const patience = PROVIDERS[prov].onDevice ? PATIENCE.silent.local : PATIENCE.silent[format.id];
     const secsOf = ms => ms % 1000 ? +(ms / 1000).toFixed(1) : ms / 1000;
     for (let round = 0; ; round++) {
       const textBefore = msg.content[0].text, stepsBefore = msg.steps.length, t0 = Date.now();
       let started = false;                                  // whether this request reached the service at all
+      let whole = false, again = false;                     // this try ended whole; or it is asked again
       // Each attempt has a signal of its own, which Stop aborts as well, and a watchdog: when nothing comes for the time
       // of its format (from before the request goes, so a service that never answers counts too), the attempt is ended.
       const attempt = new AbortController(), follow = () => attempt.abort();
@@ -478,6 +482,7 @@ export async function runAssistant(chat, opts = {}) {
         }
         await readEvents(res.body, ev => wire.read(ev), dog.poke);
         if (!wire.complete() && !controller.signal.aborted) throw Object.assign(new Error('The stream ended before the reply was finished.'), { name: 'TypeError' });
+        whole = true;
       } catch (err) {
         dog.stop();
         if (controller.signal.aborted) throw err;           // Stop, also when it came with a silence
@@ -486,7 +491,7 @@ export async function runAssistant(chat, opts = {}) {
         // A tool that the service runs itself (a connector, a tool other than web search) may already have done what it
         // does in this round: the round is not asked again, and the error ends the reply with what it wrote.
         const toolRan = msg.steps.slice(stepsBefore).some(st => st.t === 'tool');
-        const back = () => { msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind(); };
+        const back = () => { if (msg.content[0].text.length > best.length) best = msg.content[0].text; msg.content[0].text = textBefore; msg.steps.length = stepsBefore; delete msg.stopReason; wire.rewind(); };
         if (busyOf(e) && !toolRan) {
           const wait = busyWait(e, busy);
           if (wait == null) throw e;
@@ -500,7 +505,7 @@ export async function runAssistant(chat, opts = {}) {
             : { t: 'route', label: 'The service is busy, trying again', reason: `${PROVIDERS[prov].name} answered ${e.status}; waiting ${secs} s, attempt ${n} of 4` });
           await pause(wait, controller.signal);
           st.done = true; queue(); busy++;
-          round--; continue;
+          again = true; round--; continue;
         }
         const dropped = e.silent != null || (e.name !== 'AbortError' && !e.status && (e.name === 'TypeError' || /network|fetch|terminated|load failed|connection|stream|ended/i.test(e.message || '')));
         if (!dropped) throw e;
@@ -516,8 +521,12 @@ export async function runAssistant(chat, opts = {}) {
           : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3` });
         await pause(1500 * drops, controller.signal);
         st.done = true; queue();
-        round--; continue;
-      } finally { dog.stop(); controller.signal.removeEventListener('abort', follow); }
+        again = true; round--; continue;
+      } finally {
+        dog.stop(); controller.signal.removeEventListener('abort', follow);
+        if (!whole && !again && best.length > msg.content[0].text.length) msg.content[0].text = best;
+      }
+      best = '';
       // The model may ask for the tools it was offered: run them, hand the results over and let it go on.
       const calls = tools.length ? wire.calls() : [];
       if (calls.length) {

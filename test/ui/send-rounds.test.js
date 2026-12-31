@@ -112,10 +112,11 @@ test('the wait says what it waits for, and Stop ends it at once', async () => {
 });
 
 // The wait after a lost connection or a silence is a wait as the busy one is: its step is at work while it waits, and a
-// Stop meanwhile ends the reply at once, with the step marked stopped (the reply did not try again).
-for (const [what, answer, label] of [
-  ['a stream that ended early', [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], DROPPED],
-  ['a silence', { hold: true }, 'No answer for 2 s, trying again'],
+// Stop meanwhile ends the reply at once, with the step marked stopped (the reply did not try again). The words the try
+// had written before it broke off come back with the Stop.
+for (const [what, answer, label, words] of [
+  ['a stream that ended early', [A.start(), A.open(0, { type: 'text', text: '' }), A.delta(0, A.text('Half'))], DROPPED, 'Half'],
+  ['a silence', { hold: true }, 'No answer for 2 s, trying again', ''],
 ]) test(`Stop during the wait after ${what} ends it at once, and its step says it was stopped`, async () => {
   waiting.push(answer, A.said('Should not come.'));
   const had = streamed();
@@ -129,7 +130,7 @@ for (const [what, answer, label] of [
   await ui.reply(/You stopped this reply\./, 1000);
   assert.ok(Date.now() - t0 < 1000, 'Stop ended the wait at once');
   const r = await lastReply();
-  assert.deepEqual([r.stopped, r.error, r.text, r.pending], [true, '', '', false]);
+  assert.deepEqual([r.stopped, r.error, r.text, r.pending], [true, '', words, false]);
   assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => [st.label, st.done, st.stopped]), [[label, true, true]], 'the wait says it was stopped');
   await sleep(2000);
   assert.deepEqual([asked.length, waiting.length, streamed() - had], [1, 1, 0], 'no request went after Stop');
@@ -770,6 +771,47 @@ test('a 400 that is not about the length stands', async () => {
   r = await lastReply();
   assert.deepEqual([chatsFrom(from).length, counts(from).length, r.error, routeSteps(r)], [1, 0, SAID, []]);
   assert.equal(await retryOf(), 1);
+  app.model.script(null);
+});
+
+// A reply whose stream went silent after many words is asked again from the start of its round, so its words are taken
+// back while it waits (back() in chat/send.js). When the reply then ends without that try ending whole (the connection is
+// gone, or Stop during the wait), it keeps the furthest words it had, with the error or the note of the Stop, and
+// Continue: what was read on screen is not taken away. The steps stay as they were taken back.
+test('a reply that broke off and could not be asked again keeps its words and offers Continue', async () => {
+  const long = Array.from({ length: 50 }, (_, i) => `Paragraph ${i} of a long answer.`).join(' ');
+  const seen = () => page.waitForFunction(() => /Paragraph 49 of a long answer\./.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''), null, { timeout: 15000 });
+  const buttons = async () => (await shown().last().getByRole('button').allInnerTexts()).map(s => s.trim()).filter(Boolean);
+  let n = 0;
+  app.model.script(q => q.stream ? (n++ === 0 ? { text: long, hang: true } : { text: 'Should not come.' }) : null);
+  // The connection goes before the reply is asked again: that try cannot reach the service.
+  let had = await go(ANTHROPIC, {}, 'say: anything');
+  await seen();
+  await ui.ctx.setOffline(true);
+  try {
+    await ended(had, 30000);
+    const r = await lastReply();
+    assert.equal(r.text, long, 'the words it had');
+    assert.ok(r.error.length > 0, 'and the error');
+    assert.equal(r.stopped, false);
+    assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => st.label), ['No answer for 2 s, trying again']);
+    assert.equal(await shown().last().locator('.msg-error').innerText(), r.error);
+    assert.match(await shown().last().innerText(), /Paragraph 49 of a long answer\./);
+    assert.ok((await buttons()).includes('Continue'), (await buttons()).join(', '));
+  } finally { await ui.ctx.setOffline(false); }
+  // Stop during the wait before the next try: the words it had, the note of the Stop, and Continue.
+  n = 0;
+  had = await go(ANTHROPIC, {}, 'say: anything');
+  await seen();
+  await page.waitForFunction(() => { const c = window.__sl.current(), m = c && c.messages[c.messages.length - 1];
+    return !!m && m.pending && (m.steps || []).some(st => st.label === 'No answer for 2 s, trying again' && !st.done); }, null, { timeout: 10000, polling: 20 });
+  await page.click('#send');
+  await ui.reply(/You stopped this reply\./, 2000);
+  const r = await lastReply();
+  assert.deepEqual([r.text, r.error, r.stopped], [long, '', true]);
+  assert.deepEqual(r.steps.filter(st => st.t === 'route').map(st => [st.label, st.stopped]), [['No answer for 2 s, trying again', true]]);
+  assert.ok((await buttons()).includes('Continue'), (await buttons()).join(', '));
+  assert.equal(n, 1, 'no request went after Stop');
   app.model.script(null);
 });
 
