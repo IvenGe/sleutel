@@ -196,7 +196,12 @@ export function explain(e, p) {
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
   if (e.status === 404) return 'This model is not available for your key. Pick another model below the message box.';
   if (e.status === 413) return `The message is still too large for ${P.name}, also after leaving out and shortening what could be. Remove an attachment, or turn on the computer (+ › Computer): large files then go there.`;
-  if (e.status === 429) return 'Rate or spending limit reached.' + detail;
+  // One's own key over its limit at the service (the site's 429s, and Anthropic's to the site's key, are said above):
+  // what to do, then the service's own words when it gave some, not the 'Request failed' that stands in for none.
+  if (e.status === 429) {
+    const said = e.message && !/^Request failed \(\d+\)$/.test(e.message) ? ' ' + e.message : '';
+    return `${P.name} is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your ${P.name} account.${said}`;
+  }
   // The site's road to Claude could not read, just now, what it needs to let a message go (what was used this month, the
   // file of limits): the server's sentence says so, with Retry under it, not a busy Anthropic (api/lib/ledger.js).
   if (siteSays(e, p)) return e.message;

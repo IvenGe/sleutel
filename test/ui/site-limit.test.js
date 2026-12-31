@@ -152,13 +152,13 @@ test('a site key that Anthropic refuses says so and offers a key of one\'s own; 
     assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => [st.label, st.reason]); }),
       [['The service is busy, trying again', 'Anthropic answered 429; waiting 0 s, attempt 2 of 4']]);
     anthropic.script(null);
-    // A key of one's own: the same answers say what they said before.
+    // A key of one's own: the same answers say what they said before; its rate limit says what to do (IMPROVE2 errors-8).
     const own = ['sk', 'ant', 'own-key-for-tests'].join('-');
     await ui.sl(k => { window.__sl.S.keys.anthropic = k; window.__sl.saveSettings(); }, own);
     assert.deepEqual(await ask(app.model, 401, 'authentication_error', 'invalid x-api-key'), ['The Anthropic key was rejected. Check the key in Settings.', ['Check the key', 'Retry']]);
     assert.deepEqual(await ask(app.model, 403, 'permission_error', 'Not allowed.'), ['This key is not allowed to do that. Not allowed.', ['Check the key', 'Retry']]);
     assert.deepEqual(await ask(app.model, 404, 'not_found_error', 'model: claude-haiku-5-5'), ['This model is not available for your key. Pick another model below the message box.', ['Choose a model', 'Retry']]);
-    assert.deepEqual(await ask(app.model, 429, 'rate_limit_error', 'Slow down.'), ['Rate or spending limit reached. Slow down.', ['Retry']]);
+    assert.deepEqual(await ask(app.model, 429, 'rate_limit_error', 'Slow down.'), ['Anthropic is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your Anthropic account. Slow down.', ['Retry']]);
     assert.ok(app.model.requests.some(r => r.stream && r.headers['x-api-key'] === own), 'the key of one\'s own went to Anthropic itself');
   } finally {
     anthropic.script(null); app.model.script(null);
@@ -224,7 +224,7 @@ test('checking a key of one\'s own in Settings speaks of that key, not of the si
   };
   assert.equal(await check(403, 'permission_error', 'Your API key does not have permission to use the specified resource.'),
     'This key is not allowed to do that. Your API key does not have permission to use the specified resource.');
-  assert.equal(await check(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'Rate or spending limit reached. Number of requests has exceeded your rate limit.');
+  assert.equal(await check(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), 'Anthropic is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your Anthropic account. Number of requests has exceeded your rate limit.');
   assert.equal(await check(404, 'not_found_error', 'Not found'), 'This model is not available for your key. Pick another model below the message box.');
   assert.equal(await ui.sl(() => window.__sl.S.keys.anthropic || ''), '', 'nothing was saved');
   assert.deepEqual(ui.errors.filter(e => !/status of (403|404|429)/.test(e)), []);

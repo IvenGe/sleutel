@@ -175,7 +175,7 @@ test('a service that sent nothing, also after asking again, is said in plain wor
     /^The connection to Anthropic dropped while the reply was being written \(after 3 s\)\. Sleutel did not ask again, because a tool that Anthropic runs itself had already been used in it\. This mostly happens/);
   // After the last wait a busy service says what it says today.
   assert.equal(explain(Object.assign(new Error('Overloaded'), { status: 529 }), 'anthropic'), "Anthropic's servers are busy right now. Wait a moment, then choose Retry.");
-  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429, retryAfter: 30 }), 'openai'), 'Rate or spending limit reached. Slow down.');
+  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429, retryAfter: 30 }), 'openai'), 'OpenAI is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your OpenAI account. Slow down.');
 });
 
 // The monthly limit of the site's key (api/lib/ledger.js): the API answers 429 of type monthly_limit_error with a
@@ -195,8 +195,8 @@ test('a 429 of the monthly limit of the site keeps its type, says its sentence a
   const busy = await apiError(answer(429, 'rate_limit_error', 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.', { 'retry-after': '10' }), 'anthropic');
   assert.deepEqual([busy.type, busyOf(busy), busyWait(busy, 0)], ['rate_limit_error', true, 10000]);
   assert.equal(explain(busy, 'anthropic'), 'Too many answers from Claude at once through this site. Wait for one to finish, then choose Retry.');
-  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429 }), 'openai'), 'Rate or spending limit reached. Slow down.');
-  assert.equal(errorKindOf('Rate or spending limit reached. Slow down.'), '');
+  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429 }), 'openai'), 'OpenAI is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your OpenAI account. Slow down.');
+  assert.equal(errorKindOf('OpenAI is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your OpenAI account. Slow down.'), '');
   // A type that is no short word is not kept.
   for (const type of [7, 'x'.repeat(65), null]) assert.equal('type' in await apiError(answer(429, type, 'No.'), 'anthropic'), false, String(type));
 });
@@ -231,7 +231,7 @@ test('an answer of Anthropic to the key of this site says it was the site\'s key
   try {
     assert.deepEqual(await said(401, 'authentication_error', 'invalid x-api-key'), ['The Anthropic key was rejected. Check the key in Settings.', 'key']);
     assert.deepEqual(await said(403, 'permission_error', 'Not allowed.'), ['This key is not allowed to do that. Not allowed.', 'key']);
-    assert.deepEqual(await said(429, 'rate_limit_error', 'Slow down.'), ['Rate or spending limit reached. Slow down.', '']);
+    assert.deepEqual(await said(429, 'rate_limit_error', 'Slow down.'), ['Anthropic is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your Anthropic account. Slow down.', '']);
     assert.deepEqual(await said(404, 'not_found_error', 'model: claude-old-1'), ['This model is not available for your key. Pick another model below the message box.', 'model']);
   } finally { delete S.keys.anthropic; }
   // Another service is never the site's.
@@ -306,7 +306,7 @@ test('an answer of Anthropic at its own address speaks of the key that went ther
     const site = async (status, type, message) => { const e = await apiError(at(ORIGIN + '/api/anthropic/v1/models?limit=100', answerOf(status, type, message)), 'anthropic'); return explain(e, 'anthropic'); };
     assert.deepEqual(await own(403, 'permission_error', 'Your API key does not have permission to use the specified resource.'),
       ['This key is not allowed to do that. Your API key does not have permission to use the specified resource.', 'key']);
-    assert.deepEqual(await own(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), ['Rate or spending limit reached. Number of requests has exceeded your rate limit.', '']);
+    assert.deepEqual(await own(429, 'rate_limit_error', 'Number of requests has exceeded your rate limit.'), ['Anthropic is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your Anthropic account. Number of requests has exceeded your rate limit.', '']);
     assert.deepEqual(await own(404, 'not_found_error', 'Not found'), ['This model is not available for your key. Pick another model below the message box.', 'model']);
     assert.deepEqual(await own(402, 'billing_error', 'Your credit balance is too low to access the Anthropic API.'), ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', '']);
     assert.equal(await site(403, 'permission_error', 'No.'), 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.');
@@ -413,4 +413,25 @@ test('a sign-in to this site that ran out says so, with Reload; a refusal of a k
   assert.equal(errorKindOf('You are signed out of this site. Reload the page to sign in again.'), 'reload', 'also the words under an earlier reply');
   // The local model says its own words first.
   assert.match(explain(Object.assign(new TypeError('Failed to fetch'), { auth: true }), 'local'), /^Could not connect to your local model/);
+});
+
+// One's own key over its rate or spending limit at the service (IMPROVE2 errors-8): what to do, then the service's own
+// words when it gave some. The site's own 429s and those Anthropic gave the site's key say what they said.
+test('a key of one\'s own over its rate limit says what to do, with the service\'s words', async () => {
+  const { apiError, explain, errorKindOf } = await loadApi();
+  const OVER = p => `${p} is over a rate or spending limit of your key. Wait a minute, then choose Retry. If it keeps happening, check the limits of your ${p} account.`;
+  const t = explain({ status: 429, message: 'Rate limit reached for gpt-6-sol on requests per min.' }, 'openai');
+  assert.equal(t, OVER('OpenAI') + ' Rate limit reached for gpt-6-sol on requests per min.');
+  assert.equal(errorKindOf(t), '');
+  assert.equal(explain(Object.assign(new Error('Slow down.'), { status: 429, retryAfter: 30 }), 'deepseek'), OVER('DeepSeek') + ' Slow down.');
+  // An answer without words of the service's own ends with what to do.
+  assert.equal(explain(await apiError(new Response('{}', { status: 429, headers: { 'content-type': 'application/json' } }), 'openai'), 'openai'), OVER('OpenAI'));
+  // The site's lines stay: its monthly limit, its minute, its holds and Anthropic's 429 to the site's key.
+  assert.equal(explain(await apiError(answerOf(429, 'monthly_limit_error', LIMITED), 'anthropic'), 'anthropic'), LIMITED);
+  assert.equal(explain(await apiError(answerOf(429, 'rate_limit_error', 'Too many requests to Claude through this site in a minute. Wait a moment, then try again.'), 'anthropic'), 'anthropic'),
+    'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.');
+  assert.equal(explain(await apiError(answerOf(429, 'rate_limit_error', 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.'), 'anthropic'), 'anthropic'),
+    'Too many answers from Claude at once through this site. Wait for one to finish, then choose Retry.');
+  assert.equal(explain(await apiError(answerOf(429, 'rate_limit_error', 'This request would exceed the rate limit for your organization.'), 'anthropic'), 'anthropic'),
+    'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.');
 });
