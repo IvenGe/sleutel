@@ -437,6 +437,43 @@ test('a project deleted with its Undo still showing, then restored: its file sta
   } finally { await two.close(); }
 });
 
+// A delete of a project file decided while the restore brings that file back under its id (as when the round after the
+// delete of its project ends just then, on a slow connection) waits in the file's turn for the restore's upload, and is
+// not sent once the project lists the file again. Seen failing before: the DELETE went after the PUT of the restore, and
+// the file the project lists was gone from the server, kept on this device only.
+test('a delete of a project file decided while the restore brings it back is not sent once the project lists it again', async () => {
+  const fileId = await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-garden').kb[0].id);
+  await deleteProject();
+  await ui.sl(async () => (await import('/app/ui/toast.js')).endUndo());
+  await settled();
+  await until('the project file gone from the server', async () => { await round(); return !(await kbOnServer()).length; });
+  const kbRoute = /\/api\/kb\/[^/?]+$/, log = [];
+  let letGo, putSeen;
+  const go = new Promise(r => { letGo = r; }), seenPut = new Promise(r => { putSeen = r; });
+  await page.route(kbRoute, async r => {
+    const m = r.request().method();
+    log.push(m);
+    if (m === 'PUT') { putSeen(); await go; }
+    await r.continue();
+  });
+  try {
+    await choose(zip);
+    await summary();
+    const restored = restoreNow(/^Restored: /);
+    await seenPut;
+    await ui.sl(id => { import('/app/features/kb.js').then(kb => { kb.kbForget(id); }); }, fileId);
+    await sleep(500);
+    letGo();
+    await restored;
+    await sleep(1500);
+  } finally { letGo(); await page.unroute(kbRoute); }
+  await settled(); await sleep(1000); await settled();
+  assert.deepEqual(log, ['PUT'], 'the restore sent its file, and no delete of it was sent');
+  assert.deepEqual(await kbOnServer(), [fileId], 'the file is on the server');
+  assert.equal(await projectOf(CHATS.dot), 'p-garden', 'its chat is in it again');
+  assert.deepEqual(await projectText(), [['garden notes.txt', NOTES]], 'and its text here');
+});
+
 // A backup made by hand in the page, as a person who wants to harm could make one: parts with the sizes and sha-256 the
 // manifest names (lie: a name whose sha is said wrong), files by path.
 const crafted = spec => page.evaluate(async ({ manifest = {}, chats, files = {} }) => {

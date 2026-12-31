@@ -264,6 +264,30 @@ test('a file removed in one tab while the server cannot be reached is removed th
   } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await other.close(); }
 });
 
+// A delete under way is the only one sent for its file: a round of sync that ends while the server has not answered it
+// yet (the sweep sees the note that stays until then) waits for that delete instead of asking for another. Seen failing
+// before: each such round queued the delete once more, and one that the server got after a restore of the file under the
+// same id took the restored file from the server again (test/ui/restore.test.js, a project deleted with its Undo still
+// showing, then restored).
+test('a round of sync that ends while a delete is under way sends no second delete of the file', async () => {
+  const id = (await add('p-once', 'Once', [{ name: 'once.txt', text: 'A file removed once, and asked for once.' }]))['once.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  const deletes = [];
+  let letGo;
+  const held = new Promise(r => { letGo = r; });
+  await page.route(KB, async r => { if (r.request().method() === 'DELETE') { deletes.push(r.request().url()); await held; } await r.continue(); });
+  try {
+    await remove('p-once', 'once.txt');
+    await until(async () => deletes.length === 1, 'the delete sent');
+    await roundOk(); await roundOk();
+  } finally { letGo(); }
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+  await until(async () => (await notes()).length === 0, 'the note gone');
+  await roundOk(); await sleep(500);
+  assert.deepEqual(deletes.map(u => u.replace(/^.*\/api\//, '/api/')), ['/api/kb/' + id], 'one delete of the file');
+  await page.unroute(KB);
+});
+
 // Sign out forgets the account in this browser, the notes with it (core/account.js forget, which tells the page it is
 // leaving): a delete that was still to go is sent then, on a request that outlives the page. Seen failing before: the note
 // went with the account's keys, and the file stayed on the server. Last of the file: the page is left as Sign out leaves it.

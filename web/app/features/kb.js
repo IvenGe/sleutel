@@ -283,12 +283,21 @@ on('encryption-off-elsewhere', kbOpenAgain);
 // holds the request and an error of the server (5xx) keep it, so that the sweep sends it again after the next round of
 // sync that ended well, also after a reload. Gives true when the server answered 2xx or 404, or sync is off; else false.
 // The delete is sent in the file's turn: an upload of it under way (sent again by againUp, or kept anew by kbKeep) lands
-// first, so that the delete is the last the server hears of the file.
+// first, so that the delete is the last the server hears of the file. One delete of a file is asked for at a time: while
+// one is under way (a sweep after a round that ended before the server answered it), that one is given. An upload of the
+// file under its id waits in the same turns (kbRestore too), so it lands after that delete, never before it; and a delete
+// whose turn comes once a project lists the file again (a restore brought it back under its id meanwhile) is not sent:
+// the file stays, here and on the server, as the sweep leaves a listed file. Seen failing before: each such round queued
+// the delete once more, and one that came after a restore of the file under the same id took the restored file from the
+// server.
+const forgetting = new Map();
 export async function kbForget(id) {
   KBDB.del(id); kbIndex.delete(id);
   if (!SYNC.on()) { kbUnnote([id]); return true; }
   kbNote([id], true);
-  return inTurn(id, async () => {
+  if (forgetting.has(id)) return forgetting.get(id);
+  const asked = inTurn(id, async () => {
+    if (listedIds().has(id)) { kbUnnote([id]); return true; }
     try { await SYNC.api('DELETE', '/kb/' + id, {}); kbUnnote([id]); return true; }
     catch (e) {
       const status = e && !e.paused && !e.auth && Number.isFinite(e.status) ? e.status : null;
@@ -296,7 +305,9 @@ export async function kbForget(id) {
       if (status >= 400 && status < 500) kbUnnote([id]);
       return false;
     }
-  });
+  }).finally(() => { if (forgetting.get(id) === asked) forgetting.delete(id); });
+  forgetting.set(id, asked);
+  return asked;
 }
 // The files that went, noted in this browser (LSK('kbGone'): [{id, at, made}]) until the server has their delete: one
 // removed from its project (made), and the files of a deleted project from the delete on (features/projects.js: made
@@ -405,10 +416,20 @@ export async function kbRestore(pr, docs) {
     if (SYNC.paused()) break;
     if (pr.kb.some(x => x.id === d.id)) continue;
     const doc = { id: d.id, projectId: pr.id, name: d.name, size: d.text.length, at: d.at, text: d.text };
-    const no = await kbUpload(doc);
-    if (SYNC.paused()) break;
-    if (no && SYNC.on()) { doc.unsynced = true; here.push({ name: d.name, why: no.why }); failedUp(doc.id, no.refused); }
-    await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.size, at: doc.at }); added++;
+    // The file comes back on purpose: its note goes (no sweep deletes it while it is on its way), and it goes up, is kept
+    // and listed in its turn: after a delete of it that was asked for before, and before one asked for meanwhile, which
+    // then finds it listed and is not sent (kbForget).
+    kbUnnote([d.id]);
+    const no = await inTurn(d.id, async () => {
+      const no = await kbUpload(doc);
+      if (SYNC.paused()) return null;
+      if (no && SYNC.on()) { doc.unsynced = true; failedUp(doc.id, no.refused); }
+      await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.size, at: doc.at });
+      return { no };
+    });
+    if (!no) break;
+    if (no.no && SYNC.on()) here.push({ name: d.name, why: no.no.why });
+    added++;
   }
   if (added && !SYNC.paused()) saveProjects();
   return { added, here };
