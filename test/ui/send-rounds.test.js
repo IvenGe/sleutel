@@ -738,16 +738,19 @@ test('under the privacy mask the count and the smaller request go masked, as the
 
 test('a 400 that is not about the length stands', async () => {
   const retryOf = async () => { const reply = shown().last(); await reply.hover(); return reply.locator('.msg-actions button', { hasText: 'Retry' }).count(); };
-  // Claude: the count is within the window, so the refusal was about something else. Its words stand, with Retry.
+  // Claude: the count is within the window, so the refusal was about something else. It stands, with Retry: here Claude
+  // is the site's, so a 400 about the credit balance is said as the site's key out of credit (on purpose since IMPROVE1
+  // part 3; with a key of one's own its words stand as they are).
   const WORDS = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const NO_CREDIT = 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
   let from = app.model.requests.length;
   app.model.script(r => r.format === 'count' ? { count: 1200 } : r.stream ? { error: { status: 400, type: 'invalid_request_error', message: WORDS } } : null);
   await ended(await go(ANTHROPIC, {}, 'say: Hello.'));
   let r = await lastReply();
   assert.deepEqual([chatsFrom(from).length, counts(from).length], [1, 1], 'one request, one count');
-  assert.equal(r.error, WORDS);
+  assert.equal(r.error, NO_CREDIT);
   assert.deepEqual(routeSteps(r), []);
-  assert.equal(await shown().last().locator('.msg-error').innerText(), WORDS);
+  assert.equal(await shown().last().locator('.msg-error').innerText(), NO_CREDIT);
   assert.equal(await retryOf(), 1);
   // Claude, too long, with nothing that can be left out: counted, and its words stand.
   from = app.model.requests.length;

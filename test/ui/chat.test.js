@@ -151,13 +151,14 @@ test('an error under a reply that is no longer the last does not ask for Retry',
   await ui.say('fail: 500 boom'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem. Choose Retry to send the message again.", 'Retry']]);
   await ui.say('fail: 529 Overloaded'); await ui.reply();
+  // Claude here is the site's: a 402 is the site's key out of credit at Anthropic (on purpose since IMPROVE1 part 3).
+  const NO_CREDIT = 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
   await ui.say('fail: 402 No credit'); await ui.reply();
-  assert.deepEqual((await notes()).slice(1), [["Anthropic's servers are busy right now."],
-    ['Your Anthropic account has no credit left. Add credit at Anthropic, then choose Retry.', 'Retry']]);
+  assert.deepEqual((await notes()).slice(1), [["Anthropic's servers are busy right now."], [NO_CREDIT, 'Add your own key', 'Retry']]);
   await ui.say('fail: 401 invalid x-api-key'); await ui.reply();
   await ui.say('fail: 400 This model does not take that setting.'); await ui.reply();
   assert.deepEqual(await notes(), [["Anthropic's API had a problem."], ["Anthropic's servers are busy right now."],
-    ['Your Anthropic account has no credit left. Add credit at Anthropic.'], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', 'Add your own key'],
+    [NO_CREDIT, 'Add your own key'], ['Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.', 'Add your own key'],
     ['This model does not take that setting.', 'Retry']]);
 });
 
