@@ -2253,6 +2253,25 @@ test('the API keeps answering while a shared chat of table rows without their la
   } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
 });
 
+// One visit of a long shared chat: its page is drawn a message at a time (sharepage.js sharePageSoon), so the health
+// check, and every other request of every account, is answered while it is drawn, not once it is done. Here 40 answers
+// of 25,000 short lines take about a second to draw; drawn at once, as on bda04cf, the health check came after the page.
+test('the API answers everyone else while one visitor opens a long shared chat', async () => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test' });
+  try {
+    const p = who(app), lines = '| a\n'.repeat(25000);
+    const made = await share(p, { title: 'Long', messages: Array.from({ length: 40 }, (_, k) => ({ role: 'assistant', text: lines + 'end ' + k })) });
+    const t0 = Date.now();
+    const page = fetch(app.url + made.url).then(async r => ({ status: r.status, at: Date.now() - t0, text: await r.text() }));
+    await sleep(50);
+    const health = await fetch(app.url + '/api/health').then(r => ({ status: r.status, at: Date.now() - t0 }));
+    const shown = await page;
+    assert.deepEqual([health.status, shown.status], [200, 200]);
+    assert.ok(health.at < shown.at, `the health check was answered after ${health.at} ms, and the page began after ${shown.at} ms`);
+    assert.ok(inMain(shown.text).includes('<p>| a</p>\n<p>| a<br>end 39</p></div></main>'), inMain(shown.text).slice(-200));
+  } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
+});
+
 /* ---------------- a command whose answer was lost ---------------- */
 // The runner took a command and its connection broke before it answered (a restart or a crash of the runner in the
 // middle of a command): the command may have run, so the page hears lost, and the log of the sandbox keeps a line, as

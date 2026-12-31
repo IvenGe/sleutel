@@ -6,7 +6,7 @@
 const path = require('path');
 const crypto = require('crypto');
 const { isId } = require('./ids');
-const { sharePage, endedPage } = require('./sharepage');
+const { sharePageSoon, endedPage } = require('./sharepage');
 
 const DAY = 864e5, MINUTE = 60e3;
 // How long a new link works, by the word the page sends: a day, a week, a month, or until it is stopped (none). Only
@@ -52,8 +52,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     const tomb = files.readJson(tombFile(id), null);
     return !!tomb && typeof tomb === 'object' && !(Number.isFinite(tomb.endsAt) && tomb.endsAt + TOMB_DAYS <= t);
   }
-  // Answers a visitor who opened a link. pathname: the path of the address, as it came in.
-  function servePublic(res, pathname) {
+  // Answers a visitor who opened a link. pathname: the path of the address, as it came in. The page is drawn a message at
+  // a time (sharepage.js sharePageSoon), so that the API answers everyone else while a long shared chat is drawn.
+  async function servePublic(res, pathname) {
     const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
     const sh = id ? files.readJson(copyFile(id), null) : null;
     // An ended link says so, with nothing of the chat, and with the headers of a link that is not there.
@@ -61,7 +62,16 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     // The page is made before the answer begins, so a copy that cannot be shown (a damaged file) never leaves half
     // an answer behind: for the visitor it is a link that is not there.
     let html = null;
-    try { if (sh && sh.chat && typeof sh.chat === 'object') html = sharePage(sh); } catch (e) { log('the shared copy', m[1], 'cannot be shown:', e.message); }
+    try { if (sh && sh.chat && typeof sh.chat === 'object') html = await sharePageSoon(sh, () => res.destroyed); } catch (e) { log('the shared copy', m[1], 'cannot be shown:', e.message); }
+    // A visitor who left while the page was drawn is drawn no more of it, and their visit is no open.
+    if (res.destroyed) return;
+    // A long chat takes a while to draw: a link stopped meanwhile is not there any more, and one that ended meanwhile, or
+    // that the sweep took, says so, as it does to whoever opens it now.
+    if (html !== null) {
+      const still = files.exists(copyFile(id)) ? sh : null;
+      if (endedAt(id, still, now())) { res.writeHead(410, head); return res.end(endedPage()); }
+      if (!still) html = null;
+    }
     if (html === null) { res.writeHead(404, head); return res.end('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:system-ui;padding:40px">This shared chat does not exist (anymore).</p>'); }
     opened(id);
     res.writeHead(200, head); res.end(html);

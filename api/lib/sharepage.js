@@ -31,10 +31,28 @@ function mdHtml(md) {
 // A link with an end says on its page until when it works, so that whoever keeps the address knows; one until stopped
 // says nothing about it.
 const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(new Date(sh.endsAt).toLocaleDateString('en-GB', { dateStyle: 'long' }))}.` : '');
-function sharePage(sh) {
-  const msgs = (sh.chat.messages || []).map(m => m.role === 'user'
-    ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
-    : `<div class="a">${mdHtml(m.text)}${m.model ? `<div class="meta">${esc(m.model)}</div>` : ''}</div>`).join('\n');
+// One message of the chat, as the page shows it.
+const msgHtml = m => (m.role === 'user'
+  ? `<div class="u">${(m.files || []).map(f => `<span class="file">${esc(f)}</span>`).join('')}<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`
+  : `<div class="a">${mdHtml(m.text)}${m.model ? `<div class="meta">${esc(m.model)}</div>` : ''}</div>`);
+const sharePage = sh => pageOf(sh, (sh.chat.messages || []).map(msgHtml).join('\n'));
+// The same page made a message at a time, giving the event loop back after each, so that one visit of a long shared chat
+// never holds the API for everyone else (shares.js answers a visit with it): the largest message, 200,000 characters of
+// the slowest lines, is drawn in about 50 ms. stop() is asked before each message; once it says so
+// (the visitor left), the making ends with null. A copy whose messages are no list cannot be shown, as with sharePage.
+async function sharePageSoon(sh, stop = () => false) {
+  const list = sh.chat.messages || [];
+  if (!Array.isArray(list)) throw new TypeError('The messages of the shared copy are no list.');
+  const parts = [];
+  for (const m of list) {
+    if (stop()) return null;
+    parts.push(msgHtml(m));
+    await new Promise(next => setImmediate(next));
+  }
+  return pageOf(sh, parts.join('\n'));
+}
+// The page around the messages, which come as HTML already (msgs).
+function pageOf(sh, msgs) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(sh.chat.title || 'Shared chat')} · Sleutel</title><style>
 :root{color-scheme:light dark;--bg:#faf9f5;--tx:#1f1e1d;--mu:#6b6a66;--ln:#e5e3dc;--sf:#f0eee6;--ac:#c96442}
@@ -55,4 +73,4 @@ a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;paddi
 // The page of a link whose end has come (shares.js answers it with 410): it says so, and nothing of the chat.
 const endedPage = () => '<!doctype html><meta charset="utf-8"><title>Link ended</title><p style="font-family:system-ui;padding:40px">This link has ended. The person who shared the chat can share it again.</p>';
 
-module.exports = { esc, inline, mdHtml, sharePage, endedPage };
+module.exports = { esc, inline, mdHtml, sharePage, sharePageSoon, endedPage };

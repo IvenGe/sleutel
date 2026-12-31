@@ -3,7 +3,7 @@
 // that nothing a user wrote can become markup of its own.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { esc, inline, mdHtml, sharePage, endedPage } = require('../../lib/sharepage');
+const { esc, inline, mdHtml, sharePage, sharePageSoon, endedPage } = require('../../lib/sharepage');
 
 test('esc makes the five characters harmless that mean something in HTML', () => {
   assert.equal(esc(`<a href="x" title='y'>Tom & Jerry</a>`), '&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;Tom &amp; Jerry&lt;/a&gt;');
@@ -149,4 +149,23 @@ test('the other marks, with a letter after them and on lines of their own, are d
     lined: Object.fromEntries(lined.map(k => [k, (${page})(m, (k + '\\n').repeat(Math.floor(200000 / (k.length + 1))))])) })`, [oneLine, lined], 120000);
   for (const [k, t] of Object.entries(ms.one)) assert.ok(t < 200, `${JSON.stringify(k)} x ${oneLine[k]} took ${Math.round(t)} ms`);
   for (const [k, t] of Object.entries(ms.lined)) assert.ok(t < 1000, `${JSON.stringify(k + '\n')} on 200,000 characters took ${Math.round(t)} ms`);
+});
+
+// A long shared chat is made a message at a time (sharePageSoon), giving the event loop back after each message, so that
+// one visit never holds the API for everyone else (shares.js answers a visit with it). The page is the same as the one
+// made at once, a copy whose messages cannot be shown still cannot be, and the making ends with nothing as soon as stop()
+// says so (the visitor left).
+test('a shared chat is made a message at a time, giving the event loop a turn after each, into the same page', async () => {
+  const messages = [];
+  for (let k = 0; k < 30; k++) messages.push({ role: 'user', text: 'Question ' + k, files: ['f.txt'], model: '' }, { role: 'assistant', text: '| a | b |\n|---|---|\n| 1 | **2** |\n| no last bar\n' + k, files: [], model: 'claude-x' });
+  const sh = share({ title: 'Long', messages });
+  let turns = 0, making = true; const tick = () => { if (making) { turns++; setImmediate(tick); } };
+  setImmediate(tick);
+  let html; try { html = await sharePageSoon(sh); } finally { making = false; }
+  assert.equal(html, sharePage(sh));
+  assert.ok(turns >= messages.length, `the loop had ${turns} turns while ${messages.length} messages were made`);
+  assert.equal(await sharePageSoon(share({ title: 'T' })), sharePage(share({ title: 'T' })));
+  for (const bad of ['text', 5, {}, [null]]) await assert.rejects(sharePageSoon(share({ messages: bad })), TypeError, JSON.stringify(bad));
+  let asked = 0;
+  assert.equal(await sharePageSoon(sh, () => ++asked > 3), null); assert.equal(asked, 4);
 });
