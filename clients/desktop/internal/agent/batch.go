@@ -89,8 +89,12 @@ func (h *hereStop) Error() string {
 
 // stepReason is the reason a step of kind gives for this stop: paused for any step; off only for a step whose own kind
 // was turned off, as the page names the kind that is off by the step (a type step stopped because See the screen was
-// turned off is a plain stop; the log here says what was turned off).
+// turned off is a plain stop; the log here says what was turned off). A wait has no kind of its own: the page names
+// the mouse and keyboard for it, so it is one of theirs here too.
 func (h *hereStop) stepReason(kind string) string {
+	if kind == "" {
+		kind = terms.Input
+	}
 	if h.reason == "off" && !slices.Contains(h.kinds, kind) {
 		return ""
 	}

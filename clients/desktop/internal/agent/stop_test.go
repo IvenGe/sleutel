@@ -94,6 +94,57 @@ func TestPausingOrTurningTheMouseAndKeyboardOffStopsTheBatchThatActs(t *testing.
 	}
 }
 
+// A wait between a click and a key press is a step of the mouse and keyboard, as the page names it: turning Use the
+// mouse and keyboard Off after the click stops the batch at the wait as Off, not as a plain stop; turning See the screen
+// Off stops it there as a plain stop, and the log says what was turned off either way.
+func TestTurningTheMouseAndKeyboardOffDuringAWaitStopsTheWaitAsOff(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(next *terms.File)
+		step   string
+		words  string
+	}{
+		{"input off", func(next *terms.File) { next.Terms.Input = terms.Grant{Scope: terms.Off} }, "stopped:off",
+			"using the mouse and keyboard was turned off on this computer"},
+		{"screen off", func(next *terms.File) { next.Terms.Screen = terms.Grant{Scope: terms.Off} }, "stopped",
+			"seeing the screen was turned off on this computer"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t, func(f *terms.File) {
+				f.Terms.Input = terms.Grant{Scope: terms.Ask}
+				f.Terms.Screen = terms.Grant{Scope: terms.Ask}
+			})
+			_, h := withHands(w)
+			w.a.Grants.Add("c1", terms.Input, w.a.ms(), 15*time.Minute)
+			go func() {
+				for !slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "click") }) {
+					time.Sleep(2 * time.Millisecond)
+				}
+				next := w.a.State().Terms
+				c.change(&next)
+				if err := w.a.ChangeTerms(context.Background(), next, terms.TermsPage); err != nil {
+					t.Error(err)
+				}
+			}()
+			w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(412, 300), wait(10), key("Return"))})
+			r, ok := w.srv.within("j-aaaaaaaaaaaa", 5*time.Second)
+			if !ok {
+				w.a.StopKey()
+				t.Fatal("the batch went on after the change")
+			}
+			if want := []string{"done", c.step}; r.Status != "stopped" || !slices.Equal(statuses(r), want) {
+				t.Errorf("status %s reason %q steps %v, want stopped %v", r.Status, r.Reason, statuses(r), want)
+			}
+			if strings.Contains(strings.Join(h.seen(), "|"), "keys") {
+				t.Errorf("did %q", h.seen())
+			}
+			if e := lastJobEntry(t, w); e.Result != "Stopped at action 2 of 3: "+c.words {
+				t.Errorf("log %q", e.Result)
+			}
+		})
+	}
+}
+
 // The same change while the batch's question is open: the question closes, and the batch ends as stopped with the
 // reason, not as a plain stop of Sleutel's, and its log line names no grant (nobody answered).
 func TestAPauseOrOffWhileTheBatchAsksClosesTheQuestionAndSaysWhy(t *testing.T) {
