@@ -566,6 +566,10 @@ test('Stop while the page asks, or while a screenshot waits for Send: what the d
   assert.equal(laptop.jobs.length, jobs, 'nothing went to the device');
   await drawnAnew();
   assert.deepEqual(await labelsNow(), ['Not done on “Laptop”', 'Not done on “Laptop”']);
+  // The line above the steps reads the same rule as the rows: nothing was done there, and Retry runs nothing again.
+  assert.equal(await headLine(), 'Could not use the screen of “Laptop”');
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), null);
   // Under the mask the device has done the whole batch when the page asks to send its screenshot: after a Stop there the
   // click after the screenshot says it was done, and the screenshot that it was not sent.
   await asksOn(laptop, 'never');

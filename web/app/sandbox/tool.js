@@ -1160,6 +1160,7 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
   const end = (k, o) => {
     const st = sts[k];
     Object.assign(st, { label: o.label, done: true }); delete st.deviceAsks;
+    if (o.stopped) st.stopped = true;
     if (o.error) st.error = o.line || 'Not done'; else delete st.error;
     if (o.note) st.note = [st.note, o.note].filter(Boolean).join(' · ');
     results[k] = o.error ? { text: o.text, error: true } : o.picture ? { text: o.text, images: [{ ...o.picture, of: called }] } : o.text;

@@ -142,3 +142,24 @@ test('a picture whose bytes are not the size the device gave, or no picture at a
   const [z] = screenOutcomes([{ action: 'zoom', kind: 'screen', region: [0, 0, 400, 300] }], { status: 'done', decision: 'once', steps: [{ status: 'done', image: { ...big, w: 800, h: 600 } }] }, CTX);
   assert.deepStrictEqual([z.text, z.error, z.picture], ['Not sent: the closer look from “Laptop” says it is 800×600, but its picture is 1920×1080. Tell the user that the Sleutel client sent a screenshot whose size is wrong. The other actions of this turn went as their results say.', false, null]);
 });
+
+// A stop the device makes while a step runs (its 60 seconds, the server lost, stopped there) may have clicked or typed in
+// part: that step is marked stopped, as one the reply stopped is, so that the line above the steps says Stopped. A
+// take-over says so itself and is not marked; the steps after it were not done.
+test('a step the device stopped while it ran is marked stopped; a take-over and the later steps are not', async () => {
+  const { screenOutcomes } = await run();
+  const steps = [click(10, 20), typed('hello')];
+  for (const reason of ['batch-time', 'server-lost', undefined]) {
+    const out = screenOutcomes(steps, { status: 'stopped', decision: 'once', steps: [{ status: 'stopped', ...(reason ? { reason } : {}) }] }, CTX);
+    assert.deepStrictEqual(out.map(o => !!o.stopped), [true, false], String(reason));
+    assert.deepStrictEqual(out.map(o => o.error), [true, true], String(reason));
+  }
+  const later = screenOutcomes(steps, { status: 'stopped', decision: 'once', steps: [{ status: 'done' }, { status: 'stopped', reason: 'batch-time' }] }, CTX);
+  assert.deepStrictEqual(later.map(o => !!o.stopped), [false, true]);
+  assert.strictEqual(later[1].label, 'Stopped on “Laptop”');
+  const took = screenOutcomes(steps, { status: 'stopped', decision: 'once', steps: [{ status: 'stopped', reason: 'takeover' }] }, CTX);
+  assert.deepStrictEqual([took[0].stopped, took[0].label], [undefined, 'You took over on “Laptop”']);
+  // A job the server stopped before the device had it ran nothing there.
+  const before = screenOutcomes(steps, { status: 'stopped', reason: 'stopped-in-sleutel' }, CTX);
+  assert.deepStrictEqual(before.map(o => !!o.stopped), [false, false]);
+});

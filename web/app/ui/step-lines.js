@@ -25,7 +25,10 @@ const CMD_GROUPS = [
 // “Laptop” 7 times'). Those stopped once the device had them (the reply was stopped: sandbox/tool.js marks them stopped)
 // may have clicked or typed in part, so the line says they were stopped, as their rows do (ui/steps.js), never that the
 // screen could not be used. The words start in lower case: screenSum gives the capital when they come first.
-const usedScreen = st => !!st.done && !st.error && !st.skipped && !st.stopped;
+// A step the reply ended while it still worked or waited (the page's question, the mask's Send, the device's question
+// before it had the job) did nothing there: its row says Not done (ui/steps.js reads the same words), and so does the line.
+export const screenWorking = st => /^(?:Using|Wants to use) the screen of |^Waiting for your OK on /.test(st.label || '');
+const usedScreen = st => !!st.done && !st.error && !st.skipped && !st.stopped && !screenWorking(st);
 function screens(mine) {
   const name = (mine.find(x => x.computerName) || {}).computerName, on = name ? `the screen of “${name}”` : 'the screen of the device';
   const used = mine.filter(usedScreen).length, stopped = mine.filter(x => x.stopped).length, notDone = mine.length - used - stopped;

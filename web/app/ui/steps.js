@@ -5,7 +5,7 @@ import { $, el, isSmall } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
 import { reasoningOf } from '../core/chats.js';
-import { holding, liveLabel, rowWords, STOP_WORDS, summary } from './step-lines.js';
+import { holding, liveLabel, rowWords, screenWorking, STOP_WORDS, summary } from './step-lines.js';
 
 export const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -98,7 +98,7 @@ function drawScreen(st, { live }) {
   // ended while it still worked or waited (the page's question, the mask's Send, the device's question before it had the
   // job) did nothing there: it says Not done, not what it would have done. send.js marks every step done when the reply
   // ends, so the label of one still at work tells it apart.
-  const working = /^(?:Using|Wants to use) the screen of |^Waiting for your OK on /.test(st.label || '');
+  const working = screenWorking(st);
   let label = st.stopped ? `Stopped on ${where}` : st.done && !working ? st.label || `Used the screen of ${where}` : live && !st.done ? st.label || `Using the screen of ${where}` : `Not done on ${where}`;
   if (st.done && px && !st.error && !pic) label += ` (${px[0]}×${px[1]}); the picture was not kept.`;
   const body = el('div', 'step-body screen-body');

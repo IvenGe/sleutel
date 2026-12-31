@@ -283,7 +283,10 @@ export function screenOutcomes(steps, r, ctx) {
       return;
     }
     const why = stepRefusal(s, step, k, ctx);
-    out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}) });
+    // Stopped there while it ran (60 seconds, the server lost, stopped on the device): it may have clicked or typed in
+    // part, so its step says it was stopped (sandbox/tool.js), as one the reply stopped does. A takeover says so itself.
+    const there = s.status === 'stopped' && s.reason !== 'takeover';
+    out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}), ...(there ? { stopped: true } : {}) });
     ended = 'failed';
   });
   return out;

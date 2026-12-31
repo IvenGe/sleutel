@@ -363,3 +363,21 @@ test('steps stopped on the screen of a device say so in the line above them, as 
   assert.strictEqual(summary([laptopCmd, screen({ error: 'Not done' })]), 'Ran 1 command and could not use the screen of “Laptop”');
   assert.strictEqual(summary([laptopCmd, screen(), screen({ stopped: true })]), 'Ran 1 command and used the screen of “Laptop” once, 1 action stopped');
 });
+
+// A step the reply ended while it still worked or waited (the page's question, the device's question before it had the
+// job: its label is still Using, Wants to use or Waiting for your OK on) did nothing on the device, and its row says Not
+// done on “Laptop” (ui/steps.js): the line above the steps never says the screen was used, and Retry warns of nothing.
+test('steps the reply ended while they waited say in the line above them that the screen could not be used, as their rows do', async () => {
+  const { summary, screenWorking } = await load();
+  const screen = (more = {}) => ({ t: 'screen', act: 'left_click', computer: 'pd-1', computerName: 'Laptop', done: true, ...more });
+  const wants = screen({ label: 'Wants to use the screen of “Laptop”' }), using = screen({ label: 'Using the screen of “Laptop”' }), waiting = screen({ label: 'Waiting for your OK on “Laptop”' });
+  assert.strictEqual(summary([wants, wants]), 'Could not use the screen of “Laptop”');
+  assert.strictEqual(summary([using]), 'Could not use the screen of “Laptop”');
+  assert.strictEqual(summary([waiting]), 'Could not use the screen of “Laptop”');
+  assert.strictEqual(summary([screen({ label: 'Clicked on “Laptop”' }), wants]), 'Used the screen of “Laptop” once, 1 action not done');
+  assert.strictEqual(summary([cmd({ computer: 'pd-1', computerName: 'Laptop' }), wants]), 'Ran 1 command and could not use the screen of “Laptop”');
+  // One stopped once the device had it keeps saying so, whatever its label still says.
+  assert.strictEqual(summary([screen({ label: 'Using the screen of “Laptop”', stopped: true })]), 'Stopped on the screen of “Laptop”');
+  // The rule itself, which ui/steps.js and ui/message-parts.js read too.
+  assert.deepStrictEqual([wants, using, waiting, screen({ label: 'Clicked on “Laptop”' }), screen({})].map(screenWorking), [true, true, true, false, false]);
+});
