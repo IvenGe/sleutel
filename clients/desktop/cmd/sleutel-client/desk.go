@@ -32,7 +32,10 @@ type desk struct {
 	lock    screen.Lock     // whether the screen is locked (logind, the screen saver), where the client sees it
 	windows string          // which of the client's windows ask: own, zenity, terminal or none
 	x11     bool
-	close   func()
+	// gone is closed when the X server the client's own windows are on has gone away (the person signed out); nil
+	// where the client has none.
+	gone  <-chan struct{}
+	close func()
 }
 
 // noDesk is the desk of the command line when no client runs: it asks nothing and writes to the terminal.
@@ -60,6 +63,7 @@ func realDesk(interactive bool) *desk {
 	switch disp, err := x11.Open(); {
 	case err == nil:
 		d.asker, d.display, d.windows, d.x11 = disp, disp, "own", true
+		d.gone = disp.Done()
 		d.stopKey = disp.GrabStopKey
 		d.close = disp.Close
 		// Screenshots on a connection of their own, with the frame hidden for the moment of each capture; on an X11

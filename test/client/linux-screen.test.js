@@ -347,7 +347,8 @@ t('a batch with one question: a click and typing land in the app, a screenshot c
   const q = asked().slice(before);
   assert.equal(q.length, 1, 'one question for the batch');
   assert.equal(q[0].title, 'Sleutel asks to use the mouse and keyboard');
-  assert.deepEqual(q[0].lines, ['For the chat “Plan the trip”:']);
+  // The batch takes a screenshot too: the question names the apps that stay black in it.
+  assert.deepEqual(q[0].lines, ['For the chat “Plan the trip”:', 'Blanked apps stay black: 1Password.']);
   assert.equal(q[0].box, `1. Click at ${px(800, 750).join(', ')}, in Editor\n2. Type 2 characters into Editor: hi\n3. Press Return in Editor\n4. Take a screenshot`);
   assert.deepEqual(q[0].buttons, ['Allow these 4', 'Allow this chat for 15 minutes', "Don't allow"]);
   assert.match(cli('log').out, /Plan the trip   Mouse and keyboard   Click at \d+, \d+ in Editor; type 2 characters into Editor; press Return in Editor; take a screenshot · typed: hi   Asked: allowed once   Done: 4 of 4 actions/);
@@ -451,4 +452,24 @@ t('the stop key, which the frame names, stops a batch as a take-over and pauses 
   assert.equal(next.status, 'refused', JSON.stringify(next));
   assert.equal(next.reason, 'paused');
   alike(next, { do: 'screenshot' }, { decide: refuses('paused') });
+});
+
+// Last, as it ends the X server of the file's session: the person signs out, and the display manager starts a new X
+// server for the next session, whose autostart starts the client again.
+t('when the X server of the session goes away, the client ends with it, and the next session\'s client sees the new screen', async () => {
+  W.x.stop();
+  await until(() => W.client.child.exitCode !== null || W.client.child.signalCode !== null, 'the client to end with its X server', 15000);
+  assert.equal(W.client.child.exitCode, 0, 'it ends as Quit does');
+  W.x = await xvfb(W.home);
+  await windowOf(0, 0, 1920, 1080, '406080', 'backdrop', 'Backdrop');
+  W.client = client([]);
+  await until(async () => ((await call(W.app, 'GET', '/api/paired')).json.devices || []).some(d => d.id === W.dev && d.online), 'the device online again');
+  assert.ok(!W.client.lines.some(l => l.includes('already running')), W.client.lines.join('\n'));
+  // The stop key above left it paused: the test sets the terms again, as the person resumes.
+  await setTerms(termsOf({ screen: { scope: 'ask' } }));
+  answer('once');
+  const shot = await screenshot();
+  assert.equal(shot.status, 'done', JSON.stringify({ ...shot, image: shot.image && '…' }));
+  assert.equal(readPNG(Buffer.from(shot.image.data, 'base64')).at(700, 400).join(','), '64,96,128', 'the new session\'s screen');
+  protocolOK(shot);
 });
