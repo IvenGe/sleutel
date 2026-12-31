@@ -2,7 +2,8 @@
 // what belongs under it. Which buttons and which extra parts a message has, and what marks a question as one of a
 // kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
-import { el } from '../core/dom.js';
+import { el, uid } from '../core/dom.js';
+import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { stepsEl } from './steps.js';
 import { renderProse } from './markdown.js';
@@ -50,6 +51,49 @@ function attachmentsEl(m) {
   });
   return fw;
 }
+// A long question of one's own folds behind Show more: a text of more than FOLD_LINES lines or FOLD_CHARS characters
+// shows the first 18em of its bubble (index.html .bubble.is-folded), and the button after it opens it whole and folds it
+// again. The whole text stays in the page (only clipped), so a screen reader reads it, and Copy, Edit, downloads and the
+// share page take the message as it is. What was opened is kept in this page only (opened), so that a redraw keeps it
+// open; nothing is stored or synced. One look after the first paint takes the fold and its button away from a bubble
+// whose text fits in the folded height after all (a narrow script on a wide screen). A step of a work plan or the
+// question of Continue (.is-step) never folds, and a reply has no bubble to fold.
+const FOLD_LINES = 12, FOLD_CHARS = 1200, FOLDED_EM = 18, opened = new Set(), folds = new WeakMap();
+const longText = t => t.length > FOLD_CHARS || t.split('\n').length > FOLD_LINES;
+// What was opened is known by the chat, the place of the message in it and a hash of its text (never by the text itself),
+// so that a newer copy of the chat, whose messages are new objects (a pull, core/sync.js), keeps it open as a redraw
+// does; a text that was edited folds again. A lock and a sign-out forget all of it, as they forget what was drawn.
+const foldKey = (chat, i, text) => {
+  let h = 2166136261;
+  for (let k = 0; k < text.length; k++) h = Math.imul(h ^ text.charCodeAt(k), 16777619);
+  return `${chat.id}:${i}:${(h >>> 0).toString(36)}`;
+};
+on('keys-emptied', () => opened.clear());
+on('leaving', () => opened.clear());
+function foldEl(b, m) {    // m: the key of the question (foldKey)
+  b.id = 'bubble-' + uid();
+  const more = el('button', 'btn-link bubble-more'); more.type = 'button'; more.setAttribute('aria-controls', b.id);
+  const show = open => { b.classList.toggle('is-folded', !open); more.textContent = open ? 'Show less' : 'Show more'; more.setAttribute('aria-expanded', String(open)); };
+  more.addEventListener('click', () => { const open = b.classList.contains('is-folded'); if (open) opened.add(m); else opened.delete(m); show(open); });
+  folds.set(b, () => { opened.add(m); show(true); });
+  show(opened.has(m));
+  requestAnimationFrame(() => {
+    if (!b.isConnected || !b.getClientRects().length || !more.isConnected) return;
+    // The whole text (scrollHeight, folded or not) against the folded height: FOLDED_EM of the bubble's font, its padding
+    // within (index.html .bubble.is-folded; every box is border-box). An opened bubble is not folded to measure it: the
+    // page would be put back to the top of the conversation for a moment, and the browser keeps it there.
+    if (b.scrollHeight > parseFloat(getComputedStyle(b).fontSize) * FOLDED_EM + 1) return;
+    b.classList.remove('is-folded'); b.removeAttribute('id'); more.remove(); folds.delete(b);
+  });
+  return more;
+}
+// Opens the fold of the bubble that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js
+// toView); it counts as opened, as a click on Show more does. Says whether it opened one.
+export function unfold(node) {
+  const b = node && (node.nodeType === 1 ? node : node.parentElement), bubble = b && b.closest('.bubble.is-folded'), open = bubble && folds.get(bubble);
+  if (!open) return false;
+  open(); return true;
+}
 // What stands under the text of a message reads the messages around it as well (whether it is the last, what its Delete
 // takes, Continue), so ui/thread.js can keep the rest of a message and have only that part made anew (refreshTail): the
 // box keeps where that part starts (_tailFrom, the number of children before it) and the files of a reply (_files).
@@ -57,7 +101,10 @@ function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
   const text = plainText(m);
-  if (text) { const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b); }
+  if (text) {
+    const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b);
+    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, foldKey(chat, i, text)));
+  }
   box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;

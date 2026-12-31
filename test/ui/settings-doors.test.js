@@ -591,4 +591,23 @@ test('on a touch screen the folds of every page are 40px high, as the other touc
   } finally { await phone.close(); }
 });
 
+// The name of a page in the head of Settings fits on a 360 px phone, and on a 320 px one, beside Back and Close: the
+// longest, Prompts & commands, too.
+for (const width of [360, 320]) {
+  test(`on a ${width} px phone the name of every Settings page fits in its head, Prompts & commands too`, async () => {
+    const phone = await open(app, { viewport: { width, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = phone.page;
+    try {
+      const cut = [];
+      for (const tab of ['prompts', 'general', 'models', 'usage', 'security', 'personal', 'computer', 'vault', 'storage', 'tools', 'modes', 'voice', 'look', 'data', 'account']) {
+        await phone.sl(t => window.__sl.openSettingsTab(t), tab);
+        const [name, sw, cw] = await p.evaluate(() => { const h = document.getElementById('setTitle'); return [h.textContent, h.scrollWidth, h.clientWidth]; });
+        assert.ok(cw > 0, `the name of ${tab} is not shown`);
+        if (sw > cw) cut.push([name, sw, cw]);
+      }
+      assert.deepEqual(cut, []);
+      await closeSettings(p);
+    } finally { await phone.close(); }
+  });
+}
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []); });

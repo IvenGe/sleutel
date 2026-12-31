@@ -1713,6 +1713,57 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* The words under the name in the sidebar (ui/theme.js paintUser) go on a second line when they need it, instead of being
    cut off: "Server not answering. Changes sync later" is too long for one line at any width. */
 #userState{white-space:normal;overflow-wrap:anywhere}
+/* On a touch screen every button people tap is 40 px at least: the row under a message, New chat, the + of New project
+   (without the margin that lines it up with the heading's words), the ⋯ and the name of a chat in the list, the tools of
+   a block of code, the Download of a document, the tools of the canvas, and the canvas's send button. With a mouse they
+   keep their sizes. */
+@media (pointer:coarse){
+  .msg-actions .act{min-height:40px;min-width:40px;justify-content:center}
+  .nav-item{height:40px}
+  .list-head-row .icon-btn{width:40px;height:40px;margin-top:0}
+  .chat-more{width:40px;height:40px}
+  .chat-link{height:40px}
+  .code-head .code-copy,.cv-head button{min-height:40px;min-width:40px}
+  .code-head .doc-get{min-height:40px}
+  .cv-foot .send{width:40px;height:40px}
+}
+/* A title too long for the top bar is cut short with …: it never squeezes the button of the sidebar beside it. */
+.topbar .icon-btn{flex:none}
+/* The title of a chat in a project, 'Project / Chat title' (ui/thread.js paintTop): both parts read whole where the bar
+   has room. Where it has not, they share it as columns that grow alike: the title of the chat gets all it needs up to
+   half the room, the name of the project the rest, and each ends in … when it is longer. (A cap of 40% on the project's
+   name would be 40% of a title that is as wide as its words, and cut short names that fit.) The space after the slash
+   is the end of a line of its own there, which a browser leaves out: a padding stands in for it. */
+.top-title .topbar-title{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);min-width:0;text-align:left}
+.top-proj,.top-chat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top-proj{padding-right:.28em}
+/* On a phone no wider than 420 px the effort gives way on the model button, so that the name of the model keeps its
+   letters (the button's name for a screen reader and the model menu still say the effort). */
+@media (max-width:420px){.model-btn .effort{display:none}}
+/* The field of the canvas's change request and the box in which a question is edited show where the focus is, as the
+   other fields do. */
+.cv-foot textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.edit-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* A long change request can be read back: its field grows with what is typed, up to the 30vh of its max-height, as wide
+   as before (a word too long for a row wraps in it). A browser without field-sizing keeps the field of one row that
+   scrolls. */
+.cv-foot textarea{field-sizing:content}
+/* In forced colours a shadow is not drawn and the browser paints the edges itself: an outline in the system's Highlight
+   colour shows the focus there, as the find bar's does. */
+@media (forced-colors:active){.cv-foot textarea:focus,.edit-box:focus-within{outline:2px solid Highlight;outline-offset:1px}}
+/* The placeholders of fields ('sk-…') in the muted colour of the theme, which reaches 4.5:1 on a field in the dark theme
+   and with More contrast (the browser's own grey reached 3.4:1 there), and more than before in the light theme. */
+.input::placeholder,.field textarea::placeholder{color:var(--muted)}
+/* The name of a Settings page fits beside Back and Close on a narrow phone: Prompts & commands too, at 320 px as well. */
+@media (max-width:400px){#settings .dlg-head h2{font-size:20px}}
+@media (max-width:340px){#settings .dlg-head h2{font-size:17px}}
+/* A long message of one's own folded behind Show more (ui/message.js questionEl): the first 18em of its bubble, fading
+   out at the foot, and the button under it at the right, as the bubble is (40 px high on a touch screen, as every
+   .btn-link). A screen reader reads the whole text. In forced colours, where a mask is not drawn, a dashed edge says that
+   more follows. */
+.bubble.is-folded{max-height:18em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 75%,transparent);mask-image:linear-gradient(#000 75%,transparent)}
+.bubble-more{align-self:flex-end;margin-top:2px}
+@media (forced-colors:active){.bubble.is-folded{-webkit-mask-image:none;mask-image:none;border-bottom:1px dashed CanvasText}}
 </style>
 </head>
 <body>

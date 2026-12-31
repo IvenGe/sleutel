@@ -191,6 +191,32 @@ test('the model button says the model, its service and the effort', async () => 
   await page.waitForFunction(() => document.getElementById('modelBtn').getAttribute('aria-label') === 'Model: Claude Haiku 5.5 (Anthropic), effort Medium. Change model');
 });
 
+// The name of the model and the effort on the button, as seen: how wide each is, and whether the first 8 letters of the
+// name are in sight (the … at its end takes the room of a letter).
+const modelSeen = p => p.evaluate(() => {
+  const n = document.getElementById('modelName'), e = document.getElementById('effortName'), box = n.getBoundingClientRect(), t = n.firstChild;
+  const r = document.createRange(); r.setStart(t, 0); r.setEnd(t, Math.min(8, t.data.length));
+  const cs = getComputedStyle(n), c = document.createElement('canvas').getContext('2d'); c.font = `${cs.fontSize} ${cs.fontFamily}`;
+  const dots = n.scrollWidth > n.clientWidth ? c.measureText('…').width : 0;
+  return { name: n.textContent, nameW: Math.round(box.width), first8: r.getBoundingClientRect().right <= box.right - dots + 0.5,
+    effort: e.textContent, effortShown: !!e.getClientRects().length, effortW: Math.round(e.getBoundingClientRect().width) };
+});
+// On a narrow phone the name of the model keeps room: the effort gives way (the button's name for a screen reader and
+// the model menu still say it). On a computer the effort is shown as before.
+test('on a narrow phone the model button shows the name of the model before the effort', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await p.waitForFunction(() => document.getElementById('modelName').textContent === 'Claude Haiku 5.5');
+    const m = await modelSeen(p);
+    assert.ok(m.first8, `the first 8 letters of the model name are cut: ${JSON.stringify(m)}`);
+    assert.ok(!m.effortShown || m.nameW >= m.effortW, `the name of the model (${m.nameW}px) is narrower than the effort (${m.effortW}px)`);
+    assert.equal(await p.getAttribute('#modelBtn', 'aria-label'), 'Model: Claude Haiku 5.5 (Anthropic), effort Medium. Change model');
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+  const m = await modelSeen(page);
+  assert.deepEqual([m.name, m.first8, m.effort, m.effortShown], ['Claude Haiku 5.5', true, 'Medium', true]);
+});
+
 test('an error note\'s button opens the field it names', async () => {
   const note = () => page.locator('.msg-assistant').last().locator('.msg-error-box');
   try {

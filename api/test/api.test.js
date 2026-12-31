@@ -2319,3 +2319,24 @@ test('a command whose runner connection breaks after it took it may have run, an
     assert.deepEqual(await logOf(q), []);
   } finally { await app.stop(); }
 });
+
+// A runner (or a proxy before it) that sends a file compressed: fetch hands the API the body decoded, longer than the
+// length the runner gave. The API passes the file on whole, without that length, so the browser gets the file and not
+// a broken answer.
+test('a file the runner sends compressed reaches the caller whole, decoded', async () => {
+  const bytes = Buffer.alloc(100000, 'sandbox file '), packed = zlib.gzipSync(bytes);
+  const zipping = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (req.url === '/status') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"ok":true}'); }
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip', 'content-length': String(packed.length) }); res.end(packed);
+    });
+  });
+  const app = await api({ DEV_EMAIL: 'owner@example.test', RUNNER_URL: 'http://127.0.0.1:' + await listen(zipping), RUNNER_TOKEN: 'zipping-runner' });
+  try {
+    const r = await sandbox(who(app), 'file', { box: 'box-1', path: '/workspace/out/big.bin' });
+    assert.equal(r.status, 200);
+    assert.equal(r.buf.length, bytes.length); assert.ok(r.buf.equals(bytes), 'the file as it was');
+    assert.deepEqual([r.headers['content-length'], r.headers['content-disposition'], r.headers['x-content-type-options']], [undefined, 'attachment', 'nosniff']);
+  } finally { await app.stop(); }
+});

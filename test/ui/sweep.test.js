@@ -24,7 +24,7 @@ async function until(what, fn, ms = 20000) {
   for (const end = Date.now() + ms; ;) { if (await fn()) return; if (Date.now() > end) throw new Error('waited for ' + what); await sleep(60); }
 }
 // Adds a chat with these messages ([role, text] pairs) through the test hook, and opens it. Gives its id.
-const addChat = (title, msgs) => ui.sl(([title, msgs]) => {
+const addChat = (title, msgs, u = ui) => u.sl(([title, msgs]) => {
   const id = 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at = Date.now();
   window.__sl.chats.push({ id, title, pinned: false, createdAt: at, updatedAt: at, titled: true,
     messages: msgs.map(([role, text]) => role === 'user' ? { role, content: [{ type: 'text', text }] } : { role, content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }) });
@@ -375,6 +375,53 @@ test('on a touch screen Stop beside the line of a discussion is a 40px target in
     assert.equal(await p.getAttribute('#send', 'aria-label'), 'Send message');
     assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await gate.drop(); app.model.script(null); await discussion(phone, false); await phone.close(); }
+});
+
+/* ================= touch targets ================= */
+// The buttons people tap: those under a message, New chat, New project, the ⋯ and the name of a chat in the list, the
+// tools of a block of code and of a document (its Download), and those of the canvas, each as [name, width, height]
+// when it is shown.
+const targets = (sel, p) => p.evaluate(sel => [...document.querySelectorAll(sel)].filter(b => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden')
+  .map(b => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label') || b.textContent.trim().slice(0, 24), Math.round(r.width), Math.round(r.height)]; }), sel);
+async function tapTargets(u, w) {
+  const p = u.page;
+  const id = await addChat('Touch targets', [['user', 'Show code'], ['assistant', 'Here:\n\n```js\nconsole.log(1)\n```\n\n```docx\n# A letter\n\nDear reader.\n```\n\nDone.']], u);
+  await p.waitForSelector('#thread .msg-assistant .code-head button');
+  const got = { acts: await targets('#thread .msg-actions .act', p), code: await targets('#thread .code-head button', p) };
+  if (w < 820) { await p.click('#openSide'); await p.waitForFunction(() => !document.getElementById('app').classList.contains('side-closed')); await sleep(300); }
+  got.rows = [...await targets('#chatList .chat-more', p), ...await targets('#chatList .chat-link', p)];
+  got.side = await targets('#newChat, .list-head-row .icon-btn', p);
+  if (w < 820) { await p.click('#backdrop', { position: { x: w - 10, y: 400 } }); await p.waitForFunction(() => document.getElementById('app').classList.contains('side-closed')); }
+  await u.sl(id => { const sl = window.__sl, c = sl.chats.find(x => x.id === id);
+    c.canvas = { title: 'Doc', kind: 'doc', lang: '', file: '', open: true, vi: 1, versions: [{ text: 'Text', at: Date.now(), note: 'Start' }, { text: 'Text and more', at: Date.now(), note: 'More' }] };
+    sl.saveChats(); sl.renderAll(); }, id);
+  await p.waitForSelector('#canvas .cv-foot button');
+  got.canvas = await targets('#canvas .cv-head button, #canvas .cv-foot button', p);
+  await p.click('#canvas [aria-label="Close the canvas"]');
+  return got;
+}
+// On a phone (a finger, no mouse) each of them is at least 40 by 40 px (New chat is as wide as the sidebar); with a mouse
+// they keep their sizes. (Before the
+// test of the test hook below, which turns encryption on: a new page of the account would ask to unlock then.)
+test('on a touch phone the buttons under a message, of a chat in the list, of code and of the canvas are at least 40px, and with a mouse they keep their sizes', async () => {
+  // With a mouse: the heights of today (the row under a message 28, a block of code 26 and the Download of a document
+  // 28, a chat 34 and its ⋯ 28, New project 26 and New chat 36, the canvas's versions 28 and its other tools 26, its send
+  // button 34).
+  const mouse = await tapTargets(ui, 1280), heights = l => [...new Set(l.map(([, , h]) => h))].sort((a, b) => a - b);
+  assert.deepEqual({ acts: heights(mouse.acts), code: heights(mouse.code), rows: heights(mouse.rows), side: heights(mouse.side), canvas: heights(mouse.canvas) },
+    { acts: [28], code: [26, 28], rows: [28, 34], side: [26, 36], canvas: [26, 28, 34] });
+  assert.deepEqual(mouse.side.map(([n]) => (/^New (chat|project)/.exec(n) || [n])[0]).sort(), ['New chat', 'New project']);
+  assert.ok(mouse.code.some(([n]) => n === 'Download Word file'), JSON.stringify(mouse.code));
+  assert.ok(mouse.rows.filter(([n]) => n === 'Options for Touch targets').every(([, w, h]) => w === 28 && h === 28), JSON.stringify(mouse.rows));
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    assert.equal(await phone.page.evaluate(() => matchMedia('(pointer:coarse)').matches), true);
+    const got = await tapTargets(phone, 390);
+    for (const k of Object.keys(got)) assert.ok(got[k].length, `no ${k} shown`);
+    const small = Object.fromEntries(Object.entries(got).map(([k, l]) => [k, l.filter(([, w, h]) => w < 40 || h < 40)]));
+    assert.deepEqual(small, { acts: [], code: [], rows: [], side: [], canvas: [] });
+    assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await phone.close(); }
 });
 
 /* ================= the test hook ================= */

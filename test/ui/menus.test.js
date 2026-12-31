@@ -1294,11 +1294,11 @@ test('on a touch screen a tap at the end of a pill’s text opens its menu, and 
 // The buttons under the message box stay on one row on a phone: the +, the microphone and hands-free on the left (this
 // test browser can both listen and read aloud, so hands-free shows), the model and the send button on the right. A long
 // model name is cut short with an ellipsis instead of pushing the send button onto a row of its own, and only where the
-// row is too narrow for all of it: with hands-free next to the microphone "Claude Sonnet 5.5 Medium" is cut on every phone
-// width here (at 412 px it keeps 91 px) and whole on a computer. On a touch screen every button is at least 40 px high.
-// Below 340 px the effort is left off the button (the model menu and the button's name for a screen reader still say
-// it), so that the name keeps a letter or two (16 px at 280 px). Each width opens in a browser of its own whose calls to
-// the server all fail, so it changes nothing for the other tests.
+// row is too narrow for all of it. On a touch screen every button is at least 40 px high. Below 421 px the effort is left
+// off the button (the model menu and the button's name for a screen reader still say it), so that the name keeps its
+// letters: "Claude Sonnet 5.5" is whole at 390 and 412 px, cut short below 390 px (it keeps 16 px at 280 px), and on a
+// computer the name and the effort are whole. Each width opens in a browser of its own whose calls to the server all
+// fail, so it changes nothing for the other tests.
 test('on a phone the send button stays at the right end of the row next to a long model name', async () => {
   const WIDTHS = [280, 320, 360, 390, 412, 1280], where = [];
   for (const width of WIDTHS) {
@@ -1327,7 +1327,7 @@ test('on a phone the send button stays at the right end of the row next to a lon
     } finally { await ctx.close(); }
   }
   const want = w => ({ width: w, oneRow: true, sendLast: true, sizes: w < 821 ? [40, 40, 40, 40, 40, 40, 40, 40, 40] : [32, 32, 32, 32, 32, 32, 34, 34, 32],
-    effort: w >= 340, named: true, nameCut: w < 821 });
+    effort: w > 420, named: true, nameCut: w < 390 });
   assert.deepEqual(where.map(({ nameWidth, ...w }) => w), WIDTHS.map(want));
   // Even on the narrowest phone the name keeps a letter or two.
   assert.ok(where[0].nameWidth >= 16, `the name is ${where[0].nameWidth} px wide at 280 px`);

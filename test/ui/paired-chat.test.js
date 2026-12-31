@@ -721,6 +721,30 @@ test('a command whose answer is lost when the connection to the server breaks ma
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
 });
 
+// The server lost track of a job the device had begun (the API restarted while it ran, or heard nothing of it for ten
+// minutes): its /api/paired/wait answers failed/lost. The page had heard that the device ran it, so the step and the
+// model say it may have run and the model looks first, never that it was lost on its way and should be tried again.
+test('a command the server lost track of after the device began it may have run: the step, the line and the model say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  let lost = 0;
+  const handler = async route => {
+    const r = await route.fetch(), text = await r.text();
+    if (text.startsWith('{"done"')) { lost++; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ done: { status: 'failed', reason: 'lost' } }) }); }
+    return route.fulfill({ response: r, body: text });
+  };
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  await newChat([desk.id]);
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(300); return { status: 'done', decision: 'once', output: { text: 'deployed\n', exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('make deploy')] }, { text: 'I will look first.' }]);
+  await ask('deploy it');
+  assert.equal(lost, 1);
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  assert.equal(results()[0], 'Sleutel did not get the answer of the device “Desk” (the Sleutel server lost track of the job after the device had it): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+});
+
 // The focus follows the questions of a reply. An answered question puts the focus in the message box when no other one
 // waits (not at the top of the page), and the next question of the same reply takes it back from there, as it would
 // from the top of the page: a keyboard user goes on from question to question. A message box the person typed in since

@@ -138,10 +138,12 @@ const neverThere = e => !!e && (NEVER_THERE.has(e.cause && e.cause.code) || NEVE
 // A file of the sandbox can be 50 MB (runner/lib/files.js) and several can be fetched at once, so it goes to the caller
 // piece by piece as the runner sends it: the API never holds it whole. A caller that reads slowly holds the runner back
 // (drain). A runner that breaks off before the end breaks off the answer too, so that a cut file is never taken for a
-// whole one; a caller who leaves stops the runner (the route closes its request), and nothing more is written.
+// whole one; a caller who leaves stops the runner (the route closes its request), and nothing more is written. The
+// runner's length goes along only for a body as it came: one that came compressed (content-encoding) fetch hands on
+// decoded, longer than that length, so it goes without one.
 async function passOn(r, res) {
-  const length = r.headers.get('content-length');
-  res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/octet-stream', ...(/^\d+$/.test(length || '') ? { 'content-length': length } : {}),
+  const length = r.headers.get('content-length'), sized = /^\d+$/.test(length || '') && !r.headers.get('content-encoding');
+  res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/octet-stream', ...(sized ? { 'content-length': length } : {}),
     'content-disposition': 'attachment', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
   const drained = () => new Promise(go => { const on = () => { res.off('drain', on); res.off('close', on); go(); }; res.on('drain', on); res.on('close', on); });
   try {

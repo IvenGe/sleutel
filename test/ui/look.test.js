@@ -951,3 +951,27 @@ test('the page is as high as the screen, on a computer and on a phone', async ()
     } finally { await page.setViewportSize(COMPUTER); }
   }
 });
+
+// The placeholder of a field ('sk-…' in the key fields of Models & keys) can be read: 4.5:1 on the field in the dark
+// theme, with More contrast too; in the light theme at least as before (4.61:1, the browser's own grey on white).
+test('the placeholders of the fields of Settings reach 4.5:1 in the dark theme and with More contrast, and the light theme keeps its contrast', async () => {
+  const setLook = (theme, more) => ui.sl(async ([t, m]) => { const S = window.__sl.S; S.theme = t; S.look = { ...(S.look || {}), contrast: m ? 'more' : 'normal' };
+    window.__sl.saveSettings(); (await import('/app/ui/theme.js')).applyTheme(); }, [theme, more]);
+  const ratio = () => page.evaluate(() => {
+    const f = document.getElementById('key-openai');
+    let bg = getComputedStyle(f).backgroundColor;
+    for (let x = f.parentElement; /rgba\(\d+, \d+, \d+, 0\)|transparent/.test(bg) && x; x = x.parentElement) bg = getComputedStyle(x).backgroundColor;
+    return [f.placeholder, getComputedStyle(f, '::placeholder').color, bg];
+  });
+  const got = {};
+  try {
+    await openPage('models'); await page.waitForSelector('#key-openai');
+    for (const [name, theme, more] of [['dark', 'dark', false], ['dark, more contrast', 'dark', true], ['light', 'light', false]]) {
+      await setLook(theme, more);
+      const [placeholder, fg, bg] = await ratio();
+      assert.equal(placeholder, 'sk-…');
+      got[name] = Math.round(contrast(fg, bg) * 100) / 100;
+    }
+  } finally { await setLook('dark', false); }
+  assert.ok(got.dark >= 4.5 && got['dark, more contrast'] >= 4.5 && got.light >= 4.61, JSON.stringify(got));
+});

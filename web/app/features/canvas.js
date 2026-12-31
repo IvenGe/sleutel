@@ -338,13 +338,13 @@ export function paintCanvas() {
   if (job) (code || body).appendChild(livePane(job));
   // While Sleutel rewrites the canvas the button of the change request is its Stop, and Enter starts nothing.
   const stopping = !!job, name = stopping ? 'Stop the change' : 'Apply change';
-  const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', stopping ? I.stop : I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this… (select text to change only that part)'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', name); go.title = name;
+  const foot = el('div', 'cv-foot'), ask = el('textarea'), go = el('button', 'send', stopping ? I.stop : I.up); ask.rows = 1; ask.placeholder = 'Ask Sleutel to change this…'; ask.setAttribute('aria-label', 'Change request'); go.setAttribute('aria-label', name); go.title = name;
   ask.dataset.chat = id;
   const send = () => { const q = ask.value.trim(); if (q) canvasAsk(q, ask); };
   ask.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy.has(id)) send(); } });
   go.addEventListener('click', () => { const j = busy.get(id); if (j) j.stop.abort(); else send(); }); foot.append(ask, go);
   const note = el('div', 'cv-note'); note.id = 'cvNote';
-  note.textContent = 'Changes are saved as versions. The chat knows what is in the canvas.' + (cv.kind === 'code' ? ' Tab indents; press Esc, then Tab, to move on.' : '');
+  note.textContent = 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.' + (cv.kind === 'code' ? ' Tab indents; press Esc, then Tab, to move on.' : '');
   box.append(head, body, foot, note);
   const pre = job && body.querySelector('.cv-live pre'); if (pre) fillLive(pre, job);
   keep();

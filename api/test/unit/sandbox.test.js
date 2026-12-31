@@ -11,7 +11,7 @@ const settled = () => new Promise(r => setImmediate(r));
 // answer: what the runner gives: { status, type, body }, or an Error (it cannot be reached). status: what it gives to
 // /status in particular, in the same form; left out, /status gets answer too.
 // An answer can also come in pieces: chunks (texts, or an Error where the runner breaks off), and length, its
-// content-length. The body is read either whole (arrayBuffer, counted in s.wholeReads) or piece by piece (body), and a
+// content-length, and encoding, its content-encoding (fetch hands on such a body decoded, so the chunks are as decoded). The body is read either whole (arrayBuffer, counted in s.wholeReads) or piece by piece (body), and a
 // request the caller gave up on breaks off there, as a real one does.
 function setup({ answer = { status: 200, type: 'application/json', body: '{"exit":0}' }, status = null, runnerUrl = 'http://runner:8790', runnerToken = 'secret' } = {}) {
   const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, status, hold: null, wholeReads: 0 };
@@ -21,7 +21,8 @@ function setup({ answer = { status: 200, type: 'application/json', body: '{"exit
     const a = s.status && url.endsWith('/status') ? s.status : s.answer;
     if (a instanceof Error) throw a;
     const chunks = a.chunks || [a.body];
-    return { status: a.status, headers: { get: name => (name === 'content-type' ? a.type || null : name === 'content-length' ? a.length || null : null) },
+    const head = { 'content-type': a.type, 'content-length': a.length, 'content-encoding': a.encoding };
+    return { status: a.status, headers: { get: name => head[name] || null },
       arrayBuffer: async () => { s.wholeReads++; const broke = chunks.find(c => c instanceof Error); if (broke) throw broke; return new TextEncoder().encode(chunks.join('')).buffer; },
       body: (async function* () {
         for (const c of chunks) {
@@ -285,6 +286,17 @@ test('a file the runner gives no type is something to save of no known type, and
   const { post } = setup({ answer: { status: 200, chunks: ['%PDF', '-1.7'] } });
   const r = await post('file', { box: 'box-1', path: '/work/a.pdf' });
   assert.deepEqual([r.res.status, r.res.headers, r.res.text], [200, { 'content-type': 'application/octet-stream', ...FILE_HEAD }, '%PDF-1.7']);
+});
+
+// A runner (or a proxy before it) that compresses the file: fetch hands the body on decoded, longer than the length the
+// runner gave, so that length would not be true of what goes to the caller, and the caller would take the answer as
+// broken. The file goes without a length then, whole.
+test('a file the runner sends compressed goes on decoded and whole, without the length of the compressed body', async () => {
+  for (const encoding of ['gzip', 'br', 'deflate']) {
+    const { post } = setup({ answer: { status: 200, type: 'application/octet-stream', length: '4', encoding, chunks: ['a whole file, ', 'decoded'] } });
+    const r = await post('file', { box: 'box-1', path: '/work/big.bin' });
+    assert.deepEqual([r.res.status, r.res.headers, r.res.text, r.res.writableEnded], [200, { 'content-type': 'application/octet-stream', ...FILE_HEAD }, 'a whole file, decoded', true], encoding);
+  }
 });
 
 test('a file the runner breaks off in the middle breaks off the answer too, never ending it as a whole file', async () => {

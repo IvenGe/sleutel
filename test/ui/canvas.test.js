@@ -46,11 +46,11 @@ const canvasOf = (id, u = ui) => S(id => {
 // A canvas "Notes on trees" with three versions in this chat, the last two made by Sleutel, open.
 const TREES = ['Trees grow slowly.', 'Trees grow slowly and live long.', 'Trees grow slowly, live long and give shade.'];
 const NOTES = ['Start', 'Say how long they live', 'Add the shade'];
-const trees = (id, open = true) => S(([id, texts, notes, open]) => {
+const trees = (id, open = true, u = ui) => S(([id, texts, notes, open]) => {
   const sl = window.__sl, c = sl.app.chats.find(x => x.id === id), versions = texts.map((text, i) => ({ text, at: Date.now(), note: notes[i] }));
   c.canvas = { title: 'Notes on trees', kind: 'doc', lang: '', file: '', open, vi: 2, versions };
   sl.saveChats(); sl.renderAll();
-}, [id, TREES, NOTES, open]);
+}, [id, TREES, NOTES, open], u);
 // The text of the canvas in its box, to type in (a document opens to be read).
 const editMode = async () => {
   if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
@@ -214,7 +214,7 @@ test('in a code canvas Tab indents, and the keyboard can always leave the text',
   await page.click('#canvas [aria-label="Close the canvas"]');
   await chat('say: Some words.'); await lastReply().getByRole('button', { name: 'Open in canvas' }).click(); await editMode();
   assert.equal(await page.getAttribute('#cvText', 'aria-describedby'), null);
-  assert.equal(await page.textContent('#canvas .cv-note'), 'Changes are saved as versions. The chat knows what is in the canvas.');
+  assert.equal(await page.textContent('#canvas .cv-note'), 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.');
   await page.click('#canvas [aria-label="Close the canvas"]');
 });
 
@@ -512,6 +512,115 @@ test('the canvas on a phone has its title on a line of its own and its tools as 
   const names = ['Previous version', 'Next version', 'Preview', 'Copy', 'Download', 'Close the canvas'];
   assert.deepEqual(head, { below: true, icons: true, names, tips: names });
   await p.click('#canvas [aria-label="Close the canvas"]');
+});
+
+// The change request under the canvas: its placeholder fits in its field on a 360 px phone (how to change only a part is
+// said in the note under it), and the note reads the new sentence.
+test('on a narrow phone the placeholder of the change request fits in its field, and the note says how to change a part', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const id = await chat('say: A short answer for a phone.', touch);
+    await trees(id, true, touch);
+    await p.waitForSelector('#canvas .cv-foot textarea');
+    const fit = await p.evaluate(() => {
+      const t = document.querySelector('#canvas .cv-foot textarea'), cs = getComputedStyle(t), c = document.createElement('canvas').getContext('2d');
+      c.font = `${cs.fontSize} ${cs.fontFamily}`;
+      return { placeholder: t.placeholder, need: Math.ceil(c.measureText(t.placeholder).width), room: Math.floor(t.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) };
+    });
+    assert.ok(fit.need <= fit.room, `the placeholder needs ${fit.need}px in a field of ${fit.room}px: ${fit.placeholder}`);
+    assert.equal(fit.placeholder, 'Ask Sleutel to change this…');
+    assert.equal(await p.textContent('#canvas .cv-note'), 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.');
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
+// The field of the change request and the box in which a question is edited show where the focus is, as the other
+// fields do: their edge (or the edge of the box around them) changes when they get it.
+test('the change request of the canvas and the edit box of a question show when they have the focus', async () => {
+  const id = await chat('say: Words to edit.');
+  await trees(id, true);
+  const look = sel => page.evaluate(s => { const t = document.querySelector(s); const f = e => { const c = getComputedStyle(e); return [c.outlineStyle, c.outlineWidth, c.boxShadow, c.borderTopColor].join('|'); };
+    return [f(t), f(t.parentElement)].join(' / '); }, sel);
+  const ask = '#canvas .cv-foot textarea';
+  await page.waitForSelector(ask);
+  const askBefore = await look(ask);
+  await page.keyboard.press('Shift'); await page.focus(ask);
+  assert.equal(await page.evaluate(s => document.activeElement === document.querySelector(s), ask), true);
+  const askAfter = await look(ask);
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  await page.hover('#thread .msg-user');
+  await page.locator('#thread .msg-user').last().getByRole('button', { name: 'Edit message' }).click();
+  const box = '#thread .edit-box textarea';
+  await page.waitForSelector(box);
+  await page.evaluate(s => document.querySelector(s).blur(), box);
+  const boxBefore = await look(box);
+  await page.keyboard.press('Shift'); await page.focus(box);
+  const boxAfter = await look(box);
+  await page.locator('#thread .edit-box').getByRole('button', { name: 'Cancel' }).click();
+  assert.deepEqual({ ask: askAfter !== askBefore, box: boxAfter !== boxBefore }, { ask: true, box: true }, JSON.stringify({ askBefore, askAfter, boxBefore, boxAfter }));
+});
+
+// A long change request: its field grows with what is typed, up to 30% of the height of the screen, so that it can be read
+// back, with the send button and the note under it in view; empty it is one row as before. A word too long for the row
+// (an address) wraps in the field and never pushes the send button off the screen. On a phone and on a computer.
+test('the field of the change request grows with a long request, up to a third of the screen, and the send button stays in view', async () => {
+  const LONG = 'Please rewrite every paragraph so that it reads more plainly, keep the headings, and add a short summary at the top. '.repeat(8);
+  for (const [name, view] of [['phone', { viewport: { width: 320, height: 640 }, context: { hasTouch: true, isMobile: true } }], ['computer', { viewport: { width: 1280, height: 800 } }]]) {
+    const u = await open(app, view), p = u.page;
+    try {
+      const id = await chat('say: A short answer.', u);
+      await trees(id, true, u);
+      const ask = '#canvas .cv-foot textarea';
+      await p.waitForSelector(ask);
+      const look = () => p.evaluate(s => {
+        const t = document.querySelector(s), r = t.getBoundingClientRect(), send = document.querySelector('#canvas .cv-foot .send').getBoundingClientRect(), note = document.getElementById('cvNote').getBoundingClientRect();
+        return { h: Math.round(r.height), w: Math.round(r.width), scrolls: t.scrollHeight > t.clientHeight + 1, max: Math.round(innerHeight * 0.3),
+          sendInView: send.top >= 0 && send.bottom <= innerHeight && send.left >= 0 && send.right <= innerWidth, noteInView: note.bottom <= innerHeight + 1 };
+      }, ask);
+      const empty = await look();
+      assert.ok(empty.h >= 40 && empty.h <= 42 && !empty.scrolls, `${name}, empty: ${JSON.stringify(empty)}`);
+      await p.fill(ask, LONG);
+      const long = await look();
+      assert.ok(long.h > 120 && long.h <= long.max + 1, `${name}, long: ${JSON.stringify(long)}`);
+      assert.deepEqual([long.w, long.sendInView, long.noteInView], [empty.w, true, true], `${name}, long: ${JSON.stringify(long)}`);
+      await p.fill(ask, 'Link to https://example.test/' + 'a-very-long-path-without-a-break-'.repeat(12) + 'end');
+      const word = await look();
+      assert.deepEqual([word.w, word.sendInView], [empty.w, true], `${name}, one long word: ${JSON.stringify(word)}`);
+      await p.fill(ask, '');
+      assert.equal((await look()).h, empty.h, `${name}: empty again, one row again`);
+      assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await u.close(); }
+  }
+});
+
+// In forced colours (Windows High Contrast) a shadow is not drawn and the browser paints the edges itself, so the field of
+// the change request and the edit box of a question show the focus with an outline of the system's Highlight colour,
+// as the find bar does.
+test('in forced colours the change request of the canvas and the edit box of a question show when they have the focus', async () => {
+  const outline = sel => page.evaluate(s => { const c = getComputedStyle(document.querySelector(s)); return `${c.outlineStyle} ${c.outlineWidth}`; }, sel);
+  await page.emulateMedia({ forcedColors: 'active' });
+  try {
+    const id = await chat('say: Words to edit in forced colours.');
+    await trees(id, true);
+    const ask = '#canvas .cv-foot textarea';
+    await page.waitForSelector(ask);
+    const askBefore = await outline(ask);
+    await page.keyboard.press('Shift'); await page.focus(ask);
+    const askAfter = await outline(ask);
+    await page.click('#canvas [aria-label="Close the canvas"]');
+    await page.hover('#thread .msg-user');
+    await page.locator('#thread .msg-user').last().getByRole('button', { name: 'Edit message' }).click();
+    const box = '#thread .edit-box textarea';
+    await page.waitForSelector(box);
+    await page.evaluate(s => document.querySelector(s).blur(), box);
+    const boxBefore = await outline('#thread .edit-box');
+    await page.keyboard.press('Shift'); await page.focus(box);
+    const boxAfter = await outline('#thread .edit-box');
+    await page.locator('#thread .edit-box').getByRole('button', { name: 'Cancel' }).click();
+    // Without the focus no outline is drawn (its width does not count then).
+    const style = o => o.split(' ')[0];
+    assert.deepEqual({ askBefore: style(askBefore), askAfter, boxBefore: style(boxBefore), boxAfter }, { askBefore: 'none', askAfter: 'solid 2px', boxBefore: 'none', boxAfter: 'solid 2px' });
+  } finally { await page.emulateMedia({ forcedColors: 'none' }); }
 });
 
 test('the page logged no errors', () => {
