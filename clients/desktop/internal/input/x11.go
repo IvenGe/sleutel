@@ -50,7 +50,8 @@ type X11 struct {
 	held    sync.Mutex // keys and buttons held, for Release
 	keys    map[xproto.Keycode]bool
 	buttons map[Button]bool
-	capsOff xproto.Keycode // the Caps Lock key, while a type step has turned the person's Caps Lock off (0: none has)
+	capsOff bool           // a type step turned the person's Caps Lock off, and it is not back on yet
+	capsKey xproto.Keycode // the key it turned it off with, where the server has no XKB (0: with XKB, no key)
 }
 
 // OpenX11 connects to the X server of DISPLAY and its XTEST extension.
@@ -378,20 +379,26 @@ const symCapsLock uint32 = 0xffe5
 
 // clearCapsLock turns the person's Caps Lock off for the text a type step types, as xdotool's --clearmodifiers does:
 // with it on, an app turns the case of every letter it gets, also of a letter on a key put on the map for the moment
-// and of letters past Latin-1, which Shift the other way round does not put right. It presses and lets go of the Caps
-// Lock key of the map (code; 0 where the map has none) while the server is held for the first key, and says whether
-// Caps Lock is on still (the map has no such key, or the key did not turn it).
+// and of letters past Latin-1, which Shift the other way round does not put right. It does so while the server is held
+// for the first key. Where the server has XKB it unlocks Caps Lock without a key (lockCaps): a Caps Lock key that the
+// person's map gives another meaning first (one that switches the layout, grp:caps_toggle, has Caps_Lock only with
+// Shift) would do that instead. Else it presses and lets go of the Caps Lock key of the map (code; 0 where the map has
+// none). It says whether Caps Lock is on still (no XKB and no such key, or the key did not turn it).
 func (x *X11) clearCapsLock(code xproto.Keycode) bool {
 	if !x.capsLock() {
 		return false
 	}
-	if code == 0 {
+	switch {
+	case x.lockCaps(false):
+		code = 0
+	case code == 0:
 		return true
+	default:
+		x.key(code, true)
+		x.key(code, false)
 	}
-	x.key(code, true)
-	x.key(code, false)
 	x.held.Lock()
-	x.capsOff = code
+	x.capsOff, x.capsKey = true, code
 	x.held.Unlock()
 	return x.capsLock()
 }
@@ -404,10 +411,10 @@ func (x *X11) clearCapsLock(code xproto.Keycode) bool {
 // held, and the key is pressed only while Caps Lock is off, so that it is never turned twice.
 func (x *X11) restoreCapsLock() {
 	x.held.Lock()
-	code := x.capsOff
-	x.capsOff = 0
+	off, code := x.capsOff, x.capsKey
+	x.capsOff, x.capsKey = false, 0
 	x.held.Unlock()
-	if code == 0 {
+	if !off {
 		return
 	}
 	if x.lockCaps(true) {

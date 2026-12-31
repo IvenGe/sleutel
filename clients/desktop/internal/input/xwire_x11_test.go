@@ -422,3 +422,70 @@ func TestWithCapsLockOnAWindowThatTakesTheKeyboardInTheMiddleOfATextGetsNoKey(t 
 		t.Errorf("keys still held: %v", held)
 	}
 }
+
+// groupNow is the XKB group the core keyboard is in (XkbGetState, byte 12 of the reply): the layout the person's
+// layout indicator shows, 0 for the first.
+func groupNow(t *testing.T, x *testwin.X) int {
+	t.Helper()
+	q, err := xproto.QueryExtension(x.C, uint16(len("XKEYBOARD")), "XKEYBOARD").Reply()
+	if err != nil || !q.Present {
+		t.Skip("no XKEYBOARD")
+	}
+	ck := x.C.NewCookie(true, true)
+	x.C.NewRequest([]byte{q.MajorOpcode, 4, 2, 0, 0x00, 0x01, 0, 0}, ck)
+	r, err := ck.Reply()
+	if err != nil || len(r) < 13 {
+		t.Fatalf("XkbGetState: %v", err)
+	}
+	return int(r[12] & 3)
+}
+
+// Many people who write in two scripts have the Caps Lock key switch the layout and Shift with it turn Caps Lock on
+// (setxkbmap -option grp:caps_toggle: the key's first keysym is ISO_Next_Group, Caps_Lock its second). With Caps Lock
+// on there, a type step types the text as asked and leaves the layout and Caps Lock as the person left them.
+func TestWithCapsLockOnAndTheCapsLockKeySwitchingTheLayoutTheTextAndTheLayoutStayAsAsked(t *testing.T) {
+	if _, err := exec.LookPath("setxkbmap"); err != nil {
+		t.Skip("no setxkbmap")
+	}
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	if out, err := exec.Command("setxkbmap", "-layout", "us,ru", "-option", "grp:caps_toggle").CombinedOutput(); err != nil {
+		t.Fatalf("setxkbmap: %v %s", err, out)
+	}
+	time.Sleep(200 * time.Millisecond)
+	xtest.Init(x.C)
+	key := func(code byte, down bool) {
+		typ := byte(xproto.KeyRelease)
+		if down {
+			typ = xproto.KeyPress
+		}
+		xtest.FakeInput(x.C, typ, code, 0, x.Screen.Root, 0, 0, 0)
+	}
+	key(50, true) // Shift+Caps Lock (Shift_L, 66): Caps Lock on, the layout stays us
+	key(66, true)
+	key(66, false)
+	key(50, false)
+	x.Sync()
+	time.Sleep(100 * time.Millisecond)
+	if !capsLockOn(t, x) || groupNow(t, x) != 0 {
+		t.Fatalf("set-up: Caps Lock on %v, layout %d", capsLockOn(t, x), groupNow(t, x)+1)
+	}
+	typedAs(t, x, evs, 100*time.Millisecond)
+	for _, text := range []string{"hello", "Привет мир"} {
+		got := make(chan string, 1)
+		go func() { got <- typedAs(t, x, evs, 600*time.Millisecond) }()
+		if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+			t.Fatal(err)
+		}
+		if g := <-got; g != text {
+			t.Errorf("Caps Lock on, its key switching the layout: asked %q, the app got %q", text, g)
+		}
+		if g := groupNow(t, x); g != 0 {
+			t.Errorf("the person was in layout 1 (us); after typing %q the keyboard is in layout %d", text, g+1)
+		}
+		if !capsLockOn(t, x) {
+			t.Errorf("Caps Lock is off after typing %q; the person left it on", text)
+		}
+	}
+}

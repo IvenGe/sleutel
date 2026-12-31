@@ -90,7 +90,8 @@ ask through XWayland. The desktop's own portals come in a later version.
   screen was turned Off); the log says what happened here either way (`Stopped at action 1 of 2: Sleutel was paused on
   this computer`). The client sends the events through XTEST, as any program can on X11, in the layout you are in (the
   second of two, too) and with Caps Lock as you left it (turned off while Sleutel types a text, as
-  `xdotool --clearmodifiers` does, and back on after, also when the batch is stopped); a character the keyboard map
+  `xdotool --clearmodifiers` does, and back on after, also when the batch is stopped; through the X server's keyboard
+  extension, with no key, so a Caps Lock key that switches your layout switches nothing); a character the keyboard map
   lacks is put on a free key for the moment and taken off again, a text in another script in parts. The log says
   `Click at 412, 300 in Firefox; type 11 characters into Firefox · typed: hello world` (the typed text left out when
   you choose that).
@@ -290,7 +291,8 @@ events (`internal/testx`), is the person, and XTEST input of another program is 
 meanwhile is tested too: 5,100 changes of the keyboard map (which the server tells every connection of), the root
 window as the keyboard's focus, a screen that changes its size (RandR), an overlay that takes no click, a blanked app
 that moves while the screen is read, a window that comes to the front over the frame, a terminal that takes the
-keyboard in the middle of a text, Caps Lock, a second layout (setxkbmap us,de), a sentence in a script the map lacks,
+keyboard in the middle of a text, Caps Lock (also with its key switching the layout, grp:caps_toggle), a second layout
+(setxkbmap us,de), a sentence in a script the map lacks,
 and an X server that goes away. The lock is tested with a pretend
 logind and a pretend screen saver on dbus-daemons of the tests' own (`internal/testbus`), in a plain `go test` too. A
 plain `go test ./...` leaves the tests of the tag `x11test` out.
