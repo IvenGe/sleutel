@@ -15,7 +15,7 @@ import { heldStep, maskCount, maskOn, maskState, maskText, NO_NAMES, readForName
 import { bytesToB64, fileSig, runFiles } from '../features/python.js';
 import { notifyWaiting } from '../features/notify.js';
 import { carriesOut, envKey, factsOf, kindOf, offerOf, pinOf, reachesMore, screenOf, seenBefore, UNNAMED, usedIn } from '../core/computers.js';
-import { PROVIDERS } from '../core/providers.js';
+import { goesTo, PROVIDERS } from '../core/providers.js';
 import { allSecrets, chatComputers, cleanHost, envById, envName, envNet, envPkgs, envsChanged, hideSecrets, HOST_RULE, NET_TEXT, runEnv, secretNames } from './envs.js';
 import { namesFor, RUN_TOOL } from './hint.js';
 import { offerText, SCREEN_TOOLS } from '../paired/hint.js';
@@ -312,7 +312,7 @@ function skipWithNote(u, skip) {
     const text = 'noteDraft' in u ? String(u.noteDraft || '') : '';
     const what = !!text.trim() && !(S.vaultOpts && S.vaultOpts.warnSend === false) && secretIn(text);
     if (what && !await confirmDialog(what === 'key' ? 'Send a key?' : 'Send a saved password?',
-      `This note holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to the AI service with the skip.`, 'Send anyway', { danger: true })) {
+      `This note holds ${what === 'key' ? 'one of the keys Sleutel uses' : 'one of your saved passwords'}. It would go to ${goesTo(u.prov || S.provider)}, with the skip.`, 'Send anyway', { danger: true })) {
       if (u.noteField && u.noteField.isConnected) u.noteField.focus({ preventScroll: true });
       return;
     }
@@ -814,7 +814,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
     // other end of the reply take the mark away again.
     // In memory only, as the environment: whether what Run sends holds placeholders where the question shows real values,
     // and the computer Run all is for when the reply has several.
-    uiOf(st).placeholders = command !== asShown;
+    uiOf(st).placeholders = command !== asShown; uiOf(st).prov = prov;
     uiOf(st).allOn = offer.several ? named : '';
     uiOf(st).lasting = offerKeep === true && proposedPrefix(command) ? { prefix: proposedPrefix(command), envId: e ? e.id : '' } : null;
     st.ask = typeof offerKeep === 'string' ? offerKeep : why; uiOf(st).env = e || null;
@@ -1133,7 +1133,7 @@ async function onDevice(chat, prov, c, signal, queue, msg, at) {
   const risk = mode === 'risky' || crossing ? deviceRiskOf(command, shellOf(d)) : '';
   const why = crossing ? crossing.text + (risk ? `; it also ${risk}` : '') : mode === 'always' ? true : risk;
   if (why && (crossing || !allowed(msg, key))) {
-    Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id });
+    Object.assign(uiOf(st), { placeholders: false, allOn: offer.several ? named : '', device: d.id, prov });
     st.ask = why;
     const answer = await answerOf(chat, st, signal, queue);
     if (answer === 'all') allow(msg, key);

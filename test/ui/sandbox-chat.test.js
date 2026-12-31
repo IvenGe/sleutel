@@ -2496,6 +2496,39 @@ test('Skip and say why…: the plain Skip takes the note, a key in the note asks
   }
 });
 
+// The question about a key in the note of Skip and say why… names where the note would go in the words of the message
+// box's own question (chat/send.js): the service that answers this reply, or your local model.
+test('Skip and say why…: a key in the note names where it would go, the service or your local model', { skip }, async () => {
+  const KEY = ['sk', 'test', 'openai', 'where', 'zq78'].join('-');
+  await ui.sl(async k => { const sl = window.__sl; sl.S.sandbox.on = true; sl.S.sandbox.approve = 'always'; sl.S.keys.openai = k; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); }, KEY);
+  const field = () => question().getByRole('textbox', { name: 'Why you skip this command, or what to do instead', exact: true });
+  const asked = async () => {
+    await say(tell({ tools: [run('npm install')] }));
+    await question().waitFor();
+    await button('Skip and say why…', question()).click();
+    await field().fill(`log in with ${KEY} instead`);
+    await field().press('Enter');
+    await page.waitForSelector('#confirm[open]', { timeout: 5000 });
+    const text = await page.locator('#cfText').innerText();
+    await page.click('#cfNo');
+    await page.waitForFunction(() => !document.getElementById('confirm').open, null, { polling: 50 });
+    await field().fill('');
+    await field().press('Enter');
+    await ended();
+    return text;
+  };
+  try {
+    await ui.sl(() => document.getElementById('newChat').click());
+    await ui.use('local', 'local-test-model');
+    assert.equal(await asked(), 'This note holds one of the keys Sleutel uses. It would go to your local model, the model server you set up, with the skip.');
+    await ui.use('anthropic', 'claude-sonnet-5');
+    assert.equal(await asked(), 'This note holds one of the keys Sleutel uses. It would go to Anthropic, an AI service, with the skip.');
+  } finally {
+    await ui.use('anthropic', 'claude-sonnet-5');
+    await ui.sl(() => { const S = window.__sl.S; delete S.keys.openai; S.sandbox.approve = 'never'; window.__sl.saveSettings(); });
+  }
+});
+
 // The focus follows the questions of a reply: after Allow and run (Always allow…) it goes to the message box, as after
 // Run, and the next question of the same reply takes it back from there, so a keyboard user is at that question. Once
 // the last one is answered, the focus is in the message box.
