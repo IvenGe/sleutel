@@ -413,14 +413,15 @@ const SETTINGS_KEYS = {
   saveLocal: 'features/save-tokens.js', saveTokens: 'features/save-tokens.js', saveWeb: 'features/web.js', saved: 'features/save-tokens.js',
   services: 'features/services.js', sideClosed: 'ui/sidebar.js: the sidebar of this device', skills: 'features/skills.js', spend: 'features/costs.js',
   system: 'ui/settings.js', theme: 'ui/theme.js', tierModels: 'core/settings.js', vaultOpts: 'features/vault.js', voice: 'features/voice.js',
-  webSearch: 'features/web.js',
+  webSearch: 'features/web.js', toolsetOk: 'chat/send.js: the Claude models this browser saw refuse the computer toolset',
+  pairedTold: 'sandbox/tool.js: the paired devices this browser said once what is kept of their use',
 };
 // The keys sync itself adds (SYNC-DESIGN 5.3, 5.10): the automatic model of this device, the asides, the removals, the
 // sealed secrets that travel with the settings while encryption is on, and the addresses this device took from the
 // readable settings without the passphrase vouching for them (_unconfirmed, step L3b: no key goes to them until the person
 // confirms them).
 const SYNC_KEYS = { _auto: 'device', asides: 'asides', _gone: 'gone', vault: 'lock', _unconfirmed: 'device' };
-const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto', '_unconfirmed'];
+const DEVICE = ['sideClosed', 'imageModels', 'effortOk', '_auto', '_unconfirmed', 'toolsetOk', 'pairedTold'];
 
 test('SETTINGS_SCHEMA: every S.<key> used in the code has a kind', async () => {
   const r = await rules();

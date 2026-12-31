@@ -678,9 +678,12 @@ test('of the caller\'s betas only the one the page uses goes on to Anthropic: ot
     ['/api/anthropic/v1/messages', 'advisor-tool-2026-03-01,server-side-fallback-2026-07-01'],
     ['/api/anthropic/v1/messages/count_tokens', 'mcp-client-2025-11-20, compact-2026-01-12'],
     ['/api/anthropic/v1/messages', 'mcp-client-2025-11-20'],
+    ['/api/anthropic/v1/messages', 'mcp-client-2025-11-20,context-management-2025-06-27'],
+    ['/api/anthropic/v1/messages', 'compact-2026-01-12,context-management-2025-06-27'],
   ];
   for (const [path, beta] of asked) assert.equal((await ask(s, 'POST', path, { headers: { ...PAGE, 'anthropic-beta': beta }, body: '{"model":"claude-opus-5-5"}' })).status, 200);
-  assert.deepEqual(up.seen.map(x => x.headers['anthropic-beta']), ['mcp-client-2025-11-20', undefined, undefined, 'mcp-client-2025-11-20', 'mcp-client-2025-11-20']);
+  assert.deepEqual(up.seen.map(x => x.headers['anthropic-beta']), ['mcp-client-2025-11-20', undefined, undefined, 'mcp-client-2025-11-20', 'mcp-client-2025-11-20',
+    'mcp-client-2025-11-20,context-management-2025-06-27', 'context-management-2025-06-27']);
   assert.ok(up.seen.every(x => x.headers['x-api-key'] === KEY && x.ended), 'each still went, whole, with the key of the site');
 });
 

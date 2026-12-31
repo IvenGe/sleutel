@@ -57,6 +57,9 @@ const ENTRIES = {
     if (out.timedOut) e.timedOut = true;
     if (out.left) e.left = out.left;
     if (r.image && Number.isSafeInteger(r.image.w) && typeof r.image.data === 'string') { e.px = [r.image.w, r.image.h]; e.kb = Math.round(r.image.data.length * 3 / 4 / 1024); }
+    // A batch's screenshots and closer looks: how many, the size of the last, and their bytes together.
+    const pics = Array.isArray(r.steps) ? r.steps.filter(x => x && x.image && Number.isSafeInteger(x.image.w) && Number.isSafeInteger(x.image.h) && typeof x.image.data === 'string') : [];
+    if (pics.length) { const last = pics[pics.length - 1].image; e.shots = pics.length; e.px = [last.w, last.h]; e.kb = Math.round(pics.reduce((n, x) => n + x.image.data.length * 3 / 4, 0) / 1024); }
     return e;
   },
 };

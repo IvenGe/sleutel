@@ -16,10 +16,12 @@
 const UPSTREAM = 'https://api.anthropic.com/v1';
 // The caller's headers that go on. Its cookies, the token of Cloudflare Access and a key of its own stay here.
 const ASKED = ['content-type', 'anthropic-version', 'anthropic-beta'];
-// The betas that go on: the one the page uses (chat/formats/anthropic.js, for connectors). Others make attempts that the
-// usage of the answer leaves out or bills at another model's price (compaction, server-side fallbacks, the advisor
-// tool), so that what the meter counts would be a part of what the site's key paid.
-const BETAS = new Set(['mcp-client-2025-11-20']);
+// The betas that go on: the ones the page uses (chat/formats/anthropic.js: connectors, and the clearing of old tool
+// results in a reply that uses the screen of a paired device, which only makes the input smaller and is billed as the
+// usage says). Others make attempts that the usage of the answer leaves out or bills at another model's price
+// (compaction, server-side fallbacks, the advisor tool), so that what the meter counts would be a part of what the
+// site's key paid.
+const BETAS = new Set(['mcp-client-2025-11-20', 'context-management-2025-06-27']);
 const betasOf = v => String(v).split(',').map(b => b.trim()).filter(b => BETAS.has(b)).join(',');
 // Anthropic's headers that come back: what a caller needs to read the answer and to know when to try again.
 const ANSWERED = ['content-type', 'retry-after', 'request-id'];

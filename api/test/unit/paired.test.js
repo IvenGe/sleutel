@@ -620,6 +620,11 @@ test('the activity log has a line per job with the length of typed text, never t
   assert.deepEqual(typed, { t: t0, what: 'paired', dev: d.id, name: 'Laptop', chat: 'chat-1', do: 'batch', acts: ['left_click', 'type', 'key', 'type'], typed: 13, status: 'denied' });
   const shot = await run({ do: 'screenshot', fit: { edge: 1456 } }, {}, { status: 'done', decision: 'chat', image: { type: 'image/jpeg', data: 'A'.repeat(4096), w: 1456, h: 819 } });
   assert.deepEqual([shot.do, shot.px, shot.kb, shot.decision], ['screenshot', [1456, 819], 3, 'chat']);
+  // A batch's screenshots and closer looks: how many, the size of the last, their bytes together.
+  const pic = (w, h) => ({ type: 'image/png', data: 'A'.repeat(4096), w, h });
+  const looks = await run({ do: 'batch', space: [1456, 819], steps: [{ do: 'screenshot' }, { do: 'zoom', region: [0, 0, 10, 10] }] }, {},
+    { status: 'done', decision: 'standing', steps: [{ status: 'done', image: pic(1456, 819) }, { status: 'done', image: pic(800, 600) }] });
+  assert.deepEqual([looks.acts, looks.shots, looks.px, looks.kb, looks.typed], [['screenshot', 'zoom'], 2, [800, 600], 6, undefined]);
   s.settings.set(ann, { lock: { v: 1 } });
   assert.equal((await run({ do: 'run', command: 'cat notes.txt' })).cmd, undefined, 'with encryption on, no command');
   s.settings.delete(ann);

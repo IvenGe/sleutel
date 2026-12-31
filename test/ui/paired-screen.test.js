@@ -742,7 +742,7 @@ test('a closer look keeps its size on its step: after a reload it says the pictu
 
 // Owner decision g: Retry under a reply that did something on a computer says it does it again. A click, typing and
 // keys on a paired device are done again by a retry, under a standing grant without a question.
-test('Retry under a reply that clicked and typed on a device says that they run again', { todo: 'needs the line for the merge in web/app/ui/message-parts.js (ranCommand), which this run may not change' }, async () => {
+test('Retry under a reply that clicked and typed on a device says that they run again', async () => {
   await ui.use('anthropic', 'claude-sonnet-5');
   await newChat([laptop.id]);
   rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'hello' })] }, { text: 'Typed.' }]);

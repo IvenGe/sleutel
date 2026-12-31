@@ -148,7 +148,12 @@ export const branchFrom = ({ chat, i, text }) => text
 // any computer or paired device, the title and the name for a screen reader say so. A command ran when its step came
 // back with what it printed, or was stopped while it ran (it may have run in part); one that was skipped, refused or
 // never reached its computer did not, nor did a setup that failed before it.
-const ranCommand = st => !!st && st.t === 'cmd' && ((typeof st.output === 'string' && !st.error) || !!st.stopped);
+// A step on the screen of a paired device that clicked, typed or pressed keys there did something too (design
+// device-control 1.7): Retry asks the device for it again, under a standing grant without a question. One that only
+// looked (a screenshot, a closer look, where the pointer is, a wait) changed nothing there.
+const INPUT_ACTS = ['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'mouse_move', 'scroll', 'type', 'key'];
+const ranCommand = st => !!st && ((st.t === 'cmd' && ((typeof st.output === 'string' && !st.error) || !!st.stopped))
+  || (st.t === 'screen' && INPUT_ACTS.includes(st.act) && ((!!st.done && !st.error && !st.skipped) || !!st.stopped)));
 const RETRY_AGAIN = 'Retry: write this reply again from the start; its commands run again';
 export const retryReply = ({ chat, m, isLast }) => isLast && actButton({ icon: I.retry, text: 'Retry', run: () => retry(chat),
   ...((m.steps || []).some(ranCommand) ? { title: RETRY_AGAIN, label: RETRY_AGAIN } : {}) });
