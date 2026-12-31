@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"sleutel/client/internal/show"
+	"sleutel/client/internal/ui"
 )
 
 func theFontsOf(t *testing.T) *fonts {
@@ -94,5 +95,24 @@ func TestTheButtonsStandInOrderAndTheDefaultIsDrawnHeavy(t *testing.T) {
 	// Before the first second the buttons are drawn grey: they take nothing yet.
 	if f.draw(d, keyFocus{focus: 2}, -1, 0, 60, false).img.Pix == nil {
 		t.Fatal()
+	}
+}
+
+// A question with no text of the AI's (a screenshot) shows no box: an empty box would look like a command that is not
+// there.
+func TestAQuestionWithoutTextShowsNoBox(t *testing.T) {
+	q := ui.Question{Title: "Sleutel asks to see your screen", Lines: []string{"For the chat “Plan the trip”. A screenshot of the whole screen goes to Anthropic."},
+		Buttons: []string{"Allow once", "Allow this chat for 15 minutes", "Don't allow"}}
+	d := askDialog(q)
+	if d.Box != nil {
+		t.Fatalf("a box: %+v", d.Box)
+	}
+	lay := theFontsOf(t).draw(d, keyFocus{focus: 2}, -1, 0, -1, true)
+	if !lay.box.Empty() || len(lay.buttons) != 3 {
+		t.Errorf("box %v, %d buttons", lay.box, len(lay.buttons))
+	}
+	withBox := ui.Question{Title: "Sleutel asks to run a command", Box: show.Show("ls"), Buttons: q.Buttons}
+	if askDialog(withBox).Box == nil {
+		t.Error("a command's question lost its box")
 	}
 }

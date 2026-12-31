@@ -246,6 +246,9 @@ type KindView struct {
 	Scope string `json:"scope"` // in the words of the Terms page
 	Can   bool   `json:"can"`   // whether this client can do it yet
 	Max   int64  `json:"max"`   // the longest standing grant, ms
+	// Standing says whether Allow without asking is offered for the kind here; Note says why not, when it is not.
+	Standing bool   `json:"standing"`
+	Note     string `json:"note,omitempty"`
 }
 
 // Paired is the server the client is paired with.
@@ -281,7 +284,11 @@ func (s *Server) View() View {
 	}
 	for _, k := range terms.Kinds {
 		g := st.Terms.Terms.Of(k)
-		v.Kinds = append(v.Kinds, KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: k == terms.Commands, Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath()))})
+		kv := KindView{Kind: k, Name: terms.KindName(k), Scope: terms.ScopeText(k, g, v.Now), Can: s.A.Can(k), Max: terms.MaxOf(k, g, shell.Family(s.A.Runner.ShellPath())), Standing: s.A.Standing(k)}
+		if kv.Can && !kv.Standing {
+			kv.Note = agent.NoStandingText(k)
+		}
+		v.Kinds = append(v.Kinds, kv)
 	}
 	if s.A.Log != nil {
 		es, _ := s.A.Log.Read()

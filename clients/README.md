@@ -17,8 +17,9 @@ This folder holds:
 | `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
-**commands**. Seeing the screen and using the mouse and keyboard come later; the Terms page shows those kinds as Off
-and says this client cannot do them yet.
+**commands** and, on a desktop with an X server (Xfce, MATE, Cinnamon, an X11 KDE, any X11 session), **sees the
+screen**. Using the mouse and keyboard comes later; the Terms page shows that kind as Off and says this client cannot
+do it yet.
 
 ## What you see of the client
 
@@ -41,6 +42,16 @@ and says this client cannot do them yet.
   answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
   (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and
   where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.
+- **Seeing the screen** is its own kind in the terms, See the screen, Off until you turn it on. With **Ask every
+  time**, the client's own window asks before each screenshot: `Sleutel asks to see your screen`, for which chat, where
+  the picture goes (`A screenshot of the whole screen goes to Anthropic.`) and which apps stay black. A screenshot shows
+  the whole screen with the apps you blank (**Blank these apps**, by their app name) and every window of the client's
+  own painted black, its frame hidden for the moment, made 1456 pixels wide at most (1920×1080 gives 1456×819), as a
+  JPEG or a PNG of a few hundred kilobytes; nothing else is sent, and the log says `Screenshot 1456×819, 212 KB`. While
+  Sleutel takes it, a red frame of 4 pixels runs around the screen with `Sleutel is using this computer ·
+  Ctrl+Alt+Shift+Esc stops it` in the top right corner, and stays a moment after. Allow without asking is not offered
+  for the screen in this version: the client cannot yet tell whether the screen is locked. The client takes the picture
+  from the X server itself; it starts no program for it.
 - **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
 - **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
   menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once, and the browser gets it from a
@@ -208,6 +219,14 @@ server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...
 test hook (`go build -tags sleutel_testhooks`, which answers the client's questions from files of the test and can set
 its terms; never released), as an unprivileged user (uid 65534, with `setpriv`), under `xvfb-run`, against the API
 started from `api/`. It needs root for that, `setpriv`, `xvfb-run` and `git`, and skips without them.
+`test/client/linux-screen.test.js` does the same for screenshots, on an X server of 1920×1080 with test windows of its
+own (`tools/xtest window`).
+
+The tests of the screen against a real X server have the build tag `x11test` and run under xvfb-run: `xvfb-run -a -s
+'-screen 0 1920x1080x24' go test -tags x11test ./...`. They draw their own test windows through xgb
+(`internal/screen/testwin`); those that draw over the whole screen start an X server of their own (Xvfb, also at 16
+and 30 bits a pixel), so that they never cover the windows of another package's tests on the X server of xvfb-run.
+A plain `go test ./...` leaves them out.
 
 ## Making a release (the owner)
 

@@ -1,6 +1,10 @@
 package agent
 
-import "fmt"
+import (
+	"fmt"
+
+	"sleutel/client/internal/terms"
+)
 
 // The texts of the client (DESIGN device-control §1.3, §1.8, §1.11, §1.12, §2.8).
 const (
@@ -38,6 +42,14 @@ func PairQuestion(host string) (title, line string) {
 	return fmt.Sprintf("Pair this computer with %s?", host), "Sleutel there can then ask to use this computer. Everything stays off until you turn it on here."
 }
 
+// offWords say which kind is off, in the log line of a job refused for it.
+var offWords = map[string]string{
+	terms.Commands: "running commands is off",
+	terms.Screen:   "seeing the screen is off",
+	terms.Input:    "using the mouse and keyboard is off",
+	terms.Files:    "reading and writing files is off",
+}
+
 var reasonWords = map[string]string{
 	"off":       "running commands is off",
 	"paused":    "Sleutel is paused here",
@@ -54,4 +66,14 @@ const EscapedText = "A program that a Sleutel command started stopped the client
 // LeftText is said when a run of the client starts and finds programs that the commands of an earlier run left running.
 func LeftText(n int) string {
 	return fmt.Sprintf("Programs that Sleutel commands started before the client last ended still run (%d), so it started paused. End them in the tray, or resume it once they are done.", n)
+}
+
+// NoStandingText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard
+// (§1.9: not offered on X11 while the client cannot tell whether the screen is locked).
+func NoStandingText(kind string) string {
+	what := "see the screen"
+	if kind == terms.Input {
+		what = "use the mouse and keyboard"
+	}
+	return "Sleutel cannot tell here whether the screen is locked, so it does not " + what + " without asking."
 }

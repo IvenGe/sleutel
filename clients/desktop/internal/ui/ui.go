@@ -64,6 +64,9 @@ func (None) Show()                                      { fmt.Fprintln(os.Stderr
 // see as a mark, so that a terminal or a dialog program shows it as it is and runs no escape sequence of it.
 func Plain(s string) string { return show.Show(s).Text }
 
+// HasBox says whether the question shows a text of the AI's (a command, typed text); a screenshot's shows none.
+func (q Question) HasBox() bool { return q.Box.Text != "" || q.Box.Lines > 0 }
+
 // Text is the question as plain text, for a dialog program or a terminal: every line as the window shows it, the
 // command in a box with its line numbers, its size and the notes.
 func (q Question) Text() string {
@@ -71,6 +74,12 @@ func (q Question) Text() string {
 	b.WriteString(Plain(q.Title) + "\n")
 	for _, l := range q.Lines {
 		b.WriteString(Plain(l) + "\n")
+	}
+	if !q.HasBox() {
+		for _, n := range q.Notes {
+			b.WriteString("! " + Plain(n) + "\n")
+		}
+		return b.String()
 	}
 	lines := strings.Split(q.Box.Text, "\n")
 	b.WriteString("┌──\n")

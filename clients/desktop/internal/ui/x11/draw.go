@@ -189,10 +189,15 @@ type Dialog struct {
 	Footer  string
 }
 
-// askDialog is the window of a question: its last button, Don't allow, is the default.
+// askDialog is the window of a question: its last button, Don't allow, is the default. A question with no text of the
+// AI's (a screenshot) has no box.
 func askDialog(q ui.Question) Dialog {
-	box := q.Box
-	return Dialog{Title: q.Title, Lines: q.Lines, Box: &box, Notes: q.Notes, Buttons: q.Buttons, Default: len(q.Buttons) - 1, Footer: q.Footer}
+	d := Dialog{Title: q.Title, Lines: q.Lines, Notes: q.Notes, Buttons: q.Buttons, Default: len(q.Buttons) - 1, Footer: q.Footer}
+	if q.HasBox() {
+		box := q.Box
+		d.Box = &box
+	}
+	return d
 }
 
 // confirmDialog is a yes-or-no window: No (Cancel, Stay paused, Quit) is the default.

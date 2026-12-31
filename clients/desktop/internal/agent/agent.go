@@ -14,9 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"sleutel/client/internal/fit"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/proto"
 	"sleutel/client/internal/redact"
+	"sleutel/client/internal/screen"
 	"sleutel/client/internal/shell"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
@@ -46,6 +48,12 @@ type Runner interface {
 	Program(word string) (path string, changeable bool)
 }
 
+// A Frame is the frame of the screen (internal/ui/x11).
+type Frame interface {
+	Show() error
+	Hide()
+}
+
 // ErrNotChanged: the person did not confirm a widening.
 var ErrNotChanged = errors.New("Nothing was changed.")
 
@@ -61,6 +69,11 @@ type Agent struct {
 	Grants terms.Grants
 	// Apply puts the settings to work (the shell and the working folder of the runner) when they are read or changed.
 	Apply func(terms.Settings)
+	// Screen takes screenshots of this computer; nil where the client cannot see the screen (no X server).
+	Screen *screen.Shooter
+	// Frame is the red frame that shows while Sleutel acts on the screen; FrameLinger how long it stays after.
+	Frame       Frame
+	FrameLinger time.Duration
 
 	mu      sync.Mutex
 	st      store.State
@@ -74,7 +87,12 @@ type Agent struct {
 	active  map[string]context.CancelFunc
 	stopped map[string]bool
 	quit    bool
-	sent    map[string]kept // the results of the last 10 minutes, for a cancel of a job that is no longer here
+	sent    map[string]kept     // the results of the last 10 minutes, for a cancel of a job that is no longer here
+	shots   map[string]fit.Shot // the last screenshot of each chat, whose pixels the model's coordinates are in
+
+	frameMu    sync.Mutex
+	frameGen   int
+	frameTimer *time.Timer
 }
 
 // A result kept since it was made.
@@ -235,8 +253,13 @@ func (a *Agent) Report() any {
 	a.mu.Lock()
 	cloned := a.cloned
 	a.mu.Unlock()
-	return map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
+	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
 		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
+	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot (input comes later)
+		b := a.Screen.Src.Bounds()
+		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
+	}
+	return rep
 }
 
 func (a *Agent) shownDir() string { return a.shown(a.Runner.Dir()) }
@@ -371,6 +394,7 @@ func (a *Agent) stopEverything() int {
 	for _, c := range stop {
 		c()
 	}
+	a.frameOff()
 	a.Grants.EndAll()
 	return a.Runner.StopAll()
 }
@@ -499,14 +523,31 @@ func (a *Agent) send(ctx context.Context, r proto.Result) bool {
 	return !again
 }
 
+// kindOf is the kind of the terms a job is of (§2.2).
+func kindOf(j proto.Job) string {
+	switch j.Act.Do {
+	case "screenshot":
+		return terms.Screen
+	case "batch":
+		return terms.Input
+	case "files":
+		return terms.Files
+	}
+	return terms.Commands
+}
+
 func (a *Agent) entry(j proto.Job) logbook.Entry {
-	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: terms.Commands, Act: j.Act.Do, What: j.Act.Command}
+	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: kindOf(j), Act: j.Act.Do, What: j.Act.Command}
 }
 
 func (a *Agent) refuse(ctx context.Context, j proto.Job, reason string) {
 	a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: reason})
 	e := a.entry(j)
-	e.Decision = "Not allowed: " + reasonWords[reason]
+	words := reasonWords[reason]
+	if reason == "off" {
+		words = offWords[kindOf(j)]
+	}
+	e.Decision = "Not allowed: " + words
 	a.note(e)
 }
 
@@ -582,7 +623,11 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 			return
 		}
 	case "screenshot":
-		a.refuse(ctx, j, "no-screen")
+		if a.Screen == nil {
+			a.refuse(ctx, j, "no-screen")
+		} else {
+			a.screenshot(ctx, j)
+		}
 		return
 	case "batch":
 		a.refuse(ctx, j, "no-input")
@@ -603,22 +648,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	settings := a.State().Terms.Settings
 	if asked {
 		answer, stopped := a.ask(ctx, j, settings, planted)
-		e := a.entry(j)
-		switch {
-		case stopped:
-			a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
-			e.Decision = "Stopped in Sleutel"
-			a.note(e)
-			return
-		case answer == terms.Timeout:
-			a.post(ctx, proto.Result{Job: j.ID, Status: "timeout"})
-			e.Decision = "No answer"
-			a.note(e)
-			return
-		case !answer.Allows():
-			a.post(ctx, proto.Result{Job: j.ID, Status: "denied"})
-			e.Decision = "Asked: not allowed"
-			a.note(e)
+		if a.notAllowed(ctx, j, answer, stopped) {
 			return
 		}
 		via = string(answer)
@@ -634,7 +664,34 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	a.run(ctx, j, via, asked, settings)
 }
 
+// notAllowed posts and logs what a question came to when it lets nothing happen (stopped in Sleutel, no answer, Don't
+// allow), and says so.
+func (a *Agent) notAllowed(ctx context.Context, j proto.Job, answer terms.Answer, stopped bool) bool {
+	e := a.entry(j)
+	switch {
+	case stopped:
+		a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
+		e.Decision = "Stopped in Sleutel"
+	case answer == terms.Timeout:
+		a.post(ctx, proto.Result{Job: j.ID, Status: "timeout"})
+		e.Decision = "No answer"
+	case !answer.Allows():
+		a.post(ctx, proto.Result{Job: j.ID, Status: "denied"})
+		e.Decision = "Asked: not allowed"
+	default:
+		return false
+	}
+	a.note(e)
+	return true
+}
+
 func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string) (terms.Answer, bool) {
+	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
+}
+
+// askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);
+// stopped says the page stopped the job meanwhile.
+func (a *Agent) askWith(ctx context.Context, j proto.Job, s terms.Settings, q ui.Question) (terms.Answer, bool) {
 	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
@@ -646,7 +703,7 @@ func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted 
 	a.mu.Unlock()
 	answer := terms.No
 	if !stopped {
-		answer = a.Asker.Ask(qctx, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
+		answer = a.Asker.Ask(qctx, q)
 	}
 	a.mu.Lock()
 	delete(a.active, j.ID)
@@ -770,6 +827,16 @@ func (a *Agent) activity() terms.Activity {
 	return act
 }
 
+// Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server).
+func (a *Agent) Can(kind string) bool {
+	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil)
+}
+
+// Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
+// mouse and keyboard it needs a client that shows when it acts and can tell whether the screen is locked (§1.8, §6.2):
+// this one cannot tell yet, so it asks every time.
+func (a *Agent) Standing(kind string) bool { return kind == terms.Commands }
+
 // MayWidenNow says whether the client's window may ask for a widening now (a new pairing is one): not while Sleutel
 // works here, within 30 seconds after it did, or while programs that its commands started still run (§2.8).
 func (a *Agent) MayWidenNow() error { return terms.MayWiden(terms.Window, a.activity(), a.ms()) }
@@ -788,6 +855,14 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		return err
 	}
 	if terms.Widens(cur, next, now) {
+		// A standing grant this computer does not offer for its kind is refused, from every source: nothing else
+		// may make the client see the screen or use it without asking.
+		for _, k := range []string{terms.Screen, terms.Input} {
+			was, g := cur.Terms.Of(k), next.Terms.Of(k)
+			if g.Scope == terms.Allow && !a.Standing(k) && (was.Scope != terms.Allow || g.Until > was.Until || g.Set != was.Set) {
+				return errors.New(NoStandingText(k))
+			}
+		}
 		if err := terms.MayWiden(src, a.activity(), now); err != nil {
 			return err
 		}
@@ -897,10 +972,8 @@ func (a *Agent) Status() string {
 	switch {
 	case st.Terms.Terms.Paused || a.cloned:
 		return "Sleutel client: paused. Nothing will happen until you resume."
-	case a.current != nil && a.asking:
-		return "Sleutel client: asking you about the chat “" + OneLine(a.current.Chat.Title) + "”."
 	case a.current != nil:
-		return "Sleutel client: running a command for the chat “" + OneLine(a.current.Chat.Title) + "”."
+		return a.statusFor(a.current, a.asking)
 	case left == 1:
 		return "Sleutel client: 1 program that Sleutel commands started is still running."
 	case left > 1:
@@ -913,6 +986,18 @@ func (a *Agent) Status() string {
 		host = proto.HostOf(st.Pairing.Origin)
 	}
 	return "Sleutel client: connected to " + host + ". Nothing is happening."
+}
+
+// statusFor is the tray's line while the client is at a job: asking about it, or at work on it.
+func (a *Agent) statusFor(j *proto.Job, asking bool) string {
+	chat := "“" + OneLine(j.Chat.Title) + "”"
+	switch {
+	case asking:
+		return "Sleutel client: asking you about the chat " + chat + "."
+	case j.Act.Do == "screenshot":
+		return "Sleutel client: using the screen for the chat " + chat + ". Press Ctrl+Alt+Shift+Esc to stop."
+	}
+	return "Sleutel client: running a command for the chat " + chat + "."
 }
 
 // Escaped: a program that a command started ended that command's sentinel, so what it started may run unseen (the

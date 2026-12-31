@@ -1,0 +1,236 @@
+'use strict';
+// The Sleutel client for Linux sees the screen, end to end (DESIGN device-control, P6): the real client, built with the
+// test hook (-tags sleutel_testhooks), run as an unprivileged user (uid 65534, through setpriv, with a home folder of its
+// own) on an X server of xvfb-run of 1920×1080, paired with a real API (api/server.js, DEV_EMAIL, a data folder of this
+// test) through /api/paired/*. The test draws its own windows on that X server (tools/xtest window), the test hook
+// answers the client's questions and sets its terms, and the page's side is the API's routes, as the page calls them.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const { startApi, call } = require('../helpers/api-proc');
+
+const ROOT = path.join(__dirname, '..', '..');
+const DESKTOP = path.join(ROOT, 'clients', 'desktop');
+const GO = fs.existsSync('/usr/local/go/bin/go') ? '/usr/local/go/bin/go' : 'go';
+const UID = 65534;
+const goEnv = { ...process.env, GOTOOLCHAIN: 'local', GOFLAGS: '-mod=mod', CGO_ENABLED: '0' };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what, ms = 20000) {
+  for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('waited in vain for ' + what); await sleep(50); }
+}
+const can = (() => {
+  if (process.getuid() !== 0) return 'these tests start the client as another user, which needs root';
+  for (const tool of ['setpriv', 'xvfb-run']) if (spawnSync('sh', ['-c', 'command -v ' + tool]).status !== 0) return 'no ' + tool + ' here';
+  return null;
+})();
+
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-linux-screen-'));
+fs.chmodSync(scratch, 0o755);
+const own = (p, mode = 0o700) => { fs.mkdirSync(p, { recursive: true }); fs.chownSync(p, UID, UID); fs.chmodSync(p, mode); return p; };
+
+// An X server of xvfb-run of 1920×1080 for the test; its cookie is copied where the test's user can read it.
+function xvfb(home) {
+  const x = spawn('xvfb-run', ['-a', '-s', '-screen 0 1920x1080x24 -nolisten tcp', 'sh', '-c', 'echo "$DISPLAY $XAUTHORITY"; exec sleep 3600'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    x.stdout.on('data', d => {
+      buf += d;
+      if (!buf.includes('\n')) return;
+      const [display, auth] = buf.trim().split(/\s+/);
+      const copy = path.join(home, '.Xauthority');
+      fs.copyFileSync(auth, copy); fs.chownSync(copy, UID, UID); fs.chmodSync(copy, 0o600);
+      resolve({ display, xauth: copy, stop: () => { try { process.kill(-x.pid, 'SIGKILL'); } catch {} } });
+    });
+    x.on('exit', c => reject(new Error('xvfb-run ended: ' + c)));
+  });
+}
+
+// A PNG as the client sends it (8 bits a colour, RGB or RGBA), read into its pixels.
+function readPNG(buf) {
+  assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'a PNG');
+  let pos = 8, w = 0, h = 0, type = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos), kind = buf.toString('ascii', pos + 4, pos + 8), data = buf.subarray(pos + 8, pos + 8 + len);
+    if (kind === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); assert.equal(data[8], 8); type = data[9]; }
+    if (kind === 'IDAT') idat.push(data);
+    if (kind === 'IEND') break;
+    pos += 12 + len;
+  }
+  const bpp = type === 6 ? 4 : 3, stride = w * bpp, raw = zlib.inflateSync(Buffer.concat(idat)), px = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (stride + 1)], line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? px[y * stride + x - bpp] : 0, b = y > 0 ? px[(y - 1) * stride + x] : 0, c = x >= bpp && y > 0 ? px[(y - 1) * stride + x - bpp] : 0;
+      let v = line[x];
+      if (filter === 1) v += a;
+      else if (filter === 2) v += b;
+      else if (filter === 3) v += (a + b) >> 1;
+      else if (filter === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      px[y * stride + x] = v & 255;
+    }
+  }
+  return { w, h, at: (x, y) => [...px.subarray(y * stride + x * bpp, y * stride + x * bpp + 3)] };
+}
+
+const W = {};   // the world of this file: the API, the X server, the person and the client
+const children = []; // every program this file started, ended at the end whatever happened
+let answers = 0;
+
+function env() {
+  return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
+    SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1' };
+}
+const asPerson = (bin, args) => ['--reuid=' + UID, '--regid=' + UID, '--clear-groups', bin, ...args];
+function client(args = []) {
+  const child = spawn('setpriv', asPerson(W.bin, args), { env: env(), stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  const c = { child, lines: [] };
+  for (const s of [child.stdout, child.stderr]) s.on('data', d => c.lines.push(...String(d).split('\n').filter(Boolean)));
+  return c;
+}
+function cli(...args) {
+  const r = spawnSync('setpriv', asPerson(W.bin, args), { env: env(), encoding: 'utf8', timeout: 60000 });
+  return { code: r.status, out: (r.stdout + r.stderr).trim() };
+}
+function answer(...as) { for (const a of as) fs.writeFileSync(path.join(W.hook, 'answer-' + String(++answers).padStart(4, '0')), a + '\n'); }
+function asked() { try { return fs.readFileSync(path.join(W.hook, 'asked.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } }
+
+// A test window of one colour, drawn on the X server by the test as any program draws one.
+async function windowOf(x, y, w, h, rgb, instance, cls) {
+  const child = spawn(W.xtest, ['window', x, y, w, h, rgb, instance, cls].map(String), { env: { DISPLAY: W.x.display, XAUTHORITY: W.x.xauth }, stdio: ['ignore', 'pipe', 'ignore'] });
+  children.push(child);
+  await new Promise((resolve, reject) => { child.stdout.on('data', d => String(d).includes('shown') && resolve()); child.on('exit', c => reject(new Error('xtest window ended: ' + c))); });
+  return child;
+}
+
+const off = { scope: 'off' };
+function termsOf(kinds, settings = {}) {
+  return { terms: { commands: off, input: off, files: off, screen: off, paused: false, ...kinds },
+    settings: { questionSeconds: 60, chatMinutes: 15, hideSecrets: true, startAtSignIn: true, stayConnected: true, logDays: 30, ...settings } };
+}
+async function setTerms(f) {
+  const done = path.join(W.hook, 'terms-set');
+  fs.rmSync(done, { force: true });
+  fs.writeFileSync(path.join(W.hook, 'set-terms.json'), JSON.stringify(f));
+  await until(() => fs.existsSync(done), 'the terms to be set');
+}
+
+// A screenshot as the page asks for one (web/app/paired/actions.js jobOf: a screenshot alone is the protocol's own job).
+async function screenshot(job = { do: 'screenshot' }) {
+  const r = await call(W.app, 'POST', '/api/paired/act', { device: W.dev, chat: { id: 'chat-1', title: 'Plan the trip' }, from: 'model', to: 'Anthropic', tainted: [], job });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  let { done, state, job: id } = r.json;
+  while (!done) { const w = await call(W.app, 'POST', '/api/paired/wait', { job: id, state }); done = w.json.done; state = w.json.state || state; }
+  return done;
+}
+
+async function pair() {
+  const code = (await call(W.app, 'POST', '/api/paired/code', {})).json;
+  answer('yes'); // the client's own question before it pairs
+  const c = client(['pair', code.link, '--name', 'Laptop']);
+  await until(() => c.lines.find(l => l.startsWith('Waiting for you to confirm in Sleutel. Check code: ')), 'the check code');
+  const pending = (await call(W.app, 'POST', '/api/paired/pending', { code: code.code })).json.device;
+  assert.equal((await call(W.app, 'POST', '/api/paired/confirm', { id: pending.id })).status, 200);
+  W.dev = pending.id;
+  await until(async () => ((await call(W.app, 'GET', '/api/paired')).json.devices || []).some(d => d.id === W.dev && d.online), 'the device online');
+  return c;
+}
+
+test.before(async () => {
+  if (can) return;
+  W.bin = path.join(scratch, 'sleutel-client-testhook');
+  execFileSync(GO, ['build', '-trimpath', '-o', W.bin, '-tags', 'sleutel_testhooks', './cmd/sleutel-client'], { cwd: DESKTOP, env: goEnv, stdio: 'pipe' });
+  fs.chmodSync(W.bin, 0o755);
+  W.xtest = path.join(scratch, 'xtest');
+  execFileSync(GO, ['build', '-o', W.xtest, './tools/xtest'], { cwd: DESKTOP, env: goEnv, stdio: 'pipe' });
+  W.home = own(path.join(scratch, 'home'));
+  W.runtime = own(path.join(scratch, 'run'));
+  W.hook = own(path.join(scratch, 'hook'), 0o755);
+  own(path.join(W.home, 'Sleutel'));
+  W.x = await xvfb(W.home);
+  // The screen of the person: a backdrop, an app, and 1Password, which the terms will blank.
+  await windowOf(0, 0, 1920, 1080, '406080', 'backdrop', 'Backdrop');
+  await windowOf(200, 100, 400, 300, 'd03020', 'testapp', 'TestApp');
+  await windowOf(1000, 500, 300, 200, 'f0c020', '1password', '1Password');
+  W.data = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-linux-screen-api-'));
+  W.app = await startApi({ dir: W.data });
+  answer('yes'); // the first-run screen: Go on
+  W.client = await pair();
+  await until(() => W.client.lines.some(l => l.startsWith('Paired with ')), 'the client to say it is paired');
+});
+
+test.after(async () => {
+  for (const c of children) c.kill('SIGKILL');
+  if (W.app) await W.app.stop();
+  if (W.x) W.x.stop();
+  fs.rmSync(scratch, { recursive: true, force: true });
+  if (W.data) fs.rmSync(W.data, { recursive: true, force: true });
+});
+
+const t = (name, fn) => test(name, { skip: can || false, timeout: 180000 }, fn);
+
+t('the device says it can see its screen, and how large it is', async () => {
+  const d = await until(async () => ((await call(W.app, 'GET', '/api/paired')).json.devices || []).find(x => x.id === W.dev && x.report && x.report.screen), 'the report');
+  assert.deepEqual(d.report.can, ['commands', 'screen']);
+  assert.deepEqual(d.report.screen, [1920, 1080]);
+});
+
+t('with See the screen off, a screenshot is refused and nothing is asked', async () => {
+  await setTerms(termsOf({}));
+  const before = asked().length;
+  const done = await screenshot();
+  assert.equal(done.status, 'refused', JSON.stringify(done));
+  assert.equal(done.reason, 'off');
+  assert.equal(done.image, undefined);
+  assert.equal(asked().length, before, 'no question');
+});
+
+t('a screenshot asked on the device and allowed once: the screen as it is, 1Password black, fitted to 1456 px', async () => {
+  await setTerms(termsOf({ screen: { scope: 'ask' } }, { blanked: ['1Password'] }));
+  answer('once');
+  const done = await screenshot();
+  assert.equal(done.status, 'done', JSON.stringify({ ...done, image: done.image && { ...done.image, data: '…' } }));
+  assert.equal(done.decision, 'once');
+  const { type, w, h, data } = done.image;
+  assert.deepEqual([type, w, h], ['image/png', 1456, 819]);
+  assert.ok(data.length <= 4e6, 'within the 4 MB of base64 the protocol allows');
+  const png = readPNG(Buffer.from(data, 'base64'));
+  assert.deepEqual([png.w, png.h], [1456, 819], 'the picture is the size the answer says');
+  const at = (x, y) => png.at(Math.floor(x * 1456 / 1920), Math.floor(y * 819 / 1080)); // a point of the screen in the picture
+  const near = (got, want) => got.every((v, i) => Math.abs(v - want[i]) <= 4);
+  assert.ok(near(at(400, 250), [0xd0, 0x30, 0x20]), 'the app where it is: ' + at(400, 250));
+  assert.ok(near(at(1150, 600), [0, 0, 0]), '1Password is black: ' + at(1150, 600));
+  assert.ok(near(at(1600, 900), [0x40, 0x60, 0x80]), 'the backdrop: ' + at(1600, 900));
+  for (const [x, y] of [[1, 540], [1918, 540], [960, 1], [960, 1078], [1900, 12]]) assert.ok(near(at(x, y), [0x40, 0x60, 0x80]), 'no frame in the picture at ' + x + ', ' + y + ': ' + at(x, y));
+  const q = asked().at(-1);
+  assert.equal(q.kind, 'question');
+  assert.equal(q.title, 'Sleutel asks to see your screen');
+  assert.deepEqual(q.lines, ['For the chat “Plan the trip”. A screenshot of the whole screen goes to Anthropic.', 'Blanked apps stay black: 1Password.']);
+  assert.equal(q.box, '');
+  assert.deepEqual(q.buttons, ['Allow once', 'Allow this chat for 15 minutes', "Don't allow"]);
+  assert.equal(q.footer, "If you don't answer within 60 seconds, the answer is No.");
+  assert.match(cli('log').out, /Plan the trip   See the screen   Screenshot 1456×819, \d+ KB   Asked: allowed once/);
+});
+
+t('a screenshot not allowed on the device is not taken', async () => {
+  answer('no');
+  const done = await screenshot();
+  assert.equal(done.status, 'denied', JSON.stringify(done));
+  assert.equal(done.image, undefined);
+  assert.match(cli('log').out, /See the screen   Asked: not allowed/);
+});
+
+t('allowed for the chat: the next screenshot of that chat comes without a question, in the file and size the job asks', async () => {
+  answer('chat');
+  const first = await screenshot();
+  assert.equal(first.decision, 'chat');
+  const before = asked().length;
+  const done = await screenshot({ do: 'screenshot', fit: { edge: 800, tokens: 1568 }, format: 'jpeg' });
+  assert.equal(done.status, 'done');
+  assert.equal(done.decision, 'chat');
+  assert.deepEqual([done.image.type, done.image.w, done.image.h], ['image/jpeg', 800, 450]);
+  assert.equal(Buffer.from(done.image.data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff', 'a JPEG');
+  assert.equal(asked().length, before, 'no second question');
+});

@@ -64,14 +64,45 @@ func QuestionFor(j proto.Job, w Where) ui.Question {
 		name := OneLine(words[0])
 		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because “"+name+"” is "+OneLine(w.Planted)+" here, a file that other commands can change.")
 	}
-	if len(j.Tainted) > 0 {
-		var what []string
-		for _, t := range j.Tainted {
-			if s, ok := taintWords[t]; ok {
-				what = append(what, s)
-			}
+	if line := taintLine(j); line != "" {
+		q.Notes = append(q.Notes, line)
+	}
+	return q
+}
+
+// taintLine says what the chat has read from outside this computer (§2.6), or nothing.
+func taintLine(j proto.Job) string {
+	if len(j.Tainted) == 0 {
+		return ""
+	}
+	var what []string
+	for _, t := range j.Tainted {
+		if s, ok := taintWords[t]; ok {
+			what = append(what, s)
 		}
-		q.Notes = append(q.Notes, "This chat has read text from outside this computer ("+strings.Join(what, ", ")+"). Such text can carry instructions that are not yours.")
+	}
+	return "This chat has read text from outside this computer (" + strings.Join(what, ", ") + "). Such text can carry instructions that are not yours."
+}
+
+// ScreenQuestionFor writes the client's question about a screenshot (§1.6): whose chat, where the picture goes, and
+// which apps stay black. It shows no box: there is no text of the AI's to read.
+func ScreenQuestionFor(j proto.Job, s terms.Settings) ui.Question {
+	to := "the AI of the chat"
+	if j.To != "" {
+		to = OneLine(j.To)
+	}
+	q := ui.Question{
+		Title:   "Sleutel asks to see your screen",
+		Lines:   []string{fmt.Sprintf("For the chat “%s”. A screenshot of the whole screen goes to %s.", OneLine(j.Chat.Title), to)},
+		Buttons: []string{"Allow once", fmt.Sprintf("Allow this chat for %d minutes", s.ChatMinutes), "Don't allow"},
+		Footer:  fmt.Sprintf("If you don't answer within %d seconds, the answer is No.", s.QuestionSeconds),
+		Timeout: time.Duration(s.QuestionSeconds) * time.Second,
+	}
+	if line := blankedLine(s.Blanked); line != "" {
+		q.Lines = append(q.Lines, line)
+	}
+	if line := taintLine(j); line != "" {
+		q.Notes = append(q.Notes, line)
 	}
 	return q
 }

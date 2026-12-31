@@ -25,12 +25,20 @@ type Chat struct {
 	Title string `json:"title"`
 }
 
-// Act is what a job asks: run (a command and its time limit), screenshot, batch or files.
+// Act is what a job asks: run (a command and its time limit), screenshot (fitted to fit, as format), batch or files.
 type Act struct {
 	Do      string            `json:"do"`
 	Command string            `json:"command,omitempty"`
 	Timeout int               `json:"timeout,omitempty"`
+	Fit     *Fit              `json:"fit,omitempty"`
+	Format  string            `json:"format,omitempty"`
 	Steps   []json.RawMessage `json:"steps,omitempty"`
+}
+
+// Fit is what a screenshot is fitted to: its long side in pixels and its visual tokens (PROTOCOL.md, A job).
+type Fit struct {
+	Edge   int `json:"edge"`
+	Tokens int `json:"tokens"`
 }
 
 // A Result is what the device posts for a job.
@@ -41,6 +49,15 @@ type Result struct {
 	Reason   string  `json:"reason,omitempty"`
 	Words    string  `json:"words,omitempty"`
 	Output   *Output `json:"output,omitempty"`
+	Image    *Image  `json:"image,omitempty"`
+}
+
+// An Image is a screenshot in a result: image/jpeg or image/png, as base64, and its size in pixels.
+type Image struct {
+	Type string `json:"type"`
+	Data string `json:"data"`
+	W    int    `json:"w"`
+	H    int    `json:"h"`
 }
 
 type Output struct {

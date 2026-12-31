@@ -120,7 +120,8 @@ every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
   times. A client runs a job id once, and refuses a job past its `expires` (by its own clock and offset).
 - **report** is what the device says about itself, shown in the page and never trusted:
   `{ terms: { commands, input, files, screen: 'off' | 'ask' | 'allow' }, standing: { <kind>: <end time> }, paused,
-  locked, screen: [w, h], shell, workdir, can }`. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
+  locked, screen: [w, h], shell, workdir, can }`; `can` names `screen` and `screen` gives the screen's size in pixels
+  only where the client can take screenshots. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
   server writes it so in any case).
 - **cancel** lists the jobs the page stopped that the device may have. The device ends them (and every program they
   started) and posts their result as `stopped`. During a batch it posts its state every 10 seconds and stops when an
@@ -140,7 +141,27 @@ every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
   job never runs under a standing grant.
 - A job of a private chat has the title `A private chat` and `"private": true`; the device's log keeps no chat id
   for it.
-- `act.do` is `run` (`command`, `timeout` 1 to 90 seconds), `screenshot`, `batch` (`space`, `steps`) or `files`.
+- `act.do` is `run` (`command`, `timeout` 1 to 90 seconds), `screenshot` (`fit`, `format`, below), `batch` (`space`,
+  `steps`) or `files`.
+
+**A screenshot** (`{ "do": "screenshot", "fit": { "edge": 1456, "tokens": 1568 }, "format": "jpeg" }`, `fit` and
+`format` optional) is decided as See the screen (§ Deciding), asked on the device when the terms say so, and only then
+taken:
+
+- the whole screen (on X11 the root window, every display on it), with every window of a blanked app (by its app name:
+  `WM_CLASS` on X11, either part, in any case), every other window of that app's process, and every window of the
+  client's own (its questions, its frame, the browser's window of its Terms page) painted black before anything else
+  reads the picture; a device that cannot read where the windows are takes none (`failed`, with `words`);
+- the frame the device shows while Sleutel acts is hidden for the moment of the capture;
+- fitted: at most `fit.edge` pixels on its long side (default 1456; 64 to 2048 taken) and `fit.tokens` visual tokens of
+  ceil(w/28) × ceil(h/28) (default 1568; 16 to 4096 taken), keeping the screen's shape, never larger than the screen
+  (1920×1080 gives 1456×819);
+- a JPEG of quality 80 or a PNG as `format` asks, else whichever of the two is smaller; one over 4 MB of base64 is made
+  again as a JPEG of a lower quality, then smaller, and its `type` says what it is.
+
+The answer is `{ status: 'done', decision, image: { type, data, w, h } }`, `w` and `h` the picture's own size: the
+model's next coordinates in that chat are pixels of it, which the device maps back to its screen
+(x_screen = round(x × screenW / w) + originX).
 
 **A result**: `status` is `done`, `denied`, `timeout`, `refused`, `failed` or `stopped`; `decision` is `once`, `chat`,
 `standing` or null; `reason` (when refused or stopped) one of `off`, `paused`, `cloned`, `locked`, `secure-desktop`,
