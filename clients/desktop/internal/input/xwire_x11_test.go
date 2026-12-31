@@ -368,3 +368,57 @@ func TestKeysGoOnlyToTheWindowTheStepWasDecidedFor(t *testing.T) {
 		t.Errorf("keys still held: %v", held)
 	}
 }
+
+// With Caps Lock on, a window that takes the keyboard in the middle of a text gets no key either: none of the text,
+// and none that puts Caps Lock back (a virtual machine's or a remote desktop's window would pass it on there), and Caps
+// Lock is as the person left it after.
+func TestWithCapsLockOnAWindowThatTakesTheKeyboardInTheMiddleOfATextGetsNoKey(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 1920, 1080, 24))
+	x, evs := pad(t)
+	d := open(t)
+	app := focused(t, x)
+	other := x.Window(t, testwin.Spec{Rect: image.Rect(1200, 600, 1600, 900), Color: slate, Instance: "xterm", Class: "XTerm", PID: 9101})
+	x.Select(t, other, xproto.EventMaskKeyPress|xproto.EventMaskKeyRelease)
+	x.Focus(t, xproto.Window(app))
+	setCapsLock(t, x, true)
+	collect(evs, 50*time.Millisecond)
+	codes := make(chan []xproto.Keycode, 1)
+	go func() {
+		var got []xproto.Keycode // the keys of the other window, pressed or let go
+		for n, moved := 0, false; ; {
+			select {
+			case ev := <-evs:
+				switch e := ev.(type) {
+				case xproto.KeyPressEvent:
+					if e.Event == other {
+						got = append(got, e.Detail)
+					} else if n++; !moved && n == 20 {
+						moved = true
+						x.Focus(t, other)
+					}
+				case xproto.KeyReleaseEvent:
+					if e.Event == other {
+						got = append(got, e.Detail)
+					}
+				}
+			case <-time.After(500 * time.Millisecond):
+				codes <- got
+				return
+			}
+		}
+	}()
+	err := d.Type(context.Background(), strings.Repeat("a", 400), app)
+	got := <-codes
+	if !errors.Is(err, ErrFocusMoved) {
+		t.Errorf("typing on after another window took the keyboard: %v", err)
+	}
+	if len(got) > 0 {
+		t.Errorf("with Caps Lock on, the window that took the keyboard in the middle of the text got keys %v", got)
+	}
+	if !capsLockOn(t, x) {
+		t.Error("Caps Lock is off after the type step; the person left it on")
+	}
+	if held := heldKeys(t, x); len(held) > 0 {
+		t.Errorf("keys still held: %v", held)
+	}
+}

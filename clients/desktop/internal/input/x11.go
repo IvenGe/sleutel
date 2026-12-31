@@ -397,15 +397,21 @@ func (x *X11) clearCapsLock(code xproto.Keycode) bool {
 }
 
 // restoreCapsLock puts Caps Lock back on, as the person left it, once a type step that turned it off ends or is let go
-// of (Release), whichever comes first: the server is held, and the key is pressed only while Caps Lock is off, so that
-// it is never turned twice. It is put back also when another window took the keyboard meanwhile: the key types nothing
-// there, and the person's Caps Lock is theirs.
+// of (Release), whichever comes first; also when another window took the keyboard meanwhile, as the person's Caps Lock
+// is theirs. Where the server has XKB it locks Caps Lock again without a key (lockCaps): the window that has the
+// keyboard gets none (a virtual machine's or a remote desktop's window would pass it on), and nothing holds or lets go
+// of the server, which Release, on another goroutine, would do in the middle of a type step's hold. Else the server is
+// held, and the key is pressed only while Caps Lock is off, so that it is never turned twice.
 func (x *X11) restoreCapsLock() {
 	x.held.Lock()
 	code := x.capsOff
 	x.capsOff = 0
 	x.held.Unlock()
 	if code == 0 {
+		return
+	}
+	if x.lockCaps(true) {
+		x.sync()
 		return
 	}
 	xproto.GrabServer(x.c)
@@ -415,6 +421,21 @@ func (x *X11) restoreCapsLock() {
 	}
 	xproto.UngrabServer(x.c)
 	x.sync()
+}
+
+// lockCaps locks Caps Lock on the core keyboard, or unlocks it, as its key does, but without a key event to any window
+// (XkbLatchLockState of XkbUseCoreKbd, a request of sixteen bytes: affect the Lock modifier, lock it or not; no latch,
+// no group). False where the server has no XKB.
+func (x *X11) lockCaps(on bool) bool {
+	if x.xkb == 0 {
+		return false
+	}
+	lock, to := byte(xproto.ModMaskLock), byte(0)
+	if on {
+		to = lock
+	}
+	x.c.NewRequest([]byte{x.xkb, 5, 4, 0, 0x00, 0x01, lock, to, 0, 0, 0, 0, 0, 0, 0, 0}, x.c.NewCookie(false, false))
+	return true
 }
 
 // errNoFreeKey: not even one character the map lacks can be put on it.
