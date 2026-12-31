@@ -389,9 +389,14 @@ func (d *Display) Close() {
 func (d *Display) useHooks(n int) {
 	d.hookUsers += n
 	switch {
-	case d.hookUsers > 0 && d.mouseHook == 0:
-		d.mouseHook, _, _ = procSetWindowsHookExW.Call(whMouseLL, callbacks.mouse, d.inst, 0)
-		d.keyHook, _, _ = procSetWindowsHookExW.Call(whKeyboardLL, callbacks.key, d.inst, 0)
+	case d.hookUsers > 0:
+		// Each one that is not in place yet: one that Windows refused before is asked for again.
+		if d.mouseHook == 0 {
+			d.mouseHook, _, _ = procSetWindowsHookExW.Call(whMouseLL, callbacks.mouse, d.inst, 0)
+		}
+		if d.keyHook == 0 {
+			d.keyHook, _, _ = procSetWindowsHookExW.Call(whKeyboardLL, callbacks.key, d.inst, 0)
+		}
 	case d.hookUsers <= 0:
 		d.hookUsers = 0
 		if d.mouseHook != 0 {
@@ -405,7 +410,8 @@ func (d *Display) useHooks(n int) {
 	}
 }
 
-// Hooked says whether both hooks are in place (the take-over is heard only then).
+// hooked says whether both hooks are in place: the take-over is heard only then, and the client's windows hear a press
+// only then.
 func (d *Display) hooked() bool { return d.mouseHook != 0 && d.keyHook != 0 }
 
 func mouseProc(code, wParam, lParam uintptr) uintptr {
@@ -455,16 +461,19 @@ func (d *Display) heard(e Event, now time.Time) {
 }
 
 // Watch starts hearing the person take over: person gets a value at the first key or button they press, the wheel they
-// turn or the move of the pointer they make, from now on; stop ends the watch (more than once does no harm). Where the
-// hooks cannot be installed, nothing is heard.
+// turn or the move of the pointer they make, from now on; stop ends the watch (more than once does no harm). Where
+// Windows does not let the hooks in (or the windows are closed), person is nil: nothing would be heard, and the agent
+// then does not use the mouse and keyboard.
 func (d *Display) Watch() (person <-chan struct{}, stop func()) {
 	ch := make(chan struct{}, 1)
+	hears := false
 	d.do(func() {
 		d.watchers[ch] = true
 		d.useHooks(1)
+		hears = d.hooked()
 	})
 	var once sync.Once
-	return ch, func() {
+	stop = func() {
 		once.Do(func() {
 			d.do(func() {
 				delete(d.watchers, ch)
@@ -472,6 +481,10 @@ func (d *Display) Watch() (person <-chan struct{}, stop func()) {
 			})
 		})
 	}
+	if !hears {
+		return nil, stop
+	}
+	return ch, stop
 }
 
 // State is the lock of this session (screen.Lock).

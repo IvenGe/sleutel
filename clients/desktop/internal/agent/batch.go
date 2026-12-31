@@ -761,12 +761,20 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		}
 		return st
 	}
-	watch := func() {
+	// watch starts the take-over watch, once; it says whether the person can be heard taking over. Where they cannot
+	// (a watch without a channel), nothing uses the mouse and keyboard: the person would have no hand on it but the
+	// stop key.
+	deaf := false
+	watch := func() bool {
 		if stopWatch != nil || a.Takeover == nil {
-			return
+			return !deaf
 		}
 		person, stop := a.Takeover.Watch()
 		stopWatch = stop
+		if person == nil {
+			deaf = true
+			return false
+		}
 		go func() {
 			for {
 				select {
@@ -782,6 +790,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				}
 			}
 		}()
+		return true
 	}
 	for i := 0; i < len(steps) && !ended; i++ {
 		atMu.Lock()
@@ -899,6 +908,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				via = d.Via
 			}
 		}
+		// The watch begins with the first step of the mouse and keyboard, after its question; where it cannot hear the
+		// person, the step is refused before the frame shows or anything is sent.
+		if s.kind() == terms.Input && !watch() {
+			end(proto.Step{Status: "refused", Reason: "no-input", Words: TakeoverUnheardWords})
+			continue
+		}
 		if !framed {
 			framed = true
 			a.frameOn()
@@ -914,9 +929,6 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		summary = append(summary, logLine(s, f))
 		if s.Do == "type" {
 			typed = append(typed, s.Text)
-		}
-		if s.kind() == terms.Input {
-			watch()
 		}
 		if err := why(); err != nil { // stopped, past a limit or without the server while the step was decided
 			end(stopStep(err, s.kind()))

@@ -95,6 +95,11 @@ func LeftText(n int) string {
 // (§6.2).
 const UnknownLockWords = "the client cannot tell whether the screen is locked, so it does not use the mouse and keyboard"
 
+// TakeoverUnheardWords say why the mouse and keyboard are refused where the client cannot hear the person take them
+// over (Windows: it did not let the client's mouse and keyboard hooks in): nothing could stop Sleutel there by the
+// person's own hand (§1.8).
+const TakeoverUnheardWords = "the client cannot hear when you use the mouse or keyboard yourself, so it does not use them"
+
 // NoStandingText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard
 // (§1.9: not offered on X11 while the client cannot tell whether the screen is locked).
 func NoStandingText(kind string) string {

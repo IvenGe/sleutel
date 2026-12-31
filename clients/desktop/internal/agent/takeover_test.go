@@ -9,6 +9,7 @@ package agent
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,5 +185,29 @@ func TestTheStopKeyDuringABatchStopsItAsATakeOverAndPauses(t *testing.T) {
 	w2.a.Cancel([]string{"j-bbbbbbbbbbbb"})
 	if r := w2.srv.result(t, "j-bbbbbbbbbbbb"); r.Status != "stopped" || r.Reason != "" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A watch that cannot hear the person (Windows: its low-level hooks could not be installed): Watch gives no channel.
+type deafWatch struct{ calls int }
+
+func (w *deafWatch) Watch() (<-chan struct{}, func()) { w.calls++; return nil, func() {} }
+
+func TestWhereThePersonTakingOverCannotBeHeardSleutelDoesNotUseTheMouseAndKeyboard(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	_, h := withHands(w)
+	deaf := &deafWatch{}
+	w.a.Takeover = deaf
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(412, 300), click(500, 300))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if r.Status != "refused" || r.Reason != "no-input" || !slices.Equal(statuses(r), []string{"refused:no-input"}) {
+		t.Fatalf("%+v %v", r, statuses(r))
+	}
+	if got := h.seen(); slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "click") || strings.HasPrefix(s, "move") }) {
+		t.Errorf("used the mouse without hearing the person: %q", got)
+	}
+	if r.Steps[0].Words != TakeoverUnheardWords || deaf.calls == 0 {
+		t.Errorf("words %q, watched %d times", r.Steps[0].Words, deaf.calls)
 	}
 }
