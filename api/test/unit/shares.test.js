@@ -11,9 +11,10 @@ const { fakeClock, fakeFiles, fakeAccount, fakeRes, call } = require('./fakes');
 const AT = Date.UTC(2026, 0, 15, 12), DAY = 864e5, WEEK = 7 * DAY;
 // dirs: the folders of the users, which the sweep goes through (accounts.dirs); the account in each is made as
 // accounts.at makes it.
-function setup({ dirs = ['/users/ann', '/users/bob'] } = {}) {
+// queueFrom: from how many bytes the copy of a visit waits its turn behind the visits before it (a megabyte when not said).
+function setup({ dirs = ['/users/ann', '/users/bob'], queueFrom } = {}) {
   const clock = fakeClock(AT), files = fakeFiles(), logged = [];
-  return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
+  return { clock, files, logged, shares: createShares({ dir: '/data/shares', files, now: clock.now, log: (...a) => logged.push(a.join(' ')), dirs: () => dirs, at: dir => fakeAccount(files, dir), ...(queueFrom === undefined ? {} : { queueFrom }) }), account: (dir = '/users/ann') => fakeAccount(files, dir) };
 }
 const chat = (more = {}) => ({ id: 'chat-1', title: 'Trip to Rome', messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'] }, { role: 'assistant', text: 'Try Da Enzo.', model: 'claude-x' }], ...more });
 // A visit of the public page: the page is made a message at a time (sharepage.js sharePageSoon), so a visit is awaited.
@@ -731,7 +732,8 @@ test('a link stopped, ended or swept while its page was drawn answers as it is t
 // API out of memory). The copy of a visit is read only once the page before it is answered; a visitor who left while
 // waiting is drawn nothing and its copy is not read; and a visit that fails does not hold up the ones after it.
 test('visits at the same moment are drawn one at a time, in the order they came, each copy read only once the page before is answered', async () => {
-  const { shares, files, account } = setup();
+  // Every copy waits its turn here, short as the copies of this test are.
+  const { shares, files, account } = setup({ queueFrom: 0 });
   const one = await make(shares, account, { c: long() }), two = await make(shares, account, { c: long() }), three = await make(shares, account, { c: long() });
   const name = f => [one, two, three].findIndex(r => f === `/data/shares/${r.id}.json`) + 1;
   const seen = [], read = files.readJson;
@@ -753,4 +755,23 @@ test('visits at the same moment are drawn one at a time, in the order they came,
   v = [visit(one, 1), visit(two, 2)];
   await assert.rejects(v[0].done, /EIO/); await v[1].done;
   assert.deepEqual(seen, ['read 2', '200 2']);
+});
+
+// Only a visit of a long copy waits its turn: a visit of a link that is not there, of one that ended and of a short chat
+// draws little or nothing, so it is answered at once, also while the long pages of others are drawn (it waited behind
+// them, and with some twenty visits of a long chat ahead of it, nginx gave up on it). Long copies still wait for each
+// other.
+test('a visit of a short chat, of an ended link or of one not there is answered at once while long copies are drawn', async () => {
+  const { shares, files, account, clock } = setup();
+  const big = () => chat({ messages: Array.from({ length: 12 }, (_, k) => ({ role: k % 2 ? 'assistant' : 'user', text: `Part ${k} ` + 'x'.repeat(100000) })) });
+  const one = await make(shares, account, { c: big() }), two = await make(shares, account, { c: big() });
+  const short = await make(shares, account), soon = await make(shares, account, { ttl: 'day' });
+  assert.ok(files.size(`/data/shares/${one.id}.json`) > 1 << 20, 'the long copies are over a megabyte');
+  clock.set(AT + 2 * DAY);
+  const seen = [];
+  const visit = (url, k) => { const res = fakeRes(), end = res.end; res.end = b => { seen.push(res.status + ' ' + k); end(b); }; return { res, done: shares.publicPage.serve(res, url) }; };
+  const v = [visit(one.url, 'one'), visit(two.url, 'two'), visit('/share/' + 'n'.repeat(20), 'missing'), visit(soon.url, 'ended'), visit(short.url, 'short')];
+  await Promise.all(v.map(x => x.done));
+  assert.deepEqual(seen, ['404 missing', '410 ended', '200 short', '200 one', '200 two']);
+  assert.ok(v[0].res.text.includes('Part 11 xxx') && v[1].res.text.includes('Part 11 xxx') && v[4].res.text.includes('Try Da Enzo.'));
 });

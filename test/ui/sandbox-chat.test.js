@@ -1739,6 +1739,32 @@ test('a command whose answer was a page of nginx or Cloudflare in front of the S
   } finally { await page.unroute('**/api/sandbox/status'); await ui.sl(() => window.__sl.sbxLoad(true)); }
 });
 
+// Cloudflare's pages that say it never reached the Sleutel server come before the request went, so nothing ran: 521 (the
+// server refused the connection), 523 (the server could not be reached), 525 and 526 (no secure connection to the server
+// could be made). Its 530 stays a page that may come after the request went (a 1xxx error such as that of a worker).
+test('a Cloudflare page that says the Sleutel server was never reached says the command did not run', { skip }, async () => {
+  const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
+  await page.click('#newChat');
+  await pick('Default');
+  try {
+    for (const [status, what] of [[521, 'Web server is down'], [523, 'Origin is unreachable'], [525, 'SSL handshake failed'], [526, 'Invalid SSL certificate']]) {
+      await page.unroute('**/api/sandbox/run');
+      await page.route('**/api/sandbox/run', route => route.fulfill({ status, contentType: 'text/html', body: CLOUDFLARE(status, what) }));
+      await ask(`run: echo never-reached-${status}`);
+      const [s] = await steps();
+      assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', `The sandbox could not run it: HTTP ${status}`], String(status));
+      assert.deepEqual(results(), [`The sandbox could not run the command: HTTP ${status}`]);
+      assert.equal(await retryName(), null);
+    }
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 530, contentType: 'text/html', body: CLOUDFLARE(530, 'Origin DNS error') }); });
+    await ask('run: echo maybe-530 > /workspace/out/cf530.txt');
+    const [s] = await steps();
+    assert.deepEqual([await head(), s.label], ['May have run 1 command', 'Command may have run']);
+    assert.deepEqual(results(), [LOST('the Sleutel server answered 530 instead')]);
+  } finally { await page.unroute('**/api/sandbox/run'); }
+});
+
 /* ---------------- environments ---------------- */
 // Environments of this test, put straight into the settings: making one by hand is the subject of other tests.
 const ENVS = [

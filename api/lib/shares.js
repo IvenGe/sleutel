@@ -38,7 +38,8 @@ const cleanOf = c => ({ title: String(c.title || '').slice(0, 120), messages: c.
 // dir: the folder that holds the copies, one file per link. log(...): where a failure is written down that the
 // visitor only sees as a link that is not there. dirs(): the folders of the users, and at(dir): the account in one
 // (accounts.dirs, accounts.at), for the sweep; without at the sweep goes through no folder.
-module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null }) {
+// queueFrom: from how many bytes a copy is long enough that its visit waits its turn (servePublic).
+module.exports = function createShares({ dir: sharesDir, files, now, log = () => {}, dirs = () => [], at = null, queueFrom = 1 << 20 }) {
   const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
   const copyFile = id => path.join(sharesDir, id + '.json'), tombFile = id => path.join(sharesDir, id + '.ended.json');
   // The note of when a link was last opened: { at } and nothing else, nothing about who opened it.
@@ -58,9 +59,13 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // then holds the copy and the page of one visit at a time, not of each (a few visitors of one long chat drawn side by
   // side ran it out of memory), and the first visitors get their page while the later ones wait, not all of them at the
   // end. A visit's copy is read only when its turn comes, a visitor who left while waiting is drawn nothing, and a visit
-  // that fails fails alone: the one after it still has its turn.
+  // that fails fails alone: the one after it still has its turn. Only the visit of a long copy waits its turn: one whose
+  // copy is short (under queueFrom bytes) or not there (a link that does not exist, or that ended and was swept) draws a
+  // short page or none, so it is answered at once and never waits behind the long pages of others.
   let turns = Promise.resolve();
   function servePublic(res, pathname) {
+    const m = /^\/share\/([A-Za-z0-9_-]+)\/?$/.exec(pathname), id = m && SHARE_ID.test(m[1]) ? m[1] : null;
+    if (!id || files.size(copyFile(id)) < queueFrom) return serveNow(res, pathname);
     const mine = turns.then(() => (res.destroyed ? undefined : serveNow(res, pathname)));
     turns = mine.catch(() => {});
     return mine;

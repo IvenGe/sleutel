@@ -18,6 +18,8 @@ const NONE_AGAIN = 60000;
 export const sandboxReady = (chat, prov) => !!(S.sandbox && S.sandbox.on && SYNC.on() && !SYNC.paused() && chat && chatComputers(chat).length
   && !(sbxDown === 'none' && Date.now() - sbxTriedAt < NONE_AGAIN && !chatComputers(chat).some(isDeviceKey)));
 /* ---- what the server offers ---- */
+// Cloudflare's pages that say it never reached the Sleutel server (sbxCall).
+const NEVER_REACHED = [521, 523, 525, 526];
 export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
   let notJson = false;
@@ -26,9 +28,12 @@ export async function sbxCall(route, body, signal) {
   // that is no JSON is not an answer of the API (its own failures are JSON, api/lib/http.js listener) but a page of what
   // stands in front of it: nginx's 502, 503 or 504 (the API restarted while the command ran, say), or Cloudflare's 520 to
   // 524 (524: the API gave no answer within 100 seconds, while a run may take 110; 520: the connection broke after the
-  // request went). Some of those pages come before the request reached the API, but the page cannot tell which, so the
-  // command may have run, and why says so (sandbox/tool.js lostOn).
-  const gateway = notJson && res.status >= 500;
+  // request went). Most of those pages may come before or after the request reached the API, and the page cannot tell
+  // which, so the command may have run, and why says so (sandbox/tool.js lostOn). Cloudflare's 521, 523, 525 and 526 say
+  // it never reached the server (it refused the connection, could not be reached, or no secure connection to it could
+  // be made): the request never went, so nothing ran. Its 530 comes with a 1xxx error, some of which (that of a worker)
+  // may come after the request went, so it may have run.
+  const gateway = notJson && res.status >= 500 && !NEVER_REACHED.includes(res.status);
   if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
 }
