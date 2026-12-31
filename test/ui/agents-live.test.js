@@ -170,13 +170,14 @@ test('a failed agent says why and the others go on', async () => {
   const two = sent().filter(r => /This is round 2 of 2/.test(sysOf(r)));
   assert.equal(two.length, 3);
   for (const r of two) { assert.match(sysOf(r), /### Analyst\nAnalyst thinks first\./); assert.doesNotMatch(sysOf(r), /### Critic/); }
-  // a reason that does not name the service is named by the note
+  // a reason that names the service is not named again by the note: here Claude is the site's, and a 429 of Anthropic
+  // to it says so (on purpose since IMPROVE1 part 3; the note names the service of a reason that does not, below)
   app.model.script(r => agentOf(r) === 'Analyst' ? { error: { status: 429, message: 'Slow down.' } } : panelists(r));
   await ui.say('And the floor?');
   await ui.reply(/The final answer\./);
   await answer().locator('summary.steps-head').click();
   await answer().locator('.step.is-bad summary').first().click();
-  assert.equal(await answer().locator('.step.is-bad .step-body').first().innerText(), 'Anthropic had a problem: rate or spending limit reached. Slow down. The other agents went on without it.');
+  assert.equal(await answer().locator('.step.is-bad .step-body').first().innerText(), 'Claude on this site is over its limit at Anthropic right now. The other agents went on without it.');
 });
 
 test('Stop beside the head stops the discussion and marks the unfinished agents', async () => {
