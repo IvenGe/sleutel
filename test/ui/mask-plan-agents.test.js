@@ -55,7 +55,8 @@ const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const item = label => ui.page.locator('.menu button', { hasText: new RegExp('^' + esc(label)) });
 // Opens the + menu and goes down it: plus('Privacy mask', 'Words to always hide').
 async function plus(...labels) { await ui.page.click('#attach'); for (const l of labels) await item(l).click(); }
-const shut = () => ui.page.keyboard.press('Escape');
+// Esc, and again while a menu is open: since IMPROVE1 (note 14) Esc in a menu of the + menu goes back to the + menu first.
+const shut = async () => { await ui.page.keyboard.press('Escape'); for (let i = 0; i < 3 && await ui.page.locator('.menu').count(); i++) await ui.page.keyboard.press('Escape'); };
 const pills = () => ui.page.locator('#modes .pill-text').allInnerTexts();
 const answer = () => ui.page.locator('.msg-assistant').last();
 // The steps above the last answer, each as 'label | detail', and the state each one is in ('' for a step without one).

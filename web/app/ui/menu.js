@@ -12,6 +12,10 @@ export const lastAnchor = () => picked;
 // The line being picked, while it runs. A line that switches something draws its menu again, and that menu keeps this
 // line in focus, where it was, instead of opening on its first line.
 let picking = null;
+// The labels of the lines that led to a menu (its _path): a menu that a picked line opens has those of the line's menu
+// and that line's label; a menu that a line draws again in its place (a switch) keeps those of the menu before; a Back
+// line leads to the menu before, with one label less. A menu opened from anything else (its button, a key) has none.
+// Esc in a menu with a back (opts.back) and a path goes back one level and puts the focus on the line it came from.
 // One listener per dialog closes the menu in it when the dialog closes, however often a menu opens there.
 const watched = new WeakSet();
 
@@ -110,6 +114,8 @@ function inSight(m, b) {
 // are the choices of a pick-one list) and focus: 'checked' (the default) opens the menu on its checked line, the current
 // choice; 'first' opens it on its first line, scrolled to the top, whatever is switched on further down. returnTo: where
 // a picked line and Esc give the focus back to, when that is not the button: a menu opened with a key on another element.
+// back: what its Back line does (ui/plusmenu.js subMenu); Esc in a menu opened from a line of another menu then does it,
+// and the menu it leads to opens on the line that opened this one. A second Esc there closes as before.
 export function openMenu(anchor, items, opts = {}) {
   if (menuEl && menuEl._anchor === anchor) { closeMenu(); return; }
   closeMenu();
@@ -125,9 +131,10 @@ export function openMenu(anchor, items, opts = {}) {
   items.forEach(it => {
     if (it.heading) { const h = el('div', 'menu-head'); h.textContent = it.heading; m.appendChild(h); return; }
     const b = lineOf(it, opts.pick), at = lines.length;
+    b._label = it.label;
     b.addEventListener('click', () => {
       picked = m._returnTo;
-      const now = picking = { anchor, at, label: it.label, top: m.scrollTop };
+      const now = picking = { anchor, at, label: it.label, top: m.scrollTop, path: m._path, back: !!it.back };
       try { if (!it.keep) closeMenu(); it.run(); } finally { if (picking === now) picking = null; }
     });
     lines.push(b); kept.push(it); m.appendChild(b);
@@ -138,6 +145,7 @@ export function openMenu(anchor, items, opts = {}) {
   menuEl = m;
   if (isButton(anchor)) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true'); }
   const again = picking && picking.anchor === anchor && kept[picking.at] && kept[picking.at].label === picking.label ? picking : null;
+  m._path = !picking ? [] : again ? picking.path : picking.back ? picking.path.slice(0, -1) : [...picking.path, picking.label];
   picking = null;
   if (again) { m.scrollTop = again.top; lines[again.at].focus({ preventScroll: true }); inSight(m, lines[again.at]); }
   else if (opts.focus === 'first') { if (lines[0]) lines[0].focus({ preventScroll: true }); m.scrollTop = 0; }
@@ -157,6 +165,19 @@ export function openMenu(anchor, items, opts = {}) {
   // A click elsewhere puts the focus where it was clicked.
   const onDown = e => { const b = button(); if (!m.contains(e.target) && !(b && b.contains(e.target))) shut(false); };
   const onKey = e => {
+    if (e.key === 'Escape' && opts.back && m._path.length) {
+      // Back one level, as the Back line goes, on the line that opened this menu there.
+      if (host) e.preventDefault();
+      const path = m._path;
+      closeMenu(); opts.back();
+      const to = menuEl && menuEl !== m ? menuEl : null;
+      if (to) {
+        to._path = path.slice(0, -1);
+        const line = [...to.querySelectorAll(':scope > button')].find(b => b._label === path[path.length - 1]);
+        if (line) { line.focus({ preventScroll: true }); inSight(to, line); }
+      }
+      return;
+    }
     if (e.key === 'Escape') { if (host) e.preventDefault(); closeMenu(); const to = live(m._returnTo); if (to) to.focus(); }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && lines.length) {
       e.preventDefault();

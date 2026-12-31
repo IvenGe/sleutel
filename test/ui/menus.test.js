@@ -918,6 +918,56 @@ test('Back in a menu of the + menu leads to the + menu, and in a menu opened fro
   } finally { await closeAll(); }
 });
 
+// IMPROVE1 note (14), gui-11. Esc in a menu opened from a line of the + menu goes back one level, as its Back line does,
+// and puts the focus on the line that opened it; Esc in the + menu then closes it with the focus on the + button, as
+// before. A menu opened at its pill closes on Esc with the focus on the pill, as before (the test of the pills below),
+// and the Back line keeps its focus: the first line of the menu it leads to. Seen failing before the cure: the first Esc
+// closed every menu and put the focus on the + button ("1 menu" expected, none open).
+test('Esc in a menu of the + menu goes back to the menu before it, on the line that opened it; Esc in the + menu closes it', async () => {
+  await closeAll();
+  const at = () => page.evaluate(() => { const a = document.activeElement; return a.closest('.menu') ? 'menu: ' + a.querySelector('span').firstChild.textContent.trim() : a.id || a.tagName; });
+  const menus = () => page.locator('.menu').count();
+  const first = () => page.evaluate(() => { const b = document.querySelector('.menu button'); return b && b.querySelector('span').firstChild.textContent.trim(); });
+  const go = async label => { await page.locator('.menu button', { hasText: new RegExp('^' + label) }).first().click(); await page.waitForSelector('.menu'); };
+  try {
+    // With the keyboard: + , down to Skills, Enter.
+    await page.focus('#attach'); await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+    for (let i = 0; i < 40 && await at() !== 'menu: Skills'; i++) await page.keyboard.press('ArrowDown');
+    assert.equal(await at(), 'menu: Skills');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => { const b = document.querySelector('.menu button'); return b && b.textContent.trim() === 'Back'; });
+    assert.equal(await at(), 'menu: Back', 'the menu of Skills is open, on Back');
+    await page.keyboard.press('Escape');
+    assert.equal(await menus(), 1, 'one menu is open');
+    assert.deepEqual((await menuLines()).slice(0, PLUS_TOP.length), PLUS_TOP, 'the + menu');
+    assert.equal(await at(), 'menu: Skills', 'with the focus on the line that opened the menu of Skills');
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menus(), await at()], [0, 'attach'], 'Esc in the + menu closes it, with the focus on the + button');
+
+    // Two levels down, opened with the mouse: each Esc goes back one, on the line that led on.
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await go('Prompts and commands'); await go('Edit a prompt');
+    assert.equal(await first(), 'Back');
+    await page.keyboard.press('Escape');
+    assert.equal(await at(), 'menu: Edit a prompt', 'back in Prompts and commands');
+    assert.equal(await menus(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await at(), 'menu: Prompts and commands', 'back in the + menu');
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menus(), await at()], [0, 'attach']);
+
+    // The Back line keeps its focus: the first line of the menu it leads to.
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await go('Prompts and commands'); await go('Edit a prompt'); await go('Back');
+    assert.equal(await at(), 'menu: Back', 'Back to Prompts and commands, on its Back');
+    await go('Back');
+    assert.equal(await at(), 'menu: Add files or photos', 'Back to the + menu, on its first line');
+    // A menu that Back led to goes back on Esc as well: this one is the + menu, which closes.
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menus(), await at()], [0, 'attach']);
+  } finally { await closeAll(); }
+});
+
 // The lines under Commands are made from the / list itself, so that they cannot fall behind it.
 test('the note under + › Prompts names every command of the / list', async () => {
   const commands = (await slashList('/')).slice(7).map(x => x.replace(' — ', ' · '));
