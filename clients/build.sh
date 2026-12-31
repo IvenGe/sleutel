@@ -41,7 +41,9 @@ done
 # Windows: a program of the Windows desktop (-H windowsgui: no console window at sign-in) with its resources (the
 # manifest, the version information Windows lists it by, the icon), written by the repository's own tools/winres into a
 # copy of the source, so that the checkout stays as it is; -trimpath makes the copy's place leave no trace. Then the
-# program alone in a zip, its time the commit's (read as UTC), without extra fields (-X) or folders (-D).
+# program alone in a zip, its time the commit's (read as UTC), without extra fields (-X) or folders (-D). A zip holds a
+# time in whole two seconds and zip rounds an odd second up, which can be the next minute, hour or day: the program is
+# given the even second at or before the commit's, so that its time is never later than the commit.
 SRC=$(mktemp -d "${TMPDIR:-/tmp}/sleutel-client-src.XXXXXX")
 trap 'rm -rf "$SRC"' EXIT
 cp -R "$HERE/desktop/." "$SRC/"
@@ -51,7 +53,7 @@ for arch in amd64 arm64; do
   (cd "$SRC" && "$GO" run ./tools/winres -arch "$arch" -version "$VERSION" -o "cmd/sleutel-client/rsrc_windows_$arch.syso")
   (cd "$SRC" && GOOS=windows GOARCH=$arch "$GO" build -trimpath -buildvcs=false -ldflags "$LDFLAGS -H windowsgui" -o "$dir/sleutel-client.exe" ./cmd/sleutel-client)
   GO="$GO" "$HERE/check-release.sh" "$dir/sleutel-client.exe"
-  touch -d "@$EPOCH" "$dir/sleutel-client.exe"
+  touch -d "@$((EPOCH - EPOCH % 2))" "$dir/sleutel-client.exe"
   (cd "$dir" && TZ=UTC zip -q -X -D -9 "$OUT/sleutel-client-windows-$arch.zip" sleutel-client.exe)
   rm -rf "$dir"
 done

@@ -79,6 +79,21 @@ test('build.sh makes the release files of every system, and two builds of one co
   for (const n of names) assert.ok(fs.readFileSync(path.join(a, n)).equals(fs.readFileSync(path.join(b, n))), `${n} differs between two builds of one commit`);
 });
 
+// A zip holds a time in whole two seconds. A commit made at an odd second is written as the even second before it, not
+// the one after (which zip on its own would write, and which can fall in the next minute, hour or day): the program's
+// time is never later than the commit's, and it is the same on every computer that builds it.
+test('a commit made at an odd second gives the program the even second before it', { skip, timeout: 1800000 }, () => {
+  const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-odd-'));
+  // 2026-01-01 00:00:59 UTC: rounded up, it would be 00:01:00.
+  const r = spawnSync('sh', [path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT, SOURCE_DATE_EPOCH: '1767225659' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, `build.sh failed:\n${r.stdout}\n${r.stderr}`);
+  for (const arch of ['amd64', 'arm64']) {
+    const [e] = entries(fs.readFileSync(path.join(OUT, `sleutel-client-windows-${arch}.zip`)));
+    assert.deepEqual({ date: e.date, time: e.time }, dos(1767225658), `${arch}: 2026-01-01 00:00:58, the even second before the commit's`);
+  }
+  fs.rmSync(OUT, { recursive: true, force: true });
+});
+
 for (const [arch, machine] of [['amd64', 0x8664], ['arm64', 0xaa64]]) {
   test(`the Windows ${arch} zip holds sleutel-client.exe alone, a program of the Windows desktop with its manifest and name`, { skip, timeout: 1800000 }, () => {
     const zip = fs.readFileSync(path.join(builds()[0], `sleutel-client-windows-${arch}.zip`));
