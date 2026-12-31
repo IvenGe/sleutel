@@ -10,19 +10,43 @@ const account = { dir: '/data/users/0123abcd' };
 const settled = () => new Promise(r => setImmediate(r));
 // answer: what the runner gives: { status, type, body }, or an Error (it cannot be reached). status: what it gives to
 // /status in particular, in the same form; left out, /status gets answer too.
+// An answer can also come in pieces: chunks (texts, or an Error where the runner breaks off), and length, its
+// content-length. The body is read either whole (arrayBuffer, counted in s.wholeReads) or piece by piece (body), and a
+// request the caller gave up on breaks off there, as a real one does.
 function setup({ answer = { status: 200, type: 'application/json', body: '{"exit":0}' }, status = null, runnerUrl = 'http://runner:8790', runnerToken = 'secret' } = {}) {
-  const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, status, hold: null };
+  const sent = [], recorded = [], limit = { ok: true, asked: [] }, s = { answer, status, hold: null, wholeReads: 0 };
   const fetch = async (url, options) => {
     sent.push({ url, method: options.method, headers: options.headers, body: JSON.parse(options.body), raw: options.body });
     if (s.hold) await new Promise((resolve, reject) => { s.hold.then(resolve); options.signal.addEventListener('abort', () => reject(new Error('This operation was aborted'))); });
     const a = s.status && url.endsWith('/status') ? s.status : s.answer;
     if (a instanceof Error) throw a;
-    return { status: a.status, headers: { get: name => (name === 'content-type' ? a.type || null : null) }, arrayBuffer: async () => new TextEncoder().encode(a.body).buffer };
+    const chunks = a.chunks || [a.body];
+    return { status: a.status, headers: { get: name => (name === 'content-type' ? a.type || null : name === 'content-length' ? a.length || null : null) },
+      arrayBuffer: async () => { s.wholeReads++; const broke = chunks.find(c => c instanceof Error); if (broke) throw broke; return new TextEncoder().encode(chunks.join('')).buffer; },
+      body: (async function* () {
+        for (const c of chunks) {
+          await null;
+          if (options.signal.aborted) throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+          if (c instanceof Error) throw c;
+          yield new TextEncoder().encode(c);
+        }
+      })() };
   };
   const sandbox = createSandbox({ runnerUrl, runnerToken, fetch, allowed: email => { limit.asked.push(email); return limit.ok; }, record: (...a) => recorded.push(a) });
   const hold = () => { let go; s.hold = new Promise(r => (go = r)); return () => { s.hold = null; go(); }; };
-  const post = (what, body, more = {}) => call(sandbox, 'POST', '/sandbox/' + what, { account, email: 'ann@example.com', body, ...more });
+  const post = (what, body, more = {}) => call(sandbox, 'POST', '/sandbox/' + what, { account, email: 'ann@example.com', body, res: streamRes(), ...more });
   return { sent, recorded, limit, s, sandbox, hold, post };
+}
+// An answer that can be written in pieces, as a download is: write() keeps each piece and says the caller's buffer is
+// full while full is set, as a caller that reads slowly makes it; drain() empties it, as such a caller does in the end.
+function streamRes() {
+  const res = fakeRes(), pieces = [];
+  return Object.assign(res, {
+    pieces, full: false,
+    write(c) { pieces.push(Buffer.from(c)); return !res.full; },
+    end(b) { if (b !== undefined) pieces.push(Buffer.from(b)); res.text = Buffer.concat(pieces).toString(); res.writableEnded = true; },
+    drain() { res.full = false; res.emit('drain'); },
+  });
 }
 // What /status answers on a runner that stops the sandboxes of one chat, and on one of before that, which does not.
 const STOP_CHAT = { status: 200, type: 'application/json', body: JSON.stringify({ ok: true, features: ['workdir', 'usage', 'stop', 'stop-chat', 'packages'] }) };
@@ -240,6 +264,50 @@ test('a file comes back as something to save, not to show', async () => {
   const r = await post('file', { box: 'box-1', path: '/work/page.html' });
   assert.deepEqual(r.res.headers, { 'content-type': 'text/html', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': 'attachment' });
   for (const what of ['run', 'log', 'stop', 'status']) assert.equal('content-disposition' in (await post(what, { session: 'chat-1' })).res.headers, false, what);
+});
+
+// A file of the sandbox can be 50 MB (runner/lib/files.js), and several can be fetched at once: the API passes it on piece by
+// piece as the runner sends it, and never holds it whole. A caller that reads slowly holds the runner back, as its buffer is
+// full until it drains.
+const FILE_HEAD = { 'content-disposition': 'attachment', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
+test('a file is passed on piece by piece as the runner sends it, with its type and length, and waits for a caller that reads slowly', async () => {
+  const { post, s } = setup({ answer: { status: 200, type: 'image/png', length: '9', chunks: ['abc', 'def', 'ghi'] } });
+  const res = streamRes(); res.full = true;
+  const going = post('file', { box: 'box-1', path: '/work/a.png' }, { res });
+  await settled();
+  assert.deepEqual([res.status, res.headers], [200, { 'content-type': 'image/png', 'content-length': '9', ...FILE_HEAD }]);
+  assert.deepEqual([res.pieces.map(String), res.writableEnded], [['abc'], false], 'the first piece went, the next waits for the caller');
+  res.drain(); await going;
+  assert.deepEqual([res.pieces.map(String), res.writableEnded, res.destroyed, s.wholeReads], [['abc', 'def', 'ghi'], true, false, 0]);
+});
+
+test('a file the runner gives no type is something to save of no known type, and one without a length goes without', async () => {
+  const { post } = setup({ answer: { status: 200, chunks: ['%PDF', '-1.7'] } });
+  const r = await post('file', { box: 'box-1', path: '/work/a.pdf' });
+  assert.deepEqual([r.res.status, r.res.headers, r.res.text], [200, { 'content-type': 'application/octet-stream', ...FILE_HEAD }, '%PDF-1.7']);
+});
+
+test('a file the runner breaks off in the middle breaks off the answer too, never ending it as a whole file', async () => {
+  const { post, recorded } = setup({ answer: { status: 200, type: 'application/octet-stream', length: '12', chunks: ['abc', 'def', new TypeError('terminated')] } });
+  const r = await post('file', { box: 'box-1', path: '/work/big.bin' });
+  assert.deepEqual([r.res.status, r.res.pieces.map(String), r.res.destroyed, r.res.writableEnded], [200, ['abc', 'def'], true, false]);
+  assert.equal(r.status, undefined, 'no answer of its own after the file began'); assert.deepEqual(recorded, []);
+});
+
+test('a caller who leaves in the middle of a file stops the runner, and nothing more is written', async () => {
+  const { post } = setup({ answer: { status: 200, type: 'application/octet-stream', length: '9', chunks: ['abc', 'def', 'ghi'] } });
+  const res = streamRes(); res.full = true;
+  const going = post('file', { box: 'box-1', path: '/work/big.bin' }, { res });
+  await settled(); res.emit('close'); await going;
+  assert.deepEqual([res.pieces.map(String), res.writableEnded], [['abc'], false]);
+});
+
+test('a file the runner refuses is read whole and passed on as it is', async () => {
+  for (const answer of [{ status: 404, type: 'application/json', body: '{"error":"not found"}' }, { status: 413, body: '{"error":"This file is 60 MB, more than the 50 MB that can be fetched from the sandbox."}' }]) {
+    const { post, s } = setup({ answer: { ...answer, length: String(answer.body.length) } });
+    const r = await post('file', { box: 'box-1', path: '/work/x' });
+    assert.deepEqual([r.res.status, r.res.headers, r.res.text, s.wholeReads], [answer.status, { 'content-type': 'application/json', ...FILE_HEAD }, answer.body, 1]);
+  }
 });
 
 test('commands and stops are written in the log of the user, with what was sent and what came back', async () => {

@@ -97,7 +97,9 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
       let r, buf;
       try {
         r = await ask(what, fwd);
-        buf = Buffer.from(await r.arrayBuffer());
+        // A file is passed on as the runner sends it (passOn, below); every other answer, and a file the runner refuses
+        // (a short JSON error), is read whole.
+        if (!(kind.attachment && r.status >= 200 && r.status < 300)) buf = Buffer.from(await r.arrayBuffer());
       } catch (e) {
         // The runner took the request but did not answer in time: a command may have run, at least in part, so it is logged.
         // The page is told the same (lost), so that it says the command may have run, not that it could not run, and the
@@ -109,6 +111,7 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
         if (kind.loggedWhenLeft) record(a.dir, what, fwd, 499, Buffer.from(JSON.stringify({ error: 'cancelled before it ended' })));
         return;
       }
+      if (!buf) return passOn(r, res);
       if (kind.logged) record(a.dir, what, fwd, r.status, buf);
       res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(kind.attachment ? { 'content-disposition': 'attachment' } : {}) });
       return res.end(buf);
@@ -116,3 +119,21 @@ module.exports = function createSandbox({ runnerUrl, runnerToken, fetch, allowed
   ];
   return { routes };
 };
+
+// A file of the sandbox can be 50 MB (runner/lib/files.js) and several can be fetched at once, so it goes to the caller
+// piece by piece as the runner sends it: the API never holds it whole. A caller that reads slowly holds the runner back
+// (drain). A runner that breaks off before the end breaks off the answer too, so that a cut file is never taken for a
+// whole one; a caller who leaves stops the runner (the route closes its request), and nothing more is written.
+async function passOn(r, res) {
+  const length = r.headers.get('content-length');
+  res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/octet-stream', ...(/^\d+$/.test(length || '') ? { 'content-length': length } : {}),
+    'content-disposition': 'attachment', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
+  const drained = () => new Promise(go => { const on = () => { res.off('drain', on); res.off('close', on); go(); }; res.on('drain', on); res.on('close', on); });
+  try {
+    for await (const piece of r.body || []) {
+      if (res.destroyed) return;
+      if (!res.write(piece)) await drained();
+    }
+  } catch { res.destroy(); return; }
+  if (!res.destroyed) res.end();
+}
