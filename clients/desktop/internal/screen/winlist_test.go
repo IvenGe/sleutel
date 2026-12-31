@@ -117,3 +117,43 @@ func TestAWindowOfTheClientThatTakesClicksStaysOnTheScreenAndTheFrameShowsWhereC
 		t.Errorf("the client's windows are black in a shot: %+v", dark)
 	}
 }
+
+// Windows that run what is typed into them, besides the terminals: Task Manager's Create new task, ConEmu (and Cmder),
+// PowerToys Run and Tabby are terminals; File Explorer runs what is typed into its address bar, so typing there is
+// decided as Run commands, but a click there is a click.
+func TestTheWindowsThatRunWhatIsTypedIntoThemAreKnown(t *testing.T) {
+	raw := []WinWindow{
+		{Handle: 0x31, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 2000, Image: "explorer.exe", Class: "CabinetWClass", Title: "Downloads"},
+		{Handle: 0x32, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4100, Image: "Taskmgr.exe", Class: "#32770", Title: "Create new task"},
+		{Handle: 0x33, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4100, Image: "Taskmgr.exe", Class: "TaskManagerWindow", Title: "Task Manager"},
+		{Handle: 0x34, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4200, Image: "ConEmu64.exe", Class: "VirtualConsoleClass", Title: "cmd.exe"},
+		{Handle: 0x35, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4300, Image: "ConEmu.exe", Class: "VirtualConsoleClass", Title: "cmd.exe"},
+		{Handle: 0x36, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4400, Image: "PowerToys.PowerLauncher.exe", Class: "HwndWrapper[PowerToys.PowerLauncher;;1]", Title: "PowerToys.PowerLauncher"},
+		{Handle: 0x37, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4500, Image: "Tabby.exe", Class: "Chrome_WidgetWin_1", Title: "Tabby"},
+		{Handle: 0x38, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 2000, Image: "explorer.exe", Class: "#32770", Title: "Run"},
+		{Handle: 0x39, Rect: image.Rect(0, 0, 400, 300), Visible: true, PID: 4600, Image: "notepad.exe", Class: "Notepad", Title: "notes.txt"},
+	}
+	by := map[uint32]Window{}
+	for _, w := range WinWindows(raw, 900, winsec.Medium) {
+		by[w.ID] = w
+	}
+	for _, c := range []struct {
+		id              uint32
+		terminal, typed string
+	}{
+		{0x31, "", "File Explorer's address bar"},
+		{0x32, "Task Manager's Create new task", ""},
+		{0x33, "", ""}, // Task Manager's own window runs nothing typed into it
+		{0x34, "ConEmu", ""},
+		{0x35, "ConEmu", ""},
+		{0x36, "PowerToys Run", ""},
+		{0x37, "Tabby", ""},
+		{0x38, "the Run dialog", ""},
+		{0x39, "", ""},
+	} {
+		w := by[c.id]
+		if w.Terminal != c.terminal || w.TypesCommands != c.typed {
+			t.Errorf("%#x %s: terminal %q, types commands %q; want %q, %q", c.id, w.App, w.Terminal, w.TypesCommands, c.terminal, c.typed)
+		}
+	}
+}

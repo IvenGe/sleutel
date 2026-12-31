@@ -384,6 +384,11 @@ func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint3
 			return f, errors.New("the client cannot tell which window has the keyboard here")
 		}
 		meet(&f, w, ws, dark, p)
+		// A window that runs what is typed into it, though a click there is a click (File Explorer's address bar): keys
+		// that go there are decided as into a terminal.
+		if f.terminal == "" && w.TypesCommands != "" && !f.own {
+			f.terminal = w.TypesCommands
+		}
 		return f, nil
 	}
 	pts := [][]int{s.Coordinate}

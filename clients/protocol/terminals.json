@@ -1,5 +1,5 @@
 {
- "about": "Terminals and Run dialogs, per OS (DESIGN device-control §5.4, §2.3): a click or typing whose window is one of these is decided as Run commands too. match is what the OS names the window's program by: Windows the image name of its process or its window class (Run: Explorer's Run dialog, by its window class #32770 of explorer.exe, whatever language its title is in, or by its title; the Start menu and Windows Search run what is typed there too), macOS the bundle id, Linux the WM_CLASS (its class part), Android the package. The list knows the common terminals, not every program that can run commands; the Terms page says so.",
+ "about": "Terminals and Run dialogs, per OS (DESIGN device-control §5.4, §2.3): a click or typing whose window is one of these is decided as Run commands too. match is what the OS names the window's program by: Windows the image name of its process or its window class (Run: Explorer's Run dialog, by its window class #32770 of explorer.exe, whatever language its title is in, or by its title; the Start menu and Windows Search run what is typed there too), macOS the bundle id, Linux the WM_CLASS (its class part), Android the package. An entry with dialog (Windows) counts only for that program's dialogs (window class #32770), as Task Manager's Create new task; one with typing counts only for typing and keys there, not for a click, as File Explorer, whose address bar runs what is typed into it. The list knows the common terminals, not every program that can run commands; the Terms page says so.",
  "windows": [
   { "match": "WindowsTerminal.exe", "name": "Windows Terminal" }, { "match": "OpenConsole.exe", "name": "Windows Terminal" }, { "match": "conhost.exe", "name": "Console" },
   { "match": "cmd.exe", "name": "Command Prompt" }, { "match": "powershell.exe", "name": "Windows PowerShell" }, { "match": "pwsh.exe", "name": "PowerShell" },
@@ -8,7 +8,10 @@
   { "match": "ConsoleWindowClass", "name": "Console" }, { "match": "CASCADIA_HOSTING_WINDOW_CLASS", "name": "Windows Terminal" },
   { "match": "SearchHost.exe", "name": "the Start menu" }, { "match": "StartMenuExperienceHost.exe", "name": "the Start menu" },
   { "match": "SearchApp.exe", "name": "Windows Search" }, { "match": "SearchUI.exe", "name": "Windows Search" },
-  { "match": "Run", "name": "the Run dialog" }
+  { "match": "Run", "name": "the Run dialog" }, { "match": "Taskmgr.exe", "name": "Task Manager's Create new task", "dialog": true },
+  { "match": "ConEmu.exe", "name": "ConEmu" }, { "match": "ConEmu64.exe", "name": "ConEmu" }, { "match": "VirtualConsoleClass", "name": "ConEmu" },
+  { "match": "PowerToys.PowerLauncher.exe", "name": "PowerToys Run" }, { "match": "Tabby.exe", "name": "Tabby" },
+  { "match": "CabinetWClass", "name": "File Explorer's address bar", "typing": true }
  ],
  "macos": [
   { "match": "com.apple.Terminal", "name": "Terminal" }, { "match": "com.googlecode.iterm2", "name": "iTerm2" }, { "match": "com.apple.ScriptEditor2", "name": "Script Editor" },

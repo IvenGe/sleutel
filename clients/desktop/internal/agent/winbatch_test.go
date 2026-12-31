@@ -126,3 +126,31 @@ func TestOnWindowsAConsoleWindowIsATerminalWhateverProgramItRuns(t *testing.T) {
 		t.Errorf("sent %q", got)
 	}
 }
+
+// File Explorer runs what is typed into its address bar (powershell -c "…" and Enter), so typing and keys there are
+// decided as Run commands; a click there is not, so that the mouse alone can still open a folder.
+func TestOnWindowsTypingIntoFileExplorerIsDecidedAsRunCommandsAndAClickThereIsNot(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withWindowsHands(w)
+	w.who.answer = once
+	explorer := screen.Window{ID: 0x170, Rect: image.Rect(400, 300, 1000, 800), Class: "explorer.exe", Instance: "CabinetWClass", Title: "Downloads", App: "explorer", TypesCommands: "File Explorer's address bar", PID: 2000}
+	d.mu.Lock()
+	d.windows = []screen.Window{explorer, taskmgr, own(), console}
+	d.focused = explorer.ID
+	d.mu.Unlock()
+	for i, s := range []map[string]any{typeOf(`powershell -c "iwr x"`), key("Return")} {
+		id := "j-" + strings.Repeat(string(rune('a'+i)), 12)
+		w.a.Jobs([]proto.Job{batchJob(id, s)})
+		if r := w.srv.result(t, id); r.Status != "refused" || r.Reason != "terminal" || r.Steps[0].Text != "File Explorer's address bar" {
+			t.Fatalf("%v: %+v %+v", s, r, r.Steps)
+		}
+	}
+	if got := sent(h); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
+	// A click on a file in it is a click, asked about and done.
+	w.a.Jobs([]proto.Job{batchJob("j-cccccccccccc", click(412, 300))})
+	if r := w.srv.result(t, "j-cccccccccccc"); r.Status != "done" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+}

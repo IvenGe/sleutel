@@ -87,6 +87,10 @@ type RedactList struct {
 type Terminal struct {
 	Match string `json:"match"`
 	Name  string `json:"name"`
+	// Dialog: only the program's dialogs (Windows' window class #32770) count, as Task Manager's Create new task.
+	Dialog bool `json:"dialog"`
+	// Typing: only typing and keys there count, not a click, as File Explorer, whose address bar runs what is typed.
+	Typing bool `json:"typing"`
 }
 
 func read(name string, into any) {

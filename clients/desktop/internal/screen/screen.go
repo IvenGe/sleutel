@@ -31,6 +31,9 @@ type Window struct {
 	App      string
 	Terminal string
 	Elevated bool
+	// TypesCommands names a window that runs what is typed into it though a click there is a click (Windows: File
+	// Explorer, whose address bar runs a command line): typing and keys there are decided as into a terminal.
+	TypesCommands string
 }
 
 // takes says whether a click at a point of the window goes to it.

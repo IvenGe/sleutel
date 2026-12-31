@@ -45,16 +45,32 @@ var winTerminals = protocol.Terminals()["windows"]
 // winTerminal names the terminal or Run dialog a window is (terminals.json): by its program's file name, or by its
 // window class (a console window runs whatever program, and conhost draws it), in any case. The Run dialog is
 // Explorer's dialog (#32770), whatever language its title is in, or a dialog titled Run: Explorer's other dialogs count
-// too, which makes more a terminal, never less.
+// too, which makes more a terminal, never less. An entry for a program's dialogs (Task Manager's Create new task)
+// counts every #32770 of that program, whatever its title; one for typing alone is winTypes'.
 func winTerminal(w WinWindow) string {
 	for _, t := range winTerminals {
-		if t.Match == "Run" {
+		switch {
+		case t.Typing:
+		case t.Match == "Run":
 			if w.Class == "#32770" && (strings.EqualFold(w.Image, "explorer.exe") || w.Title == "Run") {
 				return t.Name
 			}
-			continue
+		case t.Dialog:
+			if w.Class == "#32770" && strings.EqualFold(t.Match, w.Image) {
+				return t.Name
+			}
+		case strings.EqualFold(t.Match, w.Image) || strings.EqualFold(t.Match, w.Class):
+			return t.Name
 		}
-		if strings.EqualFold(t.Match, w.Image) || strings.EqualFold(t.Match, w.Class) {
+	}
+	return ""
+}
+
+// winTypes names a window that runs what is typed into it while a click there is only a click (terminals.json, typing:
+// File Explorer's windows, by their class, whose address bar runs a command line with its arguments).
+func winTypes(w WinWindow) string {
+	for _, t := range winTerminals {
+		if t.Typing && (strings.EqualFold(t.Match, w.Image) || strings.EqualFold(t.Match, w.Class)) {
 			return t.Name
 		}
 	}
@@ -92,7 +108,7 @@ func WinWindows(raw []WinWindow, self int, own uint32) []Window {
 			continue
 		}
 		win := Window{ID: w.Handle, Rect: w.Rect, Class: w.Image, Instance: w.Class, Title: w.Title, PID: w.PID,
-			App: winApp(w), Terminal: winTerminal(w), Elevated: winsec.Higher(own, winsec.Process{Integrity: w.Integrity, Err: w.IntegrityErr})}
+			App: winApp(w), Terminal: winTerminal(w), TypesCommands: winTypes(w), Elevated: winsec.Higher(own, winsec.Process{Integrity: w.Integrity, Err: w.IntegrityErr})}
 		if w.clickThrough() {
 			win.Input = []image.Rectangle{}
 		}
