@@ -141,6 +141,54 @@ test('a project file removed while the server can be reached is removed there at
   assert.deepEqual(await notes(), []);
 });
 
+// A file longer than 3,000,000 characters is cut there: the search and the server keep that much. Adding it says so, with
+// how much of it can be searched, and its line in + › Project files says it is at the most Sleutel searches in one file.
+// Seen failing before IMPROVE2: adding it said only '1 file added to Archive'.
+const MOST = 3e6, LINE = 'Minutes of the meeting. ';      // 24 characters
+const long = n => ({ part: LINE, times: n / LINE.length });
+test('a project file longer than 3,000,000 characters says how much of it can be searched', async () => {
+  await watchToasts();
+  await add('p-archive', 'Archive', [{ name: 'minutes.txt', text: long(3.3e6) }]);
+  await until(async () => (await toastsSeen()).some(t => /^“minutes\.txt” was added/.test(t)), 'the toast of the file added');
+  assert.equal((await toastsSeen()).pop(), '“minutes.txt” was added to Archive, but only its first 3,000,000 characters (91%) can be searched. Split the file to use the rest.');
+  await add('p-archive', 'Archive', [{ name: 'short.txt', text: 'x'.repeat(2000) }]);
+  const menu = await filesMenu('p-archive');
+  assert.deepEqual(menu.lines, [['minutes.txt', '3.0M characters, the most Sleutel searches in one file · tap to remove'], ['short.txt', '2k characters · tap to remove']]);
+  assert.equal(menu.note, 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even large documents can be used, up to 3,000,000 characters each.');
+  await page.keyboard.press('Escape');
+  // The project keeps the entry in its shape of before: the length that can be searched.
+  assert.deepEqual(await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-archive').kb.map(d => [d.name, d.size, Object.keys(d).sort().join()])),
+    [['minutes.txt', MOST, 'at,id,name,size'], ['short.txt', 2000, 'at,id,name,size']]);
+});
+
+test('files added together, of which one or more are cut, say so after the words of adding them', async () => {
+  await watchToasts();
+  await add('p-two', 'Archive', [{ name: 'agenda.txt', text: 'x'.repeat(2000) }, { name: 'notes.txt', text: long(3.3e6) }]);
+  await until(async () => (await toastsSeen()).some(t => /^2 files added/.test(t)), 'the toast of the files added');
+  assert.equal((await toastsSeen()).pop(), '2 files added to Archive. Only the first 3,000,000 characters of “notes.txt” (91%) can be searched; split the file to use the rest.');
+  await watchToasts();
+  await add('p-three', 'Archive', [{ name: 'part-1.txt', text: long(3.12e6) }, { name: 'part-2.txt', text: long(3.12e6) }, { name: 'index.txt', text: 'x'.repeat(500) }]);
+  await until(async () => (await toastsSeen()).some(t => /^3 files added/.test(t)), 'the toast of the files added');
+  assert.equal((await toastsSeen()).pop(), '3 files added to Archive. Only the first 3,000,000 characters of 2 of them can be searched; split those files to use the rest.');
+  // A file of exactly 3,000,000 characters is not cut, and its line says it is at the most Sleutel searches.
+  await watchToasts();
+  await add('p-exact', 'Archive', [{ name: 'exact.txt', text: long(MOST) }]);
+  await until(async () => (await toastsSeen()).some(t => /^1 file added/.test(t)), 'the toast of the file added');
+  assert.equal((await toastsSeen()).pop(), '1 file added to Archive');
+  assert.deepEqual((await filesMenu('p-exact')).lines, [['exact.txt', '3.0M characters, the most Sleutel searches in one file · tap to remove']]);
+  await page.keyboard.press('Escape');
+});
+
+test('a cut file that is only on this device says both', async () => {
+  await watchToasts();
+  await page.route(KB, r => (r.request().method() === 'PUT' ? r.abort('internetdisconnected') : r.fallback()));
+  await add('p-here', 'Archive', [{ name: 'ledger.txt', text: long(3.3e6) }]);
+  await until(async () => (await toastsSeen()).some(t => /^“ledger\.txt” was added/.test(t)), 'the toast of the file added');
+  await page.unroute(KB);
+  assert.equal((await toastsSeen()).pop(), '“ledger.txt” was added to Archive, but only on this device: it could not be sent to the server (the server cannot be reached). Sleutel tries again later. Only the first 3,000,000 characters of “ledger.txt” (91%) can be searched; split the file to use the rest.');
+  assert.deepEqual((await filesMenu('p-here')).lines, [['ledger.txt', '3.0M characters, the most Sleutel searches in one file · only on this device · tap to remove']]);
+  await page.keyboard.press('Escape');
+});
 
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of 507 \(Insufficient Storage\))$/.test(e)), []);

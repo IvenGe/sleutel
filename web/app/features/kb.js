@@ -337,23 +337,40 @@ async function fileText(f) {
   if (/^(html?|xhtml)$/.test(ext)) return htmlToText(await readAs(f, 'readAsText')).text;
   const t = await readAs(f, 'readAsText'); return /\u0000/.test(t.slice(0, 8000)) ? '' : t;
 }
+// The most of a file that is searched and kept, here and on the server: a longer text is cut there. The entry of the file in
+// its project keeps the length that can be searched (size), as before.
+const MOST_CHARS = 3e6;
 export async function kbAdd(pr, files) {
   if (!pr.kb) pr.kb = [];
   let added = 0;
   const here = [];                  // the files added that could not be sent to the server: {name, why}
+  const cut = [];                   // the files added that were cut at MOST_CHARS: {name, length}
   for (const f of files) {
     toast(`Reading ${f.name}…`);
     let text = '';
     // 'load': the tool that reads such a file (the PDF reader, the zip tool) did not load, which says nothing of its text.
     try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
-    const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, 3e6) };
+    const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, MOST_CHARS) };
     const no = await kbUpload(doc);
     if (no && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why: no.why }); failedUp(doc.id, no.refused); }
     await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); added++;
+    if (text.length > MOST_CHARS) cut.push({ name: f.name, length: text.length });
   }
   saveProjects(); renderAll();
-  if (added) toast(addedWords(pr.name, added, here));
+  if (added) toast(cutWords(pr.name, added, here, cut));
+}
+// What adding files says when some were cut at MOST_CHARS: how much of the one file can be searched, or how many of them
+// were cut, after the words of adding them (addedWords); one file that was cut, and that is on the server, says it at once.
+const MOST_WORDS = '3,000,000';
+const shareOf = length => Math.min(99, Math.round(MOST_CHARS / length * 100));
+function cutWords(project, added, here, cut) {
+  if (added === 1 && cut.length === 1 && !here.length) return `“${cut[0].name}” was added to ${project}, but only its first ${MOST_WORDS} characters (${shareOf(cut[0].length)}%) can be searched. Split the file to use the rest.`;
+  const words = addedWords(project, added, here);
+  if (!cut.length) return words;
+  const more = cut.length === 1 ? `Only the first ${MOST_WORDS} characters of “${cut[0].name}” (${shareOf(cut[0].length)}%) can be searched; split the file to use the rest.`
+    : `Only the first ${MOST_WORDS} characters of ${cut.length} of them can be searched; split those files to use the rest.`;
+  return `${/\.$/.test(words) ? words : words + '.'} ${more}`;
 }
 // The files of a project put back by a restore from a backup (features/backup.js): as kbAdd adds them, but with the text
 // the backup holds (docs: { id, name, at, text }) and under the ids they had, so that a chat in the project finds them as
@@ -391,7 +408,8 @@ function kbPick(pr) {
   inp.addEventListener('change', () => { const l = [...inp.files]; inp.remove(); if (l.length) kbAdd(pr, l); });
   inp.click();
 }
-// The files of a project: each line says how long its text is, and marks a file that is on this device only (not on the
+// The files of a project: each line says how long its text is (and that it is at the most Sleutel searches in one file,
+// MOST_CHARS, when it is), and marks a file that is on this device only (not on the
 // server yet, as features/kb.js keeps it to send); a tap removes it.
 // Opened from the + menu (no anchor) it has a Back line, and Esc goes back there as Back does (ui/menu.js), also after the
 // wait for which files are only on this device.
@@ -401,7 +419,7 @@ export async function openKnowledge(pr, anchor) {
   openMenu(anchor || $('attach'), [
     ...(anchor ? [] : [{ label: 'Back', icon: I.back, run: openPlusMenu, back: true }]),
     { heading: list.length ? `Files in ${pr.name}` : `No files in ${pr.name} yet` },
-    ...list.map((d, i) => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters · ${marks[i] ? 'only on this device · ' : ''}tap to remove`, icon: I.doc,
+    ...list.map((d, i) => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters${d.size >= MOST_CHARS ? ', the most Sleutel searches in one file' : ''} · ${marks[i] ? 'only on this device · ' : ''}tap to remove`, icon: I.doc,
       run: async () => {
         if (!(await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove'))) return;
         pr.kb = pr.kb.filter(x => x.id !== d.id); const gone = kbForget(d.id); saveProjects(); renderAll();
@@ -409,7 +427,7 @@ export async function openKnowledge(pr, anchor) {
         toast((await gone) ? 'File removed' : `“${d.name}” was removed here. Sleutel removes it from the server too once it can reach it.`);
       } })),
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
-  ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.', from, ...(anchor ? {} : { back: openPlusMenu }) });
+  ], { note: `For every question in this project, Sleutel searches these files and sends the matching passages along, so even large documents can be used, up to ${MOST_WORDS} characters each.`, from, ...(anchor ? {} : { back: openPlusMenu }) });
 }
 // The line of the + menu that opens the files of the project the open chat is in. Without a project there is no such line.
 export const projectFilesEntry = ({ project }) => project && { label: 'Project files', sub: `Files Sleutel searches in ${project.name}`, icon: I.doc, right: project.kb && project.kb.length ? String(project.kb.length) : '', menu: true, run: () => openKnowledge(project) };
