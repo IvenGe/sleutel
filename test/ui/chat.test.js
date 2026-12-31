@@ -190,6 +190,23 @@ test('a message that cannot go out says the device is offline, or that this site
   assert.match(await ui.reply(/Hello to a site that is not there\./), /Hello to a site that is not there\./);
 });
 
+// A device that is offline for a moment only when a message goes (a phone moving from Wi-Fi to mobile data, a laptop
+// just after waking): the request that could not go out goes again once the device is back online, and the reply comes,
+// with no step of a connection that dropped, as none was made.
+test('a message sent while the device is offline for a moment only gets its reply', async () => {
+  await ui.page.click('#newChat');
+  const stream = r => /\/anthropic\/v1\/messages$/.test(r.url()) && /"stream":true/.test(r.postData() || '');
+  await ui.ctx.setOffline(true);
+  try {
+    const failed = ui.page.waitForEvent('requestfailed', { predicate: stream, timeout: 15000 });
+    await ui.say('say: Hello after the handover.');
+    await failed;                                       // the first request could not go out
+  } finally { await ui.ctx.setOffline(false); }
+  assert.match(await ui.reply(null, 30000), /Hello after the handover\./);
+  assert.equal(await ui.page.locator('.msg-assistant').last().locator('.msg-error').count(), 0);
+  assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(), m = c.messages[c.messages.length - 1]; return (m.steps || []).filter(st => st.t === 'route').map(st => st.label); }), []);
+});
+
 // The steps of a reply are drawn again while it is written; a row that is clicked meanwhile opens all the same, and
 // stays open. The press and the release are apart, as from a hand: several words come in between. A chat of its own,
 // short enough that the thread does not scroll under the pointer.

@@ -517,16 +517,19 @@ export async function runAssistant(chat, opts = {}) {
         const secs = Math.round((Date.now() - t0) / 1000);
         if (toolRan) { e.dropped = secs; e.toolRan = true; throw e; }
         // A request that did not reach the service goes once more. When that one does not either, the service cannot
-        // be reached, and explain() says that instead of a connection that broke off. On a device that is offline it
-        // does not go again: explain() says so at once, with no step of a connection that dropped, as none was made.
-        if (!started && e.silent == null && (drops >= 1 || (typeof navigator !== 'undefined' && navigator.onLine === false))) throw e;
+        // be reached, and explain() says that instead of a connection that broke off. On a device that is offline no
+        // connection was made, so no step says that one dropped: it waits as long, and goes again only when the device
+        // is back online by then (a phone between two networks, a laptop just awake); otherwise explain() says it is
+        // offline. A Stop during that wait stops the reply, as no request went.
+        if (!started && e.silent == null && drops >= 1) throw e;
+        const offline = !started && e.silent == null && typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (offline) { await pause(1500, controller.signal); if (navigator.onLine === false) throw e; }
         if (drops >= 2) { e.dropped = secs; throw e; }
         drops++; back();
         // At work while it waits, as the busy step: a Stop meanwhile marks it stopped (the finally below), as no request went.
-        const st = step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3` }
+        const st = offline ? null : step(e.silent != null ? { t: 'route', label: `No answer for ${e.silent} s, trying again`, reason: `attempt ${drops + 1} of 3` }
           : { t: 'route', label: 'The connection dropped, trying again', reason: `after ${secs} s, attempt ${drops + 1} of 3` });
-        await pause(1500 * drops, controller.signal);
-        st.done = true; queue();
+        if (st) { await pause(1500 * drops, controller.signal); st.done = true; queue(); }
         again = true; round--; continue;
       } finally {
         dog.stop(); controller.signal.removeEventListener('abort', follow);
