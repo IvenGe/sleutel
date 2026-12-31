@@ -174,3 +174,23 @@ func TestAMacTerminalIsKnownByItsBundleID(t *testing.T) {
 		}
 	}
 }
+
+// The focused window's frame that macOS's accessibility gives (a point and a size in points, which may be negative on
+// a display left of or above the main one) is rounded as the window list's bounds are, so that the focused window is
+// found by its frame there too, also when the app lists another window in front of it.
+func TestTheFocusedWindowOnADisplayLeftOfTheMainOneIsFoundByItsFrame(t *testing.T) {
+	if got := AXFrame(-1440, 100, 800, 600); got != image.Rect(-1440, 100, -640, 700) {
+		t.Errorf("the frame of a window at x -1440: %v", got)
+	}
+	if got := AXFrame(-1439.6, -900.4, 800.2, 600); got != image.Rect(-1440, -900, -639, -300) {
+		t.Errorf("a frame of fractions of a point above and left of the main display: %v", got)
+	}
+	infos := []map[string]any{info(11, 300, "App", "Front", 0, 100, 100, 800, 600), info(12, 300, "App", "Focused", 0, -1440, 100, 800, 600)}
+	if id, ok := MacFocus(infos, 300, AXFrame(-1440, 100, 800, 600), "Focused"); !ok || id != 12 {
+		t.Errorf("the focused window left of the main display: %d %v, want 12", id, ok)
+	}
+	infos = []map[string]any{info(11, 300, "App", "Front", 0, 100, 100, 800, 600), info(12, 300, "App", "Panel", 3, -1440, -700, 400, 300)}
+	if id, _ := MacFocus(infos, 300, AXFrame(-1440, -700, 400, 300), ""); id != 12 {
+		t.Errorf("a focused panel above and left of the main display: %d, want 12", id)
+	}
+}

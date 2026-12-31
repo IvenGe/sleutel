@@ -320,7 +320,7 @@ func (m *Mac) Focus() (uint32, error) {
 		var s struct{ W, H float64 }
 		pv, sv := attr(win, focusAttrs.pos), attr(win, focusAttrs.size)
 		if pv != 0 && sv != 0 && axValueGetValue(pv, axValueCGPointType, unsafe.Pointer(&p)) != 0 && axValueGetValue(sv, axValueCGSizeType, unsafe.Pointer(&s)) != 0 {
-			frame = image.Rect(int(p.X+0.5), int(p.Y+0.5), int(p.X+s.W+0.5), int(p.Y+s.H+0.5))
+			frame = AXFrame(p.X, p.Y, s.W, s.H)
 		}
 		macos.Release(pv)
 		macos.Release(sv)

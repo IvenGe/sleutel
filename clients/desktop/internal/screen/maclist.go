@@ -89,6 +89,13 @@ func (w macInfo) points() image.Rectangle {
 		int(math.Round(w.bounds[0]+w.bounds[2])), int(math.Round(w.bounds[1]+w.bounds[3])))
 }
 
+// AXFrame is a window's frame as macOS's accessibility gives it (its AXPosition and AXSize, in points) in whole points,
+// rounded as the window list's bounds are (points), so that MacFocus finds the focused window by its frame also on a
+// display left of or above the main one, where the points are negative.
+func AXFrame(x, y, w, h float64) image.Rectangle {
+	return image.Rect(int(math.Round(x)), int(math.Round(y)), int(math.Round(x+w)), int(math.Round(y+h)))
+}
+
 var macTerminals = protocol.Terminals()["macos"]
 
 // MacTerminal names the terminal or the app that runs what is typed into it (terminals.json, macos) that an app is, by
