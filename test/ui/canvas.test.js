@@ -534,6 +534,32 @@ test('on a narrow phone the placeholder of the change request fits in its field,
   } finally { await touch.close(); }
 });
 
+// The field of the change request and the box in which a question is edited show where the focus is, as the other
+// fields do: their edge (or the edge of the box around them) changes when they get it.
+test('the change request of the canvas and the edit box of a question show when they have the focus', async () => {
+  const id = await chat('say: Words to edit.');
+  await trees(id, true);
+  const look = sel => page.evaluate(s => { const t = document.querySelector(s); const f = e => { const c = getComputedStyle(e); return [c.outlineStyle, c.outlineWidth, c.boxShadow, c.borderTopColor].join('|'); };
+    return [f(t), f(t.parentElement)].join(' / '); }, sel);
+  const ask = '#canvas .cv-foot textarea';
+  await page.waitForSelector(ask);
+  const askBefore = await look(ask);
+  await page.keyboard.press('Shift'); await page.focus(ask);
+  assert.equal(await page.evaluate(s => document.activeElement === document.querySelector(s), ask), true);
+  const askAfter = await look(ask);
+  await page.click('#canvas [aria-label="Close the canvas"]');
+  await page.hover('#thread .msg-user');
+  await page.locator('#thread .msg-user').last().getByRole('button', { name: 'Edit message' }).click();
+  const box = '#thread .edit-box textarea';
+  await page.waitForSelector(box);
+  await page.evaluate(s => document.querySelector(s).blur(), box);
+  const boxBefore = await look(box);
+  await page.keyboard.press('Shift'); await page.focus(box);
+  const boxAfter = await look(box);
+  await page.locator('#thread .edit-box').getByRole('button', { name: 'Cancel' }).click();
+  assert.deepEqual({ ask: askAfter !== askBefore, box: boxAfter !== boxBefore }, { ask: true, box: true }, JSON.stringify({ askBefore, askAfter, boxBefore, boxAfter }));
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

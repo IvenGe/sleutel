@@ -1735,6 +1735,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* On a phone no wider than 420 px the effort gives way on the model button, so that the name of the model keeps its
    letters (the button's name for a screen reader and the model menu still say the effort). */
 @media (max-width:420px){.model-btn .effort{display:none}}
+/* The field of the canvas's change request and the box in which a question is edited show where the focus is, as the
+   other fields do. */
+.cv-foot textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.edit-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 </style>
 </head>
 <body>
