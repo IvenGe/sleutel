@@ -910,4 +910,34 @@ test('a batch whose answer is lost when the connection to the server breaks may 
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
+// The device's own words are hidden of saved secrets in the line under the step as well as in what the model gets
+// (as a command's refused-by-os words are): an app's name can hold a token, and the chat keeps the line. Saved secrets
+// are only kept with encryption on (core/passwords.js canKeep): this test, the last of the file, turns it on.
+test('the device\'s own words under a step have saved secrets hidden, as what the model gets', async () => {
+  const TOKEN = ['zq', 'device', 'words', 'token', '4417'].join('-'), PASS = 'correct horse battery staple';
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  await page.click('#lockRow button.btn-primary');
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await page.click('#edSave');
+  await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 30000 });
+  await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 10000 });
+  await ui.sl(async v => { const P = await import('/app/core/passwords.js'); if (!P.putItems([{ kind: 'secret', name: 'DEVICE_TOKEN', pass: v, env: '*' }])) throw new Error('not kept'); }, TOKEN);
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await newChat([laptop.id]);
+  const words = `The window “deploy ${TOKEN}” took the keyboard.`, hidden = 'The window “deploy [secret DEVICE_TOKEN]” took the keyboard.';
+  laptop.answer = () => ({ status: 'failed', decision: null, steps: [{ status: 'failed', words }] });
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] })] }, { text: 'It did not go.' }]);
+  const from = sent().length;
+  await ask('click once');
+  assert.deepEqual(resultsOf(sent().slice(from)[1]).map(r => [r.content, !!r.is_error]), [[`Not done on “Laptop”: ${hidden}`, true]]);
+  const lines = () => reply().evaluate(m => [...m.querySelectorAll('.step.is-screen')].map(s => (s.querySelector('.cmd-exit') || {}).textContent || ''));
+  for (const when of ['live', 'drawn anew']) {
+    if (when === 'drawn anew') await drawnAnew();
+    assert.deepEqual(await lines(), [hidden], when);
+  }
+  assert.equal(JSON.stringify(await chatNow()).includes(TOKEN), false, 'the chat keeps no saved secret');
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

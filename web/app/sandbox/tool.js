@@ -1353,9 +1353,12 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     return all({ label: `Not done on “${named}”`, line: `Sleutel could not send it: ${e.message}`, error: true, text: `Not done: Sleutel could not send this to the device “${called}”: ${e.message}. Try again in a moment.` });
   } finally { if (waiting) { waitOff(chat.id); renderList(); } }
   if (r && r.status === 'stopped' && signal.aborted) { send.forEach(k => { sts[k].stopped = true; }); throw aborted(); }
-  const outcomes = screenOutcomes(send.map(k => steps[k]), r, { name: called, shown: named, toolset, at: atText });
-  if (outcomes.some(o => o.timeout)) noAnswer(msg, key);
   const masked = maskOn(chat, p), secrets = allSecrets();
+  // The line under a step that carries the device's own words has every saved secret hidden, as a command's refused-by-os
+  // words have (the step shows it, and the chat keeps it); what the model gets is hidden below, and masked.
+  const outcomes = screenOutcomes(send.map(k => steps[k]), r, { name: called, shown: named, toolset, at: atText })
+    .map(o => o.words && o.line ? { ...o, line: hideSecrets(o.line, secrets) } : o);
+  if (outcomes.some(o => o.timeout)) noAnswer(msg, key);
   // The device did the whole batch before the page reads it: a picture that is not sent is no error, so that the steps
   // after it keep what they came to (an error would have Claude's toolset told that they were not executed).
   const notSent = (k, o, text, note) => end(k, { ...o, picture: null, label: `No picture from “${named}”`, note, text: `${text} The other actions of this turn went as their results say.` });
