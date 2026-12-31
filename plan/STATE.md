@@ -1618,3 +1618,4 @@ Thu Dec 31 13:35:00 UTC 2026
 - Disk: docker builder prune --keep-storage 6gb freed 14.7 GB (22 GB free).
 - IMPROVE2 review started: wf_6c553014-535 (task wtvn7j06o), script wf-review-improve2.js, base 7e806b4, out review-7e80/out, plan to pkg-args/improve2.plan.json. All lenses on the shared runner 18790.
 - Next: land part 5 when green (privacy scan 9257baa..HEAD, ff solid, push); then build IMPROVE2 from its plan with make-pkg2.js; land P8 when done; then P9 Wayland.
+- IMPROVE1 part 5 LANDED: main = eloquent = 7e806b4. Full check: lint 0e/4w, arch 10, unit 1093, api 1205/3s, runner 465, install 134, ui 2055/0/1s. Privacy scan 9257baa..7e806b4: 0 hits (19 files, +705/-24). IMPROVE1 is complete (parts 1-5). merge/improve1-5 removed. The IMPROVE2 review's base 7e806b4 is exactly main.
