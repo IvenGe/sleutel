@@ -97,7 +97,7 @@ export function toast(msg) {
   t.classList.toggle('is-stay', stay); t.classList.remove('is-undo');
   position(t);
   t.classList.add('is-on');
-  if (!stay) toastT = setTimeout(() => t.classList.remove('is-on'), text.length > 60 ? 4500 : 3200);
+  if (!stay) toastT = setTimeout(() => t.classList.remove('is-on'), text.length > 60 ? Math.min(15000, Math.max(4500, text.length * 45)) : 3200);
 }
 // Closed with its button: the focus goes back to where it was when the toast came, or else to where it was when it came
 // to the toast (that first place can be gone: the row of a delete, the editor it was made in), else to the message box

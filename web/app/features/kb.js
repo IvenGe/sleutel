@@ -342,6 +342,7 @@ on('sync-state-changed', s => { if (s === 'ok') kbSweep(); });
 // A DELETE as SYNC.api sends it (core/server.js), kept alive past the page. It carries a file id only; after another
 // address signed in here (core/account.js switchAccount) it reaches that account, where no file has that id.
 on('leaving', () => {
+  if (SYNC.paused()) return;           // locked: the projects are not readable here, so what they list is not known
   const listed = listedIds();
   for (const n of kbNotes()) if (n.made && !listed.has(n.id)) {
     try { fetch('/api/kb/' + encodeURIComponent(n.id), { method: 'DELETE', keepalive: true, credentials: 'same-origin', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: '{}' }).catch(() => {}); } catch {}

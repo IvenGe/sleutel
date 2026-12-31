@@ -392,7 +392,7 @@ async function openSandboxLog() {
     // What paired devices did is in the same log (the server writes it there, design device-control 3.7): the note names
     // them only when there is a line of theirs, so a log of sandboxes alone reads as it always did.
     const devices = !!j && j.entries.some(x => x.what === 'paired');
-    const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes${devices ? ' and on your paired devices' : ''}, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it does not keep the commands themselves'}.` : 'Loading…'); b.appendChild(p);
+    const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes${devices ? ' and on your paired devices' : ''}, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it keeps neither the commands, nor the hosts they tried to reach, nor the error texts of the sandbox'}.` : 'Loading…'); b.appendChild(p);
     if (!j) return;
     if (!j.entries.length) { const n = el('p', 'pn-note'); n.textContent = 'Nothing yet.'; b.appendChild(n); }
     else {
