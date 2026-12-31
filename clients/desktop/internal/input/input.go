@@ -113,6 +113,24 @@ var lower = func() map[string]uint32 {
 	return m
 }()
 
+// keyName is the name a keysym has among the names here, for the text of a key a platform does not have (Windows,
+// macOS); a name of the same key that comes first in the alphabet, so that the text is the same every time.
+func keyName(s uint32) string {
+	best := ""
+	for n, v := range names {
+		if v == s && (best == "" || n < best) {
+			best = n
+		}
+	}
+	if best != "" {
+		return best
+	}
+	if s >= 0xffbe && s <= 0xffe0 {
+		return fmt.Sprintf("F%d", s-0xffbe+1)
+	}
+	return fmt.Sprintf("%#x", s)
+}
+
 // symOfName reads one key's name: its X name, another name of it, or the character itself.
 func symOfName(n string) (uint32, bool) {
 	if s, ok := names[n]; ok {

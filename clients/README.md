@@ -369,8 +369,9 @@ windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the ch
 ## Mac
 
 The Mac client runs on macOS 14 and later, on Apple silicon and Intel: one app, `Sleutel client.app`, whose program
-holds both. This version runs **commands**; the screen, the mouse and keyboard, the menu-bar icon and the client's own
-windows come in the next versions.
+holds both. This version runs **commands**, sees the **screen** and uses the **mouse and keyboard** after you allow
+them in macOS, with the frame and the stop key; the menu-bar icon and the client's own windows come in the next
+version.
 
 **Download and start.** Download `sleutel-client-macos.zip` from the release that Settings › Computer › Paired devices
 › **Get the Sleutel client** opens, check its sum against `manifest.json`, unzip it, move `Sleutel client.app` to
@@ -402,16 +403,43 @@ Applications, then open it.
   second can escape; the risk list asks first for the usual ways (`nohup`, `setsid`, `disown`, a line ending in `&`,
   `launchctl`, `LaunchAgents`).
 
-**What macOS asks for**, and where you give it (for the screen and the mouse and keyboard, from the next versions; Run
-commands alone needs none of them):
+**What macOS asks for**, and where you give it (Run commands alone needs none of them):
 
 - **Screen & System Audio Recording**, for See the screen: System Settings › Privacy & Security › Screen & System Audio
-  Recording, turn on Sleutel client, then restart the client. macOS asks again every month.
+  Recording, turn on Sleutel client, then quit the client and open it again. macOS asks again every month.
 - **Accessibility**, for Use the mouse and keyboard: System Settings › Privacy & Security › Accessibility (on macOS
   27.3 and later the pane may be named System & App Protection Override, and macOS may offer **Choose Apps** or **Ask
-  First**; the client respects both as they are), then restart the client.
+  First**; the client respects both as they are), then quit the client and open it again.
+- The mouse and keyboard need **Screen & System Audio Recording** too: without it macOS hides the names of other
+  programs' windows, and the client must see where its own Terms page is before it clicks or types.
 - `macOS asks you itself, once for each. Sleutel cannot grant these for you. macOS asks again about screen recording
   every month.`
+- The Terms page says for each whether macOS allows it, as macOS answered when the client started, and for each one
+  that is missing has a button that asks macOS to show its own question (macOS shows it once) and opens its pane of
+  System Settings. Nothing is granted there: macOS asks you. After you allow one, quit Sleutel client and open it
+  again: macOS tells a program about a new permission only when it starts.
+- Where one is missing, Sleutel is told `Refused by macOS` with what is missing, before anything is asked or done; the
+  terms on this Mac still decide first.
+
+**The screen and the mouse and keyboard.** They are used only after the terms on this Mac allow it, as on Linux and
+Windows, and only while the client runs from its app (opened from Finder or started in Terminal), whose main thread
+runs macOS's event loop for the frame and the stop key:
+
+- A screenshot is `/usr/sbin/screencapture -x -t png -D n` of each display, into a folder of the client's own that is
+  removed at once, put together where the displays stand (a display left of or above the main one, Retina and others
+  side by side, at the largest scale), then fitted as on Linux. The client's own windows, its Terms page in the browser
+  (by its title) and the apps you blanked are black; the frame is hidden for the moment of the capture.
+- Clicks, typing and keys are CoreGraphics events posted as any program you allowed under Accessibility can. Text is
+  typed as the characters themselves, whatever the keyboard's layout; keys are pressed by their key on the layout you
+  chose. Each key goes only to the window it was decided for: when another window has the keyboard, nothing more is
+  sent. What is held down is let go of at the end, also when a step stops half way.
+- While Sleutel acts, a red frame of 4 points runs round every display, with `Sleutel is using this computer · ⌃⌥⇧⎋
+  stops it` in the top right corner of the main one. The frame takes no click.
+- **The stop key** is Control+Option+Shift+Esc; it works wherever you are, also when Sleutel's server cannot be reached.
+- **Taking over**: while Sleutel acts, the client listens for your own mouse and keyboard (an event tap that exists
+  only for the seconds of a batch, under the Accessibility grant input needs anyway); when you move the mouse or type,
+  Sleutel stops. Where macOS gives no tap, the client does not use the mouse and keyboard.
+- On a locked screen, or while another user's session has the screen, nothing is seen or done.
 
 **Keys and terms.** The device key, the key that seals the terms, and the terms themselves are items of your login
 keychain, named `Sleutel client: device-key`, `Sleutel client: terms-mac` and `Sleutel client: terms` in Keychain
@@ -442,12 +470,19 @@ Trash.
 it once with `mkdir -p .github/workflows && cp clients/ci/macos-tests.yml .github/workflows/`. It vets every file,
 runs the pure tests and the `mactest` tests (the Keychain item of the terms, a command spawned with its
 responsibility disclaimed getting no screen picture without its own grant, Stop ending a command's children, a
-release build refusing to start as root), lays out the bundle as `clients/build.sh` does, signs it ad hoc with
-`codesign --force --deep --sign -`, checks it with `codesign --verify --deep --strict`, and starts and ends it. Here,
-every decision is tested with `go test ./...` (the start check, the places, the Keychain's items over a stand-in, the
-command line and its environment, the programs of a command in a given process table, and the same follower of a
-command's programs on real Linux processes), the Mac files are checked with `GOOS=darwin go vet ./...` and `GOOS=darwin
-go build ./...` for arm64 and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.sh` makes.
+release build refusing to start as root; screencapture showing a test window and blacking the client's own, the
+window list and the focus, CGEventPost clicking and typing into a test window, the frame and the client's own windows
+kept out of the shot, the take-over tap hearing another program and not the client, the stop key, the lock, the
+grants and the keyboard's layout; a test that needs a grant the runner lacks skips and says which), shows the first
+hour's probes, lays out the bundle as `clients/build.sh` does, signs it ad hoc with `codesign --force --deep --sign -`,
+checks it with `codesign --verify --deep --strict`, and starts and ends it. Here, every decision is tested with `go
+test ./...` (the start check, the places, the Keychain's items over a stand-in, the command line and its environment,
+the programs of a command in a given process table, the same follower of a command's programs on real Linux
+processes; the displays' space and the point Quartz clicks for every pixel, the screenshot put together from each
+display's, the window list, the focus and the lock from given dictionaries, typed text as UTF-16 chunks, every key
+name as a virtual key code or none, the chords, the take-over decision over given tap events, the frame's places and
+the grant texts), the Mac files are checked with `GOOS=darwin go vet ./...` and `GOOS=darwin go build ./...` for arm64
+and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.sh` makes.
 
 **The owner's checklist on a real Mac** (macOS 14, 15 and 27.3; §8 P8):
 - The Gatekeeper path of an ad-hoc and of a notarized build: Open Anyway for the first, none for the second.
@@ -463,8 +498,19 @@ go build ./...` for arm64 and amd64, and `test/client/macos-release.test.js` rea
 - Start the client when I sign in: Background Items Added, the entry in Login Items & Extensions, a sign-out and
   sign-in starting it; off again removing it.
 - `sleutel-client uninstall`: the items gone from Keychain Access, the entries gone from Privacy & Security.
-- Later versions add the grants and the client's texts before and after each, the monthly Screen Recording question,
-  27.3's Choose Apps and Ask First, the purple dot and the Live Activity, the stop key, the take-over and the lock.
+- Each grant, and the client's texts before and after it: the Terms page's lines and buttons, macOS's own question
+  from the button (once), `Refused by macOS` in the page while one is missing, and the client working after it was
+  quit and opened again.
+- The monthly Screen Recording question; 27.3's Choose Apps and Ask First (`Refused by macOS` when they refuse), and
+  which pane governs CGEventPost there (the probe in the workflow's log says what macOS answered).
+- The purple dot and the Live Activity while a screenshot is taken.
+- Screenshots on two and three displays, one of them left of or above the main one, Retina and not: clicks land where
+  the model pointed; the client's own windows, its Terms page and the blanked apps black; no frame in the shot.
+- Typing into Terminal refused while Run commands is off; typing é, 😀 and a tab into TextEdit; cmd+a and ctrl+a on
+  a US and an AZERTY layout; the wheel up, down, left and right (that left and right scroll the way they say).
+- The frame on every display and Space, the label's place under the menu bar (a MacBook with a notch too).
+- The stop key, also with the server unreachable; the take-over (your own mouse stops Sleutel at once); the lock
+  (nothing seen or done on a locked screen or with another user's session in front).
 
 ## The command line
 

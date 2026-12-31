@@ -3,9 +3,10 @@
 // What the Mac client shows and uses (DESIGN device-control §6.4): questions in the terminal it was started from, else
 // none (every question is a No, and the Terms page says why), notifications in that terminal, the person's browser for
 // the Terms page by /usr/bin/open; and, where the main thread runs AppKit's event loop (internal/ui/mac Main), the
-// screen (screencapture of each display) and the lock of the session. macOS's own grants are checked, never worked
-// round: without them the agent refuses as refused-by-os and says which is missing. The mouse and keyboard come with
-// the frame, the stop key and the take-over watch; the client's own windows and the menu-bar item after them.
+// screen (screencapture of each display), the mouse and keyboard (CGEventPost), the lock of the session, the frame, the
+// take-over watch (an active event tap only while Sleutel acts) and the stop key Control+Option+Shift+Esc. macOS's own
+// grants are checked, never worked round: without them the agent refuses as refused-by-os and says which is missing.
+// The client's own windows and the menu-bar item fill the asker, notify and tray fields in the step that follows.
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"time"
 
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/ui"
 	"sleutel/client/internal/ui/fallback"
@@ -29,12 +31,21 @@ func realDesk(interactive bool) *desk {
 	if !mac.Running() { // no event loop on the main thread: no frame and no stop key, so neither screen nor input
 		return d
 	}
+	d.stopKey = mac.StopKey
 	src, err := screen.OpenMac(mac.ScreenPermitted)
 	if err != nil {
 		return d
 	}
-	d.shooter = &screen.Shooter{Src: src}
+	frame := mac.NewFrame()
+	src.SetFrame(frame.Has)
+	d.shooter = &screen.Shooter{Src: src, Hide: frame.Hidden}
+	d.frame = frame
 	d.lock = screen.MacSession{}
+	d.takeover = mac.Watcher{}
+	// The mouse and keyboard, only where the client also sees where the windows are.
+	if in, err := input.OpenMac(screen.MacDisplays, src.Focus, mac.Layout, mac.InputPermitted); err == nil {
+		d.hands = in
+	}
 	return d
 }
 

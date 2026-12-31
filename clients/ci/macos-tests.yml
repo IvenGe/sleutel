@@ -2,10 +2,13 @@
 # owner copies it into .github/workflows/ (clients/README.md). It runs on macos-latest, as the runner's own user (not
 # root), without cgo, as the release is built. It vets every file of the client, runs the pure tests and the tests
 # with the tag mactest (the Keychain, posix_spawn with the responsibility disclaimed, the process table, the start
-# check), lays out Sleutel client.app as clients/build.sh does (the universal program from tools/lipo, Info.plist from
-# tools/plist), signs it ad hoc with codesign and checks the signature, starts it and ends it. The grants of TCC
-# (Screen Recording, Accessibility) cannot be given on a hosted runner; those checks are on the owner's checklist
-# (clients/README.md).
+# check; screencapture of a test window, the window list and the focus, CGEventPost clicking and typing into a test
+# window, the frame and the client's own windows kept out of the shot, the take-over tap, the stop key, the lock, the
+# grants and the keyboard's layout), shows the first hour's probes, lays out Sleutel client.app as clients/build.sh
+# does (the universal program from tools/lipo, Info.plist from tools/plist), signs it ad hoc with codesign and checks
+# the signature, starts it and ends it. The grants of TCC (Screen Recording, Accessibility) cannot be given on a
+# hosted runner by a workflow: a test that needs one skips where the runner lacks it and says which; those checks are
+# on the owner's checklist (clients/README.md) too.
 name: Sleutel client on macOS
 on:
   push:
@@ -39,6 +42,10 @@ jobs:
         run: go test -count=1 ./...
       - name: The tests that need a Mac
         run: go test -count=1 -p 1 -tags mactest ./...
+      - name: The first hour's probes (what this macOS answers; read the log)
+        run: |
+          sw_vers
+          go test -count=1 -p 1 -tags mactest -v -run 'Probe|TestADisclaimedCommandGetsNoScreenPictureWithoutItsOwnGrant|TestTheGrantsAndTheLayoutAreRead' ./internal/ui/mac/ ./internal/shell/
       - name: Sleutel client.app, as clients/build.sh lays it out
         run: |
           set -eu

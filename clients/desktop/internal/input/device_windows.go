@@ -248,19 +248,6 @@ func (w *Win) vkeys(syms []uint32) ([]VKey, error) {
 	return out, nil
 }
 
-// keyName is the name a keysym has among the names of input.go, for the text of a key Windows does not have.
-func keyName(s uint32) string {
-	for n, v := range names {
-		if v == s {
-			return n
-		}
-	}
-	if s >= 0xffbe && s <= 0xffe0 {
-		return fmt.Sprintf("F%d", s-0xffbe+1)
-	}
-	return fmt.Sprintf("%#x", s)
-}
-
 // Keys presses keys together, each list in turn, repeat times over, into the window into, which is in front; it stops
 // with ErrFocusMoved as soon as another window is in front, and when ctx ends.
 func (w *Win) Keys(ctx context.Context, groups [][]uint32, repeat int, into uint32) error {
