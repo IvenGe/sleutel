@@ -40,6 +40,11 @@ type desk struct {
 	openSystem func(uri string) error
 	windows    string // which of the client's windows ask: own, zenity, terminal or none
 	x11        bool
+	// notes are the Terms page's lines of this desktop (a Wayland desktop's: what its portal does, §1.9).
+	notes []string
+	// noStopKey: the stop key does not reach the client wherever the person is (Wayland): the tray line says where to
+	// stop Sleutel instead.
+	noStopKey bool
 	// gone is closed when the desktop the client's own windows are on has gone away (the person signed out); nil
 	// where the client has none.
 	gone  <-chan struct{}

@@ -98,6 +98,9 @@ type Agent struct {
 	// Mac: the Terms page says that macOS asks for a command's own rights, or that commands have the client's (a runner
 	// that says whether it disclaims its commands' responsibility, §6.4).
 	Mac bool
+	// NoStopKey: the stop key does not reach the client wherever the person is (a Wayland desktop, whose XWayland gets
+	// the key only while an X window has the keyboard): the tray line says where to stop Sleutel instead (§1.8).
+	NoStopKey bool
 
 	mu      sync.Mutex
 	st      store.State
@@ -1185,6 +1188,8 @@ func (a *Agent) statusFor(j *proto.Job, asking bool) string {
 	switch {
 	case asking:
 		return "Sleutel client: asking you about the chat " + chat + "."
+	case (j.Act.Do == "screenshot" || j.Act.Do == "batch") && a.NoStopKey:
+		return "Sleutel client: using the screen for the chat " + chat + ". Stop it in " + a.menuName() + "."
 	case j.Act.Do == "screenshot" || j.Act.Do == "batch":
 		return "Sleutel client: using the screen for the chat " + chat + ". Press " + a.stopKeyName() + " to stop."
 	}

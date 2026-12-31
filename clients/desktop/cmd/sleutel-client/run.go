@@ -175,6 +175,7 @@ func (c *core) notes() []string {
 	if c.desk.x11 {
 		out = append(out, "This desktop (X11) lets any program see and type; only this client's terms protect you here.")
 	}
+	out = append(out, c.desk.notes...)
 	switch c.desk.windows {
 	case "zenity":
 		out = append(out, "This desktop has no X server for the client's own window, so its questions are asked with zenity.")

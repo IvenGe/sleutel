@@ -106,9 +106,16 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 	a.mu.Unlock()
 	e := a.entry(j)
 	e.Decision = decisionWords(via, asked, settings.ChatMinutes)
+	var refused *screen.Refused
+	if errors.As(err, &refused) { // the desktop's own dialog said no: the person's answer there (§2.7)
+		a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: "refused-by-os", Words: refused.Words})
+		e.Result = "Not taken: " + refused.Words
+		a.note(e)
+		return
+	}
 	if err != nil {
 		words := err.Error()
-		if !errors.Is(err, screen.ErrNoWindows) {
+		if !errors.Is(err, screen.ErrNoWindows) && !errors.Is(err, screen.ErrCannotBlank) {
 			words = "the screen could not be taken: " + words
 		}
 		a.post(ctx, proto.Result{Job: j.ID, Status: "failed", Decision: decision(via), Words: words})

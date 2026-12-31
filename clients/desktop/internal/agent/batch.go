@@ -240,6 +240,22 @@ func (s *step) check() (reason, words string) {
 
 // stepsOf reads the steps of a batch job; a batch with a step the device does not take is refused whole, before
 // anything is asked or done.
+// needsHands says whether a batch holds a step that needs the mouse and keyboard (the pointer's place too): a client
+// that sees the screen without using them (a Sway or Hyprland desktop, §2.7) takes a batch of screenshots, zooms and
+// waits only.
+func needsHands(raw []json.RawMessage) bool {
+	for _, r := range raw {
+		var s struct {
+			Do string `json:"do"`
+		}
+		json.Unmarshal(r, &s)
+		if s.Do != "screenshot" && s.Do != "zoom" && s.Do != "wait" {
+			return true
+		}
+	}
+	return false
+}
+
 func stepsOf(raw []json.RawMessage) ([]step, string, string) {
 	if len(raw) == 0 || len(raw) > maxSteps {
 		return nil, "bad-job", fmt.Sprintf("A batch holds 1 to %d actions.", maxSteps)
@@ -705,7 +721,7 @@ type stepper interface {
 
 // batch does a batch job.
 func (a *Agent) batch(ctx context.Context, j proto.Job) {
-	if a.Input == nil || a.Screen == nil {
+	if a.Screen == nil || (a.Input == nil && needsHands(j.Act.Steps)) {
 		a.refuse(ctx, j, "no-input")
 		return
 	}
@@ -974,7 +990,9 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	if stopWatch != nil {
 		stopWatch()
 	}
-	a.Input.Release()
+	if a.Input != nil {
+		a.Input.Release()
+	}
 	if framed {
 		a.frameLater()
 	}
@@ -1095,6 +1113,10 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 	done := proto.Step{Status: "done"}
 	picture := func(r image.Rectangle) proto.Step {
 		img, err := a.Screen.Take(r, p)
+		var refused *screen.Refused
+		if errors.As(err, &refused) { // the desktop's no ends the batch: it is asked nothing more in it (§2.7)
+			return proto.Step{Status: "refused", Reason: "refused-by-os", Words: refused.Words}
+		}
 		if err != nil {
 			return failed(err)
 		}

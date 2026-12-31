@@ -63,9 +63,13 @@ func newCore(d *desk) *core {
 	if d.frame != nil && d.shooter != nil {
 		c.a.Frame = d.frame
 		c.a.Input = d.hands
-		c.a.Lock = d.lock
 		c.a.Takeover = d.takeover
 	}
+	// The lock goes with the screen, also where no frame can be drawn (a Wayland desktop): a locked screen is refused.
+	if d.shooter != nil {
+		c.a.Lock = d.lock
+	}
+	c.a.NoStopKey = d.noStopKey
 	c.runner.OnEscape = c.a.Escaped
 	c.osWire()
 	c.a.Apply = func(s terms.Settings) {

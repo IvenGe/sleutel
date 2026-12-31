@@ -172,11 +172,31 @@ type Shooter struct {
 // ErrNoWindows: the windows of the screen cannot be read, so nothing can be blanked, and no screenshot is taken.
 var ErrNoWindows = errors.New("the client cannot read where the windows are, so it cannot blank them")
 
+// ErrCannotBlank: a Wayland desktop tells no app where other windows are, so with apps blanked no screenshot is taken
+// there (§5.4): one of theirs could show in it.
+var ErrCannotBlank = errors.New("no screenshot was taken: your desktop does not tell apps where other windows are, so Sleutel cannot keep the apps you blanked black here")
+
+// A Refused is a capture the system refused: on a Wayland desktop, the person's no in the desktop's own dialog. Its
+// words say so, and a job ends refused-by-os with them (§2.7).
+type Refused struct{ Words string }
+
+func (r *Refused) Error() string { return r.Words }
+
+// A Still is a screen that gives the whole of it at once and tells nothing of where windows are (the Screenshot portal
+// of a Wayland desktop). The client's own windows are hidden for the moment of its capture (Shooter.Hide) instead of
+// painted black, and while any app is blanked it takes none.
+type Still interface {
+	Still() (*image.RGBA, error)
+}
+
 // Take captures a part of the screen (the whole screen for an empty r) with the dark windows black. The frame is hidden
 // first; then, with the screen held where the source can hold it, the windows are read before and after the pixels,
 // and every window dark in either is black: one that opened in between is too, and the frame, unmapped by then, is in
 // neither.
 func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
+	if st, ok := s.Src.(Still); ok {
+		return s.takeStill(st, r, p)
+	}
 	b := s.Src.Bounds()
 	if r.Empty() {
 		r = b
@@ -207,4 +227,33 @@ func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
 	}
 	Blank(img, r.Min, p.Dark(slices.Concat(before, after)))
 	return img, nil
+}
+
+// takeStill captures a screen that tells no windows: nothing while an app is blanked; else the whole screen with the
+// client's own windows hidden for the moment, then the part r of it (the whole for an empty r).
+func (s *Shooter) takeStill(st Still, r image.Rectangle, p Private) (*image.RGBA, error) {
+	for _, b := range p.Blanked {
+		if strings.TrimSpace(b) != "" {
+			return nil, ErrCannotBlank
+		}
+	}
+	img, err := func() (*image.RGBA, error) {
+		if s.Hide != nil {
+			defer s.Hide()()
+		}
+		return st.Still()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if r.Empty() {
+		return img, nil
+	}
+	r = r.Intersect(img.Bounds())
+	if r.Empty() {
+		return nil, errors.New("that part is outside the screen")
+	}
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
+	return out, nil
 }
