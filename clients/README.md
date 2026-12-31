@@ -221,6 +221,45 @@ sign in** (on by default), `~/.config/autostart/sleutel-client.desktop`.
 If pairing fails, the client says why: the code expired or was used, the address cannot be reached or is not Sleutel,
 or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare).
 
+## Windows (being built, step P7)
+
+The Windows client (Windows 10 and 11) is built in three parts. This part has:
+
+- **The start check**: `sleutel-client.exe` refuses to start with an elevated token, or with a token it cannot read
+  whole, with the text `Sleutel client does not run as administrator (or root), because every command it runs would
+  then have those rights. Start it as yourself.` It also refuses a token above medium integrity and LocalSystem's.
+  It runs once per user (a named mutex), and sets per-monitor DPI awareness at its start (the build has no manifest
+  yet; the step that draws the client's own windows adds one).
+- **Commands**: in PowerShell (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`, with
+  `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` in front, never `-ExecutionPolicy Bypass`), or `pwsh`, or
+  `cmd /d /s /c`, each from its own place under Windows' folders. Each command runs in a job object that ends every
+  program in it when it is closed and lets none leave it; the command starts suspended and runs only once it is in
+  its job. The limit, Stop and the stop key close the job. Programs a command leaves running are counted (`left`),
+  shown, and ended by **End them**, by the stop key, or when the client ends. A program started through Explorer,
+  the Task Scheduler or WMI is outside the job; the risk list asks first for the usual ways.
+- **What it keeps**: the terms and the keys in `%APPDATA%\Sleutel client\` (the keys protected with DPAPI for you
+  alone, the folder watched while the client runs), the log and the marks in `%LOCALAPPDATA%\Sleutel client\`, the
+  program in `%LOCALAPPDATA%\Programs\Sleutel client\`, and the start at sign-in in your own Run key
+  (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`). No service, nothing that needs an
+  administrator.
+
+Until the client's own windows come (the next part), this build shows its first-run text and ends: it cannot ask, so
+it installs nothing, pairs nothing and runs nothing for Sleutel.
+
+**If Microsoft Defender quarantines the client**: a new unsigned program that starts at sign-in and runs commands from
+a server looks like remote-control software to Defender. Restore it in Windows Security › Virus & threat protection ›
+Protection history only if you downloaded it from Sleutel's own releases and its sum matches `manifest.json`; each
+release is sent to Microsoft's false-positive form before it is announced.
+
+**The tests that need Windows** run on GitHub's `windows-latest` from `clients/ci/windows-tests.yml` (tag `wintest`):
+copy it once with `mkdir -p .github/workflows && cp clients/ci/windows-tests.yml .github/workflows/`. Here, the pure
+parts are tested with `go test ./...`, and the Windows files are checked with `GOOS=windows go vet ./...` and
+`GOOS=windows go vet -tags wintest ./...`.
+
+**The owner's checklist on a real PC** (§8 P7): SmartScreen and Smart App Control with an unsigned and a signed build;
+Defender with a fresh unsigned build, and the false-positive submission; an elevated start refused with the text; a
+command that starts a program, ended by Stop; a UAC prompt from a command, answered at the PC.
+
 ## The command line
 
 | Command | Does |

@@ -1,0 +1,36 @@
+# The Windows client's tests that need Windows (DESIGN device-control §6.6, §8 P7, §9 item 5). Kept here until the
+# owner copies it into .github/workflows/ (clients/README.md). It runs on windows-latest, whose jobs run elevated: the
+# client refuses to start there, so the tests that start it use a build with the test hook, which alone may start
+# elevated, and one test checks that a release build refuses.
+name: Sleutel client on Windows
+on:
+  push:
+    paths: ['clients/**']
+  pull_request:
+    paths: ['clients/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clients/desktop/go.mod
+          cache-dependency-path: clients/desktop/go.sum
+      - name: Vet
+        run: go vet ./... ; if ($LASTEXITCODE) { exit 1 } ; go vet -tags wintest ./... ; if ($LASTEXITCODE) { exit 1 }
+      - name: The pure tests
+        run: go test -count=1 ./...
+      - name: The tests that need Windows
+        run: go test -count=1 -tags wintest ./...
+      - name: A release build holds no test hook
+        shell: bash
+        run: |
+          go build -trimpath -buildvcs=false -ldflags "-w -buildid=" -o sleutel-client.exe ./cmd/sleutel-client
+          GO=go ../check-release.sh sleutel-client.exe
