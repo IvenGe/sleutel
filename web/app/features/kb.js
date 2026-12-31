@@ -310,7 +310,9 @@ export async function kbForget(id) {
 // because it pulled the projects before the tab that removed it could send its own, and its note has to stay for that
 // tab (a note of before, without a tab, goes as it did). A file deleted twice on the server is no harm: the server
 // answers the same. When the page leaves as the account is forgotten here (Sign out, core/account.js forget), the deletes
-// of the noted files that were made are sent once more, on requests that outlive the page: the notes go with the account.
+// of the noted files that were made and that no project lists are sent once more, on requests that outlive the page: the
+// notes go with the account. A file a project lists keeps its text on the server, as in the sweep: nothing would send it
+// up again.
 const KB_GONE = LSK('kbGone'), KB_OVER = UNDO_MOST + 60000, TAB = uid();
 function kbNotes() {
   try { const v = JSON.parse(localStorage.getItem(KB_GONE) || '[]'); return Array.isArray(v) ? v.filter(n => n && typeof n.id === 'string') : []; }
@@ -340,7 +342,8 @@ on('sync-state-changed', s => { if (s === 'ok') kbSweep(); });
 // A DELETE as SYNC.api sends it (core/server.js), kept alive past the page. It carries a file id only; after another
 // address signed in here (core/account.js switchAccount) it reaches that account, where no file has that id.
 on('leaving', () => {
-  for (const n of kbNotes()) if (n.made) {
+  const listed = listedIds();
+  for (const n of kbNotes()) if (n.made && !listed.has(n.id)) {
     try { fetch('/api/kb/' + encodeURIComponent(n.id), { method: 'DELETE', keepalive: true, credentials: 'same-origin', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: '{}' }).catch(() => {}); } catch {}
   }
 });

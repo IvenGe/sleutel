@@ -283,6 +283,34 @@ test('when the page leaves as Sign out forgets the account, a delete still to go
   await ui.reload();
 });
 
+// A note that an earlier load of the page (or another tab) wrote, for a file that a project lists again (the projects of
+// another device brought it back): only the page that wrote a note drops it for a listed file (above), so this one stays
+// while the file is listed. Sign out must not send its delete: the file is in a project, and nothing would send its text
+// up again. Seen failing before: the page sent the delete of every note that was made as it left, and the file that the
+// project lists was gone from the server. Last of the file too: the page is left as Sign out leaves it.
+test('when the page leaves as Sign out forgets the account, a file that a project lists again stays on the server', async () => {
+  const id = (await add('p-back', 'Back', [{ name: 'lease.txt', text: 'The lease of the flat, signed in March.' }]))['lease.txt'];
+  await until(async () => (await serverIds()).includes(id), 'the file on the server');
+  await ui.sl(async id => {
+    const { LSK } = await import('/app/core/storage.js');
+    localStorage.setItem(LSK('kbGone'), JSON.stringify([{ id, at: Date.now() - 60000, made: true, tab: 'an-earlier-load' }]));
+  }, id);
+  await roundOk();
+  await sleep(500);
+  assert.deepEqual(await notes(), [id], 'the note of the earlier load stays after a round that ended well');
+  assert.ok(await ui.sl(id => window.__sl.projects.some(p => (p.kb || []).some(d => d.id === id)), id), 'the project lists the file');
+  const deletes = [];
+  const seen = r => { if (r.method() === 'DELETE' && r.url().endsWith('/api/kb/' + id)) deletes.push(r.url()); };
+  page.on('request', seen);
+  try {
+    await ui.sl(async () => { const { emit } = await import('/app/core/events.js'); emit('leaving'); });
+    await sleep(1500);
+    assert.deepEqual(deletes, [], 'no delete of the listed file was sent');
+    assert.ok((await serverIds()).includes(id), 'the file is still on the server');
+  } finally { page.off('request', seen); }
+  await ui.reload();
+});
+
 test('the page logged no errors', () => {
   // The refusals the tests make on purpose: no connection, a full server, and a Sleutel server that fails (502).
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (507 \(Insufficient Storage\)|502 \(Bad Gateway\)))$/.test(e)), []);
