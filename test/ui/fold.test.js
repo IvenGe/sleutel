@@ -73,6 +73,62 @@ test('a fold that was opened stays open when the conversation is drawn anew, and
   assert.equal(await ui.sl(id => JSON.stringify(window.__sl.chats.find(c => c.id === id)).includes('fold'), id), false);
 });
 
+// Reading in the middle of a long message of one's own that was opened, on a phone. The place of the page in the
+// conversation, and what is under the top of the view: a draw from scratch or a newer copy of the chat must not move it.
+const LETTER = Array.from({ length: 100 }, (_, i) => `line ${i + 1}: words of a long letter that the person pasted`).join('\n');
+const readAt = (p = page) => p.evaluate(() => {
+  const b = document.querySelector('#thread > .msg > .bubble'), s = document.getElementById('scroll');
+  s.scrollTop += b.getBoundingClientRect().top + b.getBoundingClientRect().height * 0.6 - s.getBoundingClientRect().top;
+});
+const place = (p = page) => p.evaluate(() => {
+  const b = document.querySelector('#thread > .msg > .bubble'), s = document.getElementById('scroll'), more = document.querySelector('#thread .bubble-more');
+  return { scroll: Math.round(s.scrollTop), folded: b.classList.contains('is-folded'), more: more && more.textContent };
+});
+
+test('a long message that was opened keeps the reader in place when the conversation is drawn anew from scratch', async () => {
+  await put([['user', LETTER], ['assistant', 'Here is what I think.']]);
+  await page.waitForSelector('#thread .bubble-more'); await frame();
+  await more(0).click(); await frame();
+  await readAt(); await frame();
+  const was = await place();
+  assert.ok(was.scroll > 1000 && !was.folded, JSON.stringify(was));
+  // Drawn from scratch, as Read aloud, Compare, the plan or an edit box that closes do (renderAll would keep it).
+  await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread()); await frame(); await frame();
+  assert.deepEqual(await place(), was);
+});
+
+test('a long message that was opened stays open, and the reader in place, when a newer copy of the chat comes from another device', async () => {
+  const laptop = await open(app, { viewport: { width: 1280, height: 800 } });
+  try {
+    const round = u => u.sl(async () => { await window.__sl.sync.pull(); await window.__sl.sync.push(); });
+    const id = await put([['user', LETTER], ['assistant', 'Here is what I think of the letter.']]);
+    await round(ui);
+    await page.waitForSelector('#thread .bubble-more'); await frame();
+    await more(0).click(); await frame();
+    await readAt(); await frame();
+    const was = await place();
+    assert.ok(was.scroll > 1000 && !was.folded, JSON.stringify(was));
+    // The laptop of the same account renames the chat; the phone pulls the newer copy, whose messages are new objects.
+    await round(laptop);
+    await laptop.sl(id => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.title = 'Letter to the bank'; c.updatedAt = Date.now(); sl.saveChats(); }, id);
+    await round(laptop);
+    await ui.sl(() => window.__sl.sync.pull());
+    await page.waitForFunction(() => document.getElementById('topTitle').textContent === 'Letter to the bank');
+    await frame(); await frame();
+    assert.deepEqual(await place(), was);
+  } finally { await laptop.close(); }
+});
+
+test('a lock forgets which long messages were opened', async () => {
+  await put([['user', LONG], ['assistant', 'ok']]);
+  await page.waitForSelector('#thread .bubble-more'); await frame();
+  await more(0).click();
+  assert.equal((await seen(0)).folded, false);
+  // What a lock tells the page when it empties the key fields (ui/settings.js emptyKeyFields); the chat drawn anew after it.
+  await ui.sl(async () => { (await import('/app/core/events.js')).emit('keys-emptied'); (await import('/app/ui/thread.js')).renderThread(); }); await frame();
+  assert.deepEqual([(await seen(0)).folded, (await seen(0)).more.text], [true, 'Show more']);
+});
+
 test('Copy message copies all of a folded message, and Edit shows all of it', async () => {
   await put([['user', LONG], ['assistant', 'ok']]);
   await page.waitForSelector('#thread .bubble-more'); await frame();

@@ -3,6 +3,7 @@
 // kind, is handed over by main.js as lists, so that this module knows no feature.
 import { I } from '../core/icons.js';
 import { el, uid } from '../core/dom.js';
+import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
 import { stepsEl } from './steps.js';
 import { renderProse } from './markdown.js';
@@ -53,13 +54,23 @@ function attachmentsEl(m) {
 // A long question of one's own folds behind Show more: a text of more than FOLD_LINES lines or FOLD_CHARS characters
 // shows the first 18em of its bubble (index.html .bubble.is-folded), and the button after it opens it whole and folds it
 // again. The whole text stays in the page (only clipped), so a screen reader reads it, and Copy, Edit, downloads and the
-// share page take the message as it is. What was opened is kept per message object in this page only (opened), so that
-// a redraw keeps it open; nothing is stored or synced. One look after the first paint takes the fold and its button
-// away from a bubble whose text fits in the folded height after all (a narrow script on a wide screen). A step of a
-// work plan or the question of Continue (.is-step) never folds, and a reply has no bubble to fold.
-const FOLD_LINES = 12, FOLD_CHARS = 1200, opened = new WeakSet(), folds = new WeakMap();
+// share page take the message as it is. What was opened is kept in this page only (opened), so that a redraw keeps it
+// open; nothing is stored or synced. One look after the first paint takes the fold and its button away from a bubble
+// whose text fits in the folded height after all (a narrow script on a wide screen). A step of a work plan or the
+// question of Continue (.is-step) never folds, and a reply has no bubble to fold.
+const FOLD_LINES = 12, FOLD_CHARS = 1200, FOLDED_EM = 18, opened = new Set(), folds = new WeakMap();
 const longText = t => t.length > FOLD_CHARS || t.split('\n').length > FOLD_LINES;
-function foldEl(b, m) {
+// What was opened is known by the chat, the place of the message in it and a hash of its text (never by the text itself),
+// so that a newer copy of the chat, whose messages are new objects (a pull, core/sync.js), keeps it open as a redraw
+// does; a text that was edited folds again. A lock and a sign-out forget all of it, as they forget what was drawn.
+const foldKey = (chat, i, text) => {
+  let h = 2166136261;
+  for (let k = 0; k < text.length; k++) h = Math.imul(h ^ text.charCodeAt(k), 16777619);
+  return `${chat.id}:${i}:${(h >>> 0).toString(36)}`;
+};
+on('keys-emptied', () => opened.clear());
+on('leaving', () => opened.clear());
+function foldEl(b, m) {    // m: the key of the question (foldKey)
   b.id = 'bubble-' + uid();
   const more = el('button', 'btn-link bubble-more'); more.type = 'button'; more.setAttribute('aria-controls', b.id);
   const show = open => { b.classList.toggle('is-folded', !open); more.textContent = open ? 'Show less' : 'Show more'; more.setAttribute('aria-expanded', String(open)); };
@@ -68,9 +79,11 @@ function foldEl(b, m) {
   show(opened.has(m));
   requestAnimationFrame(() => {
     if (!b.isConnected || !b.getClientRects().length || !more.isConnected) return;
-    const was = b.classList.contains('is-folded'); b.classList.add('is-folded');
-    const fits = b.scrollHeight <= b.clientHeight + 1;
-    if (fits) { b.classList.remove('is-folded'); b.removeAttribute('id'); more.remove(); folds.delete(b); } else if (!was) b.classList.remove('is-folded');
+    // The whole text (scrollHeight, folded or not) against the folded height: FOLDED_EM of the bubble's font, its padding
+    // within (index.html .bubble.is-folded; every box is border-box). An opened bubble is not folded to measure it: the
+    // page would be put back to the top of the conversation for a moment, and the browser keeps it there.
+    if (b.scrollHeight > parseFloat(getComputedStyle(b).fontSize) * FOLDED_EM + 1) return;
+    b.classList.remove('is-folded'); b.removeAttribute('id'); more.remove(); folds.delete(b);
   });
   return more;
 }
@@ -90,7 +103,7 @@ function questionEl(chat, m, i) {
   const text = plainText(m);
   if (text) {
     const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b);
-    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, m));
+    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, foldKey(chat, i, text)));
   }
   box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
