@@ -37,7 +37,18 @@ function refusalOf(c) {
 // them, which the page says (sharepage.js; only when there were some). A message longer than 200,000 characters keeps
 // its first 200,000 and a line that says the rest is not in the copy.
 const MOST_MESSAGES = 500, MOST_TEXT = 200000, REST = '\n\n[The rest of this message is not in the shared copy.]';
-const textOf = m => { const t = String(m.text || ''); return t.length > MOST_TEXT ? t.slice(0, MOST_TEXT) + REST : t; };
+// Whether a text ends inside a code block, as the share page reads code blocks (sharepage.js mdHtml: a line that starts
+// with ``` opens one, a line of ``` alone closes it).
+const FENCE = '`'.repeat(3), OPENS = /^`{3}/, CLOSES = /^`{3}\s*$/;
+const inCode = t => { let open = false; for (const l of t.split('\n')) open = open ? !CLOSES.test(l) : OPENS.test(l); return open; };
+// A reply cut inside a code block has it closed before the line about the rest, so that the page shows that line as a
+// note and not as a line of the code; a question of one's own is shown as it was written (never as Markdown).
+const textOf = m => {
+  const t = String(m.text || '');
+  if (t.length <= MOST_TEXT) return t;
+  const head = t.slice(0, MOST_TEXT);
+  return head + (m.role !== 'user' && inCode(head) ? '\n' + FENCE : '') + REST;
+};
 const cleanOf = c => {
   const left = Math.max(0, c.messages.length - MOST_MESSAGES);
   return { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(-MOST_MESSAGES).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: textOf(m), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })),

@@ -828,3 +828,22 @@ test('a message longer than 200,000 characters is kept to its first 200,000 and 
   assert.equal(second.text, long.slice(0, 200000) + '\n\n[The rest of this message is not in the shared copy.]');
   assert.equal(second.text.includes('b'), false);
 });
+
+// A reply cut inside a code block: the code block is closed before the line about the rest (as the share page reads code
+// blocks: a line that starts with ``` opens one, a line of ``` alone closes it), so that the share page shows that line
+// as a note under the code, not as a line of the code. A question of one's own is shown as it was written, never as
+// Markdown, so it gets no fence of its own.
+test('a reply cut inside a code block gets its code block closed before the line about the rest', async () => {
+  const { shares, files, account } = setup();
+  const fence = '`'.repeat(3), code = 'Here is the script:\n\n' + fence + 'js\n' + 'const line = 1;\n'.repeat(20000);
+  const closed = 'Before.\n' + fence + '\nshort\n' + fence + '\n' + 'after '.repeat(40000), mine = fence + '\n' + 'q'.repeat(210000);
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ messages: [{ role: 'user', text: mine }, { role: 'assistant', text: code }, { role: 'assistant', text: closed }] }) } });
+  const [own, open, shut] = files.disk.get(`/data/shares/${r.body.id}.json`).chat.messages;
+  const REST = '\n\n[The rest of this message is not in the shared copy.]';
+  assert.equal(open.text, code.slice(0, 200000) + '\n' + fence + REST);
+  assert.equal(shut.text, closed.slice(0, 200000) + REST, 'a code block that was closed gets no fence');
+  assert.equal(own.text, mine.slice(0, 200000) + REST, 'a question of one\'s own gets no fence');
+  const page = (await serve(shares, r.body.url)).text;
+  const between = page.slice(page.indexOf('const line = 1;'), page.indexOf('[The rest of this message is not in the shared copy.]', page.indexOf('const line = 1;')));
+  assert.match(between, /<\/pre>/, 'the code block ends before the note of the cut reply');
+});
