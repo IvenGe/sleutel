@@ -50,6 +50,7 @@ type X11 struct {
 	held    sync.Mutex // keys and buttons held, for Release
 	keys    map[xproto.Keycode]bool
 	buttons map[Button]bool
+	capsOff xproto.Keycode // the Caps Lock key, while a type step has turned the person's Caps Lock off (0: none has)
 }
 
 // OpenX11 connects to the X server of DISPLAY and its XTEST extension.
@@ -372,6 +373,50 @@ func (x *X11) capsLock() bool {
 	return err == nil && q.Mask&xproto.ModMaskLock != 0
 }
 
+// symCapsLock is the keysym of the Caps Lock key.
+const symCapsLock uint32 = 0xffe5
+
+// clearCapsLock turns the person's Caps Lock off for the text a type step types, as xdotool's --clearmodifiers does:
+// with it on, an app turns the case of every letter it gets, also of a letter on a key put on the map for the moment
+// and of letters past Latin-1, which Shift the other way round does not put right. It presses and lets go of the Caps
+// Lock key of the map (code; 0 where the map has none) while the server is held for the first key, and says whether
+// Caps Lock is on still (the map has no such key, or the key did not turn it).
+func (x *X11) clearCapsLock(code xproto.Keycode) bool {
+	if !x.capsLock() {
+		return false
+	}
+	if code == 0 {
+		return true
+	}
+	x.key(code, true)
+	x.key(code, false)
+	x.held.Lock()
+	x.capsOff = code
+	x.held.Unlock()
+	return x.capsLock()
+}
+
+// restoreCapsLock puts Caps Lock back on, as the person left it, once a type step that turned it off ends or is let go
+// of (Release), whichever comes first: the server is held, and the key is pressed only while Caps Lock is off, so that
+// it is never turned twice. It is put back also when another window took the keyboard meanwhile: the key types nothing
+// there, and the person's Caps Lock is theirs.
+func (x *X11) restoreCapsLock() {
+	x.held.Lock()
+	code := x.capsOff
+	x.capsOff = 0
+	x.held.Unlock()
+	if code == 0 {
+		return
+	}
+	xproto.GrabServer(x.c)
+	if !x.capsLock() {
+		x.key(code, true)
+		x.key(code, false)
+	}
+	xproto.UngrabServer(x.c)
+	x.sync()
+}
+
 // errNoFreeKey: not even one character the map lacks can be put on it.
 var errNoFreeKey = errors.New("the keyboard map has no free key to type a character it lacks")
 
@@ -402,9 +447,18 @@ func (x *X11) part(syms []uint32) (int, error) {
 	return len(syms), nil
 }
 
+// capsState is what a type step did with Caps Lock: the key that turns it, whether the step looked yet (at its first
+// key, with the server held) and whether it is on still.
+type capsState struct {
+	code    xproto.Keycode
+	checked bool
+	on      bool
+}
+
 // Type types a text, character by character, into the top-level window into, which has the keyboard; it stops with
 // ErrFocusMoved as soon as another window has it, and when ctx ends. A text whose characters the keyboard map lacks
 // more of than it has free keys for (a sentence in another script) is typed in parts, the map put back after each.
+// Caps Lock is off while it types, and as the person left it after.
 func (x *X11) Type(ctx context.Context, text string, into uint32) error {
 	syms, err := Syms(text)
 	if err != nil {
@@ -412,7 +466,15 @@ func (x *X11) Type(ctx context.Context, text string, into uint32) error {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	lock := x.capsLock()
+	m, err := x.keymap()
+	if err != nil {
+		return err
+	}
+	lock := &capsState{}
+	if code, _, ok := m.Find(symCapsLock); ok {
+		lock.code = xproto.Keycode(code)
+	}
+	defer x.restoreCapsLock()
 	for len(syms) > 0 {
 		n, err := x.part(syms)
 		if err != nil {
@@ -427,7 +489,7 @@ func (x *X11) Type(ctx context.Context, text string, into uint32) error {
 }
 
 // typeSyms types keysyms one keyboard map can type, with the keys it lacks put on it for the moment.
-func (x *X11) typeSyms(ctx context.Context, syms []uint32, into uint32, lock bool) error {
+func (x *X11) typeSyms(ctx context.Context, syms []uint32, into uint32, lock *capsState) error {
 	keys, back, err := x.find(withShift(syms))
 	if err != nil {
 		return err
@@ -439,12 +501,15 @@ func (x *X11) typeSyms(ctx context.Context, syms []uint32, into uint32, lock boo
 			return err
 		}
 		k := keys[s]
-		// With Caps Lock on, an app turns the case of a letter: the letter is typed with Shift the other way round, so
-		// that it reads what the question showed.
-		if lock && (lowerOf(s) != 0 || upperOf(s) != 0) {
-			k.shift = !k.shift
-		}
 		if err := x.toWindow(into, func() {
+			if !lock.checked {
+				lock.checked, lock.on = true, x.clearCapsLock(lock.code)
+			}
+			// Caps Lock on still (the map has no key for it): an app turns the case of a letter, so the letter is
+			// typed with Shift the other way round, which reads right for the letters of the map.
+			if lock.on && (lowerOf(s) != 0 || upperOf(s) != 0) {
+				k.shift = !k.shift
+			}
 			if k.shift {
 				x.key(shift, true)
 			}
@@ -519,7 +584,8 @@ func (x *X11) Pointer() (image.Point, error) {
 	return image.Pt(int(r.RootX), int(r.RootY)), nil
 }
 
-// Release lets go of every key and button this device holds down.
+// Release lets go of every key and button this device holds down, and puts Caps Lock back on when a type step turned
+// it off.
 func (x *X11) Release() {
 	x.held.Lock()
 	keys, buttons := x.keys, x.buttons
@@ -532,4 +598,5 @@ func (x *X11) Release() {
 		xtest.FakeInput(x.c, xproto.KeyRelease, byte(k), 0, x.root, 0, 0, 0)
 	}
 	x.sync()
+	x.restoreCapsLock()
 }

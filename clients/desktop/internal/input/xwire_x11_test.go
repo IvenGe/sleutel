@@ -161,6 +161,88 @@ func TestWithCapsLockOnTheTextIsTypedAsAsked(t *testing.T) {
 	}
 }
 
+// capsLockOn says whether Caps Lock is on now, as the person's own apps see it.
+func capsLockOn(t *testing.T, x *testwin.X) bool {
+	t.Helper()
+	q, err := xproto.QueryPointer(x.C, x.Screen.Root).Reply()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q.Mask&xproto.ModMaskLock != 0
+}
+
+// setCapsLock turns Caps Lock on or off as the person does, with its key (66 of Xvfb's map).
+func setCapsLock(t *testing.T, x *testwin.X, on bool) {
+	t.Helper()
+	if capsLockOn(t, x) == on {
+		return
+	}
+	xtest.Init(x.C)
+	xtest.FakeInput(x.C, xproto.KeyPress, 66, 0, x.Screen.Root, 0, 0, 0)
+	xtest.FakeInput(x.C, xproto.KeyRelease, 66, 0, x.Screen.Root, 0, 0, 0)
+	x.Sync()
+	if capsLockOn(t, x) != on {
+		t.Fatalf("Caps Lock did not turn %v", on)
+	}
+}
+
+// With Caps Lock on or off, letters of every script come as asked: those on the keyboard map, those put on a free key
+// for the moment (Cyrillic, Polish, Greek on a US map) and those past Latin-1; and Caps Lock is as the person left it
+// once the text is typed.
+func TestWithCapsLockOnOrOffLettersOfEveryScriptAreTypedAsAskedAndCapsLockStaysAsItWas(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	for _, on := range []bool{false, true} {
+		setCapsLock(t, x, on)
+		time.Sleep(50 * time.Millisecond)
+		typedAs(t, x, evs, 100*time.Millisecond)
+		for _, text := range []string{"Hello World, Straße 42", "Привет мир", "zażółć gęślą jaźń", "Ελλάδα"} {
+			got := make(chan string, 1)
+			go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
+			if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+				t.Fatal(err)
+			}
+			if g := <-got; g != text {
+				t.Errorf("Caps Lock on %v: asked %q, the app got %q", on, text, g)
+			}
+			if capsLockOn(t, x) != on {
+				t.Errorf("Caps Lock was on %v, and after typing %q it is on %v", on, text, !on)
+			}
+		}
+	}
+}
+
+// A type step that is stopped while it types (Release, as the batch's end and the stop key let go of everything) puts
+// Caps Lock back at once, and the end of the step does not turn it again.
+func TestReleaseWhileTypingPutsCapsLockBackOnce(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	setCapsLock(t, x, true)
+	go collect(evs, time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	into := focused(t, x)
+	go func() { done <- d.Type(ctx, strings.Repeat("Привет ", 60), into) }()
+	for end := time.Now().Add(3 * time.Second); capsLockOn(t, x); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("Caps Lock stayed on while the text was typed")
+		}
+	}
+	d.Release()
+	if !capsLockOn(t, x) {
+		t.Error("after Release, Caps Lock is still off")
+	}
+	cancel()
+	<-done
+	x.Sync()
+	if !capsLockOn(t, x) {
+		t.Error("once the stopped type step ended, Caps Lock is off")
+	}
+}
+
 func TestWithTheSecondLayoutOnTheTextIsTypedAsAsked(t *testing.T) {
 	if _, err := exec.LookPath("setxkbmap"); err != nil {
 		t.Skip("no setxkbmap")

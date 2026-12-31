@@ -86,9 +86,11 @@ ask through XWayland. The desktop's own portals come in a later version.
   counts as one of the mouse and keyboard), and a plain stop for an action of the other kind (typing, when See the
   screen was turned Off); the log says what happened here either way (`Stopped at action 1 of 2: Sleutel was paused on
   this computer`). The client sends the events through XTEST, as any program can on X11, in the layout you are in (the
-  second of two, too) and with Caps Lock as you left it; a character the keyboard map lacks is put on a free key for
-  the moment and taken off again, a text in another script in parts. The log says `Click at 412, 300 in Firefox; type
-  11 characters into Firefox · typed: hello world` (the typed text left out when you choose that).
+  second of two, too) and with Caps Lock as you left it (turned off while Sleutel types a text, as
+  `xdotool --clearmodifiers` does, and back on after, also when the batch is stopped); a character the keyboard map
+  lacks is put on a free key for the moment and taken off again, a text in another script in parts. The log says
+  `Click at 412, 300 in Firefox; type 11 characters into Firefox · typed: hello world` (the typed text left out when
+  you choose that).
 - **You can always take over.** When you move the mouse, click or press a key yourself while Sleutel acts, the batch
   stops at once (`you took over the mouse or keyboard`, in the log), every key and button is let go, and for 10
   seconds Sleutel asks nothing and does not use the mouse and keyboard. The client tells your own mouse and keyboard
