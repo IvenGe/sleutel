@@ -230,6 +230,15 @@ function stepRefusal(s, step, k, ctx) {
   // Its words are those of a command; here they are about actions on the screen.
   return { label: no.label.replace(/^Command (?:failed|not run) on/, 'Not done on'), line: no.error, text: no.text.replace(/\bthis command\b/g, 'these actions'), ...(s.words ? { words: true } : {}) };
 }
+// A step that a pause, or its kind turned Off, on the device stopped while it ran (stopped, with reason paused or off):
+// it may have done part of its work (a type step part of its text), so it was stopped, not "not done". Off names the
+// kind of the step, as the device stops a step for Off only when its own kind was turned off.
+function stoppedThere(s, step, { name, shown }) {
+  const [kind, Kind] = ACTED[step.kind === 'screen' ? 'screen' : 'input'];
+  const [what, line] = s.reason === 'paused' ? ['Sleutel was paused', 'Sleutel was paused there'] : [`${kind} was turned off`, `${Kind} was turned off there`];
+  return { label: `Stopped on “${shown}”`, line: `${line} before the action ended`,
+    text: `Stopped on “${name}”: ${what} on that computer before the action ended; part of it may have been done. Tell the user.` };
+}
 const pictureOf = i => (i && typeof i === 'object' && typeof i.data === 'string' && i.data && Number.isInteger(i.w) && Number.isInteger(i.h) ? { type: i.type, data: i.data, w: i.w, h: i.h } : null);
 const at2 = p => `${p[0]}, ${p[1]}`;
 // A picture whose bytes are not of the size the device gave (chat/vision.js imageSize), or no picture of its type, is not
@@ -291,10 +300,10 @@ export function screenOutcomes(steps, r, ctx) {
       ended = 'no';
       return;
     }
-    const why = stepRefusal(s, step, k, ctx);
     // Stopped there while it ran (60 seconds, the server lost, stopped on the device): it may have clicked or typed in
     // part, so its step says it was stopped (sandbox/tool.js), as one the reply stopped does. A takeover says so itself.
     const there = s.status === 'stopped' && s.reason !== 'takeover';
+    const why = there && (s.reason === 'paused' || s.reason === 'off') ? stoppedThere(s, step, ctx) : stepRefusal(s, step, k, ctx);
     out.push({ text: why.text, error: true, picture: null, label: why.label, line: why.line, ...(why.words ? { words: true } : {}), ...(there ? { stopped: true } : {}) });
     ended = 'failed';
   });
