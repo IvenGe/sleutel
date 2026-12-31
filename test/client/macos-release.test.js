@@ -89,7 +89,7 @@ test('the macOS zip holds Sleutel client.app: its Info.plist, its universal prog
   assert.match(key('CFBundlePackageType'), /<string>APPL<\/string>/);
   assert.match(key('LSUIElement'), /<true\/>/, 'an app of the menu bar only');
   assert.match(key('LSMinimumSystemVersion'), /<string>14\.0<\/string>/);
-  assert.match(key('NSDocumentsFolderUsageDescription'), /Sleutel client wants to use this folder for Files, as you allowed in its terms\./);
+  assert.doesNotMatch(plist, /FolderUsageDescription/, 'no folder texts until Files asks for folders: they would mislead where macOS holds the client answerable for a command');
   const prog = es.find(e => e.name.endsWith('/sleutel-client')).data;
   const slices = fat(prog);
   assert.deepEqual(slices.map(s => [s.cpu, s.align]), [[0x01000007, 12], [0x0100000c, 14]], 'x86_64 then arm64, at Apple\'s alignments');

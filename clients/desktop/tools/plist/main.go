@@ -9,8 +9,12 @@
 //     list and the start at sign-in (open question 3);
 //   - its program, name and version;
 //   - LSUIElement: an app of the menu bar only, with no Dock icon;
-//   - LSMinimumSystemVersion 14.0;
-//   - the texts macOS shows when a command, or later Files (P11), asks for the Desktop, Documents or Downloads folder.
+//   - LSMinimumSystemVersion 14.0.
+//
+// It holds no folder texts (NSDesktopFolderUsageDescription and the like) until Files (P11) asks for folders: a
+// command answers to macOS for its own folder access (its responsibility disclaimed), and where macOS would hold the
+// client answerable for a command instead, a text that says "for Files" would tell the person something untrue. macOS
+// asks for a folder without such a text too.
 //
 // clients/build.sh runs it for the macOS bundle; it is never part of a release.
 package main
@@ -31,27 +35,21 @@ import (
 	"sleutel/client/internal/app"
 )
 
-// folderText is what macOS shows when Sleutel client, or a command it runs, asks for one of the person's folders.
-const folderText = "Sleutel client wants to use this folder for Files, as you allowed in its terms."
-
 // Info is the dictionary of the bundle's Info.plist.
 func Info(version string) map[string]any {
 	return map[string]any{
-		"CFBundleDevelopmentRegion":         "en",
-		"CFBundleDisplayName":               app.Name,
-		"CFBundleExecutable":                app.BundleProgram,
-		"CFBundleIdentifier":                app.BundleID,
-		"CFBundleInfoDictionaryVersion":     "6.0",
-		"CFBundleName":                      app.Name,
-		"CFBundlePackageType":               "APPL",
-		"CFBundleShortVersionString":        version,
-		"CFBundleVersion":                   version,
-		"LSMinimumSystemVersion":            app.MacMinimum,
-		"LSUIElement":                       true,
-		"NSHighResolutionCapable":           true,
-		"NSDesktopFolderUsageDescription":   folderText,
-		"NSDocumentsFolderUsageDescription": folderText,
-		"NSDownloadsFolderUsageDescription": folderText,
+		"CFBundleDevelopmentRegion":     "en",
+		"CFBundleDisplayName":           app.Name,
+		"CFBundleExecutable":            app.BundleProgram,
+		"CFBundleIdentifier":            app.BundleID,
+		"CFBundleInfoDictionaryVersion": "6.0",
+		"CFBundleName":                  app.Name,
+		"CFBundlePackageType":           "APPL",
+		"CFBundleShortVersionString":    version,
+		"CFBundleVersion":               version,
+		"LSMinimumSystemVersion":        app.MacMinimum,
+		"LSUIElement":                   true,
+		"NSHighResolutionCapable":       true,
 	}
 }
 

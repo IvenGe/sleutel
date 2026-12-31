@@ -24,23 +24,21 @@ func TestTheInfoPlistOfTheBundleReadsBackAsTheDesignSays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, b.String())
 	}
-	folders := "Sleutel client wants to use this folder for Files, as you allowed in its terms."
+	// No folder texts until Files (P11) asks for folders: a command answers for its own folder access, and where macOS
+	// would hold the client answerable for one, a text "for Files" would mislead.
 	want := map[string]any{
-		"CFBundleDevelopmentRegion":         "en",
-		"CFBundleDisplayName":               "Sleutel client",
-		"CFBundleExecutable":                "sleutel-client",
-		"CFBundleIdentifier":                app.AppID,
-		"CFBundleInfoDictionaryVersion":     "6.0",
-		"CFBundleName":                      "Sleutel client",
-		"CFBundlePackageType":               "APPL",
-		"CFBundleShortVersionString":        "0.5.0",
-		"CFBundleVersion":                   "0.5.0",
-		"LSMinimumSystemVersion":            "14.0",
-		"LSUIElement":                       true,
-		"NSHighResolutionCapable":           true,
-		"NSDesktopFolderUsageDescription":   folders,
-		"NSDocumentsFolderUsageDescription": folders,
-		"NSDownloadsFolderUsageDescription": folders,
+		"CFBundleDevelopmentRegion":     "en",
+		"CFBundleDisplayName":           "Sleutel client",
+		"CFBundleExecutable":            "sleutel-client",
+		"CFBundleIdentifier":            app.AppID,
+		"CFBundleInfoDictionaryVersion": "6.0",
+		"CFBundleName":                  "Sleutel client",
+		"CFBundlePackageType":           "APPL",
+		"CFBundleShortVersionString":    "0.5.0",
+		"CFBundleVersion":               "0.5.0",
+		"LSMinimumSystemVersion":        "14.0",
+		"LSUIElement":                   true,
+		"NSHighResolutionCapable":       true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("read back:\n%v\nwant\n%v", got, want)
