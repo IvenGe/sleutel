@@ -46,11 +46,11 @@ const canvasOf = (id, u = ui) => S(id => {
 // A canvas "Notes on trees" with three versions in this chat, the last two made by Sleutel, open.
 const TREES = ['Trees grow slowly.', 'Trees grow slowly and live long.', 'Trees grow slowly, live long and give shade.'];
 const NOTES = ['Start', 'Say how long they live', 'Add the shade'];
-const trees = (id, open = true) => S(([id, texts, notes, open]) => {
+const trees = (id, open = true, u = ui) => S(([id, texts, notes, open]) => {
   const sl = window.__sl, c = sl.app.chats.find(x => x.id === id), versions = texts.map((text, i) => ({ text, at: Date.now(), note: notes[i] }));
   c.canvas = { title: 'Notes on trees', kind: 'doc', lang: '', file: '', open, vi: 2, versions };
   sl.saveChats(); sl.renderAll();
-}, [id, TREES, NOTES, open]);
+}, [id, TREES, NOTES, open], u);
 // The text of the canvas in its box, to type in (a document opens to be read).
 const editMode = async () => {
   if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
@@ -214,7 +214,7 @@ test('in a code canvas Tab indents, and the keyboard can always leave the text',
   await page.click('#canvas [aria-label="Close the canvas"]');
   await chat('say: Some words.'); await lastReply().getByRole('button', { name: 'Open in canvas' }).click(); await editMode();
   assert.equal(await page.getAttribute('#cvText', 'aria-describedby'), null);
-  assert.equal(await page.textContent('#canvas .cv-note'), 'Changes are saved as versions. The chat knows what is in the canvas.');
+  assert.equal(await page.textContent('#canvas .cv-note'), 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.');
   await page.click('#canvas [aria-label="Close the canvas"]');
 });
 
@@ -512,6 +512,26 @@ test('the canvas on a phone has its title on a line of its own and its tools as 
   const names = ['Previous version', 'Next version', 'Preview', 'Copy', 'Download', 'Close the canvas'];
   assert.deepEqual(head, { below: true, icons: true, names, tips: names });
   await p.click('#canvas [aria-label="Close the canvas"]');
+});
+
+// The change request under the canvas: its placeholder fits in its field on a 360 px phone (how to change only a part is
+// said in the note under it), and the note reads the new sentence.
+test('on a narrow phone the placeholder of the change request fits in its field, and the note says how to change a part', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const id = await chat('say: A short answer for a phone.', touch);
+    await trees(id, true, touch);
+    await p.waitForSelector('#canvas .cv-foot textarea');
+    const fit = await p.evaluate(() => {
+      const t = document.querySelector('#canvas .cv-foot textarea'), cs = getComputedStyle(t), c = document.createElement('canvas').getContext('2d');
+      c.font = `${cs.fontSize} ${cs.fontFamily}`;
+      return { placeholder: t.placeholder, need: Math.ceil(c.measureText(t.placeholder).width), room: Math.floor(t.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) };
+    });
+    assert.ok(fit.need <= fit.room, `the placeholder needs ${fit.need}px in a field of ${fit.room}px: ${fit.placeholder}`);
+    assert.equal(fit.placeholder, 'Ask Sleutel to change this…');
+    assert.equal(await p.textContent('#canvas .cv-note'), 'Changes are saved as versions. Select text to change only that part. The chat knows what is in the canvas.');
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
 });
 
 test('the page logged no errors', () => {
