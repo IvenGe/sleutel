@@ -1679,11 +1679,15 @@ test('an answer cut off on its way back, or one the sandbox did not give in time
 });
 
 // The command ran, but what came back was not the answer of the API: nginx answered with a 502 page of its own (the API
-// restarted while the command ran), or the API says the sandbox stopped answering while it ran (api/lib/sandbox.js
-// answers 502 with lost then). Either may have run, and the step and the model say why. A 502 page on a request that
-// starts no command (the status of the sandbox) changes nothing of what the page said of it before.
+// restarted while the command ran), Cloudflare in front of the site answered with one of its own (a 524 when the API
+// gave no answer within its 100 seconds, while a run may take 110; a 520 when the connection to the API broke after the
+// request went), or the API says the sandbox stopped answering while it ran (api/lib/sandbox.js answers 502 with lost
+// then). Each may have run, and the step and the model say why. A page that refuses (a 403 of Cloudflare Access) comes
+// before the API: nothing ran. A 502 page on a request that starts no command (the status of the sandbox) changes
+// nothing of what the page said of it before.
 const GATEWAY = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
-test('a command whose answer was a 502 page of the Sleutel server, or whose sandbox stopped answering, may have run too', { skip }, async () => {
+const CLOUDFLARE = (status, what) => `<!DOCTYPE html><html lang="en-US"><head><title>sleutel.example.test | ${status}: ${what}</title></head><body><div id="cf-wrapper"><h1>${what} <span>Error code ${status}</span></h1><p>Performance &amp; security by Cloudflare</p></div></body></html>`;
+test('a command whose answer was a page of nginx or Cloudflare in front of the Sleutel server, or whose sandbox stopped answering, may have run too', { skip }, async () => {
   const retryName = async () => { await reply().hover(); return reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('aria-label'); };
   const there = async file => (await server('POST', 'sandbox/file', { session: await chatId(), path: file })).status;
   await page.click('#newChat');
@@ -1697,6 +1701,24 @@ test('a command whose answer was a 502 page of the Sleutel server, or whose sand
     assert.deepEqual(results(), [LOST('the Sleutel server answered 502 instead')]);
     assert.equal(await retryName(), RETRY_AGAIN);
     assert.equal(await there('gateway.txt'), 200, 'it did run');
+    for (const [status, what] of [[524, 'A timeout occurred'], [520, 'Web server is returning an unknown error']]) {
+      await page.unroute('**/api/sandbox/run');
+      await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status, contentType: 'text/html', body: CLOUDFLARE(status, what) }); });
+      await ask(`run: echo behind-cloudflare > /workspace/out/cf${status}.txt`);
+      [s] = await steps();
+      assert.deepEqual([await head(), s.label, s.exit, s.bad], ['May have run 1 command', 'Command may have run',
+        `Sleutel lost the answer of the sandbox (the Sleutel server answered ${status} instead), so this command may have run`, true], String(status));
+      assert.deepEqual(results(), [LOST(`the Sleutel server answered ${status} instead`)]);
+      assert.equal(await retryName(), RETRY_AGAIN);
+      assert.equal(await there(`cf${status}.txt`), 200, 'it did run');
+    }
+    await page.unroute('**/api/sandbox/run');
+    await page.route('**/api/sandbox/run', route => route.fulfill({ status: 403, contentType: 'text/html', body: '<!DOCTYPE html><html><head><title>Forbidden</title></head><body><h1>Forbidden</h1></body></html>' }));
+    await ask('run: echo refused-by-a-page');
+    [s] = await steps();
+    assert.deepEqual([await head(), s.label, s.exit], ['Could not run 1 command', 'Command failed', 'The sandbox could not run it: HTTP 403']);
+    assert.deepEqual(results(), ['The sandbox could not run the command: HTTP 403']);
+    assert.equal(await retryName(), null);
     await page.unroute('**/api/sandbox/run');
     await page.route('**/api/sandbox/run', async route => { await route.fetch(); await route.fulfill({ status: 502, contentType: 'application/json',
       body: JSON.stringify({ error: 'The sandbox stopped answering while it ran the command, so the command may have run in part.', lost: true }) }); });

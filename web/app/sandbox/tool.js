@@ -816,7 +816,7 @@ async function runOn(chat, prov, c, signal, queue, msg, at) {
   // sent it, and the fetch failed without an answer of the server (the connection dropped, the page was being left); the
   // server answered, but the body did not arrive whole (sandbox/api.js sbxCall reads it as { error: 'HTTP 200' }); the
   // server says the sandbox took the command and did not answer in time (api/lib/sandbox.js: a 504 with lost) or stopped
-  // answering while it ran (a 502 with lost); or nginx answered in the place of the server (sbxCall: a 502, 503 or 504
+  // answering while it ran (a 502 with lost); or nginx or Cloudflare answered in the place of the server (sbxCall: a 5xx
   // that is no JSON, with its why). The command may then have run, and its step and the model are told so (below). Any
   // other answer with a status is a refusal of the server: nothing ran. why: what the step and the model are told of it.
   const lostOn = async req => {

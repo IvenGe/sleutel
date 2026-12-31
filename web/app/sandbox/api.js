@@ -22,10 +22,13 @@ export async function sbxCall(route, body, signal) {
   const res = await fetch('/api/sandbox/' + route, { method: 'POST', credentials: 'same-origin', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body || {}) });
   let notJson = false;
   const j = await res.json().catch(() => { notJson = true; return { error: `HTTP ${res.status}` }; });
-  // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 502, 503
-  // or 504 that is no JSON is not an answer of the API but a page of nginx in front of it (the API restarted while the
-  // command ran, say): the request may have reached the API, and why says so (sandbox/tool.js lostOn).
-  const gateway = notJson && [502, 503, 504].includes(res.status);
+  // lost: the server says the command may have run although it could not give its answer (api/lib/sandbox.js). A 5xx
+  // that is no JSON is not an answer of the API (its own failures are JSON, api/lib/http.js listener) but a page of what
+  // stands in front of it: nginx's 502, 503 or 504 (the API restarted while the command ran, say), or Cloudflare's 520 to
+  // 524 (524: the API gave no answer within 100 seconds, while a run may take 110; 520: the connection broke after the
+  // request went). Some of those pages come before the request reached the API, but the page cannot tell which, so the
+  // command may have run, and why says so (sandbox/tool.js lostOn).
+  const gateway = notJson && res.status >= 500;
   if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
 }
