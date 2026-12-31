@@ -38,7 +38,7 @@ jobs:
       - name: The pure tests
         run: go test -count=1 ./...
       - name: The tests that need a Mac
-        run: go test -count=1 -p 1 -v -tags mactest ./internal/store/ ./internal/shell/ ./cmd/sleutel-client/
+        run: go test -count=1 -p 1 -tags mactest ./...
       - name: Sleutel client.app, as clients/build.sh lays it out
         run: |
           set -eu

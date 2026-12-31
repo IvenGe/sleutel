@@ -6,7 +6,6 @@
 package store
 
 import (
-	"errors"
 	"sync"
 
 	"github.com/ebitengine/purego"
@@ -127,17 +126,17 @@ func (c *secCalls) Delete(q Dict) int32 {
 }
 
 // MacKeychain gives the person's Keychain, or an error where this Mac has none the client can use (it then keeps its
-// keys in files, as the design allows, and the Terms page says so).
+// keys in files, as the design allows, and the Terms page says so). A Keychain that is there but refuses (the person
+// chose Deny when macOS asked after an update, or it stays locked) is still the one the client uses: falling back to
+// files then would start the client unpaired with new keys; it says why it cannot start instead.
 func MacKeychain() (Keyring, error) {
 	c, err := security()
 	if err != nil {
 		return nil, err
 	}
 	// A look for an item that may not be there tells whether there is a Keychain to look in.
-	if _, st := c.CopyMatching(KeychainRead(TermsMAC)); st != errSecSuccess && st != errSecItemNotFound {
-		if err := KeychainError(st); err != nil && !errors.Is(err, ErrNoSecret) {
-			return nil, err
-		}
+	if _, st := c.CopyMatching(KeychainRead(TermsMAC)); st == errSecNotAvailable || st == errSecNoSuchKeychain {
+		return nil, KeychainError(st)
 	}
 	return Keychain(c), nil
 }
