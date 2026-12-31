@@ -2228,3 +2228,23 @@ test('a sign-in with an address that looks like another opens no account, and do
   assert.deepEqual(users(), before, 'no folder is made'); assert.equal(fs.readFileSync(path.join(kate.dir, 'meta.json'), 'utf8'), meta, 'and the plain one is not touched');
   assert.deepEqual(await signedIn(me(main, sign({ email: `Kate-${n}@Example.com` }))), { email: `kate-${n}@example.com` });
 });
+
+/* ---------------- a shared chat holds up ---------------- */
+// A shared chat is public: anyone with its link makes the API draw it, on the API's only event loop. On 05d7843 a line
+// that starts with '|' and does not end with it (a table row without its last bar, which models write) sent the page
+// round for ever, and a chat full of '[' held the loop for seconds: every account on the server then got no answer,
+// not even the health check. An API of its own here, stopped with SIGKILL, as a loop never gets to its SIGTERM.
+test('the API keeps answering while a shared chat of table rows without their last bar and of brackets is shown', async () => {
+  const app = await api({ DEV_EMAIL: 'owner@example.test' });
+  try {
+    const p = who(app), made = await share(p, { title: 'Rough edges', messages: [{ role: 'user', text: 'A table?' }, { role: 'assistant', text: 'Here is the table:\n| a | b\nmore' },
+      { role: 'assistant', text: '['.repeat(200000) }, { role: 'assistant', text: '[a](http://'.repeat(20000) }] });
+    const page = call(app, 'GET', made.url).catch(e => ({ failed: e.message }));
+    await sleep(200);
+    const t0 = Date.now(), health = await fetch(app.url + '/api/health', { signal: AbortSignal.timeout(1000) }).then(r => r.status, e => e.name);
+    assert.equal(health, 200, 'the health check got no answer within a second while the shared chat was drawn'); assert.ok(Date.now() - t0 < 1000);
+    const r = await page;
+    assert.equal(r.status, 200, r.failed);
+    assert.ok(inMain(r.text).includes('<div class="a"><p>Here is the table:</p>\n<p>| a | b<br>more</p></div>'), inMain(r.text).slice(0, 400));
+  } finally { app.child.kill('SIGKILL'); await new Promise(done => (app.child.exitCode !== null || app.child.signalCode ? done() : app.child.once('exit', done))); }
+});

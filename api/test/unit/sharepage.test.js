@@ -136,3 +136,17 @@ test('links still work, and a link inside brackets links its inner words', () =>
   assert.equal(inline('[[nested](https://x.test)]'), '[<a href="https://x.test" rel="noopener noreferrer nofollow" target="_blank">nested</a>]');
   assert.equal(inline('[a](https://x.test/1) and [b](http://y.test/?q=2#z)'), '<a href="https://x.test/1" rel="noopener noreferrer nofollow" target="_blank">a</a> and <a href="http://y.test/?q=2#z" rel="noopener noreferrer nofollow" target="_blank">b</a>');
 });
+
+// The rest of the marks, checked the same way: a heading, a quote, a list item and a numbered item with a letter right
+// after the mark, in one long line, within 200 ms (each takes a few milliseconds here). Then every mark on lines of its
+// own, so that a later change of the loop over the lines cannot make it quadratic again: 100,000 lines of '|' are
+// 100,000 paragraphs, about 100 ms here, while a loop that went over the lines again for each would take minutes.
+test('the other marks, with a letter after them and on lines of their own, are drawn in linear time too', () => {
+  const page = (m, text) => { const t0 = process.hrtime.bigint(); m.sharePage({ at: 0, owner: 'abc', chat: { title: 'T', messages: [{ role: 'assistant', text, files: [], model: '' }] } }); return Number(process.hrtime.bigint() - t0) / 1e6; };
+  const oneLine = { '#a': 100000, '>a': 100000, '-a': 100000, '1.a': 66666 };
+  const lined = ['[', '[a', '[a](http://', '*', '**', '`', '|', '#', '>', '-', '1.', '*a', '**a', '`a', '|a', '#a', '>a', '-a', '1.a', '- a', '> a', '# a', '1. a', '| a |', '| a', '```', ' ', 'a'];
+  const ms = inChild(`(m, [one, lined]) => ({ one: Object.fromEntries(Object.entries(one).map(([k, n]) => [k, (${page})(m, k.repeat(n))])),
+    lined: Object.fromEntries(lined.map(k => [k, (${page})(m, (k + '\\n').repeat(Math.floor(200000 / (k.length + 1))))])) })`, [oneLine, lined], 120000);
+  for (const [k, t] of Object.entries(ms.one)) assert.ok(t < 200, `${JSON.stringify(k)} x ${oneLine[k]} took ${Math.round(t)} ms`);
+  for (const [k, t] of Object.entries(ms.lined)) assert.ok(t < 1000, `${JSON.stringify(k + '\n')} on 200,000 characters took ${Math.round(t)} ms`);
+});
