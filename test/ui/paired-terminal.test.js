@@ -393,3 +393,28 @@ test('the field of the terminal is described by the note that says where the com
     await closePanel();
   }
 });
+
+// The answer of a command the device ran is lost on its way back to the page (IMPROVE1 note 4): cut off, or the
+// connection to the server broke under it. The terminal says it may have run, never that Sleutel could not send it,
+// so that nobody types it again in the belief that it never went.
+test('a command whose answer is lost on its way back says in the terminal that it may have run', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(200); return { status: 'done', decision: 'once', output: { text: 'removed\n', exit: 0, ms: 200 } }; };
+  let how = 'cut';
+  const handler = async route => {
+    const r = await route.fetch(), text = await r.text();
+    if (!text.startsWith('{"done"')) return route.fulfill({ response: r, body: text });
+    if (how === 'cut') return route.fulfill({ response: r, body: text.slice(0, text.length >> 1) });
+    return route.abort('connectionreset');
+  };
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  const was = desk.jobs.length;
+  await typeIn('rm -rf old', '$ rm -rf old\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  how = 'reset';
+  await typeIn('rm -rf dist', '$ rm -rf dist\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.equal(desk.jobs.length - was, 2, 'the device had both');
+  assert.doesNotMatch(await printed(), /could not send it/);
+  await closePanel();
+});

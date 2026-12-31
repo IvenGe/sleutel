@@ -176,7 +176,9 @@ function openDeviceTerminal(key, chat) {
       if (out.text) io.print(out.text);
       out.lines.forEach(io.line);
     } catch (err) {
-      io.line(err.name === 'AbortError' ? 'stopped' : `Sleutel could not send it: ${err.message}`);
+      // An answer lost on its way back (paired/run.js: cut off, a page in its place, or the connection broke once the job
+      // was known): the device may have run it, so the terminal never says that it could not be sent.
+      io.line(err.name === 'AbortError' ? 'stopped' : err.lost ? 'Sleutel lost the answer of the device, so this command may have run' : `Sleutel could not send it: ${err.message}`);
     }
   });
 }
