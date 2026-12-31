@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,9 @@ type State struct {
 type Store struct {
 	P       Paths
 	Keyring Keyring
+	// Doc keeps the sealed terms where a keyring keeps them itself (the Keychain on a Mac, macstore.go); nil: the terms
+	// file in Config.
+	Doc Doc
 
 	mu      sync.Mutex
 	last    [32]byte // the sha256 of the last file this client wrote
@@ -53,9 +57,35 @@ func (s *Store) gone() bool {
 	return s.removed
 }
 
-func Open(p Paths, k Keyring) *Store { return &Store{P: p, Keyring: k} }
+// Open gives the store of the places and the keyring; a keyring that keeps the terms itself (the Keychain) keeps them.
+func Open(p Paths, k Keyring) *Store {
+	s := &Store{P: p, Keyring: k}
+	if d, ok := k.(interface{ TermsDoc() Doc }); ok {
+		s.Doc = d.TermsDoc()
+	}
+	return s
+}
 
 func (s *Store) file() string { return filepath.Join(s.P.Config, "terms.json") }
+
+// read gives the sealed terms: from the Doc, else the terms file; one that is not there gives fs.ErrNotExist.
+func (s *Store) read() ([]byte, error) {
+	if s.Doc != nil {
+		return s.Doc.Read()
+	}
+	return os.ReadFile(s.file())
+}
+
+// write keeps the sealed terms whole.
+func (s *Store) write(b []byte) error {
+	if s.Doc != nil {
+		return s.Doc.Write(b)
+	}
+	if err := os.MkdirAll(s.P.Config, 0o700); err != nil {
+		return err
+	}
+	return writeFile(s.file(), b)
+}
 
 type sealed struct {
 	State json.RawMessage `json:"state"`
@@ -89,12 +119,12 @@ func mac(key, body []byte) string {
 // after the client kept one) gives every kind Off and paused, with the text that says so; the pairing is kept when it
 // can be read, so that the device can still be unpaired.
 func (s *Store) Load() (State, string, error) {
-	b, err := os.ReadFile(s.file())
+	b, err := s.read()
 	key, kerr := s.macKey(false)
 	if kerr != nil && !errors.Is(kerr, ErrNoSecret) {
 		return State{}, "", kerr
 	}
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		if key == nil {
 			return State{Terms: terms.Defaults()}, "", nil // a first start
 		}
@@ -135,14 +165,11 @@ func (s *Store) Save(st State) error {
 		return err
 	}
 	b, _ := json.Marshal(sealed{State: body, MAC: mac(key, body)})
-	if err := os.MkdirAll(s.P.Config, 0o700); err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writes++
 	s.last = sha256.Sum256(b)
-	return writeFile(s.file(), b)
+	return s.write(b)
 }
 
 // ours says whether the terms file is the one this client wrote last. A write of its own holds the lock while it
@@ -155,7 +182,7 @@ func (s *Store) ours() bool {
 		s.mu.Lock()
 		before := s.writes
 		s.mu.Unlock()
-		b, err := os.ReadFile(s.file())
+		b, err := s.read()
 		s.mu.Lock()
 		again, last := s.writes != before, s.last
 		s.mu.Unlock()
@@ -204,7 +231,15 @@ func (s *Store) Remove() []string {
 			left = append(left, "the "+n+" in your "+s.Keyring.Kind()+": "+err.Error())
 		}
 	}
-	for _, p := range []string{s.P.Config, s.P.State} {
+	if s.Doc != nil {
+		if err := s.Doc.Remove(); err != nil {
+			left = append(left, "the terms in your "+s.Keyring.Kind()+": "+err.Error())
+		}
+	}
+	for _, p := range []string{s.P.Config, s.P.State, s.P.Logs} {
+		if p == "" {
+			continue
+		}
 		if err := os.RemoveAll(p); err != nil {
 			left = append(left, p+": "+err.Error())
 		}

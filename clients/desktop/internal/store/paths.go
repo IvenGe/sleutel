@@ -17,6 +17,7 @@ type Paths struct {
 	Home        string
 	Config      string // ~/.config/sleutel-client: the terms and, without a keyring, the keys
 	State       string // ~/.local/state/sleutel-client: the log, the lock, the running mark
+	Logs        string // Mac: ~/Library/Logs/Sleutel client, where macOS keeps a person's logs; empty: the log is in State
 	Socket      string // where the running client listens for a second start and the command line
 	Autostart   string // ~/.config/autostart/sleutel-client.desktop
 	DesktopFile string // ~/.local/share/applications/<app id>.desktop, by which the portals know the client
@@ -56,6 +57,9 @@ func Default() Paths {
 		return WindowsPathsFor(map[string]string{"APPDATA": os.Getenv("APPDATA"), "LOCALAPPDATA": os.Getenv("LOCALAPPDATA"), "USERPROFILE": os.Getenv("USERPROFILE")})
 	}
 	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "darwin" {
+		return MacPathsFor(home, os.TempDir())
+	}
 	env := map[string]string{}
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"} {
 		env[k] = os.Getenv(k)
@@ -63,5 +67,5 @@ func Default() Paths {
 	return PathsFor(home, env)
 }
 
-// Log is the local log (§3.8).
-func (p Paths) Log() string { return filepath.Join(p.State, "log.jsonl") }
+// Log is the local log (§3.8): in Logs where the system has a place of its own for logs (a Mac), else in State.
+func (p Paths) Log() string { return filepath.Join(or(p.Logs, p.State), "log.jsonl") }
