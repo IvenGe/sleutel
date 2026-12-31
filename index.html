@@ -1739,6 +1739,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    other fields do. */
 .cv-foot textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .edit-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* The placeholders of fields ('sk-…') in the muted colour of the theme, which reaches 4.5:1 on a field in the dark theme
+   and with More contrast (the browser's own grey reached 3.4:1 there), and more than before in the light theme. */
+.input::placeholder,.field textarea::placeholder{color:var(--muted)}
 </style>
 </head>
 <body>
