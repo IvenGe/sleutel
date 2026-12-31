@@ -1,0 +1,137 @@
+// Package screen takes Sleutel's screenshots on this computer (DESIGN device-control §4.4, §5.4, §6.2): the screen as
+// it is, with every window of the apps the person blanked and every window of the client's own painted black before
+// anything else sees the picture, and the frame that shows while Sleutel acts hidden for the moment of the capture.
+// The platform gives the pixels and the windows (x11.go); what is black is decided here, the same for every platform,
+// and a capture whose windows cannot be read is refused: the client cannot then tell what to blank.
+package screen
+
+import (
+	"errors"
+	"image"
+	"image/draw"
+	"slices"
+	"strings"
+)
+
+// A Window is a window on the screen as the platform names it: where it is (its frame included), its app (WM_CLASS
+// on X11: the instance and the class), its title and the process that says it made it.
+type Window struct {
+	ID              uint32
+	Rect            image.Rectangle
+	Instance, Class string
+	Title           string
+	PID             int
+}
+
+// A Source is a screen: its size, its windows from the bottom to the top, and its pixels.
+type Source interface {
+	Bounds() image.Rectangle
+	Windows() ([]Window, error)
+	Grab(r image.Rectangle) (*image.RGBA, error)
+}
+
+// OwnClass is the instance of WM_CLASS of the client's own windows (internal/ui/x11).
+const OwnClass = "sleutel-client"
+
+// TermsTitle is the title of the client's Terms page in the browser (§2.8): the browser's window that shows it is the
+// client's own.
+const TermsTitle = "Sleutel client: terms"
+
+// Private is what a screenshot must not show: the apps the person blanked (by their names in the terms) and the
+// client itself (its process).
+type Private struct {
+	Blanked []string
+	PID     int
+}
+
+// Own says whether a window is one of the client's own: made by its process, of its class, or the browser's window
+// of its Terms page. A window of another program that calls itself so is painted black too, which hides more, never
+// less.
+func (p Private) Own(w Window) bool {
+	return (p.PID > 0 && w.PID == p.PID) || w.Instance == OwnClass || strings.Contains(w.Title, TermsTitle)
+}
+
+// App is the name of a blanked app a window is of, by its WM_CLASS in any case (1Password: 1password and 1Password).
+func (p Private) App(w Window) (string, bool) {
+	for _, b := range p.Blanked {
+		b = strings.TrimSpace(b)
+		if b != "" && (strings.EqualFold(b, w.Class) || strings.EqualFold(b, w.Instance)) {
+			return b, true
+		}
+	}
+	return "", false
+}
+
+// Dark gives the windows to paint black: the client's own, those of a blanked app, and every other window of the
+// client's process or of a process a blanked app's window is of (a menu or a tooltip that names no app of its own). The
+// browser that shows the Terms page is not the client: its other windows stay.
+func (p Private) Dark(ws []Window) []Window {
+	pids := map[int]bool{}
+	if p.PID > 0 {
+		pids[p.PID] = true
+	}
+	for _, w := range ws {
+		if _, blanked := p.App(w); blanked && w.PID > 0 {
+			pids[w.PID] = true
+		}
+	}
+	var out []Window
+	for _, w := range ws {
+		if _, blanked := p.App(w); blanked || p.Own(w) || (w.PID > 0 && pids[w.PID]) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// Blank paints black every dark window on a picture of the screen's part at origin. The whole of each window is black,
+// also where another window covers it: a window above could let it show through, and blacking more hides more.
+func Blank(img *image.RGBA, origin image.Point, dark []Window) {
+	for _, w := range dark {
+		r := w.Rect.Sub(origin).Intersect(img.Bounds())
+		if !r.Empty() {
+			draw.Draw(img, r, image.Black, image.Point{}, draw.Src)
+		}
+	}
+}
+
+// A Shooter takes screenshots of a source. Hide, when set, hides the frame for the moment of the capture and gives
+// what shows it again.
+type Shooter struct {
+	Src  Source
+	Hide func() (restore func())
+}
+
+// ErrNoWindows: the windows of the screen cannot be read, so nothing can be blanked, and no screenshot is taken.
+var ErrNoWindows = errors.New("the client cannot read where the windows are, so it cannot blank them")
+
+// Take captures a part of the screen (the whole screen for an empty r) with the dark windows black. The frame is hidden
+// first; then the windows are read before and after the pixels, and every window dark in either is black: one that
+// opened in between is too, and the frame, unmapped by then, is in neither.
+func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
+	b := s.Src.Bounds()
+	if r.Empty() {
+		r = b
+	}
+	r = r.Intersect(b)
+	if r.Empty() {
+		return nil, errors.New("that part is outside the screen")
+	}
+	if s.Hide != nil {
+		defer s.Hide()()
+	}
+	before, err := s.Src.Windows()
+	if err != nil {
+		return nil, ErrNoWindows
+	}
+	img, err := s.Src.Grab(r)
+	if err != nil {
+		return nil, err
+	}
+	after, err := s.Src.Windows()
+	if err != nil {
+		return nil, ErrNoWindows
+	}
+	Blank(img, r.Min, p.Dark(slices.Concat(before, after)))
+	return img, nil
+}

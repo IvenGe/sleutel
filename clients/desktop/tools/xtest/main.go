@@ -4,6 +4,8 @@
 //	xtest click <x> <y>               move the pointer there and click, through XTEST
 //	xtest sendclick <window> <x> <y>  a press and a release sent straight to a window with SendEvent
 //	xtest keys <keysym>...            press the keys together and let them go (hex keysyms, e.g. ffe3 ffe9 ffe1 ff1b)
+//	xtest window <x> <y> <w> <h> <rrggbb> [<instance> <class>]
+//	                                  a window of one colour, there until the program ends (WM_CLASS when named)
 package main
 
 import (
@@ -18,7 +20,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "xtest click <x> <y> | sendclick <window> <x> <y> | keys <keysym>...")
+		fmt.Fprintln(os.Stderr, "xtest click <x> <y> | sendclick <window> <x> <y> | keys <keysym>... | window <x> <y> <w> <h> <rrggbb> [<instance> <class>]")
 		os.Exit(2)
 	}
 	c, err := xgb.NewConn()
@@ -68,6 +70,23 @@ func main() {
 		for i := len(keys) - 1; i >= 0; i-- {
 			xtest.FakeInput(c, xproto.KeyRelease, keys[i], 0, root, 0, 0, 0)
 		}
+	case "window":
+		w, err := xproto.NewWindowId(c)
+		must(err)
+		rgb, err := strconv.ParseUint(os.Args[6], 16, 32)
+		must(err)
+		s := setup.DefaultScreen(c)
+		must(xproto.CreateWindowChecked(c, s.RootDepth, w, root, int16(n(2)), int16(n(3)), uint16(n(4)), uint16(n(5)), 0,
+			xproto.WindowClassInputOutput, s.RootVisual, xproto.CwBackPixel, []uint32{uint32(rgb)}).Check())
+		if len(os.Args) > 8 {
+			class := os.Args[7] + "\x00" + os.Args[8] + "\x00"
+			xproto.ChangeProperty(c, xproto.PropModeReplace, w, xproto.AtomWmClass, xproto.AtomString, 8, uint32(len(class)), []byte(class))
+		}
+		xproto.MapWindow(c, w)
+		xproto.ConfigureWindow(c, w, xproto.ConfigWindowStackMode, []uint32{xproto.StackModeAbove})
+		xproto.GetInputFocus(c).Reply()
+		fmt.Println("shown")
+		select {} // until the test ends it
 	default:
 		fmt.Fprintln(os.Stderr, "unknown:", os.Args[1])
 		os.Exit(2)

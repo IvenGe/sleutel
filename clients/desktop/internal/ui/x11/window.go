@@ -93,6 +93,7 @@ type Display struct {
 	devs    []device
 	stop    func()
 	lastKey time.Time
+	frame   *Frame
 }
 
 // Open connects to the X server of DISPLAY (XWayland too) and checks that it can draw the windows and tell real
@@ -162,6 +163,21 @@ func Open() (*Display, error) {
 func (d *Display) Close() {
 	d.c.Close()
 	d.w.Close()
+}
+
+// sync waits until the server has done every request of the client so far.
+func (d *Display) sync() { xproto.GetInputFocus(d.c).Reply() }
+
+// ownWindow names a window as one of the client's own, as its question windows are named: its title, its class
+// (sleutel-client) and the client's process, by which Sleutel's screenshots paint it black (internal/screen).
+func (d *Display) ownWindow(w xproto.Window, title string) {
+	d.prop(w, "_NET_WM_NAME", "UTF8_STRING", 8, []byte(title))
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title))
+	class := "sleutel-client\x00" + app.Name + "\x00"
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, xproto.AtomWmClass, xproto.AtomString, 8, uint32(len(class)), []byte(class))
+	pid := make([]byte, 4)
+	xgb.Put32(pid, uint32(os.Getpid()))
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, d.atoms["_NET_WM_PID"], xproto.AtomCardinal, 32, 1, pid)
 }
 
 // readKeymap reads the keyboard map; changed says that another program changed it (a MappingNotify), which the
