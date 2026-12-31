@@ -77,8 +77,10 @@ const head = () => reply().locator('.steps-head .step-label').textContent();
 const offered = () => reply().locator('.sbx-files button');        // the files from the sandbox under the last reply
 const lines = t => t.trim().replace(/\s*\n\s*/g, ' | ');
 // Opens the + menu and clicks through it: menu('Computer', 'Default').
+// A menu that is open closes first: since IMPROVE1 (note 14) Esc in a menu of the + menu goes back to the + menu, so it
+// takes an Esc for each.
 const menu = async (...labels) => {
-  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  for (let i = 0; i < 4 && await page.locator('.menu').count(); i++) await page.keyboard.press('Escape');
   await page.click('#attach');
   for (const l of labels) await page.locator('.menu button', { hasText: l }).first().click();
 };
@@ -167,8 +169,8 @@ test('the + menu has the computer, and switching it on puts a pill under the mes
   assert.equal(await on.evaluate(b => b === document.activeElement), true);
   assert.equal(await pillText(), 'Computer');
   assert.equal(await pill().getAttribute('title'), 'Sleutel can run commands in an isolated Linux sandbox');
+  // Esc goes back to the + menu (IMPROVE1 note 14), where the line of the computer says it too.
   await page.keyboard.press('Escape');
-  await page.click('#attach');
   assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | Default');
   await page.locator('.menu button', { hasText: 'Computer' }).click();
   assert.equal(await on.getAttribute('aria-checked'), 'true');
@@ -176,7 +178,9 @@ test('the + menu has the computer, and switching it on puts a pill under the mes
   assert.equal(lines(await dflt.innerText()), 'Default | A fresh sandbox per chat, in memory · open internet');
   assert.equal(await dflt.getAttribute('aria-checked'), 'true');
   assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Back');
-  await page.keyboard.press('Escape');
+  // Esc back to the + menu, and Esc again to close it (IMPROVE1 note 14).
+  await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.menu').count(), 0);
 });
 
 test('the cross on the pill switches the computer off, and /computer switches it on and off', { skip }, async () => {
@@ -2598,8 +2602,8 @@ for (const [where, env, reason, title, why, right, running] of NO_SANDBOX) test(
     // + › Computer: its first line says why, and the line that leads there says it in short.
     await menu('Computer');
     assert.equal(lines(await page.locator('.menu [role=menuitemcheckbox]').first().innerText()), 'Computer | ' + why);
+    // Esc goes back to the + menu (IMPROVE1 note 14).
     await page.keyboard.press('Escape');
-    await page.click('#attach');
     assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).first().innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | ' + right);
     await page.keyboard.press('Escape');
     assert.equal(await (await settings()).locator('section[aria-labelledby="ss-sbxRunning"] .list-empty').innerText(), running);

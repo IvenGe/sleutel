@@ -130,7 +130,11 @@ function paintCosts(body) {
     if (S.spend.budget > 0) { const p = Math.min(1, month / S.spend.budget), w = el('div', 'meter' + (month > S.spend.budget ? ' is-over' : '')), i = el('i'); i.style.width = (p * 100).toFixed(1) + '%'; w.appendChild(i); const t = el('p', 'pn-note'); t.textContent = `${money(month)} of your ${money(S.spend.budget)} monthly budget`; body.append(w, t); }
     const days = Array.from({ length: 30 }, (_, k) => dayKey(Date.now() - (29 - k) * 86400e3)), vals = days.map(daySpend), top = Math.max(...vals, 0.0001);
     const h = el('p', 'pn-note'); h.textContent = 'Last 30 days'; body.appendChild(h);
-    const bars = el('div', 'bars'); days.forEach((d, k) => { const i = el('i'); i.style.height = (vals[k] / top * 100).toFixed(1) + '%'; i.title = `${d}: ${money(vals[k])}`; bars.appendChild(i); }); body.appendChild(bars);
+    // Nothing used on any of the 30 days: the words say so where 30 empty bars would stand. Use, not cost, decides: a request
+    // to a model that costs nothing (a local one, or one without a price) draws the bars, as the table under them lists it.
+    const usedOn = d => [S.spend.days, server.days].some(src => src[d] && Object.values(src[d]).some(r => r && (count(r.n) > 0 || count(r.in) > 0 || count(r.out) > 0)));
+    if (!days.some(usedOn)) { const none = el('p', 'pn-note'); none.textContent = 'Nothing used in the last 30 days.'; body.appendChild(none); }
+    else { const bars = el('div', 'bars'); days.forEach((d, k) => { const i = el('i'); i.style.height = (vals[k] / top * 100).toFixed(1) + '%'; i.title = `${d}: ${money(vals[k])}`; bars.appendChild(i); }); body.appendChild(bars); }
     const rows = {}; [S.spend.days, server.days].forEach(days => Object.keys(days).filter(d => d.startsWith(m)).forEach(d => Object.entries(days[d]).forEach(([k, r]) => { const x = rows[k] || (rows[k] = { in: 0, out: 0, n: 0 }); x.in += count(r.in); x.out += count(r.out); x.n += count(r.n); withKinds(x, r); })));
     const tb = el('table', 'pn-table'); tb.innerHTML = '<tr><th>Model, this month</th><th>Requests</th><th>Tokens in</th><th>Tokens out</th><th>Cost</th></tr>';
     Object.entries(rows).sort((a, b) => costOf(b[0], b[1]) - costOf(a[0], a[1])).forEach(([k, r]) => {

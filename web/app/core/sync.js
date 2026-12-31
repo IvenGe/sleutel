@@ -145,7 +145,8 @@ const DEV = (() => { try { let d = localStorage.getItem('sleutel.dev'); if (!d) 
 // on: this account syncs. pulled: a pull has succeeded since the page loaded. limits: maxChat and maxBody of /api/me,
 // in bytes. halted: why the rounds send nothing more ('sync2': this account moved on to version 2; {lock}: the server
 // refused what this device sealed, under the lock it has now: the next pull asks what p1Lock says, lockGate). problem:
-// why the last round stopped on a 413 or a 507 ({status, why}), for the status line.
+// why the last round stopped on a 413 or a 507 ({status, why}), or on an error of the Sleutel server itself (500 or more:
+// {status}), for the status line.
 let on = false, state = ACCT ? 'starting' : 'local', timer = null, lastOk = 0, pulled = false;
 let limits = {}, halted = null, problem = null;
 // wanted: the chats to fetch by ids= (the start check, conflicts, shortened copies changed here, a chat this tab wrote
@@ -305,7 +306,7 @@ async function init() {
   dropLeftovers();
   let me;
   try { me = await api('GET', '/me'); }
-  catch (e) { setState(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
+  catch (e) { problem = serverFailed(e); setState(ACCT ? (e.auth ? 'expired' : 'offline') : 'local'); if (ACCT && !e.auth) setTimeout(init, 20000); return; }
   const email = addressIn(me);
   if (!email) { settled(); setState('local'); tellKept(); return; }
   if (email !== ACCT) { await switchTo(email); return; }
@@ -779,6 +780,11 @@ async function answerOf(method, path, body, signal) {
   catch (e) { if (e.auth) return { status: 401, body: null }; if (Number.isFinite(e.status)) return { status: e.status, body: e.body }; throw e; }
 }
 const stopped = s => Object.assign(new Error(s), { stop: s });
+// A round stopped by an answer of the server: its status goes with the error, for serverFailed.
+const stoppedBy = (s, answer) => Object.assign(stopped(s), Number.isFinite(answer && answer.status) ? { status: answer.status } : {});
+// problem after a failure that is no refused upload: { status } when the Sleutel server answered with an error of its own
+// (500 or more: the API failed, or nginx in front of it answered 502 to 504), else null (no answer at all: offline).
+const serverFailed = e => (e && !e.auth && Number.isFinite(e.status) && e.status >= 500 ? { status: e.status } : null);
 
 // The start check (5.12, p1Start): when the notes come from the page before Release 1 (no pv), are marked stale (H2),
 // or an answer carries another boot (the API started again, as after a restore from a backup). The content-free list
@@ -1212,7 +1218,7 @@ async function sendDoc(kind) {
     saveMeta();
     if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
     if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
-    if (a.state) throw stopped(a.state);
+    if (a.state) throw stoppedBy(a.state, answer);
     if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
     if (a.legacy) return true;
     if (!a.fetchIds.length) return true;
@@ -1278,7 +1284,7 @@ async function pushChats() {
       if (answer.status === 413 || answer.status === 507) { problem = { status: answer.status, why: isObj(answer.body) ? answer.body.error : undefined }; throw Object.assign(stopped('offline'), { refused: true }); }
       if (a.state === 'expired') throw Object.assign(new Error('signed out'), { auth: true });
       if (a.state === 'sync2') { halted = { why: 'sync2' }; setState('sync2'); return false; }
-      if (a.state) throw stopped(a.state);
+      if (a.state) throw stoppedBy(a.state, answer);
       if (a.lock) { halted = { why: 'lock', tag, fp: a.lock.fp }; setState('locked'); return false; }
     }
     // Another pass when a chat is to be fetched and merged (a conflict), or when proposals whose result the server now
@@ -1326,12 +1332,13 @@ function run(whole) {
   if (!running) {
     if (whole) clearTimeout(timer);
     // A round that stopped for another reason than the server refusing the upload (413, 507) forgets that refusal: the
-    // status line says what stopped the last round.
+    // status line says what stopped the last round, and a Sleutel server that answered with an error of its own (500 or
+    // more) is named there (serverFailed), not the connection of this device.
     // The push a pull asked for a moment ago (pullRound) does not pull again: that pull is what it would see. Every pull
     // asked the server twice before (the half-minute timer too), double the load of today's page.
     const pulledNow = whole && Date.now() - pulledAt < 2000;
     if (whole) pulledAt = 0;
-    running = (whole ? wholeRound(pulledNow) : pullRound()).catch(e => { if (!e.refused) problem = null; setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
+    running = (whole ? wholeRound(pulledNow) : pullRound()).catch(e => { if (!e.refused) problem = serverFailed(e); setState(e.auth ? 'expired' : e.stop || 'offline'); if (!e.auth) timer = setTimeout(push, 20000); })
       .finally(() => { running = null; });
     return running;
   }
@@ -1692,7 +1699,8 @@ function labelled(method, path, body, signal) {
 }
 
 // What the rest of the app uses of sync. fresh: this account's settings have arrived from the server. deleted: the
-// person deleted chats here. problem: why the last round stopped on a 413 or a 507 ({status, why}), or null.
+// person deleted chats here. problem: why the last round stopped on a 413 or a 507 ({status, why}) or on an error of the
+// Sleutel server itself (500 or more: {status}), or null.
 // answerOldDeletes: the person's answer to the question of an older page's deletes. proposals: what the last pull said of
 // older pages (waiting: how many proposals wait on the server, oldSeen: when an older page was last seen there) and how
 // many of them wait for a lock this device does not have (held). status: what the status line is made of (statusOf).

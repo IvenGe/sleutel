@@ -11,7 +11,7 @@ import { plainText, projectById } from '../core/chats.js';
 import { saveProjects } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { confirmDialog, toast } from '../ui/toast.js';
-import { openMenu } from '../ui/menu.js';
+import { heldPick, openMenu } from '../ui/menu.js';
 import { renderAll } from '../ui/navigation.js';
 import { extOf, officeText, readAs } from '../ui/attachments.js';
 import { heldStep, maskOn, pdfText, readForNames } from './mask.js';
@@ -339,15 +339,18 @@ function kbPick(pr) {
 }
 // The files of a project: each line says how long its text is, and marks a file that is on this device only (not on the
 // server yet, as features/kb.js keeps it to send); a tap removes it.
+// Opened from the + menu (no anchor) it has a Back line, and Esc goes back there as Back does (ui/menu.js), also after the
+// wait for which files are only on this device.
 export async function openKnowledge(pr, anchor) {
+  const from = heldPick();
   const list = pr.kb || [], marks = SYNC.on() && list.length ? await Promise.all(list.map(d => notUp(d.id))) : [];
   openMenu(anchor || $('attach'), [
-    ...(anchor ? [] : [{ label: 'Back', icon: I.back, run: openPlusMenu }]),
+    ...(anchor ? [] : [{ label: 'Back', icon: I.back, run: openPlusMenu, back: true }]),
     { heading: list.length ? `Files in ${pr.name}` : `No files in ${pr.name} yet` },
     ...list.map((d, i) => ({ label: d.name, sub: `${d.size >= 1e6 ? (d.size / 1e6).toFixed(1) + 'M' : Math.max(1, Math.round(d.size / 1000)) + 'k'} characters · ${marks[i] ? 'only on this device · ' : ''}tap to remove`, icon: I.doc,
       run: async () => { if (await confirmDialog('Remove this file?', `“${d.name}” is no longer searched in ${pr.name}.`, 'Remove')) { pr.kb = pr.kb.filter(x => x.id !== d.id); kbForget(d.id); saveProjects(); renderAll(); toast('File removed'); } } })),
     { label: 'Add files', sub: 'PDF, Word, Excel, PowerPoint, text, web pages', icon: I.plus, run: () => kbPick(pr) },
-  ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.' });
+  ], { note: 'For every question in this project, Sleutel searches these files and sends the matching passages along, so even very large documents can be used.', from, ...(anchor ? {} : { back: openPlusMenu }) });
 }
 // The line of the + menu that opens the files of the project the open chat is in. Without a project there is no such line.
 export const projectFilesEntry = ({ project }) => project && { label: 'Project files', sub: `Files Sleutel searches in ${project.name}`, icon: I.doc, right: project.kb && project.kb.length ? String(project.kb.length) : '', menu: true, run: () => openKnowledge(project) };

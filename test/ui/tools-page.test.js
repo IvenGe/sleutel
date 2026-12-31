@@ -519,13 +519,14 @@ test('Use and Run after Settings asked about a key typed and not saved: the focu
 // has Ctrl+, on a first visit, which opens the key field). Behind an open dialog it does nothing.
 test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
   // Ctrl+K opens the palette since UX-FEATURES (ui/palette.js), which finds chats, actions and settings.
-  const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats, actions and settings', 'Ctrl+K'], ['Find in the open chat', 'Ctrl+F, press again for the browser’s own find'],
+  // On purpose since IMPROVE1 (note 14): where or when a shortcut works is in its words, and its keys are only keys.
+  const ROWS = [['New chat', 'Ctrl+Shift+O'], ['Search chats, actions and settings', 'Ctrl+K'], ['Find in the open chat (press again for the browser’s own find)', 'Ctrl+F'],
     ['Show or hide the sidebar', 'Ctrl+B'], ['Attach files', 'Ctrl+U'],
-    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Undo a delete', 'Ctrl+Z while it says Undo'], ['Jump to the latest message', 'Ctrl+End'],
-    ['Stop the reply that is being written', 'Esc (in the message box)'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
-    ['Prompts and commands', '/ at the start of the message box'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
-    ['Open the menu of a chat or project', 'Shift+F10 or the Menu key'], ['Go to the chat or project above or below', '↑ or ↓ in the list of chats'],
-    ['Rename a chat', 'F2 in the list of chats'], ['Delete a chat or project', 'Delete in the list of chats']];      // with Undo, no longer asks first (UX-FEATURES)
+    ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'], ['Undo a delete (while it says Undo)', 'Ctrl+Z'], ['Jump to the latest message', 'Ctrl+End'],
+    ['Stop the reply that is being written (in the message box)', 'Esc'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
+    ['Prompts and commands (at the start of the message box)', '/'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
+    ['Open the menu of a chat or project', 'Shift+F10 or Menu'], ['Go to the chat or project above or below (in the list of chats)', '↑ or ↓'],
+    ['Rename a chat (in the list of chats)', 'F2'], ['Delete a chat or project (in the list of chats)', 'Delete']];      // with Undo, no longer asks first (UX-FEATURES)
   const NOTE = 'The buttons under a message copy, edit, branch into a new chat, save as a / prompt, read aloud and download. Point at a message to see them.';
   const shown = () => page.evaluate(() => ({ open: document.getElementById('settings').open, list: document.getElementById('settings').classList.contains('is-index'),
     page: (document.querySelector('#setTabs .set-tab[aria-current="page"]') || {}).id || null }));

@@ -41,7 +41,8 @@ export function openPillMenu(find, why, run) {
 
 // The menu of one feature opens in the place of the + menu, or at its pill. Its first line leads back: to the + menu, or
 // to the menu given as back when it is opened from a menu of its own. It opens on Back, unless it is a pick-one list
-// (pick), which opens on the current choice, or its feature asks for another focus.
+// (pick), which opens on the current choice, or its feature asks for another focus. Opened from a line of the menu before
+// it, Esc goes back there as Back does (ui/menu.js); at its pill, Esc closes it, with the focus on the pill.
 export function subMenu(items, opts = {}, back = openPlusMenu) {
   const from = pill, at = from && from.find(), again = from && !at ? running : null;
   if (!at) pill = null;
@@ -53,8 +54,8 @@ export function subMenu(items, opts = {}, back = openPlusMenu) {
     if (at) queueMicrotask(() => { if (pill === from && !(menuEl && menuEl._anchor === from.find())) pill = null; });
   };
   let k = 0;
-  const lines = [{ label: 'Back', icon: I.back, run: back }, ...items].map(it => it.heading ? it : runs(it, k++));
-  openMenu(at || $('attach'), lines, { focus: opts.pick ? 'checked' : 'first', ...opts, ...why, onClose });
+  const lines = [{ label: 'Back', icon: I.back, run: back, back: true }, ...items].map(it => it.heading ? it : runs(it, k++));
+  openMenu(at || $('attach'), lines, { focus: opts.pick ? 'checked' : 'first', ...opts, ...why, onClose, ...(at ? {} : { back }) });
   // The line that turned its pill off keeps the focus in the menu drawn again at the + button, as it would at the pill.
   const b = again && menuEl && menuEl.querySelectorAll(':scope > button')[again.k];
   if (b && lines.filter(it => !it.heading)[again.k].label === again.label) b.focus();
