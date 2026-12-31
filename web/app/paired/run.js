@@ -39,11 +39,15 @@ const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 
 // answer came (a phone that changes networks during the wait), throws with lost and started: the device may have done
 // the job, in part or all. So does a /wait that says the server lost track of the job (failed, lost: the API restarted
 // while the device had it, or heard nothing of it for a long while) once the device had asked or begun; while the job
-// was still queued the server's answer is given as it is (it never reached the device). Any other request that fails
-// throws its words (an act that got no answer at all: the page never knew a job).
+// was still queued the server's answer is given as it is (it never reached the device). An act whose connection broke
+// before any answer came, while the browser was online when it went (IMPROVE2 note 8), may have reached the server and
+// the device: it is stopped there by its reference, as a Stop does (the server cancels its job, or keeps the reference
+// for the act's time and a minute, so that the act makes none), and throws with lost and started, as it may have run
+// all the same. Offline when it went, nothing left this device, so it says the server could not be reached. Any other
+// request that fails throws its words.
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
-  const ref = refOf();
+  const ref = refOf(), online = typeof navigator === 'undefined' || !navigator || navigator.onLine !== false;
   try {
     let a = await post('act', { device: device.id, chat, from, to, tainted, job, ref }, signal);
     while (!a.done) {
@@ -59,6 +63,10 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
       e.started = state !== 'queued' || !!e.inBody;
     } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
     else if (e.unreached && id) Object.assign(e, { lost: true, started: true, message: 'the connection to the Sleutel server broke' });
+    else if (e.unreached && online) {
+      post('stop', { jobs: [], refs: [ref] }).catch(() => {});
+      Object.assign(e, { lost: true, started: true, message: 'the connection broke while the command was being sent' });
+    }
     throw e;
   }
 }

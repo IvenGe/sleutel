@@ -796,3 +796,37 @@ test('a keyboard Run, then the next question of the same reply has the focus; ty
   await button('Skip', question()).click();
   await ended();
 });
+
+// IMPROVE2 note 8 (recent-1): the connection breaks while the act of a command is on its way (Wi-Fi that switches, a
+// phone that changes networks during the act's 2 seconds). The server had the act and the device got the job, but the
+// page got no answer and knew no job: it stops the job there by the reference of the act, as a Stop does, and the step
+// and the model say that it may have run, never that it could not be sent or should be tried again in a moment.
+test('a command whose act gets no answer because its connection breaks may have run: it is stopped by its reference, and the step and the model say so', async t => {
+  if (!desk) desk = await paired({ name: 'Desk', os: 'linux' });
+  let broke = 0;
+  const stops = [];
+  const onRequest = r => { if (new URL(r.url()).pathname === '/api/paired/stop') stops.push(r.postDataJSON()); };
+  page.on('request', onRequest);
+  const handler = async route => { await route.fetch(); broke++; return route.abort('connectionreset'); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => { page.off('request', onRequest); return page.unroute('**/api/paired/act', handler); });
+  await newChat([desk.id]);
+  const jobs = desk.jobs.length, from = acts.length;
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(300); return { status: 'done', decision: 'once', output: { text: 'migrated\n', exit: 0, ms: 300 } }; };
+  rounds([{ tools: [run('make migrate')] }, { text: 'I will look first.' }]);
+  await ask('migrate the database');
+  assert.equal(broke, 1);
+  assert.equal(desk.jobs.length - jobs, 1, 'the device had the command');
+  const [s] = await steps();
+  assert.deepEqual([s.label, s.exit], ['Command may have run on “Desk”', 'Sleutel lost the answer of “Desk”, so this command may have run']);
+  assert.equal(await headLine(), 'May have run 1 command');
+  const heard = results()[0];
+  assert.equal(heard, 'Sleutel did not get the answer of the device “Desk” (the connection broke while the command was being sent): the command may have run, in part or to its end, or not at all. Check what it did before you run it again.');
+  assert.doesNotMatch(heard, /Try again in a moment/);
+  await until(() => stops.length, 'the /stop by the reference of the act');
+  assert.deepEqual(stops, [{ jobs: [], refs: [acts[from].ref] }], 'stopped by the reference the act carried');
+  const [st] = (await chatNow()).messages.slice(-1)[0].steps.filter(x => x.t === 'cmd');
+  assert.deepEqual([st.stopped, st.lost, st.done], [true, true, true]);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), 'Retry: write this reply again from the start; its commands run again');
+});

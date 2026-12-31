@@ -221,15 +221,18 @@ test('a Stop before the act was answered stops by the reference the act carried,
 
 // The connection breaks before any answer of /wait came (a reset, Wi-Fi that switches, the API that restarts without
 // nginx): the page knew the job, which the device may have had and run, so it may have been done, never "could not be
-// sent". An act that got no answer at all keeps its words: the page never knew a job.
-test('a /wait of a known job whose connection breaks before its answer may have been done: lost and started; an act that got no answer says the server could not be reached', async t => {
+// sent". An act whose connection broke before its answer, while the browser was online, may have reached the server
+// and the device too (IMPROVE2 note 8, recent-1): it is stopped there by its reference, as a Stop does, and said to have
+// maybe run. Changed on purpose: until IMPROVE2 it said 'the Sleutel server could not be reached' and stopped nothing.
+// Offline when it went, nothing left the device: it says so, as before, and nothing is stopped.
+test('a /wait of a known job whose connection breaks before its answer may have been done: lost and started; an act whose connection broke is stopped by its reference and may have run; offline it says the server could not be reached', async t => {
   const { actOnDevice } = await load();
   let breakAct = false;
   const seen = await relay(t, (route, body, res) => {
     if (route === 'act' && breakAct) return res.destroy();
     if (route === 'act') return json(res, { job: 'j-9', state: 'running' });
     if (route === 'wait') return res.destroy();
-    json(res, { ok: true });
+    json(res, { ok: true, stopped: 1 });
   });
   const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
   const err = await go();
@@ -241,8 +244,23 @@ test('a /wait of a known job whose connection breaks before its answer may have 
   assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait']);
   breakAct = true;
   const first = await go();
-  assert.strictEqual(first.message, 'the Sleutel server could not be reached');
-  assert.ok(!first.lost && !first.started, 'the page never knew a job');
+  assert.ok(first, 'it rejects');
+  assert.notStrictEqual(first.name, 'AbortError');
+  assert.deepStrictEqual([first.lost, first.started, first.message], [true, true, 'the connection broke while the command was being sent'], 'the server and the device may have had it');
+  await until(() => seen.some(s => s.route === 'stop'), 'the /stop by the reference of the act');
+  const act = seen.filter(s => s.route === 'act')[1], stop = seen.find(s => s.route === 'stop');
+  assert.match(act.body.ref, REF);
+  assert.deepStrictEqual(stop.body, { jobs: [], refs: [act.body.ref] }, 'stopped by the reference the act carried');
+  // Offline when the act went (the browser says so): nothing left the device, so nothing is stopped and it says so.
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true, writable: true });
+  t.after(() => { delete globalThis.navigator; if (had) Object.defineProperty(globalThis, 'navigator', had); });
+  const offline = await go();
+  if (had) { delete globalThis.navigator; Object.defineProperty(globalThis, 'navigator', had); }
+  assert.strictEqual(offline.message, 'the Sleutel server could not be reached');
+  assert.ok(!offline.lost && !offline.started, 'nothing left the device');
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait', 'act', 'stop', 'act'], 'no /stop for an act sent while offline');
 });
 
 // The server answers a /wait with failed/lost when it no longer knows the job (api/lib/paired.js: the API restarted
