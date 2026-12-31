@@ -560,6 +560,69 @@ test('the change request of the canvas and the edit box of a question show when 
   assert.deepEqual({ ask: askAfter !== askBefore, box: boxAfter !== boxBefore }, { ask: true, box: true }, JSON.stringify({ askBefore, askAfter, boxBefore, boxAfter }));
 });
 
+// A long change request: its field grows with what is typed, up to 30% of the height of the screen, so that it can be read
+// back, with the send button and the note under it in view; empty it is one row as before. A word too long for the row
+// (an address) wraps in the field and never pushes the send button off the screen. On a phone and on a computer.
+test('the field of the change request grows with a long request, up to a third of the screen, and the send button stays in view', async () => {
+  const LONG = 'Please rewrite every paragraph so that it reads more plainly, keep the headings, and add a short summary at the top. '.repeat(8);
+  for (const [name, view] of [['phone', { viewport: { width: 320, height: 640 }, context: { hasTouch: true, isMobile: true } }], ['computer', { viewport: { width: 1280, height: 800 } }]]) {
+    const u = await open(app, view), p = u.page;
+    try {
+      const id = await chat('say: A short answer.', u);
+      await trees(id, true, u);
+      const ask = '#canvas .cv-foot textarea';
+      await p.waitForSelector(ask);
+      const look = () => p.evaluate(s => {
+        const t = document.querySelector(s), r = t.getBoundingClientRect(), send = document.querySelector('#canvas .cv-foot .send').getBoundingClientRect(), note = document.getElementById('cvNote').getBoundingClientRect();
+        return { h: Math.round(r.height), w: Math.round(r.width), scrolls: t.scrollHeight > t.clientHeight + 1, max: Math.round(innerHeight * 0.3),
+          sendInView: send.top >= 0 && send.bottom <= innerHeight && send.left >= 0 && send.right <= innerWidth, noteInView: note.bottom <= innerHeight + 1 };
+      }, ask);
+      const empty = await look();
+      assert.ok(empty.h >= 40 && empty.h <= 42 && !empty.scrolls, `${name}, empty: ${JSON.stringify(empty)}`);
+      await p.fill(ask, LONG);
+      const long = await look();
+      assert.ok(long.h > 120 && long.h <= long.max + 1, `${name}, long: ${JSON.stringify(long)}`);
+      assert.deepEqual([long.w, long.sendInView, long.noteInView], [empty.w, true, true], `${name}, long: ${JSON.stringify(long)}`);
+      await p.fill(ask, 'Link to https://example.test/' + 'a-very-long-path-without-a-break-'.repeat(12) + 'end');
+      const word = await look();
+      assert.deepEqual([word.w, word.sendInView], [empty.w, true], `${name}, one long word: ${JSON.stringify(word)}`);
+      await p.fill(ask, '');
+      assert.equal((await look()).h, empty.h, `${name}: empty again, one row again`);
+      assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await u.close(); }
+  }
+});
+
+// In forced colours (Windows High Contrast) a shadow is not drawn and the browser paints the edges itself, so the field of
+// the change request and the edit box of a question show the focus with an outline of the system's Highlight colour,
+// as the find bar does.
+test('in forced colours the change request of the canvas and the edit box of a question show when they have the focus', async () => {
+  const outline = sel => page.evaluate(s => { const c = getComputedStyle(document.querySelector(s)); return `${c.outlineStyle} ${c.outlineWidth}`; }, sel);
+  await page.emulateMedia({ forcedColors: 'active' });
+  try {
+    const id = await chat('say: Words to edit in forced colours.');
+    await trees(id, true);
+    const ask = '#canvas .cv-foot textarea';
+    await page.waitForSelector(ask);
+    const askBefore = await outline(ask);
+    await page.keyboard.press('Shift'); await page.focus(ask);
+    const askAfter = await outline(ask);
+    await page.click('#canvas [aria-label="Close the canvas"]');
+    await page.hover('#thread .msg-user');
+    await page.locator('#thread .msg-user').last().getByRole('button', { name: 'Edit message' }).click();
+    const box = '#thread .edit-box textarea';
+    await page.waitForSelector(box);
+    await page.evaluate(s => document.querySelector(s).blur(), box);
+    const boxBefore = await outline('#thread .edit-box');
+    await page.keyboard.press('Shift'); await page.focus(box);
+    const boxAfter = await outline('#thread .edit-box');
+    await page.locator('#thread .edit-box').getByRole('button', { name: 'Cancel' }).click();
+    // Without the focus no outline is drawn (its width does not count then).
+    const style = o => o.split(' ')[0];
+    assert.deepEqual({ askBefore: style(askBefore), askAfter, boxBefore: style(boxBefore), boxAfter }, { askBefore: 'none', askAfter: 'solid 2px', boxBefore: 'none', boxAfter: 'solid 2px' });
+  } finally { await page.emulateMedia({ forcedColors: 'none' }); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

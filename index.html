@@ -1744,6 +1744,13 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    other fields do. */
 .cv-foot textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .edit-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* A long change request can be read back: its field grows with what is typed, up to the 30vh of its max-height, as wide
+   as before (a word too long for a row wraps in it). A browser without field-sizing keeps the field of one row that
+   scrolls. */
+.cv-foot textarea{field-sizing:content}
+/* In forced colours a shadow is not drawn and the browser paints the edges itself: an outline in the system's Highlight
+   colour shows the focus there, as the find bar's does. */
+@media (forced-colors:active){.cv-foot textarea:focus,.edit-box:focus-within{outline:2px solid Highlight;outline-offset:1px}}
 /* The placeholders of fields ('sk-…') in the muted colour of the theme, which reaches 4.5:1 on a field in the dark theme
    and with More contrast (the browser's own grey reached 3.4:1 there), and more than before in the light theme. */
 .input::placeholder,.field textarea::placeholder{color:var(--muted)}
