@@ -17,6 +17,11 @@ import (
 	"sleutel/client/internal/show"
 )
 
+// ErrFocusMoved: another window than the step was decided for has the keyboard now (it took it while Sleutel typed, or
+// before the step began), so no key more is sent. It is here, not with a platform's events, because the agent reads it
+// on every platform: the Windows and macOS builds need the name too.
+var ErrFocusMoved = errors.New("another window has the keyboard now")
+
 // A Button of the mouse, by its X number.
 type Button uint8
 

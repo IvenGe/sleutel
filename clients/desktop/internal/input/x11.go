@@ -346,10 +346,6 @@ func (x *X11) Scroll(dir string, amount int, mods []uint32) error {
 	return x.sync()
 }
 
-// ErrFocusMoved: another window than the step was decided for has the keyboard now (it took it while Sleutel typed, or
-// before the step began), so no key more is sent.
-var ErrFocusMoved = errors.New("another window has the keyboard now")
-
 // toWindow sends the events of one key, or of one group of keys pressed together, while the server is held: first it
 // sees on this same connection that keys still go to the top-level window into (0: nowhere), so that no other
 // program's request (a terminal that opens and takes the keyboard, a window manager that moves it) comes between that
