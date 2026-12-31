@@ -319,7 +319,7 @@ test('not allowed, no answer, twice no answer, offline, paused, kind off, cloned
     'Not done: running commands is turned off on the device “Desk”. Only the user can turn it on, on the device itself.', 'Running commands is off on that device');
   await one(() => ({ status: 'refused', decision: null, reason: 'paused' }), 'Paused on “Desk”', 'Not done: Sleutel is paused on the device “Desk”. Tell the user; they can resume it there.');
   await one(() => ({ status: 'timeout', decision: null }), 'No answer on “Desk”',
-    'Not done: nobody answered the question on the device “Desk” within 60 seconds. Tell the user they can answer on the device, or allow this chat there for a while.');
+    'Not done: nobody answered the question on the device “Desk” in time. Tell the user they can answer on the device, or allow this chat for a while.');
   // Twice nobody answered in one reply: the third command is not sent.
   desk.answer = () => ({ status: 'timeout', decision: null });
   const before = acts.length;

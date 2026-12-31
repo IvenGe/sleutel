@@ -127,7 +127,8 @@ export function refusalOf(r, { name, shown = name, act = 'run', at = t => String
   const said = (label, error, text) => ({ label, error, text });
   if (status === 'done') return null;
   if (status === 'denied') return said(`Not allowed on “${shown}”`, 'You did not allow it on the device', `The user did not allow this on the device “${name}”. Do not try the same thing in another way. Go on without it, or ask the user what they would like instead.`);
-  if (status === 'timeout') return said(`No answer on “${shown}”`, 'Nobody answered the question on the device', `Not done: nobody answered the question on the device “${name}” within 60 seconds. Tell the user they can answer on the device, or allow this chat there for a while.`);
+  // The time the question waits is the person's own setting on the device, so the text names none.
+  if (status === 'timeout') return said(`No answer on “${shown}”`, 'Nobody answered the question on the device', `Not done: nobody answered the question on the device “${name}” in time. Tell the user they can answer on the device, or allow this chat for a while.`);
   if (status === 'offline') {
     const seen = Number.isFinite(r.seen) && r.seen > 0 ? ` (last seen ${at(r.seen)})` : '';
     return said(`“${shown}” is offline`, `Not connected to Sleutel${seen}`, `Not done: the device “${name}” is not connected to Sleutel right now${seen}. Tell the user.`);

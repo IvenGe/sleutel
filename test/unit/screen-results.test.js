@@ -56,7 +56,7 @@ test('a No ends the batch: the step that asked gets the refusal, the later ones 
   assert.deepStrictEqual(texts(screenOutcomes(steps, denied, { ...CTX, toolset: true })).slice(1), [out[1].text, TOOLSET_LATER]);
   // Nobody answered: a No, with the text of §2.4, which the page counts.
   const late = screenOutcomes(steps, { status: 'timeout', decision: null, steps: [{ status: 'done' }, { status: 'timeout' }] }, CTX);
-  assert.strictEqual(late[1].text, 'Not done: nobody answered the question on the device “Laptop” within 60 seconds. Tell the user they can answer on the device, or allow this chat there for a while.');
+  assert.strictEqual(late[1].text, 'Not done: nobody answered the question on the device “Laptop” in time. Tell the user they can answer on the device, or allow this chat for a while.');
   assert.deepStrictEqual(late.map(o => !!o.timeout), [false, true, false]);
   // Under the mask the model knows the device by its placeholder; the step says its name.
   const masked = screenOutcomes(steps, denied, { ...CTX, name: '⟦NAME-1⟧' });
