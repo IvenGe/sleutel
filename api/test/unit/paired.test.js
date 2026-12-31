@@ -501,6 +501,35 @@ test('wait reports asking, running and the step of a batch as the device says, a
   assert.deepEqual((await s.page('POST', '/paired/wait', { job, state: 'queued' }, { email: 'bob@example.com' })).body, { done: { status: 'failed', reason: 'lost' } }, 'nor one of someone else');
 });
 
+test('the words of a failed step of a batch reach the page, cut and on one line, as the device says why', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const asked = act(s, d, { do: 'batch', steps: [{ do: 'left_click', coordinate: [1500, 300] }] });
+  const { jobs } = await take(d, open);
+  const words = '1500, 300 is outside the last screenshot (1456×819).';
+  await d.ask('result', { job: jobs[0].id, status: 'failed', words, steps: [{ status: 'failed', words: words + '\n' + 'x'.repeat(400) }] });
+  const r = (await s.after(2000, asked)).body.done;
+  assert.equal(r.words, words);
+  assert.equal(r.steps[0].words, (words + ' ' + 'x'.repeat(400)).slice(0, 300));
+});
+
+test('a batch that Pause all stops keeps what its steps did: the step it stopped at says paused-all', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const batch = { do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: [412, 300] }, { do: 'type', text: 'ab' }, { do: 'wait', duration: 8 }] };
+  const asked = act(s, d, batch);
+  const { jobs, next } = await take(d, open);
+  const job = jobs[0].id;
+  await s.after(2000, asked);
+  await d.ask('state', { job, state: 'running', step: 2 });
+  assert.equal((await s.page('POST', '/paired/pause', { on: true })).status, 200);
+  assert.deepEqual((await next.done).body.cancel, [job]);
+  const w = s.page('POST', '/paired/wait', { job, state: 'running', step: 2 }); await flush();
+  await d.ask('result', { job, status: 'stopped', decision: 'once', steps: [{ status: 'done' }, { status: 'done' }, { status: 'stopped' }] });
+  assert.deepEqual((await w).body, { done: { status: 'refused', reason: 'paused-all',
+    steps: [{ status: 'done' }, { status: 'done' }, { status: 'refused', reason: 'paused-all' }] } }, 'the click and the typing were done; the wait was not');
+});
+
 test('a new run id while a job runs ends that job as failed and tells the new run restarted', async t => {
   const s = server(t), d = await pairOne(s);
   const open = d.poll(); await flush();

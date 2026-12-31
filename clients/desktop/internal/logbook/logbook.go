@@ -181,6 +181,9 @@ func Line(e Entry, now time.Time, zone *time.Location) string {
 	}
 	what := e.What
 	switch {
+	case e.Typed != "" && e.What != "": // a batch: its steps, then what it typed
+		what = e.What + " · typed: " + e.Typed
+	case e.What != "":
 	case e.Typed != "":
 		what = fmt.Sprintf("typed %d characters: %s", len([]rune(e.Typed)), e.Typed)
 	case e.TypedLen > 0:

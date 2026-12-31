@@ -5,6 +5,7 @@ package localui
 import (
 	"context"
 	"encoding/json"
+	"image"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	"sleutel/client/internal/agent"
 	"sleutel/client/internal/logbook"
+	"sleutel/client/internal/screen"
 	"sleutel/client/internal/shell"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
@@ -291,5 +293,55 @@ func TestTheViewSaysWhatTheClientKnows(t *testing.T) {
 	}
 	if len(v.Notes) != 1 || v.Terms.Settings.QuestionSeconds != 60 {
 		t.Errorf("%+v", v)
+	}
+}
+
+// A pretend screen for a client that sees it.
+type aScreen struct{}
+
+func (aScreen) Bounds() image.Rectangle                     { return image.Rect(0, 0, 1920, 1080) }
+func (aScreen) Windows() ([]screen.Window, error)           { return nil, nil }
+func (aScreen) Grab(r image.Rectangle) (*image.RGBA, error) { return image.NewRGBA(r), nil }
+
+// Where the client sees the screen, the Terms page offers See the screen: Off and Ask every time. Allow without asking
+// is not offered, because the client cannot tell here whether the screen is locked (DESIGN device-control §1.9, §6.2).
+func TestTheTermsPageOffersSeeTheScreenWithAskEveryTime(t *testing.T) {
+	p := newPage(t, nil)
+	p.a.Screen = &screen.Shooter{Src: aScreen{}}
+	cookie := p.signIn(t)
+	var v View
+	if err := json.Unmarshal(p.do("GET", "/api/view", "", map[string]string{"Cookie": cookie}).Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	s := v.Kinds[3]
+	if s.Kind != terms.Screen || !s.Can || s.Standing || s.Note != "Sleutel cannot tell here whether the screen is locked, so it does not see the screen without asking." {
+		t.Errorf("%+v", s)
+	}
+	if c := v.Kinds[0]; !c.Can || !c.Standing || c.Note != "" {
+		t.Errorf("%+v", c)
+	}
+	// Ask every time: a widening, asked in the client's own window.
+	p.win.yes = true
+	ask := p.a.State().Terms
+	ask.Terms.Screen = terms.Grant{Scope: terms.Ask}
+	if code, out := post(t, p, cookie, "/api/terms", map[string]any{"terms": ask}); code != 200 || out["error"] != nil || len(p.win.confirmed) != 1 {
+		t.Fatalf("%d %v %d", code, out, len(p.win.confirmed))
+	}
+	if p.a.State().Terms.Terms.Screen.Scope != terms.Ask {
+		t.Fatalf("%+v", p.a.State().Terms.Terms.Screen)
+	}
+	// Allow without asking: refused with the reason, whatever the window would say, and nothing changes.
+	allow := p.a.State().Terms
+	allow.Terms.Screen = terms.Grant{Scope: terms.Allow, Set: time.Now().UnixMilli(), Until: time.Now().Add(time.Hour).UnixMilli()}
+	code, out := post(t, p, cookie, "/api/terms", map[string]any{"terms": allow})
+	if code != 400 || out["error"] != "Sleutel cannot tell here whether the screen is locked, so it does not see the screen without asking." || len(p.win.confirmed) != 1 {
+		t.Fatalf("%d %v %d", code, out, len(p.win.confirmed))
+	}
+	if p.a.State().Terms.Terms.Screen.Scope != terms.Ask {
+		t.Errorf("%+v", p.a.State().Terms.Terms.Screen)
+	}
+	// The page's own script offers only Off and Ask every time where Allow is not offered.
+	if !strings.Contains(pageJS, "k.standing") {
+		t.Error("the page's script does not read standing")
 	}
 }

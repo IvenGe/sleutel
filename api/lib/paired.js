@@ -137,12 +137,20 @@ function resultFrom(b) {
       const step = { status: s && STATUSES.includes(s.status) ? s.status : 'failed' };
       if (s && REASONS.includes(s.reason)) step.reason = s.reason;
       if (s && typeof s.text === 'string') step.text = s.text.slice(0, 100000);
+      const w = s && clean(s.words, 300); // why a step failed, as the device says it (PROTOCOL.md, A batch)
+      if (w) step.words = w;
       const img = s && imageOf(s.image);
       if (img) step.image = img;
       return step;
     });
   }
   return r;
+}
+// The server's own word for a stop it made (Pause all), with the steps a batch had done by then: the one it stopped at
+// says why. The page then tells the model what was done on the screen, not that nothing was.
+function whyWith(why, r) {
+  if (!r.steps) return why;
+  return { ...why, steps: r.steps.map((s, i, all) => (i === all.length - 1 && s.status === 'stopped' ? { status: why.status, reason: why.reason } : s)) };
 }
 // An act of the page for a device, or null when it is none. A command is checked here; the other acts within their size
 // (the device checks each step itself).
@@ -528,7 +536,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     const h = hubOf(who.id), j = typeof b.job === 'string' ? jobs.get(b.job) : null;
     if (!j || j.dev !== who.id || j.done) return ctx.reply(200, { ok: true, ignored: true, cancel: cancelsOf(h), now: now() });
     const r = resultFrom(b);
-    finish(j, j.why && r.status === 'stopped' ? j.why : r);
+    finish(j, j.why && r.status === 'stopped' ? whyWith(j.why, r) : r);
     return ctx.reply(200, { ok: true, cancel: cancelsOf(h), now: now() });
   }
   function rotate(ctx, who, b, run) {

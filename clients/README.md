@@ -17,8 +17,11 @@ This folder holds:
 | `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
-**commands**. Seeing the screen and using the mouse and keyboard come later; the Terms page shows those kinds as Off
-and says this client cannot do them yet.
+**commands** and, on an X11 session (Xfce, MATE, Cinnamon, an X11 KDE, any desktop that runs on an X server), **sees the
+screen and uses the mouse and keyboard**. A Wayland desktop (GNOME and KDE on Wayland, Sway, Hyprland) does not have
+that yet: XWayland there shows and takes only the windows of X programs, so the client runs commands only, and the
+Terms page says of the screen and of the mouse and keyboard that this version cannot do them yet; its own windows still
+ask through XWayland. The desktop's own portals come in a later version.
 
 ## What you see of the client
 
@@ -41,6 +44,58 @@ and says this client cannot do them yet.
   answers within 60 seconds is a No. The window is drawn by the client itself on any desktop with an X server
   (XWayland too, on GNOME and KDE). Where there is none, `zenity` asks (without markup, Don't allow the default), and
   where there is no zenity either, the terminal the client runs in asks: type `allow` or `chat`; anything else is No.
+- **Seeing the screen** is its own kind in the terms, See the screen, Off until you turn it on. With **Ask every
+  time**, the client's own window asks before each screenshot: `Sleutel asks to see your screen`, for which chat, where
+  the picture goes (`A screenshot of the whole screen goes to Anthropic.`) and which apps stay black. A screenshot shows
+  the whole screen with the apps you blank (**Blank these apps**, by their app name) and every window of the client's
+  own painted black, its frame hidden for the moment, made 1456 pixels wide at most (1920×1080 gives 1456×819), as a
+  JPEG or a PNG of a few hundred kilobytes; nothing else is sent, and the log says `Screenshot 1456×819, 212 KB`. While
+  Sleutel takes it, a red frame of 4 pixels runs around the screen with `Sleutel is using this computer ·
+  Ctrl+Alt+Shift+Esc stops it` in the top right corner, kept above every window that comes to the front meanwhile, and
+  stays a moment after. For the moment of the capture the X server is held, so a blanked app that you move about or
+  that comes to the front then is black too, and an app you add to **Blank these apps** while the question is open is
+  black in that screenshot already. A locked screen is never seen: before
+  each screenshot the client asks logind whether your session is locked (`LockedHint`, over the system bus) and the
+  screen saver whether it runs (`org.freedesktop.ScreenSaver`, over the session bus), and refuses while either says
+  so. **Allow without asking** is offered only where one of them answers; where neither does, the client cannot tell
+  whether the screen is locked, and the Terms page offers Off and Ask every time and says why. The client takes the
+  picture from the X server itself; it starts no program for it.
+- **Using the mouse and keyboard** is its own kind too, Use the mouse and keyboard, Off until you turn it on, with Allow
+  without asking only where the client can tell whether the screen is locked (as above) and See the screen is not Off.
+  The AI's clicks, typing and keys of one turn come as one batch, and the client's own
+  window asks once for all of them that need asking: `Sleutel asks to use the mouse and keyboard`, for which chat, and
+  each step with the app it goes to (`1. Click at 412, 300, in Firefox`, `2. Type 11 characters into Firefox: hello
+  world`, typed text in full), then `Sleutel stops if another app is there by then.` with **Allow these 4**, **Allow
+  this chat for 15 minutes** and **Don't allow**. Each step is decided again at its turn: a click or typing into a
+  blanked app or into a window of the client's own is refused, typing into a terminal (xterm, GNOME Terminal, Konsole
+  and the others of `protocol/terminals.json`) is refused while Run commands is Off and asked as a command while it is
+  Ask every time (`⟵ typing into a terminal runs commands`), and a step whose window is no longer the one the question
+  named stops the batch (`changed`). A click goes where the X server sends it: through an overlay that takes no click
+  (a notification bubble, a dimmer) to the window below, which is then what decides the step. Typed text and keys go
+  only to the window that had the keyboard when the step was decided: before every key the client holds the X server,
+  looks where the keyboard is and lets go again, so a window that takes the keyboard in the middle (a terminal that
+  opens) gets no key, and the batch stops there as `changed`. A batch that only looks at the screen (a zoom) asks as
+  `Sleutel asks to see your screen` does; one that takes a screenshot among its clicks names the blanked apps too. A
+  key action makes 100 presses at most, its keys pressed in turn included. The AI's coordinates are pixels of its last
+  screenshot, mapped to the screen here, as large as the screen is now (a monitor plugged in or out counts at once).
+  A batch runs 60 seconds at most, not counting the time you take to answer, and stops when the client has not reached
+  the server for 30 seconds, also when the network is gone in the middle of a request. While its question is open,
+  the page hears that the device asks. Pausing on the Terms page or with `sleutel-client pause`, or turning See the
+  screen or Use the mouse and keyboard Off, stops a batch that acts at once, also while its question is open: Sleutel
+  hears that the device is paused or that the kind is Off (`paused`, `off`), and the log says what happened here
+  (`Stopped at action 1 of 2: Sleutel was paused on this computer`). The client sends the events through
+  XTEST, as any program can on X11, in the layout you are in (the second of two, too) and with Caps Lock as you left
+  it; a character the keyboard map lacks is put on a free key for the moment and taken off again, a text in another
+  script in parts. The log says `Click at 412, 300 in Firefox; type 11 characters into Firefox · typed: hello world`
+  (the typed text left out when you choose that).
+- **You can always take over.** When you move the mouse, click or press a key yourself while Sleutel acts, the batch
+  stops at once (`you took over the mouse or keyboard`, in the log), every key and button is let go, and for 10
+  seconds Sleutel asks nothing and does not use the mouse and keyboard. The client tells your own mouse and keyboard
+  from the input programs send through XTEST (Sleutel's own, or any other program's) by the raw events of XInput2: only
+  a device that is not an XTEST device is you. Ctrl+Alt+Shift+Esc, which the frame names, stops the batch the same way
+  and pauses the client. On a locked screen, and where the client cannot tell whether the screen is locked, it does
+  not use the mouse and keyboard at all (`the client cannot tell whether the screen is locked, so it does not use the
+  mouse and keyboard`).
 - **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
 - **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
   menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once, and the browser gets it from a
@@ -54,9 +109,11 @@ and says this client cannot do them yet.
   client says so on its Terms page and shows a notification when it connects.
 - **Notifications** say when a command ran under a grant (`Sleutel ran “git status” for “Plan the trip” (allowed until
   Fri 18:00).`), when the stop key was pressed, and when something changed the client's terms.
-- **The stop key**, Ctrl+Alt+Shift+Esc (on an X server), ends every program that Sleutel commands started, closes an
-  open question as a No, ends every chat grant and pauses the client, also when the server cannot be reached. Resume
-  it in the client's own window (tray › Resume…, or the Terms page).
+- **The stop key**, Ctrl+Alt+Shift+Esc (on an X server), pauses the client first, then ends every program that Sleutel
+  commands started, closes an open question as a No and ends every chat grant, also when the server cannot be reached.
+  Resume it in the client's own window (tray › Resume…, or the Terms page).
+- **Signing out** ends the X server of the session, and the client with it, as Quit does: the client of your next
+  session (its autostart) starts afresh on the new screen.
 
 ## What the client cannot stop
 
@@ -208,6 +265,29 @@ server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...
 test hook (`go build -tags sleutel_testhooks`, which answers the client's questions from files of the test and can set
 its terms; never released), as an unprivileged user (uid 65534, with `setpriv`), under `xvfb-run`, against the API
 started from `api/`. It needs root for that, `setpriv`, `xvfb-run` and `git`, and skips without them.
+`test/client/linux-screen.test.js` does the same for screenshots and batches of the mouse and keyboard, on an X server
+of 1920×1080 with test windows of its own (`tools/xtest window`, which with `listen` prints the clicks and keys it gets),
+keys of another program (`tools/xtest keys`) and of the person (`tools/xtest personkey`: the X server's own keyboard,
+not an XTEST device), and the lock of the session told by a pretend logind on a system bus of the test's own
+(`tools/fakelogind`, which needs `dbus-daemon`: `apt install dbus`); the client is never given the computer's system
+bus. Every answer is held against `protocol/PROTOCOL.md` and against what the page's fake device answers to the same
+job (`test/helpers/fake-device.js`).
+
+The tests of the screen against a real X server have the build tag `x11test` and run under xvfb-run: `xvfb-run -a -s
+'-screen 0 1920x1080x24' go test -tags x11test ./...`. They draw their own test windows through xgb
+(`internal/screen/testwin`); those that draw over the whole screen start an X server of their own (Xvfb, also at 16
+and 30 bits a pixel), so that they never cover the windows of another package's tests on the X server of xvfb-run.
+The mouse and keyboard are tested the same way (`internal/input`, and the batch in `internal/agent` with a blanked app,
+the client's own question window, a window of class xterm and a window that takes the point or the focus after the
+question), and so is the take-over: a key or a button of Xvfb's own keyboard and mouse, sent through XTEST's device
+events (`internal/testx`), is the person, and XTEST input of another program is not. What a real X server does
+meanwhile is tested too: 5,100 changes of the keyboard map (which the server tells every connection of), the root
+window as the keyboard's focus, a screen that changes its size (RandR), an overlay that takes no click, a blanked app
+that moves while the screen is read, a window that comes to the front over the frame, a terminal that takes the
+keyboard in the middle of a text, Caps Lock, a second layout (setxkbmap us,de), a sentence in a script the map lacks,
+and an X server that goes away. The lock is tested with a pretend
+logind and a pretend screen saver on dbus-daemons of the tests' own (`internal/testbus`), in a plain `go test` too. A
+plain `go test ./...` leaves the tests of the tag `x11test` out.
 
 ## Making a release (the owner)
 

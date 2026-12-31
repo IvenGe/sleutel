@@ -14,9 +14,12 @@ import (
 	"sync"
 	"time"
 
+	"sleutel/client/internal/fit"
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/proto"
 	"sleutel/client/internal/redact"
+	"sleutel/client/internal/screen"
 	"sleutel/client/internal/shell"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
@@ -46,6 +49,19 @@ type Runner interface {
 	Program(word string) (path string, changeable bool)
 }
 
+// A Frame is the frame of the screen (internal/ui/x11).
+type Frame interface {
+	Show() error
+	Hide()
+}
+
+// A Watcher hears the person at this computer take over the mouse or keyboard while Sleutel acts on them (internal/ui/x11):
+// person gets a value at their first key, button or move of the pointer from the moment Watch is called, and stop ends
+// the watch.
+type Watcher interface {
+	Watch() (person <-chan struct{}, stop func())
+}
+
 // ErrNotChanged: the person did not confirm a widening.
 var ErrNotChanged = errors.New("Nothing was changed.")
 
@@ -61,6 +77,21 @@ type Agent struct {
 	Grants terms.Grants
 	// Apply puts the settings to work (the shell and the working folder of the runner) when they are read or changed.
 	Apply func(terms.Settings)
+	// Screen takes screenshots of this computer; nil where the client cannot see the screen (no X server).
+	Screen *screen.Shooter
+	// Frame is the red frame that shows while Sleutel acts on the screen; FrameLinger how long it stays after.
+	Frame       Frame
+	FrameLinger time.Duration
+	// Input is the mouse and keyboard of this computer; nil where the client cannot use them (no X server).
+	Input input.Device
+	// The limits of a batch, 0 for BatchLimit, ServerLimit and StateEvery (batch.go); the tests make them shorter.
+	BatchLimit, ServerLimit, StateEvery time.Duration
+	// Lock tells whether the screen of this session is locked; nil where nothing here can tell (an unknown lock).
+	Lock screen.Lock
+	// Takeover hears the person take over while a batch acts; nil where the client cannot tell (no X server).
+	Takeover Watcher
+	// TakeoverPause is how long after a take-over Sleutel asks nothing and acts not: 0 for TakeoverPause (batch.go).
+	TakeoverPause time.Duration
 
 	mu      sync.Mutex
 	st      store.State
@@ -72,9 +103,17 @@ type Agent struct {
 	queue   []proto.Job
 	wake    chan struct{}
 	active  map[string]context.CancelFunc
-	stopped map[string]bool
+	stopped map[string]bool  // the jobs that are stopped, whoever stopped them: every path reads this one mark
+	why     map[string]error // why a job was stopped when not by Stop in Sleutel: the stop key (a take-over, §1.8), a pause or Off here
+	acting  map[string]bool  // the batches that use the screen or the mouse and keyboard now
+	tookAt  int64            // when the person last took over (ms), for the pause after it
 	quit    bool
-	sent    map[string]kept // the results of the last 10 minutes, for a cancel of a job that is no longer here
+	sent    map[string]kept     // the results of the last 10 minutes, for a cancel of a job that is no longer here
+	shots   map[string]fit.Shot // the last screenshot of each chat, whose pixels the model's coordinates are in
+
+	frameMu    sync.Mutex
+	frameGen   int
+	frameTimer *time.Timer
 }
 
 // A result kept since it was made.
@@ -170,7 +209,9 @@ func (a *Agent) Load() error {
 	a.st = st
 	a.wake = make(chan struct{}, 1)
 	a.active = map[string]context.CancelFunc{}
+	a.acting = map[string]bool{}
 	a.stopped = map[string]bool{}
+	a.why = map[string]error{}
 	if why != "" {
 		a.saveLocked()
 	}
@@ -214,7 +255,7 @@ func (a *Agent) tampered(why string) {
 	a.Grants.EndAll()
 	a.saveLocked()
 	a.mu.Unlock()
-	a.stopEverything()
+	a.stopEverythingBy(errPausedHere) // the terms are all Off and paused: a batch that acts says it was paused here
 	a.note(logbook.Entry{From: "terms", Event: why})
 	a.say(why)
 }
@@ -235,8 +276,16 @@ func (a *Agent) Report() any {
 	a.mu.Lock()
 	cloned := a.cloned
 	a.mu.Unlock()
-	return map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
+	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": a.Screen != nil && a.lockState() == screen.Locked,
 		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
+	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
+		b := a.Screen.Src.Bounds()
+		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
+		if a.Input != nil {
+			rep["can"] = []string{terms.Commands, terms.Input, terms.Screen}
+		}
+	}
+	return rep
 }
 
 func (a *Agent) shownDir() string { return a.shown(a.Runner.Dir()) }
@@ -357,11 +406,15 @@ func (a *Agent) forget() {
 
 // stopEverything ends every question and command, every program Sleutel commands started, every chat grant, and the
 // jobs that wait.
-func (a *Agent) stopEverything() int {
+func (a *Agent) stopEverything() int { return a.stopEverythingBy(nil) }
+
+// stopEverythingBy stops what runs; cause is why, when it is not Stop in Sleutel (nil): the stop key (errTakeover) or
+// the terms paused here, which a batch that acts says in its result.
+func (a *Agent) stopEverythingBy(cause error) int {
 	a.mu.Lock()
 	var stop []context.CancelFunc
 	for id, c := range a.active {
-		a.stopped[id] = true
+		a.stopLocked(id, cause)
 		stop = append(stop, c)
 	}
 	for _, j := range a.queue {
@@ -370,6 +423,10 @@ func (a *Agent) stopEverything() int {
 	a.mu.Unlock()
 	for _, c := range stop {
 		c()
+	}
+	a.frameOff()
+	if a.Input != nil { // every key and button Sleutel holds is let go
+		a.Input.Release()
 	}
 	a.Grants.EndAll()
 	return a.Runner.StopAll()
@@ -407,12 +464,15 @@ func (a *Agent) SetKeyAt(t int64) {
 	a.mu.Unlock()
 }
 
-// StopKey stops what runs, ends the chat grants and pauses (§1.8).
+// StopKey stops what runs, ends the chat grants and pauses (§1.8). It is the person at this computer: a batch it stops
+// stops as a take-over, the frame's own words ("Ctrl+Alt+Shift+Esc stops it"). It pauses first, so that nothing that
+// is stuck while it stops the rest (an X server that does not answer) keeps the client from pausing.
 func (a *Agent) StopKey() {
-	n := a.stopEverything()
+	a.tookOver()
 	a.mu.Lock()
 	a.pauseLocked()
 	a.mu.Unlock()
+	n := a.stopEverythingBy(errTakeover)
 	a.note(logbook.Entry{From: "stop key", Event: fmt.Sprintf("Stopped and paused; ended %s", programs(n))})
 	a.say(StopText)
 }
@@ -446,6 +506,7 @@ func (a *Agent) work(ctx context.Context) {
 		a.mu.Lock()
 		a.current, a.asking = nil, false
 		delete(a.stopped, j.ID)
+		delete(a.why, j.ID)
 		a.mu.Unlock()
 	}
 }
@@ -499,14 +560,31 @@ func (a *Agent) send(ctx context.Context, r proto.Result) bool {
 	return !again
 }
 
+// kindOf is the kind of the terms a job is of (§2.2).
+func kindOf(j proto.Job) string {
+	switch j.Act.Do {
+	case "screenshot":
+		return terms.Screen
+	case "batch":
+		return terms.Input
+	case "files":
+		return terms.Files
+	}
+	return terms.Commands
+}
+
 func (a *Agent) entry(j proto.Job) logbook.Entry {
-	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: terms.Commands, Act: j.Act.Do, What: j.Act.Command}
+	return logbook.Entry{Chat: j.Chat.ID, Title: j.Chat.Title, Private: j.Private, From: j.From, Kind: kindOf(j), Act: j.Act.Do, What: j.Act.Command}
 }
 
 func (a *Agent) refuse(ctx context.Context, j proto.Job, reason string) {
 	a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: reason})
 	e := a.entry(j)
-	e.Decision = "Not allowed: " + reasonWords[reason]
+	words := reasonWords[reason]
+	if reason == "off" {
+		words = offWords[kindOf(j)]
+	}
+	e.Decision = "Not allowed: " + words
 	a.note(e)
 }
 
@@ -582,10 +660,14 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 			return
 		}
 	case "screenshot":
-		a.refuse(ctx, j, "no-screen")
+		if a.Screen == nil {
+			a.refuse(ctx, j, "no-screen")
+		} else {
+			a.screenshot(ctx, j)
+		}
 		return
 	case "batch":
-		a.refuse(ctx, j, "no-input")
+		a.batch(ctx, j)
 		return
 	case "files":
 		a.refuse(ctx, j, "off")
@@ -603,22 +685,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	settings := a.State().Terms.Settings
 	if asked {
 		answer, stopped := a.ask(ctx, j, settings, planted)
-		e := a.entry(j)
-		switch {
-		case stopped:
-			a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
-			e.Decision = "Stopped in Sleutel"
-			a.note(e)
-			return
-		case answer == terms.Timeout:
-			a.post(ctx, proto.Result{Job: j.ID, Status: "timeout"})
-			e.Decision = "No answer"
-			a.note(e)
-			return
-		case !answer.Allows():
-			a.post(ctx, proto.Result{Job: j.ID, Status: "denied"})
-			e.Decision = "Asked: not allowed"
-			a.note(e)
+		if a.notAllowed(ctx, j, answer, stopped) {
 			return
 		}
 		via = string(answer)
@@ -634,8 +701,35 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	a.run(ctx, j, via, asked, settings)
 }
 
+// notAllowed posts and logs what a question came to when it lets nothing happen (stopped in Sleutel, no answer, Don't
+// allow), and says so.
+func (a *Agent) notAllowed(ctx context.Context, j proto.Job, answer terms.Answer, stopped bool) bool {
+	e := a.entry(j)
+	switch {
+	case stopped:
+		a.post(ctx, proto.Result{Job: j.ID, Status: "stopped"})
+		e.Decision = "Stopped in Sleutel"
+	case answer == terms.Timeout:
+		a.post(ctx, proto.Result{Job: j.ID, Status: "timeout"})
+		e.Decision = "No answer"
+	case !answer.Allows():
+		a.post(ctx, proto.Result{Job: j.ID, Status: "denied"})
+		e.Decision = "Asked: not allowed"
+	default:
+		return false
+	}
+	a.note(e)
+	return true
+}
+
 func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string) (terms.Answer, bool) {
-	if cancels, err := a.Server.State(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
+	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
+}
+
+// askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);
+// stopped says the page stopped the job meanwhile.
+func (a *Agent) askWith(ctx context.Context, j proto.Job, s terms.Settings, q ui.Question) (terms.Answer, bool) {
+	if cancels, err := a.stateWithin(ctx, j.ID, "asking"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
 	qctx, cancel := context.WithTimeout(ctx, time.Duration(min(max(s.QuestionSeconds, 30), 300))*time.Second)
@@ -646,7 +740,7 @@ func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted 
 	a.mu.Unlock()
 	answer := terms.No
 	if !stopped {
-		answer = a.Asker.Ask(qctx, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted}))
+		answer = a.Asker.Ask(qctx, q)
 	}
 	a.mu.Lock()
 	delete(a.active, j.ID)
@@ -770,6 +864,60 @@ func (a *Agent) activity() terms.Activity {
 	return act
 }
 
+// Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server),
+// the mouse and keyboard where it can also tell which window is where.
+func (a *Agent) Can(kind string) bool {
+	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
+}
+
+// Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
+// mouse and keyboard it needs a client that shows when it acts (the frame) and can tell whether the screen is locked
+// (§1.8, §1.9, §6.2); where it cannot, it asks every time.
+func (a *Agent) Standing(kind string) bool {
+	switch kind {
+	case terms.Commands:
+		return true
+	case terms.Screen, terms.Input:
+		return a.Can(kind) && a.Frame != nil && a.lockState() != screen.LockUnknown
+	}
+	return false
+}
+
+// NoStanding says why Allow without asking is not offered for the screen or the mouse and keyboard here, or nothing
+// when it is (or the kind is not one of the two).
+func (a *Agent) NoStanding(kind string) string {
+	if (kind != terms.Screen && kind != terms.Input) || !a.Can(kind) || a.Standing(kind) {
+		return ""
+	}
+	if a.lockState() == screen.LockUnknown {
+		return NoStandingText(kind)
+	}
+	return NoFrameText(kind)
+}
+
+// lockState is whether the screen is locked now; unknown where nothing here can tell.
+func (a *Agent) lockState() screen.LockState {
+	if a.Lock == nil {
+		return screen.LockUnknown
+	}
+	return a.Lock.State()
+}
+
+// noStandingWhile leaves out the standing grants of the screen and of the mouse and keyboard while the lock cannot be
+// told (§1.9, §6.2): they ask instead.
+func noStandingWhile(t terms.Terms, lock screen.LockState) terms.Terms {
+	if lock != screen.LockUnknown {
+		return t
+	}
+	if t.Screen.Scope == terms.Allow {
+		t.Screen.Scope = terms.Ask
+	}
+	if t.Input.Scope == terms.Allow {
+		t.Input.Scope = terms.Ask
+	}
+	return t
+}
+
 // MayWidenNow says whether the client's window may ask for a widening now (a new pairing is one): not while Sleutel
 // works here, within 30 seconds after it did, or while programs that its commands started still run (§2.8).
 func (a *Agent) MayWidenNow() error { return terms.MayWiden(terms.Window, a.activity(), a.ms()) }
@@ -788,6 +936,14 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		return err
 	}
 	if terms.Widens(cur, next, now) {
+		// A standing grant this computer does not offer for its kind is refused, from every source: nothing else
+		// may make the client see the screen or use it without asking.
+		for _, k := range []string{terms.Screen, terms.Input} {
+			was, g := cur.Terms.Of(k), next.Terms.Of(k)
+			if g.Scope == terms.Allow && !a.Standing(k) && (was.Scope != terms.Allow || g.Until > was.Until || g.Set != was.Set) {
+				return errors.New(a.NoStanding(k))
+			}
+		}
 		if err := terms.MayWiden(src, a.activity(), now); err != nil {
 			return err
 		}
@@ -818,10 +974,61 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if a.Apply != nil {
 		a.Apply(next.Settings)
 	}
+	if cause := stopsActing(cur, next); cause != nil {
+		a.stopActing(cause)
+	}
 	for _, c := range changes {
 		a.note(logbook.Entry{From: "terms", Event: c.Line(src)})
 	}
 	return nil
+}
+
+// stopsActing says whether a change of the terms ends what Sleutel does on the screen now, and why: a pause, or the
+// screen or the mouse and keyboard turned Off (nil: it goes on). A narrowing works at once, also in the middle of a step
+// that types a long text (§1.9). An app added to the blanked ones counts from the next thing the batch reads of the
+// screen (privateNow), so that a question open meanwhile can still be answered with that app black.
+func stopsActing(cur, next terms.File) error {
+	if next.Terms.Paused && !cur.Terms.Paused {
+		return errPausedHere
+	}
+	var off []string
+	for _, kind := range []string{terms.Screen, terms.Input} {
+		if next.Terms.Of(kind).Scope == terms.Off && cur.Terms.Of(kind).Scope != terms.Off {
+			off = append(off, kind)
+		}
+	}
+	if len(off) > 0 {
+		return &hereStop{reason: "off", kinds: off}
+	}
+	return nil
+}
+
+// stopActing stops every batch that acts now, for cause (paused or Off here), and lets go of every key and button.
+func (a *Agent) stopActing(cause error) {
+	a.mu.Lock()
+	var stop []context.CancelFunc
+	for id := range a.acting {
+		a.stopLocked(id, cause)
+		if c, ok := a.active[id]; ok {
+			stop = append(stop, c)
+		}
+	}
+	a.mu.Unlock()
+	for _, c := range stop {
+		c()
+	}
+	if a.Input != nil {
+		a.Input.Release()
+	}
+}
+
+// stopLocked marks a job stopped, with its cause unless that is Stop in Sleutel (nil); a.mu is held. A job keeps the
+// cause of the first stop: its batch's context keeps that one too, and the question's path reads it here.
+func (a *Agent) stopLocked(id string, cause error) {
+	if cause != nil && !a.stopped[id] {
+		a.why[id] = cause
+	}
+	a.stopped[id] = true
 }
 
 // LeftRunning counts the programs that Sleutel commands started and that still run.
@@ -897,10 +1104,8 @@ func (a *Agent) Status() string {
 	switch {
 	case st.Terms.Terms.Paused || a.cloned:
 		return "Sleutel client: paused. Nothing will happen until you resume."
-	case a.current != nil && a.asking:
-		return "Sleutel client: asking you about the chat “" + OneLine(a.current.Chat.Title) + "”."
 	case a.current != nil:
-		return "Sleutel client: running a command for the chat “" + OneLine(a.current.Chat.Title) + "”."
+		return a.statusFor(a.current, a.asking)
 	case left == 1:
 		return "Sleutel client: 1 program that Sleutel commands started is still running."
 	case left > 1:
@@ -913,6 +1118,18 @@ func (a *Agent) Status() string {
 		host = proto.HostOf(st.Pairing.Origin)
 	}
 	return "Sleutel client: connected to " + host + ". Nothing is happening."
+}
+
+// statusFor is the tray's line while the client is at a job: asking about it, or at work on it.
+func (a *Agent) statusFor(j *proto.Job, asking bool) string {
+	chat := "“" + OneLine(j.Chat.Title) + "”"
+	switch {
+	case asking:
+		return "Sleutel client: asking you about the chat " + chat + "."
+	case j.Act.Do == "screenshot" || j.Act.Do == "batch":
+		return "Sleutel client: using the screen for the chat " + chat + ". Press Ctrl+Alt+Shift+Esc to stop."
+	}
+	return "Sleutel client: running a command for the chat " + chat + "."
 }
 
 // Escaped: a program that a command started ended that command's sentinel, so what it started may run unseen (the

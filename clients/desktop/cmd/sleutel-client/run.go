@@ -116,9 +116,12 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	} else if !c.a.Paired() {
 		c.openTerms() // the Terms page pairs too
 	}
+	// The run ends as Quit ends it also when the X server of the session goes away: a client on a dead display can
+	// neither ask nor see, and the next session's autostart must find no client running that answers for it.
 	select {
 	case <-ctx.Done():
 	case <-c.quit:
+	case <-d.gone:
 	}
 	c.a.Quit()
 	return nil

@@ -1,0 +1,288 @@
+//go:build linux && x11test
+
+// The tests of what the mouse and keyboard's own connection to the X server meets on a real one (the tag x11test, under
+// xvfb-run): many changes of the keyboard map, which the server tells every connection of; a screen that changes its
+// size; Caps Lock left on; a second layout; and a text in a script the keyboard map lacks.
+package input
+
+import (
+	"context"
+	"errors"
+	"image"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+
+	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xproto"
+	"github.com/jezek/xgb/xtest"
+
+	"sleutel/client/internal/screen/testwin"
+	"sleutel/client/internal/testx"
+)
+
+// within runs f and says whether it ended within d.
+func within(d time.Duration, f func() error) (error, bool) {
+	ch := make(chan error, 1)
+	go func() { ch <- f() }()
+	select {
+	case err := <-ch:
+		return err, true
+	case <-time.After(d):
+		return nil, false
+	}
+}
+
+func TestTheMouseAndKeyboardStillWorkAfterTheKeyboardMapChanged5100Times(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, _ := pad(t)
+	d, err := OpenX11() // closed only when it answers: a connection that stopped would not let go of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwin.Remap(t, 5100)
+	if err, ok := within(5*time.Second, func() error { return d.Move(image.Pt(10, 10)) }); !ok || err != nil {
+		t.Fatalf("a move after 5,100 changes of the keyboard map: ended %v, %v", ok, err)
+	}
+	if err, ok := within(5*time.Second, func() error { return d.Type(context.Background(), "a", focused(t, x)) }); !ok || err != nil {
+		t.Fatalf("typing after 5,100 changes of the keyboard map: ended %v, %v", ok, err)
+	}
+	d.Close()
+}
+
+func TestThePointerMayGoWhereTheScreenIsNowAfterItChangedItsSize(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 1920, 1080, 24))
+	x := testwin.Dial(t)
+	x.Resize(t, 1280, 720)
+	d := open(t) // the client started on the smaller screen; a monitor is plugged in after
+	x.Resize(t, 1920, 1080)
+	if err := d.Move(image.Pt(1800, 1000)); err != nil {
+		t.Errorf("the screen grew to 1920×1080: %v", err)
+	}
+	if p, _ := d.Pointer(); p != image.Pt(1800, 1000) {
+		t.Errorf("the pointer is at %v", p)
+	}
+	x.Resize(t, 1024, 768)
+	if err := d.Move(image.Pt(1500, 700)); err == nil {
+		t.Error("the screen shrank to 1024×768, and the pointer was sent to 1500, 700")
+	}
+}
+
+// typedAs reads key presses as an app of today does (GTK, Qt: they use XKB): the group of the keyboard in bits 13 and
+// 14 of the event's state picks the columns of the key's keysyms, Shift the second of them, and Caps Lock turns the
+// case of a letter.
+func typedAs(t *testing.T, x *testwin.X, evs <-chan xgb.Event, quiet time.Duration) string {
+	var out []rune
+	for {
+		select {
+		case ev := <-evs:
+			b := ev.Bytes()
+			if b[0]&0x7f != xproto.KeyPress {
+				continue
+			}
+			code, state := xproto.Keycode(b[1]), uint16(b[28])|uint16(b[29])<<8
+			r, err := xproto.GetKeyboardMapping(x.C, code, 1).Reply()
+			if err != nil {
+				t.Error(err)
+				return string(out)
+			}
+			cols := r.Keysyms
+			if g := int(state>>13) & 3; g == 1 && len(cols) >= 4 && (cols[2] != 0 || cols[3] != 0) {
+				cols = cols[2:]
+			}
+			sym := uint32(cols[0])
+			if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] != 0 {
+				sym = uint32(cols[1])
+			}
+			if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 || sym == 0 { // a modifier, AltGr, or none: nothing typed
+				continue
+			}
+			c := rune(sym)
+			if sym > 0x1000000 {
+				c = rune(sym - 0x1000000)
+			}
+			if state&xproto.ModMaskShift != 0 && len(cols) > 1 && cols[1] == 0 {
+				c = unicode.ToUpper(c)
+			}
+			if state&xproto.ModMaskLock != 0 && unicode.IsLetter(c) {
+				if unicode.IsUpper(c) {
+					c = unicode.ToLower(c)
+				} else {
+					c = unicode.ToUpper(c)
+				}
+			}
+			out = append(out, c)
+		case <-time.After(quiet):
+			return string(out)
+		}
+	}
+}
+
+// editor is a test window that has the keyboard and reads what an XKB app reads.
+func editor(t *testing.T) (*testwin.X, <-chan xgb.Event) {
+	x := testwin.Dial(t)
+	xk, err := xproto.QueryExtension(x.C, uint16(len("XKEYBOARD")), "XKEYBOARD").Reply()
+	if err != nil || !xk.Present {
+		t.Skip("no XKEYBOARD")
+	}
+	ck := x.C.NewCookie(true, true)
+	x.C.NewRequest([]byte{xk.MajorOpcode, 0, 2, 0, 1, 0, 0, 0}, ck) // XkbUseExtension 1.0: the group comes in the state
+	if _, err := ck.Reply(); err != nil {
+		t.Fatal(err)
+	}
+	w := x.Backdrop(t, slate)
+	x.Select(t, w, xproto.EventMaskKeyPress)
+	x.Focus(t, w)
+	return x, x.Events()
+}
+
+func TestWithCapsLockOnTheTextIsTypedAsAsked(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	// The person left Caps Lock on (key 66 of Xvfb's map).
+	xtest.Init(x.C)
+	xtest.FakeInput(x.C, xproto.KeyPress, 66, 0, x.Screen.Root, 0, 0, 0)
+	xtest.FakeInput(x.C, xproto.KeyRelease, 66, 0, x.Screen.Root, 0, 0, 0)
+	x.Sync()
+	time.Sleep(100 * time.Millisecond)
+	typedAs(t, x, evs, 100*time.Millisecond)
+	text := "Hello World, my password is hunter2"
+	got := make(chan string, 1)
+	go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
+	if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+		t.Fatal(err)
+	}
+	if g := <-got; g != text {
+		t.Errorf("with Caps Lock on, asked %q, the app got %q", text, g)
+	}
+}
+
+func TestWithTheSecondLayoutOnTheTextIsTypedAsAsked(t *testing.T) {
+	if _, err := exec.LookPath("setxkbmap"); err != nil {
+		t.Skip("no setxkbmap")
+	}
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := editor(t)
+	d := open(t)
+	// Two layouts, the person on the second one, as many people who write in two languages are.
+	if out, err := exec.Command("setxkbmap", "-layout", "us,de", "-option", "grp:alt_shift_toggle").CombinedOutput(); err != nil {
+		t.Fatalf("setxkbmap: %v %s", err, out)
+	}
+	time.Sleep(200 * time.Millisecond)
+	hands, err := testx.Open(x.C)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, _ := xproto.QueryExtension(x.C, uint16(len("XInputExtension")), "XInputExtension").Reply()
+	press := func(code byte, down bool) { // the person's own keyboard: Alt+Shift switches the layout
+		typ := q.FirstEvent + 2
+		if down {
+			typ = q.FirstEvent + 1
+		}
+		if err := xtest.FakeInputChecked(x.C, typ, code, 0, x.Screen.Root, 0, 0, hands.Keyboard).Check(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	press(64, true) // Alt_L
+	press(50, true) // Shift_L
+	press(50, false)
+	press(64, false)
+	x.Sync()
+	time.Sleep(200 * time.Millisecond)
+	typedAs(t, x, evs, 100*time.Millisecond)
+	for _, text := range []string{"yz-/hello", "Zürich: Straße"} {
+		got := make(chan string, 1)
+		go func() { got <- typedAs(t, x, evs, 400*time.Millisecond) }()
+		if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+			t.Fatal(err)
+		}
+		if g := <-got; g != text {
+			t.Errorf("layouts us,de with de on: asked %q, the app got %q", text, g)
+		}
+	}
+}
+
+func TestATextInAScriptTheKeyboardMapLacksIsTypedWholeInParts(t *testing.T) {
+	t.Setenv("DISPLAY", testwin.Server(t, 640, 480, 24))
+	x, evs := pad(t)
+	d := open(t)
+	before, err := d.keymap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "Здравствуйте! Сегодня я проверю, как работает этот компьютер, и напишу короткий отчёт."
+	if len(before.Spare(256)) >= 40 {
+		t.Fatalf("the map has %d free keys: the test needs fewer than the text's letters", len(before.Spare(256)))
+	}
+	collect(evs, 50*time.Millisecond)
+	got := make(chan string, 1)
+	go func() { got <- typed(t, x, evs, time.Second) }()
+	if err := d.Type(context.Background(), text, focused(t, x)); err != nil {
+		t.Fatal(err)
+	}
+	if g := <-got; g != text {
+		t.Errorf("the window got %q, want %q", g, text)
+	}
+	after, err := d.keymap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(before.Syms, after.Syms) {
+		t.Error("the keyboard map is not put back as it was")
+	}
+}
+
+func TestKeysGoOnlyToTheWindowTheStepWasDecidedFor(t *testing.T) {
+	x, evs := pad(t)
+	d := open(t)
+	app := focused(t, x)
+	other := x.Window(t, testwin.Spec{Rect: image.Rect(1200, 600, 1600, 900), Color: slate, Instance: "xterm", Class: "XTerm", PID: 9101})
+	x.Select(t, other, xproto.EventMaskKeyPress)
+	x.Focus(t, xproto.Window(app))
+	collect(evs, 50*time.Millisecond)
+	// Another window takes the keyboard after the first 20 keys of a long text: it gets none of the rest.
+	counts := make(chan map[xproto.Window]int, 1)
+	go func() {
+		n := map[xproto.Window]int{}
+		for moved := false; ; {
+			select {
+			case ev := <-evs:
+				if e, ok := ev.(xproto.KeyPressEvent); ok {
+					n[e.Event]++
+					if !moved && n[xproto.Window(app)] == 20 {
+						moved = true
+						x.Focus(t, other)
+					}
+				}
+			case <-time.After(500 * time.Millisecond):
+				counts <- n
+				return
+			}
+		}
+	}()
+	err := d.Type(context.Background(), strings.Repeat("a", 400), app)
+	n := <-counts
+	if !errors.Is(err, ErrFocusMoved) {
+		t.Errorf("typing on after another window took the keyboard: %v", err)
+	}
+	if n[other] != 0 || n[xproto.Window(app)] < 20 || n[xproto.Window(app)] > 22 {
+		t.Errorf("the app got %d keys, the other window %d", n[xproto.Window(app)], n[other])
+	}
+	// A key action decided for the app while the other window has the keyboard sends nothing.
+	keys, _ := Keys("ctrl+alt+t Return")
+	if err := d.Keys(context.Background(), keys, 1, app); !errors.Is(err, ErrFocusMoved) {
+		t.Errorf("keys for a window that does not have the keyboard: %v", err)
+	}
+	for _, ev := range collect(evs, 150*time.Millisecond) {
+		if _, ok := ev.(xproto.KeyPressEvent); ok {
+			t.Fatalf("a key was sent: %+v", ev)
+		}
+	}
+	if held := heldKeys(t, x); len(held) > 0 {
+		t.Errorf("keys still held: %v", held)
+	}
+}

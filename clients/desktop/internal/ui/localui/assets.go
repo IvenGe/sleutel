@@ -105,10 +105,13 @@ function kindBox(k, g) {
   const box = document.createElement('div'); box.className = 'kind'; box.dataset.kind = k.kind;
   const h = document.createElement('h3'); const name = document.createElement('span'); name.textContent = k.name;
   const sel = document.createElement('select'); sel.className = 'scope';
-  for (const [v, t] of [['off', 'Off'], ['ask', 'Ask every time'], ['allow', 'Allow without asking until…']]) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); }
+  // Allow without asking only where this computer offers it for the kind (k.standing), or where it is set already.
+  const scopes = [['off', 'Off'], ['ask', 'Ask every time'], ['allow', 'Allow without asking until…']].filter(([v]) => v !== 'allow' || k.standing || g.scope === 'allow');
+  for (const [v, t] of scopes) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.append(o); }
   sel.value = g.scope || 'off'; sel.disabled = !k.can;
   h.append(name, sel); box.append(h);
   const p = document.createElement('p'); p.className = 'sub'; p.textContent = k.can ? kindText[k.kind] : 'This version of the client cannot do this yet.'; box.append(p);
+  if (k.note) { const n = document.createElement('p'); n.className = 'sub'; n.textContent = k.note; box.append(n); }
   if (k.can) {
     const until = document.createElement('label'); until.textContent = 'Until ';
     const ui = document.createElement('input'); ui.type = 'datetime-local'; ui.className = 'until'; ui.value = g.until ? local(g.until) : local(Date.now() + 3600e3); until.append(ui); box.append(until);

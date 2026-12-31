@@ -77,9 +77,11 @@ let answers = 0;
 // The desktop session's PATH, which the client starts with and its commands run with: a folder of root's (as /usr/local/sbin),
 // then ~/.local/bin, as on many desktops.
 const homePath = () => W.sbin + ':' + path.join(W.home, '.local', 'bin') + ':/usr/bin:/bin';
+// The client reads the lock of the session from a system bus at each report: here one that is not there, never the
+// computer's own (test/client/linux-screen.test.js gives it a pretend logind).
 function env(PATH = homePath()) {
   return { HOME: W.home, XDG_RUNTIME_DIR: W.runtime, PATH, LANG: 'C.UTF-8', DISPLAY: W.x.display, XAUTHORITY: W.x.xauth,
-    SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1' };
+    SLEUTEL_CLIENT_TESTHOOK: W.hook, SLEUTEL_CLIENT_NO_UPDATE_CHECK: '1', DBUS_SYSTEM_BUS_ADDRESS: 'unix:path=' + path.join(scratch, 'no-system-bus') };
 }
 function asPerson(bin, args) { return ['--reuid=' + UID, '--regid=' + UID, '--clear-groups', bin, ...args]; }
 

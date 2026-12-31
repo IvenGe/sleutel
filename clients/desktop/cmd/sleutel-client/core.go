@@ -53,7 +53,13 @@ func newCore(d *desk) *core {
 	c := &core{p: p, desk: d, asker: d.asker, notify: d.notify, paired: make(chan struct{}, 1), quit: make(chan struct{})}
 	c.st = store.Open(p, store.OpenKeyring(p.Config))
 	c.runner = &shell.Runner{Home: p.Home}
-	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}}
+	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}, Screen: d.shooter}
+	if d.display != nil && d.shooter != nil {
+		c.a.Frame = d.display.Frame()
+		c.a.Input = d.hands
+		c.a.Lock = d.lock
+		c.a.Takeover = d.display // the raw events of XInput2 its windows read already tell the person's hands
+	}
 	c.runner.OnEscape = c.a.Escaped
 	c.a.Apply = func(s terms.Settings) {
 		c.runner.Workdir, c.runner.Shell = s.Workdir, s.Shell

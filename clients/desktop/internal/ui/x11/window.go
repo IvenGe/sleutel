@@ -18,6 +18,7 @@ import (
 	"sleutel/client/internal/app"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/ui"
+	"sleutel/client/internal/xconn"
 )
 
 // sentEvent is an event of xgb with the flag xgb drops: whether a program sent it with SendEvent.
@@ -83,6 +84,9 @@ type Display struct {
 	// OnShown is told of every window when it is up, and again when it draws a new word (the test hook only).
 	OnShown func(Shown)
 
+	shape bool          // the server has SHAPE: the frame takes no click
+	done  chan struct{} // closed when the connection to the X server has ended
+
 	mu      sync.Mutex
 	syms    map[xproto.Keycode][]uint32 // the keyboard map, read again when it changes
 	escape  []xproto.Keycode
@@ -93,6 +97,7 @@ type Display struct {
 	devs    []device
 	stop    func()
 	lastKey time.Time
+	frame   *Frame
 }
 
 // Open connects to the X server of DISPLAY (XWayland too) and checks that it can draw the windows and tell real
@@ -141,7 +146,10 @@ func Open() (*Display, error) {
 		w.Close()
 		return nil, fmt.Errorf("this X server's pictures (depth %d) are not of a kind the client can draw", s.RootDepth)
 	}
-	d := &Display{c: c, w: w, screen: s, fonts: f, atoms: map[string]xproto.Atom{}, windows: map[xproto.Window]chan xgb.Event{}, raws: map[chan Raw]bool{}, devs: devs}
+	// SHAPE on this connection without xgb's shared tables (xconn.Shape): before any window exists, and once, so that
+	// no reader of another connection meets a write.
+	d := &Display{c: c, w: w, screen: s, fonts: f, atoms: map[string]xproto.Atom{}, windows: map[xproto.Window]chan xgb.Event{}, raws: map[chan Raw]bool{}, devs: devs,
+		shape: xconn.Shape(c), done: make(chan struct{})}
 	for _, a := range []string{"WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_STATE", "_NET_WM_STATE_ABOVE", "WM_CLASS", "_NET_ACTIVE_WINDOW"} {
 		r, err := xproto.InternAtom(c, false, uint16(len(a)), a).Reply()
 		if err != nil {
@@ -162,6 +170,35 @@ func Open() (*Display, error) {
 func (d *Display) Close() {
 	d.c.Close()
 	d.w.Close()
+}
+
+// sync waits until the server has done every request of the client so far.
+func (d *Display) sync() { xproto.GetInputFocus(d.c).Reply() }
+
+// Done is closed when the connection to the X server has ended: the client closed it, or the X server went away (the
+// person signed out). A client whose X server is gone can neither ask nor see, and ends, so that the next session's
+// own client starts afresh.
+func (d *Display) Done() <-chan struct{} { return d.done }
+
+// size is the screen as it is now: a monitor plugged in or out, or another resolution, changes the root window while
+// the client runs.
+func (d *Display) size() (w, h int) {
+	if g, err := xproto.GetGeometry(d.c, xproto.Drawable(d.screen.Root)).Reply(); err == nil {
+		return int(g.Width), int(g.Height)
+	}
+	return int(d.screen.WidthInPixels), int(d.screen.HeightInPixels)
+}
+
+// ownWindow names a window as one of the client's own, as its question windows are named: its title, its class
+// (sleutel-client) and the client's process, by which Sleutel's screenshots paint it black (internal/screen).
+func (d *Display) ownWindow(w xproto.Window, title string) {
+	d.prop(w, "_NET_WM_NAME", "UTF8_STRING", 8, []byte(title))
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title))
+	class := "sleutel-client\x00" + app.Name + "\x00"
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, xproto.AtomWmClass, xproto.AtomString, 8, uint32(len(class)), []byte(class))
+	pid := make([]byte, 4)
+	xgb.Put32(pid, uint32(os.Getpid()))
+	xproto.ChangeProperty(d.c, xproto.PropModeReplace, w, d.atoms["_NET_WM_PID"], xproto.AtomCardinal, 32, 1, pid)
 }
 
 // readKeymap reads the keyboard map; changed says that another program changed it (a MappingNotify), which the
@@ -250,6 +287,7 @@ func (d *Display) keyOf(code xproto.Keycode, state uint16) (string, uint64, time
 
 // events hands each event of xgb to the window it is for; a key of the root window is the stop key.
 func (d *Display) events() {
+	defer close(d.done)
 	for {
 		ev, err := d.c.WaitForEvent()
 		if ev == nil && err == nil {
@@ -434,7 +472,7 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 		return -1
 	}
 	size := lay.img.Bounds().Size()
-	sw, sh := int(d.screen.WidthInPixels), int(d.screen.HeightInPixels)
+	sw, sh := d.size()
 	x, y := max(0, (sw-size.X)/2), max(0, (sh-size.Y)/3)
 	evs := make(chan xgb.Event, 64)
 	raws := make(chan Raw, 256)
