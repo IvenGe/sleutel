@@ -34,6 +34,7 @@ type desk struct {
 	did     []string
 	windows []screen.Window
 	focused uint32 // the window that has the keyboard (batch_test.go)
+	onFocus func() // told each time the client reads which window has the keyboard
 }
 
 var (

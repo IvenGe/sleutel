@@ -187,7 +187,8 @@ them) is named for the window that click goes to, where its button is pressed, n
 before it: a desktop that gives the keyboard to the window clicked, as most do, sends its keys there. At the step's own
 turn the device still checks that that window has the keyboard, waiting at most 0.3 seconds for the window manager to
 give it, and refuses the step as `changed` when it does not (`text` is the app that has it); nothing is typed into a
-window the question did not name. A type or key step with no such click before it is named for the window that has the
+window the question did not name. A stop that comes during that wait (a take-over, a Stop, a pause or Off, a limit of
+the batch) ends the step as `stopped` with its reason, as at any other moment, not as `changed`. A type or key step with no such click before it is named for the window that has the
 keyboard when the question is asked.
 
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from

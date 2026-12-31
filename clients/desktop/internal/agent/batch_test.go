@@ -100,7 +100,15 @@ func (h *hands) Keys(ctx context.Context, keys [][]uint32, repeat int, into uint
 func (h *hands) Pointer() (image.Point, error) { h.mu.Lock(); defer h.mu.Unlock(); return h.at, nil }
 func (h *hands) Release()                      { h.add("release") }
 
-func (d *desk) Focus() (uint32, error) { d.mu.Lock(); defer d.mu.Unlock(); return d.focused, nil }
+func (d *desk) Focus() (uint32, error) {
+	d.mu.Lock()
+	id, on := d.focused, d.onFocus
+	d.mu.Unlock()
+	if on != nil {
+		on()
+	}
+	return id, nil
+}
 
 func (d *desk) put(w screen.Window) { d.mu.Lock(); d.windows = append(d.windows, w); d.mu.Unlock() }
 
@@ -663,6 +671,55 @@ func TestTypingAfterAClickIntoABlankedAppIsNotAskedForAnotherApp(t *testing.T) {
 	}
 	if _, typed := typedInto(h); typed || slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "click") }) {
 		t.Errorf("did %q", h.seen())
+	}
+}
+
+// A take-over, or a Stop in Sleutel, while typing after a click waits for the desktop to give the app clicked the
+// keyboard: the step is stopped as such, not refused as a change of the screen, and nothing is typed.
+func TestATakeOverOrAStopWhileTypingAfterAClickWaitsForTheKeyboardIsAStop(t *testing.T) {
+	for _, how := range []string{"take-over", "Stop in Sleutel"} {
+		t.Run(how, func(t *testing.T) {
+			w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+			d, h := withHands(w)
+			d.focused = notes.ID // Notes keeps the keyboard: the desktop is slow to give it to Firefox
+			wt := &watch{}
+			w.a.Takeover = wt
+			var clicked sync.Once
+			done := make(chan struct{})
+			// The click ends past the moment in which the person's press still answers the question.
+			h.onClick = func() { time.Sleep(answerGrace + 60*time.Millisecond); clicked.Do(func() { close(done) }) }
+			waits := make(chan struct{}, 1)
+			d.onFocus = func() { // the type step reads where the keyboard is, at its turn and while it waits
+				select {
+				case <-done:
+					select {
+					case waits <- struct{}{}:
+					default:
+					}
+				default:
+				}
+			}
+			w.who.answer = once
+			id := "j-aaaaaaaaaaaa"
+			w.a.Jobs([]proto.Job{batchJob(id, click(500, 400), typeOf("hi"))})
+			<-waits
+			want := []string{"done", "stopped:takeover"}
+			if how == "take-over" {
+				if !wt.person() {
+					t.Fatal("no watch")
+				}
+			} else {
+				w.a.Cancel([]string{id})
+				want = []string{"done", "stopped"}
+			}
+			r := w.srv.result(t, id)
+			if got := statuses(r); !slices.Equal(got, want) {
+				t.Errorf("a %s while the type step waits for the keyboard: steps %v (text %q), want %v", how, got, r.Steps[len(r.Steps)-1].Text, want)
+			}
+			if into, typed := typedInto(h); typed {
+				t.Errorf("typed into %v", into)
+			}
+		})
 	}
 }
 

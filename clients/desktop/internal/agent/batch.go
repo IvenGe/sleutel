@@ -785,6 +785,10 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			b = &bf
 			if clicked[i] { // named for the window a click before it went to: the window manager gives it the keyboard
 				f = a.keyboardTo(bctx, s, shot, f, bf.into())
+				if err := why(); err != nil { // stopped while it waited: a stop, not a change of the screen
+					end(stopStep(err, s.kind()))
+					break
+				}
 			}
 		}
 		d := a.decideStep(j, s, f, b)
