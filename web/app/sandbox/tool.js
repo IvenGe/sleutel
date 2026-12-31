@@ -1252,7 +1252,14 @@ async function onScreen(chat, prov, cs, signal, queue, msg, at) {
     let o = outcomes[j];
     // What the device said in words of its own (an app's name, what the OS said) is hidden of saved secrets and, under
     // the privacy mask, read and masked as an output is before it goes to the service.
-    if (o.words) { const text = hideSecrets(o.text, secrets); o = { ...o, text: masked ? await maskOutput(chat, prov, msg, st, signal, queue)(text) : text }; }
+    // When that reading ends the reply (a Stop, or the mask holds the words because the local model failed), the device
+    // has had the batch all the same: this step and the ones after it keep what they came to (a step it stopped says
+    // Stopped), so that the line above the steps and Retry say what happened there, before the reply ends.
+    if (o.words) {
+      const text = hideSecrets(o.text, secrets);
+      try { o = { ...o, text: masked ? await maskOutput(chat, prov, msg, st, signal, queue)(text) : text }; }
+      catch (e) { for (let i = j; i < send.length; i++) end(send[i], outcomes[i]); queue(); throw e; }
+    }
     if (o.picture) {
       // Claude takes a screenshot only as it is (chat/vision.js pictureFits); the device fits it, so one too large is
       // the device's fault, said as such instead of a request the service would refuse.

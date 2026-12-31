@@ -14,6 +14,10 @@ const { fakeDevice, png, noisyPng, jpeg } = require('../helpers/fake-device');
 
 const STATUS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'unit', 'fixtures', 'sandbox-hint-status.txt'), 'utf8'));
 let app, ui, page, clock, dir, script = null;
+// What the local model of the privacy mask answers when a test says so (its request asks for the personal names).
+let maskAnswer = null;
+const systemOf = b => typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => x.text || '').join('\n') : ((b.messages || []).find(m => m.role === 'system') || {}).content || '';
+const forMask = b => !!b && /^List the personal names/.test(systemOf(b));
 const devices = [];
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-paired-screen-'));
@@ -30,7 +34,7 @@ before(async () => {
   // in on a guess (Opus 4.8), so that the page can pick them as a person would.
   await page.route('**/anthropic/v1/models*', route => route.fulfill({ json: { data: ['claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-opus-4-8']
     .map(id => ({ id, display_name: id, type: 'model', max_input_tokens: 1000000 })) } }));
-  app.model.script(req => req.stream && script ? script(req) : null);
+  app.model.script(req => maskAnswer && forMask(req.body) ? maskAnswer(req) : req.stream && script ? script(req) : null);
   await ui.sl(async () => { const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.saveSettings(); sl.renderModes(); await sl.sbxLoad(true); });
 });
 after(async () => {
@@ -39,7 +43,7 @@ after(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 beforeEach(async () => {
-  script = null;
+  script = null; maskAnswer = null;
   for (const d of devices) d.answer = ANSWER;
   if (!page) return;
   await page.evaluate(() => { const send = document.getElementById('send'); if (send.getAttribute('aria-label') === 'Stop reply') send.click(); });
@@ -760,6 +764,27 @@ test('Retry under a reply that clicked and typed on a device says that they run 
   await ask('look');
   await reply().hover();
   assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), null);
+});
+
+// Under the privacy mask the device's own words on a step (here the app it stopped in) are read by the local model before
+// the steps of the batch are ended. When the mask holds them (the local model fails), the reply ends there, and each step
+// still keeps what it came to: the device had the batch and stopped it in its 60 seconds, so the click says Stopped, the
+// line says so, and Retry warns that it runs again.
+test('under the mask, when the local model fails on the device\'s words, each step of the batch keeps what it came to', async () => {
+  await ui.use('local', 'local-test-model'); await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.sl(() => { const sl = window.__sl; sl.S.mask.on = true; sl.saveSettings(); sl.renderModes(); });
+  await newChat([laptop.id]);
+  maskAnswer = req => JSON.stringify(req.body).includes('ran longer than 60 seconds') ? { error: { status: 500, message: 'The model is still loading.' } } : { text: '[]' };
+  laptop.answer = () => ({ status: 'stopped', decision: null, reason: 'batch-time', steps: [{ status: 'stopped', reason: 'batch-time', text: 'Firefox' }] });
+  rounds([{ tools: [member('left_click', { coordinate: [5, 5] }), member('type', { text: 'abc' })] }, { text: 'Done.' }]);
+  const jobs = laptop.jobs.length;
+  await ask('click and type');
+  assert.equal(laptop.jobs.length - jobs, 1, 'the device had the batch');
+  await drawnAnew();
+  assert.deepEqual(await labelsNow(), ['Stopped on “Laptop”', 'Not done on “Laptop”']);
+  assert.match(await headLine(), /stopped on the screen of “Laptop”, 1 action not done$/i);
+  await reply().hover();
+  assert.equal(await reply().locator('.msg-actions button', { hasText: 'Retry' }).getAttribute('title'), RETRY_AGAIN);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
