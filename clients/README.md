@@ -221,29 +221,66 @@ sign in** (on by default), `~/.config/autostart/sleutel-client.desktop`.
 If pairing fails, the client says why: the code expired or was used, the address cannot be reached or is not Sleutel,
 or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare).
 
-## Windows (being built, step P7)
+## Windows
 
-The Windows client (Windows 10 and 11) is built in three parts. The first two have:
+The Windows client runs on Windows 10 (1803 and later) and Windows 11, for amd64 and arm64.
+
+**Download and start.** Download `sleutel-client-windows-amd64.zip` (or `-arm64.zip` for an ARM computer) from the
+release that Settings › Computer › Paired devices › **Get the Sleutel client** opens, check its sum against
+`manifest.json`, unzip it and run `sleutel-client.exe`.
+
+- **Windows protected your PC** (SmartScreen) shows for a build that is not signed, or new: choose **More info** ›
+  **Run anyway**.
+- If Smart App Control is on, Windows refuses unsigned builds. Use a signed release.
+- **If Microsoft Defender quarantines the client**: a new unsigned program that installs itself, starts at sign-in,
+  takes screenshots, sends input and runs commands from a server looks like remote-control software to Defender.
+  Restore it in Windows Security › Virus & threat protection › Protection history only if you downloaded it from
+  Sleutel's own releases and its sum matches `manifest.json`; each release is sent to Microsoft's false-positive form
+  before it is announced.
+
+**The first start** shows the client's own first-run window (the same text as on Linux) with **Go on** and **Quit**.
+Then it asks before it installs itself: `Install Sleutel client for you (no administrator needed)? It will start when
+you sign in.` with **Install** and **Run once without installing**.
+
+- **Install** copies the program to `%LOCALAPPDATA%\Programs\Sleutel client\sleutel-client.exe`, names it in your own
+  Run key (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, value `Sleutel client`), starts the
+  installed copy and ends. Windows lists it in Settings › Apps › Startup, where you can switch it off. No service and
+  nothing that needs an administrator. The downloaded file can then be deleted.
+- **Run once without installing** runs it from where it is; it asks again at its next start. Such a copy never starts
+  at sign-in: **Start the client when I sign in** works once the client is installed.
+- Windows 11 puts a new tray icon in the hidden part of the tray, so the first run of the installed client says:
+  `Windows may hide the Sleutel icon. To see it always: Settings › Personalization › Taskbar › Other system tray icons
+  › Sleutel client.` with a button that opens that page.
+- When it is not paired, it opens its Terms page in your browser, which pairs too.
+
+**What you see of it** is what the Linux client shows: the tray icon (grey when paused or not connected, blue when
+idle, amber while asking or while programs are left running, red while acting) with the client's line as its tooltip
+and the same menu (**Stop and pause** or **Resume…**, **What Sleutel did**, **Terms…**, **Unpair…**, **Unpair and
+remove…**, **Quit**, and **End them** while programs are left running); notifications as Windows notifications; the
+question and confirmation windows; the frame and the stop key. A left click on the icon opens the Terms page. A second
+start opens the Terms page of the client that runs, and ends.
 
 - **The start check**: `sleutel-client.exe` refuses to start with an elevated token, or with a token it cannot read
   whole, with the text `Sleutel client does not run as administrator (or root), because every command it runs would
   then have those rights. Start it as yourself.` It also refuses a token above medium integrity and LocalSystem's.
-  It runs once per user (a named mutex), and sets per-monitor DPI awareness at its start, so that every coordinate is
-  a physical pixel. The build has no manifest: the client draws its own windows itself and needs no common controls
-  for them.
+  It runs once per user (a named mutex).
+- **The program** is one of the Windows desktop: it opens no console window at sign-in. Its manifest (written by
+  `tools/winres` when `clients/build.sh` builds it) asks for no administrator (`asInvoker`) and makes it
+  per-monitor-v2 DPI aware, so that every coordinate is a physical pixel; its version information names it `Sleutel
+  client`, as Windows' lists show it. The client also sets its DPI awareness at its start, for a build without the
+  manifest.
 - **Commands**: in PowerShell (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`, with
   `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` in front, never `-ExecutionPolicy Bypass`), or `pwsh`, or
   `cmd /d /s /c`, each from its own place under Windows' folders. Each command runs in a job object that ends every
   program in it when it is closed and lets none leave it; the command starts suspended and runs only once it is in
   its job. The limit, Stop and the stop key close the job. Programs a command leaves running are counted (`left`),
   shown, and ended by **End them**, by the stop key, or when the client ends. A program started through Explorer,
-  the Task Scheduler or WMI is outside the job; the risk list asks first for the usual ways.
+  the Task Scheduler or WMI is outside the job; the risk list asks first for the usual ways. The question says
+  `PowerShell, in C:\Users\you\Sleutel:` and `If this command needs administrator rights, Windows asks you on this
+  computer.`
 - **What it keeps**: the terms and the keys in `%APPDATA%\Sleutel client\` (the keys protected with DPAPI for you
-  alone, the folder watched while the client runs), the log and the marks in `%LOCALAPPDATA%\Sleutel client\`, the
-  program in `%LOCALAPPDATA%\Programs\Sleutel client\`, and the start at sign-in in your own Run key
-  (`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`). No service, nothing that needs an
-  administrator.
-
+  alone, the folder watched while the client runs), the log, the marks and the socket of the command line in
+  `%LOCALAPPDATA%\Sleutel client\`, and the program in `%LOCALAPPDATA%\Programs\Sleutel client\`.
 - **The screen and the mouse and keyboard**: screenshots of the whole virtual screen (every monitor, also one left of
   or above the main one) with GDI, fitted as on Linux, with the blanked apps and every window of the client's own
   black. The mouse and keyboard with `SendInput`, as any program of yours can: text is typed as the characters it is,
@@ -255,7 +292,9 @@ The Windows client (Windows 10 and 11) is built in three parts. The first two ha
   - a window of the client's own, or one whose title starts with `Sleutel client:`: `own`;
   - a console window, Windows Terminal, the Run dialog, the Start menu and Windows Search are terminals: typing there is
     decided as a command too.
-- **The client's own windows**: the question and the confirmation, drawn by the client itself as on Linux. They have no
+- **The client's own windows**: the first-run window, the question before it installs itself, the questions and the
+  confirmations, drawn by the client itself as on Linux, on the monitor the pointer is on, at the whole multiple of
+  their size nearest to that monitor's scale and your text size (Settings › Accessibility › Text size). They have no
   button that another program could press with a message: a button acts only on your own press and release over it,
   seen by the client's low-level hooks without the injected flag, not in the window's first second, and not while
   another window covers it. Enter and Escape say No. They are kept out of screenshots and screen sharing
@@ -265,28 +304,43 @@ The Windows client (Windows 10 and 11) is built in three parts. The first two ha
   Ctrl+Alt+Shift+Esc; and the take-over: a move, a click or a key of yours that no program sent stops the batch.
   A locked screen refuses, as on Linux.
 
-Until the last part connects it to Sleutel, this build shows its first-run text and ends: it installs nothing, pairs
-nothing and runs nothing for Sleutel.
+**Uninstall**: the tray menu's **Unpair and remove…**, or `sleutel-client uninstall` in a terminal. It unpairs (and
+tells Sleutel), removes the keys, the terms, the log and the Run value, and removes its program folder a moment after
+it has ended (a program that runs cannot be removed on Windows). A copy run once from elsewhere is yours to delete;
+it says so.
 
-**If Microsoft Defender quarantines the client**: a new unsigned program that starts at sign-in and runs commands from
-a server looks like remote-control software to Defender. Restore it in Windows Security › Virus & threat protection ›
-Protection history only if you downloaded it from Sleutel's own releases and its sum matches `manifest.json`; each
-release is sent to Microsoft's false-positive form before it is announced.
+**In a terminal**: the program writes to the terminal it was started from, but `cmd` does not wait for a program of
+the Windows desktop: use `start /wait sleutel-client terms` in `cmd`, or `sleutel-client terms | Out-Host` in
+PowerShell.
 
 **The tests that need Windows** run on GitHub's `windows-latest` from `clients/ci/windows-tests.yml` (tag `wintest`):
 copy it once with `mkdir -p .github/workflows && cp clients/ci/windows-tests.yml .github/workflows/`. Here, the pure
-parts are tested with `go test ./...`, and the Windows files are checked with `GOOS=windows go vet ./...` and
-`GOOS=windows go vet -tags wintest ./...`. The runner has nobody at its keyboard: that your own press answers a
-question, and that your own move stops a batch, are tested over given hook events only (`internal/ui/win/gate_test.go`),
-and on a real PC by the checklist below.
+parts are tested with `go test ./...` (the layout of the client's windows over a given DPI and text size, the tray's
+texts, pictures and menu, the start's plan, the resources read back), the Windows files are checked with `GOOS=windows
+go vet ./...` and `GOOS=windows go vet -tags wintest ./...`, and `test/client/windows-release.test.js` reads the zips
+`clients/build.sh` makes. The runner has nobody at its keyboard: that your own press answers a question, and that your
+own move stops a batch, are tested over given hook events only (`internal/ui/win/gate_test.go`), and on a real PC by
+the checklist below.
 
-**The owner's checklist on a real PC** (§8 P7): SmartScreen and Smart App Control with an unsigned and a signed build;
-Defender with a fresh unsigned build, and the false-positive submission; an elevated start refused with the text; a
-command that starts a program, ended by Stop; a UAC prompt from a command, answered at the PC; a click on Task Manager
-(run as administrator) refused as `elevated`; nothing typed while a UAC prompt shows; the question window answered with
-the mouse, and with Tab, the word and space, and not by Enter; the frame on every monitor and not in a screenshot; the
-stop key during a batch; a move of the mouse during a batch stopping it (take-over); a click at the edges of a second
-monitor left of or above the main one landing where the screenshot shows; a screen at 150 percent.
+**The owner's checklist on a real PC** (§8 P7):
+- SmartScreen and Smart App Control with an unsigned and a signed build; Defender with a fresh unsigned build, and the
+  false-positive submission.
+- The first start: the first-run window, **Install**, the copy in `%LOCALAPPDATA%\Programs\Sleutel client`, the entry
+  in Settings › Apps › Startup named Sleutel client, the installed copy started; a sign-out and sign-in starting it;
+  **Run once without installing** asked again at the next start.
+- The tray hint, its button opening the taskbar settings, and the icon listed there as Sleutel client; the icon's
+  colours, its tooltip, its menu, a left click opening the Terms page; a notification; Explorer restarted (the icon
+  comes back).
+- Pairing from the Terms page; the Terms page saying `As you, in PowerShell, starting in C:\Users\…\Sleutel.`
+- An elevated start refused with the text; a command that starts a program, ended by Stop; a UAC prompt from a
+  command, answered at the PC; a click on Task Manager (run as administrator) refused as `elevated`; nothing typed
+  while a UAC prompt shows.
+- The question window answered with the mouse, and with Tab, the word and space, and not by Enter; at 100, 150 and 200
+  percent and with a larger text size, on a second monitor with another scale.
+- The frame on every monitor and not in a screenshot; the stop key during a batch; a move of the mouse during a batch
+  stopping it (take-over); a click at the edges of a second monitor left of or above the main one landing where the
+  screenshot shows.
+- `sleutel-client terms` in PowerShell and in cmd; **Unpair and remove…**, and the program folder gone after it.
 
 ## The command line
 
@@ -323,11 +377,15 @@ does, after the client's own window asked.
 
 ## Building
 
-`clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz` and `sleutel-sign`
-in `clients/dist`, the same bytes every time from the same commit (no cgo, `-trimpath`, `-buildvcs=false`, fixed
-`-ldflags`, archives with the commit's time). It needs Go 1.24 and nothing else. It stops when a release binary holds
-the test hook: `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
-`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read.
+`clients/build.sh` builds `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz`,
+`sleutel-client-windows-amd64.zip`, `sleutel-client-windows-arm64.zip` and `sleutel-sign` in `clients/dist`, the same
+bytes every time from the same commit (no cgo, `-trimpath`, `-buildvcs=false`, fixed `-ldflags`, archives with the
+commit's time). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else. For Windows it writes the program's
+resources (manifest, version information, icon) with the repository's own `tools/winres` into a copy of the source,
+and links a program of the Windows desktop (`-H windowsgui`). It stops when a release binary holds the test hook:
+`clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
+`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, and a Windows program without its
+manifest.
 
 The client's dependencies are pure Go, BSD licensed: `golang.org/x/sys`, `github.com/godbus/dbus/v5` (the Secret
 Service, notifications, the tray), `github.com/jezek/xgb` (the X server), `golang.org/x/image` with the Go Mono font
