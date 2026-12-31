@@ -9,12 +9,17 @@ package main
 import (
 	"os"
 	"testing"
+
+	"sleutel/client/internal/screen/testwin"
 )
 
 func TestOnAnX11SessionTheClientSeesTheScreenAndOnAWaylandDesktopItDoesNotThroughXWayland(t *testing.T) {
 	if os.Getenv("DISPLAY") == "" {
 		t.Fatal("the tests of the tag x11test run under xvfb-run, with DISPLAY set")
 	}
+	// An X server starts again when its last client leaves, as between the two desks below: one that meets it half
+	// done finds no X server. testwin keeps one connection to it open for the whole run.
+	testwin.Dial(t)
 	// No session bus of the person's: the desk finds no tray and no notifications here.
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
 	t.Setenv("XDG_RUNTIME_DIR", "")
