@@ -181,6 +181,15 @@ commands too. The question names each step it covers with that window's app, and
 window: another one there by its turn is `changed`, as is a step that asks then but did not when the question was asked,
 and a type or key step in the middle of which another window takes the keyboard (no key goes there; `text` is the app
 that has it now).
+
+A type or key step that comes after a click or a drag still ahead when the question is asked (the step that asks among
+them) is named for the window that click goes to, where its button is pressed, not for the one that has the keyboard
+before it: a desktop that gives the keyboard to the window clicked, as most do, sends its keys there. At the step's own
+turn the device still checks that that window has the keyboard, waiting at most 0.3 seconds for the window manager to
+give it, and refuses the step as `changed` when it does not (`text` is the app that has it); nothing is typed into a
+window the question did not name. A type or key step with no such click before it is named for the window that has the
+keyboard when the question is asked.
+
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, and `asking` without a step while its question is open; it stops it when an
 answer cancels it, after 60 seconds (`batch-time`, the question's time not counted), when it has not reached the server

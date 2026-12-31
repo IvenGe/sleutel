@@ -9,9 +9,12 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"image"
 	"image/color"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,5 +289,105 @@ func TestOnARealScreenXTESTInputOfAnotherProgramIsNoTakeOverAndTheRealKeyboardIs
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("stopped after %v", took)
+	}
+}
+
+// clickToFocus is the window manager of a click-to-focus desktop, as most are: the window the person (or Sleutel)
+// clicks gets the keyboard, and then, when then is not 0, another window takes it (a dialog that opens, say). It
+// keeps what each test window got: clicks, and the characters of the keys pressed in it.
+type clickToFocus struct {
+	mu   sync.Mutex
+	got  map[xproto.Window][]string
+	then xproto.Window
+}
+
+func desktopOf(t *testing.T, x *testwin.X, then xproto.Window) *clickToFocus {
+	d := &clickToFocus{got: map[xproto.Window][]string{}, then: then}
+	evs := x.Events()
+	go func() {
+		for ev := range evs {
+			b := ev.Bytes()
+			win := xproto.Window(binary.LittleEndian.Uint32(b[12:16]))
+			switch b[0] & 0x7f {
+			case xproto.ButtonPress:
+				xproto.SetInputFocus(x.C, xproto.InputFocusPointerRoot, win, xproto.TimeCurrentTime)
+				d.mu.Lock()
+				d.got[win] = append(d.got[win], "click")
+				then := d.then
+				d.mu.Unlock()
+				if then != 0 {
+					xproto.SetInputFocus(x.C, xproto.InputFocusPointerRoot, then, xproto.TimeCurrentTime)
+				}
+				x.Sync()
+			case xproto.KeyPress:
+				r, err := xproto.GetKeyboardMapping(x.C, xproto.Keycode(b[1]), 1).Reply()
+				if err != nil || len(r.Keysyms) == 0 {
+					continue
+				}
+				d.mu.Lock()
+				d.got[win] = append(d.got[win], string(rune(r.Keysyms[0])))
+				d.mu.Unlock()
+			}
+		}
+	}()
+	return d
+}
+
+func (d *clickToFocus) of(w xproto.Window) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.got[w])
+}
+
+// A click into one app and typing after it in one batch, on a click-to-focus desktop (P7 of the protocol check): the
+// question names the typing for the app clicked, and the text lands there; when another app takes the keyboard after
+// the click, the typing is refused as changed and nothing is typed anywhere.
+func TestOnARealScreenTypingAfterAClickIntoAnotherAppGoesToTheAppClicked(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		browserTakesIt bool // after the click the browser takes the keyboard again
+	}{{"the app clicked keeps the keyboard", false}, {"another app takes the keyboard after the click", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+			s := onX(t, w)
+			w.who.answer = once
+			x := testwin.Dial(t)
+			x.Backdrop(t, slate)
+			mail := x.Window(t, testwin.Spec{Rect: image.Rect(1300, 100, 1700, 350), Color: leaf, Instance: "mail", Class: "Mail", PID: 790})
+			browser := x.Window(t, testwin.Spec{Rect: image.Rect(1300, 450, 1700, 700), Color: brick, Instance: "browser", Class: "Browser", PID: 791})
+			x.Select(t, mail, xproto.EventMaskButtonPress|xproto.EventMaskKeyPress)
+			x.Select(t, browser, xproto.EventMaskButtonPress|xproto.EventMaskKeyPress)
+			x.Focus(t, browser) // the browser has the keyboard before the click
+			var then xproto.Window
+			if c.browserTakesIt {
+				then = browser
+			}
+			desk := desktopOf(t, x, then)
+
+			w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", map[string]any{"do": "left_click", "coordinate": pixel(s, 1500, 200)}, typeOf("hi"))})
+			r := w.srv.result(t, "j-aaaaaaaaaaaa")
+			if q := w.who.asked[0].Box.Text; !strings.HasSuffix(q, ", in Mail\n2. Type 2 characters into Mail: hi") {
+				t.Errorf("the question: %q", q)
+			}
+			time.Sleep(200 * time.Millisecond) // what the windows got
+			if !c.browserTakesIt {
+				if r.Status != "done" || len(r.Steps) != 2 {
+					t.Fatalf("%+v %+v", r, r.Steps)
+				}
+				if got := desk.of(mail); !slices.Equal(got, []string{"click", "h", "i"}) {
+					t.Errorf("Mail got %q", got)
+				}
+			} else {
+				if r.Status != "refused" || r.Reason != "changed" || len(r.Steps) != 2 || r.Steps[1].Text != "Browser" {
+					t.Fatalf("%+v %+v", r, r.Steps)
+				}
+				if got := desk.of(mail); !slices.Equal(got, []string{"click"}) {
+					t.Errorf("Mail got %q", got)
+				}
+			}
+			if got := desk.of(browser); len(got) != 0 {
+				t.Errorf("the browser got %q", got)
+			}
+		})
 	}
 }

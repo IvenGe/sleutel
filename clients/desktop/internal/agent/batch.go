@@ -323,6 +323,13 @@ func meet(f *facts, w screen.Window, ws, dark []screen.Window, p screen.Private)
 // factsOf reads what a step meets on the screen now. Pointer steps meet the window at their point (a click without a
 // coordinate, where the pointer is; a drag, both ends); keys meet the window that has the keyboard.
 func (a *Agent) factsOf(s step, shot fit.Shot, p screen.Private) (facts, error) {
+	return a.factsWith(s, shot, p, 0)
+}
+
+// factsWith is factsOf for a step the question names before the steps ahead of it are done: clicked, when not 0, is the
+// window a click or drag of the batch ahead of a key step goes to, whose keys the question names for that window (on a
+// desktop that gives the keyboard to the window clicked, that is where they go; at the step's turn the device checks it).
+func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint32) (facts, error) {
 	var f facts
 	if s.kind() != "" {
 		f.lock = a.lockState()
@@ -336,13 +343,15 @@ func (a *Agent) factsOf(s step, shot fit.Shot, p screen.Private) (facts, error) 
 	}
 	dark := p.Dark(ws)
 	if s.keyboard() {
-		fo, ok := a.Screen.Src.(screen.Focuser)
-		if !ok {
-			return f, errors.New("the client cannot tell which window has the keyboard here")
-		}
-		id, err := fo.Focus()
-		if err != nil {
-			return f, errors.New("the client cannot tell which window has the keyboard: " + err.Error())
+		id := clicked
+		if id == 0 {
+			fo, ok := a.Screen.Src.(screen.Focuser)
+			if !ok {
+				return f, errors.New("the client cannot tell which window has the keyboard here")
+			}
+			if id, err = fo.Focus(); err != nil {
+				return f, errors.New("the client cannot tell which window has the keyboard: " + err.Error())
+			}
 		}
 		w, found := screen.Find(ws, id)
 		if id != 0 && !found { // a window that opened just now is listed when the windows are read again
@@ -385,6 +394,36 @@ func (a *Agent) factsOf(s step, shot fit.Shot, p screen.Private) (facts, error) 
 		meet(&f, w, ws, dark, p)
 	}
 	return f, nil
+}
+
+// clickedOf is the window a click or a drag goes to (where its button is pressed; 0 for none, or another step): the one
+// a click-to-focus desktop gives the keyboard after it.
+func clickedOf(s step, f facts) uint32 {
+	if _, c := clicks[s.Do]; (c || s.Do == "left_click_drag") && len(f.wins) > 0 {
+		return f.wins[0]
+	}
+	return 0
+}
+
+// focusGrace is how long a key step that the question named for the window a click of the batch went to waits, at its
+// turn, for that window to have the keyboard: the window manager, another program, gives it a moment after the click.
+const focusGrace = 300 * time.Millisecond
+
+// keyboardTo reads the facts of a key step again until the window want has the keyboard, for focusGrace at most.
+func (a *Agent) keyboardTo(ctx context.Context, s step, shot fit.Shot, f facts, want uint32) facts {
+	for end := time.Now().Add(focusGrace); f.into() != want && time.Now().Before(end); {
+		select {
+		case <-ctx.Done():
+			return f
+		case <-time.After(10 * time.Millisecond):
+		}
+		now, err := a.factsOf(s, shot, a.privateNow())
+		if err != nil {
+			return f
+		}
+		f = now
+	}
+	return f
 }
 
 // decideStep decides one step of a batch now. bound is what the question named for it, when it named it: a step is
@@ -678,6 +717,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		answer   terms.Answer
 		question []int
 		bound    = map[int]facts{}
+		clicked  = map[int]bool{} // the key steps the question named for the window a click of the batch goes to
 		via      string
 		pictures int
 		framed   bool
@@ -743,6 +783,9 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		var b *facts
 		if bf, ok := bound[i]; ok {
 			b = &bf
+			if clicked[i] { // named for the window a click before it went to: the window manager gives it the keyboard
+				f = a.keyboardTo(bctx, s, shot, f, bf.into())
+			}
 		}
 		d := a.decideStep(j, s, f, b)
 		// For a while after the person took over, nothing asks and nothing uses the mouse and keyboard (§1.8).
@@ -760,15 +803,22 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			continue
 		case d.Result == terms.Asks:
 			// The one question: this step and every later one that asks, each with what it meets now.
+			// A key step after a click or drag of the batch is named for the window that click goes to.
 			fs := map[int]facts{i: f}
 			question = []int{i}
+			front := clickedOf(s, f)
+			byClick := map[int]bool{}
 			for k := i + 1; k < len(steps); k++ {
-				fk, err := a.factsOf(steps[k], shot, a.privateNow())
+				fk, err := a.factsWith(steps[k], shot, a.privateNow(), front)
 				if err != nil {
 					continue // it fails at its turn
 				}
+				if c := clickedOf(steps[k], fk); c != 0 {
+					front = c
+				}
 				if a.decideStep(j, steps[k], fk, nil).Result == terms.Asks {
 					question, fs[k] = append(question, k), fk
+					byClick[k] = front != 0 && steps[k].keyboard()
 				}
 			}
 			clk.hold(a.now())
@@ -798,7 +848,7 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				continue
 			}
 			for _, k := range question {
-				bound[k] = fs[k]
+				bound[k], clicked[k] = fs[k], byClick[k]
 			}
 			if ans == terms.Chat {
 				for _, kind := range kindsOf(steps, question) {

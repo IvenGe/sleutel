@@ -70,11 +70,14 @@ ask through XWayland. The desktop's own portals come in a later version.
   blanked app or into a window of the client's own is refused, typing into a terminal (xterm, GNOME Terminal, Konsole
   and the others of `protocol/terminals.json`) is refused while Run commands is Off and asked as a command while it is
   Ask every time (`⟵ typing into a terminal runs commands`), and a step whose window is no longer the one the question
-  named stops the batch (`changed`). A click goes where the X server sends it: through an overlay that takes no click
-  (a notification bubble, a dimmer) to the window below, which is then what decides the step. Typed text and keys go
-  only to the window that had the keyboard when the step was decided: before every key the client holds the X server,
-  looks where the keyboard is and lets go again, so a window that takes the keyboard in the middle (a terminal that
-  opens) gets no key, and the batch stops there as `changed`. A batch that only looks at the screen (a zoom) asks as
+  named stops the batch (`changed`). Typing or keys after a click of the same batch are named for the app the click
+  goes to (`1. Click at 1138, 152, in Mail`, `2. Type 2 characters into Mail: hi`), as a desktop that gives the
+  keyboard to the window clicked sends them there; when another window has the keyboard by their turn, they stop as
+  `changed` and nothing is typed. A click goes where the X server sends it: through an overlay that takes no click (a
+  notification bubble, a dimmer) to the window below, which is then what decides the step. Typed text and keys go only
+  to the window that had the keyboard when the step was decided: before every key the client holds the X server, looks
+  where the keyboard is and lets go again, so a window that takes the keyboard in the middle (a terminal that opens)
+  gets no key, and the batch stops there as `changed`. A batch that only looks at the screen (a zoom) asks as
   `Sleutel asks to see your screen` does; one that takes a screenshot among its clicks names the blanked apps too. A
   key action makes 100 presses at most, its keys pressed in turn included. The AI's coordinates are pixels of its last
   screenshot, mapped to the screen here, as large as the screen is now (a monitor plugged in or out counts at once).

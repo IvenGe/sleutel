@@ -39,6 +39,7 @@ type hands struct {
 	err     error
 	typeErr error
 	onType  func()
+	onClick func() // what happens on the screen when Sleutel clicks (a click-to-focus desktop moves the keyboard)
 	// typing, when set, is told when a type step begins, and the step then types until its context ends.
 	typing chan struct{}
 }
@@ -57,7 +58,14 @@ func (h *hands) Move(p image.Point) error {
 	return h.add(fmt.Sprintf("move %d,%d", p.X, p.Y))
 }
 func (h *hands) Click(b input.Button, times int, mods []uint32) error {
-	return h.add(fmt.Sprintf("click %d×%d%x", b, times, mods))
+	h.mu.Lock()
+	on := h.onClick
+	h.mu.Unlock()
+	err := h.add(fmt.Sprintf("click %d×%d%x", b, times, mods))
+	if on != nil {
+		on()
+	}
+	return err
 }
 func (h *hands) Drag(from, to image.Point, mods []uint32) error {
 	return h.add(fmt.Sprintf("drag %d,%d-%d,%d%x", from.X, from.Y, to.X, to.Y, mods))
@@ -577,5 +585,102 @@ func TestAKeyboardFocusOnAWindowTheClientDoesNotSeeFailsTheStep(t *testing.T) {
 	}
 	if slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "type") }) {
 		t.Errorf("did %q", h.seen())
+	}
+}
+
+// focusTo is a desk whose keyboard goes to a window, as a click-to-focus desktop gives it to the window clicked.
+func focusTo(d *desk, id uint32) func() {
+	return func() { d.mu.Lock(); d.focused = id; d.mu.Unlock() }
+}
+
+// typedInto are the windows the text and keys of a batch were meant for, and whether any was typed.
+func typedInto(h *hands) ([]uint32, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.into), slices.ContainsFunc(h.did, func(s string) bool { return strings.HasPrefix(s, "type") })
+}
+
+// A click into one app and typing after it in the same batch, on a desktop that gives the keyboard to the window
+// clicked: the question names the typing for the app clicked, not for the one that has the keyboard before the click,
+// and the text goes there when that app has the keyboard by the typing's turn.
+func TestTypingAfterAClickOfTheSameBatchIsNamedForTheAppClicked(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withHands(w)
+	d.focused = notes.ID // Notes has the keyboard before the click
+	h.onClick = focusTo(d, firefox.ID)
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(500, 400), typeOf("hi"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if q := w.who.asked[0]; q.Box.Text != "1. Click at 500, 400, in Firefox\n2. Type 2 characters into Firefox: hi" {
+		t.Errorf("the question: %q", q.Box.Text)
+	}
+	if r.Status != "done" || !slices.Equal(statuses(r), []string{"done", "done"}) {
+		t.Fatalf("%+v %v", r, statuses(r))
+	}
+	if into, typed := typedInto(h); !typed || !slices.Equal(into, []uint32{firefox.ID}) {
+		t.Errorf("typed %v into %v, want Firefox's window", typed, into)
+	}
+}
+
+// The same, but another app takes the keyboard after the click, before the typing's turn: the step is refused as
+// changed, naming the app in front, and nothing is typed into a window the person was not asked about.
+func TestTypingAfterAClickIsRefusedAsChangedWhenAnotherAppHasTheKeyboardByItsTurn(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withHands(w)
+	d.focused = notes.ID
+	h.onClick = focusTo(d, notes.ID) // Notes takes the keyboard back at once (or the desktop does not move it)
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(500, 400), typeOf("hi"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if q := w.who.asked[0]; q.Box.Text != "1. Click at 500, 400, in Firefox\n2. Type 2 characters into Firefox: hi" {
+		t.Errorf("the question: %q", q.Box.Text)
+	}
+	if r.Status != "refused" || r.Reason != "changed" || !slices.Equal(statuses(r), []string{"done", "refused:changed"}) || r.Steps[1].Text != "Notes" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	if into, typed := typedInto(h); typed || len(into) != 0 {
+		t.Errorf("typed %v into %v", typed, into)
+	}
+}
+
+// A click into a blanked app is refused as a blanked app is, and the typing after it is not named for the app that
+// had the keyboard before the click: the question names the key press only, and the batch ends at the click.
+func TestTypingAfterAClickIntoABlankedAppIsNotAskedForAnotherApp(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) {
+		f.Terms.Input = terms.Grant{Scope: terms.Ask}
+		f.Settings.Blanked = []string{"1Password"}
+	})
+	d, h := withHands(w)
+	d.focused = notes.ID
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", key("Return"), click(350*1456/1920, 250*819/1080), typeOf("hi"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if q := w.who.asked[0]; q.Box.Text != "1. Press Return in Notes" {
+		t.Errorf("the question: %q", q.Box.Text)
+	}
+	if !slices.Equal(statuses(r), []string{"done", "refused:blanked"}) || r.Steps[1].Text != "1Password" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	if _, typed := typedInto(h); typed || slices.ContainsFunc(h.seen(), func(s string) bool { return strings.HasPrefix(s, "click") }) {
+		t.Errorf("did %q", h.seen())
+	}
+}
+
+// Typing with no click before it in the batch is named for the window that has the keyboard, as before.
+func TestTypingWithNoClickBeforeItIsNamedForTheWindowThatHasTheKeyboard(t *testing.T) {
+	w := newWorld(t, func(f *terms.File) { f.Terms.Input = terms.Grant{Scope: terms.Ask} })
+	d, h := withHands(w)
+	d.focused = notes.ID
+	w.who.answer = once
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", key("ctrl+a"), typeOf("hi"), map[string]any{"do": "scroll", "scroll_direction": "down", "coordinate": []int{500, 400}})})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if q := w.who.asked[0]; q.Box.Text != "1. Press ctrl+a in Notes\n2. Type 2 characters into Notes: hi\n3. Scroll down at 500, 400, in Firefox" {
+		t.Errorf("the question: %q", q.Box.Text)
+	}
+	if r.Status != "done" {
+		t.Fatalf("%+v %+v", r, r.Steps)
+	}
+	if into, _ := typedInto(h); !slices.Equal(into, []uint32{notes.ID, notes.ID}) {
+		t.Errorf("the keys were meant for %v", into)
 	}
 }
