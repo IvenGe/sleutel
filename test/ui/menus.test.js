@@ -968,6 +968,56 @@ test('Esc in a menu of the + menu goes back to the menu before it, on the line t
   } finally { await closeAll(); }
 });
 
+// Two menus of the + menu open only after a wait: + › Project files (it first looks which files are only on this device)
+// and + › Create › Image model with an OpenAI key (it first asks OpenAI for the image models). Esc goes back one level in
+// them too, on the line that opened them, and the Back line of Project files keeps its focus. Seen failing before the
+// cure (review of part 4, person): after one Esc no menu was open and the focus was on the + button, in both.
+test('Esc in + › Project files and in + › Create › Image model goes back one level, on the line that opened them', async () => {
+  const at = () => page.evaluate(() => { const a = document.activeElement; return a.closest('.menu') ? 'menu: ' + a.querySelector('span').firstChild.textContent.trim() : a.id || a.tagName; });
+  const menus = () => page.locator('.menu').count();
+  const note = () => page.evaluate(() => { const n = document.querySelector('.menu .menu-note'); return n ? n.textContent : ''; });
+  const line = label => page.locator('.menu > button', { hasText: new RegExp('^' + label) }).first();
+  const had = await S(() => { const s = window.__sl.S; return { key: s.keys.openai, model: s.imageModel, models: s.imageModels }; });
+  await openRoses();
+  try {
+    await page.focus('#attach'); await page.keyboard.press('Enter'); await page.waitForSelector('.menu');
+    await line('Project files').focus(); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => [...document.querySelectorAll('.menu .menu-head')].some(h => h.textContent === 'Files in Garden'));
+    assert.equal(await at(), 'menu: Back', 'the files of Garden, on Back');
+    await page.keyboard.press('Escape');
+    assert.equal(await menus(), 1, 'one menu is open');
+    assert.deepEqual((await menuLines()).slice(0, 3), PLUS_TOP.slice(0, 3), 'the + menu');
+    assert.equal(await at(), 'menu: Project files', 'on the line that opened the files');
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menus(), await at()], [0, 'attach'], 'Esc in the + menu closes it');
+    // Its Back line keeps its focus: the first line of the + menu.
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await line('Project files').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.menu .menu-head')].some(h => h.textContent === 'Files in Garden'));
+    await line('Back').click(); await page.waitForSelector('.menu');
+    assert.equal(await at(), 'menu: Add files or photos', 'Back leads to the + menu, on its first line');
+    await closeAll();
+
+    // + › Create › Image model, with an OpenAI key (a made-up one: the call goes to the pretend OpenAI of the tests).
+    await S(() => { const s = window.__sl.S; s.keys.openai = 'sk-test-' + 'image-models-esc'; });
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await line('Create').click(); await page.waitForSelector('.menu');
+    await line('Image model').focus(); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => { const n = document.querySelector('.menu .menu-note'); return n && n.textContent === 'The best model is picked automatically when you add a key.'; });
+    await page.keyboard.press('Escape');
+    assert.equal(await menus(), 1, 'one menu is open');
+    assert.match(await note(), /^Previews show the page still\./, 'the Create menu');
+    assert.equal(await at(), 'menu: Image model', 'on the line that opened the image models');
+    await page.keyboard.press('Escape');
+    assert.equal(await at(), 'menu: Create', 'back in the + menu, on Create');
+    await page.keyboard.press('Escape');
+    assert.deepEqual([await menus(), await at()], [0, 'attach']);
+  } finally {
+    await closeAll();
+    await S(had => { const s = window.__sl.S; if (had.key) s.keys.openai = had.key; else delete s.keys.openai; s.imageModel = had.model; s.imageModels = had.models; if (had.model === undefined) delete s.imageModel; if (had.models === undefined) delete s.imageModels; window.__sl.saveSettings(); }, had);
+  }
+});
+
 // The lines under Commands are made from the / list itself, so that they cannot fall behind it.
 test('the note under + › Prompts names every command of the / list', async () => {
   const commands = (await slashList('/')).slice(7).map(x => x.replace(' — ', ' · '));

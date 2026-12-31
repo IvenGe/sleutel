@@ -12,6 +12,9 @@ export const lastAnchor = () => picked;
 // The line being picked, while it runs. A line that switches something draws its menu again, and that menu keeps this
 // line in focus, where it was, instead of opening on its first line.
 let picking = null;
+// A line whose menu opens only after a wait (it asks the server or a service first) takes the line being picked along
+// at its start and gives it to openMenu as opts.from, so that the menu it opens knows where it came from all the same.
+export const heldPick = () => picking;
 // The labels of the lines that led to a menu (its _path): a menu that a picked line opens has those of the line's menu
 // and that line's label; a menu that a line draws again in its place (a switch) keeps those of the menu before; a Back
 // line leads to the menu before, with one label less. A menu opened from anything else (its button, a key) has none.
@@ -115,7 +118,8 @@ function inSight(m, b) {
 // choice; 'first' opens it on its first line, scrolled to the top, whatever is switched on further down. returnTo: where
 // a picked line and Esc give the focus back to, when that is not the button: a menu opened with a key on another element.
 // back: what its Back line does (ui/plusmenu.js subMenu); Esc in a menu opened from a line of another menu then does it,
-// and the menu it leads to opens on the line that opened this one. A second Esc there closes as before.
+// and the menu it leads to opens on the line that opened this one. A second Esc there closes as before. from: the line
+// picked (heldPick) when the menu opens after a wait, by when that line is no longer being picked.
 export function openMenu(anchor, items, opts = {}) {
   if (menuEl && menuEl._anchor === anchor) { closeMenu(); return; }
   closeMenu();
@@ -144,8 +148,9 @@ export function openMenu(anchor, items, opts = {}) {
   place(m, anchor, opts.alignRight);
   menuEl = m;
   if (isButton(anchor)) { anchor.setAttribute('aria-haspopup', 'menu'); anchor.setAttribute('aria-expanded', 'true'); }
-  const again = picking && picking.anchor === anchor && kept[picking.at] && kept[picking.at].label === picking.label ? picking : null;
-  m._path = !picking ? [] : again ? picking.path : picking.back ? picking.path.slice(0, -1) : [...picking.path, picking.label];
+  const pk = picking || opts.from || null;
+  const again = pk && pk.anchor === anchor && kept[pk.at] && kept[pk.at].label === pk.label ? pk : null;
+  m._path = !pk ? [] : again ? pk.path : pk.back ? pk.path.slice(0, -1) : [...pk.path, pk.label];
   picking = null;
   if (again) { m.scrollTop = again.top; lines[again.at].focus({ preventScroll: true }); inSight(m, lines[again.at]); }
   else if (opts.focus === 'first') { if (lines[0]) lines[0].focus({ preventScroll: true }); m.scrollTop = 0; }
