@@ -56,6 +56,7 @@ func newCore(d *desk) *core {
 	c.a = &agent.Agent{Store: c.st, Log: &logbook.Book{Path: p.Log(), Days: 30}, Runner: c.runner, Asker: d.asker, Notify: d.notify, Server: noServer{}, Screen: d.shooter}
 	if d.display != nil && d.shooter != nil {
 		c.a.Frame = d.display.Frame()
+		c.a.Input = d.hands
 	}
 	c.runner.OnEscape = c.a.Escaped
 	c.a.Apply = func(s terms.Settings) {

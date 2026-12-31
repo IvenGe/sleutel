@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"sleutel/client/internal/fit"
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/proto"
 	"sleutel/client/internal/redact"
@@ -74,6 +75,10 @@ type Agent struct {
 	// Frame is the red frame that shows while Sleutel acts on the screen; FrameLinger how long it stays after.
 	Frame       Frame
 	FrameLinger time.Duration
+	// Input is the mouse and keyboard of this computer; nil where the client cannot use them (no X server).
+	Input input.Device
+	// The limits of a batch, 0 for BatchLimit, ServerLimit and StateEvery (batch.go); the tests make them shorter.
+	BatchLimit, ServerLimit, StateEvery time.Duration
 
 	mu      sync.Mutex
 	st      store.State
@@ -255,9 +260,12 @@ func (a *Agent) Report() any {
 	a.mu.Unlock()
 	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": false,
 		"shell": shell.Family(a.Runner.ShellPath()), "workdir": a.shownDir(), "can": []string{terms.Commands}}
-	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot (input comes later)
+	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
 		b := a.Screen.Src.Bounds()
 		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
+		if a.Input != nil {
+			rep["can"] = []string{terms.Commands, terms.Input, terms.Screen}
+		}
 	}
 	return rep
 }
@@ -395,6 +403,9 @@ func (a *Agent) stopEverything() int {
 		c()
 	}
 	a.frameOff()
+	if a.Input != nil { // every key and button Sleutel holds is let go
+		a.Input.Release()
+	}
 	a.Grants.EndAll()
 	return a.Runner.StopAll()
 }
@@ -630,7 +641,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		}
 		return
 	case "batch":
-		a.refuse(ctx, j, "no-input")
+		a.batch(ctx, j)
 		return
 	case "files":
 		a.refuse(ctx, j, "off")
@@ -827,9 +838,10 @@ func (a *Agent) activity() terms.Activity {
 	return act
 }
 
-// Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server).
+// Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server),
+// the mouse and keyboard where it can also tell which window is where.
 func (a *Agent) Can(kind string) bool {
-	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil)
+	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
 }
 
 // Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
@@ -994,7 +1006,7 @@ func (a *Agent) statusFor(j *proto.Job, asking bool) string {
 	switch {
 	case asking:
 		return "Sleutel client: asking you about the chat " + chat + "."
-	case j.Act.Do == "screenshot":
+	case j.Act.Do == "screenshot" || j.Act.Do == "batch":
 		return "Sleutel client: using the screen for the chat " + chat + ". Press Ctrl+Alt+Shift+Esc to stop."
 	}
 	return "Sleutel client: running a command for the chat " + chat + "."

@@ -97,10 +97,14 @@ function cli(...args) {
 function answer(...as) { for (const a of as) fs.writeFileSync(path.join(W.hook, 'answer-' + String(++answers).padStart(4, '0')), a + '\n'); }
 function asked() { try { return fs.readFileSync(path.join(W.hook, 'asked.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } }
 
-// A test window of one colour, drawn on the X server by the test as any program draws one.
-async function windowOf(x, y, w, h, rgb, instance, cls) {
-  const child = spawn(W.xtest, ['window', x, y, w, h, rgb, instance, cls].map(String), { env: { DISPLAY: W.x.display, XAUTHORITY: W.x.xauth }, stdio: ['ignore', 'pipe', 'ignore'] });
+// A test window of one colour, drawn on the X server by the test as any program draws one. With listen it takes the
+// keyboard and keeps what it gets, as an app reads it: child.got, lines "click <x> <y> <button>" and "key <keysym>".
+async function windowOf(x, y, w, h, rgb, instance, cls, listen) {
+  const child = spawn(W.xtest, ['window', x, y, w, h, rgb, instance, cls, ...(listen ? ['listen'] : [])].map(String), { env: { DISPLAY: W.x.display, XAUTHORITY: W.x.xauth }, stdio: ['ignore', 'pipe', 'ignore'] });
   children.push(child);
+  child.got = [];
+  let buf = '';
+  child.stdout.on('data', d => { buf += d; const lines = buf.split('\n'); buf = lines.pop(); child.got.push(...lines.filter(l => l && l !== 'shown')); });
   await new Promise((resolve, reject) => { child.stdout.on('data', d => String(d).includes('shown') && resolve()); child.on('exit', c => reject(new Error('xtest window ended: ' + c))); });
   return child;
 }
@@ -117,9 +121,10 @@ async function setTerms(f) {
   await until(() => fs.existsSync(done), 'the terms to be set');
 }
 
-// A screenshot as the page asks for one (web/app/paired/actions.js jobOf: a screenshot alone is the protocol's own job).
-async function screenshot(job = { do: 'screenshot' }) {
-  const r = await call(W.app, 'POST', '/api/paired/act', { device: W.dev, chat: { id: 'chat-1', title: 'Plan the trip' }, from: 'model', to: 'Anthropic', tainted: [], job });
+// A screenshot as the page asks for one (web/app/paired/actions.js jobOf: a screenshot alone is the protocol's own job);
+// any other job of the screen as well.
+async function screenshot(job = { do: 'screenshot' }, chat = { id: 'chat-1', title: 'Plan the trip' }) {
+  const r = await call(W.app, 'POST', '/api/paired/act', { device: W.dev, chat, from: 'model', to: 'Anthropic', tainted: [], job });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   let { done, state, job: id } = r.json;
   while (!done) { const w = await call(W.app, 'POST', '/api/paired/wait', { job: id, state }); done = w.json.done; state = w.json.state || state; }
@@ -173,7 +178,7 @@ const t = (name, fn) => test(name, { skip: can || false, timeout: 180000 }, fn);
 
 t('the device says it can see its screen, and how large it is', async () => {
   const d = await until(async () => ((await call(W.app, 'GET', '/api/paired')).json.devices || []).find(x => x.id === W.dev && x.report && x.report.screen), 'the report');
-  assert.deepEqual(d.report.can, ['commands', 'screen']);
+  assert.deepEqual(d.report.can, ['commands', 'input', 'screen']);
   assert.deepEqual(d.report.screen, [1920, 1080]);
 });
 
@@ -233,4 +238,48 @@ t('allowed for the chat: the next screenshot of that chat comes without a questi
   assert.deepEqual([done.image.type, done.image.w, done.image.h], ['image/jpeg', 800, 450]);
   assert.equal(Buffer.from(done.image.data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff', 'a JPEG');
   assert.equal(asked().length, before, 'no second question');
+});
+
+// A point of the screen as a pixel of the screenshot the model saw (1456×819 of 1920×1080).
+const px = (x, y) => [Math.round(x * 1456 / 1920), Math.round(y * 819 / 1080)];
+
+// A chat of its own: the screen of chat-1 is allowed for that chat by now, which would leave the screenshot out of the
+// question.
+const other = { id: 'chat-2', title: 'Plan the trip' };
+
+t('a batch with one question: a click and typing land in the app, a screenshot comes back, and 1Password is refused', async () => {
+  const editor = await windowOf(600, 650, 400, 200, '20a040', 'editor', 'Editor', true);
+  await setTerms(termsOf({ input: { scope: 'ask' }, screen: { scope: 'ask' } }, { blanked: ['1Password'] }));
+  const before = asked().length;
+  answer('once');
+  const done = await screenshot({ do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: px(800, 750) }, { do: 'type', text: 'hi' }, { do: 'key', text: 'Return' }, { do: 'screenshot' }] }, other);
+  assert.equal(done.status, 'done', JSON.stringify({ ...done, steps: (done.steps || []).map(s => ({ ...s, image: s.image && '…' })) }));
+  assert.equal(done.decision, 'once');
+  assert.deepEqual(done.steps.map(s => s.status), ['done', 'done', 'done', 'done']);
+  const shot = done.steps[3].image;
+  assert.deepEqual([shot.type, shot.w, shot.h], ['image/png', 1456, 819]);
+  const png = readPNG(Buffer.from(shot.data, 'base64'));
+  const at = (x, y) => png.at(Math.floor(x * 1456 / 1920), Math.floor(y * 819 / 1080));
+  assert.ok(at(1150, 600).every(v => v <= 4), '1Password is black in the screenshot of the batch: ' + at(1150, 600));
+  await until(() => editor.got.length >= 4, 'the editor to get the click and the keys', 5000);
+  const [click, ...keys] = editor.got;
+  const [, cx, cy, button] = click.split(' ').map(Number);
+  assert.ok(Math.abs(cx - 800) <= 2 && Math.abs(cy - 750) <= 2 && button === 1, 'the click at the mapped point: ' + click);
+  assert.deepEqual(keys, ['key 68', 'key 69', 'key ff0d'], 'h, i and Return reached the editor');
+  const q = asked().slice(before);
+  assert.equal(q.length, 1, 'one question for the batch');
+  assert.equal(q[0].title, 'Sleutel asks to use the mouse and keyboard');
+  assert.deepEqual(q[0].lines, ['For the chat “Plan the trip”:']);
+  assert.equal(q[0].box, `1. Click at ${px(800, 750).join(', ')}, in Editor\n2. Type 2 characters into Editor: hi\n3. Press Return in Editor\n4. Take a screenshot`);
+  assert.deepEqual(q[0].buttons, ['Allow these 4', 'Allow this chat for 15 minutes', "Don't allow"]);
+  assert.match(cli('log').out, /Plan the trip   Mouse and keyboard   Click at \d+, \d+ in Editor; type 2 characters into Editor; press Return in Editor; take a screenshot · typed: hi   Asked: allowed once   Done: 4 of 4 actions/);
+
+  // A click on 1Password, which the terms blank: refused before anything is asked or done.
+  const n = asked().length, got = editor.got.length;
+  const no = await screenshot({ do: 'batch', space: [1456, 819], steps: [{ do: 'left_click', coordinate: px(1150, 600) }] }, other);
+  assert.equal(no.status, 'refused', JSON.stringify(no));
+  assert.equal(no.reason, 'blanked');
+  assert.deepEqual(no.steps, [{ status: 'refused', reason: 'blanked', text: '1Password' }]);
+  assert.equal(asked().length, n, 'nothing asked');
+  assert.equal(editor.got.length, got);
 });

@@ -33,6 +33,7 @@ type desk struct {
 	fail    error
 	did     []string
 	windows []screen.Window
+	focused uint32 // the window that has the keyboard (batch_test.go)
 }
 
 var (

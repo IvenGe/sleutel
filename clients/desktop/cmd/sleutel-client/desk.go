@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"time"
 
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui"
@@ -27,6 +28,7 @@ type desk struct {
 	tray    func(menu func() []tray.Item, activate func()) (*tray.Tray, error)
 	display *x11.Display
 	shooter *screen.Shooter // screenshots, where the client sees the screen (an X server)
+	hands   input.Device    // the mouse and keyboard, where it can use them (XTEST)
 	windows string          // which of the client's windows ask: own, zenity, terminal or none
 	x11     bool
 	close   func()
@@ -63,6 +65,11 @@ func realDesk(interactive bool) *desk {
 		if src, err := screen.OpenX11(); err == nil {
 			d.shooter = &screen.Shooter{Src: src, Hide: disp.Frame().Hidden}
 			d.close = func() { src.Close(); disp.Close() }
+			// The mouse and keyboard, on a connection of their own; only where the client also sees where windows are.
+			if in, err := input.OpenX11(); err == nil {
+				d.hands = in
+				d.close = func() { in.Close(); src.Close(); disp.Close() }
+			}
 		}
 	case os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") != "" && fallback.HasZenity():
 		d.asker, d.windows = fallback.Zenity{}, "zenity"

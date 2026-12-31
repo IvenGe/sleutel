@@ -163,6 +163,28 @@ The answer is `{ status: 'done', decision, image: { type, data, w, h } }`, `w` a
 model's next coordinates in that chat are pixels of it, which the device maps back to its screen
 (x_screen = round(x × screenW / w) + originX).
 
+**A batch** (`{ "do": "batch", "space": [1456, 819], "steps": [ { "do": "left_click", "coordinate": [412, 300] }, … ] }`)
+holds 1 to 100 steps, each an action of the computer toolset with its inputs: `screenshot`, `zoom` (`region`),
+`cursor_position`, `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` (`coordinate?`, `text?` the
+keys held), `left_click_drag` (`start_coordinate`, `coordinate`), `mouse_move`, `scroll` (`scroll_direction`,
+`scroll_amount` 1 to 20, `coordinate?`), `type` (`text`, at most 2,000 characters), `key` (`text`, keys joined with `+`,
+`repeat` 1 to 100) and `wait` (`duration`, at most 10 seconds). A batch with a step the device does not take is refused
+whole before anything is asked or done (`bad-job` with `words`, `too-many-keys` for a key repeated more than 100 times).
+Coordinates are pixels of `space`, the last screenshot the model saw (else the chat's last one on the device), mapped to
+the screen as for a screenshot; a point outside it fails that step. The screenshot, zoom and cursor steps are decided as
+See the screen, `wait` needs nothing, the others as Use the mouse and keyboard, each at its own turn with what is on the
+screen then (§ Batches): the window at the point (both ends of a drag) or the one with the keyboard; one of a blanked
+app or of its process is `blanked`, one of the client's own `own`, a terminal (`terminals.json`) is decided as Run
+commands too. The question names each step it covers with that window's app, and each such step is bound to that very
+window: another one there by its turn is `changed`, as is a step that asks then but did not when the question was asked.
+A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
+0) every 10 seconds while the batch runs, stops it when an answer cancels it, after 60 seconds (`batch-time`, the question's
+time not counted) and when it has not reached the server for 30 seconds (`server-lost`), and lets go of every key and
+button it holds. The answer is `{ status, decision, reason?, words?, steps }`: the steps up to the one that ended the
+batch (`{ status, reason?, text?, words?, image? }`; `text` the app a refused step met, or `x, y` for `cursor_position`),
+the status and reason of that one (else `done`), and `decision` unless that one was not allowed, not answered, stopped
+or failed.
+
 **A result**: `status` is `done`, `denied`, `timeout`, `refused`, `failed` or `stopped`; `decision` is `once`, `chat`,
 `standing` or null; `reason` (when refused or stopped) one of `off`, `paused`, `cloned`, `locked`, `secure-desktop`,
 `elevated`, `blanked`, `own`, `terminal`, `not-in-apps`, `changed`, `takeover`, `batch-time`, `server-lost`,

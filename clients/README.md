@@ -52,6 +52,20 @@ do it yet.
   Ctrl+Alt+Shift+Esc stops it` in the top right corner, and stays a moment after. Allow without asking is not offered
   for the screen in this version: the client cannot yet tell whether the screen is locked. The client takes the picture
   from the X server itself; it starts no program for it.
+- **Using the mouse and keyboard** is its own kind too, Use the mouse and keyboard, Off until you turn it on, and only
+  Off or Ask every time for now. The AI's clicks, typing and keys of one turn come as one batch, and the client's own
+  window asks once for all of them that need asking: `Sleutel asks to use the mouse and keyboard`, for which chat, and
+  each step with the app it goes to (`1. Click at 412, 300, in Firefox`, `2. Type 11 characters into Firefox: hello
+  world`, typed text in full), then `Sleutel stops if another app is there by then.` with **Allow these 4**, **Allow
+  this chat for 15 minutes** and **Don't allow**. Each step is decided again at its turn: a click or typing into a
+  blanked app or into a window of the client's own is refused, typing into a terminal (xterm, GNOME Terminal, Konsole
+  and the others of `protocol/terminals.json`) is refused while Run commands is Off and asked as a command while it is
+  Ask every time (`⟵ typing into a terminal runs commands`), and a step whose window is no longer the one the question
+  named stops the batch (`changed`). The AI's coordinates are pixels of its last screenshot, mapped to the screen here.
+  A batch runs 60 seconds at most, not counting the time you take to answer, and stops when the client has not reached
+  the server for 30 seconds. The client sends the events through XTEST, as any program can on X11; a character the
+  keyboard map lacks is put on a free key for the moment and taken off again. The log says `Click at 412, 300 in
+  Firefox; type 11 characters into Firefox · typed: hello world` (the typed text left out when you choose that).
 - **The first start** shows what the client is for, before anything else: **Go on** or **Quit**.
 - **The Terms page** opens in your browser (`sleutel-client` opens it at its first start; a second start, or the tray
   menu, opens it again). It is served by the client on `127.0.0.1` only; the address it opens works once, and the browser gets it from a
@@ -219,14 +233,16 @@ server with `xvfb-run`, and skip without one); `cd clients/sign && go test ./...
 test hook (`go build -tags sleutel_testhooks`, which answers the client's questions from files of the test and can set
 its terms; never released), as an unprivileged user (uid 65534, with `setpriv`), under `xvfb-run`, against the API
 started from `api/`. It needs root for that, `setpriv`, `xvfb-run` and `git`, and skips without them.
-`test/client/linux-screen.test.js` does the same for screenshots, on an X server of 1920×1080 with test windows of its
-own (`tools/xtest window`).
+`test/client/linux-screen.test.js` does the same for screenshots and a batch of the mouse and keyboard, on an X server
+of 1920×1080 with test windows of its own (`tools/xtest window`, which with `listen` prints the clicks and keys it gets).
 
 The tests of the screen against a real X server have the build tag `x11test` and run under xvfb-run: `xvfb-run -a -s
 '-screen 0 1920x1080x24' go test -tags x11test ./...`. They draw their own test windows through xgb
 (`internal/screen/testwin`); those that draw over the whole screen start an X server of their own (Xvfb, also at 16
 and 30 bits a pixel), so that they never cover the windows of another package's tests on the X server of xvfb-run.
-A plain `go test ./...` leaves them out.
+The mouse and keyboard are tested the same way (`internal/input`, and the batch in `internal/agent` with a blanked app,
+the client's own question window, a window of class xterm and a window that takes the point or the focus after the
+question). A plain `go test ./...` leaves them out.
 
 ## Making a release (the owner)
 

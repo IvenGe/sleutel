@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,10 @@ func TestMain(m *testing.M) {
 	if err := shell.Init(); err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	stop := ownX() // the tests of the tag x11test get an X server of their own (x11_main_test.go)
+	code := m.Run()
+	stop()
+	os.Exit(code)
 }
 
 // A pretend server: what the agent posts.
@@ -32,8 +36,10 @@ type posts struct {
 	mu      sync.Mutex
 	results []proto.Result
 	states  []string
+	stepped []string // job:step of the states a batch posts while it runs
 	byes    int
 	byeErr  error
+	fail    error // the states do not reach the server (batch_test.go)
 }
 
 func (p *posts) Post(_ context.Context, r proto.Result) ([]string, error) {
@@ -44,10 +50,24 @@ func (p *posts) Post(_ context.Context, r proto.Result) ([]string, error) {
 }
 func (p *posts) State(_ context.Context, job, state string) ([]string, error) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail != nil {
+		return nil, p.fail
+	}
 	p.states = append(p.states, job+":"+state)
-	p.mu.Unlock()
 	return nil, nil
 }
+func (p *posts) Step(_ context.Context, job string, step int) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail != nil {
+		return nil, p.fail
+	}
+	p.stepped = append(p.stepped, fmt.Sprintf("%s:%d", job, step))
+	return nil, nil
+}
+func (p *posts) steps() []string           { p.mu.Lock(); defer p.mu.Unlock(); return slices.Clone(p.stepped) }
+func (p *posts) setFail(err error)         { p.mu.Lock(); p.fail = err; p.mu.Unlock() }
 func (p *posts) Bye(context.Context) error { p.mu.Lock(); p.byes++; p.mu.Unlock(); return p.byeErr }
 
 func (p *posts) result(t *testing.T, job string) proto.Result {

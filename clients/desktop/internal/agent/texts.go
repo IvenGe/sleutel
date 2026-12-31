@@ -60,6 +60,19 @@ var reasonWords = map[string]string{
 	"expired":   "the job came too late",
 }
 
+// batchWords say in the log why a step of a batch was not done.
+var batchWords = map[string]string{
+	"changed":     "another app was there than the question named",
+	"own":         "that is a window of the Sleutel client",
+	"blanked":     "that app is blanked",
+	"terminal":    "that is a terminal, and running commands is off",
+	"batch-time":  "it ran longer than 60 seconds",
+	"server-lost": "Sleutel's server could not be reached for 30 seconds",
+	"takeover":    "you took over the mouse or keyboard",
+	"locked":      "the screen is locked",
+	"not-in-apps": "that app is not among the allowed ones",
+}
+
 // EscapedText is said when a program that a command started ended that command's sentinel (§2.8).
 const EscapedText = "A program that a Sleutel command started stopped the client from following that command, so the client paused: what the command started may run where the client cannot see it. Resume it if that was you."
 
