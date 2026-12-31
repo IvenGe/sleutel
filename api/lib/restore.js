@@ -17,7 +17,8 @@
 // the kept files are moved back in (a person whose folder the copy lacks gets a folder with only those), and .restore
 // goes. A failure on the way puts back what was there. .restore/plan.json says how far a run came, for undo: once the copy
 // is in, it says 'done' before anything is taken away, and .restore/before goes ahead of the plan, so that a kill during
-// that last clean-up never leaves a part of what was there before without a plan that says the restore had finished.
+// that last clean-up never leaves a part of what was there before without a plan that says the restore had finished. A
+// putting back says 'moving' once the copy's part is gone, so that undo after one that stopped only moves back the rest.
 // What it says is in counts: never an address, and never a path under users/.
 const fs = require('fs');
 const path = require('path');
@@ -145,12 +146,16 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
     for (const f of KEPT_FILES) if (await kind(path.join(to, f)) && !(await kind(path.join(from, f)))) await fsp.rename(path.join(to, f), path.join(from, f));
   }
   // Puts back what the data folder held before the run of plan, from what the run left: by the stage the plan says. Up
-  // to 'moving' nothing of the copy is in yet, so nothing is removed: what was moved aside only comes back.
+  // to 'moving' nothing of the copy is in yet, so nothing is removed: what was moved aside only comes back. Once the
+  // copy's part is taken away, and before anything is moved back, the plan says 'moving' again: so a rollback stopped
+  // after that (a kill, or a disk that refuses its fsync or its clean-up), which undo runs again, only moves back what is
+  // still aside, and never takes away what it already put back.
   async function putBack(plan) {
     const copying = plan.stage === 'copying' || plan.stage === 'keeping';
     if (plan.one) {
       const mine = path.join(users, plan.person), old = path.join(before, plan.person);
       if (copying && await kind(mine)) { await keptBack(mine, old); await fsp.rm(mine, { recursive: true, force: true }); }
+      if (copying) savePlan({ ...plan, stage: 'moving' });
       if (await kind(old)) { await fsp.mkdir(users, { recursive: true, mode: 0o700 }); await fsp.rename(old, mine); }
       if (await kind(users)) await syncFolder(users);
     } else if (await kind(before) === 'dir') {
@@ -158,6 +163,7 @@ function createRestore({ dataDir, backupDir, fsp = fs.promises, files, now = Dat
         for (const name of KEPT_FOLDERS) if (await kind(path.join(dataDir, name)) && !(await kind(path.join(before, name)))) await fsp.rename(path.join(dataDir, name), path.join(before, name));
         if (await kind(users) === 'dir') for (const name of await names(users)) await keptBack(path.join(users, name), path.join(before, 'users', name));
         for (const name of await names(dataDir)) if (name !== WORK) await fsp.rm(path.join(dataDir, name), { recursive: true, force: true });
+        savePlan({ ...plan, stage: 'moving' });
       }
       for (const name of await names(before)) await fsp.rename(path.join(before, name), path.join(dataDir, name));
     }

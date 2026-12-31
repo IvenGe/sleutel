@@ -247,6 +247,59 @@ test('a kill or a failure while it takes away what it left at its end keeps the 
   }
 });
 
+// A failure while copying is rolled back, and that rollback is stopped in its turn once it has put back what the data
+// folder held (or a part of it): the disk refuses (EIO) or the run is killed at the fsync of users/, at the rename of the
+// last entry moved back, or at the rm of .restore/before or of .restore. Then undo, which runs the rollback again, only
+// moves back what is still aside: what was put back stays as it was, and a restore runs again after it.
+// Seen failing before the cure (recheck-1 of part 4, rollback-twice.js): the plan still said 'copying', so undo took what
+// had just been put back for a part of the copy and removed it, saying it was back: one person lost their whole folder,
+// and for everyone a stopped rm of .restore/before lost users/, and a stopped rename the entries moved back before it.
+test('a rollback stopped after it put back what was there leaves it as it was when undo runs it again', async t => {
+  for (const how of ['EIO', 'kill']) for (const person of [undefined, folderOf(ANN)]) {
+    const points = person ? [['open', 'users'], ['rm', '.restore/before'], ['rm', '.restore']]
+      : [['rename', '.restore/before/users'], ['rm', '.restore/before'], ['rm', '.restore']];
+    for (const [fn, at] of points) await t.test(`${how} at ${fn} ${at}, ${person ? 'one person' : 'everyone'}`, async st => {
+      const w = world(st), what = st.name;
+      w.person(ANN); w.person(BOB);
+      for (let i = 0; i < 5; i++) { w.chat(ANN, 'chat-' + i, 'Night ' + i); w.chat(BOB, 'chat-' + i, 'Night ' + i); }
+      w.spend(w.ledger(), ANN, 2);
+      w.files.writeJsonDurable(path.join(w.data, 'paired', 'index.json'), { 'pd-laptop': { dir: folderOf(ANN) } });
+      await w.nightly();
+      for (let i = 0; i < 5; i++) { w.chat(ANN, 'chat-' + i, 'Afternoon ' + i); w.chat(BOB, 'chat-' + i, 'Afternoon ' + i); }
+      w.files.writeJson(path.join(w.data, 'shares', 'link-of-the-afternoon.json'), { at: LATER });
+      // An entry at the top of the data folder that is none of the kept folders, and is moved back ahead of users/.
+      w.files.writeJson(path.join(w.data, 'notes.json'), { at: LATER });
+      const was = tree(w.data);
+      // The disk refuses the fourth file the copy puts back; then the first call of fn on at in the rollback fails as
+      // well, or never comes back.
+      let copies = 0, failed = false, hit = false;
+      const target = path.join(w.data, at);
+      const fsp = { ...fs.promises,
+        copyFile: async (...a) => { if (++copies === 4) { failed = true; throw Object.assign(new Error('i/o error on ' + a[1]), { code: 'EIO' }); } return fs.promises.copyFile(...a); },
+        [fn]: async (p, ...a) => {
+          if (!failed || hit || p !== target) return fs.promises[fn](p, ...a);
+          hit = true;
+          if (how === 'kill') return new Promise(() => {});
+          throw Object.assign(new Error('i/o error on ' + p), { code: 'EIO' });
+        } };
+      const run = w.restore({ fsp }).restore({ day: DAY, person });
+      if (how === 'kill') { void run.catch(() => {}); for (let i = 0; i < 400 && !hit; i++) await new Promise(res => setTimeout(res, 5)); }
+      else {
+        await assert.rejects(run, e => {
+          assert.match(e.said, /^Putting the copy back stopped \(EIO\), and what the data folder held could not all be put back \(EIO\)\. A restore that did not finish left /, what);
+          return true;
+        });
+      }
+      assert.equal(hit, true, `${what}: the rollback came there`);
+      const r = w.restore();
+      assert.deepEqual(await r.undo(), { said: `What the data folder held before the restore of the nightly copy of 2026-12-30 is back${person ? ' for that person' : ''}.` }, what);
+      assert.deepEqual(tree(w.data), was, `${what}: the data folder as it was`);
+      assert.match((await r.restore({ day: DAY, person })).said, /^Put back the nightly copy of 2026-12-30 /, `${what}: a restore runs again`);
+      assert.equal(w.chatText(ANN, 'chat-3'), 'Night 3', what);
+    });
+  }
+});
+
 test('it refuses root, a day that is no whole copy, a person who is not in the copy, a hex that is a path, too little room and an unfinished run, each with its words', async t => {
   const w = world(t);
   w.person(ANN);
