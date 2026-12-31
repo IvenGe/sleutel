@@ -97,6 +97,7 @@ func TestTheWindowThatHasTheKeyboardIsTheTestWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := mactest.Open(t, image.Rect(260, 260, 560, 460), 0.9, 0.9, 0.9, "A window with the keyboard")
+	w.NeedKeyboard(t)
 	id, err := src.Focus()
 	if err != nil || id != w.ID {
 		t.Fatalf("focus %d %v, want %d", id, err, w.ID)

@@ -32,6 +32,7 @@ func TestCGEventPostClicksAndTypesIntoATestWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := mactest.Open(t, image.Rect(300, 300, 700, 520), 1, 1, 1, "A window to type into")
+	w.NeedKeyboard(t)
 	ds, _ := screen.MacDisplays()
 	s := screen.MacScale(ds)
 	at := w.Middle().Mul(s)

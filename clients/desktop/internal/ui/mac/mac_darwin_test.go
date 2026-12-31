@@ -125,6 +125,7 @@ func TestTheStopKeyStopsWhenPressed(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := mactest.Open(t, image.Rect(320, 320, 620, 520), 1, 1, 1, "A window for the stop key")
+	w.NeedKeyboard(t)
 	keys, err := input.Keys("ctrl+alt+shift+Escape")
 	if err != nil {
 		t.Fatal(err)

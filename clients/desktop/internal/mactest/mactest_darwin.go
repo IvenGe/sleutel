@@ -46,7 +46,12 @@ var (
 	selActivate              = objc.RegisterName("activateIgnoringOtherApps:")
 	selSetRichText           = objc.RegisterName("setRichText:")
 	selSetDrawsBackground    = objc.RegisterName("setDrawsBackground:")
+	selIsKeyWindow           = objc.RegisterName("isKeyWindow")
 )
+
+// nsTitled is NSWindowStyleMaskTitled: only a window with a title bar (or a resize bar) can become the key window
+// (NSWindow.canBecomeKeyWindow), and only the key window gets the keyboard.
+const nsTitled = 1
 
 type nsRect struct{ X, Y, W, H float64 }
 
@@ -58,8 +63,9 @@ type Window struct {
 	text   objc.ID
 }
 
-// Open makes a titled window of a colour at a rectangle of Quartz's points on the main display, in front, with the
-// keyboard; it closes when the test ends.
+// Open makes a titled window of a colour whose content is a rectangle of Quartz's points on the main display (its title
+// bar above it), in front, with the keyboard where the runner lets the test binary be the active app; it closes when
+// the test ends.
 func Open(t *testing.T, at image.Rectangle, r, g, b float64, title string) *Window {
 	t.Helper()
 	if !mac.Running() {
@@ -78,10 +84,10 @@ func Open(t *testing.T, at image.Rectangle, r, g, b float64, title string) *Wind
 	w := &Window{Bounds: at}
 	mac.Sync(func() {
 		c := mac.Cocoa(at, main)
-		w.win = objc.ID(objc.GetClass("NSWindow")).Send(selAlloc).Send(selInitWindow, nsRect{c[0], c[1], c[2], c[3]}, uint(0), uint(2), false)
+		w.win = objc.ID(objc.GetClass("NSWindow")).Send(selAlloc).Send(selInitWindow, nsRect{c[0], c[1], c[2], c[3]}, uint(nsTitled), uint(2), false)
 		w.win.Send(selSetReleasedWhenClosed, false)
 		w.win.Send(selSetTitle, objc.ID(objc.GetClass("NSString")).Send(selStringWithUTF8, title))
-		w.win.Send(selSetLevel, 3) // floating: over the runner's other windows
+		w.win.Send(selSetLevel, 3) // floating: over the runner's other windows; MacFocus finds it by its frame
 		w.win.Send(selSetBackgroundColor, objc.ID(objc.GetClass("NSColor")).Send(selColorWithSRGB, r, g, b, 1.0))
 		w.text = objc.ID(objc.GetClass("NSTextView")).Send(selAlloc).Send(selInitFrame, nsRect{0, 0, c[2], c[3]})
 		w.text.Send(selSetRichText, false)
@@ -96,6 +102,17 @@ func Open(t *testing.T, at image.Rectangle, r, g, b float64, title string) *Wind
 	time.Sleep(300 * time.Millisecond) // the window server draws it
 	t.Cleanup(func() { mac.Sync(func() { w.win.Send(selClose) }) })
 	return w
+}
+
+// NeedKeyboard skips a test whose window did not become the key window: the runner did not let the test binary be the
+// active app, so neither typing nor the stop key nor the focus can be shown with it there.
+func (w *Window) NeedKeyboard(t *testing.T) {
+	t.Helper()
+	var key bool
+	mac.Sync(func() { key = objc.Send[bool](w.win, selIsKeyWindow) })
+	if !key {
+		t.Skip("the test window did not become the key window: this runner does not let the test binary be the active app")
+	}
 }
 
 // Text is what was typed into the window's text view.
