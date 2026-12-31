@@ -340,6 +340,9 @@ test('the icon of Download as Markdown is level with the other lines', async () 
 const NGINX_502 = '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
 const apiOfPage = url => url.pathname.startsWith('/api/');
 const syncLines = u => u.sl(() => ({ sync: document.getElementById('syncState').textContent, user: document.getElementById('userState').textContent }));
+// The words under the name in the sidebar as they are drawn: all of them in sight (on two lines when they need it, never
+// cut off with an ellipsis), and in the title of the line for a pointer that rests on it.
+const userLine = u => u.page.evaluate(() => { const s = document.getElementById('userState'); return { cut: s.scrollWidth > s.clientWidth + 1, wide: s.clientWidth > 0, title: s.title === s.textContent }; });
 test('a Sleutel server that fails (a 500, a 502 page of nginx, a 503) is named on the sync line and under the name, never Offline', async () => {
   const id = await chatOn(A, 'say: Tulips are red.', /Tulips are red/);
   await A.sl(id => window.__sl.openChat(id), id);
@@ -353,23 +356,34 @@ test('a Sleutel server that fails (a 500, a 502 page of nginx, a 503) is named o
       assert.ok(!seen.sync.startsWith('Offline.'), `${status}: the line does not say Offline: ${seen.sync}`);
       assert.equal(seen.sync, `The Sleutel server is not answering right now (error ${status}). 1 change is only on this device. Sleutel tries again every 20 seconds.`);
       assert.equal(seen.user, 'Server not answering. Changes sync later');
+      // Review of part 4 (person): these words were cut to 'Server not answering. Chang…' at every width, so the half that
+      // says nothing is lost could not be read, and the line had no title. Seen failing before the cure: cut true and
+      // title false at 1280 px (the sidebar is as wide at 360 px, see the next test).
+      assert.deepEqual(await userLine(A), { cut: false, wide: true, title: true }, `${status}: the words under the name are all in sight`);
     } finally { await A.page.unroute(apiOfPage, answer); }
     await until(`everything on the server after the ${status}`, async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
     assert.notEqual((await syncLines(A)).user, 'Server not answering. Changes sync later', 'the words under the name are back once a round ended well');
   }
   // Only the upload fails (the API answers 500 to the batch, as when its disk fails): the pull of the round went well, and
-  // the line still names the server, from the status of the batch's answer.
+  // the line still names the server, from the status of the batch's answer. A 507 is the server that answered but has no
+  // room: the sync line says so, and the words under the name do not say the server is not answering (review of part 4,
+  // server-and-privacy: seen failing before the cure with 'Server not answering. Changes sync later' for the 507, where a
+  // 413 said 'Offline. Changes sync later').
   const batchOnly = url => url.pathname === '/api/batch';
-  const failBatch = r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Internal error"}' });
-  await A.page.route(batchOnly, failBatch);
-  try {
-    await rename(A, id, 'Tulips while the upload fails');
-    await A.sl(() => window.__sl.sync.push());
-    const seen = await until('the line after the batch got a 500', async () => { const l = await syncLines(A); return A.sl(() => window.__sl.sync.state()).then(s => s === 'offline' && l); }, 10000);
-    assert.equal(seen.sync, 'The Sleutel server is not answering right now (error 500). 1 change is only on this device. Sleutel tries again every 20 seconds.');
-    assert.equal(seen.user, 'Server not answering. Changes sync later');
-  } finally { await A.page.unroute(batchOnly, failBatch); }
-  await until('everything on the server after the batch', async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
+  for (const [status, body, sync, user] of [
+    [500, '{"error":"Internal error"}', 'The Sleutel server is not answering right now (error 500). 1 change is only on this device. Sleutel tries again every 20 seconds.', 'Server not answering. Changes sync later'],
+    [507, '{"error":"The server has no room left."}', 'The server did not take the last upload, as it has no room left; trying again. 1 change is only on this device.', 'Offline. Changes sync later'],
+  ]) {
+    const failBatch = r => r.fulfill({ status, contentType: 'application/json', body });
+    await A.page.route(batchOnly, failBatch);
+    try {
+      await rename(A, id, `Tulips while the upload gets a ${status}`);
+      await A.sl(() => window.__sl.sync.push());
+      const seen = await until(`the line after the batch got a ${status}`, async () => { const l = await syncLines(A); return A.sl(() => window.__sl.sync.state()).then(s => s === 'offline' && l); }, 10000);
+      assert.deepEqual([seen.sync, seen.user], [sync, user], `the batch got a ${status}`);
+    } finally { await A.page.unroute(batchOnly, failBatch); }
+    await until(`everything on the server after the batch's ${status}`, async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
+  }
   // No network at all: Offline, as before.
   await A.ctx.setOffline(true);
   try {
@@ -380,6 +394,23 @@ test('a Sleutel server that fails (a 500, a 502 page of nginx, a 503) is named o
     assert.equal(seen.user, 'Offline. Changes sync later');
   } finally { await A.ctx.setOffline(false); }
   await until('everything on the server once online', async () => { await round(A); return /^Everything is on the server/.test((await syncLines(A)).sync); });
+});
+
+// The same words on a phone, 360 px wide, in the sidebar it opens: all in sight, on two lines (review of part 4, person:
+// seen failing before the cure with cut true, 184 px shown of 241, and no title).
+test('on a phone the words under the name while the server answers 502 are all in sight, on two lines', async () => {
+  const u = await open(app, { viewport: { width: 360, height: 740 }, context: { hasTouch: true, isMobile: true } });
+  const answer = r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX_502 });
+  try {
+    await u.page.route(apiOfPage, answer);
+    await u.sl(() => window.__sl.sync.push()).catch(() => {});
+    await until('the words of a failing server under the name', async () => (await syncLines(u)).user === 'Server not answering. Changes sync later', 15000);
+    await u.page.click('#openSide');
+    await until('the sidebar', () => u.page.evaluate(() => document.getElementById('userState').getBoundingClientRect().right > 0));
+    const line = await userLine(u), lines = await u.page.evaluate(() => { const s = document.getElementById('userState'); return Math.round(s.getBoundingClientRect().height / parseFloat(getComputedStyle(s).lineHeight)); });
+    assert.deepEqual(line, { cut: false, wide: true, title: true });
+    assert.equal(lines, 2, 'on two lines');
+  } finally { await u.page.unroute(apiOfPage, answer).catch(() => {}); await u.close(); }
 });
 
 // errors-10, pinned: a change made offline goes up as soon as the network is back (core/sync.js keepInStep hears 'online'
