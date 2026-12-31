@@ -928,6 +928,105 @@ test('reading stops when another chat opens, a new chat starts or Sleutel locks'
   await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
 });
 
+// Dictation through OpenAI whose recording could not be turned into text (IMPROVE2 errors-5): the toast says why, without
+// the Retry of a reply, and offers Try again, which sends the same recording once more; the recording is kept in the
+// page's memory until it became text, a new recording starts, Sleutel locks or ten minutes have passed. A microphone and a
+// recorder stand in for the browser's: each recording holds its own bytes. After the test above, which turned encryption
+// on, so that Lock now can be used.
+test('a dictation that could not be turned into text is kept for Try again, until a new recording, the lock or ten minutes', async () => {
+  await reset();
+  await page.evaluate(() => {
+    window.__recordings = 0;
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+    window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; this.n = ++window.__recordings; } start() {}
+      stop() { this.ondataavailable({ data: new Blob(['pretend speech ' + this.n], { type: 'audio/webm' }) }); setTimeout(() => this.onstop(), 0); } };
+  });
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || 'sk-test-openai'; s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  // The transcriptions, answered in turn from answers (500 when none is left), and what each one sent.
+  const AT = /api\.openai\.com\/v1\/audio\/transcriptions/, answers = [], sent = [];
+  await page.route(AT, r => {
+    sent.push(String(r.request().postDataBuffer() || ''));
+    const a = answers.shift() || { status: 500 };
+    return a === 'offline' ? r.abort('internetdisconnected') : r.fulfill({ status: a.status, contentType: 'application/json',
+      body: JSON.stringify(a.body || { error: { message: 'The server had an error while processing your request.' } }) });
+  });
+  const shown = () => page.evaluate(() => { const t = document.getElementById('toast'); return { on: t.classList.contains('is-on'), text: (t.querySelector('.toast-text') || t).textContent,
+    buttons: [...t.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent) }; });
+  const record = async () => { await noToasts(); await page.click('#mic'); await toasted('Recording… tap the microphone again to stop'); await page.click('#mic'); };
+  const KEPT = ' Choose Try again: the recording is kept until then.', PROBLEM = "Your recording could not be turned into text. OpenAI's API had a problem." + KEPT;
+  const fails = async text => { await toasted(text); assert.deepEqual(await shown(), { on: true, text, buttons: ['Try again', 'Close message'] }); };
+  try {
+    // OpenAI answers 500: said without Retry, with Try again, and the box is as it was.
+    answers.push({ status: 500 });
+    await record();
+    await fails(PROBLEM);
+    assert.doesNotMatch(PROBLEM, /Retry/);
+    assert.equal(await box(), '');
+    // Try again sends the same recording again, and its text is put in the box.
+    answers.push({ status: 200, body: { text: 'hello there' } });
+    await page.click('#toast .toast-act');
+    await toasted('Turning your speech into text…');
+    await until(async () => await box() === 'hello there', 'the text in the box');
+    assert.equal(await page.evaluate(() => window.__recordings), 1, 'one recording made');
+    assert.equal(sent.length, 2, 'two transcription requests');
+    assert.ok(sent.every(b => b.includes('pretend speech 1')), 'both of the one recording');
+    // No connection: the toast says to check it.
+    await page.fill('#input', '');
+    answers.push('offline');
+    await record();
+    await fails('Your recording could not be turned into text. Could not reach api.openai.com. Check your internet connection. If the connection is fine, OpenAI may be refusing requests that come straight from a browser page.' + KEPT);
+    // A new recording lets go of the one kept: Try again then sends the new one alone.
+    answers.push({ status: 500 });
+    await record();
+    await fails(PROBLEM);
+    sent.length = 0;
+    answers.push({ status: 200, body: { text: 'the second time' } });
+    await page.click('#toast .toast-act');
+    await until(async () => await box() === 'the second time', 'the text of the new recording');
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].includes('pretend speech 3') && !sent[0].includes('pretend speech 2'), 'the new recording only');
+    // Ten minutes on, the recording kept goes, and with it the toast that offers it, also while the pointer rests on it.
+    await page.fill('#input', '');
+    answers.push({ status: 500 });
+    await record();
+    await fails(PROBLEM);
+    await page.hover('#toast .toast-text');
+    await ff(9 * 60 * 1000);
+    assert.equal((await shown()).on, true, 'still offered after nine minutes');
+    await ff(61 * 1000);
+    assert.equal((await shown()).on, false, 'gone after ten');
+    await page.mouse.move(5, 5);
+    // Sleutel locks: the recording kept goes, with its toast.
+    answers.push({ status: 500 });
+    await record();
+    await fails(PROBLEM);
+    await S(() => window.__sl.openSettingsTab('security'));
+    await page.click('#lockNow');
+    await page.waitForSelector('#unlock[open]');
+    await ff(300);
+    const offered = async () => { const t = await shown(); return t.on && t.buttons.includes('Try again'); };
+    assert.equal(await offered(), false, 'no Try again once locked');
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    assert.equal(await offered(), false, 'nor once unlocked');
+    sent.length = 0;
+    await page.evaluate(() => { const b = document.querySelector('#toast .toast-act'); if (b) b.click(); });
+    await sleep(300);
+    assert.equal(sent.length, 0, 'the recording is not sent again');
+    // No model of speech to text on the account: nothing to try again.
+    answers.push({ status: 404 }, { status: 404 }, { status: 404 });
+    await closeSettings();
+    await record();
+    await toasted('No speech-to-text model is available on your OpenAI account.');
+    assert.equal(await offered(), false);
+    assert.equal(sent.length, 3, 'the three models were asked');
+  } finally {
+    await page.unroute(AT);
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
 });

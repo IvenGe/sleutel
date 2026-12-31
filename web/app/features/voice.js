@@ -7,8 +7,8 @@ import { app } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
 import { LSK, read } from '../core/storage.js';
 import { answerOf, current } from '../core/chats.js';
-import { toast } from '../ui/toast.js';
-import { apiError, explain } from '../chat/api.js';
+import { toast, toastAction } from '../ui/toast.js';
+import { apiError, explain, withoutRetry } from '../chat/api.js';
 import { submit } from '../chat/send.js';
 import { actButton } from '../ui/message.js';
 import { renderThread } from '../ui/thread.js';
@@ -138,21 +138,50 @@ export function toggleDictation() {
   navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
     const rec = new MediaRecorder(stream), bits = [];
     rec.ondataavailable = e => bits.push(e.data);
-    rec.onstop = async () => {
+    rec.onstop = () => {
       stream.getTracks().forEach(t => t.stop()); dictation = null; micOn(false);
-      const fd = new FormData(); fd.append('file', new Blob(bits, { type: rec.mimeType || 'audio/webm' }), 'speech.webm'); if (S.voice.lang) fd.append('language', S.voice.lang.slice(0, 2));
-      toast('Turning your speech into text…');
-      for (const model of ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1']) {
-        fd.set('model', model);
-        try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
-          if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
-          const j = await res.json(); inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); inp.dataset.dictated = 'openai'; autosize(); inp.focus(); return;
-        } catch (e) { toast(explain(e, 'openai')); return; }
-      }
-      toast('No speech-to-text model is available on your OpenAI account.');
+      held = { blob: new Blob(bits, { type: rec.mimeType || 'audio/webm' }), lang: S.voice.lang ? S.voice.lang.slice(0, 2) : '' };
+      transcribe(held);
     };
+    letGo();                                      // a new recording: the one kept for Try again goes
     rec.start(); dictation = rec; micOn(true); toast('Recording… tap the microphone again to stop');
   }).catch(() => toast('Allow the microphone for this site to speak.'));
+}
+// The recording of the last dictation through OpenAI, from the moment it stopped until it became text (held): one that
+// could not be turned into text is kept for Try again, in the memory of this page only (never stored), until a new
+// recording starts, Sleutel locks, or KEEP_MS have passed since it first failed; the toast that offers it goes with it.
+// A recording let go of meanwhile (gone) is not kept again when its request fails.
+const KEEP_MS = 10 * 60 * 1000;
+let held = null;                                  // { blob, lang, gone, timer, note }
+function letGo(rec = held) {
+  if (!rec) return;
+  rec.gone = true; clearTimeout(rec.timer);
+  if (rec.note) rec.note.close();
+  if (held === rec) held = null;
+}
+// The recording through the speech-to-text models of OpenAI in turn: one the account does not have (404, 400) gives way
+// to the next. The text that comes goes at the end of the message box.
+async function transcribe(rec) {
+  const inp = $('input');
+  const fd = new FormData(); fd.append('file', rec.blob, 'speech.webm'); if (rec.lang) fd.append('language', rec.lang);
+  toast('Turning your speech into text…');
+  for (const model of ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1']) {
+    fd.set('model', model);
+    try { const res = await fetch(baseOf('openai') + '/audio/transcriptions', { method: 'POST', headers: { authorization: 'Bearer ' + keyOf('openai') }, body: fd });
+      if (!res.ok) { if (res.status === 404 || res.status === 400) continue; throw await apiError(res, 'openai'); }
+      const j = await res.json(); letGo(rec);
+      inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + (j.text || '').trim(); inp.dataset.dictated = 'openai'; autosize(); inp.focus(); return;
+    } catch (e) { notTurned(rec, e); return; }
+  }
+  letGo(rec);                                     // nothing to try again
+  toast('No speech-to-text model is available on your OpenAI account.');
+}
+// A transcription that failed says why, without the Retry of a reply, and offers Try again with the recording kept.
+function notTurned(rec, e) {
+  const why = 'Your recording could not be turned into text. ' + withoutRetry(explain(e, 'openai'));
+  if (rec.gone) { toast(why); return; }
+  if (!rec.timer) rec.timer = setTimeout(() => letGo(rec), KEEP_MS);
+  rec.note = toastAction(why + ' Choose Try again: the recording is kept until then.', 'Try again', () => { if (held === rec && !rec.gone) transcribe(rec); });
 }
 // The dictation that runs stops without a word: hands-free takes over the box.
 function stopDictation() {
@@ -176,6 +205,8 @@ export function wireMic() {
   on('settings-replaced', paintHandsFree);
   on('chat-opened', check);
   on('leaving', () => { endHands('left'); stopReading(); });
+  // Sleutel locks (the passphrase is asked): a recording kept for Try again goes.
+  const u = $('unlock'); if (u) new MutationObserver(() => { if (u.open) letGo(); }).observe(u, { attributes: true, attributeFilter: ['open'] });
   followDialogs();
   paintHandsFree();
 }
