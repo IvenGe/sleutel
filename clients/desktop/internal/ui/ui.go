@@ -42,6 +42,19 @@ type Asker interface {
 	Confirm(ctx context.Context, c Confirmation) bool
 }
 
+// A Shower says whether a window of its own is open now: a question, a confirmation, the pairing, Resume, the first-run
+// screen, a zenity dialog or a question in the terminal. On a Wayland desktop the desktop's own input reaches the
+// client's windows as the person's would, so nothing of Sleutel's is sent while one is open (§2.8, rule 1 on Wayland).
+type Shower interface {
+	Showing() bool
+}
+
+// Showing says whether an asker has a window of its own open now; one that cannot say is taken as having none.
+func Showing(a Asker) bool {
+	s, ok := a.(Shower)
+	return ok && s.Showing()
+}
+
 // A Notifier shows notifications and keeps the tray's line.
 type Notifier interface {
 	Notify(text string)
@@ -59,6 +72,9 @@ func (None) Confirm(context.Context, Confirmation) bool { return false }
 func (None) Notify(text string)                         { fmt.Fprintln(os.Stderr, text) }
 func (None) Status(string)                              {}
 func (None) Show()                                      { fmt.Fprintln(os.Stderr, "Sleutel client was started again; this is its window.") }
+
+// Showing: None has no windows.
+func (None) Showing() bool { return false }
 
 // Plain writes a line from outside the client (a chat's title, a server's name) with every character that is hard to
 // see as a mark, so that a terminal or a dialog program shows it as it is and runs no escape sequence of it.

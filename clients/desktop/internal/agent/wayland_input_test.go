@@ -259,6 +259,20 @@ func TestOnWaylandNothingIsSentWhileAnAppIsBlankedOrAWindowOfTheClientsOwnIsOpen
 	}
 }
 
+// A window of the client's own that opens while a step acts (a confirmation the terms page asked for, say) stops the
+// step there: the device sends nothing of Sleutel's while one is open, and the batch ends as own (§2.8).
+func TestAWindowOfTheClientsOwnThatOpensWhileAStepActsEndsTheBatchAsOwn(t *testing.T) {
+	w := newWorld(t, askAll)
+	_, h := onWaylandWithHands(w)
+	w.who.answer = once
+	h.hands.err = input.ErrOwnWindow
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(10, 10), key("a"))})
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if r.Status != "refused" || r.Reason != "own" || len(r.Steps) != 1 || !h.closed() {
+		t.Fatalf("%+v %v %q", r, statuses(r), h.seenEvents())
+	}
+}
+
 // A lock of the screen that a test locks while a batch runs.
 type flipLock struct{ locked atomic.Bool }
 

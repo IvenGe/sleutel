@@ -474,7 +474,7 @@ func (a *Agent) blindFacts(s step, shot fit.Shot, p screen.Private, f facts) (fa
 			break
 		}
 	}
-	if sh, ok := a.Asker.(interface{ Showing() bool }); ok && sh.Showing() {
+	if ui.Showing(a.Asker) {
 		f.own = true
 	}
 	if !s.pointer() {
@@ -1335,6 +1335,12 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 		// their hand on the mouse and keyboard (§1.8).
 		a.tookOver()
 		return proto.Step{Status: "stopped", Reason: errTakeover.Error()}
+	}
+	if errors.Is(err, input.ErrOwnWindow) {
+		// A window of the client's own opened in the middle of the step (a confirmation, the pairing): nothing more is
+		// sent while it is open, and the batch ends as it would have had the window been open at the step's turn.
+		a.Input.Release()
+		return proto.Step{Status: "refused", Reason: "own"}
 	}
 	if errors.Is(err, input.ErrFocusMoved) {
 		// Another window took the keyboard in the middle of the step: no key went there (internal/input holds the

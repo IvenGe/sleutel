@@ -203,6 +203,15 @@ func (d *Display) Hidden() (restore func()) {
 	}
 }
 
+// Showing says whether a window of the client's own is open now (a question, a confirmation, the pairing, Resume, the
+// first-run screen), also for the moment a capture takes it away: on a Wayland desktop the desktop's own input reaches
+// these windows through XWayland as the person's would, so nothing of Sleutel's is sent meanwhile (§2.8).
+func (d *Display) Showing() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.windows) > 0
+}
+
 // sync waits until the server has done every request of the client so far.
 func (d *Display) sync() { xproto.GetInputFocus(d.c).Reply() }
 

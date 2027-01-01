@@ -73,6 +73,10 @@ func newCore(d *desk) *core {
 	}
 	if w, ok := d.hands.(*input.Wayland); ok {
 		w.Token, w.Keep = c.a.RestoreToken, c.a.KeepRestoreToken
+		// Nothing of Sleutel's is sent while a window of the desk's own is open: those are the windows on the screen
+		// that the desktop's own input reaches (§2.8), whichever asker the agent asks through.
+		asker := d.asker
+		w.Busy = func() bool { return ui.Showing(asker) }
 	}
 	c.a.NoInput = d.noInput
 	// The lock goes with the screen, also where no frame can be drawn (a Wayland desktop): a locked screen is refused.

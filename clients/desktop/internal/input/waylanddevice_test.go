@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,4 +356,43 @@ func TestAPointTheStreamsDoNotShowIsNotMovedTo(t *testing.T) {
 	if _, err := d.Pointer(); err == nil {
 		t.Error("the pointer is not known until Sleutel moved it")
 	}
+}
+
+// While a window of the client's own is open (Busy), nothing of Sleutel's is sent to the desktop (§2.8, rule 1 on
+// Wayland): the desktop's own input reaches the client's windows through XWayland as the person's would, so a click of
+// Sleutel's could answer them. What Sleutel holds is still let go of.
+func TestNothingIsSentWhileAWindowOfTheClientsOwnIsOpen(t *testing.T) {
+	r := newRemote()
+	var busy atomic.Bool
+	d := &Wayland{Start: func(context.Context, string) (Remote, string, error) { return r, "", nil }, Picture: func() image.Rectangle { return image.Rect(0, 0, 192, 108) },
+		Busy: busy.Load}
+	if err := d.Begin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	busy.Store(true)
+	for name, do := range map[string]func() error{
+		"move":   func() error { return d.Move(image.Pt(10, 10)) },
+		"click":  func() error { return d.Click(Left, 1, nil) },
+		"drag":   func() error { return d.Drag(image.Pt(1, 1), image.Pt(20, 20), nil) },
+		"scroll": func() error { return d.Scroll("down", 2, nil) },
+		"type":   func() error { return d.Type(context.Background(), "hello", 0) },
+		"keys":   func() error { return d.Keys(context.Background(), [][]uint32{{'a'}}, 1, 0) },
+	} {
+		if err := do(); !errors.Is(err, ErrOwnWindow) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := r.seen(); len(got) != 0 {
+		t.Errorf("sent while a window of the client's own is open: %q", got)
+	}
+	// A window that opens half way through a click: Ctrl, held already, is let go of; the button is not pressed.
+	calls := 0
+	d.Busy = func() bool { calls++; return calls > 1 }
+	if err := d.Click(Left, 1, []uint32{0xffe3}); !errors.Is(err, ErrOwnWindow) {
+		t.Errorf("click: %v", err)
+	}
+	if got := r.seen(); !slices.Equal(got, []string{"key 0xffe3 true", "key 0xffe3 false"}) {
+		t.Errorf("what was held is let go of, nothing more is pressed: %q", got)
+	}
+	d.End()
 }

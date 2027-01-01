@@ -167,6 +167,11 @@ var ErrNoSession = errors.New("the mouse and keyboard are not open for Sleutel n
 // ErrEnded: the desktop ended the session while Sleutel acted: the person stopped the sharing it shows.
 var ErrEnded = errors.New("your desktop ended the sharing with Sleutel")
 
+// ErrOwnWindow: a window of the client's own is open (a question, a confirmation, the pairing, Resume, the first-run
+// screen), so nothing of Sleutel's is sent (§2.8, rule 1 on Wayland): the desktop's own input reaches those windows
+// through XWayland as the person's would, and a click of Sleutel's could answer them.
+var ErrOwnWindow = errors.New("a window of the Sleutel client is open, so Sleutel sends no input now")
+
 // A Refused is the desktop's no to the mouse and keyboard, in the words a step's answer carries (refused-by-os, §2.7).
 type Refused struct{ Words string }
 
@@ -213,6 +218,9 @@ type Wayland struct {
 	// Pause is the time between two characters or chords, for an app that drops keys that come faster than a hand
 	// types; 0 for none.
 	Pause time.Duration
+	// Busy says whether a window of the client's own is open now (ui.Showing of the desk's asker): it is asked before
+	// each thing sent, and while it says yes nothing is (ErrOwnWindow). What Sleutel holds is still let go of.
+	Busy func() bool
 
 	mu      sync.Mutex
 	s       Remote
@@ -334,7 +342,18 @@ func failed(s Remote, err error) error {
 	return err
 }
 
+// own says whether a window of the client's own is open now, when nothing of Sleutel's may be sent.
+func (w *Wayland) own() error {
+	if w.Busy != nil && w.Busy() {
+		return ErrOwnWindow
+	}
+	return nil
+}
+
 func (w *Wayland) move(s Remote, p image.Point) error {
+	if err := w.own(); err != nil {
+		return err
+	}
 	var pic image.Rectangle
 	if w.Picture != nil {
 		pic = w.Picture()
@@ -352,8 +371,14 @@ func (w *Wayland) move(s Remote, p image.Point) error {
 	return nil
 }
 
-// key presses or lets go of a keysym, and keeps what is held.
+// key presses or lets go of a keysym, and keeps what is held. A press waits for no window of the client's own to be
+// open; letting go of what Sleutel holds does not.
 func (w *Wayland) key(s Remote, sym int32, down bool) error {
+	if down {
+		if err := w.own(); err != nil {
+			return err
+		}
+	}
 	if err := s.Keysym(sym, down); err != nil {
 		return failed(s, err)
 	}
@@ -368,6 +393,11 @@ func (w *Wayland) key(s Remote, sym int32, down bool) error {
 }
 
 func (w *Wayland) button(s Remote, code int32, down bool) error {
+	if down {
+		if err := w.own(); err != nil {
+			return err
+		}
+	}
 	if err := s.Button(code, down); err != nil {
 		return failed(s, err)
 	}
@@ -487,6 +517,9 @@ func (w *Wayland) Scroll(dir string, amount int, mods []uint32) error {
 		return err
 	}
 	for i := 0; i < amount && err == nil; i++ {
+		if err = w.own(); err != nil {
+			break
+		}
 		if err = s.Axis(axis, step); err != nil {
 			err = failed(s, err)
 		}

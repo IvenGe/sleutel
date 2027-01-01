@@ -61,3 +61,24 @@ func TestTheClientsOwnWindowsAreTakenAwayForACaptureAndTakeNoAnswerInTheirFirstS
 	// With no window of the client's up, nothing is taken away.
 	d.Hidden()()
 }
+
+// Showing says whether a window of the client's own is open (§2.8, rule 1 on Wayland): on a Wayland desktop the
+// desktop's own input reaches XWayland as the person's would, so nothing of Sleutel's is sent while one is.
+func TestTheDisplaySaysWhileAWindowOfItsOwnIsOpen(t *testing.T) {
+	d, shown := open(t)
+	if d.Showing() {
+		t.Fatal("no window yet")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	_, answer := asked(t, d, shown, ctx)
+	if !d.Showing() {
+		t.Error("a question is open")
+	}
+	cancel()
+	answerOf(answer, 3*time.Second)
+	for end := time.Now().Add(2 * time.Second); d.Showing() && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	if d.Showing() {
+		t.Error("the question is closed")
+	}
+}
