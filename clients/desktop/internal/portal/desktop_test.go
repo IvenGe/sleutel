@@ -31,6 +31,11 @@ func TestWhichDesktopAnEnvironmentIs(t *testing.T) {
 		{Env{Wayland: "wayland-1", Sway: "/run/user/1000/sway-ipc.1000.1234.sock"}, WLRoots, "Sway"},
 		{Env{Wayland: "wayland-1", CurrentDesktop: "Hyprland"}, WLRoots, "Hyprland"},
 		{Env{Wayland: "wayland-1", Hyprland: "abc_123"}, WLRoots, "Hyprland"},
+		// A wlroots compositor's own mark wins over what XDG_CURRENT_DESKTOP says: people set it to GNOME or KDE in a
+		// session script so that apps or portals.conf behave, and no portal there asks for the mouse and keyboard.
+		{Env{Wayland: "wayland-1", CurrentDesktop: "GNOME", Sway: "/run/user/1000/sway-ipc.1000.1.sock"}, WLRoots, "Sway"},
+		{Env{Wayland: "wayland-1", CurrentDesktop: "KDE", Hyprland: "abc_123"}, WLRoots, "Hyprland"},
+		{Env{Wayland: "wayland-1", CurrentDesktop: "ubuntu:GNOME", Sway: "/run/user/1000/sway-ipc.1000.1.sock", Hyprland: "abc_123"}, WLRoots, "Sway"},
 		{Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, OtherWayland, "COSMIC"},
 		{Env{Wayland: "wayland-1"}, OtherWayland, ""},
 		// An X11 session of GNOME is X11: the X11 client sees it as before.
@@ -39,6 +44,18 @@ func TestWhichDesktopAnEnvironmentIs(t *testing.T) {
 	for _, c := range cases {
 		if k, n := KindOf(c.env); k != c.kind || n != c.name {
 			t.Errorf("KindOf(%+v) = %s %q, want %s %q", c.env, k, n, c.kind, c.name)
+		}
+	}
+}
+
+// A Sway or Hyprland session whose XDG_CURRENT_DESKTOP says GNOME or KDE is offered no mouse and keyboard (§2.7).
+func TestASwayOrHyprlandSessionThatSaysGNOMEOrKDEGetsNoMouseAndKeyboard(t *testing.T) {
+	for _, e := range []Env{
+		{CurrentDesktop: "GNOME", Wayland: "wayland-1", Sway: "/run/user/1000/sway-ipc.1000.1.sock"},
+		{CurrentDesktop: "KDE", Wayland: "wayland-1", Hyprland: "abc_123"},
+	} {
+		if d := Decide(e, portalNames, current()); d.Kind != WLRoots || d.Input || !d.Screen {
+			t.Errorf("%+v: %+v", e, d)
 		}
 	}
 }

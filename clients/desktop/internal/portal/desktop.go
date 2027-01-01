@@ -41,13 +41,22 @@ const (
 // wlroots are the wlroots desktops by the names XDG_CURRENT_DESKTOP gives them.
 var wlroots = map[string]string{"sway": "Sway", "hyprland": "Hyprland", "wlroots": "wlroots", "river": "river", "wayfire": "Wayfire", "labwc": "labwc"}
 
-// KindOf is the desktop an environment is, and its name.
+// KindOf is the desktop an environment is, and its name. The compositor's own mark comes first: Sway and Hyprland set
+// SWAYSOCK and HYPRLAND_INSTANCE_SIGNATURE themselves, while XDG_CURRENT_DESKTOP is often set to GNOME or KDE in a
+// session script, so that apps or portals.conf behave; such a session is still wlroots, where no portal asks for the
+// mouse and keyboard (§2.7).
 func KindOf(e Env) (Kind, string) {
 	if e.Wayland == "" {
 		if e.Display != "" {
 			return X11, "X11"
 		}
 		return NoDesktop, ""
+	}
+	switch {
+	case e.Sway != "":
+		return WLRoots, "Sway"
+	case e.Hyprland != "":
+		return WLRoots, "Hyprland"
 	}
 	for _, part := range strings.Split(e.CurrentDesktop, ":") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -59,12 +68,6 @@ func KindOf(e Env) (Kind, string) {
 		case wlroots[p] != "":
 			return WLRoots, wlroots[p]
 		}
-	}
-	switch {
-	case e.Sway != "":
-		return WLRoots, "Sway"
-	case e.Hyprland != "":
-		return WLRoots, "Hyprland"
 	}
 	return OtherWayland, strings.TrimSpace(e.CurrentDesktop)
 }
