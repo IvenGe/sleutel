@@ -1805,6 +1805,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    are typed into the client by hand, stand on one line and break only where they must; the pairing link, which is
    pasted, still breaks anywhere. */
 @media (max-width:420px){.pair-what{grid-template-columns:1fr;row-gap:2px}.pair-what code{word-break:normal;overflow-wrap:anywhere}}
+/* On a touch screen the choices of a group (Settings › Appearance: theme, colour, font, size, width, density, motion,
+   contrast) are 40 px high as the other controls, and the colours 40 px wide; with a mouse they keep their sizes. */
+@media (pointer:coarse){.seg-btn{height:var(--h-s)}.seg.is-icons .seg-btn{width:40px}}
 </style>
 </head>
 <body>

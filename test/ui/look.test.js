@@ -1019,3 +1019,28 @@ test('every placeholder reaches 4.5:1 in dark, light and More contrast', async (
   }
   assert.deepEqual(low, []);
 });
+
+// On a touch screen the choices of Settings › Appearance (theme, accent colour, font, text size, width, density,
+// motion, contrast) are as easy to tap as the other controls: 40 by 40 at least. On a 360 px phone each group of them
+// still fits its row. With a mouse they keep their sizes: 28 px high, the colours 32 px wide.
+test('on a touch phone every segment button of Appearance is at least 40x40', async () => {
+  const sizes = p => p.evaluate(() => [...document.querySelectorAll('#settings .seg')].filter(s => s.getClientRects().length).map(s => ({
+    icons: s.classList.contains('is-icons'), over: s.scrollWidth > s.clientWidth + 1 || s.getBoundingClientRect().right > s.closest('.set-row').getBoundingClientRect().right + 0.5,
+    buttons: [...s.querySelectorAll('.seg-btn')].map(b => { const r = b.getBoundingClientRect(); return [b.textContent.trim() || b.getAttribute('aria-label') || b.title, Math.round(r.width), Math.round(r.height)]; }) })));
+  for (const width of [390, 360]) {
+    const touch = await open(app, { viewport: { width, height: 844 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+    try {
+      await openPage('look', touch); await p.waitForSelector('#settings .seg-btn', { state: 'visible' });
+      const groups = await sizes(p);
+      assert.ok(groups.length >= 8, `${groups.length} groups of choices`);
+      const small = groups.flatMap(g => g.buttons).filter(([, w, h]) => w < 40 || h < 40);
+      assert.deepEqual(small, [], `at ${width} px these choices are smaller than 40x40`);
+      assert.deepEqual(groups.filter(g => g.over).map(g => g.buttons.map(b => b[0]).join(' ')), [], `at ${width} px these groups are wider than their row`);
+      assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await touch.close(); }
+  }
+  await openPage('look'); await page.waitForSelector('#settings .seg-btn', { state: 'visible' });
+  const desk = (await sizes(page)).flatMap(g => g.buttons.map(([name, w, h]) => ({ name, icon: g.icons, w, h })));
+  assert.deepEqual(desk.filter(b => b.h !== 28 || (b.icon && b.w !== 32)), [], 'with a mouse the choices keep their sizes');
+  await page.evaluate(() => document.getElementById('settings').close());
+});
