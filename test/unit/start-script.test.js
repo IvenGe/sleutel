@@ -37,7 +37,9 @@ function page({ store = {}, media = [], throws = false } = {}) {
   return { ctx, dataset, meta, classes, reads, start() { run('startLook'); run('startSide'); return this; } };
 }
 const settings = s => JSON.stringify(s);
-const PHONE = '(max-width:820px)', LIGHT = '(prefers-color-scheme:light)';
+// A phone, as the start script asks for one (written without spaces): a narrow window, or a short one with a touch
+// screen (a phone held sideways), as core/dom.js isSmall asks.
+const PHONE = '(max-width:820px),(pointer:coarse)and(max-height:500px)', LIGHT = '(prefers-color-scheme:light)';
 
 test('light theme and a closed sidebar are set before the page paints', () => {
   // Where the scripts stand: the first right after meta[name=theme-color] (before the style sheet, so the first paint

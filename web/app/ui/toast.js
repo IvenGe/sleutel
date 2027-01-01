@@ -54,16 +54,35 @@ function bottomFor(t) {
   return r.height ? Math.max(low, Math.round(innerHeight - r.top + 12)) : low;
 }
 // On a phone Settings fills the screen, and a long editor can reach the top too: the head of such a dialog (its title,
-// Back and Close) stays in sight and can be tapped, so the toast stands just under it. 0: where the CSS puts it.
+// Back and Close) stays in sight and can be tapped, so the toast stands just under it. Up there stand the voice bar
+// (features/voice.js: what is read aloud, with its Stop; in the dialog that is open, or on the page) and, on the page,
+// the Find bar under the title (ui/findbar.js): the toast stands just under the lowest of them that it would cover, so
+// that Stop and the field of Find can still be reached. 0: where the CSS puts it.
 function topFor(t) {
   t.style.removeProperty('--toast-top');
-  const d = topDialog(), head = d && d.querySelector('.dlg-head');
-  if (!head) return 0;
-  const h = head.getBoundingClientRect(), top = parseFloat(getComputedStyle(t).top) || 0;
-  return h.height && h.top < top + t.offsetHeight + 8 && h.bottom > top - 8 ? Math.max(top, Math.round(h.bottom + 8)) : 0;
+  const d = topDialog();
+  const over = d ? [d.querySelector('.dlg-head'), d.querySelector('#voiceBar')] : [$('voiceBar'), document.querySelector('.find-bar:not([hidden])')];
+  let top = parseFloat(getComputedStyle(t).top) || 0, moved = 0;
+  // Twice: a toast moved under the one may then cover the other.
+  for (let pass = 0; pass < 2; pass++) for (const e of over) {
+    const h = e && e.getBoundingClientRect();
+    if (h && h.height && h.top < top + t.offsetHeight + 8 && h.bottom > top - 8) moved = top = Math.max(top, Math.round(h.bottom + 8));
+  }
+  return moved;
 }
+// The voice bar comes or goes while a toast shows at the top (a reply read aloud while Try again is offered): the toast
+// is placed again, under it. The same for the Find bar (Ctrl+F while Try again is offered; the bar only shows or hides,
+// inside #main), and the toast goes back up once Find closes.
+const atTop = () => !!T && T.classList.contains('is-on') && (isSmall() || T.classList.contains('is-act'));
+const voiceBarIn = records => records.some(r => [...r.addedNodes, ...r.removedNodes].some(n => n.id === 'voiceBar'));
+new MutationObserver(records => { if (atTop() && voiceBarIn(records)) position(T); }).observe(document.body, { childList: true });
+const findBarIn = records => records.some(r => r.target.classList && r.target.classList.contains('find-bar'));
+new MutationObserver(records => { if (atTop() && findBarIn(records)) position(T); })
+  .observe($('main') || document.body, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+// A toast with a step of its own (toastAction) stays up to two minutes: at every width it stands under the top bar, as on
+// a phone (index.html .toast.is-act), so that on a computer it never lies over the buttons under the last reply.
 function position(t) {
-  if (!isSmall()) { t.style.setProperty('--toast-bottom', bottomFor(t) + 'px'); return; }
+  if (!isSmall() && !t.classList.contains('is-act')) { t.style.setProperty('--toast-bottom', bottomFor(t) + 'px'); return; }
   const top = topFor(t);
   if (top) t.style.setProperty('--toast-top', top + 'px');
 }

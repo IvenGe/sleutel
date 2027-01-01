@@ -1044,3 +1044,100 @@ test('on a touch phone every segment button of Appearance is at least 40x40', as
   assert.deepEqual(desk.filter(b => b.h !== 28 || (b.icon && b.w !== 32)), [], 'with a mouse the choices keep their sizes');
   await page.evaluate(() => document.getElementById('settings').close());
 });
+
+// Forced colours (Windows High Contrast; IMPROVE3 note 17, gui-3 of the review of a8a7e0b): the system draws every fill
+// in its own colours, so the fill that marks the chosen line of the / list and the open chat in the sidebar was lost,
+// and a listening microphone looked like one that does not listen. The chosen line and the open chat get an outline of
+// the system's Highlight colour, and the listening microphone a Highlight fill. In a page of its own, with a speech
+// recognition that stands in for the browser's.
+test('in forced colours the chosen line of the / list, the open chat and a listening microphone can be told apart', async () => {
+  const fc = await open(app, { viewport: COMPUTER }), p = fc.page;
+  await fc.ctx.addInitScript(() => { window.SpeechRecognition = class { start() {} stop() { setTimeout(() => this.onend && this.onend(), 0); } abort() { this.stop(); } }; });
+  try {
+    await fc.reload();
+    await fc.say('say: The first chat.'); await fc.reply(/first chat/);
+    await p.click('#newChat'); await fc.say('say: The second chat.'); await fc.reply(/second chat/);
+    await p.emulateMedia({ forcedColors: 'active' });
+    const style = sel => p.evaluate(s => { const e = document.querySelector(s); if (!e) return null; const c = getComputedStyle(e); return { outline: c.outlineStyle, bg: c.backgroundColor, color: c.color }; }, sel);
+    // The alpha of a colour as getComputedStyle gives it: forced colours keep the alpha of a fill of the page, so the
+    // listening microphone's fill of 12% was Canvas at 12%, which cannot be seen (the Highlight of the browser that
+    // stands in for the system's has an alpha of its own, 0.8).
+    const alpha = c => { const m = /rgba?\(([^)]*)\)/.exec(c); const v = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return v.length > 3 ? +v[3] : 1; };
+    const got = {};
+    await p.fill('#input', '/'); await p.waitForSelector('#slash:not([hidden]) [role=option]'); await p.keyboard.press('ArrowDown');
+    got.slash = (await style('#slash [aria-selected=true]')).outline;
+    got.slashOther = (await style('#slash [role=option]:not([aria-selected=true])')).outline;
+    await p.fill('#input', ''); await p.keyboard.press('Escape');
+    got.chat = (await style('#chatList .chat-item.is-active')).outline;
+    got.chatOther = (await style('#chatList .chat-item:not(.is-active)')).outline;
+    const still = await style('#mic[aria-pressed=false]');
+    await p.click('#mic'); await p.waitForSelector('#mic[aria-pressed=true]');
+    await p.waitForFunction(() => document.getElementById('mic').getAnimations().length === 0);    // the fill is drawn over 0.15 s
+    const on = await style('#mic[aria-pressed=true]');
+    got.mic = { filled: alpha(on.bg) >= 0.5 && on.bg !== still.bg, readable: on.color !== on.bg };
+    await p.click('#mic'); await p.waitForSelector('#mic[aria-pressed=false]');
+    // The chosen line of the / list and the open chat have an outline, the others none; the listening microphone has a
+    // fill of its own that can be seen, with its icon in another colour.
+    assert.deepEqual(got, { slash: 'solid', slashOther: 'none', chat: 'solid', chatOther: 'none', mic: { filled: true, readable: true } }, JSON.stringify({ still, on }));
+    assert.deepEqual(fc.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await fc.close(); }
+});
+
+// On a touch screen the button to the latest message and the heads of the steps of a reply that ran a command are 40 px
+// high at least, as the other controls there (IMPROVE3 note 17, gui-5: 38 and 39 px); with a mouse they keep their
+// sizes. The command is answered by the test, in the page: the sandbox is never asked.
+test('on a touch phone the button to the latest message and the heads of the steps are 40 px, with a mouse as before', async () => {
+  const measure = async u => {
+    const pg = u.page;
+    await pg.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'total 12\nnotes.txt\n', stderr: '', box: 'b1', files: [] }) }));
+    await u.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['ls']; window.__sl.saveSettings(); window.__sl.renderModes(); });
+    for (let i = 0; i < 4; i++) { await u.say('say: line ' + i + ' ' + 'word '.repeat(40)); await u.reply(); }
+    await u.say('run: ls -la'); await u.reply(/Result/);
+    await pg.click('#thread .msg-assistant:last-child summary.steps-head');
+    const heads = await pg.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child :is(summary.steps-head, summary.step-row)')].filter(s => s.getClientRects().length)
+      .map(s => [s.className.split(' ')[0], Math.round(s.getBoundingClientRect().height)]));
+    await pg.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = 0; s.dispatchEvent(new Event('scroll')); });
+    await pg.waitForSelector('#jumpDown:not([hidden])');
+    const jump = await pg.evaluate(() => { const r = document.getElementById('jumpDown').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+    return { heads, jump };
+  };
+  const touch = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  try {
+    const m = await measure(touch);
+    assert.ok(m.heads.length >= 2, `${m.heads.length} heads`);
+    assert.deepEqual({ under40: m.heads.filter(([, h]) => h < 40), jump: m.jump.every(x => x >= 40) }, { under40: [], jump: true },
+      `the heads of the steps and the button to the latest message (${m.jump.join('x')}) are 40 px at least`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+  const mouse = await open(app, { viewport: COMPUTER });
+  try {
+    assert.deepEqual(await measure(mouse), { heads: [['steps-head', 40], ['step-row', 39]], jump: [38, 38] }, 'with a mouse as before');
+  } finally { await mouse.close(); }
+});
+
+// The hands-free button next to the microphone has the same fill of the danger colour while it is on: in forced colours
+// that fill was lost too, and on looked like off (only aria-pressed and the voice bar told). It gets the Highlight fill of
+// the listening microphone. In a page of its own, with a speech recognition and a speech synthesis that stand in for the
+// browser's, so that hands-free is offered.
+test('in forced colours hands-free that is on can be told from off', async () => {
+  const fc = await open(app, { viewport: COMPUTER }), p = fc.page;
+  await fc.ctx.addInitScript(() => {
+    window.SpeechRecognition = class { start() {} stop() { setTimeout(() => this.onend && this.onend(), 0); } abort() { this.stop(); } };
+    const synth = { speaking: false, pending: false, paused: false, speak() {}, cancel() {}, pause() {}, resume() {}, getVoices: () => [], addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  });
+  try {
+    await fc.reload();
+    await p.waitForSelector('#handsFree:not([hidden])');
+    await p.emulateMedia({ forcedColors: 'active' });
+    const style = () => p.evaluate(() => { const c = getComputedStyle(document.getElementById('handsFree')); return { bg: c.backgroundColor, color: c.color }; });
+    const alpha = c => { const m = /rgba?\(([^)]*)\)/.exec(c); const v = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return v.length > 3 ? +v[3] : 1; };
+    const off = await style();
+    await p.click('#handsFree'); await p.waitForSelector('#handsFree[aria-pressed=true]');
+    await p.waitForFunction(() => document.getElementById('handsFree').getAnimations().length === 0);
+    const on = await style();
+    await p.click('#handsFree'); await p.waitForSelector('#handsFree[aria-pressed=false]');
+    assert.deepEqual({ filled: alpha(on.bg) >= 0.5 && on.bg !== off.bg, readable: on.color !== on.bg }, { filled: true, readable: true }, JSON.stringify({ off, on }));
+    assert.deepEqual(fc.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await fc.close(); }
+});

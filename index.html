@@ -922,9 +922,6 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 /* On a touch screen the send and model buttons are as easy to hit as the + and the microphone; the model button, which
    has no fill there, gives some of its side room to the name. */
 @media (pointer:coarse){#send{width:40px;height:40px} #modelBtn{height:40px;padding:0 6px}}
-/* On the narrowest phones the effort is left off the button, so that the name keeps a few letters: the model menu
-   shows it, and the button's name for a screen reader still says it. */
-@media (max-width:339px){#effortName{display:none}}
 /* A pill: its text (with the icon of its line in the + menu) opens that line's menu, its cross turns it off. A greyed
    pill has a dashed edge instead of a fill; its reason is in its tooltip and at the top of its menu. The ring of the
    keyboard goes round the pill when its text has the focus, and round the cross when that has it. */
@@ -1737,9 +1734,6 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .top-title .topbar-title{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);min-width:0;text-align:left}
 .top-proj,.top-chat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .top-proj{padding-right:.28em}
-/* On a phone no wider than 420 px the effort gives way on the model button, so that the name of the model keeps its
-   letters (the button's name for a screen reader and the model menu still say the effort). */
-@media (max-width:420px){.model-btn .effort{display:none}}
 /* The field of the canvas's change request and the box in which a question is edited show where the focus is, as the
    other fields do. */
 .cv-foot textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -1835,13 +1829,6 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    edge; in forced colours, where a shadow is not drawn, an outline of the system's Highlight colour. */
 .cv-text:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
 @media (forced-colors:active){.cv-text:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
-/* On the smallest phones (380 px and less) the model button shows a Claude model without the word Claude
-   (ui/modelname.js paintModel sets data-short), so that the rest of the name stands whole; the text of the button, its
-   name for a screen reader and the model menu keep the whole name. The spacer before the button has no room left there
-   at 320 px, so the button gives 4 px of its own side room to the name ('Haiku 5.5' needs 58 px). A short name that
-   still does not fit ('Sonnet 5.5' at 320 px) ends with a … of its own, as other names do: the … of #modelName, whose
-   font size is 0 there, would not be seen, and 'Sonnet 5.' would read as another model. */
-@media (max-width:380px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
 /* Quote (ui/quote.js): one button by the end of a selection in the text of a reply, under its last line and over the
    conversation, but under the menus (50) and the dialogs; a raised pill in the look of the menus. On a touch screen it
    is 40 px at least, as the other controls there. */
@@ -1854,11 +1841,107 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* ==== improve3-2 ==== */
 /* Shared links that could not be loaded (features/shares.js failedLine): Try again stands under the line that says so. */
 .shares-again{margin-top:8px}
+/* ==== improve3 ==== */
+/* A short window (a phone held sideways, its keyboard up, a window at 400% zoom): no higher than 500 px. The fine print
+   gives its room to the conversation and the message box is a little lower (the top bar keeps its 52 px). A dialog fits
+   the window and scrolls as a whole, its head and foot with it, instead of squeezing its body between them: Settings
+   too, as a phone lays it out, whose page and list of pages then scroll with it (on a computer see below). */
+@media (max-height:500px){
+  .fineprint{display:none}
+  .composer{padding-top:8px;padding-bottom:6px}
+  dialog{max-height:calc(100dvh - 16px)}
+  .dlg{max-height:calc(100dvh - 18px);overflow-y:auto}
+  .dlg-head,.dlg-foot{position:static}
+  .dlg > .dlg-body{flex:none;overflow:visible}
+  #settings .set-wrap{flex:none;min-height:auto}
+  #settings .set-tabs,#settings .set-body{overflow:visible}
+  #settings .dlg{scroll-padding-top:56px}
+}
+/* Settings on a computer is as high as the window then (on a phone it fills the screen already). There, without a
+   touch screen, it keeps the layout of a computer: the list of pages and the page scroll on their own under its head, as
+   in a taller window, so that a page picked low in the list opens at its top (ui/settings-pages.js showTab scrolls the
+   page back, and the line under the head of a page follows the page's own scroll). The rule above, that the whole dialog
+   scrolls, stays for the phone layout (a short touch window, and a window of 820 px and less). */
+@media (max-height:500px) and (min-width:821px){#settings{max-height:calc(100dvh - 16px)}#settings .dlg{height:calc(100dvh - 18px)}}
+@media (max-height:500px) and (min-width:821px) and (not (pointer:coarse)){
+  #settings .dlg{overflow:hidden}
+  #settings .set-wrap{flex:1;min-height:0}
+  #settings .set-tabs,#settings .set-body{overflow-y:auto}
+}
+/* Where the whole dialog scrolls, it keeps the room that the page kept above a control that gets the focus (Tab,
+   Shift+Tab): under the sticky heading of the page (56 px, above), 12 px on a phone, where that heading is hidden. */
+@media (max-height:500px) and (max-width:820px){#settings:not(.is-index) .dlg{scroll-padding-top:12px}}
+/* A short window with a touch screen is a phone held sideways, and core/dom.js isSmall counts it as a phone: the sidebar
+   opens over the chat and starts closed (script#startSide), Settings shows its list of pages and then one page with Back,
+   and the toast stands at the top, as on a phone (the rules of the phone at 820 px, for this window). */
+@media (pointer:coarse) and (max-height:500px){
+  .side{position:fixed;inset:0 auto 0 0;z-index:40;box-shadow:var(--shadow);width:min(var(--side-w),86vw);transition:transform .22s ease}
+  .app.side-closed .side{margin-left:0;transform:translateX(-105%);box-shadow:none;transition:transform .22s ease,box-shadow 0s linear .22s}
+  .app:not(.side-closed) .backdrop{display:block;position:fixed;inset:0;z-index:39;background:rgba(0,0,0,.5)}
+  .open-side{display:grid}
+  #settings{width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;border-radius:0}
+  #settings .dlg{height:100dvh;max-height:none;padding-bottom:env(safe-area-inset-bottom)}
+  #settings.is-index .set-body{display:none}
+  #settings:not(.is-index) .set-tabs{display:none}
+  #settings:not(.is-index) .set-back{display:grid}
+  .set-tabs{flex:1;border:0;padding:0 16px 16px}
+  .set-tab{min-height:56px;border-radius:0;border-bottom:1px solid var(--line-soft);font-size:15px;color:var(--text);display:grid;grid-template-columns:20px 1fr 10px;grid-template-areas:'i n c' 'i d c';column-gap:12px;align-content:center;white-space:normal}
+  .set-tab > svg{grid-area:i}
+  .set-tab-name{grid-area:n}
+  .set-tab-desc{display:block;grid-area:d;font-size:13px;color:var(--muted)}
+  .set-tab::after{content:'';grid-area:c;width:7px;height:7px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(-45deg)}
+  .set-body{padding:0 16px 16px}
+  .set-sec > h3{margin:0 -16px;padding:14px 16px 2px}
+  .set-tabs .set-index{display:none}
+  .set-sec > .set-index{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;margin:0 0 16px}
+  .set-sec > .set-index a{border:1px solid var(--line);border-radius:var(--r-pill);padding:4px 10px}
+  #settings:not(.is-index) .set-sec > h3{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+  #settings:not(.is-index) .set-sec > .set-intro{margin-top:14px}
+  #settings:not(.is-index) .dlg{scroll-padding-top:12px}
+  .toast{top:var(--toast-top,calc(env(safe-area-inset-top) + 10px));bottom:auto;transform:translate(-50%,-12px)}
+  .toast.is-on{transform:translate(-50%,0)}
+}
+/* There, as on a phone, the toast that offers Undo or Try again takes no taps beside its buttons: it stands over the top
+   bar and the top of the conversation. */
+@media (pointer:coarse) and (max-height:500px) and (hover:none){.toast.is-on.is-undo,.toast.is-on.is-act{pointer-events:none}}
+/* A toast with a step of its own (Try again: ui/toast.js toastAction) stands under the top bar at every width, as on a
+   phone: on a computer it stayed up to two minutes just above the message box, over the buttons under the last reply.
+   Under the head of a dialog that reaches up there it stands lower still (ui/toast.js topFor sets --toast-top then). */
+.toast.is-act{top:var(--toast-top,calc(env(safe-area-inset-top) + 58px));bottom:auto;transform:translate(-50%,-12px)}
+.toast.is-on.is-act{transform:translate(-50%,0)}
+/* Forced colours (the high contrast of Windows) draw every fill in the system's own colours: the chosen line of the /
+   list and the open chat in the sidebar, marked by a fill, get an outline of the Highlight colour inside their edge, and
+   a microphone that listens, and hands-free while it is on (their fill of the danger colour), are filled with Highlight. */
+@media (forced-colors:active){
+  .slash button.is-sel,.chat-item.is-active{outline:2px solid Highlight;outline-offset:-2px}
+  #mic.is-on,#handsFree.is-on{forced-color-adjust:none;background:Highlight;color:HighlightText}
+}
+/* On a touch screen the button to the latest message and the heads of the steps of a reply are 40 px, as the other
+   controls there; with a mouse they keep their sizes (38 px, and 39 for a step). */
+@media (pointer:coarse){.jump-down{width:40px;height:40px}.steps-head,.step-row{min-height:40px}}
+/* The model button follows the width of its own row (the tools under the message box), not of the screen: beside an
+   open canvas on a computer the row is as narrow as on a phone (355 px at 1280x800), and the button cut 'Claude Sonnet 5'
+   to 'Claude So…' beside a whole effort. On a row of 372 px and less (a phone of 420 px: the row is 48 px narrower than
+   the screen of a phone) the effort gives way, so that the name of the model keeps its letters; the button's name for a
+   screen reader and the model menu still say it. On a row of 332 px and less (a phone of 380 px) the button shows a
+   Claude model without the word Claude (ui/modelname.js paintModel sets data-short), so that the rest of the name stands
+   whole; the text of the button, its name for a screen reader and the model menu keep the whole name. There the spacer
+   before the button has no room left, so the button gives 4 px of its own side room to the name ('Haiku 5.5' needs
+   58 px at 320 px). A short name that still does not fit ('Sonnet 5.5' at 320 px) ends with a … of its own, as other
+   names do: the … of #modelName, whose font size is 0 there, would not be seen, and 'Sonnet 5.' would read as another
+   model. */
+.composer-tools{container:tools / inline-size}
+@container tools (max-width:372px){#effortName{display:none}}
+@container tools (max-width:332px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
+/* A date, a code or the number of an invoice in a cell of a reply's table stands on one line (ui/markdown.js keepShort
+   puts such a run of 16 characters at most in a span.nobr), where an 8-column table at 900 px put '2026-' over '12-31';
+   a longer run, such as a path, still breaks. */
+.prose td .nobr,.prose th .nobr{white-space:nowrap}
 </style>
 </head>
 <body>
 <div class="app" id="app">
-<script id="startSide">if(matchMedia('(max-width:820px)').matches||window.sleutelStartSide)document.getElementById('app').classList.add('side-closed')</script>
+<script id="startSide">if(matchMedia('(max-width:820px), (pointer:coarse) and (max-height:500px)').matches||window.sleutelStartSide)document.getElementById('app').classList.add('side-closed')</script>
   <aside class="side" id="side" aria-label="Chats">
     <div class="side-top">
       <button class="icon-btn" id="closeSide" aria-label="Hide sidebar" title="Hide sidebar"></button>
