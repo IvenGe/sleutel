@@ -272,4 +272,40 @@ test('from an empty message box Alt+↑ goes to the last question', async () => 
   } finally { await page.emulateMedia({ reducedMotion: null }); }
 });
 
+// A private chat has no menu (it is kept nowhere: it has no row in the list and its title opens nothing), so This chat in
+// Ctrl+K holds the two lines of the open chat that only read the conversation on screen: Find in chat and Questions in
+// this chat. Seen failing at the fix round of step 7: Ctrl+K had no line of This chat in a private chat (the check person
+// of step 7, p6-more.test.js 'a private chat').
+test('in a private chat Ctrl+K has Questions in this chat, and a line of its list goes to that question', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.click('#newChat');
+  if (!(await page.evaluate(() => window.__sl.app.privateNext))) await page.click('#privBtn');
+  try {
+    await ui.say('say: The first private answer.'); await ui.reply(/The first private answer/);
+    await ui.say('say: The second private answer.'); await ui.reply(/The second private answer/);
+    assert.equal(await page.evaluate(() => !!(window.__sl.current() || {}).private), true, 'a private chat');
+    await page.focus('#input'); await page.keyboard.press('Control+k'); await page.waitForSelector('#palette[open]');
+    await page.keyboard.type('questions');
+    const first = await page.$$eval('#palette [role=option]', os => os.slice(0, 1).map(o => [o.querySelector('.pal-label').textContent, (o.querySelector('.pal-where') || {}).textContent]));
+    assert.deepEqual(first, [['Questions in this chat', 'This chat']]);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#panel[open]');
+    const shown = await page.$$eval('#pnBody button', bs => bs.map(b => b.textContent));
+    assert.equal(shown.length, 2);
+    assert.match(shown[0], /^1\. say: The first private answer\.$/);
+    await page.locator('#pnBody button').first().click();
+    await until('the first question with the focus', async () => (await focusedQuestion()) === 1);
+    // and Find in chat is there too; nothing else of a chat's menu
+    await page.keyboard.press('Control+k'); await page.waitForSelector('#palette[open]');
+    const mine = await page.$$eval('#palette [role=option]', os => os.filter(o => ((o.querySelector('.pal-where') || {}).textContent) === 'This chat').map(o => o.querySelector('.pal-label').textContent));
+    assert.deepEqual(mine, ['Find in chat', 'Questions in this chat']);
+    await page.keyboard.press('Escape');
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+    await closeAll();
+    await page.click('#newChat');
+    if (await page.evaluate(() => window.__sl.app.privateNext)) await page.click('#privBtn');
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

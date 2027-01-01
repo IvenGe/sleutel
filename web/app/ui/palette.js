@@ -9,6 +9,8 @@ import { closeMenu, menuEl } from './menu.js';
 import { fold } from './find.js';
 import { searchChats } from './search.js';
 import { chatMenuOf } from './sidebar.js';
+import { findEntry } from './findbar.js';
+import { questionsEntry } from './questions.js';
 import { plusLines } from './plusmenu.js';
 import { openChat } from './navigation.js';
 import { openSettingsAt, openSettingsTab, settingsIndex } from './settings-pages.js';
@@ -44,6 +46,9 @@ function settingsLines(typed) {
 function allLines(raw, typed) {
   const out = [], c = current();
   if (c && !c.private) for (const it of chatMenuOf(c)) if (it && !it.heading && it.run) out.push({ label: it.label, sub: it.sub || '', where: 'This chat', danger: !!it.danger, run: it.run });
+  // A private chat has no menu (it is kept nowhere: no row in the list, and its title opens nothing): This chat holds the
+  // lines of the open chat that only read the conversation on screen.
+  if (c && c.private) for (const it of [findEntry(c), questionsEntry(c)]) if (it && it.run) out.push({ label: it.label, sub: '', where: 'This chat', danger: false, run: it.run });
   const pool = app.chats.filter(x => !x.private), found = searchChats(pool, typed ? raw : '').list;
   for (const x of typed ? found : found.filter(y => !y.archived).slice(0, NEWEST)) {
     // A pull can take the chat away while the palette is open (deleted on another device).
