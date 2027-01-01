@@ -729,3 +729,56 @@ test('a list of shared links that failed at the load is asked again when the dev
     assert.equal(asked, 3);
   } finally { await page.unroute('**/api/shares', gate); }
 });
+
+// The sign-in check (GET /api/me) of the load failed, as it does while nginx answers 502 during the restart of the API at
+// every update: sync is not on yet at the first ask of the list, four seconds after the load, so that ask cannot be made.
+// It is not lost: the first round of sync that ends well once sync is on (core/sync.js asks /api/me again 20 s later)
+// asks for the list. Seen failing before the repair (the probe p4-shares of the person's check of IMPROVE4 step 4):
+// GET /api/shares was never asked in that page load, the menu had only Share link, and every Delete said it could not
+// know of a link.
+test('a list of shared links that could not be asked at the load, as the sign-in check failed, is asked once sync is on', async () => {
+  let asked = 0, me = 1;
+  const count = r => { if (r.request().method() === 'GET') asked++; return r.fallback(); };
+  const sign = r => (me-- > 0 ? r.fulfill({ status: 502, contentType: 'text/html', body: NGINX_502 }) : r.fallback());
+  await page.route('**/api/shares', count);
+  await page.route('**/api/me', sign);
+  try {
+    await page.reload();
+    await sleep(6000);
+    assert.equal(await ui.sl(() => window.__sl.sync.on()), false, 'sync is not on: the sign-in check failed');
+    assert.equal(asked, 0, 'no list can be asked without the server');
+    await until(() => ui.sl(() => window.__sl.sync.on() && window.__sl.sync.fresh()), 'sync on, after the sign-in check was asked again', 60000);
+    await round();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 1, 'asked once');
+    assert.equal((await sharing('c-late')).note, 'Its shared link stops working too.');
+  } finally { await page.unroute('**/api/shares', count); await page.unroute('**/api/me', sign); }
+});
+
+// A text pasted into a question (an attachment of its own since IMPROVE3, core/message.js pastedText) goes whole into the
+// copy, in the text of the question (shownOf), although the thread shows it under a file chip: the questions of Share
+// link and Update link say so, so that nobody takes '(no file contents)' for it. A chat without one reads as before.
+const PASTED = Array.from({ length: 120 }, (_, i) => `row ${i + 1}: order 4417 shipped`).join('\n');
+const pastedChat = (id, title) => ({ ...chat(id, title), messages: [
+  { role: 'user', content: [{ type: 'text', fileName: 'Pasted text.txt', text: `<file name="Pasted text.txt">\n${PASTED}\n</file>`, pasted: true }, { type: 'text', text: 'Which orders shipped?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'All of them.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+test('Share link and Update link say that the texts pasted into the questions are in the copy', async () => {
+  await put(pastedChat('c-pasted', 'Orders'));
+  await menu('Orders', 'Share link'); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents; the texts you pasted into your messages are in it). You can stop sharing at any time.');
+  let body = null;
+  const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+  await page.route('**/api/share', seeBody);
+  try { await createLink(); await toast(/^Link copied\./); } finally { await page.unroute('**/api/share', seeBody); }
+  assert.ok(body.chat.messages[0].text.includes('row 120: order 4417 shipped'), 'the pasted text is in the copy');
+  await lineOf('Orders');
+  await rowOptions('Orders', 'Update link'); await page.waitForSelector('#confirm[open]');
+  const { text } = await asked();
+  assert.ok(text.startsWith('Anyone with the link will see “Orders” as it is now, with what was added since it was shared. The texts you pasted into your messages are in it. The address stays the same'), text);
+  await page.click('#cfNo'); await seen('the question to close', () => !document.getElementById('confirm').open);
+  await closeSettings();
+  // A chat without a pasted text: the words of before.
+  await menu('Late list', 'Share link'); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, ABOUT);
+  await page.evaluate(() => document.getElementById('editor').close());
+});
