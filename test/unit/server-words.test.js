@@ -151,3 +151,69 @@ test('pairedCall and the post of paired/run.js put the server\'s words of a fail
     assert.deepEqual([e.notOurs, e.status, e.said, e.page], [true, 429, undefined, true], 'the act: a page of nginx before the API');
   } finally { globalThis.fetch = had; }
 });
+
+/* ================= IMPROVE3 part 2, fix round ================= */
+
+// A place that has no Reload of its own (Shared links, Create link, Update link, Stop sharing) sends the person to
+// another tab to sign in again, as a compared answer and an agent do: a reload would end a private chat that is open,
+// and whatever else the page holds. elsewhere asks serverWords for those words; without it a page that can reload says so.
+test('signed out: elsewhere gives the words of another tab, without it those of a reload', async () => {
+  const { SIGNED_OUT, SIGNED_OUT_ELSEWHERE, serverWords } = await load();
+  assert.equal(serverWords(failed({ auth: true }), { elsewhere: true }), SIGNED_OUT_ELSEWHERE);
+  assert.equal(serverWords(failed({ auth: true }), { elsewhere: false }), SIGNED_OUT);
+  assert.equal(serverWords(failed({ auth: true })), SIGNED_OUT);
+  assert.equal(serverWords(failed({ status: 502 }), { elsewhere: true }), 'The Sleutel server did not answer properly (error 502). Try again in a moment.', 'elsewhere changes only the words of a sign-in that ran out');
+});
+
+// The API's bare words are no sentence written for people, though they start with a capital and hold a space: 'Not
+// found' (app.js, kb.js, tasks.js, shares.js), 'Bad request', 'POST only', 'Missing X-Sleutel header', and 'Server error'
+// or 'HTTP 502' as the error of an answer of any status. They read as a refusal, or as no proper answer, with the status.
+// The runner's 'Docker did not answer within 60 seconds' has no full stop and stays as it is.
+test('the API\'s bare words are not given as they are', async () => {
+  const { serverWords } = await load();
+  const REFUSED = n => `The Sleutel server refused this (error ${n}).`, IMPROPER = n => `The Sleutel server did not answer properly (error ${n}). Try again in a moment.`;
+  assert.equal(serverWords(failed({ status: 404, said: 'Not found' })), REFUSED(404));
+  assert.equal(serverWords(failed({ status: 404, said: 'Not found' }), { gone: 'This link was stopped on another device.' }), 'This link was stopped on another device.');
+  assert.equal(serverWords(failed({ status: 400, said: 'Bad request' })), REFUSED(400));
+  assert.equal(serverWords(failed({ status: 405, said: 'POST only' })), REFUSED(405));
+  assert.equal(serverWords(failed({ status: 403, said: 'Missing X-Sleutel header' })), REFUSED(403));
+  assert.equal(serverWords(failed({ status: 403, said: 'Missing X-Sleutel header' }), { refused: 'The task did not start.' }), 'The task did not start.');
+  assert.equal(serverWords(failed({ status: 400, said: 'Server error' })), REFUSED(400));
+  assert.equal(serverWords(failed({ status: 422, said: 'HTTP 422' })), REFUSED(422));
+  assert.equal(serverWords(failed({ status: 502, said: 'HTTP 502' })), IMPROPER(502));
+  assert.equal(serverWords(failed({ status: 503, said: 'Server error' })), IMPROPER(503));
+  assert.equal(serverWords(failed({ status: 500, said: 'Server error' })), IMPROPER(500));
+  assert.equal(serverWords(failed({ status: 500, said: 'The sandbox could not run this: Docker did not answer within 60 seconds' })), 'The sandbox could not run this: Docker did not answer within 60 seconds');
+  assert.equal(serverWords(failed({ status: 409, said: 'Not found anywhere on this server.' })), 'Not found anywhere on this server.', 'only the bare words, not a sentence that starts like them');
+});
+
+// api() reads the body of a failed answer only when it says it is JSON, and waits for it at most a few seconds: a page of
+// nginx or Cloudflare whose body stalls after its headers (a 502 that never ends) fails at once, as it did before
+// IMPROVE3, so that a round of sync or a list that passes no signal does not wait until the connection dies.
+const stalled = (status, type) => new Response(new ReadableStream({ start() {} }), { status, headers: { 'content-type': type } });
+const within = (p, ms) => Promise.race([p.then(() => 'answered', e => e), new Promise(ok => setTimeout(() => ok('still waiting'), ms))]);
+test('api() does not wait for the body of a failed answer that is no JSON', async () => {
+  const { api, serverWords } = await load();
+  const had = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => stalled(502, 'text/html');
+    const e = await within(api('GET', '/sync'), 1500);
+    assert.ok(e instanceof Error, 'threw at once, not: ' + e);
+    assert.deepEqual([e.message, e.status, e.page, e.said], ['HTTP 502', 502, true, undefined]);
+    assert.equal(serverWords(e), 'The Sleutel server did not answer properly (error 502). Try again in a moment.');
+    globalThis.fetch = async () => new Response('<h1>429 Too Many Requests</h1>', { status: 429, headers: { 'content-type': 'text/html' } });
+    const p = await api('GET', '/sync').then(() => null, x => x);
+    assert.deepEqual([p.status, p.page, p.body], [429, true, null]);
+  } finally { globalThis.fetch = had; }
+});
+test('api() waits a few seconds at most for the JSON of a failed answer, and then fails as for a page', async () => {
+  const { api } = await load();
+  const had = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => stalled(507, 'application/json; charset=utf-8');
+    const at = Date.now(), e = await within(api('PUT', '/tasks', { tasks: [] }), 15000);
+    assert.ok(e instanceof Error, 'threw, not: ' + e);
+    assert.deepEqual([e.message, e.status, e.body, e.said], ['HTTP 507', 507, null, undefined]);
+    assert.ok(Date.now() - at >= 3000, 'it waited for the body a moment first');
+  } finally { globalThis.fetch = had; }
+});
