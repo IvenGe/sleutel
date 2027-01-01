@@ -1029,9 +1029,10 @@ version when its image is built (install.sh gives `clients/VERSION` of the check
 Client releases are tags `client-vX.Y.Z` on GitHub, and Settings › Computer › Paired devices › **Get the Sleutel
 client** links to the one `clients/VERSION` names. The workflow `clients/ci/client-release.yml` (copied once into
 `.github/workflows/`) builds and tests every client on such a tag and makes a draft release with `manifest.json`, the
-sums of its files; only the owner signs that manifest, with the release key on their own computer, and a client's
-Update installs nothing the release key did not sign. The steps, with a signed build and without: `clients/README.md`,
-Making a release (the owner).
+sums of its files. The owner builds the same tag on their own computer (the same bytes), compares the two, and signs
+and uploads only their own build: its manifest signed with the release key, which never leaves their computer. A
+client's Update installs nothing the release key did not sign. The steps, with a signed build and without:
+`clients/README.md`, Making a release (the owner).
 
 In the page, once the server names a release, Settings › Computer has a section **Paired devices** (`web/app/paired/`):
 - **Pair a device…** shows this server's address, a code that works once for 10 minutes and a pairing link to paste
