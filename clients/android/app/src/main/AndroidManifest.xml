@@ -2,9 +2,11 @@
 <!-- The app's manifest (DESIGN device-control §6.5). It asks for what the design names and nothing more: the network
      for the connection to the user's own Sleutel server, the foreground service of type specialUse that holds it and
      shows it, notifications for the indicator and the questions, starting again at boot for Stay connected, the battery
-     exemption Setup checks asks Android for, and Termux's RUN_COMMAND. The accessibility service comes with its own
-     step (p10c). Only the launcher screen is open to other apps; no screen shows over the lock screen. Backups are off:
-     the terms and the key stay on this phone. -->
+     exemption Setup checks asks Android for, and Termux's RUN_COMMAND. The
+     accessibility service, which the person turns on in Settings, sees the screen and taps and types; Android alone
+     binds it (BIND_ACCESSIBILITY_SERVICE), and it draws its frame as its own overlay, with no SYSTEM_ALERT_WINDOW. Only
+     the launcher screen is open to other apps; no screen shows over the lock screen. Backups are off: the terms and the
+     key stay on this phone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -52,6 +54,14 @@
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the connection to the user's own Sleutel server, which asks to use this phone." />
+        </service>
+
+        <service android:name=".SleutelAccessibility" android:exported="true" android:label="@string/service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility" />
         </service>
 
         <receiver android:name=".NoticeReceiver" android:exported="false" />

@@ -40,6 +40,7 @@ class ManifestTest {
             asked,
         )
         assertTrue(manifest.all("uses-permission-sdk-23").isEmpty())
+        assertFalse("the frame is the accessibility service's own overlay: no SYSTEM_ALERT_WINDOW", asked.contains("android.permission.SYSTEM_ALERT_WINDOW"))
         assertEquals(listOf("com.termux"), manifest.all("queries").flatMap { it.all("package") }.map { it.a("name") })
     }
 
@@ -54,6 +55,10 @@ class ManifestTest {
             if (className(p) == "MainActivity") {
                 assertEquals("true", open)
                 assertTrue(p.all("category").any { it.a("name") == "android.intent.category.LAUNCHER" })
+            } else if (className(p) == "SleutelAccessibility") {
+                // Only Android binds it: the permission is the system's own.
+                assertEquals("true", open)
+                assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", p.a("permission"))
             } else assertEquals("${className(p)} is open to other apps", "false", open)
             assertEquals("", p.a("showWhenLocked"))
             assertEquals("", p.a("turnScreenOn"))
@@ -71,6 +76,32 @@ class ManifestTest {
         assertEquals("Keeps the connection to the user's own Sleutel server, which asks to use this phone.", Texts.SERVICE_PURPOSE)
         val boot = manifest.all("receiver").single { className(it) == "BootReceiver" }
         assertEquals(listOf("android.intent.action.BOOT_COMPLETED"), boot.all("action").map { it.a("name") })
+    }
+
+    @Test fun theAccessibilityServiceAsksForTheScreenTheTreeAndGesturesAndDrawsItsOwnFrame() {
+        val s = manifest.all("service").single { className(it) == "SleutelAccessibility" }
+        assertEquals(listOf("android.accessibilityservice.AccessibilityService"), s.all("action").map { it.a("name") })
+        val meta = s.all("meta-data").single()
+        assertEquals("android.accessibilityservice" to "@xml/accessibility", meta.a("name") to meta.a("resource"))
+        val f = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val cfg = f.newDocumentBuilder().parse(File("src/main/res/xml/accessibility.xml")).documentElement
+        assertEquals("accessibility-service", cfg.tagName)
+        for (cap in listOf("canTakeScreenshot", "canRetrieveWindowContent", "canPerformGestures")) assertEquals(cap, "true", cfg.a(cap))
+        val flags = cfg.a("accessibilityFlags").split('|').toSet()
+        assertTrue(flags.toString(), flags.containsAll(listOf("flagRetrieveInteractiveWindows", "flagInputMethodEditor")))
+        assertFalse("never an accessibility tool: Sleutel is none (Play's rule, research-platforms 1.3)", cfg.hasAttributeNS(ns, "isAccessibilityTool"))
+        assertFalse("no key filtering: Sleutel reads no keys of the person's", flags.contains("flagRequestFilterKeyEvents") || cfg.hasAttributeNS(ns, "canRequestFilterKeyEvents"))
+        assertEquals("@string/service_description", cfg.a("description"))
+        val strings = f.newDocumentBuilder().parse(File("src/main/res/values/strings.xml")).documentElement.all("string").associate { it.getAttribute("name") to it.textContent }
+        assertEquals(Texts.SERVICE_DESCRIPTION, strings["service_description"])
+        assertEquals("Sleutel client", strings["service_label"])
+        assertEquals("@string/service_label", s.a("label"))
+        val src = source("SleutelAccessibility")
+        assertTrue(src.contains("TYPE_ACCESSIBILITY_OVERLAY") && !src.contains("TYPE_APPLICATION_OVERLAY"))
+        assertTrue("the frame's windows are secure too", src.contains("FLAG_SECURE"))
+        assertEquals("gestures are sent in one place, the hands the core's guard checks", 1, Regex("\\bdispatchGesture\\(").findAll(src).count())
+        assertEquals(1, Regex("\\bperformGlobalAction\\(").findAll(src).count())
+        for (f2 in sources.listFiles()!!) if (f2.name != "SleutelAccessibility.kt") assertFalse(f2.name, Regex("dispatchGesture|performGlobalAction|ACTION_SET_TEXT").containsMatchIn(f2.readText()))
     }
 
     @Test fun everyScreenIsSecure() {

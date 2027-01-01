@@ -24,6 +24,11 @@ abstract class SecureActivity : Activity() {
 
     protected fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
+    /** A dialog's window is its own: it gets FLAG_SECURE as every screen of the app does. */
+    protected fun <D : android.app.Dialog> D.secure(): D = apply {
+        window?.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     /** A screen: a title and what build adds, in a column that scrolls, clear of the system bars. */
     protected fun page(title: String, build: LinearLayout.() -> Unit) {
         val col = LinearLayout(this).apply {

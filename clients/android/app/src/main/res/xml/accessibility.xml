@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Sleutel client accessibility service (DESIGN device-control §6.5): screenshots (takeScreenshot, Android 11),
+     the windows and their trees (getWindows, for screen_text and to know which app is where), and gestures; with the
+     input method of Android 13 and later for fields ACTION_SET_TEXT cannot set. It asks for nothing else: no key
+     filtering, no touch exploration, and it is no accessibility tool (research-platforms §1.3). It hears only which app
+     comes to the front, for the Terms screen's list of apps to blank. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/service_description"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagInputMethodEditor"
+    android:notificationTimeout="200"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true" />

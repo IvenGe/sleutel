@@ -1,6 +1,7 @@
-// The app and the one core it holds for its screens, its connection and its receivers: the terms store in the app's
-// private storage under the Keystore's MAC, the log, the question and confirmation boxes, Termux, and the agent that
-// decides every job by the terms on this phone (DESIGN device-control §2.8, §6.5).
+// The app and the one core it holds for its screens, its connection, its receivers and its accessibility service: the
+// terms store in the app's private storage under the Keystore's MAC, the log, the question and confirmation boxes,
+// Termux, the service's screen while it is on, and the agent that decides every job by the terms on this phone (DESIGN
+// device-control §2.8, §6.5).
 package io.github.ivenge.sleutel
 
 import android.app.Application
@@ -9,6 +10,7 @@ import android.content.Intent
 import io.github.ivenge.sleutel.core.Agent
 import io.github.ivenge.sleutel.core.Answer
 import io.github.ivenge.sleutel.core.Logbook
+import io.github.ivenge.sleutel.core.PhoneScreen
 import io.github.ivenge.sleutel.core.QuestionBox
 import io.github.ivenge.sleutel.core.TermsStore
 import io.github.ivenge.sleutel.core.TermuxRunner
@@ -31,10 +33,35 @@ class Core(val app: Context) {
     val notify = AndroidNotify(app)
     val runner = TermuxRunner(AndroidTermux(app), System::currentTimeMillis)
     val asker = PhoneAsker(app, questions, confirms)
-    val agent = Agent(store, runner, asker, notify, log, AndroidPhone(app), System::currentTimeMillis).also {
+
+    /** The accessibility service's screen, hands and frame while it is on (SleutelAccessibility attaches it). */
+    @Volatile var screen: PhoneScreen? = null
+        private set
+    private val seenApps = LinkedHashSet<String>()
+
+    val agent = Agent(store, runner, asker, notify, log, AndroidPhone(app), System::currentTimeMillis, screen = { screen }, own = app.packageName).also {
         it.onForget = { DeviceKeys.delete() }
+        // While a question or a confirmation of the app is open, the service sends nothing (§2.8).
+        it.pending = { questions.pendingNow() || confirms.pendingNow() }
         it.start()
     }
+
+    fun attach(s: PhoneScreen) { screen = s }
+    fun detach(s: PhoneScreen) { if (screen === s) screen = null }
+
+    /** An app that came to the front, kept in memory only, for the Terms screen to offer for blanking; the app itself never. */
+    fun seen(pkg: String) {
+        if (pkg == app.packageName || pkg.isBlank()) return
+        synchronized(seenApps) {
+            seenApps.remove(pkg); seenApps.add(pkg)
+            while (seenApps.size > 20) seenApps.iterator().let { it.next(); it.remove() }
+        }
+    }
+
+    fun seenApps(): List<String> = synchronized(seenApps) { seenApps.toList().asReversed() }
+
+    /** An app's name as the phone shows it; its package name where Android does not say. */
+    fun label(pkg: String): String = screen?.label(pkg) ?: pkg
 
     /** The app's version as the release names it (clients/VERSION; 0.0.0 before the first release). */
     fun version(): String = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0.0.0"

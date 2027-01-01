@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The two texts Android reads from resources: the accessibility service's name and its description in Settings ›
+     Accessibility (DESIGN device-control §6.5). They are Texts.SERVICE_DESCRIPTION and the app's name word for word;
+     ManifestTest holds them to it. -->
+<resources>
+    <string name="service_label">Sleutel client</string>
+    <string name="service_description">Lets your own Sleutel see the screen of this phone and tap and type on it, only as the terms in the Sleutel client app allow. A red frame with Stop Sleutel shows while it does.</string>
+</resources>

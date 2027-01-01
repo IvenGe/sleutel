@@ -1,5 +1,5 @@
 // The Terms screen, the app's main screen (DESIGN device-control §1.9 with the phone words): what Sleutel may do on this
-// phone, kind by kind from the widest to the narrowest, the question's time and the chat grant's, hiding keys, Stay
+// phone, kind by kind from the widest to the narrowest, the apps to blank, the question's time and the chat grant's, hiding keys, Stay
 // connected, Pause and Unpair, with what Setup checks still miss. A narrowing works at once; a widening is asked in the
 // app's own confirmation, which takes only a real touch, never while Sleutel works here (the agent decides that, §2.8).
 // The first start shows What this app is; an unpaired phone shows Pair.
@@ -71,6 +71,8 @@ class MainActivity : SecureActivity() {
             kind(this, Kind.INPUT, terms, now, listOfNotNull(Texts.INPUT_LINE, needsService(facts.accessibility)))
             kind(this, Kind.SCREEN, terms, now, listOfNotNull(Texts.SCREEN_LINE, needsService(facts.accessibility)))
             gap()
+            blanking(this, terms)
+            gap()
             choice(this, Texts.questionTime(terms.settings.questionSeconds), listOf(30, 60, 120, 300), terms.settings.questionSeconds, { "$it s" }) {
                 change(terms.copy(settings = terms.settings.copy(questionSeconds = it)))
             }
@@ -88,6 +90,28 @@ class MainActivity : SecureActivity() {
             button(Texts.SCREENS[4]) { startActivity(Intent(this@MainActivity, LogActivity::class.java)) }
             button(Texts.SCREENS[5]) { startActivity(Intent(this@MainActivity, AboutActivity::class.java)) }
             button(Texts.UNPAIR) { unpair(st.pairing?.origin ?: "") }
+        }
+    }
+
+    /**
+     * Private screen (§1.9, §5.4): the apps that are black in Sleutel's screenshots and never tapped or typed in. Adding
+     * one narrows, at once; taking one off widens, so the agent asks the app's own confirmation first. The apps offered
+     * are those the accessibility service saw in front, as the app may list no others (Android 11's package visibility).
+     */
+    private fun blanking(col: LinearLayout, terms: TermsFile) {
+        col.heading(Texts.PRIVATE_SCREEN_TITLE, 18f)
+        col.text(Texts.PRIVATE_SCREEN, 14f)
+        val blanked = terms.settings.blanked
+        for (pkg in blanked) col.button(core.label(pkg) + " ×") {
+            change(terms.copy(settings = terms.settings.copy(blanked = blanked - pkg)))
+        }
+        col.button(Texts.ADD_APP) {
+            val offered = core.seenApps().filter { it !in blanked }
+            if (offered.isEmpty()) { message = Texts.NO_APPS_SEEN; render(); return@button }
+            val names = offered.map { core.label(it) }.toTypedArray()
+            android.app.AlertDialog.Builder(this).setTitle(Texts.ADD_APP).setItems(names) { _, i ->
+                change(terms.copy(settings = terms.settings.copy(blanked = blanked + offered[i])))
+            }.create().secure().show()
         }
     }
 
@@ -119,7 +143,7 @@ class MainActivity : SecureActivity() {
         }
         col.addView(group)
         for (l in lines) col.text(l, 14f)
-        if (k == Kind.COMMANDS && g.scope == Scope.ALLOW) { col.text(Texts.ANY_COMMAND, 14f, AMBER); col.text(Texts.STANDING_NOTE, 14f) }
+        if (g.scope == Scope.ALLOW) { if (k == Kind.COMMANDS) col.text(Texts.ANY_COMMAND, 14f, AMBER); col.text(Texts.STANDING_NOTE, 14f) }
         if (!core.agent.standing(k)) col.text(core.agent.noStanding(k), 14f)
     }
 
@@ -130,8 +154,8 @@ class MainActivity : SecureActivity() {
             TimePickerDialog(this, { _, h, min ->
                 val at = Calendar.getInstance().apply { set(y, m, d, h, min, 0) }.timeInMillis
                 change(terms.copy(terms = terms.terms.with(k, Grant(Scope.ALLOW, set = System.currentTimeMillis(), until = at))))
-            }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).apply { setOnCancelListener { render() } }.show()
-        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply { setOnCancelListener { render() } }.show()
+            }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).apply { setOnCancelListener { render() } }.secure().show()
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply { setOnCancelListener { render() } }.secure().show()
     }
 
     private fun <T> choice(col: LinearLayout, label: String, values: List<T>, current: T, name: (T) -> String, picked: (T) -> Unit) {
