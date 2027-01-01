@@ -15,7 +15,7 @@ const said = c => c.messages.map(m => [m.role, m.content.map(b => b.type === 'te
 test('the module needs no page: it reads, and touches nothing of the screen or the storage', async () => {
   const src = fs.readFileSync(FILE, 'utf8');
   assert.doesNotMatch(src, /(?<!['"])\b(document|window|localStorage|fetch)\b(?!['"])/);
-  assert.deepStrictEqual(Object.keys(await load()).sort(), ['readOtherExport']);
+  assert.deepStrictEqual(Object.keys(await load()).sort(), ['againstHere', 'readOtherExport']);
 });
 
 test('a ChatGPT export: each conversation a chat, the branch that was shown, without what ChatGPT hid', async () => {
@@ -109,4 +109,78 @@ test('a branch that points back at itself, or a current node that is gone, still
   assert.deepStrictEqual(said(gone.chats[0]), [['user', 'first'], ['user', 'last']], 'without its current node the last leaf is read');
   const proto = readOtherExport([{ id: 'conv-proto', title: 'Proto', current_node: '__proto__', mapping: JSON.parse('{"__proto__": {"id": "__proto__", "parent": null, "children": [], "message": {"author": {"role": "user"}, "content": {"content_type": "text", "parts": ["kept"]}, "recipient": "all"}}}') }]);
   assert.deepStrictEqual(said(proto.chats[0]), [['user', 'kept']]);
+});
+
+// A question made of a picture or a file alone (ChatGPT keeps the names of attached files in metadata.attachments) was
+// left out before, and the chat then began with the model's answer: the Messages API refuses such a list ('First message
+// must be user'), so the chat could not be gone on with. The names stand as 'Attached: …', a picture without a name as
+// 'Attached: a picture', and a conversation whose first question could not be read at all starts with a line that says so.
+test('a question of a picture or a file alone keeps its place, and no chat starts with an answer', async () => {
+  const { readOtherExport } = await load();
+  const msg = (role, content, metadata = {}) => ({ author: { role }, content, recipient: 'all', metadata });
+  const picture = { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-made-up-0002', width: 8, height: 8 };
+  const conv = (id, title, list) => {
+    const mapping = {}; let prev = null;
+    list.forEach((m, i) => { const k = id + '-' + i; mapping[k] = { id: k, parent: prev, children: [], message: m }; if (prev) mapping[prev].children = [k]; prev = k; });
+    return { id, title, create_time: 1, update_time: 2, mapping, current_node: prev };
+  };
+  const got = readOtherExport([
+    conv('conv-plant', 'Photo of a plant', [msg('user', { content_type: 'multimodal_text', parts: [picture] }), msg('assistant', { content_type: 'text', parts: ['A fern that needs more light.'] })]),
+    conv('conv-report', 'A report I sent', [
+      msg('user', { content_type: 'text', parts: [''] }, { attachments: [{ id: 'file-1', name: 'report.pdf', mime_type: 'application/pdf' }] }),
+      msg('assistant', { content_type: 'text', parts: ['It covers the garden budget.'] }),
+      msg('user', { content_type: 'text', parts: ['What is the total?'] }, { attachments: [{ id: 'file-2', name: ' prices.xlsx ' }, { id: 'file-3', name: 'prices.xlsx' }, { id: 'file-4' }] }),
+      msg('assistant', { content_type: 'text', parts: ['It is 420 in all.'] })]),
+    conv('conv-two', 'Two photos', [msg('user', { content_type: 'multimodal_text', parts: [picture, picture, ''] }), msg('assistant', { content_type: 'text', parts: ['Two cats.'] })]),
+    conv('conv-lost', 'Lost question', [msg('user', { content_type: 'tether_browsing_display', result: 'x' }), msg('assistant', { content_type: 'text', parts: ['An answer to it.'] })]),
+  ]);
+  assert.deepStrictEqual(got.chats.map(said), [
+    [['user', 'Attached: a picture'], ['assistant', 'A fern that needs more light.']],
+    [['user', 'Attached: report.pdf'], ['assistant', 'It covers the garden budget.'], ['user', 'What is the total?\n\nAttached: prices.xlsx'], ['assistant', 'It is 420 in all.']],
+    [['user', 'Attached: 2 pictures'], ['assistant', 'Two cats.']],
+    [['user', '(The first question of this conversation could not be imported.)'], ['assistant', 'An answer to it.']],
+  ]);
+  assert.strictEqual(got.pictures, 3);
+  assert.deepStrictEqual(got.skipped, { chats: 0, messages: 1 }, 'the question that could not be read is counted');
+  const claude = readOtherExport([{ uuid: 'conv-claude-answer-first', name: 'Answer first', chat_messages: [{ sender: 'assistant', text: 'Hello.' }, { sender: 'human', text: 'Hi.' }] }]);
+  assert.deepStrictEqual(said(claude.chats[0]), [['user', '(The first question of this conversation could not be imported.)'], ['assistant', 'Hello.'], ['user', 'Hi.']]);
+  for (const c of [...got.chats, ...claude.chats]) assert.strictEqual(c.messages[0].role, 'user');
+});
+
+// A conversation that had a name there keeps it here: titled, as a chat named by hand is, so that the first reply here
+// does not ask a model for a new name (chat/send.js nameChat) with the imported question in it. 'Imported chat' stays
+// unnamed, for the page to name.
+test('a conversation with a name of its own keeps it (titled); one without is named by the page', async () => {
+  const { readOtherExport } = await load();
+  for (const file of ['chatgpt-conversations.json', 'claude-conversations.json']) {
+    const got = readOtherExport(fixture(file));
+    assert.ok(got.chats.length && got.chats.every(c => c.titled === true), file);
+  }
+  const nameless = readOtherExport([{ uuid: 'conv-nameless', name: '  ', chat_messages: [{ sender: 'human', text: 'hi' }] }]).chats[0];
+  assert.deepStrictEqual([nameless.title, 'titled' in nameless], ['Imported chat', false]);
+});
+
+// The same conversation in a newer export, after more was said in it at ChatGPT or Claude.ai: the chat here from the
+// import before gets the messages that came after (more), as long as it is as it was imported. One changed here since
+// (a message of its own, an edit) stays as it is (changed); one that holds all the file has (the same, or gone on here)
+// is the same. Messages are compared by their role and text.
+test('againstHere: a newer export of a conversation imported before adds what came after, unless the chat was changed here', async () => {
+  const { againstHere } = await load();
+  const m = (role, text) => ({ role, content: [{ type: 'text', text }] });
+  const v1 = { messages: [m('user', 'When do I plant beans?'), m('assistant', 'In May.')] };
+  const v2 = { messages: [...v1.messages, m('user', 'And peas?'), m('assistant', 'In March.')] };
+  // As imported: the two later messages come in.
+  assert.deepStrictEqual(againstHere({ messages: v1.messages.map(x => ({ ...x, content: [...x.content] })) }, v2), { kind: 'more', more: v2.messages.slice(2) });
+  // The same file again, or an older one: nothing to add.
+  assert.deepStrictEqual(againstHere(v2, v2), { kind: 'same', more: [] });
+  assert.deepStrictEqual(againstHere(v2, v1), { kind: 'same', more: [] });
+  // Gone on here (a question of its own): everything of the file is here; with a newer file it was changed here.
+  const onHere = { messages: [...v1.messages, m('user', 'And carrots?'), { ...m('assistant', 'In April.'), model: 'a-model', time: 5 }] };
+  assert.deepStrictEqual(againstHere(onHere, v1), { kind: 'same', more: [] });
+  assert.deepStrictEqual(againstHere(onHere, v2), { kind: 'changed', more: [] });
+  // An answer edited here, or a text made of blocks other than text: changed, not 'same'.
+  assert.deepStrictEqual(againstHere({ messages: [v1.messages[0], m('assistant', 'In late May.')] }, v2).kind, 'changed');
+  assert.deepStrictEqual(againstHere({ messages: [v1.messages[0], { role: 'assistant', content: 'In May.' }] }, v2).kind, 'more', 'a text kept as a plain string reads as its text');
+  assert.deepStrictEqual(againstHere({ messages: [] }, v1), { kind: 'more', more: v1.messages });
+  assert.deepStrictEqual(againstHere({}, v1).kind, 'changed', 'a chat here without a list of messages is left alone');
 });
