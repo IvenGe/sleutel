@@ -418,6 +418,21 @@ it('at 900x800 a date, a code and an invoice number in a cell stand on one line;
   } finally { await tab.close(); }
 });
 
+// A cell of a long run of marks (dots, commas, brackets) with a letter after it, as a reply that went wrong or an imported
+// chat can hold, draws as fast as any other: the look for a short run reads no long part (a pattern of it took seconds,
+// and the chat froze each time it was drawn). A short run in the same table still gets its span.
+it('a cell of 60,000 dots and a letter draws in under a second, and a date beside it still stands on one line', async () => {
+  const text = 'A table:\n\n| A | B |\n|---|---|\n| ' + '.'.repeat(60000) + 'x | 2026-12-31 |\n';
+  const ms = await ui.sl(text => {
+    const sl = window.__sl, at = Date.now(), id = 'dots' + at.toString(36);
+    sl.chats.push({ id, title: 'Dots', titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'question' }] },
+      { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+    const t = performance.now(); sl.openChat(id); return performance.now() - t;
+  }, text);
+  assert.ok(ms < 1000, `the chat took ${Math.round(ms)} ms to draw`);
+  assert.deepEqual(await prose(p => [...p.querySelectorAll('td .nobr')].map(s => s.textContent)), ['2026-12-31']);
+});
+
 it('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

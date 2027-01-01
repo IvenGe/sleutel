@@ -276,6 +276,9 @@ function keepShort(root) {
     const parts = n.data.split(/(\s+)/), out = document.createDocumentFragment();
     let any = false, text = '';
     for (const part of parts) {
+      // A part longer than a short run with a few brackets and marks around it is left as it is before the pattern
+      // below reads it: that pattern backtracks over a long run of marks (a cell of 60,000 dots took seconds to draw).
+      if (part.length > SHORT_MOST + 8) { text += part; continue; }
       const m = /^([([{"'“‘«]*)(.*?)([)\]}"'”’»,;:.!?]*)$/su.exec(part), core = m ? m[2] : '';
       if (!core || core.length > SHORT_MOST || !SHORT_RUN.test(core)) { text += part; continue; }
       any = true;
