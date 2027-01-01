@@ -1782,6 +1782,12 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    (52 px and the safe area), which stays in sight and can be tapped. Under the head of a dialog that reaches up there
    it stands lower still (ui/toast.js topFor sets --toast-top then). */
 @media (max-width:820px){.toast.is-act{--toast-top:calc(env(safe-area-inset-top) + 58px)}}
+/* The start screen keeps its greeting under the top bar, which stands over it there (the button of the sidebar is in
+   it): the top bar's height is room at the top of the screen, and when the greeting, the welcome and the message box
+   are taller than the screen (a small phone, a long name, the keyboard up) they start under that room and the screen
+   scrolls, instead of being centred past its top. On a computer the greeting comes at most 26 px lower. */
+.main.is-home{justify-content:safe center;padding-top:52px;overflow-y:auto}
+@media (max-width:820px){.main.is-home{padding-top:calc(52px + env(safe-area-inset-top))}}
 </style>
 </head>
 <body>

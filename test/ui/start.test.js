@@ -159,3 +159,45 @@ test('a page without an account says its chats are kept in this browser', async 
     assert.deepEqual([w.shown, w.text, w.buttons], [true, ['Your chats are kept in this browser.', 'Start with:'], ['Add files or photos', 'Add to project', 'Install as an app', 'Hide']]);
   } finally { await ui.close(); }
 });
+
+// On a small phone the start screen of an account without chats holds the greeting, the welcome and the message box. The
+// greeting never slips under the top bar (the button of the sidebar is there): not with a long name, nor with the
+// keyboard up, when the start screen scrolls instead. On a computer it stands where it stood, at most 26 px lower (half
+// the top bar): the look of 1697212 is put back for a moment with inline styles to compare. This test has a Sleutel of
+// its own, whose account has no chat, so that the welcome shows.
+test('the welcome keeps its greeting below the top bar on a 360x640 phone, with a name and with the keyboard up', async () => {
+  const own = await stack();
+  try {
+    const ui = await open(own, { viewport: { width: 360, height: 640 }, context: { isMobile: true, hasTouch: true }, welcome: true }), p = ui.page;
+    try {
+      const at = () => p.evaluate(() => {
+        const m = document.getElementById('main'), g = document.querySelector('#home .greet').getBoundingClientRect(), bar = document.querySelector('#main > .topbar').getBoundingClientRect();
+        return { greet: Math.round(g.top), bar: Math.round(bar.bottom), scrolls: m.scrollHeight > m.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(m).overflowY) };
+      });
+      const shown = name => p.waitForFunction(n => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && document.getElementById('greetText').textContent.endsWith(n); }, name, { timeout: 30000 });
+      await shown('');
+      await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Alexandra Example'; sl.saveSettings(); await sl.sync.pull(); });
+      await ui.reload(); await shown(', Alexandra Example'); await sleep(300);
+      const phone = await at();
+      assert.ok(phone.greet >= phone.bar, `at 360x640 the greeting starts at ${phone.greet} px, under the top bar that ends at ${phone.bar} px`);
+      // The keyboard up: 400 px of the height are left.
+      await p.setViewportSize({ width: 360, height: 400 }); await sleep(300);
+      await p.evaluate(() => { document.getElementById('main').scrollTop = 0; });
+      const keyboard = await at();
+      assert.ok(keyboard.greet >= keyboard.bar, `with the keyboard up the greeting starts at ${keyboard.greet} px, under the top bar that ends at ${keyboard.bar} px`);
+      assert.ok(keyboard.scrolls, 'with the keyboard up the start screen scrolls');
+    } finally { await ui.close(); }
+    const desk = await open(own, { viewport: { width: 1280, height: 800 }, welcome: true }), d = desk.page;
+    try {
+      await d.waitForFunction(() => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && /Alexandra Example$/.test(document.getElementById('greetText').textContent); }, null, { timeout: 30000 });
+      const top = () => d.evaluate(() => Math.round(document.querySelector('#home .greet').getBoundingClientRect().top));
+      const now = await top(), bar = await d.evaluate(() => Math.round(document.querySelector('#main > .topbar').getBoundingClientRect().bottom));
+      await d.evaluate(() => Object.assign(document.getElementById('main').style, { justifyContent: 'center', paddingTop: '0px', overflowY: 'visible' }));
+      const was = await top();
+      await d.evaluate(() => document.getElementById('main').removeAttribute('style'));
+      assert.ok(now >= bar, `on a computer the greeting starts at ${now} px, under the top bar that ends at ${bar} px`);
+      assert.ok(now >= was && now - was <= 26, `on a computer the greeting moved from ${was} px to ${now} px`);
+      assert.deepEqual(desk.errors.filter(e => !LOAD.test(e)), []);
+    } finally { await desk.close(); }
+  } finally { await own.stop(); }
+});
