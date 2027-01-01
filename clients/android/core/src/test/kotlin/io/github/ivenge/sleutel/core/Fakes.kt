@@ -107,3 +107,80 @@ fun tempDir(): File = kotlin.io.path.createTempDirectory("sleutel-core-test").to
 fun job(id: String = "j-3f9k2m8qa1b2", command: String = "git status", chat: String = "chat-1", title: String = "Plan the trip", from: String = "model",
         tainted: List<String> = emptyList(), act: Map<String, Any?> = mapOf("do" to "run", "command" to command, "timeout" to 60), expires: Long = Long.MAX_VALUE, private: Boolean = false) =
     ServerJob(id, chat, title, private, from, "Anthropic", tainted, 0, expires, act)
+
+/** A screenshot as plain pixels: what was painted black can be read back, and every operation is written in [ops]. */
+class PixelRaster(override val width: Int, override val height: Int, val px: IntArray = IntArray(width * height) { WHITE },
+                  val ops: MutableList<String> = CopyOnWriteArrayList(), var sizeOf: (Encoding, Int, Int) -> Int = { _, w, h -> w * h / 10 }) : Raster {
+    fun at(x: Int, y: Int) = px[y * width + x]
+    override fun black(r: Rect) {
+        ops += "black ${r.left},${r.top},${r.right},${r.bottom}"
+        for (y in r.top until r.bottom) for (x in r.left until r.right) px[y * width + x] = BLACK
+    }
+    override fun crop(r: Rect): Raster {
+        ops += "crop ${r.left},${r.top},${r.right},${r.bottom}"
+        return PixelRaster(r.width, r.height, IntArray(r.width * r.height) { px[(r.top + it / r.width) * width + r.left + it % r.width] }, ops, sizeOf)
+    }
+    override fun scaled(w: Int, h: Int): Raster {
+        ops += "scale ${w}x$h"
+        return PixelRaster(w, h, IntArray(w * h) { px[(it / w * height / h) * width + (it % w) * width / w] }, ops, sizeOf)
+    }
+    override fun encode(e: Encoding): ByteArray {
+        ops += "encode ${e.type} ${e.quality}"
+        return ByteArray(sizeOf(e, width, height)) { (px[it % px.size] and 0xff).toByte() }
+    }
+    var released = false
+    override fun release() { released = true }
+
+    companion object {
+        const val WHITE = -1
+        const val BLACK = 0xFF000000.toInt()
+    }
+}
+
+/** The accessibility service's hands, by script: every call is written in [calls]. */
+class FakeHands : Hands {
+    val calls = CopyOnWriteArrayList<String>()
+    var field: Field? = Field("org.example.notes", editable = true, password = false, text = "", selStart = 0, selEnd = 0, showingHint = false)
+    var setTextWorks = true
+    var hasIme = false
+    var gestureWorks = true
+    var imeEnterWorks = true
+    var onGesture: () -> Unit = {}
+    override fun gesture(strokes: List<Stroke>): Boolean { calls += "gesture " + strokes.joinToString(" ") { s -> s.path.joinToString("-") { "${it.first.toInt()},${it.second.toInt()}" } + "@${s.startMs}+${s.durationMs}" }; onGesture(); return gestureWorks }
+    override fun global(action: Int): Boolean { calls += "global $action"; return true }
+    override fun focused(): Field? = field
+    override fun setText(text: String, cursor: Int): Boolean { calls += "setText $text|$cursor"; return setTextWorks }
+    override fun ime() = hasIme
+    override fun commit(text: String): Boolean { calls += "commit $text"; return true }
+    override fun imeEnter(): Boolean { calls += "imeEnter"; return imeEnterWorks }
+    override fun enterKey(): Boolean { calls += "enterKey"; return true }
+}
+
+class FakeFrame : Frame {
+    val calls = CopyOnWriteArrayList<String>()
+    @Volatile var showing = false
+    override fun show(): Boolean { calls += "show"; showing = true; return true }
+    override fun hide() { calls += "hide"; showing = false }
+}
+
+/** The phone's screen as the service gives it: its windows, screenshots by script, a tree, the apps' names. */
+class FakeScreen(var size: Rect = Rect(0, 0, 1080, 2400)) : PhoneScreen {
+    override val hands = FakeHands()
+    override val frame = FakeFrame()
+    @Volatile var wins: List<Window> = listOf(Window("org.example.notes", size, 1, focused = true, id = 7))
+    val shots = java.util.concurrent.LinkedBlockingQueue<Taken>()
+    var lastRaster: PixelRaster? = null
+    var nodes: List<WindowNodes> = emptyList()
+    val labels = mutableMapOf("org.example.notes" to "Notes", "com.termux" to "Termux", "org.example.bank" to "Bank", OWN to "Sleutel client")
+    var onCapture: () -> Unit = {}
+    override fun bounds() = size
+    override fun windows() = wins
+    override fun capture(): Taken {
+        onCapture()
+        return shots.poll() ?: Taken.Pic(PixelRaster(size.width, size.height).also { lastRaster = it })
+    }
+    override fun tree() = nodes
+    override fun label(pkg: String) = labels[pkg] ?: pkg
+
+    companion object { const val OWN = "io.github.ivenge.sleutel" }
+}

@@ -45,7 +45,10 @@ object Texts {
     const val INPUT_NEEDS_SCREEN = "Allow See the screen as well, or the AI cannot see where to tap."
     const val STANDING_NOTE = "For when nobody is at this phone. Then Sleutel can act here without asking you, and so can anyone who can use your Sleutel account, whoever runs your Sleutel server, and anyone who can change its code. What is on the screen, in a file or in a web page can steer the AI. Anthropic advises giving an AI a separate computer for this. Everything is still in the log, and the frame shows while the screen is used."
     const val ANY_COMMAND = "Any command means anything: Sleutel could also change these terms. At most 24 hours."
+    const val PRIVATE_SCREEN_TITLE = "Private screen"
     const val PRIVATE_SCREEN = "Blank these apps in screenshots, and never tap or type in them:"
+    const val ADD_APP = "+ Add app"
+    const val NO_APPS_SEEN = "Open the app once while the Sleutel client accessibility service is on, then add it here."
     const val HIDE_SECRETS = "Hide what looks like private keys and tokens in command output"
     const val SECRETS_NOTE = "A command can read everything Termux can read. These filters catch common key formats, not everything. Keep “Ask every time” on for commands if Termux holds secrets."
     const val STAY_CONNECTED = "Stay connected to Sleutel"
@@ -76,6 +79,8 @@ object Texts {
     const val ACCESSIBILITY_BEFORE = "Android will say that this service can see and control your screen. That is what it is for: the terms on this phone decide when Sleutel may use it, and it asks you first."
     const val NOTIFICATIONS_NEEDED = "Notifications must be allowed, because questions come as notifications."
     const val BATTERY = "Android stops apps that run in the background to save battery. Let Sleutel client run, or it disconnects while the phone sleeps."
+    /** The service's description in Settings › Accessibility. */
+    const val SERVICE_DESCRIPTION = "Lets your own Sleutel see the screen of this phone and tap and type on it, only as the terms in the Sleutel client app allow. A red frame with Stop Sleutel shows while it does."
     const val ADVANCED_PROTECTION = "Advanced Protection is on, so Android does not let this app see or use the screen. Commands still work."
 
     // Pairing (§1.3).
@@ -123,7 +128,7 @@ object Texts {
         "terminal" to "that is a terminal, and running commands is off",
         "batch-time" to "it ran longer than 60 seconds",
         "server-lost" to "Sleutel's server could not be reached for 30 seconds",
-        "takeover" to "you used the screen yourself",
+        "takeover" to "you stopped Sleutel on this phone",
         "locked" to "the screen is locked",
         "not-in-apps" to "that app is not among the allowed ones",
         "asking" to "Sleutel does not tap or type while it asks you something on this phone",
@@ -136,8 +141,8 @@ object Texts {
     /** Every text, for the test that none shouts and none says computer where a phone is meant. */
     fun all(): List<String> = listOf(State.Idle, State.NotConnected, State.Asking("a"), State.Running("a"), State.Acting("a"), State.Paused).map { state(it, "h") } +
         listOf(SWIPED_AWAY, STOP_BUTTON, STOPPED, SERVICE_PURPOSE, RESUME_QUESTION, TERMS_TITLE, TERMS_INTRO, TERMS_WARNING, COMMANDS_LINE, TERMUX_NOT_SET_UP,
-            INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
-            FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, BATTERY, ADVANCED_PROTECTION, waiting("482913"),
+            INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN_TITLE, PRIVATE_SCREEN, ADD_APP, NO_APPS_SEEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
+            FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, BATTERY, ADVANCED_PROTECTION, SERVICE_DESCRIPTION, waiting("482913"),
             paired("h"), PAIR_CANCELLED, NOT_REACHED, NOT_SLEUTEL, ACCESS, CHALLENGE, RESTARTED, CHANGED_BY_OTHER, UNPAIRED, questionTime(60), chatTime(15),
             pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN,
             TermsChange.BUSY, TermsChange.WIDEN_IN_APP, Agent.NOT_CHANGED, PAIR_TITLE, PAIR_HINT, PAIR_LINK, NOT_PAIRED, HTTPS_ONLY, unpairQuestion("h"), CLEAR_LOG,

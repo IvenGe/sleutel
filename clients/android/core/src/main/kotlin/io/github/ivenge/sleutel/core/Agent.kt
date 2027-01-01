@@ -35,9 +35,22 @@ interface Phone {
 }
 
 class Agent(
-    private val store: TermsStore, private val runner: CommandRunner, private val asker: Asker, private val notify: Notify,
-    private val log: Logbook, private val phone: Phone, private val clock: () -> Long, private val zone: ZoneId = ZoneId.systemDefault(),
+    private val store: TermsStore, private val runner: CommandRunner, internal val asker: Asker, private val notify: Notify,
+    private val log: Logbook, internal val phone: Phone, private val clock: () -> Long, private val zone: ZoneId = ZoneId.systemDefault(),
+    /** The screen, hands and frame of the accessibility service while it is on; null while it is not. */
+    private val screen: () -> PhoneScreen? = { null },
+    /** The app's own package: its windows are black in screenshots and never tapped or typed in (§2.8). */
+    private val own: String = "io.github.ivenge.sleutel",
 ) : LoopHandler {
+    /** Whether a question or a confirmation of the app is open now: the service sends nothing meanwhile (§2.8). */
+    @Volatile var pending: () -> Boolean = { false }
+    // The limits of a batch (§1.7): 60 seconds, the question's time not counted; 30 seconds without the server; its
+    // state every 10 seconds; the frame stays 2 seconds after Sleutel is done. Tests make them short.
+    @Volatile var batchLimitMs = 60_000L
+    @Volatile var serverLimitMs = 30_000L
+    @Volatile var stateEveryMs = 10_000L
+    @Volatile var frameLingerMs = 2_000L
+
     @Volatile var server: Server? = null
     /** Called when the pairing is forgotten, so that the Android layer deletes the Keystore's device key with it. */
     @Volatile var onForget: () -> Unit = {}
@@ -55,6 +68,10 @@ class Agent(
     private var lastEnd = 0L
     private val wake = Semaphore(0)
     val grants = ChatGrants()
+    /** The job that acts on the screen now (a screenshot or a batch), and why a job was stopped by this phone: takeover, paused, off:<kinds>, or a limit of its batch. */
+    private var actingId: String? = null
+    private val causes = HashMap<String, String>()
+    private val jobs = ScreenJobs(this, own)
 
     companion object {
         const val NOT_CHANGED = "The terms were not changed."
@@ -64,6 +81,8 @@ class Agent(
         private const val SHELL = "bash"
         private const val DAY = 86_400_000L
 
+        fun offWordsOf(k: Kind) = offWords[k] ?: ""
+        fun reasonWordsOf(reason: String) = reasonWords[reason] ?: Texts.stepWords(reason)
         private val offWords = mapOf(Kind.COMMANDS to "running commands is off", Kind.SCREEN to "seeing the screen is off", Kind.INPUT to "tapping and typing is off", Kind.FILES to "reading and writing files is off")
         private val reasonWords = mapOf("paused" to "Sleutel is paused here", "cloned" to "two programs answer with this phone's key", "bad-job" to "this client does not know that job", "expired" to "the job came too late")
 
@@ -94,7 +113,11 @@ class Agent(
 
     private fun saveLocked() = store.save(st)
 
-    private fun note(e: LogEntry) = try { log.add(e) } catch (x: Exception) { /* a full disk must not stop what the person asked for */ }
+    internal fun termsNow(): Terms = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
+    internal fun settingsNow() = settings()
+    internal fun clockNow() = clock()
+
+    internal fun note(e: LogEntry) = try { log.add(e) } catch (x: Exception) { /* a full disk must not stop what the person asked for */ }
 
     /** Reads the terms (a change by another program turns everything off and pauses), starts paused when a command ran when the app last ended, trims the log. */
     fun start() {
@@ -130,9 +153,15 @@ class Agent(
             scopes[k.id] = g.scope.id
             if (g.scope == Scope.ALLOW) standing[k.id] = g.until
         }
-        // The screen and tapping come with the accessibility service of the next step of the app; until then commands only.
-        return linkedMapOf("terms" to scopes, "standing" to standing, "paused" to (t.paused || synchronized(lock) { cloned }), "locked" to phone.locked(),
+        // The screen and tapping only while the Sleutel client accessibility service is on.
+        val ps = screen()
+        val rep = linkedMapOf<String, Any?>("terms" to scopes, "standing" to standing, "paused" to (t.paused || synchronized(lock) { cloned }), "locked" to phone.locked(),
             "shell" to SHELL, "workdir" to "~", "can" to listOf(Kind.COMMANDS.id))
+        if (ps != null) {
+            rep["can"] = listOf(Kind.COMMANDS.id, Kind.INPUT.id, Kind.SCREEN.id)
+            ps.bounds().let { rep["screen"] = listOf(it.width, it.height) }
+        }
+        return rep
     }
 
     override fun jobs(jobs: List<ServerJob>) {
@@ -217,7 +246,7 @@ class Agent(
             val j = synchronized(lock) { queue.removeFirstOrNull()?.also { current = it } } ?: return
             pushStatus()
             try { handle(j) } finally {
-                synchronized(lock) { current = null; asking = false; stopped -= j.id; stops -= j.id }
+                synchronized(lock) { current = null; asking = false; stopped -= j.id; stops -= j.id; causes -= j.id }
                 pushStatus()
             }
         }
@@ -233,17 +262,17 @@ class Agent(
 
     private fun isStopped(id: String) = synchronized(lock) { id in stopped }
 
-    private fun stopFor(id: String): Stop {
+    internal fun stopFor(id: String): Stop {
         val s = Stop()
         val already = synchronized(lock) { stops[id] = s; id in stopped }
         if (already) s.stop()
         return s
     }
 
-    private fun entry(j: ServerJob, kind: Kind) = LogEntry(chat = j.chatId, title = j.chatTitle, private = j.private, from = j.from, kind = kind.id, act = j.doing, what = j.command)
+    internal fun entry(j: ServerJob, kind: Kind) = LogEntry(chat = j.chatId, title = j.chatTitle, private = j.private, from = j.from, kind = kind.id, act = j.doing, what = j.command)
 
     /** Posts a result. One that does not reach the server is sent again after 1, 2, 4 … 30 seconds, for 10 minutes at most; it is kept for a cancel meanwhile. */
-    private fun post(r: Map<String, Any?>) {
+    internal fun post(r: Map<String, Any?>) {
         val id = r["job"] as? String ?: return
         val t = clock()
         synchronized(lock) {
@@ -279,7 +308,7 @@ class Agent(
         if (cancels.isNotEmpty()) cancel(cancels)
     }
 
-    private fun refuse(j: ServerJob, reason: String, kind: Kind) {
+    internal fun refuse(j: ServerJob, reason: String, kind: Kind) {
         post(mapOf("job" to j.id, "status" to "refused", "reason" to reason))
         val words = if (reason == "off") offWords[kind] else reasonWords[reason] ?: Texts.stepWords(reason)
         note(entry(j, kind).copy(decision = "Not allowed: $words"))
@@ -342,7 +371,7 @@ class Agent(
         return (a ?: Answer.NO) to (a == null || isStopped(j.id))
     }
 
-    private fun notAllowed(j: ServerJob, answer: Answer, wasStopped: Boolean): Boolean {
+    internal fun notAllowed(j: ServerJob, answer: Answer, wasStopped: Boolean, kind: Kind = Kind.COMMANDS): Boolean {
         val (status, words) = when {
             wasStopped -> "stopped" to "Stopped in Sleutel"
             answer == Answer.TIMEOUT -> "timeout" to "No answer"
@@ -350,8 +379,45 @@ class Agent(
             else -> return false
         }
         post(mapOf("job" to j.id, "status" to status))
-        note(entry(j, Kind.COMMANDS).copy(decision = words))
+        note(entry(j, kind).copy(decision = words))
         return true
+    }
+
+    // ---- what the screen jobs (ScreenJobs) use of the agent ----
+
+    /** Asks with the job's own stop, which stays the job's for what comes after the question. */
+    internal fun askNow(q: Question, j: ServerJob, stop: Stop): Answer? {
+        synchronized(lock) { asking = true }
+        pushStatus()
+        try { return asker.ask(q, j, stop) } finally { synchronized(lock) { asking = false }; pushStatus() }
+    }
+
+    /** Tells the server the state of a job; says whether it was reached. */
+    internal fun stateQuiet(job: String, state: String, step: Int? = null): Boolean = try {
+        val cancels = server?.state(job, state, step) ?: return false
+        if (cancels.isNotEmpty()) Thread { cancel(cancels) }.apply { isDaemon = true }.start()
+        true
+    } catch (e: ClientError) { false }
+
+    internal fun acting(j: ServerJob, on: Boolean) {
+        synchronized(lock) { actingId = if (on) j.id else null }
+        pushStatus()
+    }
+
+    internal fun ended() = synchronized(lock) { lastEnd = clock() }
+
+    internal fun causeOf(id: String): String? = synchronized(lock) { causes[id] }
+
+    /** Stops a job for a reason of this phone's; the first reason given is the one it keeps. */
+    internal fun stopWith(id: String, cause: String, stop: Stop) {
+        synchronized(lock) { causes.putIfAbsent(id, cause) }
+        stop.stop()
+    }
+
+    /** Stops the job that acts on the screen now, for a reason of this phone's: a pause, a kind turned off (§1.8). */
+    private fun stopActing(cause: String) {
+        val s = synchronized(lock) { val id = actingId ?: return; causes.putIfAbsent(id, cause); stops[id] }
+        s?.stop()
     }
 
     private fun run(j: ServerJob, via: String, asked: Boolean, s: Settings) {
@@ -396,17 +462,20 @@ class Agent(
         return "Sleutel ran “${Show.oneLine(cmd)}” for “${Show.oneLine(j.chatTitle)}” ($how)."
     }
 
-    /** A screenshot or a batch: read, decided by the terms, and refused while the accessibility service that acts is not on this phone. */
+    /** A screenshot or a batch: read, and done step by step by ScreenJobs while the accessibility service is on; else decided by the terms and refused. */
     private fun screen(j: ServerJob) {
         var kind = Kind.SCREEN
+        var steps: List<BatchStep>? = null
         if (j.doing == "batch") {
             @Suppress("UNCHECKED_CAST")
             val raw = (j.act["steps"] as? List<*>)?.map { it as? Map<String, Any?> ?: emptyMap() } ?: emptyList()
             when (val b = BatchStep.batch(raw)) {
                 is BatchStep.Batch.Bad -> return refuseWords(j, b.reason, b.words, Kind.INPUT)
-                is BatchStep.Batch.Ok -> if (b.steps.any { it.kind == Kind.INPUT }) kind = Kind.INPUT
+                is BatchStep.Batch.Ok -> { steps = b.steps; if (b.steps.any { it.kind == Kind.INPUT }) kind = Kind.INPUT }
             }
         }
+        val ps = screen()
+        if (ps != null) return if (steps == null) jobs.screenshot(j, ps) else jobs.batch(j, steps, ps, kind)
         val t = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
         val now = clock()
         val d = Decide.decide(t, grants.forJob(j.chatId, j.from, now), Job(kind, chat = ChatGrants.chatOf(j.chatId, j.from), tainted = j.tainted), Step(locked = phone.locked()), now)
@@ -424,6 +493,7 @@ class Agent(
             when {
                 st.terms.terms.paused || cloned -> State.Paused
                 c != null && asking -> State.Asking(c.chatTitle)
+                c != null && actingId == c.id -> State.Acting(c.chatTitle)
                 c != null -> State.Running(c.chatTitle)
                 !online -> State.NotConnected
                 else -> State.Idle
@@ -436,8 +506,9 @@ class Agent(
 
     /** The notification's Stop (and the overlay's Stop Sleutel): it stops what runs, ends every chat grant and pauses (§1.8). */
     fun stopNow() {
-        synchronized(lock) { pauseLocked() }
+        synchronized(lock) { actingId?.let { causes.putIfAbsent(it, "takeover") }; pauseLocked() }
         stopEverything()
+        jobs.frameOff(screen())
         note(LogEntry(from = "stop", event = "Stopped and paused"))
         notify.say(Texts.STOPPED)
         pushStatus()
@@ -455,8 +526,8 @@ class Agent(
     /** Resume asks the app's own confirmation first. */
     fun resume(): String? = changeTerms(state().terms.let { it.copy(terms = it.terms.copy(paused = false)) }, Source.APP)
 
-    /** Whether "Allow without asking until…" is offered for a kind here: for the screen and tapping only once the phone can show that it acts (§1.8). */
-    fun standing(kind: Kind) = kind == Kind.COMMANDS
+    /** Whether "Allow without asking until…" is offered for a kind here: for the screen and tapping only while the service that draws the frame is on (§1.8). */
+    fun standing(kind: Kind) = kind == Kind.COMMANDS || screen() != null
 
     /** Why "Allow without asking until…" is not offered for the screen or tapping here (§1.8, §1.9). */
     fun noStanding(kind: Kind) = "Sleutel cannot show here when it acts, so it does not " + (if (kind == Kind.INPUT) "tap and type" else "see the screen") + " without asking."
@@ -494,6 +565,12 @@ class Agent(
         }
         log.days = next.settings.logDays
         log.leaveTypedOut = next.settings.leaveTypedOut
+        // A pause, or the screen or tapping turned Off, ends what acts on the screen at once (§1.8).
+        val off = listOf(Kind.SCREEN, Kind.INPUT).filter { cur.terms.of(it).scope != Scope.OFF && next.terms.of(it).scope == Scope.OFF }
+        when {
+            next.terms.paused && !cur.terms.paused -> stopActing("paused")
+            off.isNotEmpty() -> stopActing("off:" + off.joinToString(",") { it.id })
+        }
         for (c in changes) note(LogEntry(from = "terms", event = c.line(src)))
         pushStatus()
         return null

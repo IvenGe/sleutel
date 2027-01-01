@@ -89,15 +89,21 @@ data class Shot(val screen: Rect, val w: Int, val h: Int) {
     fun outside(x: Int, y: Int) = "Not done: $x, $y is outside the last screenshot (${w}×$h)."
 }
 
-/** A window on the phone's screen as the accessibility service finds it: its app's package, its bounds, its layer. */
-data class Window(val pkg: String?, val bounds: Rect, val layer: Int, val focused: Boolean = false)
+/** A window on the phone's screen as the accessibility service finds it: its app's package, its bounds, its layer, whether it has the input focus, and its id (the same window keeps it). */
+data class Window(val pkg: String?, val bounds: Rect, val layer: Int, val focused: Boolean = false, val id: Int = -1)
 
 object Blank {
-    /** The windows painted black before a screenshot is fitted, or a zoom cropped: every window of a blanked app and of the app itself. */
+    /**
+     * The windows painted black before a screenshot is fitted, or a zoom cropped: every window of a blanked app and of the
+     * app itself, and while any app is blanked also a window whose app Android does not name (it could be that app's).
+     */
     fun rects(windows: List<Window>, blanked: Set<String>, own: String): List<Rect> =
-        windows.filter { it.pkg != null && (it.pkg in blanked || it.pkg == own) }.map { it.bounds }
+        windows.filter { if (it.pkg == null) blanked.isNotEmpty() else it.pkg in blanked || it.pkg == own }.map { it.bounds }
 
     /** The app of the topmost window at a point of the screen. */
-    fun appAt(windows: List<Window>, p: Pair<Int, Int>): String? =
-        windows.filter { it.bounds.contains(p.first, p.second) }.maxByOrNull { it.layer }?.pkg
+    fun appAt(windows: List<Window>, p: Pair<Int, Int>): String? = windowAt(windows, p)?.pkg
+
+    /** The topmost window at a point of the screen. */
+    fun windowAt(windows: List<Window>, p: Pair<Int, Int>): Window? =
+        windows.filter { it.bounds.contains(p.first, p.second) }.maxByOrNull { it.layer }
 }
