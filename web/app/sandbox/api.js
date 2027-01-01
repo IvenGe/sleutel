@@ -83,10 +83,19 @@ export async function sbxCall(route, body, signal) {
 }
 // The error a failed answer res of the sandbox part of the server stands for, read as sbxCall reads one, for a request
 // whose good answer is no JSON (sandbox/tool.js sandboxDownload: the bytes of a file): a sign-in to this site that ran
-// out (auth), else its status with the server's own words (said) or, for an answer that is no JSON, page.
+// out (auth), else its status with the server's own words (said) or, for an answer that is no JSON, page. Its body is
+// read only when the answer says it is JSON, and for BODY_MS at most, as core/server.js api() reads one: a page of nginx
+// or Cloudflare is a page at once, and a body that stalls after its headers fails as a page instead of never.
+const BODY_MS = 5000;
 export async function sbxFailure(res) {
-  let page = false;
-  const j = res.type === 'opaqueredirect' ? null : await res.json().catch(() => { page = true; return null; });
+  if (res.type === 'opaqueredirect') return signedOut();
+  let j = null, page = true;
+  if ((res.headers.get('content-type') || '').includes('application/json')) {
+    let timer;
+    try { j = await Promise.race([res.json(), new Promise((_, no) => { timer = setTimeout(() => no(new Error('slow')), BODY_MS); })]); page = false; }
+    catch { j = null; }
+    finally { clearTimeout(timer); }
+  } else { try { if (res.body) res.body.cancel().catch(() => {}); } catch {} }
   if (signInRanOut(res, j)) return signedOut();
   const said = j && typeof j.error === 'string' ? j.error : '';
   return Object.assign(new Error(said || `HTTP ${res.status}`), { status: res.status, ...(page ? { page: true } : said ? { said } : {}) });

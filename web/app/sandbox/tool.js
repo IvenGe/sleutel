@@ -1832,10 +1832,17 @@ async function realFile(chat, blob) {
 // What a Download that failed says: the runner's bare 'not found' (no such file in the sandbox, runner/lib/files.js), that
 // the file was cleaned up; a sentence of the runner about it (its sandbox is not running, the file is too large), as it
 // is; anything else in the words of the sandbox's places (sandbox/api.js sbxWords): a sign-in to this site that ran out,
-// a page in the API's place, the API's bare 'Server error', no answer at all.
+// a page in the API's place, the API's bare 'Server error', no answer at all. The runner's answer for a failure it has no
+// words for (runner/lib/http.js: RAW and the raw text of the failure, such as a path on the server) is no sentence for
+// the person, and no run either: it is said as such a 500 without words of its own.
 const GONE = 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.';
-const downloadFailed = e => e && e.status === 404 && !e.page && !sentenceOf(e.said) ? GONE
-  : e && (e.status === 404 || e.status === 413) && sentenceOf(e.said) ? e.said : 'The file could not be downloaded. ' + sbxWords(e);
+const RAW = /^The sandbox could not run this: /;
+function downloadFailed(e) {
+  const raw = !!e && typeof e.said === 'string' && RAW.test(e.said), said = e && !raw ? e.said : '';
+  if (e && e.status === 404 && !e.page && !sentenceOf(said)) return GONE;
+  if (e && (e.status === 404 || e.status === 413) && sentenceOf(said)) return said;
+  return 'The file could not be downloaded. ' + sbxWords(raw ? { status: e.status } : e);
+}
 // A file under a reply comes from the sandbox it was made in, by its box (box): the one of its computer, or the one an
 // older page kept with the reply (sandboxBox). A reply from before replies kept a box has none: its file then comes from
 // the sandbox of its chat in the default environment. The request does not follow a redirect (the sign-in page of

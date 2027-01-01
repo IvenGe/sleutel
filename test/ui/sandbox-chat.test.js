@@ -2949,9 +2949,29 @@ test('the Download of a file and a command the server refused say what went wron
       ['the API\'s bare 500', json(500, 'Server error'), NOT_DOWNLOADED + 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
       ['the runner\'s not found', json(404, 'not found'), 'This file is no longer in the sandbox (it is cleaned up after a while without use). Ask Sleutel to make it again.'],
       ['a sandbox that is not running', json(404, NOT_RUNNING), NOT_RUNNING],
-      ['a file too large', json(413, TOO_LARGE), TOO_LARGE]]) {
+      ['a file too large', json(413, TOO_LARGE), TOO_LARGE],
+      // The fix round of IMPROVE4 step 5: the runner's answer for a failure it has no words for (runner/lib/http.js: 'The
+      // sandbox could not run this: ' and the raw text of the failure, a path of the server say) is no sentence for the
+      // person. Seen failing before the cure: 'The file could not be downloaded. The sandbox could not run this: connect
+      // ENOENT /var/run/docker.sock' (the probe p2 of check-server-and-privacy).
+      ['the runner\'s answer without words of its own', json(500, 'The sandbox could not run this: connect ENOENT /var/run/docker.sock'),
+        NOT_DOWNLOADED + 'The Sleutel server did not answer properly (error 500). Try again in a moment.']]) {
       await page.route('**/api/sandbox/file', r => r.fulfill(answer));
       try { assert.equal(await says(), want, what); } finally { await page.unroute('**/api/sandbox/file'); }
+    }
+    // The fix round of IMPROVE4 step 5: a failed answer whose body stalls after its headers says why after at most five
+    // seconds, as core/server.js api() does, and one that is no JSON at once. Seen failing before the cure: no toast at all
+    // (the Download waited for the body for ever; the probe p2 of check-server-and-privacy).
+    for (const [type, at] of [['application/json', 8000], ['text/html', 2000]]) {
+      await page.evaluate(type => {
+        const real = window.fetch; window.__realFetch = real;
+        window.fetch = (u, o) => String(u).includes('/api/sandbox/file') ? Promise.resolve(new Response(new ReadableStream({ start() {} }), { status: 502, headers: { 'content-type': type } })) : real(u, o);
+      }, type);
+      try {
+        const t0 = Date.now();
+        assert.equal(await says(), NOT_DOWNLOADED + 'The Sleutel server did not answer properly (error 502). Try again in a moment.', 'a stalled ' + type);
+        assert.ok(Date.now() - t0 < at, `a stalled ${type} said in ${Date.now() - t0} ms`);
+      } finally { await page.evaluate(() => { window.fetch = window.__realFetch; }); }
     }
     await ui.ctx.setOffline(true);
     try { assert.equal(await says(), NOT_DOWNLOADED + 'This device is offline. Try again once it is back online.', 'offline'); } finally { await ui.ctx.setOffline(false); }
