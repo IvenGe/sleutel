@@ -221,10 +221,11 @@ export function paintJump() {
 // the room it keeps above itself, its scroll-margin-top) is neither above nor below it. From a question that has the
 // focus and is in sight, or that a step sent on its way (its smooth scroll has not ended, and was not scrolled away
 // from), the step goes to the question before or after it, also where the end of the conversation keeps that one from
-// reaching the top. Says whether it went anywhere.
+// reaching the top. Says whether it went anywhere. The steps of a work plan and the question of Continue stand in the
+// place of a question (.msg-user.is-step), but they are Sleutel's words: the keys pass them by.
 let stepped = null;
 export function stepQuestion(dir) {
-  const s = $('scroll'), qs = s ? [...$('thread').querySelectorAll(':scope > .msg-user')] : [];
+  const s = $('scroll'), qs = s ? [...$('thread').querySelectorAll(':scope > .msg-user:not(.is-step)')] : [];
   if (!qs.length) return false;
   const a = document.activeElement, from = qs.indexOf(a), box = s.getBoundingClientRect();
   const inSight = n => { const r = n.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
@@ -247,8 +248,17 @@ export function goToQuestion(node) {
   const room = parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
   const to = Math.max(0, Math.min(s.scrollHeight - s.clientHeight, s.scrollTop + node.getBoundingClientRect().top - s.getBoundingClientRect().top - room));
   stepped = { node, from: s.scrollTop, to };
-  node.tabIndex = -1;
   s.scrollTo({ top: to, behavior: still ? 'instant' : 'smooth' });
+  focusQuestion(node);
+}
+// The focus on a question that a key or a line of Questions in this chat brought there, with its ring (.is-stepped,
+// index.html): Chrome does not count a key with Alt for :focus-visible when the focus before it came from the mouse. The
+// ring goes with that focus; a click on the question gives none.
+const unring = e => e.currentTarget.classList.remove('is-stepped');
+export function focusQuestion(node) {
+  node.tabIndex = -1;
+  node.classList.add('is-stepped');
+  node.addEventListener('blur', unring, { once: true });
   node.focus({ preventScroll: true });
 }
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */

@@ -34,7 +34,7 @@ const SHORTCUTS = [
   ['Quote the text selected in a reply in your message', '[Control+Shift+Q]'],
   ['Undo a delete (while it says Undo)', '[Ctrl+Z]'],
   ['Jump to the latest message', '[Ctrl+End]'],
-  ['Go to the previous or next of your questions', '[Alt+↑] or [Alt+↓]'],
+  ['Go to the previous or next of your questions (outside the message box, or while it is empty)', '[Alt+↑] or [Alt+↓]'],
   ['Stop the reply that is being written (in the message box)', '[Esc]'],
   ['Send', '[Enter]'],
   ['New line', '[Shift+Enter]'],
@@ -69,6 +69,7 @@ export function openShortcuts() {
 }
 export const shortcutsCommand = { name: 'shortcuts', note: 'show keyboard shortcuts', run: () => openShortcuts() };
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+const emptyBox = t => !!t && t.id === 'input' && !t.value;
 // A field where Ctrl+Z undoes typing: a switch or a checkbox is none.
 const editsText = t => !!t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type)));
 // The Stop beside the line above the steps of a discussion (ui/steps.js).
@@ -108,8 +109,10 @@ function onKey(e) {
   }
   else if (mod && e.key === 'End' && !typing(e.target)) { e.preventDefault(); toBottom(); }
   // Alt+↑ and Alt+↓ (Option on a Mac) go to the question before or after the top of the conversation; in a field that
-  // takes text they move its cursor, as they always did, and a menu or a dialog that is open keeps them.
-  else if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !dlg && !menuEl && !typing(e.target)) {
+  // takes text they move its cursor, as they always did, and a menu or a dialog that is open keeps them. The message box
+  // has the focus once a chat opens or a message went: while it is empty there is no cursor for them to move, so they
+  // step from there too (not while a word is being composed).
+  else if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !dlg && !menuEl && !e.isComposing && (!typing(e.target) || emptyBox(e.target))) {
     if (stepQuestion(e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault();
   }
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }

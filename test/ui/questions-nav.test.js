@@ -75,13 +75,15 @@ test('Alt+ArrowUp and Alt+ArrowDown go from question to question, each to the to
     await page.evaluate(() => { const qs = [...document.querySelectorAll('#thread > .msg-user')], s = document.getElementById('scroll'); s.scrollTop += qs[2].getBoundingClientRect().top - s.getBoundingClientRect().top + 200; });
     await page.keyboard.press('Alt+ArrowDown');
     assert.equal(await focusedQuestion(), 4, 'the question below the top');
-    // in the message box the keys are the box's own
-    await toBottom(); await page.focus('#input');
+    // in a message box with words in it the keys are the box's own (since the fix round of step 7 an empty box lets
+    // them step, on purpose: see the test of the empty box below)
+    await toBottom(); await page.fill('#input', 'A draft'); await page.focus('#input');
     const was = await scrollTop();
     await page.keyboard.press('Alt+ArrowUp');
     await sleep(200);
     assert.equal(await scrollTop(), was, 'nothing scrolled');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'input', 'the focus stays in the box');
+    await page.fill('#input', '');
   } finally { await page.emulateMedia({ reducedMotion: null }); }
 });
 
@@ -168,6 +170,106 @@ test('a chat without questions says so', async () => {
   await page.waitForSelector('#panel[open]');
   assert.equal((await page.textContent('#pnBody')).trim(), 'No questions in this chat yet.');
   await page.click('#pnClose');
+});
+
+/* ================= the fix round of the checks of step 7 ================= */
+
+// The steps of a work plan and the question of Continue are Sleutel's own words in the place of a question (they show as
+// .msg-user.is-step): neither the list nor the keys count them among one's own questions. Seen failing at f8beca7: the
+// list numbered 'Step 1 of 2: Pack the books' and the Continue as questions 2 to 4, and Alt+↑ stopped on each (the check
+// person of step 7, p1-questions.test.js).
+const CONT = 'Continue your reply from exactly where it stopped. Do not repeat what you already wrote.';
+const planChat = () => put('Moving the office', [
+  { role: 'user', content: [{ type: 'text', text: 'Write a plan for moving the office.' }] }, { role: 'assistant', content: [{ type: 'text', text: reply(0) }] },
+  { role: 'user', planStep: 1, content: [{ type: 'text', text: 'Step 1 of 2: Pack the books' }] }, { role: 'assistant', content: [{ type: 'text', text: reply(1) }] },
+  { role: 'user', planStep: 2, content: [{ type: 'text', text: 'Step 2 of 2: Move the desks' }] }, { role: 'assistant', content: [{ type: 'text', text: reply(2) }] },
+  { role: 'user', cont: true, content: [{ type: 'text', text: CONT }] }, { role: 'assistant', content: [{ type: 'text', text: reply(3) }] },
+  { role: 'user', content: [{ type: 'text', text: 'And what about the plants?' }] }, { role: 'assistant', content: [{ type: 'text', text: reply(4) }] }]);
+const focusedText = () => page.evaluate(() => { const a = document.activeElement; return a && a.matches('#thread > .msg-user') ? a.querySelector('.bubble').textContent.trim() : null; });
+test('the steps of a work plan and the question of Continue are neither listed nor stepped to', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await planChat();
+    assert.equal(await page.locator('#thread > .msg-user.is-step').count(), 3, 'two steps and a Continue on screen');
+    await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+    await page.locator('.menu > button', { hasText: /^Questions in this chat$/ }).click();
+    await page.waitForSelector('#panel[open]');
+    assert.deepEqual(await page.$$eval('#pnBody button', bs => bs.map(b => b.textContent)), ['1. Write a plan for moving the office.', '2. And what about the plants?']);
+    await page.locator('#pnBody button').nth(1).click();
+    await page.waitForFunction(() => !document.getElementById('panel').open);
+    await until('the last question with the focus', async () => (await focusedText()) === 'And what about the plants?');
+    await sleep(300);                                   // the panel's close is over: the question keeps the focus
+    assert.equal(await focusedText(), 'And what about the plants?');
+    // the keys, from the end of the conversation
+    await toBottom(); await blur();
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedText(), 'And what about the plants?');
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedText(), 'Write a plan for moving the office.', 'over the Continue and the two steps');
+    await page.keyboard.press('Alt+ArrowDown');
+    assert.equal(await focusedText(), 'And what about the plants?');
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+// A question that a key or a line of the list brought to the top shows that it has the focus, also when the focus was
+// set with the mouse before: Chrome does not count a key with Alt for :focus-visible then. Seen failing at f8beca7: after
+// a click in a reply, Alt+↑ gave the question the focus without a ring (outline none; the check person of step 7,
+// p5b-ring.test.js).
+// The last paragraph of the last reply, in sight at the end of the conversation: a click there scrolls nothing.
+const lastReply = () => page.locator('#thread > .msg-assistant').last().locator('p').last();
+const ring = () => page.evaluate(() => { const a = document.activeElement; return a && a.matches('#thread > .msg-user') ? getComputedStyle(a).outlineStyle : null; });
+test('a question that Alt+↑ or a line of the list brings to the top shows its focus ring, also after a click', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await longChat();
+    await toBottom();
+    await lastReply().click();
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 12);
+    assert.equal(await ring(), 'solid', 'question 12 shows its ring');
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 11);
+    assert.equal(await ring(), 'solid', 'and question 11');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelectorAll('#thread > .msg-user')[11]).outlineStyle), 'none', 'the one it left has none');
+    // a line of the list, picked with the mouse
+    await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+    await page.locator('.menu > button', { hasText: /^Questions in this chat$/ }).click();
+    await page.waitForSelector('#panel[open]');
+    await page.locator('#pnBody button').nth(2).click();
+    await until('question 3 with the focus', async () => (await focusedQuestion()) === 3);
+    await sleep(300);
+    assert.equal(await focusedQuestion(), 3);
+    assert.equal(await ring(), 'solid', 'question 3 shows its ring');
+    // a click on the question itself afterwards is the mouse's: no ring
+    await lastReply().click();
+    await page.locator('#thread > .msg-user').nth(2).locator('.bubble').click();
+    assert.equal(await focusedQuestion(), 3);
+    assert.equal(await ring(), 'none', 'a click gives no ring');
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+// Opening a chat or sending a message puts the focus in the message box: while the box is empty there is no cursor for
+// Alt+↑ to move (Option+↑ on a Mac), so the keys step from there as well; with words in it they stay the box's own, and
+// the list of shortcuts says so. Seen failing at f8beca7: from the empty box after a click on a chat's row the keys did
+// nothing (the check person of step 7, p5b-ring.test.js 'rowClickThenAlt').
+test('from an empty message box Alt+↑ goes to the last question', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await longChat();
+    await toBottom();
+    await page.fill('#input', ''); await page.focus('#input');
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 12, 'the last question has the focus');
+    assert.ok(await atTop(12));
+    assert.equal(await ring(), 'solid');
+    // while a word is being composed (an input method) the box keeps the keys
+    await page.focus('#input');
+    const was = await scrollTop();
+    await page.evaluate(() => document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, isComposing: true, bubbles: true, cancelable: true })));
+    await sleep(100);
+    assert.equal(await scrollTop(), was);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input');
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

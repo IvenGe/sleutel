@@ -484,7 +484,9 @@ test('the shortcuts list Quote the text selected in a reply in your message, wit
 // stepQuestion); the panel of Ctrl+/ and Settings name them, after Jump to the latest message. Seen failing at 2054301
 // (the probe ideas 17 of the review of a8a7e0b found no such key in the list).
 test('the shortcuts list Go to the previous or next of your questions, with Alt+↑ or Alt+↓', async () => {
-  const row = ['Go to the previous or next of your questions', 'Alt+↑ or Alt+↓'];
+  // Its words say where the keys work since the fix round of step 7 (the message box keeps them while it has words in
+  // it), on purpose.
+  const row = ['Go to the previous or next of your questions (outside the message box, or while it is empty)', 'Alt+↑ or Alt+↓'];
   await page.focus('#input'); await page.keyboard.press('Control+/');
   await page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
   const panel = await page.$$eval('#panel .kbd-list > *', ns => ns.map(n => n.textContent));

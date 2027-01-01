@@ -525,7 +525,8 @@ test('Keyboard shortcuts lists Ctrl+, and Ctrl+, opens Settings', async () => {
     ['Copy the last reply', 'Ctrl+Shift+;'], ['Edit your last message', 'Ctrl+Shift+E'],
     ['Quote the text selected in a reply in your message', 'Ctrl+Shift+Q'],                     // on purpose since IMPROVE2 (note 19)
     ['Undo a delete (while it says Undo)', 'Ctrl+Z'], ['Jump to the latest message', 'Ctrl+End'],
-    ['Go to the previous or next of your questions', 'Alt+↑ or Alt+↓'],                          // on purpose since IMPROVE3 (note 21)
+    // on purpose since IMPROVE3 (note 21), with where the keys work since its fix round
+    ['Go to the previous or next of your questions (outside the message box, or while it is empty)', 'Alt+↑ or Alt+↓'],
     ['Stop the reply that is being written (in the message box)', 'Esc'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
     ['Prompts and commands (at the start of the message box)', '/'], ['This list', 'Ctrl+/ or ?'], ['Open Settings', 'Ctrl+,'],
     ['Open the menu of a chat or project', 'Shift+F10 or Menu'], ['Go to the chat or project above or below (in the list of chats)', '↑ or ↓'],

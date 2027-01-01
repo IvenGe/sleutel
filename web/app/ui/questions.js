@@ -8,7 +8,7 @@ import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { current, plainText } from '../core/chats.js';
 import { openPanel } from './panel.js';
-import { goToQuestion } from './thread.js';
+import { focusQuestion, goToQuestion } from './thread.js';
 
 const SHOWN = 100;
 // The start of a question as one line: its first SHOWN characters, with … when there is more. A question of files alone
@@ -21,11 +21,15 @@ function startOf(m) {
 // The list icon is drawn 17 px wide elsewhere; in the menu of a chat it takes the 16 px of the other lines.
 const ICON = I.list.replace('width="17" height="17"', 'width="16" height="16"');
 export const questionsEntry = c => (c && c.id === app.currentId ? { label: 'Questions in this chat', icon: ICON, dialog: true, run: openQuestions } : null);
+// One's own questions: the steps of a work plan (planStep) and the question of Continue (cont) stand in their place, but
+// they are Sleutel's words, as Ctrl+Shift+E and Alt+↑ see them too. Each keeps the place of its message (i), by which its
+// node is found in the conversation.
+const isQuestion = m => !!m && m.role === 'user' && !m.planStep && !m.cont;
 function openQuestions() {
   const c = current();
   if (!c) return;
   openPanel('Questions in this chat', body => {
-    const asked = c.messages.map((m, i) => [m, i]).filter(([m]) => m && m.role === 'user');
+    const asked = c.messages.map((m, i) => [m, i]).filter(([m]) => isQuestion(m));
     if (!asked.length) { const p = el('p', 'help'); p.textContent = 'No questions in this chat yet.'; body.appendChild(p); return; }
     const list = el('div', 'q-list');
     asked.forEach(([m, i], k) => {
@@ -35,7 +39,7 @@ function openQuestions() {
       // again then.
       b.addEventListener('click', () => {
         const d = $('panel'), node = $('thread').children[i];
-        if (node) d.addEventListener('close', () => { if (node.isConnected) node.focus({ preventScroll: true }); }, { once: true });
+        if (node) d.addEventListener('close', () => { if (node.isConnected) focusQuestion(node); }, { once: true });
         d.close();
         if (node && app.currentId === c.id) goToQuestion(node);
       });
