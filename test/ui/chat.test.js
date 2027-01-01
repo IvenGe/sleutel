@@ -352,4 +352,38 @@ test('the tab of a private chat stays private when its conversation or the list 
   } finally { app.model.script(null); await ui.page.click('#newChat'); }
 });
 
+// A model the service no longer offers, in each service's own words (IMPROVE4 errors-3): DeepSeek answers 400 'Model
+// Not Exist', OpenRouter 400 '… is not a valid model ID' for a model taken into the menu from its catalog. Both are said
+// as a model that is gone, with Choose a model; a 400 about a feature the model lacks stays in the service's words, and
+// a 404 of OpenAI is said as before. All answers come from the pretend models.
+test('a model the service no longer offers says to pick another, with Choose a model', async () => {
+  const page = ui.page;
+  const note = async () => {
+    const box = page.locator('.msg-assistant').last();
+    const text = await box.locator('.msg-error').innerText();
+    const buttons = await box.locator('.msg-error-box').count() ? await box.locator('.msg-error-box').getByRole('button').allInnerTexts() : [];
+    return [text, buttons];
+  };
+  const CASES = [
+    ['deepseek', 'deepseek-v4-pro', { status: 400, message: 'Model Not Exist', type: 'invalid_request_error', code: 'invalid_request_error' },
+      ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
+    ['openrouter', 'moonshotai/kimi-k3.1-pro', { status: 400, message: 'moonshotai/kimi-k3.1-pro is not a valid model ID' },
+      ['OpenRouter no longer offers this model. Pick another model below the message box; you can take it out of your menu in Settings › Models & keys.', ['Choose a model']]],
+    ['openai', 'gpt-6-sol', { status: 400, message: 'This model does not support image inputs.', type: 'invalid_request_error' },
+      ['This model does not support image inputs.', []]],
+    ['openai', 'gpt-6-sol', { status: 404, message: 'The model `gpt-6-sol` does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' },
+      ['This model is not available for your key. Pick another model below the message box.', ['Choose a model']]],
+  ];
+  try {
+    for (const [p, m, error, want] of CASES) {
+      await ui.use(p, m);
+      app.model.script(req => req.stream ? { error } : null);
+      await page.click('#newChat');
+      await ui.say('Hello there.');
+      await ui.reply();
+      assert.deepEqual(await note(), want, `${p}: ${error.message}`);
+    }
+  } finally { app.model.script(null); await ui.use('anthropic', 'claude-haiku-5-5'); await page.click('#newChat'); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource|ERR_CONNECTION_REFUSED/.test(e)), []); });

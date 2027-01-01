@@ -162,14 +162,21 @@ export const siteSays = (e, p) => !!e && (p || e.provider) === 'anthropic' && (e
 // Anthropic itself, which names its type; what the site's road says of its own (a guard of the API, a sign-in that ran
 // out, its own limits, whose sentences name the site) keeps its words, and so does an answer that came from Anthropic's
 // own address (e.site false: a key typed in Settings, checked before it is saved). null for any other error.
-function siteKeySays(e, p) {
+function siteKeySays(e, p, status = e.status) {
   if (p !== 'anthropic' || !e.type || e.site === false || / this site\b/.test(e.message || '') || !(claude.road(S.keys.anthropic) || {}).site) return null;
-  if (e.status === 401 || e.status === 403) return 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
-  if (e.status === 402 || (e.status === 400 && /credit balance/i.test(e.message || ''))) return 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
-  if (e.status === 429) return 'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.';
-  if (e.status === 404) return 'This model is not offered through this site. Pick another model below the message box.';
+  if (status === 401 || status === 403) return 'Anthropic refused the Claude key of this site. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  if (status === 402 || (status === 400 && /credit balance/i.test(e.message || ''))) return 'Claude on this site has no credit left at Anthropic. Tell whoever runs this site, or add an Anthropic key of your own in Settings to go on now.';
+  if (status === 429) return 'Claude on this site is over its limit at Anthropic right now. Wait a moment, then choose Retry, or add an Anthropic key of your own in Settings.';
+  if (status === 404) return 'This model is not offered through this site. Pick another model below the message box.';
   return null;
 }
+// A 400 or 404 whose words say that the model asked for is not there (any more): not found, does not exist (DeepSeek's
+// 'Model Not Exist'), not a valid model (OpenRouter's '… is not a valid model ID'), no such or unknown model, or a model
+// deprecated, decommissioned, retired or no longer available. The model has to be named before those words, within its
+// sentence (a dot inside an id such as gpt-6.5 does not end it), so that a 400 about a feature the model lacks ('This
+// model does not support image inputs.', tools, a parameter that is deprecated for this model) is never taken for one.
+const MODEL_GONE = /\bmodels?\b(?:[^.\n]|\.(?=\S)){0,160}?\b(?:not found|does not exist|doesn't exist|not exists?|(?:has been |was |is )?(?:deprecated|decommissioned|retired)|no longer available)\b|\b(?:no such|unknown) model\b|\bis not a valid model\b/i;
+export const modelGone = e => !!e && (e.status === 400 || e.status === 404) && MODEL_GONE.test(String(e.message || ''));
 export function explain(e, p) {
   p = p || e.provider;
   const P = PROVIDERS[p] || PROVIDERS.anthropic, detail = e.message ? ' ' + e.message : '';
@@ -197,6 +204,13 @@ export function explain(e, p) {
   if (e.status === 429 && siteSays(e, p)) return PER_MINUTE.test(e.message) ? 'Too many messages to Claude through this site in a minute. Wait a moment, then choose Retry.'
     : e.message.replace(/ then try again\.$/, ' then choose Retry.');
   const site = siteKeySays(e, p); if (site) return site;
+  // A model the service no longer offers (a 400 or 404 that says so) is said as a 404 of a model: another model is
+  // needed, and Choose a model offers one (errorKindOf). On the site's road to Claude that is the site's own sentence; a
+  // service whose models are a catalog the person took into the menu (OpenRouter) says so, and where to take it out.
+  if (modelGone(e)) {
+    if (P.catalog) return `${P.name} no longer offers this model. Pick another model below the message box; you can take it out of your menu in Settings › Models & keys.`;
+    return siteKeySays(e, p, 404) || 'This model is not available for your key. Pick another model below the message box.';
+  }
   if (e.status === 401 || (e.status === 400 && /api.?key/i.test(e.message || ''))) return `The ${P.name} key was rejected. Check the key in Settings.`;
   if (e.status === 402) return `Your ${P.name} account has no credit left. Add credit at ${P.name}, then choose Retry.`;
   if (e.status === 403) return 'This key is not allowed to do that.' + detail;
@@ -239,7 +253,7 @@ export function errorKindOf(text) {
   if (/^Your local model did not finish looking for names within /.test(t)) return 'maskWait';
   if (/^Your local model gave no usable answer when it looked for names/.test(t)) return 'maskModel';
   if (/^(Could not connect to your local model|Your local (model|server) )/.test(t)) return 'local';
-  if (/^This model is not (available for your key|offered through this site)\.|^This AI service is no longer set up/.test(t)) return 'model';
+  if (/^This model is not (available for your key|offered through this site)\.|^.+ no longer offers this model\. Pick another model |^This AI service is no longer set up/.test(t)) return 'model';
   if (/ key was rejected\. |^Claude needs an Anthropic key|^This key is not allowed|^.+ is no longer set up in Settings\.$/.test(t)) return 'key';
   return '';
 }
