@@ -12,8 +12,9 @@ const { settle, aSpec, fakeClock } = require('./fakes');
 const ANN = 'aaaaaaaa1111', BOB = 'bbbbbbbb2222', BOX = 'sbx-0123456789abcdef0123';
 // asked: what the parts behind the routes were asked, in order. runs: the commands that are running; each one
 // ends when the test calls its end(answer). waits: [ms, end] of each wait for a turn; end() says the time is up.
-// withBusy: the routes are told which sandboxes have work (queue.busy), as runner.js tells them.
-function setup({ withBusy = false } = {}) {
+// withBusy: the routes are told which sandboxes have work (queue.busy), as runner.js tells them. copyMost: the bytes of
+// copies of files that may wait at once (the default of routes.js when not given).
+function setup({ withBusy = false, copyMost } = {}) {
   const asked = [], runs = [], waits = [], clock = fakeClock(), queue = createQueue({ sleep: ms => new Promise(end => waits.push([ms, end])) });
   const part = name => async b => { asked.push([name, b]); return { from: name }; };
   const routes = createRoutes({
@@ -25,7 +26,7 @@ function setup({ withBusy = false } = {}) {
       return aSpec(env || {});
     },
     run: (b, spec, ctl) => new Promise(end => { asked.push(['run', b.command]); runs.push({ b, spec, ctl, end }); }), clock,
-    ...(withBusy ? { busy: queue.busy } : {}),
+    ...(withBusy ? { busy: queue.busy } : {}), ...(copyMost ? { copyMost } : {}),
   });
   // Asks one route and gives what it answered: ['json', code, object] or ['download', size, what was written].
   // leave(): the one who asked goes away. bodyDone: how often the route said that it is done with the files.
@@ -188,10 +189,15 @@ test('/run: when the one who asked goes away, a command that waits is told so, a
   assert.deepEqual([r.runs[1].ctl.gone, r.runs[1].ctl.stop], [true, null], 'the part that runs it sees that nobody waits for the answer');
 });
 
-// IMPROVE4 (server-2): a command with files for a sandbox that has work gets copies of its files and gives the turn of
-// large bodies back (bodyDone) before it waits in its sandbox's line; at most two such commands wait at once, and one
-// more is told at once to ask again (the page sends it again, files included). Every other command is as before.
-const fileOf = (n, size = 70000) => ({ name: 'f' + n, b64: Buffer.alloc(size, n) });
+// IMPROVE4 (server-2): a command with files for a sandbox that has work, whose body came in the buffer that large bodies
+// share (http.js: a body over 1 MB), gets copies of its files and gives the turn of large bodies back (bodyDone) before it
+// waits in its sandbox's line. The copies that wait take at most copyMost bytes at once (40 MB); a command with files for
+// which there is no room then lets its files go at once, gives the turn back, waits without them until its sandbox is
+// free (or its time to wait is up), and is then told to ask again, so that the page sends its files again only once they
+// can be taken. A command whose body was small never took the turn: it waits with its files as before, taking no room.
+// Every other command is as before.
+const fileOf = (n, size = 1e6) => ({ name: 'f' + n, b64: Buffer.alloc(size, n) });
+const NOT_YET = { env: 'default', setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' };
 test('/run: a command with files for a busy sandbox waits with copies of its files, and the turn of large bodies is given back first', async () => {
   const r = setup({ withBusy: true }), b = { owner: ANN, session: 'chat-1' };
   await r.ask('/run', { ...b, command: 'sleep 85' }); await settle();
@@ -201,35 +207,83 @@ test('/run: a command with files for a busy sandbox waits with copies of its fil
   sent.b64.fill(9);                                                  // the shared buffer is used for the next body
   r.runs[0].end({ exit: 0 }); await settle();
   const got = r.runs[1].b.files;
-  assert.deepEqual([got[0].name, got[0].b64.equals(Buffer.alloc(70000, 1)), got[1]], ['f1', true, { name: 'small', b64: 'aGk=' }], 'its own copy, byte for byte as sent');
+  assert.deepEqual([got[0].name, got[0].b64.equals(Buffer.alloc(1e6, 1)), got[1]], ['f1', true, { name: 'small', b64: 'aGk=' }], 'its own copy, byte for byte as sent');
   r.runs[1].end({ exit: 0 }); await waiting.done;
   assert.deepEqual(waiting.answer, ['json', 200, { exit: 0 }]);
 });
 
-test('/run: at most two commands with files wait with copies at once; a third is told at once to ask again, and the count is given back', async () => {
+test('/run: the copies are counted in bytes, not in commands: three commands of 1 MB wait with copies at once', async () => {
   const r = setup({ withBusy: true });
+  for (const session of ['chat-1', 'chat-2', 'chat-3']) await r.ask('/run', { owner: ANN, session, command: 'sleep 85' });
+  await settle();
+  const waiting = [];
+  for (const [n, session] of [[1, 'chat-1'], [2, 'chat-2'], [3, 'chat-3']]) waiting.push(await r.ask('/run', { owner: ANN, session, command: 'cat f' + n, files: [fileOf(n)] }));
+  await settle();
+  assert.deepEqual(waiting.map(w => [w.answer, w.bodyDone]), [[null, 1], [null, 1], [null, 1]], 'all three wait in their lines with copies');
+  r.runs.slice(0, 3).forEach(x => x.end({ exit: 0 })); await settle();
+  assert.deepEqual(r.runs.slice(3).map(x => [x.b.command, x.b.files[0].b64.equals(Buffer.alloc(1e6, +x.b.command.slice(-1)))]), [['cat f1', true], ['cat f2', true], ['cat f3', true]]);
+});
+
+test('/run: with no room for a copy, a command lets its files go at once and waits without them until its sandbox is free, then is told to ask again', async () => {
+  const r = setup({ withBusy: true, copyMost: 2.5e6 });
   for (const session of ['chat-1', 'chat-2', 'chat-3']) await r.ask('/run', { owner: ANN, session, command: 'sleep 85' });
   await settle();
   const one = await r.ask('/run', { owner: ANN, session: 'chat-1', command: 'a', files: [fileOf(1)] });
   const two = await r.ask('/run', { owner: BOB, session: 'chat-9', command: 'sleep 85' }); await settle();
   const three = await r.ask('/run', { owner: ANN, session: 'chat-2', command: 'b', files: [fileOf(2)] });
-  const four = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'c', files: [fileOf(3)] }); await four.done;
-  assert.deepEqual(four.answer, ['json', 200, { env: 'default', setup: 'running', step: 'queue', gen: 'none', log: 'Another command is still running in this sandbox. This one runs when it is done.' }]);
-  assert.equal(four.bodyDone, 0, 'the turn of the one told to ask again is given back by http.js when it ends');
-  // A command without files for a busy sandbox waits as before, and does not count.
+  const four = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'c', files: [fileOf(3)] }); await settle();
+  assert.deepEqual([one.bodyDone, three.bodyDone], [1, 1], 'two copies of 1 MB fit in 2.5 MB');
+  assert.deepEqual([four.answer, four.bodyDone], [null, 1], 'the third has no room: it gives the turn back at once and waits, not told at once to ask again');
+  // A command without files for a busy sandbox waits as before, and takes no room.
   const plain = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'ls' }); await settle();
   assert.deepEqual([plain.answer, plain.bodyDone], [null, 0]);
   // A command with files for a sandbox that has no work goes on as before: run.js says when its files are in.
   const free = await r.ask('/run', { owner: BOB, session: 'chat-8', command: 'd', files: [fileOf(4)] }); await settle();
   assert.equal(free.bodyDone, 0);
   assert.ok(r.asked.some(a => a[0] === 'run' && a[1] === 'd'), 'it runs at once');
-  // The first long command ends: the copy that waited for it runs and ends; its place is free for another.
+  // The first long command ends: the copy that waited for it runs and ends; its room is free for another.
   r.runs[0].end({ exit: 0 }); await settle();
   r.runs.find(x => x.b.command === 'a').end({ exit: 0 }); await one.done; await settle();
-  const five = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'e', files: [fileOf(5)] }); await settle();
-  assert.deepEqual([five.answer, five.bodyDone], [null, 1], 'it waits with its copy, as the count was given back');
+  const five = await r.ask('/run', { owner: ANN, session: 'chat-2', command: 'e', files: [fileOf(5)] }); await settle();
+  assert.deepEqual([five.answer, five.bodyDone], [null, 1], 'it waits with its copy, as the room was given back');
+  assert.equal(four.answer, null, 'the one without room still waits while its sandbox has work');
+  // The long command of its sandbox ends: it is told to ask again (its files are gone), and never runs; the command
+  // queued after it runs.
+  r.runs.find(x => x.b.owner === ANN && x.b.session === 'chat-3' && x.b.command === 'sleep 85').end({ exit: 0 }); await four.done; await settle();
+  assert.deepEqual(four.answer, ['json', 200, NOT_YET]);
   assert.equal(r.asked.some(a => a[0] === 'run' && a[1] === 'c'), false, 'the one told to ask again never runs');
+  assert.ok(r.asked.some(a => a[0] === 'run' && a[1] === 'ls'), 'the command after it runs');
   assert.ok(two && three.answer === null);
+});
+
+test('/run: a command without room for a copy is told to ask again when its time to wait is up, its sandbox still busy', async () => {
+  const r = setup({ withBusy: true, copyMost: 2.5e6 });
+  for (const session of ['chat-1', 'chat-2', 'chat-3']) await r.ask('/run', { owner: ANN, session, command: 'sleep 85' });
+  await settle();
+  const one = await r.ask('/run', { owner: ANN, session: 'chat-1', command: 'a', files: [fileOf(1)] });
+  const two = await r.ask('/run', { owner: ANN, session: 'chat-2', command: 'b', files: [fileOf(2)] }); await settle();
+  const three = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'c', files: [fileOf(3)], timeout: 80 }); await settle();
+  assert.deepEqual([one.answer, one.bodyDone, two.answer, two.bodyDone], [null, 1, null, 1]);
+  assert.deepEqual([three.answer, three.bodyDone], [null, 1], 'no room: it waits without its files');
+  const [ms, timeUp] = r.waits[r.waits.length - 1];
+  assert.equal(ms, 10000, 'it waits as long as the command could still run in full afterwards');
+  timeUp(); await three.done;
+  assert.deepEqual(three.answer, ['json', 200, NOT_YET]);
+  assert.equal(r.asked.some(a => a[0] === 'run' && a[1] === 'c'), false);
+});
+
+test('/run: a command whose body was small (files under 1 MB) waits for a busy sandbox as before, holding its files and taking no room', async () => {
+  const r = setup({ withBusy: true, copyMost: 2.1e6 });
+  for (const session of ['chat-1', 'chat-2', 'chat-3']) await r.ask('/run', { owner: ANN, session, command: 'sleep 85' });
+  await settle();
+  const big = await r.ask('/run', { owner: ANN, session: 'chat-1', command: 'big 1', files: [fileOf(1)] });
+  const sent = [1, 2, 3].map(n => fileOf(10 + n, 70000)), small = [];
+  for (const [n, f] of sent.entries()) small.push(await r.ask('/run', { owner: ANN, session: 'chat-2', command: 'small ' + n, files: [f] }));
+  const big2 = await r.ask('/run', { owner: ANN, session: 'chat-3', command: 'big 2', files: [fileOf(2)] }); await settle();
+  assert.deepEqual(small.map(s => [s.answer, s.bodyDone]), [[null, 0], [null, 0], [null, 0]], 'no copy, and no turn to give back');
+  assert.deepEqual([big.bodyDone, big2.answer, big2.bodyDone], [1, null, 1], 'the small ones took no room of the copies');
+  r.runs[1].end({ exit: 0 }); await settle();
+  assert.equal(r.runs[3].b.files[0], sent[0], 'its files as they came');
 });
 
 test('/run: without knowing which sandboxes have work, a command with files waits as before, holding its files', async () => {
