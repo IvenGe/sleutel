@@ -1796,6 +1796,11 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    keys) are drawn in the muted colour, as those of the other fields: the browser's own grey reads 3.4:1 on a dark
    field. */
 .find-field::placeholder,.palette-field::placeholder,.list-search input::placeholder,#vaultSearch::placeholder{color:var(--muted)}
+/* In a project the slash of the title ('Project / Chat title', ui/thread.js paintTop) has a part of its own between the
+   two that are cut short with …, so that it stays in sight; its spaces are kept, so the name of the project needs no
+   padding in the place of the last one. */
+.top-sep{flex:none;white-space:pre}
+.top-proj{padding-right:0}
 </style>
 </head>
 <body>

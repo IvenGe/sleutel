@@ -293,6 +293,35 @@ test('on a phone a toast with a step of its own stands under the top bar', async
   } finally { await touch.close(); }
 });
 
+// In a project the slash between the name of the project and the title of the chat stays in sight when both are long:
+// it has a part of its own, between the two that are cut short with …. Before, it was the end of the name of the
+// project, and was cut off with it. What the title says, read out, is as before.
+test('in a project with a long name the slash stays in sight at 360 px', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const NAME = 'A project with a really very long name for testing', TITLE = 'A chat whose title is long as well';
+    const pid = await touch.sl(n => { const sl = window.__sl, id = 'pw' + Math.random().toString(36).slice(2, 7);
+      sl.projects.push({ id, name: n, instructions: '' }); sl.saveProjects(); return id; }, NAME);
+    await addChat(touch, TITLE, pid);
+    await p.waitForFunction(t => document.getElementById('topTitle').textContent.endsWith(t), TITLE);
+    const seen = await p.evaluate(() => {
+      const t = document.getElementById('topTitle'), box = t.getBoundingClientRect(), walk = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+      let n = walk.nextNode(); while (n && !n.data.includes('/')) n = walk.nextNode();
+      const r = document.createRange(), i = n.data.indexOf('/'); r.setStart(n, i); r.setEnd(n, i + 1);
+      const c = r.getBoundingClientRect(), held = n.parentElement.getBoundingClientRect(), sep = t.querySelector('.top-sep');
+      const s = sep && sep.getBoundingClientRect();
+      return { text: t.textContent, slash: c.left >= held.left - 0.5 && c.right <= held.right + 0.5 && c.left >= box.left - 0.5 && c.right <= box.right + 0.5,
+        sep: s ? { width: Math.round(s.width), inside: s.left >= box.left - 0.5 && s.right <= box.right + 0.5, shown: getComputedStyle(sep).visibility === 'visible' } : null,
+        parts: [...t.children].map(x => x.className) };
+    });
+    assert.equal(seen.text, NAME + ' / ' + TITLE);
+    assert.ok(seen.slash, `the slash is out of sight: ${JSON.stringify(seen)}`);
+    assert.deepEqual(seen.parts, ['top-proj', 'top-sep', 'top-chat']);
+    assert.ok(seen.sep.width > 0 && seen.sep.inside && seen.sep.shown, `the slash's part: ${JSON.stringify(seen.sep)}`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);
