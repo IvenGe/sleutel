@@ -19,6 +19,7 @@ import { baseOf, keyOf, placeServices, ready, S } from '../core/settings.js';
 import { claude } from '../core/claude-route.js';
 import { saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
+import { sentenceOf } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
@@ -65,7 +66,13 @@ export async function detectHarnesses() {
     if (r.setup === 'running') return { list: [], note: 'The sandbox computer is still being set up. Look for agent programs again in a minute.' };
     if (r.setup === 'failed') return { list: [], note: 'The sandbox computer could not be set up, so it was not looked at.' };
     return { list: harnessesFrom(r.stdout).map(x => ({ ...x, env: e })), note: '' };
-  } catch (err) { return { list: [], note: 'The sandbox computer could not be asked. ' + sbxWords(err) }; }     // the words of the sandbox's places, a sentence of its own
+  } catch (err) {
+    // In the words of the sandbox's places (sandbox/api.js sbxWords), a sentence of its own. A sentence the sandbox
+    // computer said itself is given as it is, as the steps of a command give it: its 507s say what to do (the workspaces
+    // a person may keep, a sandbox stopped for its disk: runner/lib/disk.js and run.js), where the words of a server
+    // without room would not help.
+    return { list: [], note: 'The sandbox computer could not be asked. ' + (sentenceOf(err && err.said) ? err.said : sbxWords(err)) };
+  }
 }
 // Detect on Models & keys: the model servers on this computer.
 export async function detect() {
