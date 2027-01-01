@@ -76,14 +76,17 @@ async function getPage(u, signal) {
 // The switch in the + menu. Links are read unless it was switched off. The menu is drawn again and stays open.
 export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, on: S.readLinks !== false,
   run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); openPlusMenu(); } });
-// The text of a message outside its fenced code blocks: a line that starts with ``` or ~~~ (after at most three spaces)
-// opens one, and a line of at least as many of the same marks and nothing else closes it; one that is not closed runs to
-// the end of the text. A line of backticks with a backtick after them is inline code, not a fence.
+// The text of a message outside its fenced code blocks: a line that starts with ``` or ~~~ opens one, and a line of at
+// least as many of the same marks and nothing else closes it; one that is not closed runs to the end of the text. The
+// fence may stand after any indent, quote marks (>) and list markers (-, *, +, 1.), as a block under a list item or in a
+// quote does: taking more lines for code only leaves more links unread. A line of backticks with a backtick after them
+// is inline code, not a fence. FENCE_LINE reads each line in one pass: every token before the fence has one reading.
+const FENCE_LINE = /^(?:[ \t>]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*(`{3,}|~{3,})(.*)$/;
 function outsideFences(text) {
   const out = [];
   let fence = '';
   for (const line of text.split('\n')) {
-    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const m = FENCE_LINE.exec(line);
     if (fence) { if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = ''; continue; }
     if (m && !(m[1][0] === '`' && m[2].includes('`'))) { fence = m[1]; continue; }
     out.push(line);

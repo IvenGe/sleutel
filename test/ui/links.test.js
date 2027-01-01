@@ -181,3 +181,23 @@ test('a link inside a fenced code block is not read; one outside it, or in inlin
     assert.deepEqual(asked, ['https://example.test/x', 'https://example.test/y'], 'the link in inline code is read, the one in the block is not');
   } finally { await ui.page.unroute('**/api/fetch'); }
 });
+
+// A fenced block under a list item (indented) or in a quote is a code block as well: a log pasted under a bullet or
+// quoted from someone else is not read.
+test('a link in a fenced block under a list item or in a quote is not read; one after the block is', async () => {
+  const asked = [];
+  await ui.page.route('**/api/fetch', route => { const url = route.request().postDataJSON().url; asked.push(url);
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ url, status: 200, type: 'text/html', text: page0('<p>The text of the page is here and long enough to be read as a page of its own.</p>') }) }); });
+  try {
+    for (const [said, text] of [['Listed.', '- The log of the list:\n\n    ```\n    GET https://example.test/list-log 500\n    ```'],
+      ['Bullet.', '- ```\n  curl https://example.test/bullet-log\n  ```'], ['Numbered.', '1. ~~~\n   curl https://example.test/numbered-log\n   ~~~'],
+      ['Quoted.', '> ```\n> curl https://example.test/quoted-log\n> ```']]) {
+      await ui.say(`say: ${said}\n\n${text}`);
+      await ui.reply(new RegExp(said));
+      assert.deepEqual(asked, [], said + ': nothing was read');
+    }
+    await ui.say('say: After.\n\n> ```\n> curl https://example.test/quoted-log\n> ```\n\nThe page: https://example.test/after');
+    await ui.reply(/After/);
+    assert.deepEqual(asked, ['https://example.test/after'], 'the link after the quoted block is read');
+  } finally { await ui.page.unroute('**/api/fetch'); }
+});
