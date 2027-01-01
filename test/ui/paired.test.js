@@ -455,9 +455,11 @@ test('a change of the paired devices that the server has no room for says so in 
 // words of the rest of the page (core/server.js serverWords). The API's own 500 ('Server error', which says nothing) and
 // a page of nginx in its place are no proper answer, with their status; a refusal the server says in a sentence keeps
 // it; the sign-in page in the place of the answer is a sign-in that ran out. Each says so where it was asked: a toast
-// and the switch as it was for Pause all, the dialog for Pair a device.
+// and the switch as it was for Pause all, the dialog for Pair a device. A sign-in that ran out is renewed in another
+// tab, as Settings › Computer and Shared links say it: Settings can be open over a private chat, which a reload ends
+// (changed on purpose in the IMPROVE3 part 4 fix round: it said to reload the page).
 const IMPROPER = n => `The Sleutel server did not answer properly (error ${n}). Try again in a moment.`;
-const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again.';
+const SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again.';
 const SIGN_IN = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fpaired' }, body: '' });
 const NGINX = n => r => r.fulfill({ status: n, contentType: 'text/html', body: `<html><body><center><h1>${n} Bad Gateway</h1></center><hr><center>nginx</center></body></html>` });
 const API_500 = r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) });
@@ -538,4 +540,30 @@ test('Rename… whose request is never answered ends after 20 seconds with the w
     await page.waitForFunction(() => !document.getElementById('editor').open, null, { timeout: 5000, polling: 50 });
     assert.equal((await listed()).devices.some(d => d.name === 'Phone'), true, 'nothing was renamed');
   } finally { await page.unroute('**/api/paired/rename', hang); }
+});
+
+// IMPROVE3 part 4 fix round: the list of paired devices that could not be loaded says why as a status (a reader hears it
+// when it takes the place of 'Loading…'), with Try again, which asks the server again without closing Settings; the
+// focus then goes to the line that says why, drawn anew, or to the heading of the section once the list came.
+test('the list of paired devices that could not be loaded has Try again, and says why to a reader', async () => {
+  let down = true;
+  const answer = r => (down ? API_500(r) : r.fallback());
+  await page.route('**/api/paired', answer);
+  try {
+    await ui.reload();
+    await page.evaluate(() => { const d = document.getElementById('settings'); if (d && d.open) d.close(); });
+    await ui.sl(() => window.__sl.openSettingsTab('computer'));
+    await page.waitForFunction(() => !!document.getElementById('pairedAgain'), null, { timeout: 20000, polling: 50 });
+    const line = section().locator('.list-empty');
+    assert.deepEqual([(await line.innerText()).trim(), await line.getAttribute('role'), (await button('Try again', section()).count())],
+      ['The paired devices could not be loaded. ' + IMPROPER(500), 'status', 1]);
+    // Still down: the line is drawn anew and gets the focus, so that a reader hears it again.
+    await page.click('#pairedAgain');
+    await page.waitForFunction(() => { const a = document.activeElement; return !!a && a.matches('#pairedBody p.list-empty[role=status]'); }, null, { timeout: 20000, polling: 50 });
+    // Back: the list comes, and the focus goes to the heading of the section.
+    down = false;
+    await page.click('#pairedAgain');
+    await page.waitForFunction(() => !!document.querySelector('#pairedBody .pn-row') && document.activeElement && document.activeElement.id === 'ss-pairedDevices', null, { timeout: 20000, polling: 50 });
+    assert.ok(await rowOf('Phone').count(), 'the list once the server answers');
+  } finally { await page.unroute('**/api/paired', answer); }
 });

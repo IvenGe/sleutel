@@ -78,7 +78,8 @@ function fill(body, failed = null) {
   const a = document.activeElement, had = body.contains(a) ? a.id : '', menus = () => [...body.querySelectorAll('.pn-row .row-menu')];
   const place = had ? menus().indexOf(a) : -1;
   const l = listNow(), version = body.dataset.version, parts = [];
-  if (!l) parts.push(Object.assign(el('p', 'list-empty'), { textContent: failed ? 'The paired devices could not be loaded. ' + failed.message : 'Loading…' }));
+  if (!l && failed) parts.push(...failedLine(body, failed));
+  else if (!l) parts.push(Object.assign(el('p', 'list-empty'), { textContent: 'Loading…' }));
   else {
     const list = settingList({ id: 'pairedDevices', columns: ['Device'], rows: l.devices.map(d => rowOf(d, l)), empty: 'No device is paired yet.', search: 'Search devices' });
     list.querySelectorAll('.pn-row').forEach(r => { const m = r.querySelector('.row-menu'); if (m) m.id = optsId(r.dataset.key); });
@@ -102,6 +103,21 @@ function fill(body, failed = null) {
   if (!had) return;
   const now = menus(), back = $(had) && body.contains($(had)) ? $(had) : place < 0 ? null : now[place] || now[place - 1] || $('pairedPair');
   if (back) back.focus();
+}
+// The list that could not be had: why, as a status (a reader hears it when it takes the place of 'Loading…'), and Try
+// again, which asks the server again without closing Settings. The focus then goes to the line that says why, drawn
+// anew, or to the heading of the section once the list came, as Shared links do (features/shares.js failedLine; the
+// button has its spacing too).
+function failedLine(body, failed) {
+  const p = Object.assign(el('p', 'list-empty'), { textContent: 'The paired devices could not be loaded. ' + failed.message }), again = el('button', 'btn btn-small shares-again');
+  p.setAttribute('role', 'status');
+  again.type = 'button'; again.id = 'pairedAgain'; again.textContent = 'Try again';
+  again.addEventListener('click', async () => {
+    await load(body, true);
+    const to = body.isConnected && (body.querySelector('p.list-empty[role=status]') || $('ss-pairedDevices'));
+    if (to) { to.tabIndex = -1; to.focus(); }
+  });
+  return [p, again];
 }
 // After a change: drawn at once as the change says, then as the server lists it.
 function redraw() { const b = $('pairedBody'); if (b) { fill(b); load(b); } }

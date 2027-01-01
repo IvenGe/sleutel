@@ -223,11 +223,14 @@ test('api() waits a few seconds at most for the JSON of a failed answer, and the
 // Settings › Paired devices (paired/api.js pairedCall; pairedList the same, test/ui/paired.test.js) say what went wrong in the words of the table: the
 // message of every failure is serverWords of it, a refusal keeps the server's own sentence, and the sign-in page in the
 // place of the answer (a redirect the browser gives unfollowed, or the API's 401 with no type of error) is a sign-in
-// that ran out, never 'The server could not be reached.'. A request the server takes and never answers ends after the
-// time limit (20 seconds, ms for a test) with the words of a server that did not answer in time.
+// that ran out, never 'The server could not be reached.', in the words for a place a reload would not keep: Settings can
+// be open over a private chat, which a reload ends, so it says to sign in again in another tab, as Settings › Computer
+// and Shared links do (changed on purpose in the IMPROVE3 part 4 fix round: it said to reload the page). A request the
+// server takes and never answers ends after the time limit (20 seconds, ms for a test) with the words of a server that
+// did not answer in time.
 test('pairedCall: the words of the table, signed out, and an end for a request that is never answered', async () => {
   const { pairedCall } = await import(pathToFileURL(PAIRED_API).href);
-  const { SIGNED_OUT } = await load();
+  const { SIGNED_OUT_ELSEWHERE } = await load();
   const had = globalThis.fetch, json = (status, o) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
   // The browser's own answer to a redirect it did not follow: no status, no body.
   const redirect = () => ({ type: 'opaqueredirect', status: 0, ok: false, headers: new Headers(), json: async () => { throw new SyntaxError('Unexpected end of JSON input'); } });
@@ -246,9 +249,9 @@ test('pairedCall: the words of the table, signed out, and an end for a request t
     e = await call(json(507, { error: 'disk' }));
     assert.equal(e.message, NO_ROOM);
     e = await call(redirect());
-    assert.deepEqual([e.message, e.auth, e.status], [SIGNED_OUT, true, undefined], 'the sign-in page in its place');
+    assert.deepEqual([e.message, e.auth, e.status], [SIGNED_OUT_ELSEWHERE, true, undefined], 'the sign-in page in its place');
     e = await call(json(401, { error: 'Not signed in through Cloudflare Access', detail: 'no token' }));
-    assert.deepEqual([e.message, e.auth], [SIGNED_OUT, true], 'the API\'s own 401');
+    assert.deepEqual([e.message, e.auth], [SIGNED_OUT_ELSEWHERE, true], 'the API\'s own 401');
     e = await withOnline(true, () => call(new TypeError('Failed to fetch')));
     assert.equal(e.message, UNREACHED);
     e = await withOnline(false, () => call(new TypeError('Failed to fetch')));

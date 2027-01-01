@@ -10,7 +10,9 @@ const LIST_MS = 30e3, CALL_MS = 20e3;
 // status (the server not reached, or this device offline), auth (the sign-in to this site ran out), timedOut (the
 // server took the request and gave no answer within the time limit), the status with the server's own text (said) or
 // with a page in its place (page: nginx or Cloudflare), and noApi (an answer that is no JSON, in the place of the API).
-const failure = fields => { const e = Object.assign(new Error(''), fields); e.message = serverWords(e); return e; };
+// A sign-in that ran out says to sign in again in another tab (elsewhere), as Settings › Computer and Shared links say
+// it: Settings can be open over a private chat, which a reload would end.
+const failure = fields => { const e = Object.assign(new Error(''), fields); e.message = serverWords(e, { elsewhere: true }); return e; };
 // The sign-in to this site ran out: Cloudflare Access answers with a redirect to its sign-in page, which the browser
 // gives unfollowed (redirect: 'manual': opaqueredirect; Node gives the redirect itself), or the API answers 401 with no
 // type of error (api/lib/app.js: 'Not signed in through Cloudflare Access'). Nothing reached the Sleutel server.
@@ -34,8 +36,9 @@ async function answerOf(res) {
 
 // A route of the page. Gives the answer, or throws an error whose message says what went wrong (serverWords): a refusal
 // the server says in a sentence keeps it, as those are written for people ('You made 10 pairing codes in the last
-// hour…'), and the status goes along; a full disk (507) has the words for it, a sign-in that ran out says to reload the
-// page (these routes are those of Settings and the Pair a device dialog), and a request never answered ends after ms
+// hour…'), and the status goes along; a full disk (507) has the words for it, a sign-in that ran out says to sign in
+// again in another tab (these routes are those of Settings and the Pair a device dialog, which a private chat can be
+// open under), and a request never answered ends after ms
 // (20 seconds) with the words of a server that did not answer in time. The server's own text goes along as said, and an
 // answer that is no JSON (a page of nginx or Cloudflare) is a page, as core/server.js api() has them.
 export async function pairedCall(route, body = {}, ms = CALL_MS) {
