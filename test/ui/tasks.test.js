@@ -434,10 +434,12 @@ test('the states: no tasks yet, a server that does not answer, and no server', a
   await list([]);
   await seen('the empty list', () => /No scheduled tasks yet\./.test(document.getElementById('setTasks').textContent));
   assert.equal(await page.textContent('#taskNew'), 'New task');
-  // A server that does not answer: the list says so, without New task, and Try again asks it again.
+  // A server that does not answer: the list says so, without New task, and Try again asks it again. Changed on purpose
+  // in the IMPROVE3 part 4 fix round: it said 'The server could not be reached.' for every failure, and now says why in
+  // the words of the rest of the page (core/server.js serverWords).
   await page.route(TASKS, allFails);
   await page.evaluate(() => window.__sl.refreshPart('setTasks'));
-  await seen('the message', () => /The server could not be reached\./.test(document.getElementById('setTasks').textContent));
+  await seen('the message', () => /The scheduled tasks could not be loaded\. The Sleutel server did not answer properly \(error 503\)\. Try again in a moment\./.test(document.getElementById('setTasks').textContent));
   assert.deepEqual(await page.evaluate(() => ({ again: document.getElementById('taskAgain').textContent, newTask: !!document.getElementById('taskNew') })), { again: 'Try again', newTask: false });
   await page.unroute(TASKS, allFails);
   await api('PUT', '/tasks', { tasks: [task('task-back', 'Back again')] });
@@ -1260,7 +1262,9 @@ test('Run now whose request got no answer says it is not known whether the task 
   await page.route(RUN, r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), { times: 1 });
   await seen('Run now again', () => { const b = document.getElementById('taskRun-task-unknown'); return !!b && !b.hasAttribute('aria-disabled'); });
   await page.click('#taskRun-task-unknown');
-  await toast(/^You are signed out of this site\. Reload the page to sign in again\.$/);
+  // Settings can be open over a private chat, which a reload ends: sign in again in another tab, as Settings › Computer
+  // and Shared links say it (changed on purpose in the IMPROVE3 part 4 fix round: it said to reload the page).
+  await toast(/^You are signed out of this site\. Open this site in another tab to sign in again\.$/);
   await page.route(RUN, r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }), { times: 1 });
   await seen('Run now again', () => { const b = document.getElementById('taskRun-task-unknown'); return !!b && !b.hasAttribute('aria-disabled'); });
   await page.click('#taskRun-task-unknown');
@@ -1287,4 +1291,50 @@ test('Open chat of a task whose chat was deleted says so and where to restore it
   await toast(/^The chat of this task was deleted\. Its next run starts it again; until then you can restore it from Settings › Data controls › Deleted chats\.$/);
   await menu('task-new', 'Open chat');
   await toast(/^The chat appears after the first run\.$/);
+});
+
+/* ================= IMPROVE3 part 4 fix round: Open chat of a new task, the words of Run now and of the list ================= */
+
+// A task made in the page's own editor gets the id of its chat when it is saved (so that its runs go there), and that
+// is no run: Open chat of it before any run says the chat appears after the first run, never that it was deleted.
+test('Open chat of a task just made in the editor, before any run, says the chat appears after the first run', async () => {
+  await list([]);
+  await page.click('#taskNew'); await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-title', 'Morning digest'); await page.fill('#ed-prompt', 'say: digest');
+  await page.click('#edSave'); await closed(); await toast(/^Task saved$/);
+  const t = (await tasks()).find(x => x.title === 'Morning digest');
+  assert.ok(t && t.chatId, 'the editor gives it the id of its chat');
+  assert.ok(!t.lastResult && !(t.runs && t.runs.length), 'it never ran');
+  await menu(t.id, 'Open chat');
+  await toast(/^The chat appears after the first run\.$/);
+});
+
+// Run now the server has no room for (507): the task did not start, and the words say what whoever runs the server can
+// do, without 'this was not saved', which says nothing after a press of Run now.
+test('Run now that the server has no room for says the task did not start, and why', async () => {
+  await list([task('task-full', 'Full run', { web: false })]);
+  const RUN = /\/api\/tasks\/task-full\/run$/;
+  await page.route(RUN, r => r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'disk' }) }), { times: 1 });
+  await page.click('#taskRun-task-full');
+  await toast(/^The task did not start: the Sleutel server has no room left\. Whoever runs the server can free some space on its disk\.$/);
+});
+
+// The list drawn again after Run now could not be had (this device went offline while the page waited for the run):
+// it says why in the words of the rest of the page, and the focus, which was on Run now, goes to its Try again, so that
+// a keyboard or a screen reader keeps its place. Try again once the device is back draws the list.
+test('a list that could not be drawn again after Run now says why, and the focus goes to its Try again', async () => {
+  await list([task('task-away', 'Away check', { prompt: 'say: Away check done.', web: false })]);
+  door.shut();
+  try {
+    await page.click('#taskRun-task-away');
+    await until(() => door.waiting.length === 1, 'the request of the task for the model');
+    await ui.ctx.setOffline(true);
+    await toast(/^Still running\. The result will appear in the chat of the task\.$/);
+    await seen('the list that could not be had', () => /The scheduled tasks could not be loaded\. This device is offline\. Try again once it is back online\./.test(document.getElementById('setTasks').textContent));
+    await focusOn('taskAgain');
+    assert.equal(await page.evaluate(() => document.querySelector('#setTasks .task-note').getAttribute('role')), 'status', 'a reader hears it');
+  } finally { await ui.ctx.setOffline(false); door.open(); }
+  await until(async () => (await tasks())[0].lastResult === 'ok', 'the run to end at the server');
+  await page.click('#taskAgain');
+  await seen('the list', () => !!document.getElementById('taskRun-task-away'));
 });
