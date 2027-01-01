@@ -431,6 +431,55 @@ test('on the smallest phones a short model name that does not fit ends with a �
   for (const [k, v] of Object.entries(got)) assert.ok(v.fits || (v.ellipsis && !v.clipped), `${k}: cut without a … that can be seen: ${JSON.stringify(v)}`);
 });
 
+// The model button beside an open canvas (IMPROVE3 note 17, gui-4 of the review of a8a7e0b): at 1280x800 with the
+// sidebar open the canvas leaves the message box 355 px, and the button cut 'Claude Sonnet 5' to 'Claude So…' beside a
+// whole effort. The button follows the width of its own row now, as it did the width of a phone's screen: the effort gives
+// way, and on the narrowest row the short name shows, whole. Its name for a screen reader keeps the whole name and the
+// effort. Without the canvas, and on the phones of the test above, it shows as before.
+test('beside an open canvas the model button keeps the name of the model whole, the effort gives way', async () => {
+  const seen = p => p.evaluate(() => {
+    const n = document.getElementById('modelName'), e = document.getElementById('effortName'), b = getComputedStyle(n, '::before');
+    const short = b.content && !/^(none|normal)$/.test(b.content), m = document.createElement('span');
+    m.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${short ? b.font : getComputedStyle(n).font}`;
+    m.textContent = short ? JSON.parse(b.content) : n.textContent; document.body.append(m); const needs = m.getBoundingClientRect().width; m.remove();
+    return { shown: m.textContent, whole: needs <= n.clientWidth + 0.5 && !(n.scrollWidth > n.clientWidth + 1 && !short), effort: !!e.getClientRects().length,
+      label: document.getElementById('modelBtn').getAttribute('aria-label') };
+  });
+  const LABEL = 'Model: Claude Sonnet 5 (Anthropic), effort Medium. Change model';
+  const got = {};
+  const tab = await open(app, { viewport: { width: 1280, height: 800 } }), p = tab.page;
+  try {
+    await tab.use('anthropic', 'claude-sonnet-5');
+    await tab.say('say: A short reply.'); await tab.reply(/short reply/);
+    got.computer = await seen(p);
+    await p.locator('#thread .msg-assistant').last().getByRole('button', { name: 'Open in canvas' }).click();
+    await p.waitForSelector('#canvas:not([hidden])');
+    await p.waitForFunction(() => document.getElementById('composer').getBoundingClientRect().width < 400);
+    got.canvas = await seen(p);
+    assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await tab.close(); }
+  for (const width of [320, 360, 390, 412]) {
+    const phone = await open(app, { viewport: { width, height: 640 }, context: { hasTouch: true, isMobile: true } });
+    try {
+      await phone.use('anthropic', 'claude-sonnet-5');
+      got[width] = await seen(phone.page);
+    } finally { await phone.close(); }
+  }
+  assert.ok(got.canvas.shown.includes('Sonnet 5') && got.canvas.whole, `beside the canvas the name is cut: ${JSON.stringify(got.canvas)}`);
+  assert.equal(got.canvas.effort, false, 'beside the canvas the effort gives way');
+  // As before this change (measured on fcc6e81): the whole name and the effort on a computer; on a phone no effort, and the
+  // short name at 380 px and less.
+  assert.deepEqual(got, {
+    computer: { shown: 'Claude Sonnet 5', whole: true, effort: true, label: LABEL },
+    canvas: got.canvas,
+    320: { shown: 'Sonnet 5', whole: true, effort: false, label: LABEL },
+    360: { shown: 'Sonnet 5', whole: true, effort: false, label: LABEL },
+    390: { shown: 'Claude Sonnet 5', whole: true, effort: false, label: LABEL },
+    412: { shown: 'Claude Sonnet 5', whole: true, effort: false, label: LABEL },
+  });
+  assert.equal(got.canvas.label, LABEL, 'the name for a screen reader keeps the whole name and the effort');
+});
+
 test('the page logged no errors', () => {
   // What the browser logs for the requests the pretend services were told to refuse is not an error of the page.
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_CONNECTION_REFUSED|the server responded with a status of (401|404|529) )/.test(e)), []);
