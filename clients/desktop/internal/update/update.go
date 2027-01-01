@@ -1,8 +1,9 @@
 // Package update tells the person when a newer client exists (DESIGN device-control §6.6): once a day it asks the
 // server which client version its checkout carries and GitHub's list of releases, and a newer version than this one
-// shows "Sleutel client 0.5.0 is available. [Open the release page] [Not now]". It never downloads or installs
-// anything: Update, with the signed manifest, comes in a later version. So a server that names any version can at
-// most show a notice, with a link to that version's page on GitHub.
+// shows "Sleutel client 0.5.0 is available. [Update] [Open the release page] [Not now]". Update (install.go) is
+// offered only when the client holds the release key, the release on GitHub names a signed file for this computer and
+// the client's folder can be written; it installs nothing the release key did not sign, and never an older version.
+// So a server that names any version can at most show a notice, with a link to that version's page on GitHub.
 package update
 
 import (
@@ -10,7 +11,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +29,14 @@ const (
 	NotNowText = "Not now"
 )
 
-// A Notice of a newer version.
+// A Notice of a newer version. Update says whether the notice offers Update; Why, when it does not although the
+// release could be installed, says why (a client its package manager installed).
 type Notice struct {
 	Version string
 	Text    string
 	Link    string
+	Update  bool
+	Why     string
 }
 
 var semver = regexp.MustCompile(`^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$`)
@@ -56,6 +63,8 @@ type Checker struct {
 	ServerBase  string // the server the client is paired with
 	ReleasesURL string // GitHub's list; empty: the project's
 	HTTP        *http.Client
+	OS, Arch    string  // this computer's; empty: the running program's
+	Target      *Target // what Update replaces; nil: no Update
 
 	mu        sync.Mutex
 	dismissed string
@@ -69,40 +78,47 @@ func (c *Checker) client() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-// newestRelease reads GitHub's list: the highest client-vX.Y.Z that is neither a draft nor a pre-release.
-func (c *Checker) newestRelease(ctx context.Context) string {
+// newestRelease reads GitHub's list: the highest client-vX.Y.Z that is neither a draft nor a pre-release, and the names
+// of its files.
+func (c *Checker) newestRelease(ctx context.Context) (string, []string) {
 	url := c.ReleasesURL
 	if url == "" {
 		url = app.ReleasesAPI()
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	req.Header.Set("accept", "application/vnd.github+json")
 	req.Header.Set("user-agent", proto.UserAgent())
 	res, err := c.client().Do(req)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	defer res.Body.Close()
 	var list []struct {
 		Tag        string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
 	}
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	if res.StatusCode != 200 || json.Unmarshal(b, &list) != nil {
-		return ""
+		return "", nil
 	}
-	best := ""
+	best, files := "", []string(nil)
 	for _, r := range list {
 		v, ok := strings.CutPrefix(r.Tag, "client-v")
 		if ok && !r.Draft && !r.Prerelease && semver.MatchString(v) && (best == "" || Newer(v, best)) {
-			best = v
+			best, files = v, nil
+			for _, a := range r.Assets {
+				files = append(files, a.Name)
+			}
 		}
 	}
-	return best
+	return best, files
 }
 
 // Check asks the server and GitHub, and gives a notice when either names a newer version than this one, unless the
@@ -114,15 +130,37 @@ func (c *Checker) Check(ctx context.Context) *Notice {
 			newest = v.Version
 		}
 	}
-	if v := c.newestRelease(ctx); v != "" && (newest == "" || Newer(v, newest)) {
-		newest = v
+	var files []string
+	if v, fs := c.newestRelease(ctx); v != "" && (newest == "" || !Newer(newest, v)) {
+		newest, files = v, fs
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !Newer(newest, c.Current) || newest == c.dismissed {
 		return nil
 	}
-	return &Notice{Version: newest, Text: "Sleutel client " + newest + " is available.", Link: app.ReleasePage(newest)}
+	n := &Notice{Version: newest, Text: "Sleutel client " + newest + " is available.", Link: app.ReleasePage(newest)}
+	c.offer(n, files)
+	return n
+}
+
+// offer adds Update to a notice when the client holds the release key, GitHub's release of that version names this
+// computer's file with its signed manifest, and the client's folder can be written. A version only the server names
+// has no files on GitHub's list, so its notice has no Update.
+func (c *Checker) offer(n *Notice, files []string) {
+	goos, goarch := c.OS, c.Arch
+	if goos == "" {
+		goos, goarch = runtime.GOOS, runtime.GOARCH
+	}
+	asset := AssetFor(goos, goarch)
+	if releaseKey() == "" || c.Target == nil || asset == "" || !slices.Contains(files, asset) || !slices.Contains(files, "manifest.json") || !slices.Contains(files, "manifest.json.sig") {
+		return
+	}
+	if !Writable(filepath.Dir(c.Target.Replace)) {
+		n.Why = PackagedText
+		return
+	}
+	n.Update = true
 }
 
 // NotNow hides the notice of this version.
