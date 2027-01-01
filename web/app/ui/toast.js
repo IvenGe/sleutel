@@ -71,10 +71,14 @@ function topFor(t) {
   return moved;
 }
 // The voice bar comes or goes while a toast shows at the top (a reply read aloud while Try again is offered): the toast
-// is placed again, under it.
+// is placed again, under it. The same for the Find bar (Ctrl+F while Try again is offered; the bar only shows or hides,
+// inside #main), and the toast goes back up once Find closes.
 const atTop = () => !!T && T.classList.contains('is-on') && (isSmall() || T.classList.contains('is-act'));
 const voiceBarIn = records => records.some(r => [...r.addedNodes, ...r.removedNodes].some(n => n.id === 'voiceBar'));
 new MutationObserver(records => { if (atTop() && voiceBarIn(records)) position(T); }).observe(document.body, { childList: true });
+const findBarIn = records => records.some(r => r.target.classList && r.target.classList.contains('find-bar'));
+new MutationObserver(records => { if (atTop() && findBarIn(records)) position(T); })
+  .observe($('main') || document.body, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
 // A toast with a step of its own (toastAction) stays up to two minutes: at every width it stands under the top bar, as on
 // a phone (index.html .toast.is-act), so that on a computer it never lies over the buttons under the last reply.
 function position(t) {

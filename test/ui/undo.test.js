@@ -883,8 +883,8 @@ test('the toast with Try again stands under the top bar, clear of the buttons un
 
 // Up there stand other things as well: the voice bar while a reply is read aloud (its Stop), and the Find bar under the
 // title (Ctrl+F). The toast with Try again stands just under them, so that Stop and the field of Find can still be
-// reached, also when the voice bar comes while the toast shows. In a page of its own, with a speech synthesis that keeps
-// reading until it is stopped.
+// reached, also when the voice bar or the Find bar comes while the toast shows (and it goes back up when Find closes).
+// In a page of its own, with a speech synthesis that keeps reading until it is stopped.
 test('the toast with Try again stands under the voice bar and the Find bar, so that their Stop and field can be reached', async () => {
   const MSG = 'Your recording could not be turned into text. The OpenAI service did not answer in time. Choose Try again while this message shows: the recording is kept until then.';
   const desk = await open(app, { viewport: { width: 1280, height: 800 } }), p = desk.page;
@@ -928,7 +928,18 @@ test('the toast with Try again stands under the voice bar and the Find bar, so t
     await offer(); await still();
     await readAloud(); await sleep(300);
     assert.deepEqual(await reach(), { Stop: 'reached', Find: 'absent', under: true });
-    await p.click('#voiceBar button');
+    await p.click('#voiceBar button'); await p.waitForFunction(() => !document.getElementById('voiceBar'));
+    // The toast first, then Find: the toast steps down under the Find bar, and back up once Find is closed.
+    await offer(); await still();
+    const top = () => p.evaluate(() => Math.round(document.getElementById('toast').getBoundingClientRect().top));
+    const alone = await top();
+    await p.click('#input'); await p.keyboard.press('Control+f');
+    await p.waitForSelector('.find-bar:not([hidden]) .find-field'); await still();
+    assert.deepEqual(await reach(), { Stop: 'absent', Find: 'reached', under: true });
+    await p.keyboard.type('word');
+    assert.equal(await p.inputValue('.find-bar .find-field'), 'word', 'what is typed in Find goes there');
+    await p.keyboard.press('Escape'); await p.waitForFunction(() => !document.querySelector('.find-bar:not([hidden])')); await still();
+    assert.equal(await top(), alone, 'with Find closed the toast stands where it stood before');
     assert.deepEqual(desk.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await desk.close(); }
 });
