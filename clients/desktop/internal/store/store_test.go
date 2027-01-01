@@ -60,6 +60,29 @@ func TestTheTermsAreKeptWithTheirMAC(t *testing.T) {
 	}
 }
 
+// When Files last wrote without a question is kept with the terms, under their MAC: a grant of some commands set before
+// it asks (PROTOCOL.md, Deciding, job.filesWrote). A file another program changed keeps none, and turns everything off.
+func TestWhenFilesLastWroteWithoutAQuestionIsKeptUnderTheMAC(t *testing.T) {
+	p := paths(t)
+	st := Open(p, FileKeyring(p.Config))
+	want := withCommands(terms.Ask)
+	want.FilesWrote = 1766648000000
+	if err := st.Save(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, why, err := st.Load(); err != nil || why != "" || got.FilesWrote != want.FilesWrote {
+		t.Fatalf("%+v %q %v", got.FilesWrote, why, err)
+	}
+	f := filepath.Join(p.Config, "terms.json")
+	b, _ := os.ReadFile(f)
+	os.WriteFile(f, bytes.Replace(b, []byte(`1766648000000`), []byte(`1766640000000`), 1), 0o600)
+	got, why, _ := st.Load()
+	if why != changedText || got.FilesWrote != 0 {
+		t.Errorf("an earlier time written by another program: %d %q", got.FilesWrote, why)
+	}
+	offAndPaused(t, got)
+}
+
 const changedText = "The Sleutel client's terms were changed by another program, so everything is off and Sleutel is paused. Set the terms again if that was you."
 
 func offAndPaused(t *testing.T, s State) {

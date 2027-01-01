@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,34 @@ func TestEveryDecideRowOfTheVectors(t *testing.T) {
 		"refuse:own", "refuse:not-in-apps", "refuse:changed", "allow:standing", "allow:chat", "ask:"} {
 		if !seen[want] {
 			t.Errorf("no row gives %s", want)
+		}
+	}
+}
+
+// Every key of a job and a step in decide.json is one this client reads: a key it passed over (filesOpen, before the
+// client read it) left the row deciding as if the key were not there, and the vectors then asked nothing of it.
+func TestEveryKeyOfAJobOrStepOfTheVectorsIsRead(t *testing.T) {
+	var v struct {
+		Decide []struct {
+			Name string
+			Job  json.RawMessage
+			Step json.RawMessage
+		}
+	}
+	vectors(t, "decide.json", &v)
+	for _, c := range v.Decide {
+		for _, part := range []struct {
+			raw  json.RawMessage
+			into any
+		}{{c.Job, &Job{}}, {c.Step, &Step{}}} {
+			if len(part.raw) == 0 {
+				continue
+			}
+			dec := json.NewDecoder(strings.NewReader(string(part.raw)))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(part.into); err != nil {
+				t.Errorf("%s: %v", c.Name, err)
+			}
 		}
 	}
 }
@@ -396,6 +425,14 @@ func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.
 	if err := ok(func(f *File) { f.Settings.ChatMinutes = 20 }); err == nil {
 		t.Error("a chat grant of other than 5, 15 or 60 minutes")
 	}
+	// The Terms page stamps a grant with the time it is given: a grant of commands set more than a minute after now was
+	// not given now (a request made by hand, or a clock set back since), and Files' writes would never reach it.
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now+60e3, now+hour, "ls") }); err != nil {
+		t.Errorf("a grant of commands set a minute ahead: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now+60e3+1, now+hour, "ls") }); err == nil || err.Error() != "“Allow without asking” for Run commands was given at a time that has not come yet on this computer's clock. Give it a new end time." {
+		t.Errorf("a grant of commands set more than a minute ahead: %v", err)
+	}
 }
 
 func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {
@@ -457,5 +494,61 @@ func TestTheBusyTextNamesTheStopKeyOfThisComputer(t *testing.T) {
 	}
 	if ErrBusy.Error() != BusyText(stopKey) {
 		t.Errorf("this computer's: %q", ErrBusy)
+	}
+}
+
+// A folder of Files added widens the terms, whatever Files allows now, and only the client's own window may add it; a
+// folder removed narrows them, from anywhere (P11). The window names the folder and its path, as only it shows paths.
+func TestAFolderOfFilesAddedWidensAndOneRemovedNarrows(t *testing.T) {
+	Zone = time.UTC
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC).UnixMilli()
+	a := Defaults()
+	docs := Folder{Name: "Documents", Path: "/home/ann/Documents"}
+	b := a.Clone()
+	b.Settings.Folders = []Folder{docs}
+	if !Widens(a, b, now) || Widens(b, a, now) {
+		t.Errorf("added %v, removed %v", Widens(a, b, now), Widens(b, a, now))
+	}
+	if ch := Changes(a, b, now); len(ch) != 1 || ch[0].Line(Window) != "Folders of Files: none → Documents (in this window)" {
+		t.Errorf("%v", ch)
+	}
+	if got := Confirmation(a, b, now); got != "Let Sleutel read and write files in the folder “Documents” (/home/ann/Documents) when Files allows it?" {
+		t.Errorf("%q", got)
+	}
+	// Two folders swapped for one other is still a widening: the new one was never chosen.
+	c := a.Clone()
+	c.Settings.Folders = []Folder{{Name: "Projects", Path: "/home/ann/Projects"}}
+	if !Widens(b, c, now) {
+		t.Error("another folder in place of one")
+	}
+	// Under a standing grant the window says who can then use the folder while the person is away.
+	d := b.Clone()
+	d.Terms.Files = Grant{Scope: Allow, Set: now, Until: now + 24*hour}
+	e := d.Clone()
+	e.Settings.Folders = append(e.Settings.Folders, Folder{Name: "Projects", Path: "/home/ann/Projects"})
+	if got := Confirmation(d, e, now); !strings.Contains(got, "“Projects” (/home/ann/Projects)") ||
+		!strings.Contains(got, "Anyone who can use your Sleutel account can then read and write files there while you are away.") || strings.Contains(got, "“Documents”") {
+		t.Errorf("%q", got)
+	}
+	if err := MayWiden(CommandLine, Activity{}, now); err == nil {
+		t.Error("the command line adds a folder")
+	}
+	// What the terms file may hold: a name and a whole path each, no name twice, at most 20 folders.
+	for name, fs := range map[string][]Folder{
+		"no name":       {{Name: "", Path: "/home/ann/Documents"}},
+		"no whole path": {{Name: "Documents", Path: "Documents"}},
+		"a name twice":  {docs, {Name: "Documents", Path: "/home/ann/Other/Documents"}},
+		"too many":      slices.Repeat([]Folder{docs}, 21),
+	} {
+		s := a.Settings
+		s.Folders = fs
+		if ValidateSettings(s) == nil {
+			t.Errorf("%s is taken", name)
+		}
+	}
+	s := a.Settings
+	s.Folders = []Folder{docs, {Name: "C:", Path: `C:\`}}
+	if err := ValidateSettings(s); err != nil {
+		t.Errorf("%v", err)
 	}
 }

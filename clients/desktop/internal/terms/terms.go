@@ -90,6 +90,14 @@ type Settings struct {
 	StayConnected   bool     `json:"stayConnected"`           // poll the server
 	LeaveTypedOut   bool     `json:"leaveTypedOut,omitempty"` // Leave typed text out of this log
 	LogDays         int      `json:"logDays"`                 // how long the local log is kept (1 to 365)
+	Folders         []Folder `json:"folders,omitempty"`       // the folders of Files, as the person chose them here
+}
+
+// A Folder is one the person chose for Files on this computer: the name the client gave it (which the device reports and
+// the AI names it by) and its real path, which never leaves the computer.
+type Folder struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // File is what the client keeps of the terms: the terms and the settings.
@@ -130,5 +138,6 @@ func (f File) Clone() File {
 		n.Terms.Set(k, f.Terms.Of(k).clone())
 	}
 	n.Settings.Blanked = slices.Clone(f.Settings.Blanked)
+	n.Settings.Folders = slices.Clone(f.Settings.Folders)
 	return n
 }

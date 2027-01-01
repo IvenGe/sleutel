@@ -10,10 +10,14 @@ export const commandStep = () => ({ t: 'cmd', command: '' });
 // member of Claude's computer toolset (its block says toolset_name), named by its action, or the neutral screen tool,
 // whose action is in its input (sandbox/tool.js fills it in); any other call is a command, as before.
 export const isScreenName = (name, toolset) => !!toolset || name === 'screen' || name === 'screen_text';
-export const stepFor = (name, toolset) => isScreenName(name, toolset) ? { t: 'screen', act: toolset ? String(name || '') : '' } : commandStep();
+// A call of device_files (the files of a paired device, build step P11) is a step of its own, which sandbox/tool.js
+// fills in: it runs no command.
+export const isFilesName = name => name === 'device_files';
+export const stepFor = (name, toolset) => isScreenName(name, toolset) ? { t: 'screen', act: toolset ? String(name || '') : '' } : isFilesName(name) ? { t: 'files' } : commandStep();
 // A step made as a command before the name of its call was whole (Chat Completions sends it in pieces) becomes one of the
 // screen once it is.
 export const asScreenStep = st => { if (st && st.t === 'cmd') { st.t = 'screen'; st.act = ''; delete st.command; } return st; };
+export const asFilesStep = st => { if (st && st.t === 'cmd') { st.t = 'files'; delete st.command; } return st; };
 export const showCommand = (st, input, unmask) => { st.command = unmask(String(input.command || '')); };
 export const dataUrl = source => `data:${source.media_type};base64,${source.data}`;
 

@@ -2,7 +2,7 @@
 // conversation is a list of input items, and what comes back is a list of output items. See index.js for what a
 // format is.
 import { answerOf } from '../../core/message.js';
-import { commandStep, dataUrl, isScreenName, joinTurns, leaveOutOld, parseArgs, pictureParts, pretty, resultText, same, SHOT_LEFT_OUT, showCommand, stepFor, withTurn } from './shared.js';
+import { dataUrl, joinTurns, leaveOutOld, parseArgs, pictureParts, pretty, resultText, same, SHOT_LEFT_OUT, showCommand, stepFor, withTurn } from './shared.js';
 
 // Two turns of one role in a row go as one, with the parts of both in their order.
 const inputOf = list => joinTurns(list.filter(m => !(m.role === 'assistant' && !answerOf(m).trim())).map(m => m.role === 'assistant'
@@ -72,7 +72,7 @@ function start(ctx) {
     // A call that the stream never announced has no step yet: it gets one here, with its command still to be filled in.
     calls: () => wanted.map(f => {
       const input = parseArgs(f.arguments);
-      if (!f.st) f.st = reply.step(isScreenName(f.name) ? stepFor(f.name) : commandStep());
+      if (!f.st) f.st = reply.step(stepFor(f.name));
       else if (f.st.t === 'cmd') showCommand(f.st, input, ctx.unmask);
       return { id: f.call_id, name: f.name, input, st: f.st };
     }),

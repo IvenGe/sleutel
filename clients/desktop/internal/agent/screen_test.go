@@ -321,7 +321,8 @@ func TestAClientWithoutAScreenRefusesScreenshotsAsBefore(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	rep := w.a.Report().(map[string]any)
-	if !slices.Equal(rep["can"].([]string), []string{terms.Commands}) || rep["screen"] != nil {
+	// Files needs no screen: a client without one still says it can use files (P11).
+	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Files}) || rep["screen"] != nil {
 		t.Errorf("%v", rep)
 	}
 }
@@ -330,7 +331,7 @@ func TestTheReportSaysTheClientSeesTheScreenAndItsSize(t *testing.T) {
 	w := newWorld(t, nil)
 	withScreen(w)
 	rep := w.a.Report().(map[string]any)
-	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Screen}) || !slices.Equal(rep["screen"].([]int), []int{1920, 1080}) {
+	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Files, terms.Screen}) || !slices.Equal(rep["screen"].([]int), []int{1920, 1080}) {
 		t.Errorf("%v", rep)
 	}
 }

@@ -118,12 +118,16 @@ export function normalize(call) {
 
 // The calls of a round in batches: consecutive screen calls are one batch, which the device asks one question for and
 // runs in order (2.3); any other call (a run_command) splits it and runs alone, as calls always have. Indexes into calls.
+// Consecutive calls of device_files are one batch too (files: the files of one job, asked once on the device, at most 20:
+// paired/files.js FILES_MAX), as PROTOCOL.md (Files) lets a job hold several.
+const isFilesCall = c => !!c && !c.toolset && c.name === 'device_files';
 export function batchesOf(calls) {
   const out = [];
   calls.forEach((c, i) => {
     const last = out[out.length - 1];
     if (isScreenCall(c) && last && last.screen && last.calls.length < BATCH_MAX) last.calls.push(i);
-    else out.push({ screen: isScreenCall(c), calls: [i] });
+    else if (isFilesCall(c) && last && last.files && last.calls.length < 20) last.calls.push(i);
+    else out.push(isFilesCall(c) ? { screen: false, files: true, calls: [i] } : { screen: isScreenCall(c), calls: [i] });
   });
   return out;
 }

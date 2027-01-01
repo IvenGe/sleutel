@@ -545,6 +545,11 @@ windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the ch
   stopping it (take-over); a click at the edges of a second monitor left of or above the main one landing where the
   screenshot shows.
 - `sleutel-client terms` in PowerShell and in cmd; **Unpair and remove…**, and the program folder gone after it.
+- Files (P11): a folder added on the Terms page, and the client's window naming it and its path; a read and a write in
+  it; a junction inside it that leads out (`mklink /J`) refused as `not-in-folders`, and one that leads to another part
+  of it followed; a folder of OneDrive with files only online (their placeholders read, and one being downloaded);
+  `.lnk`, `.url` and `desktop.ini` never written; a name written as `REPORT.EXE` refused; a path longer than 260
+  characters read; a folder on a mapped network drive chosen, and its real path kept as `\\server\share\…`.
 
 ## Mac
 
@@ -756,6 +761,11 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 - The stop key, also with the server unreachable, and its notification naming the menu in the menu bar; the
   take-over (your own mouse, a pinch or a swipe on the trackpad stops Sleutel at once); the lock
   (nothing seen or done on a locked screen or with another user's session in front).
+- Files (P11): a folder in Documents, Desktop and Downloads added, and macOS's own question naming Sleutel client (the
+  bundle has no folder texts of its own yet, so macOS asks in its own words); a folder on an external disk and on a
+  network volume; iCloud Drive (`~/Library/Mobile Documents`) chosen and read while the rest of `~/Library` is refused;
+  an alias inside a folder read as the small file it is, never followed; `Report.App` and `x.command` never written; a
+  write on APFS with a name in NFD and in NFC.
 
 ## Android
 
@@ -821,6 +831,18 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   Sleutel did turned off) it is asked instead, and the Terms screen says `Android shows no notifications of Sleutel
   client, so its questions cannot reach you and Sleutel runs no command here without asking. Allow notifications in
   Setup checks.`
+- **Files**: its row on the Terms screen between Tap and type and See the screen (Off, Ask every time, or Allow without
+  asking until a time at most 30 days ahead), with the folders by name and place, **Remove** for each (at once), and
+  **+ Add folder**, which opens Android's own folder picker. The tree picked is kept with the access Android persists
+  for it (reading and writing, no more), named as every client names a folder (`Documents`, `Documents (2)`, `Home` for
+  the root of the phone's storage, after `This is your whole home folder. Sleutel could then read everything in it.
+  Choose a folder inside it instead, or confirm.`), and added only after the app's own confirmation; the access goes
+  back when the folder is removed, the pairing ends, or the tree never made it into the terms. A files job is decided,
+  asked and answered as on a computer, in the same words; the app lists, reads and writes only through
+  `DocumentsContract` and `ContentResolver` (no storage permission, no file path: `ManifestTest` holds it to that), makes
+  a write whole under a new name before it takes the file's name, never writes a name that starts with a dot or an app
+  package (`.apk` and the rest of `files-deny.json`'s phone rule), and leaves out of a listing a document only its own
+  app can open. A folder whose access Android took back says so on the Terms screen, and a job there is refused.
 - **What Sleutel did**: the log on this phone only, newest first, with **Leave typed text out of this log** and **Clear
   the log** (asked first). **Unpair this phone…** (asked first) tells the server, deletes the Keystore key, and says to
   unpair it in Sleutel too when the server could not be reached.
@@ -931,9 +953,11 @@ What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
 
 Things a person on Android should know, from the core already:
 
-- **A standing grant with prefixes does not hold on a phone.** Every program in Termux is a file that other commands
-  run in Termux can change, and the app cannot look into Termux's files, so a prefix never vouches for the program it
-  names (PROTOCOL.md, Deciding, `changeable`). Such a command is asked about, and the question says why. A chat grant
+- **A standing grant with prefixes does not hold on a phone for a program found through the PATH.** Every program in
+  Termux is a file that other commands run in Termux can change, and the app cannot look into Termux's files, so a
+  prefix never vouches for the program it names by its name alone (PROTOCOL.md, Deciding, `changeable`). Such a
+  command is asked about, and the question says why. A prefix that names the program by its folder
+  (`/data/data/com.termux/files/usr/bin/make build`) holds as on a computer, with the same rules of Files; a chat grant
   and a standing grant for any command (24 hours at most) still hold.
 - **Termux runs what Sleutel asks with `bash -lc`**, as §6.5 writes it: a login shell that reads Termux's
   `~/.profile`. The desktop clients start their shells without start-up files; whether the phone should too is for the
@@ -979,7 +1003,8 @@ Its dependencies, all named here with their versions: the build's Gradle 8.14.3 
 sha256), the Android Gradle Plugin 8.13.2 (`com.android.application`, and `com.android.lint` for the core), Kotlin
 2.4.21 (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`, and its standard library in the app), and for the
 tests JUnit 4.13.2. Nothing else, in the app as in the core: no Google services, no AndroidX library, no JSON library (the core reads and
-writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests).
+writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests). Files added
+none: its folder picker and its documents are Android's own.
 
 ### The owner's checklist (P10)
 
@@ -1037,7 +1062,16 @@ What else only a phone shows, for the same run:
 - that the key is made in the Keystore (and in its secure hardware where the phone has it), that pairing shows its check
   code as the page does, and that Unpair deletes it;
 - that the terms file changed by hand (`adb` on a debug build) leaves everything off and paused;
-- that after a reboot with Stay connected off the connection stays off.
+- that after a reboot with Stay connected off the connection stays off;
+- Files (P11): that **+ Add folder** opens the system's folder picker and that the folder picked is named as the app
+  says (`Documents`, a folder of a memory card, of Downloads, of a cloud drive); that Android 11 and later refuse the
+  root of the internal storage and Download in the picker, and that where a phone lets the root through, the home-folder
+  warning comes first; that the folder's access is kept after a reboot and given back when it is removed and at Unpair
+  (Settings › Apps › Sleutel client shows no folder then); that a read, a listing and a write in it work, a write into
+  `Sleutel out` is listed under the reply and downloads; that a write that replaces a file leaves no `.sleutel-` file
+  behind, also when the phone's storage is full; that `App.apk` and `.nomedia` are never written; that a name in other
+  letters (`NOTES.md`) finds `notes.md` on the phone's storage; that a Google Drive folder's Google Docs are left out of a
+  listing; that revoking the folder's access in Settings makes a job say so.
 
 The texts the app says where the design gives no words of its own, in `android/core/.../Texts.kt`, `TermsChange.kt`,
 `Agent.kt` and `Client.kt`, for the owner to change in one place: the channels **Connection to Sleutel** and **What
@@ -1066,7 +1100,98 @@ notifications of Sleutel client, so its questions cannot reach you and Sleutel r
 Allow notifications in Setup checks.`; the Setup row **Other accessibility services** with `Android 11 does not let
 Sleutel tell taps of … from yours, so only Don't allow works while it is on.` (Cancel in a confirmation); and
 `Sleutel client` as the title of the connection's notification, with its line for a locked phone as its version for
-a lock screen that hides sensitive content.
+a lock screen that hides sensitive content. Of Files (`Texts.kt`, `FileDisk.kt`, `Agent.kt`, and the phone's rule in
+`clients/protocol/files-deny.json`): **+ Add folder** and `No folders yet: Files can do nothing here.` (as the desktop's
+Terms page), **Remove “…”**, **Confirm** and **Cancel** after the home-folder warning, `Android no longer lets this app
+use this folder. Remove it and add it again.` on the Terms screen and `Android no longer lets this app use that folder.
+Choose it again on the Terms screen of the Sleutel client app.` in a refusal, `This phone has no folder picker, so no
+folder can be added here.`, the failures `the app that keeps this folder refused it` and `the app that keeps this folder
+would have given the file another name`, and the phone rule's `Android installs a file of this kind as an app when it is
+opened, or an app loads it as code.`
+
+## Files
+
+**Read and write files** is its own kind in the terms, Off until you turn it on, and it works only in the folders you
+choose for it on the Terms page: **Add folder** takes a folder's path (as `~/Documents`), and the client's own window
+names the folder and shows its path before it is added; **Remove** takes one away at once. A folder is kept by its real
+path (every link on the way followed) and named by its last part, as `Documents` (a second one of that name is
+`Documents (2)`); Sleutel's server and the AI only ever see that name, never the path. When you add your whole home
+folder, the page first says `This is your whole home folder. Sleutel could then read everything in it. Choose a folder
+inside it instead, or confirm.`, and the client's window says it again; a folder that holds the client's own files
+(its terms, its key and its log) is refused, and in a home folder you chose those files are refused one by one. The
+home folder and those files are known by their real paths too, so a home folder reached through a link, or `~/.config`
+kept in a dotfiles folder, changes none of this. **Add folder** takes a path as you paste it: in quotes, as Explorer's
+Copy as path gives it, or as a `file://` address, as a folder dropped from a file manager gives it. Each folder's
+**Remove** says which folder it takes away, for a screen reader (`Remove “Documents”`).
+
+With **Ask every time** the client's own window asks before each job, with what literally happens: `Sleutel wants to
+read “notes.md” in Documents.`, `Sleutel wants to write “report.md” (12 KB) in Documents › Sleutel out.` with the text
+in a box, `Sleutel wants to list the folder Documents › Projects.`, or, for several files at once, each as a numbered
+line. A file that is there already says `It replaces the file “report.md” that is there now (9 bytes).` **Allow without
+asking** lasts at most 30 days and never covers a chat that has read text from outside this computer (the web, the
+sandbox, another computer). While Files may write without asking (with a folder chosen), a grant of **Only commands
+that start with** asks again, whatever the command names, also a program named by its folder (`/usr/bin/make build`):
+Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question says so.
+It keeps asking once Files asks again, if Files wrote a file without a question after the grant was given (in a chat
+you allowed for 15 minutes, or while Files was allowed without asking): that file is still there. The client keeps,
+with its terms, when Files last did so (never earlier than when the grant was given, so a clock set back does not let
+it hold); give the grant a new end time in Terms, and it holds again, as a grant given after that write does. A write
+you allowed at its question does not count, and with Files never allowed without asking nothing changes. A phone does
+all of this as a computer does, for a program named by its folder (one found through the PATH is asked about there
+anyway).
+
+What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a
+junction or an alias that leads elsewhere: the real path is checked after every link, and the file is then opened part
+by part so that a link put in its way meanwhile fails); write through a symlink, or anything but a regular file (a
+pipe, a socket or a device is never opened); replace a file that is read-only (`This file is read-only on this
+computer, so Sleutel does not replace it.`); write a name that starts with a dot, a start-up folder (`autostart`,
+Windows' Startup, `LaunchAgents`, `LaunchDaemons`), a shell or PowerShell profile, a file in a bare Git repository
+(`app.git`), or a file that runs on its own (`.exe .bat .cmd .ps1 .py .lnk .scr .reg` and more on Windows, `.app
+.command .pkg .dmg .jar .py` and more on a Mac, `.desktop .jar .exe .msi` on Linux; `clients/protocol/files-deny.json`
+has the whole list and why), upper and lower case alike. The names of Windows and of a Mac are refused on every
+computer, as a disk of one is often written from another (a Windows partition, WSL's `/mnt/c`, a share), and on a disk
+of Windows seen from Linux or a Mac (NTFS, FAT, exFAT, a share) Windows' endings are refused too. A write goes through
+a new file in the same folder, renamed in place, without the executable bit, so a `.sh` it writes does not run until
+you make it run; a file it replaces keeps its mode without the executable bit (a private file stays private). A listing gives 500 entries at most (and how many more), never deeper than the folder asked
+for, and a name no path can name (a line break in it) is left out and counted; a read brings 2 MB at most and says how
+much is left; text in UTF-16 with its byte-order mark (what Windows PowerShell and Notepad write) is read as text; a
+file that is not text goes only as a download, listed under the reply, never to the AI as text; a download brings only
+what is in `Sleutel out` and files that are not text (`Sleutel sends to your browser only the files in “Sleutel out”
+and files that are not text.`); a write takes 2 MB of text or one attached file; a job takes 20 files; and one answer brings 16 MB at
+most, so a read past that says `Together the files of this job come to more than 16 MB. Read this one in a job of its
+own.` With **Hide what looks like private keys and tokens** on, a text that is read is hidden as command output is.
+
+`sleutel-client terms files remove Documents` takes a folder away from the command line; adding one is for the
+client's own window only.
+
+What Files does on each platform:
+
+- **Linux**: as above, on the disk itself; tested end to end here with the real client (`test/client/linux-files.test.js`).
+- **Windows**: the same rules with Windows' own (junctions and other reparse points followed and checked, names compared
+  in any case, a name that ends in a dot or a space or is a device name refused, no `.exe .bat .cmd .ps1 .lnk …`
+  written); built and vetted here, not yet run on a Windows PC.
+- **Mac**: the same rules with the Mac's (aliases never followed, LaunchAgents and `~/Library` never written but iCloud
+  Drive, names in any case); macOS itself asks before the client may read Documents, Desktop or Downloads; built and
+  vetted here, not yet run on a Mac.
+- **Android**: the folders are chosen on the app's Terms screen with Android's own folder picker, and read and written
+  only through it (the app asks for no storage permission and opens no file path); the root of the phone's storage is
+  warned of as the home folder is; an app package or code an app loads (`.apk .apks .apkm .xapk .dex .jar .so`) is never
+  written. Its core decides every case of `vectors/files.json` as the Go clients do, tested on the JVM; not yet run on a
+  phone (see **Android**, below).
+
+### The owner's checklist (P11)
+
+What only the owner can show, on the machines this repository cannot run (the fuller lists are with each platform):
+
+- a real folder on Windows with a junction;
+- a real Mac folder under TCC's Documents prompt;
+- a real phone's folder picker;
+- on Windows, a file that only you may read (its own access list, as Properties › Security shows it) that Sleutel
+  replaces keeps that list, without the right to run it; a read-only file (Properties › Read-only) is refused with
+  `This file is read-only on this computer, so Sleutel does not replace it.`;
+- on a Mac, a write to a FAT or exFAT stick, or to a share of a Windows PC, refused for `run.bat` and `app.js` and
+  done for `notes.md` (the client reads those disks as Windows' kind);
+- on Linux, the same on a real NTFS partition mounted with ntfs3 and with ntfs-3g (fuseblk), and on WSL's `/mnt/c`.
 
 ## The command line
 
@@ -1078,6 +1203,7 @@ a lock screen that hides sensitive content.
 | `sleutel-client terms commands off` (or `ask`, for a kind that allows without asking) | narrows a kind: `commands`, `input`, `files`, `screen` |
 | `sleutel-client terms commands until 17:30` / `until now` | an earlier end of a standing grant |
 | `sleutel-client terms commands remove git push` | takes a prefix off the list |
+| `sleutel-client terms files remove Documents` | takes a folder away from Files, by the name the client gave it |
 | `sleutel-client terms question 30` / `terms chat 5` / `terms hide on` | a shorter question time or chat grant; hide keys again |
 | `sleutel-client pause` | pauses the client; it stays paused until you resume it in its window |
 | `sleutel-client log` | what Sleutel asked and did here (kept 30 days, never sent anywhere) |
@@ -1094,7 +1220,7 @@ does, after the client's own window asked.
 | Where | What |
 |---|---|
 | the Secret Service (GNOME Keyring, KWallet) | the device key and the MAC key of the terms; without a keyring, `~/.config/sleutel-client/key.pem` and `terms-mac.secret` (mode 0600), and the client says `Your desktop has no keyring, so the key is a file. A backup of your home folder holds it.` |
-| `~/.config/sleutel-client/terms.json` | the terms, the settings and which Sleutel it is paired with, under the MAC |
+| `~/.config/sleutel-client/terms.json` | the terms, the settings (the folders of Files among them, by name and path) and which Sleutel it is paired with, under the MAC |
 | `~/.local/state/sleutel-client/log.jsonl` | the local log |
 | `~/.local/state/sleutel-client/` | the lock that keeps the client to one run per user, the mark of a running command |
 | `~/Sleutel` | the folder commands start in (they can reach everything you can, not only that folder) |

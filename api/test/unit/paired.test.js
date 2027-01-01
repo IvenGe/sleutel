@@ -1102,3 +1102,182 @@ test('Stops by references that name no job keep at most 100 per account and star
   assert.equal(jobs.length, 1, 'past its time the act makes its job');
   await s.after(2000, late);
 });
+
+// Files (P11; PROTOCOL.md, Files): a files act reaches the device as the page sent it, and the answer reaches the page
+// file by file, each with only its own fields, each within its size; a reason of Files is kept, and what is no shape of
+// an answer is dropped. The device reports its folders by name, never by path.
+test('a files act and its answer: each file with only its fields, within its size; the reasons of Files are kept', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const job = { do: 'files', items: [{ op: 'list', folder: 'Documents', path: '' }, { op: 'read', folder: 'Documents', path: 'notes.md' },
+    { op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', text: '# Report\n' }, { op: 'read', folder: 'Documents', path: '../x' }] };
+  const asked = act(s, d, job);
+  const { jobs } = await take(d, open);
+  assert.deepEqual(jobs[0].act, job, 'the device gets the act as the page sent it');
+  const text = 'a'.repeat(3 * 1024 * 1024);
+  await d.ask('result', { job: jobs[0].id, status: 'done', decision: 'once', files: [
+    { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 17, modified: 1766650000000, extra: 1 }, { name: 'a\u202eb', kind: 'folder', size: 0, modified: 1 }, { name: 'x', kind: 'pipe' }], more: 3, skipped: 1, extra: 'not kept' },
+    { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: 17, modified: 1766650000000, text, hidden: 1, left: 0 },
+    { status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', size: 9, replaced: false },
+    { status: 'refused', reason: 'bad-path', words: 'A path may not go up with “..”.', op: 'read', folder: 'Documents', path: '../x' },
+    { status: 'sideways', reason: 'made-up', op: 'delete', folder: 7, path: null },
+  ] });
+  const r = (await s.after(2000, asked)).body.done;
+  assert.equal(r.status, 'done');
+  assert.equal(r.files.length, 5);
+  assert.deepEqual(r.files[0], { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 17, modified: 1766650000000 }, { name: 'ab', kind: 'folder', size: 0, modified: 1 }], more: 3, skipped: 1 });
+  assert.equal(r.files[1].text.length, 2 * 1024 * 1024, 'a read text is cut at 2 MB');
+  assert.deepEqual({ ...r.files[1], text: undefined }, { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: 17, modified: 1766650000000, text: undefined, hidden: 1, left: 0 });
+  assert.deepEqual(r.files[2], { status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', size: 9, replaced: false });
+  assert.deepEqual(r.files[3], { status: 'refused', reason: 'bad-path', words: 'A path may not go up with “..”.', op: 'read', folder: 'Documents', path: '../x' });
+  assert.deepEqual(r.files[4], { status: 'failed', op: '', folder: '', path: '' }, 'what is no shape of an answer is dropped');
+  for (const reason of ['not-in-folders', 'bad-path', 'never-written', 'not-a-file', 'not-a-folder', 'not-found', 'too-large', 'too-many-files']) {
+    const o = d.poll(); await flush();
+    const a = act(s, d, { do: 'files', op: 'read', folder: 'Documents', path: 'a' });
+    const got = await take(d, o);
+    await d.ask('result', { job: got.jobs[0].id, status: 'refused', reason, files: [{ status: 'refused', reason, op: 'read', folder: 'Documents', path: 'a' }] });
+    const done = (await s.after(2000, a)).body.done;
+    assert.equal(done.reason, reason, reason);
+    assert.equal(done.files[0].reason, reason, reason);
+  }
+});
+
+test('a device reports its folders of Files by name, on one line each, at most 20, never a path', () => {
+  const { reportOf } = createPaired;
+  const names = ['Documents', 'Sleutel out', 'Notes\n(2)', 'a\u202eb', '', 7, ...Array.from({ length: 30 }, (_, i) => 'F' + i)];
+  const r = reportOf({ terms: { files: 'ask' }, can: ['commands', 'files'], folders: names });
+  assert.deepEqual(r.folders.slice(0, 4), ['Documents', 'Sleutel out', 'Notes (2)', 'ab']);
+  assert.equal(r.folders.length, 20);
+  assert.deepEqual(r.can, ['commands', 'files']);
+  assert.equal(reportOf({ folders: 'Documents' }).folders, undefined);
+  assert.equal(reportOf({ folders: [] }).folders, undefined);
+});
+
+// Files (P11, the relay): the page's act reaches the device only in the shapes of PROTOCOL.md (Files), each file with
+// only its own fields; a download (for: download) is never an act of the model, and what is no files act is refused
+// before any job is made. The relay's own limit of 256 KB for an act stays: a write that needs more is refused.
+test('a files act reaches the device in its protocol shape only; a download, or anything else, is no act of the page', async t => {
+  const s = server(t), d = await pairOne(s);
+  const through = async (job, want) => {
+    const open = d.poll(); await flush();
+    const asked = act(s, d, job);
+    const { jobs } = await take(d, open);
+    assert.deepEqual(jobs[0].act, want, JSON.stringify(job));
+    await d.ask('result', { job: jobs[0].id, status: 'denied', decision: null });
+    await s.after(2000, asked);
+  };
+  await through({ do: 'files', op: 'read', folder: 'Documents', path: 'notes.md', extra: 1, fit: { edge: 1 } }, { do: 'files', op: 'read', folder: 'Documents', path: 'notes.md' });
+  await through({ do: 'files', op: 'list', folder: 'Documents', path: '' }, { do: 'files', op: 'list', folder: 'Documents', path: '' });
+  await through({ do: 'files', op: 'write', folder: 'Documents', path: 'Sleutel out/a.md', text: '# A\n' }, { do: 'files', op: 'write', folder: 'Documents', path: 'Sleutel out/a.md', text: '# A\n' });
+  await through({ do: 'files', op: 'write', folder: 'Documents', path: 'Sleutel out/b.png', attachment: { name: 'b.png', data: 'iVBORw0KGgo=', type: 'image/png' } },
+    { do: 'files', op: 'write', folder: 'Documents', path: 'Sleutel out/b.png', attachment: { name: 'b.png', data: 'iVBORw0KGgo=' } });
+  const twenty = Array.from({ length: 20 }, (_, i) => ({ op: 'read', folder: 'Documents', path: `n${i}.md`, more: true }));
+  await through({ do: 'files', items: twenty }, { do: 'files', items: twenty.map(({ more, ...f }) => f) });
+  const bad = [
+    { do: 'files', op: 'delete', folder: 'Documents', path: 'a' }, { do: 'files', op: 'read', path: 'a' }, { do: 'files', op: 'read', folder: '', path: 'a' },
+    { do: 'files', op: 'read', folder: 7, path: 'a' }, { do: 'files', op: 'read', folder: 'Documents' }, { do: 'files', op: 'read', folder: 'Documents', path: 7 },
+    { do: 'files', op: 'write', folder: 'Documents', path: 'a' }, { do: 'files', op: 'write', folder: 'Documents', path: 'a', text: 'x', attachment: { name: 'a', data: '' } },
+    { do: 'files', op: 'write', folder: 'Documents', path: 'a', text: 7 }, { do: 'files', op: 'write', folder: 'Documents', path: 'a', attachment: { name: 'a', data: 'not base64!' } },
+    { do: 'files', op: 'write', folder: 'Documents', path: 'a', attachment: { data: 'AA==' } }, { do: 'files', op: 'read', folder: 'Documents', path: 'a', text: 'x' },
+    { do: 'files', op: 'read', folder: 'Documents', path: 'Sleutel out/a.md', for: 'download' }, { do: 'files', op: 'read', folder: 'Documents', path: 'a', for: 'later' },
+    { do: 'files', items: [] }, { do: 'files', items: [...twenty, twenty[0]] }, { do: 'files', items: [twenty[0], { op: 'move', folder: 'Documents', path: 'a' }] },
+    { do: 'files', items: [{ op: 'read', folder: 'Documents', path: 'a', for: 'download' }] }, { do: 'files', items: 'a' },
+    { do: 'files', op: 'write', folder: 'Documents', path: 'big.txt', text: 'x'.repeat(256 * 1024) },
+  ];
+  for (const job of bad) {
+    const r = await act(s, d, job);
+    assert.equal(r.status, 400, JSON.stringify(job).slice(0, 200));
+    assert.deepEqual(r.body, { error: 'This is no act a device can do.' });
+  }
+  const o = d.poll(); await flush();
+  s.timers.advance(50e3);
+  assert.deepEqual((await o.done).body.jobs, [], 'none of those made a job');
+});
+
+// A download (P11): a page request for a file in <folder>/Sleutel out becomes a read job on the device, which decides it
+// by its terms as any read (for: download, so that it asks as a download); the page then gets the file by its job, once,
+// with its name and type. Its bytes are only in memory, for that one fetch, and never on the server's disk.
+const B64 = t => Buffer.from(t).toString('base64');
+test('a download of a file in Sleutel out: a read job the device decides, then the file once, with its name and type, in memory only', async t => {
+  const s = server(t), d = await pairOne(s);
+  const download = (path, more = {}, o) => s.page('POST', '/paired/download', { device: d.id, chat: { id: 'chat-1', title: 'Plan the trip' }, to: 'Anthropic', folder: 'Documents', path, ...more }, o);
+  const fetchIt = async job => { const res = fakeRes(); const r = await s.page('POST', '/paired/fetch', { job }, { res }); return { res, r }; };
+  const MARK = 'report of the made-up trip ' + hex(8);
+  const open = d.poll(); await flush();
+  const asked = download('Sleutel out/report.md', { tainted: ['sandbox'], from: 'terminal' });
+  const { jobs, next } = await take(d, open);
+  assert.deepEqual(jobs[0].act, { do: 'files', op: 'read', folder: 'Documents', path: 'Sleutel out/report.md', for: 'download' });
+  assert.deepEqual([jobs[0].from, jobs[0].tainted, jobs[0].to, jobs[0].chat.title], ['model', [], 'Anthropic', 'Plan the trip'], 'a download is asked for by the person: no AI reads it, so nothing taints it');
+  await d.ask('result', { job: jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/report.md', size: MARK.length, modified: 1, data: B64(MARK), left: 0 }] });
+  const done = (await s.after(2000, asked)).body.done;
+  assert.deepEqual(done, { status: 'done', decision: 'once', file: { name: 'report.md', size: MARK.length, type: 'text/markdown; charset=utf-8', job: jobs[0].id } }, 'the page hears of the file, not its bytes');
+  // Nothing of it on the disk of the server: not in the activity log, not in the records.
+  const onDisk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? onDisk(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf8')]);
+  assert.ok(onDisk(s.data).every(t => !t.includes(MARK) && !t.includes(B64(MARK))), 'no file of the data folder holds the file');
+  assert.deepEqual(s.lines().filter(l => l.dev).slice(-1).map(l => [l.do, l.status]), [['files', 'done']]);
+  const first = await fetchIt(jobs[0].id);
+  assert.equal(first.res.status, 200);
+  assert.equal(first.res.text, MARK);
+  assert.deepEqual(first.res.headers, { 'content-type': 'text/markdown; charset=utf-8', 'content-length': MARK.length, 'content-disposition': 'attachment; filename="report.md"; filename*=UTF-8\'\'report.md',
+    'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  const again = await fetchIt(jobs[0].id);
+  assert.deepEqual([again.r.status, again.r.body], [404, { error: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' }], 'the bytes went with the one download');
+  assert.equal((await fetchIt('j-aaaaaaaaaaaa')).r.status, 404);
+
+  // A path that leaves the folder, or names none of its files, makes no job. Any other goes to the device, which decides
+  // it (changed on purpose for P11's checks: a file read that is not text is listed under the reply to download too, and
+  // the device sends a text file only from Sleutel out, before it asks).
+  for (const p of ['', '.', 'Sleutel out/../a.md', '../Sleutel out/a.md', '/etc/passwd', '\\Windows\\win.ini', 'C:\\x.txt', '~/x.txt']) {
+    const r = await download(p);
+    assert.deepEqual([r.status, r.body], [400, { error: 'Only a file in one of the device\'s folders can be downloaded.' }], p);
+  }
+  // A name that only starts with ~ is a file of the folder like any other.
+  const photo = download('Photos/~$photo.png');
+  const inPhotos = await take(d, next);
+  assert.deepEqual(inPhotos.jobs[0].act, { do: 'files', op: 'read', folder: 'Documents', path: 'Photos/~$photo.png', for: 'download' }, 'a file outside Sleutel out is the device\'s to decide');
+  await d.ask('result', { job: inPhotos.jobs[0].id, status: 'done', decision: 'standing', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Photos/~$photo.png', size: 3, modified: 1, data: B64('PNG'), binary: true, left: 0 }] });
+  assert.deepEqual((await s.after(2000, photo)).body.done.file, { name: '~$photo.png', size: 3, type: 'image/png', job: inPhotos.jobs[0].id });
+  const lock = download('~$plan.docx');
+  const inFolder = await take(d, inPhotos.next);
+  assert.equal(inFolder.jobs[0].act.path, '~$plan.docx', 'a name that starts with ~ goes to the device');
+  await d.ask('result', { job: inFolder.jobs[0].id, status: 'failed', decision: 'standing', files: [{ status: 'failed', op: 'read', folder: 'Documents', path: '~$plan.docx', reason: 'not-found' }] });
+  assert.deepEqual((await s.after(2000, lock)).body.done, { status: 'failed', decision: 'standing', reason: 'not-found' });
+  // The device says no, or has no such file: its words reach the page, and there is nothing to fetch.
+  const no = download('Sleutel out/gone.md');
+  const second = await take(d, inFolder.next);
+  await d.ask('result', { job: second.jobs[0].id, status: 'refused', decision: null, reason: 'not-found', files: [{ status: 'refused', reason: 'not-found', words: 'There is no “gone.md” in Documents › Sleutel out.', op: 'read', folder: 'Documents', path: 'Sleutel out/gone.md' }] });
+  assert.deepEqual((await s.after(2000, no)).body.done, { status: 'refused', decision: null, reason: 'not-found', words: 'There is no “gone.md” in Documents › Sleutel out.' });
+  assert.equal((await fetchIt(second.jobs[0].id)).r.status, 404);
+  // A file past 2 MB comes without its bytes: the page says so.
+  const big = download('Sleutel out/big.zip');
+  const third = await take(d, second.next);
+  await d.ask('result', { job: third.jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/big.zip', size: 2050000, modified: 1, left: 2050000 }] });
+  assert.deepEqual((await s.after(2000, big)).body.done, { status: 'refused', decision: 'once', reason: 'too-large', words: '“big.zip” is 2.1 MB; Sleutel brings at most 2 MB from a device.' }, 'the size as the clients round it');
+  // A name the browser would read otherwise is sent as bytes, and its name as it is, quoted.
+  const odd = download('Sleutel out/page "one".html');
+  const fourth = await take(d, third.next);
+  await d.ask('result', { job: fourth.jobs[0].id, status: 'done', decision: 'standing', files: [{ status: 'done', op: 'read', folder: 'Documents', path: 'Sleutel out/page "one".html', size: 4, data: B64('<b>'), left: 0 }] });
+  assert.deepEqual((await s.after(2000, odd)).body.done.file, { name: 'page "one".html', size: 3, type: 'application/octet-stream', job: fourth.jobs[0].id });
+  const got = await fetchIt(fourth.jobs[0].id);
+  assert.equal(got.res.headers['content-disposition'], 'attachment; filename="page _one_.html"; filename*=UTF-8\'\'page%20%22one%22.html');
+  assert.equal(got.res.headers['content-type'], 'application/octet-stream');
+  // Another account cannot fetch it, and an unpaired device downloads nothing.
+  const other = await s.page('POST', '/paired/download', { device: d.id, folder: 'Documents', path: 'Sleutel out/a.md' }, { email: 'bob@example.com' });
+  assert.deepEqual(other.body, { done: { status: 'refused', reason: 'unpaired' } });
+});
+
+test('a written file is in memory only: its text or attached bytes go to the device, and no file of the data folder holds them', async t => {
+  const s = server(t), d = await pairOne(s);
+  const MARK = 'made-up text to write ' + hex(8), BYTES = B64('made-up attached bytes ' + hex(8));
+  const open = d.poll(); await flush();
+  const asked = act(s, d, { do: 'files', items: [{ op: 'write', folder: 'Documents', path: 'Sleutel out/a.md', text: MARK }, { op: 'write', folder: 'Documents', path: 'Sleutel out/b.bin', attachment: { name: 'b.bin', data: BYTES } }] });
+  const { jobs } = await take(d, open);
+  assert.equal(jobs[0].act.items[0].text, MARK);
+  await d.ask('result', { job: jobs[0].id, status: 'done', decision: 'once', files: [{ status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/a.md', size: MARK.length, replaced: false },
+    { status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/b.bin', size: 30, replaced: true }] });
+  const done = (await s.after(2000, asked)).body.done;
+  assert.deepEqual(done.files.map(f => [f.path, f.size, f.replaced]), [['Sleutel out/a.md', MARK.length, false], ['Sleutel out/b.bin', 30, true]]);
+  const onDisk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? onDisk(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf8')]);
+  assert.ok(onDisk(s.data).every(t => !t.includes(MARK) && !t.includes(BYTES)));
+  assert.deepEqual(s.lines().filter(l => l.dev).slice(-1).map(l => [l.do, l.status, l.decision]), [['files', 'done', 'once']]);
+});

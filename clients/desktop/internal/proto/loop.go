@@ -26,7 +26,8 @@ type Chat struct {
 }
 
 // Act is what a job asks: run (a command and its time limit), screenshot (fitted to fit, as format), batch (its steps, in
-// the pixels of space: the last screenshot the model saw) or files.
+// the pixels of space: the last screenshot the model saw) or files. Raw is the act as it came: a files job is read from
+// it by internal/files, so that a field of the wrong type there refuses that job (bad-job) instead of the whole poll.
 type Act struct {
 	Do      string            `json:"do"`
 	Command string            `json:"command,omitempty"`
@@ -35,6 +36,19 @@ type Act struct {
 	Format  string            `json:"format,omitempty"`
 	Space   []int             `json:"space,omitempty"`
 	Steps   []json.RawMessage `json:"steps,omitempty"`
+	Raw     json.RawMessage   `json:"-"`
+}
+
+// UnmarshalJSON reads an act and keeps its bytes as Raw.
+func (a *Act) UnmarshalJSON(b []byte) error {
+	type plain Act
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*a = Act(p)
+	a.Raw = append(json.RawMessage(nil), b...)
+	return nil
 }
 
 // Fit is what a screenshot is fitted to: its long side in pixels and its visual tokens (PROTOCOL.md, A job).
@@ -53,6 +67,40 @@ type Result struct {
 	Output   *Output `json:"output,omitempty"`
 	Image    *Image  `json:"image,omitempty"`
 	Steps    []Step  `json:"steps,omitempty"`
+	// Files: what each file of a files job came to, in order (PROTOCOL.md, Files).
+	Files []FileResult `json:"files,omitempty"`
+}
+
+// A FileResult is one file of a files job: done, refused or failed with its reason and words, the item as it came (op,
+// folder, path), and by op: a listing (entries, more, skipped), a read (size, modified, text or data, binary, hidden,
+// left) or a write (size, replaced).
+type FileResult struct {
+	Status   string       `json:"status"`
+	Reason   string       `json:"reason,omitempty"`
+	Words    string       `json:"words,omitempty"`
+	Op       string       `json:"op"`
+	Folder   string       `json:"folder"`
+	Path     string       `json:"path"`
+	Entries  *[]FileEntry `json:"entries,omitempty"`
+	More     *int         `json:"more,omitempty"`
+	Skipped  *int         `json:"skipped,omitempty"`
+	Size     *int64       `json:"size,omitempty"`
+	Modified int64        `json:"modified,omitempty"`
+	Text     *string      `json:"text,omitempty"`
+	Data     *string      `json:"data,omitempty"`
+	Binary   bool         `json:"binary,omitempty"`
+	Hidden   int          `json:"hidden,omitempty"`
+	Left     *int64       `json:"left,omitempty"`
+	Replaced *bool        `json:"replaced,omitempty"`
+}
+
+// A FileEntry is one entry of a listing: its name, file or folder, its size in bytes (0 for a folder) and when it was
+// changed last (ms).
+type FileEntry struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Size     int64  `json:"size"`
+	Modified int64  `json:"modified"`
 }
 
 // A Step is what one step of a batch came to (PROTOCOL.md, A result): done, denied, timeout, refused, failed or stopped,

@@ -1139,6 +1139,22 @@ as its terms say, and the page never answers that question (`web/app/paired/`, `
   keeping commands and the last 8 results); where that is refused, the reply goes on without it and takes at most 25
   screenshots, and the page asks that model without it until it is loaded again.
 
+**The files of a device.** A device whose client has Files on (ask or allow) and folders chosen on it gets the tool
+`device_files` in every format that offers `run_command`, and the model is told those folders by the names the device
+gave them, never their paths (`web/app/paired/files.js`). It lists a folder (500 entries at most, not what its folders hold), reads (the
+first 2 MB of a text file; a file that is not text is named with its size and nothing of it goes to the model) and
+writes (text, or a file attached to the chat, by its name), at most 20 files in one turn, asked about on the device in
+one question; the device resolves each path itself and refuses one outside its folders, a dot folder and the places
+`clients/protocol/files-deny.json` names, in its own words, which the model gets as they are. A write larger than the
+server passes to a device in one job (256 KB of JSON, so about 190 KB for an attached file) is refused in words; the
+server's limit stays. Files written in `<folder>/Sleutel out`, and files read whole that are not text (a picture, a
+PDF), are listed under the reply as `From “Laptop”:`, with their names and sizes; a press asks the device again, as a
+read for your browser, and the file comes through the server once, from its memory only (nothing of it is written to
+the server's disk), or the toast says why not (`“report.md” did not come from “Laptop”: you did not allow it on the
+device.`). The device itself sends your browser only a file of `Sleutel out` or one that is not text, and refuses
+any other download in its own words, before it asks. What a chat read through `device_files` makes the jobs
+of every other device say `files`, so a standing grant there asks first; the jobs of the device it came from do not.
+
 The **activity log** of Settings › Computer shows what each device did next to what ran in the sandboxes: the command
 (or `Screenshot 1456×819`, `Typed 11 characters`, `Looked at the screen`, `Paired`, …) and then the device, how it went (`allowed once`, `chat
 grant`, `not allowed`, `no answer`, `turned off on the device`, …) and its exit code.

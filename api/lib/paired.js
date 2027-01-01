@@ -26,7 +26,12 @@ const OSES = ['linux', 'windows', 'macos', 'android'], KINDS = ['commands', 'inp
 const TAINTS = ['sandbox', 'device', 'web', 'files'], ASKS = ['never', 'risky', 'always'], DOS = ['run', 'screenshot', 'batch', 'files'];
 const STATUSES = ['done', 'denied', 'timeout', 'refused', 'failed', 'stopped'], DECISIONS = ['once', 'chat', 'standing'];
 const REASONS = ['off', 'paused', 'cloned', 'locked', 'secure-desktop', 'elevated', 'blanked', 'own', 'terminal', 'not-in-apps', 'changed', 'takeover', 'batch-time',
-  'server-lost', 'refused-by-os', 'no-termux', 'no-accessibility', 'restarted', 'expired', 'seen-before', 'bad-job', 'too-many-keys', 'no-screen', 'no-input'];
+  'server-lost', 'refused-by-os', 'no-termux', 'no-accessibility', 'restarted', 'expired', 'seen-before', 'bad-job', 'too-many-keys', 'no-screen', 'no-input',
+  // Files (PROTOCOL.md, Files): why a file was not read, written or listed.
+  'not-in-folders', 'bad-path', 'never-written', 'not-a-file', 'not-a-folder', 'not-found', 'too-large', 'too-many-files'];
+// What a files answer may hold: 20 files a job, 500 entries a listing, 2 MB of text a read, a file of 2 MB as base64.
+const FILES_MAX = 20, ENTRIES_MAX = 500, FILE_TEXT_MAX = 2 * 1024 * 1024, FILE_DATA_MAX = Math.ceil(FILE_TEXT_MAX / 3) * 4, FOLDERS_MAX = 20;
+const FILE_OPS = ['list', 'read', 'write'];
 const CLIENT_ROUTES = ['pair', 'poll', 'state', 'result', 'rotate', 'bye'];
 
 // ---- the texts a device signs, and the codes (clients/protocol/PROTOCOL.md; vectors/canonical.json) ----
@@ -104,6 +109,12 @@ function reportOf(r) {
   if (shell) out.shell = shell;
   if (workdir) out.workdir = workdir;
   if (Array.isArray(r.can)) out.can = KINDS.filter(k => r.can.includes(k));
+  // The folders of Files by the names the device gave them: the page names them to the AI. A device never sends their
+  // paths, and whatever else it sends is kept to a name on one line.
+  if (Array.isArray(r.folders)) {
+    const names = r.folders.map(f => clean(f, 100)).filter(Boolean).slice(0, FOLDERS_MAX);
+    if (names.length) out.folders = names;
+  }
   return out;
 }
 const whole = (v, lo, hi) => (Number.isSafeInteger(v) && v >= lo && v <= hi ? v : undefined);
@@ -121,6 +132,28 @@ function outputOf(o) {
   for (const k of ['timedOut', 'clipped', 'binary']) if (typeof o[k] === 'boolean') out[k] = o[k];
   if (hidden !== undefined) out.hidden = hidden;
   if (left !== undefined) out.left = left;
+  return out;
+}
+// One file of a files answer (PROTOCOL.md, Files), with only its own fields, each within its size. A path stays as the
+// device gave it within its folder: the page shows it to the person and names it to the AI.
+function fileOf(f) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) f = {};
+  const out = { status: STATUSES.includes(f.status) ? f.status : 'failed' };
+  if (REASONS.includes(f.reason)) out.reason = f.reason;
+  const words = clean(f.words, 300);
+  if (words) out.words = words;
+  out.op = FILE_OPS.includes(f.op) ? f.op : '';
+  out.folder = clean(f.folder, 100);
+  out.path = clean(f.path, 4096, { spaces: false });
+  if (Array.isArray(f.entries)) {
+    out.entries = f.entries.slice(0, ENTRIES_MAX).filter(e => e && (e.kind === 'file' || e.kind === 'folder') && clean(e.name, 255, { spaces: false }))
+      .map(e => ({ name: clean(e.name, 255, { spaces: false }), kind: e.kind, size: whole(e.size, 0, Number.MAX_SAFE_INTEGER) ?? 0, modified: whole(e.modified, 0, Number.MAX_SAFE_INTEGER) ?? 0 }));
+  }
+  for (const k of ['more', 'skipped', 'hidden']) { const n = whole(f[k], 0, 1e9); if (n !== undefined) out[k] = n; }
+  for (const k of ['size', 'modified', 'left']) { const n = whole(f[k], 0, Number.MAX_SAFE_INTEGER); if (n !== undefined) out[k] = n; }
+  if (typeof f.text === 'string') out.text = f.text.slice(0, FILE_TEXT_MAX);
+  if (typeof f.data === 'string' && f.data.length <= FILE_DATA_MAX && /^[A-Za-z0-9+/]*={0,2}$/.test(f.data)) out.data = f.data;
+  for (const k of ['binary', 'replaced']) if (typeof f[k] === 'boolean') out[k] = f[k];
   return out;
 }
 // The result of a job as the device posts it, with only what the page may get, each within its size.
@@ -144,6 +177,7 @@ function resultFrom(b) {
       return step;
     });
   }
+  if (Array.isArray(b.files)) r.files = b.files.slice(0, FILES_MAX).map(fileOf);
   return r;
 }
 // The server's own word for a stop it made (Pause all), with the steps a batch had done by then: the one it stopped at
@@ -152,8 +186,30 @@ function whyWith(why, r) {
   if (!r.steps) return why;
   return { ...why, steps: r.steps.map((s, i, all) => (i === all.length - 1 && s.status === 'stopped' ? { status: why.status, reason: why.reason } : s)) };
 }
-// An act of the page for a device, or null when it is none. A command is checked here; the other acts within their size
-// (the device checks each step itself).
+// One file of a files act as PROTOCOL.md (Files) writes it, with only its own fields, or null when it is none: an op of
+// the three, a folder by its name and a path within it (the device decides both), a write with text or with an attached
+// file (its bytes in standard base64), never both. A read for: download is made only by the download route (download):
+// it brings the file unhidden to the person's browser, so no act of the model may ask for one.
+const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
+function fileItem(f, download = false) {
+  if (!f || typeof f !== 'object' || Array.isArray(f) || !FILE_OPS.includes(f.op) || typeof f.folder !== 'string' || !f.folder || f.folder.length > 100
+    || typeof f.path !== 'string' || f.path.length > 4096) return null;
+  const out = { op: f.op, folder: f.folder, path: f.path }, text = f.text !== undefined, file = f.attachment !== undefined;
+  if (f.op === 'write') {
+    if (text === file) return null;
+    if (text) { if (typeof f.text !== 'string') return null; out.text = f.text; }
+    else {
+      const a = f.attachment;
+      if (!a || typeof a !== 'object' || typeof a.name !== 'string' || !a.name || a.name.length > 255 || typeof a.data !== 'string' || !B64.test(a.data)) return null;
+      out.attachment = { name: a.name, data: a.data };
+    }
+  } else if (text || file) return null;
+  if (f.for !== undefined) { if (!download || f.for !== 'download' || f.op !== 'read') return null; out.for = 'download'; }
+  return out;
+}
+// An act of the page for a device, or null when it is none. A command is checked here, and a files act is taken in its
+// shapes only (one file, or items: 1 to 20 of them); the other acts within their size (the device checks each step
+// itself). The limit of 256 KB stays for every act: a write that needs more is the page's to refuse, never a larger body.
 function actOf(job) {
   if (!job || typeof job !== 'object' || Array.isArray(job) || !DOS.includes(job.do)) return null;
   let size; try { size = JSON.stringify(job).length; } catch { return null; }
@@ -163,8 +219,32 @@ function actOf(job) {
     const t = Math.round(Number(job.timeout));
     return { do: 'run', command: job.command, timeout: Number.isFinite(t) && t > 0 ? Math.min(90, t) : 60 };
   }
+  if (job.do === 'files') {
+    if (job.items === undefined) { const one = fileItem(job); return one && { do: 'files', ...one }; }
+    if (!Array.isArray(job.items) || !job.items.length || job.items.length > FILES_MAX) return null;
+    const items = job.items.map(f => fileItem(f));
+    return items.every(Boolean) ? { do: 'files', items } : null;
+  }
   return JSON.parse(JSON.stringify(job));
 }
+// What a files act keeps once its job ended: the text and the bytes of a write went to the device, and stay nowhere,
+// also not in the server's memory for the minutes a finished job is kept.
+const slimItem = ({ text, attachment, ...f }) => f;
+const slimAct = a => (a.do !== 'files' ? a : a.items ? { do: 'files', items: a.items.map(slimItem) } : slimItem(a));
+// A download (the download route): a file of one of the device's folders, by a path that stays in it. The device decides
+// each one as a read for the person's browser, and sends a text file only from Sleutel out, where the AI puts what the
+// person should get; a file that is no text (which a read of the AI names, and lists under the reply) from anywhere.
+const inFolder = p => { const parts = p.split(/[\\/]/).filter(x => x && x !== '.'); return parts.length > 0 && !parts.includes('..') && !/^([\\/]|[A-Za-z]:|~([\\/]|$))/.test(p); };
+// The type a downloaded file is sent with, by its name: text and pictures as what they are, everything else as bytes,
+// so that the browser never reads a page of the device as one of this server's.
+const TYPES = { txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8', csv: 'text/csv; charset=utf-8', log: 'text/plain; charset=utf-8', json: 'application/json',
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', zip: 'application/zip',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+const typeOf = name => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(name); return (m && Object.hasOwn(TYPES, m[1].toLowerCase()) && TYPES[m[1].toLowerCase()]) || 'application/octet-stream'; };
+// The name in Content-Disposition: quoted in plain ASCII (what is not, and quotes, as _), and whole in UTF-8.
+const dispositionOf = name => `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
+const sizeText = n => (n < 1000 ? (n === 1 ? '1 byte' : `${n} bytes`) : Math.round(n / 1000) < 1000 ? `${Math.round(n / 1000)} KB` : `${(Math.floor(n / 1e5 + 0.5) / 10).toFixed(1)} MB`);      // vectors/files.json sizes, a half up as the clients round it
 
 // ---- where the request came from ----
 
@@ -272,6 +352,7 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     changed(j);
     later(() => { jobs.delete(j.id); }, DONE_MS);
     note(j.dir, { dev: j.dev, name: j.name, chat: j.chat.id, private: j.private, act: j.act, result });
+    j.act = slimAct(j.act);
     if (h) wake(h);
     return true;
   }
@@ -557,10 +638,22 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     const over = typeof b.job === 'string' && JOB.test(b.job) && (j ? j.dev === who.id && !!j.done : true) ? [b.job] : [];
     return ctx.reply(200, { cancel: [...cancelsOf(h), ...over], now: now() });
   }
+  // The answer of a download, for the page: the file's name, size and type, and the job that holds its bytes (in memory
+  // only) for the one fetch that takes them (/paired/fetch); or why there is none, in the device's words.
+  function downloadOf(j, r) {
+    const f = r.files && r.files[0], name = j.act.path.split(/[\\/]/).filter(Boolean).pop();
+    const no = (status, x) => ({ status, decision: r.decision, ...(x.reason || r.reason ? { reason: x.reason || r.reason } : {}), ...(x.words || r.words ? { words: x.words || r.words } : {}) });
+    if (f && f.status !== 'done') return no(f.status, f);
+    if (r.status !== 'done' || !f) return no(r.status === 'done' ? 'failed' : r.status, {});
+    if (typeof f.data !== 'string') return { status: 'refused', decision: r.decision, reason: 'too-large', words: `“${name}” is ${sizeText(f.size || f.left || 0)}; Sleutel brings at most 2 MB from a device.` };
+    const bytes = Buffer.from(f.data, 'base64');
+    j.file = { name, type: typeOf(name), bytes };
+    return { status: 'done', decision: r.decision, file: { name, size: bytes.length, type: j.file.type, job: j.id } };
+  }
   function result(ctx, who, b) {
     const h = hubOf(who.id), j = typeof b.job === 'string' ? jobs.get(b.job) : null;
     if (!j || j.dev !== who.id || j.done) return ctx.reply(200, { ok: true, ignored: true, cancel: cancelsOf(h), now: now() });
-    const r = resultFrom(b);
+    const r = j.download ? downloadOf(j, resultFrom(b)) : resultFrom(b);
     finish(j, j.why && r.status === 'stopped' ? whyWith(j.why, r) : r);
     return ctx.reply(200, { ok: true, cancel: cancelsOf(h), now: now() });
   }
@@ -622,6 +715,36 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
   // A page request that is closed before it was answered (the page went, or its Stop): the job is cancelled.
   function cancelOnClose(res, j, answered) {
     if (res && typeof res.once === 'function') res.once('close', () => { if (!answered() && !(res.writableEnded && res.headersSent)) cancel(j); });
+  }
+
+  // A job of the page for one of its devices (an act, or a download): refused at once when the device is unpaired, marked
+  // cloned or Pause all is on, when what it asks is no act a device can do (makeAct gives null), when a Stop named it
+  // before it came, or past the limits; else queued, and answered with its result within 2 seconds, or its state.
+  async function queueJob(a, b, makeAct, { reply, res, download = false }) {
+    const dev = deviceOf(a, b.device), ref = typeof b.ref === 'string' && REF.test(b.ref) ? b.ref : null;
+    if (!dev) return reply(200, { done: { status: 'refused', reason: 'unpaired' } });
+    if (dev.state === 'cloned') return reply(200, { done: { status: 'refused', reason: 'cloned' } });
+    if (readRec(a.dir).pausedAll) return reply(200, { done: { status: 'refused', reason: 'paused-all' } });
+    const job = makeAct();
+    if (!job) return reply(400, { error: 'This is no act a device can do.' });
+    if (ref && stoppedBefore(a.dir, ref)) return reply(200, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } });
+    if (!limits.acts(dev.id) || !limits.actsOfAccount(a.dir)) return reply(429, { error: 'Too many actions on your devices in a minute. Wait a moment.' });
+    const h = hubOf(dev.id), t = now(), chat = b.chat && typeof b.chat === 'object' ? b.chat : {}, secret = chat.private === true;
+    const j = { id: 'j-' + base32(random(8), 12), dev: dev.id, dir: a.dir, name: dev.name, private: secret, ref, download, file: null,
+      chat: { id: isId(chat.id) ? chat.id : null, title: secret ? 'A private chat' : clean(chat.title, 200) || 'A chat' },
+      from: b.from === 'terminal' ? 'terminal' : 'model', to: clean(b.to, 60), tainted: Array.isArray(b.tainted) ? TAINTS.filter(x => b.tainted.includes(x)) : [],
+      act: job, created: t, state: 'queued', step: null, deliveredTo: null, sends: 0, picked: false, cancelled: false, toldCancel: new Set(), done: null, waiters: new Set(), timers: {} };
+    if (!online(h)) { jobs.set(j.id, j); finish(j, { status: 'offline', seen: seenOf(dev, h) }); return reply(200, { done: j.done }); }
+    if (jobsOf(h).filter(x => !x.done).length >= QUEUE_MAX) return reply(200, { done: { status: 'busy' } });
+    jobs.set(j.id, j); h.queue.push(j.id);
+    j.timers.pickup = later(() => { if (!j.picked) finish(j, { status: 'offline', seen: seenOf(dev, hubs.get(dev.id)) }); }, PICKUP_MS);
+    j.timers.lost = later(() => finish(j, { status: 'failed', reason: 'lost' }), LOST_MS);
+    let answered = false;
+    cancelOnClose(res, j, () => answered);
+    wake(h);
+    await waitFor(j, 'queued', null, ACT_MS);
+    answered = true;
+    return reply(200, stateOf(j));
   }
 
   const routes = [
@@ -697,30 +820,26 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
       return reply(200, { pausedAll: on });
     }],
     ['POST', '/paired/act', async ({ account: a, body, reply, res }) => {
-      const b = await body(), dev = deviceOf(a, b.device), ref = typeof b.ref === 'string' && REF.test(b.ref) ? b.ref : null;
-      if (!dev) return reply(200, { done: { status: 'refused', reason: 'unpaired' } });
-      if (dev.state === 'cloned') return reply(200, { done: { status: 'refused', reason: 'cloned' } });
-      if (readRec(a.dir).pausedAll) return reply(200, { done: { status: 'refused', reason: 'paused-all' } });
-      const job = actOf(b.job);
-      if (!job) return reply(400, { error: 'This is no act a device can do.' });
-      if (ref && stoppedBefore(a.dir, ref)) return reply(200, { done: { status: 'stopped', reason: 'stopped-in-sleutel' } });
-      if (!limits.acts(dev.id) || !limits.actsOfAccount(a.dir)) return reply(429, { error: 'Too many actions on your devices in a minute. Wait a moment.' });
-      const h = hubOf(dev.id), t = now(), chat = b.chat && typeof b.chat === 'object' ? b.chat : {}, secret = chat.private === true;
-      const j = { id: 'j-' + base32(random(8), 12), dev: dev.id, dir: a.dir, name: dev.name, private: secret, ref,
-        chat: { id: isId(chat.id) ? chat.id : null, title: secret ? 'A private chat' : clean(chat.title, 200) || 'A chat' },
-        from: b.from === 'terminal' ? 'terminal' : 'model', to: clean(b.to, 60), tainted: Array.isArray(b.tainted) ? TAINTS.filter(x => b.tainted.includes(x)) : [],
-        act: job, created: t, state: 'queued', step: null, deliveredTo: null, sends: 0, picked: false, cancelled: false, toldCancel: new Set(), done: null, waiters: new Set(), timers: {} };
-      if (!online(h)) { jobs.set(j.id, j); finish(j, { status: 'offline', seen: seenOf(dev, h) }); return reply(200, { done: j.done }); }
-      if (jobsOf(h).filter(x => !x.done).length >= QUEUE_MAX) return reply(200, { done: { status: 'busy' } });
-      jobs.set(j.id, j); h.queue.push(j.id);
-      j.timers.pickup = later(() => { if (!j.picked) finish(j, { status: 'offline', seen: seenOf(dev, hubs.get(dev.id)) }); }, PICKUP_MS);
-      j.timers.lost = later(() => finish(j, { status: 'failed', reason: 'lost' }), LOST_MS);
-      let answered = false;
-      cancelOnClose(res, j, () => answered);
-      wake(h);
-      await waitFor(j, 'queued', null, ACT_MS);
-      answered = true;
-      return reply(200, stateOf(j));
+      const b = await body();
+      return queueJob(a, b, () => actOf(b.job), { reply, res });
+    }],
+    // A download (P11): the person pressed a file under the reply, one the AI wrote in <folder>/Sleutel out or one it read
+    // that is not text. It goes to the device as a read for: download, which the device decides by its terms as any read
+    // (it asks as the terms say, and sends a text file only from Sleutel out), and once the device sent it, /paired/fetch
+    // gives its bytes once. Nothing the AI reads: no taint, and no text of it anywhere but in the person's browser.
+    ['POST', '/paired/download', async ({ account: a, body, reply, res }) => {
+      const b = await body(), f = fileItem({ op: 'read', folder: b.folder, path: b.path, for: 'download' }, true);
+      if (!f || !inFolder(f.path)) return reply(400, { error: 'Only a file in one of the device\'s folders can be downloaded.' });
+      return queueJob(a, { ...b, from: 'model', tainted: [] }, () => ({ do: 'files', ...f }), { reply, res, download: true });
+    }],
+    // The bytes of a download the device sent, once: they leave the server's memory with this answer.
+    ['POST', '/paired/fetch', async ({ account: a, body, reply, res }) => {
+      const j = ownJob(a, (await body()).job);
+      if (!j || !j.download || !j.file) return reply(404, { error: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' });
+      const { name, type, bytes } = j.file;
+      j.file = null;
+      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length, 'content-disposition': dispositionOf(name), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      return res.end(bytes);
     }],
     ['POST', '/paired/wait', async ({ account: a, body, reply, res }) => {
       const b = await body(), j = ownJob(a, b.job);

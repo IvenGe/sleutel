@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"sleutel/client/internal/agent"
+	"sleutel/client/internal/files"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/shell"
@@ -412,5 +413,67 @@ func TestTheTermsPageOffersTheSystemsMissingGrantsAndHasThemAsked(t *testing.T) 
 	}
 	if !strings.Contains(pageHTML, `id="grants"`) || !strings.Contains(pageHTML, `id="stopkey"`) {
 		t.Fatal("the page has no place for the grants or the stop key")
+	}
+}
+
+// The Files row of the Terms page (P11): Add folder sends a path, which the client's own window names and shows
+// before it is added; the home folder is first answered with its warning, and added only once the page sends the
+// person's confirmation; Remove takes a folder away at once. The page draws the folders by name and path.
+func TestTheFilesRowAddsAFolderThroughTheWindowAndWarnsOfTheHomeFolder(t *testing.T) {
+	p := newPage(t, nil)
+	cookie := p.signIn(t)
+	home := p.a.Store.P.Home
+	docs := home + "/Documents"
+	os.MkdirAll(docs, 0o755)
+	p.win.yes = true
+	if code, out := post(t, p, cookie, "/api/folders/add", map[string]any{"path": docs}); code != 200 || out["error"] != nil {
+		t.Fatalf("%d %v", code, out)
+	}
+	if fs := p.a.State().Terms.Settings.Folders; len(fs) != 1 || fs[0] != (terms.Folder{Name: "Documents", Path: docs}) || len(p.win.confirmed) != 1 {
+		t.Fatalf("%v %d", fs, len(p.win.confirmed))
+	}
+	// The home folder: the warning first, with nothing asked or added.
+	code, out := post(t, p, cookie, "/api/folders/add", map[string]any{"path": home})
+	if code != 409 || out["error"] != files.HomeWarning || out["home"] != true || len(p.win.confirmed) != 1 {
+		t.Fatalf("%d %v %d", code, out, len(p.win.confirmed))
+	}
+	if code, out := post(t, p, cookie, "/api/folders/add", map[string]any{"path": home, "confirm": true}); code != 200 || out["error"] != nil || len(p.win.confirmed) != 2 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if c := p.win.confirmed[1]; !strings.Contains(strings.Join(c.Lines, "\n"), files.HomeWarning) {
+		t.Errorf("%+v", c)
+	}
+	// The view has the folders by name and path, for this page only.
+	var v View
+	json.Unmarshal(p.do("GET", "/api/view", "", map[string]string{"Cookie": cookie}).Body.Bytes(), &v)
+	if fs := v.Terms.Settings.Folders; len(fs) != 2 || fs[1].Name != "Home" || fs[1].Path != home {
+		t.Errorf("%v", fs)
+	}
+	// Remove: at once, no window.
+	if code, out := post(t, p, cookie, "/api/folders/remove", map[string]any{"name": "Home"}); code != 200 || out["error"] != nil || len(p.win.confirmed) != 2 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if fs := p.a.State().Terms.Settings.Folders; len(fs) != 1 || fs[0].Name != "Documents" {
+		t.Errorf("%v", fs)
+	}
+	if code, out := post(t, p, cookie, "/api/folders/remove", map[string]any{"name": "Home"}); code != 400 || out["error"] != "“Home” is not a folder of Files here." {
+		t.Errorf("%d %v", code, out)
+	}
+	// The page's script draws the row: Add folder, Remove, the warning and its Confirm, and sends the confirmation.
+	for _, want := range []string{"'/api/folders/add'", "'/api/folders/remove'", "Add folder", "'Remove'", "j.home", "confirm: true", "f.path"} {
+		if !strings.Contains(pageJS, want) {
+			t.Errorf("the page's script lacks %s", want)
+		}
+	}
+	if !strings.Contains(pageHTML, `id="folder-path"`) || !strings.Contains(pageHTML, `id="folders"`) {
+		t.Error("the page has no Files row")
+	}
+}
+
+// Each folder's Remove button says which folder it takes away, for a screen reader and the keyboard, as the phone's
+// Terms screen does (Remove “Documents”). Before, every button was named just Remove.
+func TestEachRemoveButtonOfFilesNamesItsFolder(t *testing.T) {
+	if !strings.Contains(pageJS, "b.setAttribute('aria-label', 'Remove “' + f.name + '”')") {
+		t.Error("the Remove button of a folder does not name the folder")
 	}
 }

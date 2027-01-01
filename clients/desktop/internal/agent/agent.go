@@ -294,13 +294,17 @@ func (a *Agent) Report() any {
 	cloned := a.cloned
 	a.mu.Unlock()
 	rep := map[string]any{"terms": scopes, "standing": standing, "paused": st.Terms.Terms.Paused || cloned, "locked": a.Screen != nil && a.lockState() == screen.Locked,
-		"shell": shell.Family(a.Runner.ShellPath()), "workdir": tilde(a.Runner.Dir(), a.Store.P.Home, string(filepath.Separator)), "can": []string{terms.Commands}}
+		"shell": shell.Family(a.Runner.ShellPath()), "workdir": tilde(a.Runner.Dir(), a.Store.P.Home, string(filepath.Separator)), "can": []string{terms.Commands, terms.Files}}
 	if a.Screen != nil { // this client sees the screen: the page offers the model the screenshot, and the mouse and keyboard
 		b := a.Screen.Src.Bounds()
-		rep["can"], rep["screen"] = []string{terms.Commands, terms.Screen}, []int{b.Dx(), b.Dy()}
+		rep["can"], rep["screen"] = []string{terms.Commands, terms.Files, terms.Screen}, []int{b.Dx(), b.Dy()}
 		if a.Input != nil {
-			rep["can"] = []string{terms.Commands, terms.Input, terms.Screen}
+			rep["can"] = []string{terms.Commands, terms.Input, terms.Files, terms.Screen}
 		}
+	}
+	// The folders of Files by the names the client gave them, never their paths: the page names them to the AI.
+	if fs := st.Terms.Settings.Folders; len(fs) > 0 {
+		rep["folders"] = folderNames(fs)
 	}
 	return rep
 }
@@ -684,29 +688,81 @@ func grantsFor(list []terms.ChatGrant, j proto.Job) []terms.ChatGrant {
 	return out
 }
 
-// decide reads the terms for a job now. planted is the file the command's first word runs when it is one that commands
-// can change and a standing grant would allow the command but for that, for the question to say why it asks.
-func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string) {
+// Why a standing grant would allow a command that is asked about: the one note its question carries (the program found
+// through the PATH first, as one note of the kind is enough).
+type askWhy struct {
+	planted    string // the file the first word runs, one that commands can change
+	filesOpen  bool   // Files may write without asking now
+	filesWrote bool   // Files wrote without asking after the grant was set, and what it wrote is still there
+}
+
+// decide reads the terms for a job now, with why it asks where a standing grant would allow it but for the file its
+// first word runs, Files writing without asking now (which can change what any command reads: its Makefile, its
+// conftest.py, the script it is given, the program itself), or a write of Files without a question since the grant was
+// set (terms.Job.FilesOpen, FilesWrote): a grant of some commands is then no grant of those alone, whatever the first
+// word names.
+func (a *Agent) decide(j proto.Job) (d terms.Decision, why askWhy) {
 	a.mu.Lock()
 	t := a.st.Terms.Terms
 	t.Cloned = a.cloned
+	folders := a.st.Terms.Settings.Folders
+	wrote := a.st.FilesWrote
 	a.mu.Unlock()
 	now := a.ms()
 	fam := shell.Family(a.Runner.ShellPath())
-	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted}
+	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted, FilesWrote: wrote}
 	var path string
 	if words := terms.Plain(j.Act.Command, fam); len(words) > 0 {
 		path, job.Changeable = a.Runner.Program(words[0])
 	}
-	grants := grantsFor(a.Grants.List(now), j)
+	all := a.Grants.List(now)
+	grants := grantsFor(all, j)
+	job.FilesOpen = filesUnasked(t, folders, all, now)
 	d = terms.Decide(t, grants, job, terms.Step{}, now)
-	if d.Result == terms.Asks && job.Changeable {
-		job.Changeable = false
-		if was := terms.Decide(t, grants, job, terms.Step{}, now); was.Result == terms.Allowed && was.Via == "standing" {
-			planted = a.shown(path)
-		}
+	if d.Result != terms.Asks || !(job.Changeable || job.FilesOpen || job.FilesWrote != 0) {
+		return d, askWhy{}
 	}
-	return d, planted
+	bare := job
+	bare.Changeable, bare.FilesOpen, bare.FilesWrote = false, false, 0
+	if was := terms.Decide(t, grants, bare, terms.Step{}, now); was.Result != terms.Allowed || was.Via != "standing" {
+		return d, askWhy{}
+	}
+	byPath := job
+	byPath.FilesOpen, byPath.FilesWrote = false, 0
+	if terms.Decide(t, grants, byPath, terms.Step{}, now).Result == terms.Asks {
+		return d, askWhy{planted: a.shown(path)}
+	}
+	open := job
+	open.FilesWrote = 0
+	if terms.Decide(t, grants, open, terms.Step{}, now).Result == terms.Asks {
+		return d, askWhy{filesOpen: true}
+	}
+	return d, askWhy{filesWrote: true}
+}
+
+// filesUnasked says whether Files may write here now without a question in some chat: by a standing grant, whatever a
+// job says the chat has read (the server writes that), or by a grant of any chat (the server names a job's chat too).
+// With no folder chosen Files can write nothing, and it does not count.
+func filesUnasked(t terms.Terms, folders []terms.Folder, grants []terms.ChatGrant, now int64) bool {
+	if len(folders) == 0 {
+		return false
+	}
+	if terms.Decide(t, nil, terms.Job{Kind: terms.Files}, terms.Step{}, now).Result == terms.Allowed {
+		return true
+	}
+	return t.Files.Scope != terms.Off && slices.ContainsFunc(grants, func(g terms.ChatGrant) bool { return g.Kind == terms.Files && g.Until > now })
+}
+
+// wroteUnasked keeps, with the terms, that Files writes here now without a question: what it writes is still there once
+// Files asks again, so a grant of some commands set before now asks until the person gives it again (askWhy.filesWrote).
+// It is kept before the file is written, so that a client that ends in the middle still knows. The time kept is never
+// before the grant of commands it follows, nor before the last such write: a clock set back since the grant (or a grant
+// set ahead of the clock) would make the write look older than the grant, and the grant would hold.
+func (a *Agent) wroteUnasked() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.st.FilesWrote = max(a.ms(), a.st.FilesWrote, a.st.Terms.Terms.Commands.Set)
+	a.saveLocked()
 }
 
 // handle does one job: decide, ask when the terms say so, run, post, log.
@@ -732,13 +788,13 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		a.batch(ctx, j)
 		return
 	case "files":
-		a.refuse(ctx, j, "off")
+		a.filesJob(ctx, j)
 		return
 	default:
 		a.refuse(ctx, j, "bad-job")
 		return
 	}
-	d, planted := a.decide(j)
+	d, why := a.decide(j)
 	if d.Result == terms.Refuse {
 		a.refuse(ctx, j, d.Reason)
 		return
@@ -746,7 +802,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	via, asked := d.Via, d.Result == terms.Asks
 	settings := a.State().Terms.Settings
 	if asked {
-		answer, stopped := a.ask(ctx, j, settings, planted)
+		answer, stopped := a.ask(ctx, j, settings, why)
 		if a.notAllowed(ctx, j, answer, stopped) {
 			return
 		}
@@ -784,8 +840,9 @@ func (a *Agent) notAllowed(ctx context.Context, j proto.Job, answer terms.Answer
 	return true
 }
 
-func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string) (terms.Answer, bool) {
-	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted, Windows: a.Windows}))
+func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, why askWhy) (terms.Answer, bool) {
+	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes,
+		Planted: why.planted, FilesOpen: why.filesOpen, FilesWrote: why.filesWrote, Windows: a.Windows}))
 }
 
 // askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);
@@ -929,7 +986,7 @@ func (a *Agent) activity() terms.Activity {
 // Can says whether this client can do a kind at all: commands everywhere, the screen where it sees one (an X server),
 // the mouse and keyboard where it can also tell which window is where.
 func (a *Agent) Can(kind string) bool {
-	return kind == terms.Commands || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
+	return kind == terms.Commands || kind == terms.Files || (kind == terms.Screen && a.Screen != nil) || (kind == terms.Input && a.Screen != nil && a.Input != nil)
 }
 
 // Standing says whether "Allow without asking until…" is offered for a kind on this computer. For the screen and the
@@ -937,7 +994,7 @@ func (a *Agent) Can(kind string) bool {
 // (§1.8, §1.9, §6.2); where it cannot, it asks every time.
 func (a *Agent) Standing(kind string) bool {
 	switch kind {
-	case terms.Commands:
+	case terms.Commands, terms.Files:
 		return true
 	case terms.Screen, terms.Input:
 		return a.Can(kind) && a.Frame != nil && a.lockState() != screen.LockUnknown
@@ -997,6 +1054,11 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if err := terms.ValidateSettings(next.Settings); err != nil {
 		return err
 	}
+	// A folder of Files that is added is checked here whatever sent it: only a real folder, named as the client names it.
+	warnings, err := a.checkFolders(cur, next)
+	if err != nil {
+		return err
+	}
 	if terms.Widens(cur, next, now) {
 		// A standing grant this computer does not offer for its kind is refused, from every source: nothing else
 		// may make the client see the screen or use it without asking.
@@ -1012,7 +1074,7 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		if err := terms.Validate(next, now); err != nil {
 			return err
 		}
-		c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: strings.Split(terms.Confirmation(cur, next, now), "\n"), Yes: "Allow", No: "Cancel"}
+		c := ui.Confirmation{Title: "Change what Sleutel may do on this computer?", Lines: append(strings.Split(terms.Confirmation(cur, next, now), "\n"), warnings...), Yes: "Allow", No: "Cancel"}
 		if cur.Terms.Paused && !next.Terms.Paused && len(changes) == 1 {
 			c = ui.Confirmation{Title: "Resume Sleutel on this computer?", Yes: "Resume", No: "Stay paused"}
 		}

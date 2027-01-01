@@ -35,6 +35,11 @@ type State struct {
 	Terms   terms.File `json:"terms"`
 	Pairing *Pairing   `json:"pairing,omitempty"`
 	Restore string     `json:"restore,omitempty"`
+	// FilesWrote is when Files last wrote here without a question (ms; 0: never). A file it wrote then is still there
+	// once Files asks again and can steer a granted command (a Makefile, conftest.py), so a grant of some commands set
+	// before it asks until the person gives it again (terms.Job.FilesWrote). Kept under the MAC: a file another program
+	// changed keeps none, and turns every kind off.
+	FilesWrote int64 `json:"filesWrote,omitempty"`
 }
 
 // A Store keeps the State in <config>/terms.json under an HMAC-SHA256 whose key is in the keyring.

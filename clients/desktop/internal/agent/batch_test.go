@@ -537,7 +537,8 @@ func TestTheReportSaysTheClientCanUseTheMouseAndKeyboard(t *testing.T) {
 	rep := w.a.Report().(map[string]any)
 	// Allow without asking is offered where the client shows when it acts and can tell whether the screen is locked
 	// (lock_test.go has the lock it cannot tell).
-	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Input, terms.Screen}) || !w.a.Can(terms.Input) || !w.a.Standing(terms.Input) {
+	// The kinds in their order, Files among them since P11.
+	if !slices.Equal(rep["can"].([]string), []string{terms.Commands, terms.Input, terms.Files, terms.Screen}) || !w.a.Can(terms.Input) || !w.a.Standing(terms.Input) {
 		t.Errorf("%v", rep)
 	}
 	if w.a.Lock = nil; w.a.Standing(terms.Input) {

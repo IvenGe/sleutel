@@ -18,7 +18,12 @@ interface Sealer {
 /** The server this phone is paired with (the key is in the Keystore). */
 data class PairingInfo(val origin: String, val device: String, val name: String, val paired: Long, val keyAt: Long = paired)
 
-data class DeviceState(val terms: TermsFile = TermsFile.defaults(), val pairing: PairingInfo? = null)
+/**
+ * filesWrote: when Files last wrote on this phone without a question (ms; 0: never). A file it wrote then is still there once
+ * Files asks again and can steer a granted command, so a grant of some commands set before it asks until the person gives it
+ * again (Job.filesWrote). Kept under the MAC: a file another program changed keeps none, and turns every kind off.
+ */
+data class DeviceState(val terms: TermsFile = TermsFile.defaults(), val pairing: PairingInfo? = null, val filesWrote: Long = 0)
 
 class TermsStore(private val file: File, private val markFile: File, private val sealer: Sealer) {
     /** The state and, when another program changed it, the text that says so (the state then has everything off and paused). */
@@ -65,9 +70,13 @@ object Codec {
         val out = linkedMapOf<String, Any?>(
             "terms" to linkedMapOf("commands" to grant(t.commands), "input" to grant(t.input), "files" to grant(t.files), "screen" to grant(t.screen), "paused" to t.paused),
             "settings" to linkedMapOf("questionSeconds" to e.questionSeconds, "chatMinutes" to e.chatMinutes, "hideSecrets" to e.hideSecrets, "blanked" to e.blanked,
-                "stayConnected" to e.stayConnected, "leaveTypedOut" to e.leaveTypedOut, "logDays" to e.logDays),
+                "stayConnected" to e.stayConnected, "leaveTypedOut" to e.leaveTypedOut, "logDays" to e.logDays).apply {
+                // The folders of Files with their content addresses and places: kept on this phone only, under the MAC.
+                if (e.folders.isNotEmpty()) put("folders", e.folders.map { linkedMapOf("name" to it.name, "uri" to it.uri, "path" to it.path) })
+            },
         )
         s.pairing?.let { out["pairing"] = linkedMapOf("origin" to it.origin, "device" to it.device, "name" to it.name, "paired" to it.paired, "keyAt" to it.keyAt) }
+        if (s.filesWrote != 0L) out["filesWrote"] = s.filesWrote
         return out
     }
 
@@ -88,8 +97,9 @@ object Codec {
         val d = Settings()
         val terms = Terms(grantOf(t["commands"]), grantOf(t["input"]), grantOf(t["files"]), grantOf(t["screen"]), paused = t.bool("paused", false))
         val settings = Settings(e.int("questionSeconds", d.questionSeconds), e.int("chatMinutes", d.chatMinutes), e.bool("hideSecrets", d.hideSecrets),
-            e.strings("blanked") ?: emptyList(), e.bool("stayConnected", d.stayConnected), e.bool("leaveTypedOut", d.leaveTypedOut), e.int("logDays", d.logDays))
+            e.strings("blanked") ?: emptyList(), e.bool("stayConnected", d.stayConnected), e.bool("leaveTypedOut", d.leaveTypedOut), e.int("logDays", d.logDays),
+            (e["folders"] as? List<*>)?.map { val f = it as Map<String, Any?>; Folder(f["name"] as String, f["uri"] as String, f["path"] as String) } ?: emptyList())
         val p = (m["pairing"] as? Map<String, Any?>)?.let { PairingInfo(it["origin"] as String, it["device"] as String, it["name"] as? String ?: "", it.long("paired"), it.long("keyAt")) }
-        return DeviceState(TermsFile(terms, settings), p)
+        return DeviceState(TermsFile(terms, settings), p, m.long("filesWrote"))
     }
 }

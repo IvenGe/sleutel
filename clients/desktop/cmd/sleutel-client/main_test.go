@@ -220,6 +220,31 @@ func TestTermsArgumentsReadAsNarrowings(t *testing.T) {
 	}
 }
 
+// A folder of Files is removed from the command line by the name the client gave it; one is never added there (P11).
+func TestTermsFilesRemoveAFolderByItsName(t *testing.T) {
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.Local).UnixMilli()
+	cur := terms.Defaults()
+	cur.Settings.Folders = []terms.Folder{{Name: "Documents", Path: "/home/ann/Documents"}, {Name: "Sleutel out", Path: "/home/ann/Sleutel out"}}
+	next, err := termsChange(cur, []string{"files", "remove", "Sleutel", "out"}, now)
+	if err != nil || len(next.Settings.Folders) != 1 || next.Settings.Folders[0].Name != "Documents" {
+		t.Fatalf("%v %v", next.Settings.Folders, err)
+	}
+	if len(cur.Settings.Folders) != 2 {
+		t.Errorf("the terms it read changed: %v", cur.Settings.Folders)
+	}
+	if _, err := termsChange(cur, []string{"files", "remove", "Pictures"}, now); err == nil || !strings.Contains(err.Error(), "“Pictures” is not a folder of Files here.") {
+		t.Errorf("%v", err)
+	}
+	for _, args := range []string{"files add /home/ann/Pictures", "files remove"} {
+		if _, err := termsChange(cur, strings.Fields(args), now); err == nil {
+			t.Errorf("%s reads as a change", args)
+		}
+	}
+	if !strings.Contains(termsUsage, "terms files remove <folder>") {
+		t.Errorf("the usage does not say it: %s", termsUsage)
+	}
+}
+
 // Start the client when I sign in keeps the autostart file as the setting says, once the client runs (§1.2, §6.2);
 // the .desktop file, by which the desktop knows the client, stays either way.
 func TestStartAtSignInWritesAndRemovesTheAutostartFile(t *testing.T) {

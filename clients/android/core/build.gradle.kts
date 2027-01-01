@@ -15,7 +15,7 @@ sourceSets {
     main {
         resources {
             srcDir(protocol)
-            include("risk.json", "runs-anything.json", "redact.json", "terminals.json")
+            include("risk.json", "runs-anything.json", "redact.json", "terminals.json", "files-deny.json")
         }
     }
 }

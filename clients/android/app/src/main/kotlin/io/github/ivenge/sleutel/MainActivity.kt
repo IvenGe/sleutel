@@ -1,19 +1,24 @@
 // The Terms screen, the app's main screen (DESIGN device-control §1.9 with the phone words): what Sleutel may do on this
-// phone, kind by kind from the widest to the narrowest, the apps to blank, the question's time and the chat grant's, hiding keys, Stay
+// phone, kind by kind from the widest to the narrowest, the folders of Files (chosen only with Android's own folder
+// picker), the apps to blank, the question's time and the chat grant's, hiding keys, Stay
 // connected, Pause and Unpair, with what Setup checks still miss. A narrowing works at once; a widening is asked in the
 // app's own confirmation, which takes only a real touch, never while Sleutel works here (the agent decides that, §2.8).
 // The first start shows What this app is; an unpaired phone shows Pair.
 package io.github.ivenge.sleutel
 
+import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.Switch
 import android.widget.TextView
 import io.github.ivenge.sleutel.core.Confirmation
+import io.github.ivenge.sleutel.core.Files
 import io.github.ivenge.sleutel.core.Grant
 import io.github.ivenge.sleutel.core.Kind
 import io.github.ivenge.sleutel.core.Protocol
@@ -49,6 +54,12 @@ class MainActivity : SecureActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == FIRST_RUN && resultCode != RESULT_OK) finish() // Quit on the first-run screen
+        if (requestCode == PICK_FOLDER && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            // The access Android gives to the tree the person picked, kept across restarts: reading and writing, no more.
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFolder(uri, false)
+        }
     }
 
     private fun change(next: TermsFile) {
@@ -69,6 +80,8 @@ class MainActivity : SecureActivity() {
             for (l in Setup.termsLines(facts)) text(l, 15f, AMBER).setOnClickListener { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
             kind(this, Kind.COMMANDS, terms, now, listOf(Texts.COMMANDS_LINE))
             kind(this, Kind.INPUT, terms, now, listOfNotNull(Texts.INPUT_LINE, Setup.serviceLine(facts)))
+            kind(this, Kind.FILES, terms, now, listOf(Texts.FILES_LINE))
+            folders(this, terms)
             kind(this, Kind.SCREEN, terms, now, listOfNotNull(Texts.SCREEN_LINE, Setup.serviceLine(facts)))
             gap()
             blanking(this, terms)
@@ -112,6 +125,43 @@ class MainActivity : SecureActivity() {
             android.app.AlertDialog.Builder(this).setTitle(Texts.ADD_APP).setItems(names) { _, i ->
                 change(terms.copy(settings = terms.settings.copy(blanked = blanked + offered[i])))
             }.create().secure().show()
+        }
+    }
+
+    /**
+     * The folders of Files (§1.9): each by its name and place, with Remove, which narrows at once; + Add folder opens
+     * Android's own folder picker (ACTION_OPEN_DOCUMENT_TREE), the only way a folder comes in. A folder added widens, so
+     * the agent asks the app's own confirmation, after the home-folder warning when it is the root of the phone's storage.
+     */
+    private fun folders(col: LinearLayout, terms: TermsFile) {
+        val fs = terms.settings.folders
+        if (fs.isEmpty()) col.text(Texts.NO_FOLDERS, 14f)
+        for (f in fs) {
+            col.text(f.name + " · " + f.path, 15f)
+            if (!core.docs.allowed(f.uri)) col.text(Texts.FOLDER_GONE, 14f, AMBER)
+            col.button(Texts.removeFolder(f.name)) {
+                background({ core.agent.removeFolder(f.name, Source.APP).also { if (it == null) core.prune() } }) { err -> message = err; render() }
+            }
+        }
+        col.button(Texts.ADD_FOLDER) {
+            try {
+                @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(PhoneDocs.PICK_FLAGS), PICK_FOLDER)
+            } catch (e: ActivityNotFoundException) { message = Texts.NO_PICKER; render() }
+        }
+    }
+
+    /** Adds the tree the picker gave: the agent names it, warns of the root of the phone's storage first, and asks the app's confirmation. */
+    private fun addFolder(uri: Uri, home: Boolean) {
+        background({ core.agent.addFolder(core.docs.chosen(uri), home) }) { err ->
+            when (err) {
+                null -> { message = null; render() }
+                Files.HOME_WARNING -> AlertDialog.Builder(this).setMessage(Files.HOME_WARNING)
+                    .setPositiveButton(Texts.CONFIRM) { _, _ -> addFolder(uri, true) }
+                    .setNegativeButton(Texts.CANCEL) { _, _ -> core.prune(); render() }
+                    .setOnCancelListener { core.prune(); render() }
+                    .create().secure().show()
+                else -> { core.prune(); message = err; render() } // not added: the tree's access goes back
+            }
         }
     }
 
@@ -184,5 +234,8 @@ class MainActivity : SecureActivity() {
         }) { m -> message = m; render() }
     }
 
-    companion object { private const val FIRST_RUN = 1 }
+    companion object {
+        private const val FIRST_RUN = 1
+        private const val PICK_FOLDER = 2
+    }
 }
