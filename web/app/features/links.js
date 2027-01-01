@@ -76,12 +76,30 @@ async function getPage(u, signal) {
 // The switch in the + menu. Links are read unless it was switched off. The menu is drawn again and stays open.
 export const readLinksEntry = () => ({ label: 'Read links', sub: 'Pages you paste a link to are read for the model', icon: I.link, on: S.readLinks !== false,
   run: () => { S.readLinks = S.readLinks === false; saveSettings(); toast(S.readLinks ? 'Links are read' : 'Links are not read'); openPlusMenu(); } });
+// The text of a message outside its fenced code blocks: a line that starts with ``` or ~~~ (after at most three spaces)
+// opens one, and a line of at least as many of the same marks and nothing else closes it; one that is not closed runs to
+// the end of the text. A line of backticks with a backtick after them is inline code, not a fence.
+function outsideFences(text) {
+  const out = [];
+  let fence = '';
+  for (const line of text.split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) { if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = ''; continue; }
+    if (m && !(m[1][0] === '`' && m[2].includes('`'))) { fence = m[1]; continue; }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+// The links of the last question, of what the person wrote outside code blocks: a link in a block is code (the output
+// and the error of a run that Send the result to Sleutel puts in one, a command), not a page to read. One in inline code
+// is read.
 export async function readLinks(chat, history, step, queue, signal) {
   if (S.readLinks === false) return;
   const last = history[history.length - 1]; if (!last || last.role !== 'user') return;
   // Only links with a real host name: "https://$HOST/x" in a command that was pasted is not a page to read.
   const named = u => { const h = hostOf(u); return /^\[[0-9a-f:.]+\]$/i.test(h) || (/^[a-z0-9._-]+$/i.test(h) && h.includes('.')); };
-  const urls = [...new Set(plainText(last).match(URL_RE) || [])].filter(u => named(u) && !last.content.some(b => b.fileName === u)).slice(0, 4);
+  const typed = (last.content || []).map(b => outsideFences(plainText({ content: [b] }))).join('\n');
+  const urls = [...new Set(typed.match(URL_RE) || [])].filter(u => named(u) && !last.content.some(b => b.fileName === u)).slice(0, 4);
   let added = 0;
   for (const u of urls) {
     const st = step({ t: 'route', label: `Reading ${hostOf(u) || u}`, reason: '' });

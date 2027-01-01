@@ -11,14 +11,16 @@ const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v), isText = v
 // Sleutel would have written it, or not at all.
 const readable = b => isObj(b) && isText(b.type) && (b.type !== 'text' || isText(b.text));
 // What a Python run leaves under its block (features/python.js): its output and error as text, its charts as PNG data
-// (never an address, which the box would fetch) and its files by name; whatever else a run holds comes from elsewhere.
-const PNG = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+// (never an address, which the box would fetch), its files by name, and how a run that did not end by itself ended
+// (end: Python could not be loaded, it was stopped, or it passed the time limit); whatever else a run holds comes from
+// elsewhere.
+const PNG = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, BASE64 = /^[A-Za-z0-9+/]*={0,2}$/, ENDS = ['load', 'stop', 'time'];
 function readRun(r) {
   if (!isObj(r)) return null;
   const files = Array.isArray(r.files) ? r.files.filter(f => isObj(f) && isText(f.name) && f.name)
     .map(f => ({ name: f.name, ...(isNum(f.size) ? { size: f.size } : {}), ...(isText(f.b64) && BASE64.test(f.b64) ? { b64: f.b64 } : {}) })) : [];
   return { out: isText(r.out) ? r.out : '', err: isText(r.err) ? r.err : '', imgs: Array.isArray(r.imgs) ? r.imgs.filter(s => isText(s) && PNG.test(s)) : [], files,
-    ...(isNum(r.ms) ? { ms: r.ms } : {}), ...(isNum(r.at) ? { at: r.at } : {}), ...(r.slim === true ? { slim: true } : {}) };
+    ...(isNum(r.ms) ? { ms: r.ms } : {}), ...(isNum(r.at) ? { at: r.at } : {}), ...(r.slim === true ? { slim: true } : {}), ...(ENDS.includes(r.end) ? { end: r.end } : {}) };
 }
 // A message as it may come in, or null; left counts each message left out. Text in place of the list of blocks becomes
 // one text block. A reply still being written when the file was made comes in as written so far. The versions of a

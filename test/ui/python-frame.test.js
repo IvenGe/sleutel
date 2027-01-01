@@ -42,13 +42,14 @@ async function putWith(u, question, ...codes) {
   return id;
 }
 const run = (i, u = ui) => u.page.locator(`#thread button[title="${RUN}"]`).nth(i).click();
-// What the run of the i-th block shows once it has ended: its output, its error, its pictures, the buttons under it.
+// What the run of the i-th block shows once it has ended: its output, its error, its pictures, the buttons under it and
+// the line that says why a run did not end by itself (gone).
 async function result(i, u = ui, ms = 30000) {
   await u.page.waitForFunction(i => { const b = document.querySelectorAll('#thread .run-out')[i]; return !!b && !!b.querySelector('.run-meta') && [...b.querySelectorAll('img')].every(im => im.complete); }, i, { timeout: ms });
   return u.page.evaluate(i => {
     const b = document.querySelectorAll('#thread .run-out')[i], t = s => { const e = b.querySelector(s); return e ? e.textContent : ''; };
     return { out: t('.run-text'), err: t('.run-err'), meta: t('.run-meta'), imgs: [...b.querySelectorAll('img')].map(im => ({ src: im.src, alt: im.alt, width: im.naturalWidth })),
-      buttons: [...b.querySelectorAll('.run-row button')].map(x => x.textContent) };
+      buttons: [...b.querySelectorAll('.run-row button')].map(x => x.textContent), gone: t('.run-gone') };
   }, i);
 }
 // Waits until the i-th block's run shows this status, with its Stop button.
@@ -173,7 +174,7 @@ test('Stop ends the run and the next Run starts a new frame, as the 3-minute lim
   await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
   await page.locator('#thread .run-status button', { hasText: 'Stop' }).click();
   const stopped = await result(0);
-  assert.equal(stopped.err, 'You stopped the code.'); assert.match(stopped.meta, /^Stopped with an error in your browser/); assert.equal(stopped.out, '');
+  assert.equal(stopped.gone, 'You stopped the code.'); assert.match(stopped.meta, /^Stopped in your browser/); assert.equal(stopped.out, ''); assert.equal(stopped.err, '');
   assert.deepEqual(await frames(), [], 'Stop took the frame away, and the worker in it');
   await run(1);
   assert.equal((await result(1)).out.trim(), 'again');
@@ -184,7 +185,7 @@ test('Stop ends the run and the next Run starts a new frame, as the 3-minute lim
   try {
     await run(2);
     const limit = await result(2);
-    assert.equal(limit.err, 'Stopped after 3 minutes.'); assert.equal(limit.out, '');
+    assert.equal(limit.gone, 'The code was stopped after 3 minutes, the longest a run may take in the browser.'); assert.equal(limit.out, ''); assert.equal(limit.err, '');
     assert.deepEqual(await frames(), [], 'the limit took the frame away');
   } finally { await page.evaluate(() => { window.setTimeout = window.__setTimeout; }); }
   await run(1);
@@ -206,7 +207,7 @@ test('a Run that waits for the one before it says so, and Stop ends it without s
   await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
   await page.locator('#thread .run-out').nth(1).locator('.run-status button', { hasText: 'Stop' }).click();
   const stopped = await result(1);
-  assert.equal(stopped.err, 'You stopped the code.'); assert.equal(stopped.out, '');
+  assert.equal(stopped.gone, 'You stopped the code.'); assert.equal(stopped.out, '');
   assert.equal((await result(0)).out, 'one\n', 'the run before it went on');
   assert.equal((await result(2)).out, 'three\n', 'and the one after it had its turn');
   assert.deepEqual((await frames()).map(f => f.old), [true], 'in the same frame');
@@ -218,7 +219,7 @@ test('Stop of the run in the frame lets the run that waits go, in a new frame', 
   await run(1); await status(1, 'Waiting for the run before it');
   await page.evaluate(() => { document.querySelector('iframe.py-frame').dataset.old = '1'; });
   await page.locator('#thread .run-out').nth(0).locator('.run-status button', { hasText: 'Stop' }).click();
-  assert.equal((await result(0)).err, 'You stopped the code.');
+  assert.equal((await result(0)).gone, 'You stopped the code.');
   assert.equal((await result(1)).out, 'next\n', 'the run that waited had its turn');
   assert.deepEqual((await frames()).map(f => f.old), [false], 'in a new frame, as the old one went with its worker');
 });
@@ -430,4 +431,81 @@ test('Ask Sleutel to fix it under an error sends the error alone, and the messag
   assert.deepEqual(await asked(id), ['text: The code stopped with an error']);
   assert.deepEqual(await boxNow(), KEPT);
   await ui.sl(() => { document.getElementById('input').value = ''; window.__sl.app.pendingFiles.length = 0; window.__sl.renderAll(); });
+});
+
+// A Python that could not be loaded, a Stop and the time limit are said as such (features/python.js end: 'load', 'stop',
+// 'time'), and never ask the model to fix code that was not wrong. An error of the code is as before.
+const LOAD = 'Python could not be loaded in this browser: cdn.jsdelivr.net could not be reached. Check the connection, then choose Run again.';
+const OFFLINE = 'Python could not be loaded: this device is offline. Choose Run again once it is back online.';
+const TIME = 'The code was stopped after 3 minutes, the longest a run may take in the browser.';
+// The requests of the page to the link reader of the server while fn runs.
+async function fetchesDuring(fn) {
+  const seen = [], on = r => { if (r.url().includes('/api/fetch')) seen.push(r.url()); };
+  page.on('request', on);
+  try { await fn(); } finally { page.off('request', on); }
+  return seen;
+}
+
+test('Python that cannot be loaded says so, offers Run again alone, and asks nothing of the model or the link reader', async () => {
+  const down = r => r.abort('internetdisconnected');
+  await ui.ctx.route(PYODIDE + '**', down);
+  const n = streamed().length;
+  let r;
+  try {
+    const id = await put(ui, 'print("hello")');
+    const fetched = await fetchesDuring(async () => { await run(0); r = await result(0); });
+    assert.deepEqual([r.gone, r.meta, r.buttons, r.err, r.out], [LOAD, 'Did not run', ['Run again'], '', '']);
+    assert.deepEqual(fetched, [], 'the link reader was asked nothing');
+    assert.equal(streamed().length, n, 'nor the model');
+    const [kept] = Object.values(await inChat(id));
+    assert.deepEqual([kept.end, kept.err], ['load', ''], 'the run is kept as one that could not load');
+    // Offline, the box says that instead.
+    await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }));
+    await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());     // drawn whole: renderAll keeps a message that did not change
+    assert.equal((await result(0)).gone, OFFLINE);
+  } finally { await page.evaluate(() => { delete navigator.onLine; }); await ui.ctx.unroute(PYODIDE + '**', down); }
+  // Back online with the CDN reached, Run again runs it.
+  await run(0);
+  await page.waitForFunction(() => { const b = document.querySelector('#thread .run-out'); return !!b && /hello/.test((b.querySelector('.run-text') || {}).textContent || ''); }, null, { timeout: 30000 });
+  const again = await result(0);
+  assert.deepEqual([again.out, again.gone, again.buttons], ['hello\n', '', ['Run again', 'Send the result to Sleutel']]);
+});
+
+test('Stop says you stopped the code, offers no button that asks the model, and is kept so', async () => {
+  const id = await put(ui, 'print("begun")\n#sleep 20000\nprint("done")');
+  await run(0); await status(0, 'Running…');
+  await page.locator('#thread .run-status button', { hasText: 'Stop' }).click();
+  const r = await result(0);
+  assert.equal(r.gone, 'You stopped the code.');
+  assert.match(r.meta, /^Stopped in your browser, \d+\.\d s$/);
+  assert.deepEqual([r.buttons, r.err], [['Run again'], '']);
+  assert.equal(r.out, 'begun\n', 'what was printed so far stays');
+  await ui.reload(); await ui.sl(id => window.__sl.openChat(id), id);
+  const back = await result(0);
+  assert.deepEqual([back.gone, back.buttons], ['You stopped the code.', ['Run again']], 'and so after a reload');
+});
+
+test('the time limit says so, and Ask Sleutel about it sends what it printed so far with the question why', async () => {
+  const id = await put(ui, 'print("so far")\n#sleep 60000');
+  // The limit of 3 minutes, made short for this test only.
+  await page.evaluate(() => { const was = window.setTimeout; window.__setTimeout = was; window.setTimeout = (fn, ms, ...a) => was(fn, ms === 180000 ? 500 : ms, ...a); });
+  let r;
+  try { await run(0); r = await result(0); } finally { await page.evaluate(() => { window.setTimeout = window.__setTimeout; }); }
+  assert.deepEqual([r.gone, r.out, r.err, r.buttons], [TIME, 'so far\n', '', ['Run again', 'Ask Sleutel about it']]);
+  assert.match(r.meta, /^Stopped in your browser, \d+\.\d s$/);
+  const n = streamed().length;
+  await page.locator('#thread .run-row button', { hasText: 'Ask Sleutel about it' }).click();
+  await ui.reply();
+  assert.equal(streamed().length, n + 1);
+  const sent = JSON.parse(lastAsk()).map(b => b.text || '').join('\n');
+  assert.equal(sent, 'The code did not finish within 3 minutes in my browser, so it was stopped. Find out why (a loop that never ends, or too much work for the browser) and give the complete corrected code.\n\nOutput:\n```\nso far\n```');
+  assert.deepEqual(await asked(id), ['text: The code did not finish within 3 minutes in my browser, so it was stopped']);
+});
+
+test('an error of the code is as before: Stopped with an error, and Ask Sleutel to fix it', async () => {
+  await put(ui, '#error NameError: name \'x\' is not defined');
+  await run(0);
+  const r = await result(0);
+  assert.match(r.meta, /^Stopped with an error in your browser/);
+  assert.deepEqual([r.err, r.gone, r.buttons], ["NameError: name 'x' is not defined", '', ['Run again', 'Ask Sleutel to fix it']]);
 });

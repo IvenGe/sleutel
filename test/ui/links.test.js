@@ -156,3 +156,28 @@ test('a page of an account whose server did not answer at the load never reads a
   } finally { await page.unroute('https://example.test/**'); await ui.reload(); }
 });
 const page0 = body => `<!DOCTYPE html><html><head><title>Notes - Example</title></head><body>${body}</body></html>`;
+
+// A link inside a fenced code block (``` or ~~~, to its closing fence or to the end of the text) is code, not a page the
+// person points at: the output and the error that Send the result to Sleutel and Ask about this put in code blocks are
+// never read. A link outside a fence, and one in inline code, is read as before.
+test('a link inside a fenced code block is not read; one outside it, or in inline code, is', async () => {
+  const asked = [];
+  await ui.page.route('**/api/fetch', route => { const url = route.request().postDataJSON().url; asked.push(url);
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ url, status: 200, type: 'text/html', text: page0('<p>The text of the page is here and long enough to be read as a page of its own.</p>') }) }); });
+  const reads = async () => (await stepsOf()).filter(s => /example\.test/.test(s));
+  try {
+    for (const [said, text] of [['Backticks.', 'look\n```\nhttps://example.test/x\n```'], ['Tildes.', 'look\n~~~text\nhttps://example.test/x\n~~~'],
+      ['Unclosed.', 'Output:\n```\nfetched https://example.test/z and more']]) {
+      await ui.say(`say: ${said}\n\n${text}`);
+      await ui.reply(new RegExp(said));
+      assert.deepEqual([asked, await reads()], [[], []], said + ': nothing was read, and no step says Reading example.test');
+    }
+    await ui.say('say: Outside.\n\nlook at https://example.test/x');
+    await ui.reply(/Outside/);
+    assert.deepEqual(asked, ['https://example.test/x']);
+    assert.deepEqual(await reads(), ['Read example.test | Notes - Example']);
+    await ui.say('say: Inline.\n\nlook at `https://example.test/y` too\n```\nhttps://example.test/z\n```');
+    await ui.reply(/Inline/);
+    assert.deepEqual(asked, ['https://example.test/x', 'https://example.test/y'], 'the link in inline code is read, the one in the block is not');
+  } finally { await ui.page.unroute('**/api/fetch'); }
+});

@@ -17,10 +17,13 @@ import { storedText } from './mask.js';
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
 export const WANTS_PY = /python|\bcode\b|bereken|reken|analy|grafiek|plot|chart|csv|excel|xlsx|tabel|data|statist|gemiddeld|simul|calculat|average|sum\b/i;
 export const CODE_HINT = 'Running code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as "<name>.txt"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.';
+// A failure before the code runs (loading Python or the packages its imports need: the CDN could not be reached) is told
+// as 'load', one after it as 'error', an error of the code.
 const PY_WORKER = `
 let py = null;
 self.onmessage = async e => {
   const { code, files, base } = e.data, send = (t, x) => self.postMessage({ t, x });
+  let running = false;
   try {
     if (!py) { send('status', 'Loading Python (the first time takes a moment)…'); importScripts(base + 'pyodide.js'); py = await loadPyodide({ indexURL: base }); }
     py.setStdout({ batched: s => send('out', s + '\\n') }); py.setStderr({ batched: s => send('err', s + '\\n') });
@@ -32,14 +35,14 @@ self.onmessage = async e => {
     py.FS.chdir('/data');
     const mpl = /matplotlib|pyplot|seaborn|\\.plot\\(|\\.hist\\(/.test(code);
     if (mpl) await py.runPythonAsync("import matplotlib\\nmatplotlib.use('AGG')");
-    send('status', 'Running…');
+    send('status', 'Running…'); running = true;
     const r = await py.runPythonAsync(code);
     let shown = ''; try { if (r !== undefined && r !== null) shown = String(r); } catch {} if (r && r.destroy) r.destroy();
     let imgs = [];
     if (mpl) { const l = await py.runPythonAsync("import io, base64\\nimport matplotlib.pyplot as _p\\n_l = []\\nfor _n in _p.get_fignums():\\n    _b = io.BytesIO(); _p.figure(_n).savefig(_b, format='png', dpi=110, bbox_inches='tight'); _l.append(base64.b64encode(_b.getvalue()).decode())\\n_p.close('all')\\n_l"); imgs = l.toJs(); l.destroy(); }
     const out = py.FS.readdir('/out').filter(f => f !== '.' && f !== '..').map(f => ({ name: f, bytes: py.FS.readFile('/out/' + f) }));
     send('done', { shown, imgs, files: out });
-  } catch (err) { send('error', String((err && err.message) || err)); }
+  } catch (err) { send(running ? 'error' : 'load', String((err && err.message) || err)); }
 };`;
 // The worker does not run with the page's origin, which would let the code read this browser's storage and call
 // Sleutel's API with the person's cookie. It runs in a hidden frame of its own, sandbox allow-scripts alone: an origin
@@ -246,6 +249,16 @@ function paintSoon(id, key, code) {
 function paintRun(id, key, code, shown = null) {
   for (const at of RUN_EL.get(id) || []) paintBox(at, key, code, shown && shown.m === at.m ? shown.r : undefined);
 }
+// What the box of a run that did not end by itself says (r.end): Python could not be loaded (while this device is offline,
+// that; else the CDN of Pyodide could not be reached), it was stopped, or it passed the time limit of PY_LIMIT.
+const PY_HOST = new URL(PYODIDE).host, PY_LIMIT = 180000;
+const ENDS = {
+  load: () => typeof navigator !== 'undefined' && navigator.onLine === false ? 'Python could not be loaded: this device is offline. Choose Run again once it is back online.'
+    : `Python could not be loaded in this browser: ${PY_HOST} could not be reached. Check the connection, then choose Run again.`,
+  stop: () => 'You stopped the code.',
+  time: () => 'The code was stopped after 3 minutes, the longest a run may take in the browser.',
+};
+const endOf = r => (r && Object.prototype.hasOwnProperty.call(ENDS, r.end) ? r.end : '');
 // Paints one box: the run going on, or the result kept in its message. A box is painted also while it is not in the
 // page yet: a message is put in the thread once it is drawn whole (ui/thread.js), so a kept result shows after every
 // redraw, chat switch and reload.
@@ -260,23 +273,30 @@ function paintBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
   if (r.out && r.out.trim()) { const p = el('pre', 'run-text'); p.textContent = r.out.slice(-RUN_KEEP); box.appendChild(p); }
   if (r.err) { const p = el('pre', 'run-err'); p.textContent = r.err.slice(-6000); box.appendChild(p); }
   (r.imgs || []).forEach(src => { const img = el('img'); img.src = src; img.alt = 'Chart made by the code'; box.appendChild(img); });
+  const end = endOf(r);
+  if (end) { const p = el('p', 'run-gone'); p.textContent = ENDS[end](); box.appendChild(p); }
   if (r.slim) { const p = el('p', 'run-gone'); p.textContent = 'Its charts and files were not kept, as this browser\'s storage was full. Run the code again to see them.'; box.appendChild(p); }
-  const row = el('div', 'run-row'), meta = el('span', 'run-meta');
-  meta.textContent = `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${r.ms ? `, ${(r.ms / 1000).toFixed(1)} s` : ''}`; row.appendChild(meta);
+  const row = el('div', 'run-row'), meta = el('span', 'run-meta'), took = r.ms ? `, ${(r.ms / 1000).toFixed(1)} s` : '';
+  meta.textContent = end === 'load' ? 'Did not run' : end ? `Stopped in your browser${took}` : `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${took}`; row.appendChild(meta);
   (r.files || []).forEach(f => row.appendChild(pbtn(`⤓ ${f.name}`, () => {
     const bytes = f.b64 ? b64ToBytes(f.b64) : RUN_FILES.get(id + ':' + f.name); if (!bytes) { toast('This file was too big to keep. Run the code again.'); return; }
     const url = URL.createObjectURL(new Blob([bytes])), a = el('a'); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
   }, 'code-copy')));
   row.appendChild(pbtn('Run again', () => runPython(chat, m, key, code), 'code-copy'));
-  row.appendChild(pbtn(r.err ? 'Ask Sleutel to fix it' : 'Send the result to Sleutel', () => sendRun(chat, r), 'code-copy'));
+  // Python that could not be loaded and a Stop ask nothing of the model: the code was not wrong.
+  const ask = end === 'time' ? 'Ask Sleutel about it' : end ? '' : r.err ? 'Ask Sleutel to fix it' : 'Send the result to Sleutel';
+  if (ask) row.appendChild(pbtn(ask, () => sendRun(chat, r), 'code-copy'));
   box.appendChild(row);
 }
 // The result of a run goes as a message of its own (chat/send.js submit with { text, files }), with up to three of its
-// charts: what the person typed and attached in the message box stays there, for the message they were writing.
+// charts: what the person typed and attached in the message box stays there, for the message they were writing. A run
+// stopped by the time limit asks why, with what it printed so far.
 function sendRun(chat, r) {
   if (app.streaming) { toast('Wait until the reply is finished'); return; }
   if (current() !== chat) openChat(chat.id);
-  const text = (r.err ? 'The code stopped with an error. Fix it and give the complete corrected code.' : 'I ran the code. Here is the result; explain what it means.')
+  const lead = endOf(r) === 'time' ? 'The code did not finish within 3 minutes in my browser, so it was stopped. Find out why (a loop that never ends, or too much work for the browser) and give the complete corrected code.'
+    : r.err ? 'The code stopped with an error. Fix it and give the complete corrected code.' : 'I ran the code. Here is the result; explain what it means.';
+  const text = lead
     + (r.out && r.out.trim() ? `\n\nOutput:\n\`\`\`\n${r.out.trim().slice(-6000)}\n\`\`\`` : '') + (r.err ? `\n\nError:\n\`\`\`\n${r.err.slice(-4000)}\n\`\`\`` : '')
     + ((r.files || []).length ? `\n\nFiles made: ${r.files.map(f => f.name).join(', ')}` : '');
   const files = (r.imgs || []).slice(0, 3).map((src, k) => ({ type: 'image', fileName: `chart-${k + 1}.png`, source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] } }));
@@ -313,14 +333,15 @@ async function runPython(chat, m, key, code) {
       resolve(r);
     };
     // Stop and the time limit take the frame away, which ends its worker. A run that still waits has no frame yet,
-    // and the run before it goes on.
-    const stop = why => { if (job.over) return; const f = frame; end({ error: why }); if (f) dropFrame(f); pyNext(); };
+    // and the run before it goes on. why: 'stop' or 'time'.
+    const stop = why => { if (job.over) return; const f = frame; end({ stopped: why }); if (f) dropFrame(f); pyNext(); };
     function start() {
       frame = pythonFrame(chat.id); live.status = 'Starting Python…'; repaint();
-      timer = setTimeout(() => stop('Stopped after 3 minutes.'), 180000);
+      timer = setTimeout(() => stop('time'), PY_LIMIT);
       PY_WAIT.set(run, { frame, end: r => { end(r); pyNext(); }, take: (t, x) => {
         if (t === 'done') { end(doneOf(x)); pyNext(); }
         else if (t === 'error') { end({ error: isText(x) ? x : 'Python stopped working.' }); pyNext(); }
+        else if (t === 'load') { end({ load: true }); pyNext(); }
         else if (!isText(x)) return;
         else if (t === 'status') live.status = x; else if (t === 'out') live.out = tail(live.out + x); else if (t === 'err') live.err = tail(live.err + x); else return;
         repaint();
@@ -328,7 +349,7 @@ async function runPython(chat, m, key, code) {
       // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.
       frame.ready.then(() => { if (PY_WAIT.has(run)) frame.win.postMessage({ run, code, files: inputs }, '*'); });
     }
-    live.stop = () => stop('You stopped the code.');
+    live.stop = () => stop('stop');
     if (said.length) live.out = said.join('\n') + '\n';
     PY_QUEUE.push(job);
     if (pyNow) { live.status = 'Waiting for the run before it'; repaint(); }
@@ -344,7 +365,9 @@ async function runPython(chat, m, key, code) {
   const left = charts.length - imgs.length;
   const out = live.out + (res.shown ? res.shown + '\n' : '') + (!res.error && live.err.trim() ? live.err : '')   // warnings
     + (left ? `${left === 1 ? '1 chart is' : left + ' charts are'} not shown, as the charts of a run are kept up to ${IMG_KEEP / 1e6} MB in all.\n` : '');
-  const r = { out: tail(out), err: res.error ? errText.slice(-6000) : '', imgs: imgs.map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now() };
+  // A run that did not end by itself says how (end), and has no error: the code was not wrong.
+  const ended = res.load ? 'load' : res.stopped === 'stop' || res.stopped === 'time' ? res.stopped : '';
+  const r = { out: tail(out), err: res.error ? errText.slice(-6000) : '', imgs: imgs.map(b => 'data:image/png;base64,' + b), files, ms: Date.now() - t0, at: Date.now(), ...(ended ? { end: ended } : {}) };
   RUNS.delete(id); PAINTS.delete(id);
   // Into the chat and the message as they are kept now: a result written into a copy that a pull replaced would be
   // lost. Of a chat that is gone the result is only shown.

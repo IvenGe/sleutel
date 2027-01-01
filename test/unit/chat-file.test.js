@@ -245,3 +245,16 @@ test('chatForFile gives a chat without hidden names none, and keeps empty ones',
   assert.deepStrictEqual(chatForFile({ ...plain, _slim: true }), plain);
   assert.deepStrictEqual(chatForFile({ ...plain, maskWords: [], maskMap: {} }), { ...plain, maskWords: [], maskMap: {} });
 });
+
+// A run that did not end by itself (features/python.js): Python could not be loaded, it was stopped, or it passed the
+// time limit. An export and an import keep which of the three; any other end comes from elsewhere and goes.
+test('a run keeps its end when it is load, stop or time, and drops any other end', async () => {
+  const run = end => ({ out: 'so far\n', err: '', imgs: [], files: [], ms: 5, end });
+  const runs = { a: run('load'), b: run('stop'), c: run('time'), d: run('error'), e: run(''), f: run(7), g: run({ x: 1 }), h: { out: 'old', err: 'You stopped the code.' } };
+  const got = await read([chat('c-ends', [user('q'), reply('```python\nprint(1)\n```', { runs })])]);
+  const kept = got.chats[0].messages[1].runs;
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(kept).map(([k, r]) => [k, r.end])), { a: 'load', b: 'stop', c: 'time', d: undefined, e: undefined, f: undefined, g: undefined, h: undefined });
+  assert.ok(!('end' in kept.d) && !('end' in kept.h), 'no end key at all for those');
+  assert.deepStrictEqual(kept.b, { out: 'so far\n', err: '', imgs: [], files: [], ms: 5, end: 'stop' });
+  assert.deepStrictEqual(kept.h, { out: 'old', err: 'You stopped the code.', imgs: [], files: [] }, 'a run kept before there was an end is read as it is');
+});
