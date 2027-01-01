@@ -4,7 +4,7 @@
 // server-work.test.js).
 //
 // The tests build on each other in this order: each starts from the chats it puts in itself, and the last one turns
-// encryption on and leaves it on. The page speaks British English here, so that a day reads '3 March'.
+// encryption on and leaves it on. The page speaks British English here, so that a day reads '3 March' (MAR3 below).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -31,7 +31,12 @@ async function question() {
   return page.evaluate(() => ({ title: document.getElementById('cfTitle').textContent, text: document.getElementById('cfText').textContent, yes: document.getElementById('cfYes').textContent }));
 }
 const answer = async yes => { await page.click(yes ? '#cfYes' : '#cfNo'); await seen('the question to close', () => !document.getElementById('confirm').open); };
-const MARCH_3 = new Date(new Date().getFullYear(), 2, 3, 12).getTime();
+// A day in the past: 3 March at noon of this year once it has come, else of last year (on 1 January, 3 March of this
+// year is still ahead and would sort above a chat archived today). The page writes the year of a day of another year
+// (features/shares.js dayOf): '3 March', or '3 March 2026' early in the year.
+const MARCH_3 = (() => { const y = new Date().getFullYear(), t = new Date(y, 2, 3, 12).getTime(); return t < Date.now() - 864e5 ? t : new Date(y - 1, 2, 3, 12).getTime(); })();
+const dayText = t => { const d = new Date(t); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }); };
+const MAR3 = dayText(MARCH_3), MAR2 = dayText(MARCH_3 - 864e5);
 const chat = (id, title, extra = {}) => ({ id, title, pinned: false, createdAt: MARCH_3, updatedAt: MARCH_3,
   messages: [{ role: 'user', content: [{ type: 'text', text: 'About ' + title }] }, { role: 'assistant', content: [{ type: 'text', text: 'All about ' + title }], provider: 'anthropic', model: 'claude-sonnet-5' }], ...extra });
 // The chats of the page: these and no others, saved and in the sidebar, and on the server as well; open: the id of the
@@ -111,7 +116,7 @@ test('Archived chats: open one, move it out, delete one with Undo', async () => 
   await settings('data');
   assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
   // The newest first; a chat archived before the day was written down says when it was last used.
-  assert.deepEqual(await rows('setArchived'), [['Trip plan', 'archived on 3 March'], ['Old notes', 'last used on 2 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Trip plan', `archived on ${MAR3}`], ['Old notes', `last used on ${MAR2}`]]);
   assert.deepEqual(await options('setArchived', 'Trip plan'), ['Move out of archive', 'Delete']);
   assert.deepEqual(await setRows('#setArchived'), [['Archive all chats', 'Moves every chat into Archived chats. Nothing is deleted.']]);
 
@@ -126,7 +131,7 @@ test('Archived chats: open one, move it out, delete one with Undo', async () => 
   await options('setArchived', 'Trip plan', 'Move out of archive');
   await toast(/^Chat back in the list$/);
   await seen('the list without the chat', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
-  assert.deepEqual(await rows('setArchived'), [['Old notes', 'last used on 2 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Old notes', `last used on ${MAR2}`]]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
   // The Open that has the focus now says which chat it opens.
   assert.equal(await focused(), 'Open Old notes');
@@ -139,7 +144,7 @@ test('Archived chats: open one, move it out, delete one with Undo', async () => 
   assert.equal(await page.evaluate(() => document.getElementById('confirm').open), false, 'no question');
   await undo();
   await seen('the chat back in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
-  assert.deepEqual(await rows('setArchived'), [['Old notes', 'last used on 2 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Old notes', `last used on ${MAR2}`]]);
   await options('setArchived', 'Old notes', 'Delete'); await toast(/^Chat deleted$/);
   await seen('the empty list', () => !document.querySelector('#setArchived .pn-row'));
   await closeToast();
@@ -191,12 +196,12 @@ test('Archive all moves every chat into Archived chats after a question', async 
   await page.click('#archiveAll');
   assert.deepEqual(await question(), { title: 'Archive all chats?', text: 'All 2 chats move out of the list into Archived chats.', yes: 'Archive all' });
   await answer(false);
-  assert.deepEqual(await rows('setArchived'), [['Archived before', 'archived on 3 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Archived before', `archived on ${MAR3}`]]);
   await page.click('#archiveAll'); await question(); await answer(true);
   await toast(/^All 2 chats archived$/);
   await seen('the archived chats in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 3);
   const day = await today();
-  assert.deepEqual((await rows('setArchived')).map(([, when]) => when), [`archived on ${day}`, `archived on ${day}`, 'archived on 3 March']);
+  assert.deepEqual((await rows('setArchived')).map(([, when]) => when), [`archived on ${day}`, `archived on ${day}`, `archived on ${MAR3}`]);
   assert.equal(await focused(), 'archiveAll');
   // Nothing is deleted. As with Archive in the menu of a chat, a pinned chat is no longer pinned and the open chat closes.
   assert.deepEqual(await kept(), [{ title: 'Pinned one', archived: true, pinned: false }, { title: 'Open one', archived: true, pinned: false }, { title: 'Archived before', archived: true, pinned: false }]);
@@ -246,7 +251,7 @@ test('Archived chats follows the chats while its page is open: Delete all, Impor
   await (await picker).setFiles({ name: 'chats.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
   await toast(/^2 chats imported$/);
   await seen('the imported chat in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
-  assert.deepEqual(await rows('setArchived'), [['Imported archived', 'archived on 3 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Imported archived', `archived on ${MAR3}`]]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
   // Another device archives the other chat and deletes the archived one: once their news is here, the list shows it.
   await ui.sl(() => window.__sl.sync.push());
@@ -289,7 +294,7 @@ test('Archived chats waits while it is in use: a chat that went meanwhile is not
   await page.keyboard.press('Enter');
   await toast(/^This chat was deleted\.$/);
   await seen('the list without the chat that went', () => document.querySelectorAll('#setArchived .pn-row').length === 1);
-  assert.deepEqual(await rows('setArchived'), [['Moss notes', 'archived on 2 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Moss notes', `archived on ${MAR2}`]]);
   assert.deepEqual([await page.evaluate(() => document.getElementById('settings').open), await ui.sl(() => window.__sl.app.currentId)], [true, null]);
   assert.deepEqual(await focusIn('setArchived'), ['Moss notes', 'Open']);
   // A chat archived while the focus is still in the list comes in it once the focus has gone to another part of the page.
@@ -297,7 +302,7 @@ test('Archived chats waits while it is in use: a chat that went meanwhile is not
   assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Moss notes']);
   await page.focus('#wipeBtn');
   await seen('the chat archived meanwhile in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 2);
-  assert.deepEqual(await rows('setArchived'), [['Ivy notes', `archived on ${await today()}`], ['Moss notes', 'archived on 2 March']]);
+  assert.deepEqual(await rows('setArchived'), [['Ivy notes', `archived on ${await today()}`], ['Moss notes', `archived on ${MAR2}`]]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
   assert.equal(await focused(), 'wipeBtn');
   await page.keyboard.press('Escape'); await closed();
