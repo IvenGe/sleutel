@@ -15,6 +15,7 @@ and the page alike:
 | `vectors/redact.json`, `redact.json` | what a device hides in its output (§ Hiding keys and tokens) |
 | `runs-anything.json` | programs that start what they are given, which a command prefix may not start with, and how the words after each are read to name what it runs (§ Prefixes) |
 | `terminals.json` | terminals and Run dialogs per OS |
+| `files-deny.json`, `vectors/files.json` | where Files never writes, and how a device reads, lists and writes files in the folders the person chose (§ Files) |
 
 Every regular expression in these files is in the dialect that RE2 (Go), Java (Kotlin) and JavaScript read alike:
 no lookaround, no back-references, no inline flags; the flags are given apart (`i`: case does not matter, `m`: `^`
@@ -120,8 +121,10 @@ every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
   times. A client runs a job id once, and refuses a job past its `expires` (by its own clock and offset).
 - **report** is what the device says about itself, shown in the page and never trusted:
   `{ terms: { commands, input, files, screen: 'off' | 'ask' | 'allow' }, standing: { <kind>: <end time> }, paused,
-  locked, screen: [w, h], shell, workdir, can }`; `can` names `screen` and `screen` gives the screen's size in pixels
-  only where the client can take screenshots; `locked` is true while the device's screen is locked. `workdir` with the home folder as `~` or `%USERPROFILE%` (the
+  locked, screen: [w, h], shell, workdir, can, folders }`; `can` names `screen` and `screen` gives the screen's size in pixels
+  only where the client can take screenshots; `locked` is true while the device's screen is locked; `folders` names the
+  folders the person chose for Files on the device, by the names the device gives them (`Documents`, `Home`), never their
+  paths (§ Files). `workdir` with the home folder as `~` or `%USERPROFILE%` (the
   server writes it so in any case).
 - **cancel** lists the jobs the page stopped that the device may have. The device ends them (and every program they
   started) and posts their result as `stopped`. During a batch it posts its state every 10 seconds and stops when an
@@ -142,7 +145,7 @@ every later request of it gets `401 { error: 'cloned' }` until it is unpaired.
 - A job of a private chat has the title `A private chat` and `"private": true`; the device's log keeps no chat id
   for it.
 - `act.do` is `run` (`command`, `timeout` 1 to 90 seconds), `screenshot` (`fit`, `format`, below), `batch` (`space`,
-  `steps`) or `files`.
+  `steps`) or `files` (`op`, `folder`, `path`, `text` or `attachment`, or `items`: § Files).
 
 **A screenshot** (`{ "do": "screenshot", "fit": { "edge": 1456, "tokens": 1568 }, "format": "jpeg" }`, `fit` and
 `format` optional) is decided as See the screen (§ Deciding), asked on the device when the terms say so, and only then
@@ -241,10 +244,11 @@ stopped at says paused-all too.
 `standing` or null; `reason` (when refused or stopped) one of `off`, `paused`, `cloned`, `locked`, `secure-desktop`,
 `elevated`, `blanked`, `own`, `terminal`, `not-in-apps`, `changed`, `takeover`, `batch-time`, `server-lost`,
 `refused-by-os`, `no-termux`, `no-accessibility`, `restarted`, `expired`, `seen-before`, `bad-job`, `too-many-keys`,
-`no-screen`, `no-input`; `words` what the OS said when it refused. `output`: `{ text, exit, ms, timedOut, clipped,
+`no-screen`, `no-input`, and for Files `not-in-folders`, `bad-path`, `never-written`, `not-a-file`, `not-a-folder`,
+`not-found`, `too-large`, `too-many-files` (§ Files); `words` what the OS said when it refused. `output`: `{ text, exit, ms, timedOut, clipped,
 hidden, left, binary }` (text cut to 16,000 characters by the client, `hidden` how many values it hid, `left` how many
 programs the command started still run). `image`: `{ type: 'image/jpeg' | 'image/png', data (base64, at most 4 MB),
-w, h }`. A batch gives `steps: [{ status, reason?, text?, image? }]`.
+w, h }`. A batch gives `steps: [{ status, reason?, text?, image? }]`, a files job `files: [...]` (§ Files).
 
 **What the server answers for a job itself**, to the page: `{ status: 'offline', seen }` (the device did not poll for
 70 seconds, or did not take the job within 2 minutes, or went away with it), `{ status: 'busy' }` (20 jobs wait for
@@ -307,6 +311,10 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
    never for a `model` job of it (that question names no chat and says nothing of the AI); one chosen at the question
    about a `model` job covers the chat's terminal jobs too.
 6. Otherwise → `ask`.
+
+A files job is decided once, as Files, before its paths are read (§ Files): paused, cloned, Off, then a standing grant
+(at most 30 days, never for a tainted job), a chat grant, else `ask`. Where its paths lead decides each of its files
+after that, on the device.
 
 ### Prefixes
 
@@ -496,3 +504,93 @@ more than three `(`, `{` or `` ` `` after its first.
 `redact.json`: with **Hide what looks like private keys and tokens** on, each pattern in order replaces every match
 by `[hidden on the device: looks like a <what>]` (after the text of group `keep`, so the name of a `KEY=value` line
 stays), and `output.hidden` counts the replacements.
+
+## Files
+
+Files reads and writes only in the folders the person chose on the device itself, in its own terms: the desktop
+clients' Terms page (**+ Add folder**, **Remove**), the app's Terms screen. Nothing the server or the page sends adds a
+folder, widens a grant or reaches outside the folders; the device reports the names of its folders (`folders`), never
+their paths. `vectors/files.json` holds the cases every client decides alike, and `files-deny.json` where a write never
+goes.
+
+**Choosing a folder** (`vectors/files.json`, `folders`). The device takes the folder's real path (symlinks, junctions and
+aliases resolved) and names it by its last part (`Documents`); the home folder is `Home`, never the person's account
+name, and a root keeps its path (`/`, `C:`); a name the device has already gets ` (2)`, ` (3)` … A folder that is the
+home folder or holds it is chosen only after the Terms page warns: `This is your whole home folder. Sleutel could then
+read everything in it. Choose a folder inside it instead, or confirm.` (on a phone, the root of its storage). A folder
+that holds the client's own files (its terms, its keys, its log) or lies in them is refused, but for the home folder and
+what holds it, where those files are refused one by one instead. Adding a folder widens the terms and goes through the
+client's own confirmation; removing one narrows them at once, also from the command line (`sleutel-client terms files
+remove <name>`).
+
+**A job**: `{ "do": "files", "op": "list" | "read" | "write", "folder": "Documents", "path": "Projects/notes.md" }`,
+a write with `text` (at most 2 MB of UTF-8) or `attachment: { name, data }` (a file attached to the chat, its bytes in
+standard base64, at most 2 MB), a read with `for: "download"` when the page fetches a file for the person, not for the
+AI. Several files of one turn of the AI go in one job, asked once: `{ "do": "files", "items": [ { op, folder, path, … },
+… ] }`, 1 to 20 items, each of the fields above. A job with an item the device does not take is refused whole before
+anything is asked or done: `bad-job` (no op of these three, no folder, a path that is no text, a write with neither or
+both of text and attachment, data that is no base64, `for` with another value or op), `too-many-files` (more than 20),
+`too-large` (a write past 2 MB). The relay takes a job of at most 256 KB of JSON (`api/lib/paired.js`), so the page
+refuses a write that would need a larger one before it sends it.
+
+**The path** (`paths`) is relative to its folder, in parts split at `/` and `\` alike on every computer; `.` and empty
+parts are left out, so `""` and `.` are the folder itself. It is refused as `not-in-folders` when it starts with `/`, `\`,
+a letter and a colon (a drive) or `~`, or has a part `..` (also one that would come back); as `bad-path` when it holds a
+control character (U+0000 to U+001F, U+007F to U+009F), a part longer than 255 bytes or more than 4096 bytes in all, and
+on Windows a part with `: * ? " < > |`, one that ends in a dot or a space (Windows would cut them, and make another file
+than the question names), or a device name (`con`, `prn`, `aux`, `nul`, `com0` to `com9`, `lpt0` to `lpt9`, also with ¹
+² ³, `conin$`, `conout$`, with any ending and in any case).
+
+**On the disk** (`trees`): the device opens the chosen folder again by its real path at each job and refuses it when it is
+no longer that folder (`not-in-folders`). It then goes down the path one part at a time without following a link by
+itself: a symlink (on Windows also a junction or another reparse point) is followed to where it leads, and the real path
+must lie in the chosen folder again, else `not-in-folders`; a link to nothing is `not-found`, links that lead to each
+other `not-a-file`. An alias of macOS is a file, never followed. A named pipe, a socket, a device and anything else that
+is no regular file or folder is `not-a-file` (it is never opened, so nothing waits for it), so is a folder where a file is
+read or written, and a file where a folder is listed or gone through is `not-a-folder`. What the client keeps of its own
+(its terms, keys, log) is `not-in-folders` wherever it is.
+
+**list** gives the entries of one folder, no deeper (the AI lists a folder inside by its path): folders first, then
+files, each by the code points of their names (not UTF-16's order), at most 500 (`lists`). An entry is `{ name, kind:
+"file" | "folder", size, modified }` (bytes; ms), a symlink by where it leads, and one that leads out, to nothing or to
+no file or folder, and a pipe or a device, is left out and counted in `skipped`. The answer: `{ status: "done", op:
+"list", folder, path, entries, more, skipped }`, `more` the entries past the 500th.
+
+**read** brings one file (`text`): its first 2 MB, as `text` when they are UTF-8 without a null byte (a letter the cut at
+2 MB would split is left whole for the next read), with what looks like a private key or a token hidden as in command
+output when Hide what looks like private keys and tokens is on (`hidden` counts them); else as `data` (base64) with
+`binary: true` when the file has at most 2 MB, else nothing; `left` counts the bytes not brought. The page never gives
+`data` to the AI as text: it offers it as a download. A read `for: "download"` brings the file as `data` whatever it
+holds, hides nothing, and brings nothing of a file past 2 MB. The answer: `{ status: "done", op: "read", folder, path,
+size, modified, text | data, binary?, hidden?, left }`.
+
+**write** makes or replaces one file, never through a link: the folders it needs are made inside the chosen one (not
+through a link, never outside it, never one that the rules below refuse), and the file is written under a new name in its
+folder first and then put in place of the old one, so it never has the old one's mode: files are made with mode 0644,
+folders 0755, less the umask, so a write never makes a program. It is refused as `never-written`, with the rule's `why`
+as `words`, when its real path meets a rule of `files-deny.json` (`deny`): a part that starts with a dot (`.ssh`, `.git`,
+`.config`, `.bashrc` …), the Startup and AppData folders and PowerShell's profile folders on Windows, LaunchAgents,
+LaunchDaemons and the Library folder of the home folder (not iCloud Drive and the cloud folders in it) on a Mac, and a
+file that would run when opened: on Windows `.exe .bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .msi .lnk .scr .com
+.pif .hta .cpl .reg` and more, on a Mac `.app .command .tool .terminal .workflow .pkg .dmg` and more (also as the name
+of a folder on the path), on Linux `.desktop` (a `.sh` is text: it never gets the executable bit), and Python's `.pth`
+and `sitecustomize.py` everywhere. Names are compared in any case, with the four letters a disk folds to a plain one
+folded too. A name that is a symlink, a folder, a pipe or anything but a regular file is not replaced (`not-a-file`).
+The answer: `{ status: "done", op: "write", folder, path, size, replaced }`.
+
+**The answer** of a job: `{ status, decision, reason?, words?, files: [ { status, reason?, words?, op, folder, path, … } ]
+}`, one entry per item in order. The job is refused (or not allowed, not answered, stopped) whole, without `files`, when
+its kind is; else each item that its path refuses is `refused` with its reason before the question, the others are asked
+in one question and done in turn, and the job's status is `done` when one was done, else that of its first item. A
+failure of the disk is `failed` with `not-found` or the system's `words` (`permission denied`, `no space left on device`).
+One answer brings at most 16 MB of `text` and `data` together (`limits.answerBytes`), so that it fits in what the relay
+takes from a device: a read past that is `refused` as `too-large` with `words` `Together the files of this job come to
+more than 16 MB. Read this one in a job of its own.`, and the reads before it are answered as they are.
+
+**The question** (`words`) names what happens, as the person named the folder: `Sleutel wants to read “notes.md” in
+Documents.`, `Sleutel wants to write “report.md” (12 KB) in Documents › Sleutel out.` (with `It replaces the file
+“report.md” that is there now (3 KB).` when it does), `Sleutel wants to list the folder Documents › Projects.`, `Sleutel
+wants to send “report.md” (12 KB) in Documents › Sleutel out to your browser.`, the chat, the server and the service
+what is read goes to; the text a write brings in its box through show(), or the attached file's name and size. A job of
+several items lists them as steps (`Read “notes.md” in Documents`). Sizes are written as `1 byte`, `999 bytes`, `12 KB`,
+`2.1 MB` (`sizes`: 1000 bytes to a KB, a KB rounded, a MB with one decimal).

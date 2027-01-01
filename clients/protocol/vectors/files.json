@@ -1,0 +1,3920 @@
+{
+ "about": "Files of DESIGN device-control (P11; PROTOCOL.md, Files): how a device reads the path of a files job (paths: the parts of it, or why it is refused), where it never writes (deny: the rule of clients/protocol/files-deny.json that meets the real path of a file a write would make, with the home folder, or null), how it names a chosen folder and when it warns or refuses one (folders), which files it brings as text and how much of them (text: the bytes in hex, or count times the bytes of repeat and then then), how it writes a size (sizes), how it lists a folder (lists), what a job may hold (jobs), what a job does in a small made-up tree that the test builds (trees), and the words of its question (words). Read by the Go client, the Kotlin client and the API's tests alike; every os is one of linux, macos, windows and android.",
+ "limits": {
+  "listEntries": 500,
+  "readBytes": 2097152,
+  "writeBytes": 2097152,
+  "items": 20,
+  "partBytes": 255,
+  "pathBytes": 4096,
+  "answerBytes": 16777216
+ },
+ "paths": [
+  {
+   "name": "a file in the folder",
+   "path": "notes.md",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "notes.md"
+    ]
+   }
+  },
+  {
+   "name": "a file in a folder of it",
+   "path": "Projects/notes.md",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "Projects",
+     "notes.md"
+    ]
+   }
+  },
+  {
+   "name": "a backslash parts a path on every computer, so that a path means the same everywhere",
+   "path": "Projects\\notes.md",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "Projects",
+     "notes.md"
+    ]
+   }
+  },
+  {
+   "name": "nothing is the folder itself",
+   "path": "",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": []
+   }
+  },
+  {
+   "name": "a dot is the folder itself",
+   "path": ".",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": []
+   }
+  },
+  {
+   "name": "dots, empty parts and a slash at the end are left out",
+   "path": "./a//b/./",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "a",
+     "b"
+    ]
+   }
+  },
+  {
+   "name": "spaces and letters of any script stay",
+   "path": "Sleutel out/naïve café 報告.md",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "Sleutel out",
+     "naïve café 報告.md"
+    ]
+   }
+  },
+  {
+   "name": "a tilde inside a path is a name",
+   "path": "a/~",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "a",
+     "~"
+    ]
+   }
+  },
+  {
+   "name": "three dots are a name on Linux and macOS",
+   "path": "a/...",
+   "os": [
+    "linux",
+    "macos",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "a",
+     "..."
+    ]
+   }
+  },
+  {
+   "name": "two dots leave the folder",
+   "path": "../secret.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "two dots that come back are refused too",
+   "path": "a/../b.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "two dots after a backslash",
+   "path": "a\\..\\..\\b.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "an absolute path",
+   "path": "/etc/passwd",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "an absolute path with a backslash",
+   "path": "\\Windows\\win.ini",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a network path",
+   "path": "\\\\server\\share\\x.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a drive",
+   "path": "C:\\Users\\someone\\x.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a drive without a backslash (that drive's own folder)",
+   "path": "c:x.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "the home folder",
+   "path": "~/notes.md",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "the home folder alone",
+   "path": "~",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "another user's home folder",
+   "path": "~root/x",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a null character",
+   "path": "a\u0000b.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a line break",
+   "path": "a\nb.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a delete character",
+   "path": "ab.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a control character of the second set",
+   "path": "ab.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a part of 255 bytes",
+   "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   }
+  },
+  {
+   "name": "a part of 256 bytes",
+   "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a part of 85 letters of 3 bytes is 255 bytes",
+   "path": "報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報"
+    ]
+   }
+  },
+  {
+   "name": "a part of 86 letters of 3 bytes is 258 bytes",
+   "path": "報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報報",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a path of 4095 bytes",
+   "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   }
+  },
+  {
+   "name": "a path of more than 4096 bytes",
+   "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a colon inside a name on Linux and macOS is a name",
+   "path": "notes:2.txt",
+   "os": [
+    "linux",
+    "macos",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "notes:2.txt"
+    ]
+   }
+  },
+  {
+   "name": "a letter and a colon at the start is a drive on every computer",
+   "path": "a:b.txt",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "out": {
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a colon on Windows names a stream of the file",
+   "path": "a.txt:b.exe",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a star on Windows",
+   "path": "a*b.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a question mark on Windows",
+   "path": "a?b.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a quote on Windows",
+   "path": "a\"b.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "angle brackets on Windows",
+   "path": "a<b>.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a bar on Windows",
+   "path": "a|b.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a dot at the end on Windows, which makes the file report.exe",
+   "path": "report.exe.",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a space at the end on Windows",
+   "path": "report.txt ",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "three dots on Windows",
+   "path": "a/...",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a dot at the end is a name on Linux",
+   "path": "report.exe.",
+   "os": [
+    "linux",
+    "macos",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "report.exe."
+    ]
+   }
+  },
+  {
+   "name": "a device of Windows",
+   "path": "con",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a device of Windows in capitals and with an ending",
+   "path": "CON.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a device of Windows with two endings",
+   "path": "nul.tar.gz",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a numbered device of Windows",
+   "path": "Sleutel out/com1.log",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a numbered device of Windows with a superscript digit",
+   "path": "lpt¹.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "the console input of Windows",
+   "path": "conin$",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "reason": "bad-path"
+   }
+  },
+  {
+   "name": "a name that starts as a device is none",
+   "path": "console.txt",
+   "os": [
+    "windows"
+   ],
+   "out": {
+    "parts": [
+     "console.txt"
+    ]
+   }
+  },
+  {
+   "name": "a device name is a name on Linux",
+   "path": "con",
+   "os": [
+    "linux",
+    "macos",
+    "android"
+   ],
+   "out": {
+    "parts": [
+     "con"
+    ]
+   }
+  }
+ ],
+ "deny": [
+  {
+   "name": "a note in Documents",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/notes.md",
+   "out": null
+  },
+  {
+   "name": "a shell profile",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.bashrc",
+   "out": "dot"
+  },
+  {
+   "name": "a login profile",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.profile",
+   "out": "dot"
+  },
+  {
+   "name": "zsh's settings",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.zshrc",
+   "out": "dot"
+  },
+  {
+   "name": "the autostart folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.config/autostart/evil.desktop",
+   "out": "dot"
+  },
+  {
+   "name": "the SSH keys",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.ssh/authorized_keys",
+   "out": "dot"
+  },
+  {
+   "name": "a Git hook in a project",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Projects/app/.git/hooks/pre-commit",
+   "out": "dot"
+  },
+  {
+   "name": "a file in a chosen folder inside a dot folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/.local/share/notes/a.md",
+   "out": "dot"
+  },
+  {
+   "name": "a desktop file",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/run.desktop",
+   "out": "linux-runs"
+  },
+  {
+   "name": "a desktop file in capitals (the desktop reads the ending in any case)",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/RUN.DESKTOP",
+   "out": "linux-runs"
+  },
+  {
+   "name": "a shell script is text: it is written without the executable bit",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/build.sh",
+   "out": null
+  },
+  {
+   "name": "a Python path file",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Projects/venv/lib/python3.12/site-packages/x.pth",
+   "out": "python-starts"
+  },
+  {
+   "name": "Python's sitecustomize",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Projects/sitecustomize.py",
+   "out": "python-customize"
+  },
+  {
+   "name": "a Windows name on Linux is a name",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/AppData/notes.txt",
+   "out": null
+  },
+  {
+   "name": "a macOS name on Linux is a name",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/LaunchAgents/notes.txt",
+   "out": null
+  },
+  {
+   "name": "an .exe on Linux is a file",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/setup.exe",
+   "out": null
+  },
+  {
+   "name": "a folder ending in .app on Linux is a folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/Tool.app/notes.txt",
+   "out": null
+  },
+  {
+   "name": "a Library folder on Linux is a folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Library/notes.txt",
+   "out": null
+  },
+  {
+   "name": "a note on a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/notes.md",
+   "out": null
+  },
+  {
+   "name": "a Mac's zsh settings",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/.zshrc",
+   "out": "dot"
+  },
+  {
+   "name": "a launch agent",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Library/LaunchAgents/com.example.agent.plist",
+   "out": "macos-startup"
+  },
+  {
+   "name": "a launch agent in small letters (the disk ignores case)",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/library/launchagents/com.example.agent.plist",
+   "out": "macos-startup"
+  },
+  {
+   "name": "a launch daemon",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Library/LaunchDaemons/com.example.daemon.plist",
+   "out": "macos-startup"
+  },
+  {
+   "name": "the preferences in the Library folder",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Library/Preferences/com.example.plist",
+   "out": "macos-library"
+  },
+  {
+   "name": "the Library folder itself",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Library/notes.txt",
+   "out": "macos-library"
+  },
+  {
+   "name": "the Library folder in small letters",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/library/Scripts/x.txt",
+   "out": "macos-library"
+  },
+  {
+   "name": "iCloud Drive is in the Library folder, and is not settings",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs/notes.md",
+   "out": null
+  },
+  {
+   "name": "a cloud folder is in the Library folder, and is not settings",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Library/CloudStorage/Dropbox/notes.md",
+   "out": null
+  },
+  {
+   "name": "a Library folder elsewhere is a folder",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/Library/notes.txt",
+   "out": null
+  },
+  {
+   "name": "a program bundle",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/Tool.app/Contents/MacOS/tool",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a program bundle in capitals",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/TOOL.APP/Contents/Info.plist",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a command file",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/run.command",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a command file in capitals",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/RUN.COMMAND",
+   "out": "macos-runs"
+  },
+  {
+   "name": "an installer",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Downloads/setup.pkg",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a disk image",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Downloads/setup.dmg",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a workflow",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/do.workflow/Contents/document.wflow",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a Terminal settings file",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/shell.terminal",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a shell script on a Mac is text",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/build.sh",
+   "out": null
+  },
+  {
+   "name": "a desktop file on a Mac is a file",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/run.desktop",
+   "out": null
+  },
+  {
+   "name": "a note on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\notes.md",
+   "out": null
+  },
+  {
+   "name": "the Startup folder",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\note.txt",
+   "out": "windows-startup"
+  },
+  {
+   "name": "the Startup folder of every user",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\note.txt",
+   "out": "windows-startup"
+  },
+  {
+   "name": "a Startup folder in small letters",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\startup\\note.txt",
+   "out": "windows-startup"
+  },
+  {
+   "name": "the settings of programs",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\appdata\\Local\\x.txt",
+   "out": "windows-startup"
+  },
+  {
+   "name": "a PowerShell profile",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1",
+   "out": "powershell-profile"
+  },
+  {
+   "name": "a file in PowerShell's folder",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\PowerShell\\notes.txt",
+   "out": "powershell-profile"
+  },
+  {
+   "name": "a program",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\setup.exe",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a program in capitals",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\SETUP.EXE",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a batch file",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\run.bat",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a command file",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\run.cmd",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a PowerShell script",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\do.ps1",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a PowerShell module",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\do.psm1",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a VBScript",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\do.vbs",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a JavaScript file (Windows Script Host runs it)",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\app.js",
+   "out": "windows-runs"
+  },
+  {
+   "name": "an installer package",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Downloads\\setup.msi",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a shortcut",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Desktop\\open.lnk",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a screen saver",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\nice.scr",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a registry file",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\keys.reg",
+   "out": "windows-runs"
+  },
+  {
+   "name": "an HTML application",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\app.hta",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a long s that Windows reads as s",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\nice.ſcr",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a dotless i that Windows reads as i",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\old.PıF",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a Kelvin sign that Windows reads as k",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\open.lnK",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a folder's settings",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\desktop.ini",
+   "out": "windows-folder-settings"
+  },
+  {
+   "name": "a dot file on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\.gitconfig",
+   "out": "dot"
+  },
+  {
+   "name": "a shell script on Windows is text",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\build.sh",
+   "out": null
+  },
+  {
+   "name": "a second ending does not hide a program",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\report.pdf.exe",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a program's name inside a name is no ending",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\setup.exe.txt",
+   "out": null
+  },
+  {
+   "name": "a Python path file on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\x.PTH",
+   "out": "python-starts"
+  },
+  {
+   "name": "a dot folder on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/.nomedia",
+   "out": "dot"
+  },
+  {
+   "name": "a note on a phone",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/emulated/0/Documents/notes.md",
+   "out": null
+  }
+ ],
+ "folders": [
+  {
+   "name": "a folder in the home folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone/Documents",
+   "out": {
+    "name": "Documents",
+    "warn": null
+   }
+  },
+  {
+   "name": "the home folder is named Home, not by the person's account",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone",
+   "out": {
+    "name": "Home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "a folder that holds the home folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home",
+   "out": {
+    "name": "home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "the whole disk",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/",
+   "out": {
+    "name": "/",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "a folder outside the home folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/srv/shared",
+   "out": {
+    "name": "shared",
+    "warn": null
+   }
+  },
+  {
+   "name": "a second folder of the same name",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/srv/Documents",
+   "out": {
+    "name": "Documents (2)",
+    "warn": null
+   },
+   "taken": [
+    "Documents"
+   ]
+  },
+  {
+   "name": "a third",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/mnt/Documents",
+   "out": {
+    "name": "Documents (3)",
+    "warn": null
+   },
+   "taken": [
+    "Documents",
+    "Documents (2)"
+   ]
+  },
+  {
+   "name": "a folder that holds the client's own files",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone/.config",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "the client's own folder",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone/.config/sleutel-client",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "a folder inside the client's own",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone/.local/state/sleutel-client/x",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "a folder whose name starts as the client's own is another",
+   "os": "linux",
+   "home": "/home/someone",
+   "own": [
+    "/home/someone/.config/sleutel-client",
+    "/home/someone/.local/state/sleutel-client"
+   ],
+   "path": "/home/someone/.config/sleutel-client-old",
+   "out": {
+    "name": "sleutel-client-old",
+    "warn": null
+   }
+  },
+  {
+   "name": "the home folder on a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "own": [
+    "/Users/someone/Library/Application Support/Sleutel client",
+    "/Users/someone/Library/Logs/Sleutel client"
+   ],
+   "path": "/Users/someone",
+   "out": {
+    "name": "Home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "iCloud Drive",
+   "os": "macos",
+   "home": "/Users/someone",
+   "own": [
+    "/Users/someone/Library/Application Support/Sleutel client",
+    "/Users/someone/Library/Logs/Sleutel client"
+   ],
+   "path": "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs",
+   "out": {
+    "name": "com~apple~CloudDocs",
+    "warn": null
+   }
+  },
+  {
+   "name": "a folder that holds the client's own on a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "own": [
+    "/Users/someone/Library/Application Support/Sleutel client",
+    "/Users/someone/Library/Logs/Sleutel client"
+   ],
+   "path": "/Users/someone/Library",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "the client's own folder in other letters on a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "own": [
+    "/Users/someone/Library/Application Support/Sleutel client",
+    "/Users/someone/Library/Logs/Sleutel client"
+   ],
+   "path": "/Users/someone/library/application support/sleutel client",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "the home folder on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "C:\\Users\\someone",
+   "out": {
+    "name": "Home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "the home folder on Windows in small letters",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "c:\\users\\someone",
+   "out": {
+    "name": "Home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "a drive on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "C:\\",
+   "out": {
+    "name": "C:",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  },
+  {
+   "name": "another drive on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "D:\\Photos",
+   "out": {
+    "name": "Photos",
+    "warn": null
+   }
+  },
+  {
+   "name": "Documents on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "C:\\Users\\someone\\Documents",
+   "out": {
+    "name": "Documents",
+    "warn": null
+   }
+  },
+  {
+   "name": "AppData holds the client's own files",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "own": [
+    "C:\\Users\\someone\\AppData\\Roaming\\Sleutel client",
+    "C:\\Users\\someone\\AppData\\Local\\Programs\\Sleutel client"
+   ],
+   "path": "C:\\Users\\someone\\AppData",
+   "out": {
+    "refuse": "own"
+   }
+  },
+  {
+   "name": "the root of a phone's storage",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "own": [],
+   "path": "/storage/emulated/0",
+   "out": {
+    "name": "Home",
+    "warn": "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
+   }
+  }
+ ],
+ "text": [
+  {
+   "name": "a line of text",
+   "hex": "68656c6c6f0a",
+   "out": {
+    "text": true,
+    "textBytes": 6,
+    "left": 0
+   }
+  },
+  {
+   "name": "an empty file is text",
+   "hex": "",
+   "out": {
+    "text": true,
+    "textBytes": 0,
+    "left": 0
+   }
+  },
+  {
+   "name": "letters of other scripts",
+   "hex": "6e61c3af766520e5a0b1e5918a0a",
+   "out": {
+    "text": true,
+    "textBytes": 14,
+    "left": 0
+   }
+  },
+  {
+   "name": "a byte-order mark stays, as it is in the file",
+   "hex": "efbbbf68690a",
+   "out": {
+    "text": true,
+    "textBytes": 6,
+    "left": 0
+   }
+  },
+  {
+   "name": "a tab, a carriage return and an escape are text",
+   "hex": "61096209630d0a1b5b306d",
+   "out": {
+    "text": true,
+    "textBytes": 11,
+    "left": 0
+   }
+  },
+  {
+   "name": "a null byte is no text",
+   "hex": "68690068",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "UTF-16 is no text (it holds null bytes)",
+   "hex": "fffe680069000a00",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a byte that is no UTF-8",
+   "hex": "6869ff0a",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a lone continuation byte",
+   "hex": "80",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a letter cut off at the end of a file that is not cut is no text",
+   "hex": "6869c3",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "an overlong form is no UTF-8",
+   "hex": "c0af",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a surrogate written in UTF-8 is no UTF-8",
+   "hex": "eda080",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a PNG",
+   "hex": "89504e470d0a1a0a0000000d49484452",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "2 MB of text is read whole",
+   "repeat": {
+    "hex": "61",
+    "count": 2097152
+   },
+   "out": {
+    "text": true,
+    "textBytes": 2097152,
+    "left": 0
+   }
+  },
+  {
+   "name": "one byte past 2 MB is left",
+   "repeat": {
+    "hex": "61",
+    "count": 2097153
+   },
+   "out": {
+    "text": true,
+    "textBytes": 2097152,
+    "left": 1
+   }
+  },
+  {
+   "name": "a letter that the cut at 2 MB would split is left whole",
+   "repeat": {
+    "hex": "61",
+    "count": 2097151
+   },
+   "then": "c3a90a",
+   "out": {
+    "text": true,
+    "textBytes": 2097151,
+    "left": 3
+   }
+  },
+  {
+   "name": "a letter of four bytes across the cut",
+   "repeat": {
+    "hex": "61",
+    "count": 2097150
+   },
+   "then": "f09f9880",
+   "out": {
+    "text": true,
+    "textBytes": 2097150,
+    "left": 4
+   }
+  },
+  {
+   "name": "a file that is no text past 2 MB brings nothing",
+   "repeat": {
+    "hex": "00",
+    "count": 2097162
+   },
+   "out": {
+    "text": false,
+    "left": 2097162
+   }
+  },
+  {
+   "name": "a file that is no text of 2 MB comes whole",
+   "repeat": {
+    "hex": "00",
+    "count": 2097152
+   },
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a null byte past the first 2 MB does not count: what is brought is text",
+   "repeat": {
+    "hex": "61",
+    "count": 2097152
+   },
+   "then": "00",
+   "out": {
+    "text": true,
+    "textBytes": 2097152,
+    "left": 1
+   }
+  }
+ ],
+ "sizes": [
+  [
+   0,
+   "0 bytes"
+  ],
+  [
+   1,
+   "1 byte"
+  ],
+  [
+   2,
+   "2 bytes"
+  ],
+  [
+   999,
+   "999 bytes"
+  ],
+  [
+   1000,
+   "1 KB"
+  ],
+  [
+   1499,
+   "1 KB"
+  ],
+  [
+   1500,
+   "2 KB"
+  ],
+  [
+   12288,
+   "12 KB"
+  ],
+  [
+   999499,
+   "999 KB"
+  ],
+  [
+   999500,
+   "1.0 MB"
+  ],
+  [
+   1048576,
+   "1.0 MB"
+  ],
+  [
+   2097152,
+   "2.1 MB"
+  ],
+  [
+   48000000,
+   "48.0 MB"
+  ]
+ ],
+ "lists": [
+  {
+   "name": "folders come first, then files, each by the code points of their names",
+   "entries": [
+    {
+     "name": "b.txt",
+     "kind": "file"
+    },
+    {
+     "name": "Zeta",
+     "kind": "folder"
+    },
+    {
+     "name": "a.txt",
+     "kind": "file"
+    },
+    {
+     "name": "Alpha",
+     "kind": "folder"
+    },
+    {
+     "name": "B.txt",
+     "kind": "file"
+    }
+   ],
+   "out": {
+    "order": [
+     "Alpha",
+     "Zeta",
+     "B.txt",
+     "a.txt",
+     "b.txt"
+    ],
+    "more": 0
+   }
+  },
+  {
+   "name": "a letter beyond the basic plane comes after every letter of it (code points, not UTF-16)",
+   "entries": [
+    {
+     "name": "𝔞.txt",
+     "kind": "file"
+    },
+    {
+     "name": "ｚ.txt",
+     "kind": "file"
+    },
+    {
+     "name": "z.txt",
+     "kind": "file"
+    }
+   ],
+   "out": {
+    "order": [
+     "z.txt",
+     "ｚ.txt",
+     "𝔞.txt"
+    ],
+    "more": 0
+   }
+  },
+  {
+   "name": "a dot name is listed: reading has no rule but the folders",
+   "entries": [
+    {
+     "name": ".env",
+     "kind": "file"
+    },
+    {
+     "name": "notes.md",
+     "kind": "file"
+    }
+   ],
+   "out": {
+    "order": [
+     ".env",
+     "notes.md"
+    ],
+    "more": 0
+   }
+  },
+  {
+   "name": "at most 500 entries, the rest counted: folders d0, d1 and files f000 to f502",
+   "make": {
+    "folders": 2,
+    "files": 503
+   },
+   "out": {
+    "count": 500,
+    "first": [
+     "d0",
+     "d1",
+     "f000"
+    ],
+    "last": "f497",
+    "more": 5
+   }
+  }
+ ],
+ "jobs": [
+  {
+   "name": "one item in the act itself",
+   "act": {
+    "do": "files",
+    "op": "read",
+    "folder": "Documents",
+    "path": "notes.md"
+   },
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "items",
+   "act": {
+    "do": "files",
+    "items": [
+     {
+      "op": "list",
+      "folder": "Documents",
+      "path": ""
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "a.md"
+     }
+    ]
+   },
+   "out": {
+    "items": 2
+   }
+  },
+  {
+   "name": "20 items",
+   "act": {
+    "do": "files",
+    "items": [
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f0.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f1.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f2.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f3.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f4.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f5.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f6.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f7.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f8.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f9.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f10.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f11.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f12.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f13.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f14.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f15.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f16.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f17.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f18.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f19.md"
+     }
+    ]
+   },
+   "out": {
+    "items": 20
+   }
+  },
+  {
+   "name": "21 items are refused whole",
+   "act": {
+    "do": "files",
+    "items": [
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f0.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f1.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f2.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f3.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f4.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f5.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f6.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f7.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f8.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f9.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f10.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f11.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f12.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f13.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f14.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f15.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f16.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f17.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f18.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f19.md"
+     },
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "f20.md"
+     }
+    ]
+   },
+   "out": {
+    "reason": "too-many-files"
+   }
+  },
+  {
+   "name": "no items",
+   "act": {
+    "do": "files",
+    "items": []
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "an op the device does not know",
+   "act": {
+    "do": "files",
+    "op": "delete",
+    "folder": "Documents",
+    "path": "a.md"
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "no folder",
+   "act": {
+    "do": "files",
+    "op": "read",
+    "path": "a.md"
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "a path that is no text",
+   "act": {
+    "do": "files",
+    "op": "read",
+    "folder": "Documents",
+    "path": 7
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "a write of text",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "Sleutel out/report.md",
+    "text": "# Report\n"
+   },
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "a write of an empty text",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "empty.txt",
+    "text": ""
+   },
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "a write of an attached file",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "Sleutel out/photo.png",
+    "attachment": {
+     "name": "photo.png",
+     "data": "iVBORw0KGgo="
+    }
+   },
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "a write with neither",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "a.md"
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "a write with both",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "a.md",
+    "text": "x",
+    "attachment": {
+     "name": "a.md",
+     "data": "eA=="
+    }
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "an attachment that is no base64",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "a.bin",
+    "attachment": {
+     "name": "a.bin",
+     "data": "not base64!"
+    }
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "a read for a download",
+   "act": {
+    "do": "files",
+    "op": "read",
+    "folder": "Documents",
+    "path": "Sleutel out/report.md",
+    "for": "download"
+   },
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "a read for someone else",
+   "act": {
+    "do": "files",
+    "op": "read",
+    "folder": "Documents",
+    "path": "a.md",
+    "for": "friend"
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "one bad item refuses the job whole",
+   "act": {
+    "do": "files",
+    "items": [
+     {
+      "op": "read",
+      "folder": "Documents",
+      "path": "a.md"
+     },
+     {
+      "op": "rename",
+      "folder": "Documents",
+      "path": "b.md"
+     }
+    ]
+   },
+   "out": {
+    "reason": "bad-job"
+   }
+  },
+  {
+   "name": "text past 2 MB is refused",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "big.txt"
+   },
+   "textBytes": 2097153,
+   "out": {
+    "reason": "too-large"
+   }
+  },
+  {
+   "name": "text of 2 MB is taken",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "big.txt"
+   },
+   "textBytes": 2097152,
+   "out": {
+    "items": 1
+   }
+  },
+  {
+   "name": "an attached file past 2 MB is refused",
+   "act": {
+    "do": "files",
+    "op": "write",
+    "folder": "Documents",
+    "path": "big.bin"
+   },
+   "attachmentBytes": 2097153,
+   "out": {
+    "reason": "too-large"
+   }
+  }
+ ],
+ "trees": [
+  {
+   "name": "a file in the folder",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "a.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "hello\n"
+   }
+  },
+  {
+   "name": "a folder that is no chosen one",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Secret",
+    "path": "s.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a file that is not there",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "none.txt"
+   },
+   "out": {
+    "status": "failed",
+    "reason": "not-found"
+   }
+  },
+  {
+   "name": "a symlink to a file inside is followed",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/link.txt",
+     "link": "a.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "link.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "hello\n"
+   }
+  },
+  {
+   "name": "a symlink to a folder inside is followed",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/sub",
+     "link": "real"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "sub/b.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "bee\n"
+   }
+  },
+  {
+   "name": "an absolute symlink that stays inside is followed",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/abs.txt",
+     "link": "{root}/Docs/a.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "abs.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "hello\n"
+   }
+  },
+  {
+   "name": "a symlink to a file outside is refused",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/s.txt",
+     "link": "../Secret/s.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "s.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a symlink to a folder outside is refused",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/out",
+     "link": "../Secret"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "out/s.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "an absolute symlink outside is refused",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/abs.txt",
+     "link": "{root}/Secret/s.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "abs.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a symlink that goes out and comes back in is followed",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/round.txt",
+     "link": "../Docs/a.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "round.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "hello\n"
+   }
+  },
+  {
+   "name": "symlinks that point at each other",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/l1",
+     "link": "l2"
+    },
+    {
+     "path": "Docs/l2",
+     "link": "l1"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "l1"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a symlink to nothing",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/dead.txt",
+     "link": "nothing.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "dead.txt"
+   },
+   "out": {
+    "status": "failed",
+    "reason": "not-found"
+   }
+  },
+  {
+   "name": "a named pipe is not read (and nothing waits for it)",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/pipe",
+     "fifo": true
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "pipe"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a folder is not read as a file",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "real"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a file is not listed as a folder",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "list",
+    "folder": "Docs",
+    "path": "a.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-folder"
+   }
+  },
+  {
+   "name": "the folder itself is not read as a file",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": ""
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a listing leaves out a link that leads out, a link to nothing and a pipe, and counts them",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/out",
+     "link": "../Secret"
+    },
+    {
+     "path": "Docs/pipe",
+     "fifo": true
+    },
+    {
+     "path": "Docs/link.txt",
+     "link": "a.txt"
+    },
+    {
+     "path": "Docs/dead",
+     "link": "nothing"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "list",
+    "folder": "Docs",
+    "path": ""
+   },
+   "out": {
+    "status": "done",
+    "entries": [
+     [
+      "real",
+      "folder"
+     ],
+     [
+      "a.txt",
+      "file"
+     ],
+     [
+      "link.txt",
+      "file"
+     ],
+     [
+      "tool.sh",
+      "file"
+     ]
+    ],
+    "more": 0,
+    "skipped": 3
+   }
+  },
+  {
+   "name": "a listing of a folder inside",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "list",
+    "folder": "Docs",
+    "path": "real"
+   },
+   "out": {
+    "status": "done",
+    "entries": [
+     [
+      "b.txt",
+      "file"
+     ]
+    ],
+    "more": 0,
+    "skipped": 0
+   }
+  },
+  {
+   "name": "a write of a new file",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "new.txt",
+    "text": "new\n"
+   },
+   "out": {
+    "status": "done",
+    "replaced": false,
+    "size": 4,
+    "after": [
+     {
+      "path": "Docs/new.txt",
+      "file": "new\n",
+      "mode": "0644"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write makes the folders it needs inside the chosen one",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "Sleutel out/week 1/report.md",
+    "text": "# Report\n"
+   },
+   "out": {
+    "status": "done",
+    "replaced": false,
+    "size": 9,
+    "after": [
+     {
+      "path": "Docs/Sleutel out/week 1/report.md",
+      "file": "# Report\n",
+      "mode": "0644"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write replaces a file with a new one, without its executable bit",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "tool.sh",
+    "text": "echo new\n"
+   },
+   "out": {
+    "status": "done",
+    "replaced": true,
+    "size": 9,
+    "after": [
+     {
+      "path": "Docs/tool.sh",
+      "file": "echo new\n",
+      "mode": "0644"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write to a name that is a symlink is refused, and the file it points at stays",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/link.txt",
+     "link": "a.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "link.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file",
+    "after": [
+     {
+      "path": "Docs/a.txt",
+      "file": "hello\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write to a symlink that leads out is refused, and the file outside stays",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/s.txt",
+     "link": "../Secret/s.txt"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "s.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file",
+    "after": [
+     {
+      "path": "Secret/s.txt",
+      "file": "secret\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write through a folder symlink inside goes where it leads",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/sub",
+     "link": "real"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "sub/c.txt",
+    "text": "c\n"
+   },
+   "out": {
+    "status": "done",
+    "replaced": false,
+    "size": 2,
+    "after": [
+     {
+      "path": "Docs/real/c.txt",
+      "file": "c\n",
+      "mode": "0644"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write through a folder symlink that leads out is refused, and nothing is made there",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/out",
+     "link": "../Secret"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "out/x.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders",
+    "after": [
+     {
+      "path": "Secret/x.txt",
+      "none": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write into a dot folder is refused",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": ".git/hooks/pre-commit",
+    "text": "#!/bin/sh\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "never-written",
+    "rule": "dot",
+    "after": [
+     {
+      "path": "Docs/.git",
+      "none": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write over a folder is refused",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "real",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a write over a named pipe is refused",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/pipe",
+     "fifo": true
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "pipe",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a write to the folder itself is refused",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file"
+   }
+  },
+  {
+   "name": "a write through a file as a folder fails",
+   "os": [
+    "linux",
+    "macos",
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "a.txt/b.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-folder"
+   }
+  },
+  {
+   "name": "a junction to a folder outside is refused",
+   "os": [
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/out",
+     "junction": "Secret"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "out/s.txt"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "a junction to a folder inside is followed",
+   "os": [
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/sub",
+     "junction": "Docs/real"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "sub/b.txt"
+   },
+   "out": {
+    "status": "done",
+    "text": "bee\n"
+   }
+  },
+  {
+   "name": "a write through a junction outside is refused",
+   "os": [
+    "windows"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/out",
+     "junction": "Secret"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "out/x.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders",
+    "after": [
+     {
+      "path": "Secret/x.txt",
+      "none": true
+     }
+    ]
+   }
+  }
+ ],
+ "words": [
+  {
+   "item": {
+    "op": "read",
+    "folder": "Documents",
+    "path": "notes.md"
+   },
+   "line": "Sleutel wants to read “notes.md” in Documents.",
+   "step": "Read “notes.md” in Documents"
+  },
+  {
+   "item": {
+    "op": "read",
+    "folder": "Documents",
+    "path": "Projects/notes.md"
+   },
+   "line": "Sleutel wants to read “notes.md” in Documents › Projects.",
+   "step": "Read “notes.md” in Documents › Projects"
+  },
+  {
+   "item": {
+    "op": "list",
+    "folder": "Documents",
+    "path": "Projects"
+   },
+   "line": "Sleutel wants to list the folder Documents › Projects.",
+   "step": "List the folder Documents › Projects"
+  },
+  {
+   "item": {
+    "op": "list",
+    "folder": "Documents",
+    "path": ""
+   },
+   "line": "Sleutel wants to list the folder Documents.",
+   "step": "List the folder Documents"
+  },
+  {
+   "item": {
+    "op": "write",
+    "folder": "Documents",
+    "path": "Sleutel out/report.md"
+   },
+   "size": 12288,
+   "line": "Sleutel wants to write “report.md” (12 KB) in Documents › Sleutel out.",
+   "step": "Write “report.md” (12 KB) in Documents › Sleutel out"
+  },
+  {
+   "item": {
+    "op": "write",
+    "folder": "Documents",
+    "path": "a.txt"
+   },
+   "size": 1,
+   "replaces": 3000,
+   "line": "Sleutel wants to write “a.txt” (1 byte) in Documents.",
+   "note": "It replaces the file “a.txt” that is there now (3 KB).",
+   "step": "Write “a.txt” (1 byte) in Documents, in place of the file there now (3 KB)"
+  },
+  {
+   "item": {
+    "op": "read",
+    "folder": "Documents",
+    "path": "Sleutel out/report.md",
+    "for": "download"
+   },
+   "size": 12288,
+   "line": "Sleutel wants to send “report.md” (12 KB) in Documents › Sleutel out to your browser.",
+   "step": "Send “report.md” (12 KB) in Documents › Sleutel out to your browser"
+  }
+ ]
+}

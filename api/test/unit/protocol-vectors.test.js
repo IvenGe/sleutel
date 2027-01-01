@@ -687,3 +687,208 @@ test('terminals.json lists the terminals and Run dialogs per OS', () => {
   for (const [os, want] of [['windows', 'WindowsTerminal.exe'], ['windows', 'powershell.exe'], ['windows', 'cmd.exe'], ['macos', 'com.apple.Terminal'], ['macos', 'com.googlecode.iterm2'], ['linux', 'gnome-terminal-server'], ['linux', 'konsole'], ['android', 'com.termux']])
     assert.ok(t[os].some(x => x.match === want), `${os}: ${want}`);
 });
+
+/* ---------------- Files (PROTOCOL.md, Files; files-deny.json; vectors/files.json) ---------------- */
+
+const FILE_REASONS = ['not-in-folders', 'bad-path', 'never-written', 'not-a-file', 'not-a-folder', 'not-found', 'too-large', 'too-many-files', 'bad-job'];
+const OSES = ['linux', 'macos', 'windows', 'android'];
+const HOME_WARNING = 'This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm.';
+const bytesOf = s => Buffer.byteLength(s, 'utf8');
+// The parts of the path of a files job, relative to its chosen folder, or why it is refused.
+function filePartsOf(p, os) {
+  const raw = p.split(/[\\/]/);
+  if (p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:/.test(raw[0]) || raw[0].startsWith('~') || raw.includes('..')) return { reason: 'not-in-folders' };
+  if (bytesOf(p) > 4096) return { reason: 'bad-path' };
+  const parts = raw.filter(x => x !== '' && x !== '.');
+  for (const x of parts) {
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(x) || bytesOf(x) > 255) return { reason: 'bad-path' };
+    if (os === 'windows' && (/[:*?"<>|]/.test(x) || /[. ]$/.test(x) || /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/i.test(x.split('.')[0]))) return { reason: 'bad-path' };
+  }
+  return { parts };
+}
+// fold of files-deny.json: A to Z as a to z and the four letters a disk folds to a plain one; on Windows no dots or
+// spaces at a name's end.
+function foldName(x, deny, os) {
+  let s = x.replace(/[A-Z]/g, c => c.toLowerCase());
+  for (const [from, to] of Object.entries(deny.fold.more)) s = s.split(from).join(to);
+  return os === 'windows' ? s.replace(/[. ]+$/, '') : s;
+}
+// The words of a rule are folded as names are, but are no names of a disk: nothing is cut from their end.
+const foldWord = (x, deny) => foldName(x, deny, 'linux');
+const osParts = (p, os) => p.split(os === 'windows' ? '\\' : '/').filter(Boolean);
+// The rule of files-deny.json that a write of a file at this real path meets, or null.
+function denyOf(real, home, os, deny) {
+  const f = x => foldName(x, deny, os), w = x => foldWord(x, deny), parts = osParts(real, os).map(f), homeParts = osParts(home, os).map(f), last = parts[parts.length - 1];
+  const starts = (list, pre) => pre.every((x, i) => list[i] === x);
+  for (const r of deny.rules) {
+    if (!r.os.includes(os)) continue;
+    const of = r.parts === 'last' ? [last] : parts;
+    if (r.kind === 'start' && of.some(x => r.starts.some(s => x.startsWith(w(s))))) return r.id;
+    if (r.kind === 'name' && of.some(x => r.names.some(n => x === w(n)))) return r.id;
+    if (r.kind === 'ext' && of.some(x => r.exts.some(e => x.endsWith(w(e))))) return r.id;
+    if (r.kind === 'place' && starts(parts, homeParts)) {
+      const rel = parts.slice(homeParts.length), split = s => s.split('/').map(w);
+      if (r.places.some(pl => starts(rel, split(pl))) && !(r.except || []).some(e => starts(rel, split(e)))) return r.id;
+    }
+  }
+  return null;
+}
+// How a folder the person chooses is named, whether the Terms page warns first, or why it is refused.
+function folderChoice(c) {
+  const caseless = c.os === 'windows' || c.os === 'macos', f = x => (caseless ? x.toLowerCase() : x);
+  const parts = osParts(c.path, c.os), home = osParts(c.home, c.os);
+  const within = (a, b) => b.length <= a.length && b.every((x, i) => f(a[i]) === f(x));   // a is b or lies in it
+  const own = c.own.map(o => osParts(o, c.os));
+  if (own.some(o => within(parts, o))) return { refuse: 'own' };
+  const holdsHome = within(home, parts);
+  if (!holdsHome && own.some(o => within(o, parts))) return { refuse: 'own' };
+  let name = holdsHome && parts.length === home.length ? 'Home' : parts.length ? parts[parts.length - 1] : c.path;
+  const taken = c.taken || [];
+  if (taken.includes(name)) { let n = 2; while (taken.includes(name + ' (' + n + ')')) n++; name += ' (' + n + ')'; }
+  return { name, warn: holdsHome ? HOME_WARNING : null };
+}
+const LIMITS = { listEntries: 500, readBytes: 2097152, writeBytes: 2097152, items: 20, partBytes: 255, pathBytes: 4096, answerBytes: 16777216 };
+// What of a file is brought: as text when its first 2 MB are UTF-8 without a null byte (a letter the cut splits is left
+// whole), else as bytes when it has at most 2 MB, else nothing; left counts the bytes not brought.
+function textOf(bytes, size) {
+  const read = bytes.subarray(0, Math.min(size, LIMITS.readBytes)), cut = size > LIMITS.readBytes;
+  if (read.includes(0)) return { text: false, left: cut ? size : 0 };
+  let s;
+  try { s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read, { stream: cut }); } catch { return { text: false, left: cut ? size : 0 }; }
+  return { text: true, textBytes: bytesOf(s), left: size - bytesOf(s) };
+}
+function sizeText(n) {
+  if (n < 1000) return n + (n === 1 ? ' byte' : ' bytes');
+  const k = Math.round(n / 1000);
+  return k < 1000 ? k + ' KB' : (Math.round(n / 100000) / 10).toFixed(1) + ' MB';
+}
+const codePoints = s => [...s].map(c => c.codePointAt(0));
+function byCodePoints(a, b) {
+  const x = codePoints(a), y = codePoints(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+function listOrder(entries) {
+  const sorted = [...entries].sort((a, b) => (a.kind === b.kind ? byCodePoints(a.name, b.name) : a.kind === 'folder' ? -1 : 1));
+  return { shown: sorted.slice(0, LIMITS.listEntries), more: Math.max(0, sorted.length - LIMITS.listEntries) };
+}
+// The items of a files job, or why it is refused whole.
+function fileItemsOf(act) {
+  const items = 'items' in act ? act.items : [act];
+  if (!Array.isArray(items) || !items.length) return { reason: 'bad-job' };
+  if (items.length > LIMITS.items) return { reason: 'too-many-files' };
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || !['list', 'read', 'write'].includes(it.op) || typeof it.folder !== 'string' || !it.folder) return { reason: 'bad-job' };
+    if ('path' in it && typeof it.path !== 'string') return { reason: 'bad-job' };
+    if ('for' in it && !(it.for === 'download' && it.op === 'read')) return { reason: 'bad-job' };
+    if (it.op === 'write') {
+      const hasText = typeof it.text === 'string', hasFile = !!it.attachment && typeof it.attachment === 'object';
+      if (hasText === hasFile) return { reason: 'bad-job' };
+      if (hasFile && (typeof it.attachment.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(it.attachment.data) || it.attachment.data.length % 4)) return { reason: 'bad-job' };
+      const n = hasText ? bytesOf(it.text) : Buffer.from(it.attachment.data, 'base64').length;
+      if (n > LIMITS.writeBytes) return { reason: 'too-large' };
+    }
+  }
+  return { items: items.length };
+}
+function fileWords(w) {
+  const parts = filePartsOf(w.item.path, 'linux').parts;
+  if (w.item.op === 'list') { const place = [w.item.folder, ...parts].join(' › '); return { line: `Sleutel wants to list the folder ${place}.`, step: `List the folder ${place}` }; }
+  const name = parts[parts.length - 1], place = [w.item.folder, ...parts.slice(0, -1)].join(' › ');
+  if (w.item.op === 'read' && w.item.for === 'download') return { line: `Sleutel wants to send “${name}” (${sizeText(w.size)}) in ${place} to your browser.`, step: `Send “${name}” (${sizeText(w.size)}) in ${place} to your browser` };
+  if (w.item.op === 'read') return { line: `Sleutel wants to read “${name}” in ${place}.`, step: `Read “${name}” in ${place}` };
+  const out = { line: `Sleutel wants to write “${name}” (${sizeText(w.size)}) in ${place}.`, step: `Write “${name}” (${sizeText(w.size)}) in ${place}` + (w.replaces ? `, in place of the file there now (${sizeText(w.replaces)})` : '') };
+  if (w.replaces) out.note = `It replaces the file “${name}” that is there now (${sizeText(w.replaces)}).`;
+  return out;
+}
+const bytesOfCase = c => {
+  const rep = c.repeat ? Buffer.alloc(c.repeat.count, Buffer.from(c.repeat.hex, 'hex')) : Buffer.alloc(0);
+  return Buffer.concat([rep, Buffer.from(c.hex || '', 'hex'), Buffer.from(c.then || '', 'hex')]);
+};
+
+test('files-deny.json: every rule is well formed, says why in plain words, and covers the places the design names', () => {
+  const deny = read('files-deny.json');
+  assert.deepEqual(Object.keys(deny.fold.more).map(c => c.codePointAt(0)), [0x130, 0x131, 0x17f, 0x212a]);
+  const ids = new Set();
+  for (const r of deny.rules) {
+    assert.ok(!ids.has(r.id), 'one rule per id: ' + r.id); ids.add(r.id);
+    assert.ok(r.os.length && r.os.every(o => OSES.includes(o)), r.id);
+    assert.ok(['start', 'name', 'ext', 'place'].includes(r.kind), r.id);
+    assert.ok(r.kind === 'place' || ['any', 'last'].includes(r.parts), r.id);
+    const list = { start: r.starts, name: r.names, ext: r.exts, place: r.places }[r.kind];
+    assert.ok(Array.isArray(list) && list.length, r.id);
+    if (r.kind === 'ext') assert.ok(r.exts.every(e => /^\.[a-z0-9-]+$/.test(e)), r.id + ': endings are small letters after a dot');
+    if (r.kind === 'name') assert.ok(r.names.every(n => n === n.toLowerCase()), r.id + ': names are folded');
+    assert.ok(typeof r.by === 'string' && r.by, r.id);
+    assert.match(r.why, /^[A-Za-z].*\.$/, r.id); assert.doesNotMatch(r.why, /!/, r.id);
+    assert.ok(r.why.length <= 300, r.id + ': the words of a refusal fit the relay (300 characters)');
+  }
+  const exts = os => deny.rules.filter(r => r.kind === 'ext' && r.os.includes(os)).flatMap(r => r.exts);
+  for (const e of ['.exe', '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.msi', '.lnk', '.scr', '.com', '.pif', '.hta', '.cpl', '.reg']) assert.ok(exts('windows').includes(e), 'Windows: ' + e);
+  for (const e of ['.app', '.command', '.tool', '.terminal', '.workflow', '.pkg', '.dmg']) assert.ok(exts('macos').includes(e), 'macOS: ' + e);
+  assert.ok(exts('linux').includes('.desktop') && !exts('linux').includes('.sh'), 'Linux: .desktop, and a .sh is text');
+});
+
+test('every path, deny, folder, text, size, list, job and word case of files.json reads as the reference reading says', () => {
+  const v = read('vectors/files.json'), deny = read('files-deny.json');
+  assert.deepEqual(v.limits, LIMITS);
+  for (const c of v.paths) for (const os of c.os) assert.deepEqual(filePartsOf(c.path, os), c.out, `${os}: ${c.name}`);
+  for (const c of v.deny) assert.equal(denyOf(c.path, c.home, c.os, deny), c.out, `${c.os}: ${c.name}`);
+  for (const c of v.folders) assert.deepEqual(folderChoice(c), c.out, `${c.os}: ${c.name}`);
+  for (const c of v.text) {
+    const b = bytesOfCase(c), got = textOf(b, b.length), want = { ...c.out };
+    assert.deepEqual(got, want, c.name);
+  }
+  for (const [n, s] of v.sizes) assert.equal(sizeText(n), s, String(n));
+  for (const c of v.lists) {
+    if (c.make) {
+      const entries = [...Array(c.make.files)].map((_, i) => ({ name: 'f' + String(i).padStart(3, '0'), kind: 'file' })).concat([...Array(c.make.folders)].map((_, i) => ({ name: 'd' + i, kind: 'folder' })));
+      const { shown, more } = listOrder(entries);
+      assert.deepEqual({ count: shown.length, first: shown.slice(0, 3).map(e => e.name), last: shown[shown.length - 1].name, more }, c.out, c.name);
+    } else {
+      const { shown, more } = listOrder(c.entries);
+      assert.deepEqual({ order: shown.map(e => e.name), more }, c.out, c.name);
+    }
+  }
+  for (const c of v.jobs) {
+    const act = { ...c.act };
+    if (c.textBytes) act.text = 'a'.repeat(c.textBytes);
+    if (c.attachmentBytes) act.attachment = { name: 'big.bin', data: Buffer.alloc(c.attachmentBytes).toString('base64') };
+    assert.deepEqual(fileItemsOf(act), c.out, c.name);
+  }
+  for (const w of v.words) {
+    const want = { line: w.line, step: w.step };
+    if (w.note) want.note = w.note;
+    assert.deepEqual(fileWords(w), want, w.line);
+  }
+});
+
+test('files.json covers what P11 names: .. and absolute paths, symlinks out and in, a symlink at the last part of a write, pipes, junctions, dot folders, the home folder, the 20-file cap, cut reads', () => {
+  const v = read('vectors/files.json');
+  const reasonsOf = xs => new Set(xs.map(c => c.out.reason).filter(Boolean));
+  for (const r of ['not-in-folders', 'bad-path']) assert.ok(reasonsOf(v.paths).has(r), 'paths: ' + r);
+  assert.ok(v.paths.some(c => c.path.includes('..')) && v.paths.some(c => c.path.startsWith('/')));
+  for (const os of OSES) assert.ok(v.deny.some(c => c.os === os && c.out) && v.deny.some(c => c.os === os && !c.out), 'deny cases that meet a rule and that do not, on ' + os);
+  for (const id of read('files-deny.json').rules.map(r => r.id)) assert.ok(v.deny.some(c => c.out === id), 'a case of rule ' + id);
+  assert.ok(v.folders.some(c => c.out.warn) && v.folders.some(c => c.out.refuse === 'own') && v.folders.some(c => c.taken));
+  assert.ok(v.text.some(c => c.out.text && c.out.left > 0) && v.text.some(c => !c.out.text && c.out.left > 0), 'a cut text and a file too large to bring');
+  assert.ok(v.jobs.some(c => c.out.reason === 'too-many-files') && v.jobs.some(c => c.out.items === LIMITS.items));
+  const trees = v.trees;
+  for (const c of trees) {
+    assert.ok(c.os.length && c.os.every(o => OSES.includes(o)), c.name);
+    for (const e of c.tree) assert.equal(['file', 'dir', 'link', 'fifo', 'junction'].filter(k => k in e).length, 1, c.name + ': ' + e.path);
+    assert.ok(['list', 'read', 'write'].includes(c.item.op) && c.folders.some(f => f.name === c.item.folder) || c.out.reason === 'not-in-folders', c.name);
+    assert.ok(STATUSES_OF_RESULTS.includes(c.out.status), c.name);
+    if (c.out.reason) assert.ok(FILE_REASONS.includes(c.out.reason), c.name);
+    if (c.out.status !== 'done') assert.ok(c.out.reason, c.name + ': a refusal says why');
+  }
+  const has = (what, test) => assert.ok(trees.some(test), what);
+  has('a symlink that leads out', c => c.tree.some(e => e.link && e.link.includes('Secret')) && c.out.reason === 'not-in-folders');
+  has('a symlink that stays in', c => c.tree.some(e => e.link) && c.out.status === 'done' && c.item.op === 'read');
+  has('a write to a symlink', c => c.item.op === 'write' && c.tree.some(e => e.link && e.path === c.folders[0].path + '/' + c.item.path) && c.out.reason === 'not-a-file');
+  has('a named pipe', c => c.tree.some(e => e.fifo) && c.out.reason === 'not-a-file');
+  has('a junction out', c => c.os.includes('windows') && c.tree.some(e => e.junction) && c.out.reason === 'not-in-folders');
+  has('a dot folder', c => c.out.reason === 'never-written' && c.out.rule === 'dot');
+  has('a write that replaces a file without its executable bit', c => c.out.replaced === true && c.out.after.some(a => a.mode === '0644'));
+});
+const STATUSES_OF_RESULTS = ['done', 'denied', 'timeout', 'refused', 'failed', 'stopped'];
