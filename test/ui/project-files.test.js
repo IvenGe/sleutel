@@ -553,19 +553,57 @@ test('a file added while its project is deleted on this device is not added, and
   await ui.sl(() => { window.__sl.app.filterProject = null; window.__sl.renderAll(); });
 });
 
+// The same with files after the one on its way: they are not read, and the toast counts them with it. Seen failing before
+// (recheck-1 of the fix round, r-own.out R1, for the lock): the toast named only the file on its way.
+test('files added together while their project is deleted on this device say that the one on its way and those after it were not added', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-here-gone-more', name: 'Garden', instructions: '', kb: [] }); sl.saveProjects(); sl.app.filterProject = 'p-here-gone-more'; sl.renderAll(); });
+  await roundOk();
+  let letGo, id = null;
+  const held = new Promise(r => { letGo = r; });
+  await page.route(KB, async r => { if (r.request().method() !== 'PUT') return r.fallback(); id = r.request().url().split('/').pop(); await held; return r.fallback().catch(() => {}); });
+  try {
+    const adding = ui.sl(() => window.__sl.kbAdd(window.__sl.projects.find(p => p.id === 'p-here-gone-more'), ['plan', 'plants', 'invoice'].map(n => new File([`The ${n} of the garden.`], `${n}.txt`, { type: 'text/plain' }))));
+    await until(async () => id, 'the upload under way');
+    await page.locator('#chatList [aria-label="Options for Garden"]').click();
+    await page.locator('.menu button', { hasText: 'Delete project' }).click();
+    await toastIs(/^Project deleted/);
+    letGo(); await adding;
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); }
+  assert.equal(await toastText(), 'plan.txt and 2 more files were not added: the project Garden was deleted.');
+  assert.ok(!(await listedHere()).includes(id), 'no project lists it');
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+  await ui.sl(() => { window.__sl.app.filterProject = null; window.__sl.renderAll(); });
+});
+
 // Lock now (or the lock when idle) while a file is on its way: the projects leave the page at the lock (ui/lock.js), so
 // the file is not added, and the toast says that Sleutel was locked, not that the project was deleted; the project is
 // there again at the unlock. Seen failing before (check-person d-lock.out): 'chapter-1.txt was not added: the project was
-// deleted on another device.', while the project came back at the unlock. Last of the file: encryption stays on after it.
+// deleted on another device.', while the project came back at the unlock. Last of the file with the next test: encryption
+// stays on after them.
 const PASS = 'correct horse battery staple';
-test('a file added while Sleutel is locked is not added, says that Sleutel was locked, and its project stays', async () => {
+// Encryption on, as Security › Encryption turns it on (once: a test after the first finds it on), Lock now, and the unlock.
+async function encrypted() {
   await ui.sl(() => window.__sl.openSettingsTab('security'));
-  await page.locator('#lockRow button', { hasText: 'Encrypt with a passphrase' }).click();
-  await page.waitForSelector('#editor[open]');
-  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
-  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
-  await toastIs(/^Encryption is on$/);
+  if (!(await page.locator('#lockRow button', { hasText: 'Lock now' }).count())) {
+    await page.locator('#lockRow button', { hasText: 'Encrypt with a passphrase' }).click();
+    await page.waitForSelector('#editor[open]');
+    await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+    await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+    await toastIs(/^Encryption is on$/);
+  }
   await page.evaluate(() => document.getElementById('settings').close());
+}
+async function lockNow() {
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+  await page.waitForSelector('#unlock[open]');
+}
+async function unlock() {
+  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 30000 });
+}
+test('a file added while Sleutel is locked is not added, says that Sleutel was locked, and its project stays', async () => {
+  await encrypted();
   await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-lock', name: 'Thesis', instructions: '', kb: [] }); sl.saveProjects(); });
   await roundOk();
   // The files of the projects before go up sealed once encryption is on (features/kb.js kbKeep), maybe still now: only
@@ -581,17 +619,49 @@ test('a file added while Sleutel is locked is not added, says that Sleutel was l
   try {
     const adding = ui.sl(() => window.__sl.kbAdd(window.__sl.projects.find(p => p.id === 'p-lock'), [new File(['Chapter one of the thesis. '.repeat(50)], 'chapter-1.txt', { type: 'text/plain' })]));
     await until(async () => id, 'the upload under way');
-    await ui.sl(() => window.__sl.openSettingsTab('security'));
-    await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
-    await page.waitForSelector('#unlock[open]');
+    await lockNow();
     letGo(); await adding;
   } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); }
   assert.equal(await toastText(), 'chapter-1.txt was not added: Sleutel was locked while it was being added. Unlock Sleutel and add it again.');
-  await page.fill('#ulPass', PASS); await page.click('#ulGo');
-  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 30000 });
+  await unlock();
   assert.deepEqual(await ui.sl(() => { const p = window.__sl.projects.find(x => x.id === 'p-lock'); return p && p.kb.map(d => d.name); }), [], 'the project is there, without the file');
   await roundOk();
   await until(async () => !(await serverIds()).includes(id), 'the file not on the server');
+});
+
+// Files added together while Sleutel locks: the toast says how many were added before the lock, that the file on its way
+// and those after it were not (they are not read), and the words of a file left out before it. Seen failing before
+// (recheck-1 of the fix round, r-own.out R1): 'chapter-two.txt was not added: Sleutel was locked while it was being added.
+// Unlock Sleutel and add it again.', while chapter-three.txt was not added either and chapter-one.txt was.
+test('files added together while Sleutel locks say which were added, and that the one on its way and those after it were not', async () => {
+  await encrypted();
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-lock-more', name: 'Essay', instructions: '', kb: [] }); sl.saveProjects(); });
+  await roundOk();
+  // Only the upload of the second new file is held (the files of the projects before may still go up sealed).
+  const known = new Set(await listedHere());
+  const ids = [];
+  let letGo;
+  const held = new Promise(r => { letGo = r; });
+  await page.route(KB, async r => {
+    const rid = r.request().url().split('/').pop();
+    if (r.request().method() !== 'PUT' || known.has(rid)) return r.fallback();
+    if (!ids.includes(rid)) ids.push(rid);
+    if (ids.indexOf(rid) === 1) await held;
+    return r.fallback().catch(() => {});
+  });
+  try {
+    const text = n => `Chapter ${n} of the essay. `.repeat(40);
+    const adding = ui.sl(list => window.__sl.kbAdd(window.__sl.projects.find(p => p.id === 'p-lock-more'), list.map(f => new File([f.text], f.name, { type: 'text/plain' }))),
+      [{ name: 'chapter-one.txt', text: text('one') }, { name: 'empty.txt', text: '  ' }, { name: 'chapter-two.txt', text: text('two') }, { name: 'chapter-three.txt', text: text('three') }]);
+    await until(async () => ids.length > 1, 'the second upload under way');
+    await lockNow();
+    letGo(); await adding;
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); }
+  assert.equal(await toastText(), '1 file added to Essay. chapter-two.txt and 1 more file were not added: Sleutel was locked while they were being added. Unlock Sleutel and add them again. empty.txt: no text found in it.');
+  await unlock();
+  assert.deepEqual(await ui.sl(() => { const p = window.__sl.projects.find(x => x.id === 'p-lock-more'); return p && p.kb.map(d => d.name); }), ['chapter-one.txt'], 'the project lists the file added before the lock');
+  await roundOk();
+  await until(async () => !(await serverIds()).includes(ids[1]), 'the file on its way not on the server');
 });
 
 test('the page logged no errors', () => {

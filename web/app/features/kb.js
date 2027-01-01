@@ -402,7 +402,7 @@ export async function kbAdd(pr, files) {
   // The files not added, each in its own words: said together in the last toast, after the words of those added. Each
   // 'Reading …' takes the place of the toast before it, so words said in between would not be seen, nor heard.
   const left = [];
-  for (const f of files) {
+  for (const [i, f] of [...files].entries()) {
     toast(`Reading ${f.name}…`);
     let text = '';
     try { text = await fileText(f); } catch (e) { left.push(notReadWords(f, e)); continue; }
@@ -410,8 +410,9 @@ export async function kbAdd(pr, files) {
     if (noText(text, pdf)) { left.push(pdf ? `${f.name}: no text found in it (a scan without text cannot be searched).` : `${f.name}: no text found in it.`); continue; }
     // The project may have gone meanwhile: deleted (here, or on another device: a pull took it away), or put away with
     // the rest by a lock (Lock now, the lock when idle: ui/lock.js empties the projects until the unlock). Nothing is sent
-    // for it then, and the toast says which of the two it was, as it is when the project is found gone.
-    if (!projectById(pr.id)) { lost = { name: f.name, locked: SYNC.paused() }; break; }
+    // for it then, and the toast says which of the two it was, as it is when the project is found gone. The files after it
+    // are not read: the toast counts them with it (more).
+    if (!projectById(pr.id)) { lost = { name: f.name, more: files.length - 1 - i, locked: SYNC.paused() }; break; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, MOST_CHARS) };
     const no = await kbUpload(doc);
     if (no && SYNC.on()) { doc.unsynced = true; failedUp(doc.id, no.refused); }
@@ -421,18 +422,26 @@ export async function kbAdd(pr, files) {
     // found again by its id: one deleted while the file was read and sent, or put away by a lock, does not list it, so the
     // file goes again, here and from the server, and is not added.
     const now = projectById(pr.id);
-    if (!now) { kbForget(doc.id); lost = { name: f.name, locked: SYNC.paused() }; break; }
+    if (!now) { kbForget(doc.id); lost = { name: f.name, more: files.length - 1 - i, locked: SYNC.paused() }; break; }
     if (doc.unsynced) here.push({ name: f.name, why: no.why, later: no.later });
     (now.kb || (now.kb = [])).push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); saveProjects(); added++;
     if (text.length > MOST_CHARS) cut.push({ name: f.name, length: text.length });
   }
   renderAll();
-  if (lost) toast(lost.locked ? `${lost.name} was not added: Sleutel was locked while it was being added. Unlock Sleutel and add it again.`
-    : `${lost.name} was not added: the project ${pr.name} was deleted.`);
-  else if (added || left.length) {
-    const said = added ? cutWords((projectById(pr.id) || pr).name, added, here, cut) : '', rest = leftWords(left);
-    toast(said && rest ? `${/\.$/.test(said) ? said : said + '.'} ${rest}` : said || rest);
-  }
+  const said = added ? cutWords((projectById(pr.id) || pr).name, added, here, cut) : '', rest = leftWords(left);
+  if (lost) toast(lostWords(pr.name, lost, said, rest));
+  else if (added || left.length) toast(said && rest ? `${/\.$/.test(said) ? said : said + '.'} ${rest}` : said || rest);
+}
+// What adding files says when it stopped at a file whose project was gone (lost: that file, how many came after it, and
+// whether a lock put the project away): that file and the ones after it were not added, and why. A lock gives the project
+// back at the unlock, with the files added before it: their words come first, and the words of the files left out before
+// it (said: cutWords, rest: leftWords) after, so that the person knows which to add again. A deleted project lists none.
+function lostWords(project, lost, said, rest) {
+  const several = lost.more > 0;
+  const who = several ? `${lost.name} and ${lost.more === 1 ? '1 more file' : `${lost.more} more files`} were` : `${lost.name} was`;
+  if (!lost.locked) return `${who} not added: the project ${project} was deleted.`;
+  const words = `${who} not added: Sleutel was locked while ${several ? 'they were' : 'it was'} being added. Unlock Sleutel and add ${several ? 'them' : 'it'} again.`;
+  return [said && (/\.$/.test(said) ? said : said + '.'), words, rest].filter(Boolean).join(' ');
 }
 // The words of the files not added: of the first two in full, then how many more there were.
 const LEFT_SAID = 2;
