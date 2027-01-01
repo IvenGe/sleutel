@@ -33,17 +33,29 @@ class Core(val app: Context) {
     val notify = AndroidNotify(app)
     val runner = TermuxRunner(AndroidTermux(app), System::currentTimeMillis)
     val asker = PhoneAsker(app, questions, confirms)
+    /** The folders of Files: the trees the person chose with the system's folder picker, through DocumentsContract. */
+    val docs = PhoneDocs(app)
 
     /** The accessibility service's screen, hands and frame while it is on (SleutelAccessibility attaches it). */
     @Volatile var screen: PhoneScreen? = null
         private set
     private val seenApps = LinkedHashSet<String>()
 
-    val agent = Agent(store, runner, asker, notify, log, AndroidPhone(app), System::currentTimeMillis, screen = { screen }, own = app.packageName).also {
-        it.onForget = { DeviceKeys.delete() }
+    val agent = Agent(store, runner, asker, notify, log, AndroidPhone(app), System::currentTimeMillis, screen = { screen }, own = app.packageName, docs = docs).also {
+        // An ended pairing forgets the terms, so the folders' access goes with them.
+        it.onForget = { DeviceKeys.delete(); docs.held().forEach(docs::release) }
         // While a question or a confirmation of the app is open, the service sends nothing (§2.8).
         it.pending = { questions.pendingNow() || confirms.pendingNow() }
         it.start()
+        // The app keeps access only to the trees its terms name: a tree whose folder is gone (a confirmation left, terms
+        // another program changed) is given back.
+        prune(it)
+    }
+
+    /** Gives back the access to every tree that no folder of Files uses. */
+    fun prune(a: Agent = agent) {
+        val used = a.state().terms.settings.folders.map { it.uri }.toSet()
+        for (u in docs.held()) if (u !in used) docs.release(u)
     }
 
     fun attach(s: PhoneScreen) { screen = s }

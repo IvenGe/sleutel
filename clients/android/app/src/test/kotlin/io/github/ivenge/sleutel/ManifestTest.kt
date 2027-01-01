@@ -192,4 +192,34 @@ class ManifestTest {
         assertTrue("the other services that can tap", p.contains("CAPABILITY_CAN_PERFORM_GESTURES"))
         assertTrue(manifest.all("uses-permission").any { it.a("name") == "android.permission.QUERY_ADVANCED_PROTECTION_MODE" })
     }
+
+    // Files (DESIGN device-control P11, §6.5): folders are chosen only through the system's folder picker, with the access
+    // Android persists for the tree the person picked, and read, listed and written through DocumentsContract and
+    // ContentResolver only. The app asks for no storage permission and opens no file path, so it reaches nothing of the
+    // phone's storage but the trees the person gave it; a folder taken away, or a pairing ended, gives its access back.
+    @Test fun filesAreChosenThroughTheFolderPickerWithNoStoragePermission() {
+        val asked = manifest.all("uses-permission").map { it.a("name") }
+        for (p in listOf("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO", "ACCESS_MEDIA_LOCATION", "MANAGE_DOCUMENTS"))
+            assertFalse(p, "android.permission.$p" in asked)
+        assertFalse("no legacy storage either", manifest.all("application").single().a("requestLegacyExternalStorage") == "true")
+        val docs = source("PhoneDocs")
+        for (call in listOf("DocumentsContract.getTreeDocumentId", "DocumentsContract.buildDocumentUriUsingTree", "DocumentsContract.buildChildDocumentsUriUsingTree",
+            "DocumentsContract.createDocument", "DocumentsContract.renameDocument", "DocumentsContract.deleteDocument", ".openInputStream(", ".openOutputStream(",
+            "persistedUriPermissions", "Document.FLAG_VIRTUAL_DOCUMENT", "Document.MIME_TYPE_DIR", ": Docs"))
+            assertTrue(call, docs.contains(call))
+        for (no in listOf("java\\.io\\.File\\b", "\\bFile\\(", "Environment\\.", "getExternalStorage", "/storage/", "MediaStore", "\\.path\\b"))
+            assertFalse("no file path: $no", Regex(no).containsMatchIn(docs))
+        assertTrue("a write replaces the whole content", docs.contains("\"wt\""))
+        val main = source("MainActivity")
+        assertTrue(main.contains("Intent.ACTION_OPEN_DOCUMENT_TREE"))
+        assertTrue("the picked tree's access is kept, for reading and writing",
+            Regex("takePersistableUriPermission\\([^)]*FLAG_GRANT_READ_URI_PERMISSION[^)]*FLAG_GRANT_WRITE_URI_PERMISSION").containsMatchIn(main))
+        assertTrue("the home-folder warning comes before the app's confirmation", main.contains("Files.HOME_WARNING") && main.contains("addFolder(uri, true)"))
+        assertTrue("Files has its row between Tap and type and See the screen, as §1.9 orders the kinds",
+            main.indexOf("kind(this, Kind.INPUT") < main.indexOf("kind(this, Kind.FILES") && main.indexOf("kind(this, Kind.FILES") < main.indexOf("kind(this, Kind.SCREEN"))
+        val app = source("SleutelApp")
+        assertTrue("the agent gets the phone's documents", app.contains("docs = docs"))
+        assertTrue("access to a tree no folder of Files uses is given back", docs.contains("releasePersistableUriPermission") && app.contains("docs.release"))
+        assertTrue("an ended pairing gives every folder's access back", app.substringAfter("onForget = {").substringBefore("}").contains("release"))
+    }
 }

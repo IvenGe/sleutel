@@ -61,6 +61,15 @@ object Texts {
     const val TERMUX_NOT_SET_UP = "Uses Termux. Not set up: open Termux setup."
     const val INPUT_LINE = "By tapping and typing Sleutel can do what you can do with your fingers. It never types into a terminal unless Run commands allows that command too, and never into this app or the apps you blank below."
     const val SCREEN_LINE = "Screenshots go to the AI service of the chat."
+    // Files (§1.9): the line of the design, the folders chosen with Android's own folder picker.
+    const val FILES_LINE = "Only in the folders you choose. Sleutel never writes files that run on their own (start-up folders, settings files that start with a dot, SSH keys, Git hooks, programs)."
+    const val ADD_FOLDER = "+ Add folder"
+    const val NO_FOLDERS = "No folders yet: Files can do nothing here."
+    const val FOLDER_GONE = "Android no longer lets this app use this folder. Remove it and add it again."
+    const val NO_PICKER = "This phone has no folder picker, so no folder can be added here."
+    const val CONFIRM = "Confirm"
+    const val CANCEL = "Cancel"
+    fun removeFolder(name: String) = "Remove “${Show.oneLine(name)}”"
     const val INPUT_NEEDS_SCREEN = "Allow See the screen as well, or the AI cannot see where to tap."
     const val STANDING_NOTE = "For when nobody is at this phone. Then Sleutel can act here without asking you, and so can anyone who can use your Sleutel account, whoever runs your Sleutel server, and anyone who can change its code. What is on the screen, in a file or in a web page can steer the AI. Anthropic advises giving an AI a separate computer for this. Everything is still in the log, and the frame shows while the screen is used."
     const val ANY_COMMAND = "Any command means anything: Sleutel could also change these terms. At most 24 hours."
@@ -161,7 +170,7 @@ object Texts {
     /** Every text, for the test that none shouts and none says computer where a phone is meant. */
     fun all(): List<String> = listOf(State.Idle, State.NotConnected, State.Asking("a"), State.Running("a"), State.Acting("a"), State.Paused).flatMap { listOf(state(it, "h"), LockScreen.line(it, state(it, "h"))) } +
         listOf(SWIPED_AWAY, STOP_BUTTON, STOPPED, SERVICE_PURPOSE, RESUME_QUESTION, TERMS_TITLE, TERMS_INTRO, TERMS_WARNING, COMMANDS_LINE, TERMUX_NOT_SET_UP,
-            INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN_TITLE, PRIVATE_SCREEN, ADD_APP, NO_APPS_SEEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
+            INPUT_LINE, SCREEN_LINE, FILES_LINE, ADD_FOLDER, NO_FOLDERS, FOLDER_GONE, NO_PICKER, CONFIRM, CANCEL, removeFolder("Documents"), Files.HOME_WARNING, Files.OWN_WORDS, Files.ANSWER_FULL_WORDS, FileDisk.GONE_WORDS, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN_TITLE, PRIVATE_SCREEN, ADD_APP, NO_APPS_SEEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
             FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, NO_NOTIFICATIONS, BATTERY, ADVANCED_PROTECTION, SERVICE_DESCRIPTION, waiting("482913"),
             paired("h"), PAIR_CANCELLED, NOT_REACHED, NOT_SLEUTEL, ACCESS, CHALLENGE, RESTARTED, CHANGED_BY_OTHER, UNPAIRED, questionTime(60), chatTime(15),
             pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN,
