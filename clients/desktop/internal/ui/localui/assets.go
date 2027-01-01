@@ -125,7 +125,9 @@ function drawFolders(fs) {
     const li = document.createElement('li');
     const name = document.createElement('b'); name.textContent = f.name;
     const where = document.createElement('span'); where.className = 'path'; where.textContent = f.path;
-    const b = document.createElement('button'); b.textContent = 'Remove'; b.addEventListener('click', () => call('/api/folders/remove', { name: f.name }));
+    // Each Remove says which folder it takes away, for a screen reader and the keyboard, as the phone's screen does.
+    const b = document.createElement('button'); b.textContent = 'Remove'; b.setAttribute('aria-label', 'Remove “' + f.name + '”');
+    b.addEventListener('click', () => call('/api/folders/remove', { name: f.name }));
     li.append(name, where, b); ul.append(li);
   }
 }

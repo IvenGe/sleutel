@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +25,8 @@ import (
 )
 
 // disk is this computer's files as Files sees them now: the home folder, the client's own folders, and the hiding of
-// keys and tokens in text that is read when the terms say so.
+// keys and tokens in text that is read when the terms say so. The home folder and the client's own folders are taken by
+// their real paths too, as the chosen folders are kept (files.Disk.Resolved).
 func (a *Agent) disk(s terms.Settings) files.Disk {
 	p := a.Store.P
 	d := files.Disk{GOOS: files.GOOS(), Home: p.Home}
@@ -36,7 +38,7 @@ func (a *Agent) disk(s terms.Settings) files.Disk {
 	if s.HideSecrets {
 		d.Hide = redact.Hide
 	}
-	return d
+	return d.Resolved()
 }
 
 // decideFiles reads the terms for a files job now: Files, in its chat, with what the chat has read from elsewhere.
@@ -345,7 +347,8 @@ func (a *Agent) AddFolder(ctx context.Context, path string, home bool, src terms
 	}) {
 		return errors.New("This folder is chosen already.")
 	}
-	name, warn, refuse := files.Choose(real, a.Store.P.Home, a.disk(cur.Settings).Own, folderNames(cur.Settings.Folders), files.GOOS())
+	disk := a.disk(cur.Settings)
+	name, warn, refuse := files.Choose(real, disk.Home, disk.Own, folderNames(cur.Settings.Folders), files.GOOS())
 	if refuse != "" {
 		return errors.New(files.OwnWords)
 	}
@@ -376,9 +379,30 @@ func folderNames(fs []terms.Folder) []string {
 	return out
 }
 
-// realFolder is the real path of a folder the person named (~ for the home folder), or why it cannot be one.
+// realFolder is the real path of a folder the person named (~ for the home folder), or why it cannot be one. A folder is
+// taken as people paste one: in quotes (Explorer's Copy as path), or as a file address (a folder dropped from a file
+// manager into the field).
 func (a *Agent) realFolder(path string) (string, error) {
 	p := strings.TrimSpace(path)
+	if len(p) >= 2 && (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] {
+		p = strings.TrimSpace(p[1 : len(p)-1])
+	}
+	if strings.HasPrefix(strings.ToLower(p), "file://") {
+		u, err := url.Parse(p)
+		remote := err == nil && u.Host != "" && !strings.EqualFold(u.Host, "localhost")
+		switch {
+		case err != nil:
+			return "", errors.New("“" + OneLine(path) + "” is no folder Sleutel can use.")
+		case remote && files.GOOS() != "windows":
+			return "", errors.New("“" + OneLine(path) + "” is an address of another computer, not a folder of this computer.")
+		case remote:
+			p = `\\` + u.Host + filepath.FromSlash(u.Path) // file://server/share is \\server\share, a share Windows opens
+		case files.GOOS() == "windows":
+			p = strings.TrimPrefix(filepath.FromSlash(u.Path), `\`) // file:///C:/Users/… is C:\Users\…
+		default:
+			p = u.Path
+		}
+	}
 	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		p = filepath.Join(a.Store.P.Home, p[1:])
 	}
@@ -414,7 +438,8 @@ func (a *Agent) checkFolders(cur, next terms.File) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		name, warn, refuse := files.Choose(real, a.Store.P.Home, a.disk(next.Settings).Own, taken, files.GOOS())
+		disk := a.disk(next.Settings)
+		name, warn, refuse := files.Choose(real, disk.Home, disk.Own, taken, files.GOOS())
 		if refuse != "" {
 			return nil, errors.New(files.OwnWords)
 		}

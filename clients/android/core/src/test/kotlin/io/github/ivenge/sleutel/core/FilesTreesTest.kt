@@ -34,6 +34,7 @@ class FilesTreesTest {
             // What the question is asked about says no less than what the item then does.
             if (out.str("status") == "refused" && (look != null || checked.reason != out.str("reason"))) bad += "$name: the check before the question gave $look ${checked.reason}"
             (out["rule"] as String?)?.let { id -> if (r.words != Files.rules.first { it.id == id }.why) bad += "$name: words ${r.words}" }
+            (out["words"] as String?)?.let { if (r.words != it) bad += "$name: words ${r.words}, want $it" }
             (out["text"] as String?)?.let { if (r.text != it) bad += "$name: text ${r.text}" }
             (out["entries"] as List<List<String>>?)?.let { want ->
                 if (r.entries?.map { listOf(it.name, it.kind) } != want || r.more?.toLong() != out.long("more") || r.skipped?.toLong() != out.long("skipped")) bad += "$name: entries ${r.entries} ${r.more} ${r.skipped}"

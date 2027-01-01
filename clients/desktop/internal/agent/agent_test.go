@@ -170,7 +170,11 @@ type world struct {
 }
 
 func newWorld(t *testing.T, setup func(*terms.File)) *world {
-	home := t.TempDir()
+	return newWorldIn(t, t.TempDir(), setup)
+}
+
+// newWorldIn is a world whose home folder is home (one reached through a link, for the tests of Files).
+func newWorldIn(t *testing.T, home string, setup func(*terms.File)) *world {
 	p := store.PathsFor(home, map[string]string{})
 	kr := store.FileKeyring(p.Config)
 	st := store.Open(p, kr)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"sleutel/client/internal/protocol"
 	"sleutel/client/internal/terms"
 )
 
@@ -45,10 +46,13 @@ type treeCase struct {
 	OS      []string        `json:"os"`
 	Tree    []treeEntry     `json:"tree"`
 	Folders []terms.Folder  `json:"folders"`
+	Home    string          `json:"home"`
+	Own     []string        `json:"own"`
 	Item    json.RawMessage `json:"item"`
 	Out     struct {
 		Status   string      `json:"status"`
 		Reason   string      `json:"reason"`
+		Words    string      `json:"words"`
 		Rule     string      `json:"rule"`
 		Text     *string     `json:"text"`
 		Entries  [][2]string `json:"entries"`
@@ -104,7 +108,18 @@ func TestTheTreesOfTheVectors(t *testing.T) {
 			if reason != "" {
 				t.Fatalf("the item does not read: %s", reason)
 			}
+			// The home folder and the client's own folders are taken by their real paths too, as the agent takes them.
 			d := Disk{GOOS: goos, Home: filepath.Join(root, "home-of-nobody"), Own: []string{filepath.Join(root, "own")}}
+			if c.Home != "" {
+				d.Home = filepath.Join(root, filepath.FromSlash(c.Home))
+			}
+			if c.Own != nil {
+				d.Own = nil
+				for _, o := range c.Own {
+					d.Own = append(d.Own, filepath.Join(root, filepath.FromSlash(o)))
+				}
+			}
+			d = d.Resolved()
 			_, checked, ok := d.Check(folders, items[0])
 			r := d.Do(folders, items[0])
 			if r.Status != c.Out.Status || r.Reason != c.Out.Reason {
@@ -114,8 +129,11 @@ func TestTheTreesOfTheVectors(t *testing.T) {
 			if c.Out.Status == "refused" && (ok || checked.Reason != c.Out.Reason) {
 				t.Errorf("the check before the question gave %v %q", ok, checked.Reason)
 			}
-			if c.Out.Rule != "" && r.Words != Deny(filepath.Join(root, "Docs", ".git", "x"), d.Home, goos).Why {
-				t.Errorf("words %q", r.Words)
+			if i := slices.IndexFunc(rules, func(x protocol.DenyRule) bool { return x.ID == c.Out.Rule }); c.Out.Rule != "" && (i < 0 || r.Words != rules[i].Why) {
+				t.Errorf("words %q, want the why of %s", r.Words, c.Out.Rule)
+			}
+			if c.Out.Words != "" && r.Words != c.Out.Words {
+				t.Errorf("words %q, want %q", r.Words, c.Out.Words)
 			}
 			if c.Out.Text != nil && (r.Text == nil || *r.Text != *c.Out.Text) {
 				t.Errorf("text %v", r.Text)

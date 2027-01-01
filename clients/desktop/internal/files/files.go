@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"sleutel/client/internal/protocol"
@@ -52,6 +53,18 @@ const HomeWarning = "This is your whole home folder. Sleutel could then read eve
 
 // OwnWords say why a folder that holds the client's own files is refused.
 const OwnWords = "This folder holds the Sleutel client's own files (its terms, its keys and its log), so Sleutel may not use it. Choose another folder."
+
+// Out is the folder inside a chosen one where the AI puts the files the person should get (the page lists them under
+// the reply and downloads them through the relay).
+const Out = "Sleutel out"
+
+// DownloadWords say why a read for the person's browser is refused: only what the AI put in Sleutel out, and a file that
+// is no text (whose bytes a plain read brings too), go there this way; a text file elsewhere is for the AI to read,
+// with what looks like a key or a token hidden.
+const DownloadWords = "Sleutel sends to your browser only the files in “Sleutel out” and files that are not text."
+
+// ReadOnlyWords say why a file that is read-only on this computer is not replaced: the person made it so.
+const ReadOnlyWords = "This file is read-only on this computer, so Sleutel does not replace it."
 
 var (
 	rules    = protocol.FilesDeny().Rules
@@ -136,15 +149,27 @@ func Deny(real, home, goos string) *protocol.DenyRule {
 
 // DenyParts is Deny of a real path and a home folder in parts.
 func DenyParts(real, home []string, goos string) *protocol.DenyRule {
+	return DenyOn(real, home, goos, "")
+}
+
+// DenyOn is DenyParts of a file on a disk of another OS's kind, as the client can tell it (disk: windows for NTFS, FAT,
+// exFAT or a share seen from Linux or macOS, macos for HFS+ seen from Linux; "" for this computer's own kind): that OS
+// runs what is on it when it starts or opens it, so the rules of its endings hold there too (files-deny.json, os), and
+// on a disk of Windows a name is read as Windows reads it. A rule of another kind holds where its os says.
+func DenyOn(real, home []string, goos, disk string) *protocol.DenyRule {
 	if len(real) == 0 {
 		return nil
 	}
+	as := goos
+	if disk == "windows" {
+		as = "windows"
+	}
 	parts, homes := make([]string, len(real)), make([]string, len(home))
 	for i, x := range real {
-		parts[i] = Fold(x, goos)
+		parts[i] = Fold(x, as)
 	}
 	for i, x := range home {
-		homes[i] = Fold(x, goos)
+		homes[i] = Fold(x, as)
 	}
 	last := parts[len(parts)-1]
 	starts := func(list, pre []string) bool { return len(pre) <= len(list) && slices.Equal(list[:len(pre)], pre) }
@@ -157,7 +182,7 @@ func DenyParts(real, home []string, goos string) *protocol.DenyRule {
 	}
 	for i := range rules {
 		r := &rules[i]
-		if !slices.Contains(r.OS, goos) {
+		if !slices.Contains(r.OS, goos) && (r.Kind != "ext" || disk == "" || !slices.Contains(r.OS, disk)) {
 			continue
 		}
 		of := parts
@@ -250,11 +275,20 @@ func Choose(path, home string, own, taken []string, goos string) (name, warn, re
 }
 
 // Text says what of a file comes as text: read is its first bytes (at most ReadBytes), size its whole size. It is text
-// when read is UTF-8 without a null byte, a letter that the cut at 2 MB splits left for the next read; n is how many
-// bytes of read are the text. left counts the bytes not brought: of a text what follows it, of a file that is no text
-// all of it when it is larger than ReadBytes (its bytes are then not brought at all), else nothing.
+// when read is UTF-8 without a null byte, a letter that the cut at 2 MB splits left for the next read, or UTF-16 that
+// starts with its byte-order mark (what Windows PowerShell 5.1 and Notepad's Unicode write) without a null letter or a
+// half of a pair, a unit or a pair that the cut splits left likewise; n is how many bytes of read are the text (with a
+// byte-order mark: TextString gives the text itself). left counts the bytes not brought: of a text what follows it, of
+// a file that is no text all of it when it is larger than ReadBytes (its bytes are then not brought at all), else
+// nothing.
 func Text(read []byte, size int64) (isText bool, n int, left int64) {
 	cut := size > int64(len(read))
+	if len(read) >= 2 && (read[0] == 0xff && read[1] == 0xfe || read[0] == 0xfe && read[1] == 0xff) {
+		if n, ok := utf16Text(read, read[0] == 0xfe, cut); ok {
+			return true, n, size - int64(n)
+		}
+		return false, 0, noText(size)
+	}
 	if slices.Contains(read, 0) {
 		return false, 0, noText(size)
 	}
@@ -273,6 +307,63 @@ func Text(read []byte, size int64) (isText bool, n int, left int64) {
 		return false, 0, noText(size)
 	}
 	return true, n, size - int64(n)
+}
+
+// utf16Text says how many bytes of read, from its byte-order mark on, are whole UTF-16 (be: big-endian): none when a
+// letter is null or half of a pair has no other half, but for a unit or a pair that the cut of the file splits.
+func utf16Text(read []byte, be, cut bool) (int, bool) {
+	n := len(read)
+	if n%2 == 1 {
+		if !cut {
+			return 0, false
+		}
+		n--
+	}
+	unit := func(i int) uint16 {
+		if be {
+			return uint16(read[i])<<8 | uint16(read[i+1])
+		}
+		return uint16(read[i+1])<<8 | uint16(read[i])
+	}
+	for i := 2; i < n; i += 2 {
+		switch u := unit(i); {
+		case u == 0, u >= 0xdc00 && u < 0xe000:
+			return 0, false
+		case u >= 0xd800 && u < 0xdc00:
+			if i+2 >= n {
+				if cut {
+					return i, true
+				}
+				return 0, false
+			}
+			if v := unit(i + 2); v < 0xdc00 || v >= 0xe000 {
+				return 0, false
+			}
+			i += 2
+		}
+	}
+	return n, true
+}
+
+// TextString is the text of the first n bytes of read that Text found to be text, as UTF-8: UTF-16 decoded, and without
+// the byte-order mark, which is no letter of the text.
+func TextString(read []byte, n int) string {
+	b := read[:n]
+	switch {
+	case len(b) >= 2 && (b[0] == 0xff && b[1] == 0xfe || b[0] == 0xfe && b[1] == 0xff):
+		u := make([]uint16, 0, len(b)/2)
+		for i := 2; i+1 < len(b); i += 2 {
+			if b[0] == 0xfe {
+				u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
+			} else {
+				u = append(u, uint16(b[i+1])<<8|uint16(b[i]))
+			}
+		}
+		return string(utf16.Decode(u))
+	case len(b) >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf:
+		return string(b[3:])
+	}
+	return string(b)
 }
 
 func noText(size int64) int64 {

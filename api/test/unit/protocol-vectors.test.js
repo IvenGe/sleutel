@@ -716,12 +716,15 @@ function foldName(x, deny, os) {
 // The words of a rule are folded as names are, but are no names of a disk: nothing is cut from their end.
 const foldWord = (x, deny) => foldName(x, deny, 'linux');
 const osParts = (p, os) => p.split(os === 'windows' ? '\\' : '/').filter(Boolean);
-// The rule of files-deny.json that a write of a file at this real path meets, or null.
-function denyOf(real, home, os, deny) {
-  const f = x => foldName(x, deny, os), w = x => foldWord(x, deny), parts = osParts(real, os).map(f), homeParts = osParts(home, os).map(f), last = parts[parts.length - 1];
+// The rule of files-deny.json that a write of a file at this real path meets, or null; disk: the OS whose kind of disk
+// the file is on, where the client can tell it is another's (its rules of endings hold there too, its names read as it
+// reads them).
+function denyOf(real, home, os, deny, disk) {
+  const as = disk === 'windows' ? 'windows' : os;
+  const f = x => foldName(x, deny, as), w = x => foldWord(x, deny), parts = osParts(real, os).map(f), homeParts = osParts(home, os).map(f), last = parts[parts.length - 1];
   const starts = (list, pre) => pre.every((x, i) => list[i] === x);
   for (const r of deny.rules) {
-    if (!r.os.includes(os)) continue;
+    if (!r.os.includes(os) && !(r.kind === 'ext' && disk && r.os.includes(disk))) continue;
     const of = r.parts === 'last' ? [last] : parts;
     if (r.kind === 'start' && of.some(x => r.starts.some(s => x.startsWith(w(s))))) return r.id;
     if (r.kind === 'name' && of.some(x => r.names.some(n => x === w(n)))) return r.id;
@@ -749,13 +752,30 @@ function folderChoice(c) {
 }
 const LIMITS = { listEntries: 500, readBytes: 2097152, writeBytes: 2097152, items: 20, partBytes: 255, pathBytes: 4096, answerBytes: 16777216 };
 // What of a file is brought: as text when its first 2 MB are UTF-8 without a null byte (a letter the cut splits is left
-// whole), else as bytes when it has at most 2 MB, else nothing; left counts the bytes not brought.
+// whole), or UTF-16 with its byte-order mark without a null letter or half a pair (a pair the cut splits is left whole),
+// else as bytes when it has at most 2 MB, else nothing; left counts the bytes not brought, as the text as it comes.
 function textOf(bytes, size) {
   const read = bytes.subarray(0, Math.min(size, LIMITS.readBytes)), cut = size > LIMITS.readBytes;
+  if (read.length >= 2 && ((read[0] === 0xff && read[1] === 0xfe) || (read[0] === 0xfe && read[1] === 0xff))) {
+    const be = read[0] === 0xfe, unit = i => (be ? (read[i] << 8) | read[i + 1] : (read[i + 1] << 8) | read[i]);
+    let n = read.length;
+    if (n % 2) { if (!cut) return { text: false, left: 0 }; n--; }
+    for (let i = 2; i < n; i += 2) {
+      const u = unit(i);
+      if (u === 0 || (u >= 0xdc00 && u < 0xe000)) return { text: false, left: cut ? size : 0 };
+      if (u >= 0xd800 && u < 0xdc00) {
+        if (i + 2 >= n) { if (cut) { n = i; break; } return { text: false, left: 0 }; }
+        const v = unit(i + 2);
+        if (v < 0xdc00 || v >= 0xe000) return { text: false, left: cut ? size : 0 };
+        i += 2;
+      }
+    }
+    return { text: true, textBytes: n, left: size - n, as: new TextDecoder(be ? 'utf-16be' : 'utf-16le').decode(read.subarray(2, n)) };
+  }
   if (read.includes(0)) return { text: false, left: cut ? size : 0 };
   let s;
   try { s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read, { stream: cut }); } catch { return { text: false, left: cut ? size : 0 }; }
-  return { text: true, textBytes: bytesOf(s), left: size - bytesOf(s) };
+  return { text: true, textBytes: bytesOf(s), left: size - bytesOf(s), as: s.replace(/^\ufeff/, '') };
 }
 function sizeText(n) {
   if (n < 1000) return n + (n === 1 ? ' byte' : ' bytes');
@@ -802,8 +822,8 @@ function fileWords(w) {
   return out;
 }
 const bytesOfCase = c => {
-  const rep = c.repeat ? Buffer.alloc(c.repeat.count, Buffer.from(c.repeat.hex, 'hex')) : Buffer.alloc(0);
-  return Buffer.concat([rep, Buffer.from(c.hex || '', 'hex'), Buffer.from(c.then || '', 'hex')]);
+  const unit = c.repeat ? Buffer.from(c.repeat.hex, 'hex') : null, rep = unit ? Buffer.alloc(c.repeat.count * unit.length, unit) : Buffer.alloc(0);   // count times the unit, as Go and Kotlin repeat it
+  return Buffer.concat([Buffer.from(c.first || '', 'hex'), rep, Buffer.from(c.hex || '', 'hex'), Buffer.from(c.then || '', 'hex')]);
 };
 
 test('files-deny.json: every rule is well formed, says why in plain words, and covers the places the design names', () => {
@@ -833,11 +853,12 @@ test('every path, deny, folder, text, size, list, job and word case of files.jso
   const v = read('vectors/files.json'), deny = read('files-deny.json');
   assert.deepEqual(v.limits, LIMITS);
   for (const c of v.paths) for (const os of c.os) assert.deepEqual(filePartsOf(c.path, os), c.out, `${os}: ${c.name}`);
-  for (const c of v.deny) assert.equal(denyOf(c.path, c.home, c.os, deny), c.out, `${c.os}: ${c.name}`);
+  for (const c of v.deny) assert.equal(denyOf(c.path, c.home, c.os, deny, c.disk), c.out, `${c.os}${c.disk ? ` (a disk of ${c.disk})` : ''}: ${c.name}`);
   for (const c of v.folders) assert.deepEqual(folderChoice(c), c.out, `${c.os}: ${c.name}`);
   for (const c of v.text) {
-    const b = bytesOfCase(c), got = textOf(b, b.length), want = { ...c.out };
+    const b = bytesOfCase(c), { as, ...got } = textOf(b, b.length), { as: wantAs, ...want } = c.out;
     assert.deepEqual(got, want, c.name);
+    if (wantAs !== undefined) assert.equal(as, wantAs, c.name + ': the text as it comes');
   }
   for (const [n, s] of v.sizes) assert.equal(sizeText(n), s, String(n));
   for (const c of v.lists) {

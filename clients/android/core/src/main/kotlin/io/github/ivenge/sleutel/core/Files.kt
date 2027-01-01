@@ -75,6 +75,10 @@ object Files {
     const val HOME_WARNING = "This is your whole home folder. Sleutel could then read everything in it. Choose a folder inside it instead, or confirm."
     const val OWN_WORDS = "This folder holds the Sleutel client's own files (its terms, its keys and its log), so Sleutel may not use it. Choose another folder."
     const val ANSWER_FULL_WORDS = "Together the files of this job come to more than 16 MB. Read this one in a job of its own."
+    /** The folder inside a chosen one where the AI puts the files the person should get. */
+    const val OUT = "Sleutel out"
+    /** Why a read for the person's browser is refused: only what is in Sleutel out, and a file that is no text, go there. */
+    const val DOWNLOAD_WORDS = "Sleutel sends to your browser only the files in “Sleutel out” and files that are not text."
 
     private val deny: Map<String, Any?> by lazy { Json.parse(Shared.text("files-deny.json")) as Map<String, Any?> }
 
@@ -154,18 +158,24 @@ object Files {
     fun splitOS(p: String, os: String): List<String> =
         if (os == "windows") p.replace('/', '\\').split('\\').filter { it.isNotEmpty() } else p.split('/').filter { it.isNotEmpty() }
 
-    /** The rule of files-deny.json that a write of a file at this real path meets on an OS, or null; home is the person's home folder. */
-    fun deny(real: String, home: String, os: String): DenyRule? = denyParts(splitOS(real, os), splitOS(home, os), os)
+    /**
+     * The rule of files-deny.json that a write of a file at this real path meets on an OS, or null; home is the person's
+     * home folder, disk the OS whose kind of disk the file is on where a client can tell it is another's (a phone cannot:
+     * its documents come through their provider), whose rules of endings hold there too and whose names are read as it
+     * reads them. The rules of names and starts hold on every OS (files-deny.json, os).
+     */
+    fun deny(real: String, home: String, os: String, disk: String? = null): DenyRule? = denyParts(splitOS(real, os), splitOS(home, os), os, disk)
 
-    fun denyParts(real: List<String>, home: List<String>, os: String): DenyRule? {
+    fun denyParts(real: List<String>, home: List<String>, os: String, disk: String? = null): DenyRule? {
         if (real.isEmpty()) return null
-        val parts = real.map { fold(it, os) }
-        val homes = home.map { fold(it, os) }
+        val asOS = if (disk == "windows") "windows" else os
+        val parts = real.map { fold(it, asOS) }
+        val homes = home.map { fold(it, asOS) }
         val last = parts.last()
         fun starts(list: List<String>, pre: List<String>) = pre.size <= list.size && list.subList(0, pre.size) == pre
         fun split(s: String) = s.split('/').map(::foldWord)
         for (r in rules) {
-            if (os !in r.os) continue
+            if (os !in r.os && !(r.kind == "ext" && disk != null && disk in r.os)) continue
             val of = if (r.parts == "last") listOf(last) else parts
             val meets = when (r.kind) {
                 "start" -> of.any { x -> r.starts.any { x.startsWith(foldWord(it)) } }
@@ -264,6 +274,26 @@ object Files {
     fun text(read: ByteArray, size: Long): TextOf {
         val cut = size > read.size
         fun noText() = TextOf(false, 0, if (size > READ_BYTES) size else 0)
+        if (utf16(read)) {
+            // UTF-16 with its byte-order mark (what Windows PowerShell 5.1 and Notepad's Unicode write): text without a null
+            // letter or half of a pair, a unit or a pair that the cut splits left for the next read.
+            val be = read[0] == 0xfe.toByte()
+            fun unit(i: Int) = if (be) ((read[i].toInt() and 0xff) shl 8) or (read[i + 1].toInt() and 0xff) else ((read[i + 1].toInt() and 0xff) shl 8) or (read[i].toInt() and 0xff)
+            var n = read.size
+            if (n % 2 == 1) { if (!cut) return noText(); n-- }
+            var i = 2
+            while (i < n) {
+                val u = unit(i)
+                if (u == 0 || u in 0xdc00..0xdfff) return noText()
+                if (u in 0xd800..0xdbff) {
+                    if (i + 2 >= n) { if (cut) { n = i; break }; return noText() }
+                    if (unit(i + 2) !in 0xdc00..0xdfff) return noText()
+                    i += 2
+                }
+                i += 2
+            }
+            return TextOf(true, n, size - n)
+        }
         if (read.any { it == 0.toByte() }) return noText()
         if (!utf8(read)) {
             if (!cut) return noText()
@@ -273,6 +303,15 @@ object Files {
             return noText()
         }
         return TextOf(true, read.size, size - read.size)
+    }
+
+    private fun utf16(b: ByteArray) = b.size >= 2 && ((b[0] == 0xff.toByte() && b[1] == 0xfe.toByte()) || (b[0] == 0xfe.toByte() && b[1] == 0xff.toByte()))
+
+    /** The text of the first n bytes of read that text() found to be text: UTF-16 decoded, and without a byte-order mark, which is no letter of it. */
+    fun textString(read: ByteArray, n: Int): String = when {
+        utf16(read) -> String(read, 2, n - 2, if (read[0] == 0xfe.toByte()) Charsets.UTF_16BE else Charsets.UTF_16LE)
+        n >= 3 && read[0] == 0xef.toByte() && read[1] == 0xbb.toByte() && read[2] == 0xbf.toByte() -> String(read, 3, n - 3, Charsets.UTF_8)
+        else -> String(read, 0, n, Charsets.UTF_8)
     }
 
     /** A size as the question and the page write it: 1 byte, 999 bytes, 12 KB, 2.1 MB (1000 bytes to a KB). */

@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"io/fs"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 
 	"sleutel/client/internal/proto"
@@ -16,13 +18,60 @@ import (
 )
 
 // A Disk is this computer's files as Files sees them: its OS (linux, macos, windows), the person's home folder, the
-// client's own folders (its terms, keys, log: never read, listed or written), and how text that is read hides what
-// looks like a private key or a token (nil: nothing is hidden).
+// client's own folders (its terms, keys, log: never read, listed or written), how text that is read hides what looks
+// like a private key or a token (nil: nothing is hidden), and which OS's kind of disk a folder is on when it is not this
+// computer's own (OSOf; nil asks the system, DiskOS).
 type Disk struct {
 	GOOS string
 	Home string
 	Own  []string
 	Hide func(string) (string, int)
+	OSOf func(real string) string
+}
+
+// Resolved is the Disk with its home folder by its real path, and its own folders by the paths they are named by and by
+// their real paths, as a chosen folder is kept by its real path: a home folder reached through a link (Fedora
+// Silverblue's /home, a HOME on a linked disk) or ~/.config and ~/.local kept in a dotfiles folder would otherwise let
+// the real home folder be chosen without the warning, named after the account, and the client's own files be read and
+// written through it. An own folder that is not there yet is resolved by the folders above it that are.
+func (d Disk) Resolved() Disk {
+	out := d
+	out.Home = near(d.Home)
+	out.Own = nil
+	for _, o := range d.Own {
+		out.Own = append(out.Own, o)
+		if r := near(o); r != o {
+			out.Own = append(out.Own, r)
+		}
+	}
+	return out
+}
+
+// near is the real path of p, or of the nearest folder above it that is there with the rest of p after it.
+func near(p string) string {
+	if p == "" {
+		return p
+	}
+	if r, err := RealFolder(p); err == nil {
+		return r
+	}
+	dir, base := filepath.Dir(p), filepath.Base(p)
+	if dir == p || base == p {
+		return p
+	}
+	return filepath.Join(near(dir), base)
+}
+
+// diskOS is which OS's kind of disk a folder of this computer is on, when it is not this computer's own.
+func (d Disk) diskOS(real []string) string {
+	p := strings.Join(real, string(filepath.Separator))
+	if d.GOOS != "windows" {
+		p = "/" + p
+	}
+	if d.OSOf != nil {
+		return d.OSOf(p)
+	}
+	return DiskOS(p)
 }
 
 // GOOS is this computer's OS as the protocol names it.
@@ -108,18 +157,39 @@ func (d Disk) own(real string) bool {
 }
 
 // Check sees what an item would do, before the question: whether its path may be taken at all (the folder, the path,
-// a write's deny rules), and what the question names of it. It changes nothing on the disk.
+// a write's deny rules, what a download may bring), and what the question names of it. It changes nothing on the disk.
 func (d Disk) Check(folders []terms.Folder, it Item) (Look, proto.FileResult, bool) {
 	r := proto.FileResult{Op: it.Op, Folder: it.Folder, Path: it.Path}
 	f, parts, fail := d.locate(folders, it)
 	if fail == nil {
 		var look Look
 		look, fail = d.look(f, parts, it)
+		if fail == nil && it.For == "download" {
+			// A download is refused before the question when it could only be refused after it.
+			data, size, _, real, failed := d.read(f, parts)
+			if fail = failed; fail == nil {
+				fail = d.downloadable(f, real, data, size)
+			}
+		}
 		if fail == nil {
 			return look, r, true
 		}
 	}
 	return Look{}, fail.into(r), false
+}
+
+// downloadable says whether a read for the person's browser may bring this file (its real path, its first bytes, its
+// size): it lies in Sleutel out of the chosen folder by its real path, or it is no text. A text file elsewhere never
+// goes this way, with nothing of it hidden, whoever asks for it.
+func (d Disk) downloadable(f terms.Folder, real []string, data []byte, size int64) *failure {
+	root := SplitOS(f.Path, d.GOOS)
+	if len(real) > len(root)+1 && (real[len(root)] == Out || caseless(d.GOOS) && strings.EqualFold(real[len(root)], Out)) {
+		return nil
+	}
+	if isText, _, _ := Text(data, size); !isText {
+		return nil
+	}
+	return &failure{status: "refused", reason: NotInFolders, words: DownloadWords}
 }
 
 // Do does one item in the chosen folders and says what it came to. The path is read again from the start: what the
@@ -143,7 +213,10 @@ func (d Disk) Do(folders []terms.Folder, it Item) proto.FileResult {
 		}
 		r.Entries, r.More, r.Skipped = &out, &more, &skipped
 	case "read":
-		data, size, modified, fail := d.read(f, parts)
+		data, size, modified, real, fail := d.read(f, parts)
+		if fail == nil && it.For == "download" {
+			fail = d.downloadable(f, real, data, size)
+		}
 		if fail != nil {
 			return fail.into(r)
 		}
@@ -174,7 +247,7 @@ func (d Disk) bring(r *proto.FileResult, data []byte, size int64, download bool)
 		s := base64.StdEncoding.EncodeToString(data)
 		r.Data, r.Binary = &s, !isText
 	case isText:
-		text := string(data[:n])
+		text := TextString(data, n)
 		if d.Hide != nil {
 			text, r.Hidden = d.Hide(text)
 		}
@@ -194,9 +267,10 @@ func (f *failure) into(r proto.FileResult) proto.FileResult {
 	return r
 }
 
-// deny checks a write of a file at a real path in parts: the deny list, the client's own files.
-func (d Disk) deny(real []string) *failure {
-	if rule := DenyParts(real, SplitOS(d.Home, d.GOOS), d.GOOS); rule != nil {
+// deny checks a write of a file at a real path in parts against the deny list, on the kind of disk of the folder of it
+// that is there (have).
+func (d Disk) deny(real, have []string) *failure {
+	if rule := DenyOn(real, SplitOS(d.Home, d.GOOS), d.GOOS, d.diskOS(have)); rule != nil {
 		return &failure{status: "refused", reason: NeverWritten, words: rule.Why}
 	}
 	return nil

@@ -1,5 +1,5 @@
 {
- "about": "Files of DESIGN device-control (P11; PROTOCOL.md, Files): how a device reads the path of a files job (paths: the parts of it, or why it is refused), where it never writes (deny: the rule of clients/protocol/files-deny.json that meets the real path of a file a write would make, with the home folder, or null), how it names a chosen folder and when it warns or refuses one (folders), which files it brings as text and how much of them (text: the bytes in hex, or count times the bytes of repeat and then then), how it writes a size (sizes), how it lists a folder (lists), what a job may hold (jobs), what a job does in a small made-up tree that the test builds (trees), and the words of its question (words). Read by the Go client, the Kotlin client and the API's tests alike; every os is one of linux, macos, windows and android.",
+ "about": "Files of DESIGN device-control (P11; PROTOCOL.md, Files): how a device reads the path of a files job (paths: the parts of it, or why it is refused), where it never writes (deny: the rule of clients/protocol/files-deny.json that meets the real path of a file a write would make, with the home folder and, where a case names it, the OS whose kind of disk the file is on, or null), how it names a chosen folder and when it warns or refuses one (folders), which files it brings as text and how much of them (text: the bytes in hex, or first, then count times the bytes of repeat and then then; as: the text itself where a case gives it, a byte-order mark left out and UTF-16 read), how it writes a size (sizes), how it lists a folder (lists), what a job may hold (jobs), what a job does in a small made-up tree that the test builds (trees; home and own: the home folder and the client's own folders in the tree, where a case gives them), and the words of its question (words). Read by the Go client, the Kotlin client and the API's tests alike; every os is one of linux, macos, windows and android.",
  "limits": {
   "listEntries": 500,
   "readBytes": 2097152,
@@ -751,25 +751,142 @@
    "out": "python-customize"
   },
   {
-   "name": "a Windows name on Linux is a name",
+   "name": "a Windows name on Linux is refused too: a disk of Windows is often written from Linux",
    "os": "linux",
    "home": "/home/someone",
    "path": "/home/someone/Documents/AppData/notes.txt",
-   "out": null
+   "out": "windows-startup"
   },
   {
-   "name": "a macOS name on Linux is a name",
+   "name": "a macOS name on Linux is refused too: a disk of a Mac is written from Linux as well",
    "os": "linux",
    "home": "/home/someone",
    "path": "/home/someone/Documents/LaunchAgents/notes.txt",
-   "out": null
+   "out": "macos-startup"
   },
   {
-   "name": "an .exe on Linux is a file",
+   "name": "an .exe on Linux runs with Wine",
    "os": "linux",
    "home": "/home/someone",
    "path": "/home/someone/Documents/setup.exe",
+   "out": "linux-runs"
+  },
+  {
+   "name": "an installer of Windows on Linux runs with Wine",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Downloads/setup.msi",
+   "out": "linux-runs"
+  },
+  {
+   "name": "a Java archive on Linux runs with Java",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Downloads/tool.jar",
+   "out": "linux-runs"
+  },
+  {
+   "name": "an old KDE link on Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Desktop/app.kdelnk",
+   "out": "linux-runs"
+  },
+  {
+   "name": "a Python script on Linux is text: it is written without the executable bit",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Projects/run.py",
    "out": null
+  },
+  {
+   "name": "the Startup folder of a Windows disk seen from Linux (WSL's /mnt/c)",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/mnt/c/Users/someone/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.txt",
+   "out": "windows-startup"
+  },
+  {
+   "name": "a PowerShell profile of a Windows disk seen from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/mnt/c/Users/someone/Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1",
+   "out": "powershell-profile"
+  },
+  {
+   "name": "a folder's settings of Windows written from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/media/someone/DATA/desktop.ini",
+   "out": "windows-folder-settings"
+  },
+  {
+   "name": "a script of Windows on a disk of Windows seen from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/media/someone/DATA/run.bat",
+   "out": "windows-runs",
+   "disk": "windows"
+  },
+  {
+   "name": "a JavaScript file on a disk of Windows seen from Linux (Windows Script Host runs it)",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/mnt/c/Users/someone/Documents/app.js",
+   "out": "windows-runs",
+   "disk": "windows"
+  },
+  {
+   "name": "a name Windows would cut, on a disk of Windows seen from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/media/someone/DATA/run.bat. ",
+   "out": "windows-runs",
+   "disk": "windows"
+  },
+  {
+   "name": "a script of Windows on Linux's own disk is text",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Documents/run.bat",
+   "out": null
+  },
+  {
+   "name": "a launch agent of a Mac disk seen from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/media/someone/Macintosh HD/Users/someone/Library/LaunchAgents/x.plist",
+   "out": "macos-startup"
+  },
+  {
+   "name": "a command file on a disk of a Mac seen from Linux",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/media/someone/Macintosh HD/Users/someone/run.command",
+   "out": "macos-runs",
+   "disk": "macos"
+  },
+  {
+   "name": "a script of Windows on a share of Windows seen from a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Volumes/share/run.cmd",
+   "out": "windows-runs",
+   "disk": "windows"
+  },
+  {
+   "name": "a file in a bare Git repository (its config names programs Git runs)",
+   "os": "linux",
+   "home": "/home/someone",
+   "path": "/home/someone/Projects/app.git/config",
+   "out": "git-folder"
+  },
+  {
+   "name": "a hook of a bare Git repository on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Projects\\App.GIT\\hooks\\pre-commit",
+   "out": "git-folder"
   },
   {
    "name": "a folder ending in .app on Linux is a folder",
@@ -924,6 +1041,27 @@
    "home": "/Users/someone",
    "path": "/Users/someone/Documents/build.sh",
    "out": null
+  },
+  {
+   "name": "a Python script on a Mac opens in Python Launcher, which runs it",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Documents/run.py",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a Java archive on a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Users/someone/Downloads/tool.jar",
+   "out": "macos-runs"
+  },
+  {
+   "name": "a Windows Startup folder written from a Mac",
+   "os": "macos",
+   "home": "/Users/someone",
+   "path": "/Volumes/WIN/Users/someone/AppData/Roaming/x.txt",
+   "out": "windows-startup"
   },
   {
    "name": "a desktop file on a Mac is a file",
@@ -1136,6 +1274,34 @@
    "out": "python-starts"
   },
   {
+   "name": "a Python script on Windows runs with the Python launcher",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\run.py",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a remote desktop file on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Desktop\\office.rdp",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a troubleshooting pack on Windows",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Downloads\\fix.diagcab",
+   "out": "windows-runs"
+  },
+  {
+   "name": "a launch agent name on Windows is refused too",
+   "os": "windows",
+   "home": "C:\\Users\\someone",
+   "path": "C:\\Users\\someone\\Documents\\LaunchAgents\\x.plist",
+   "out": "macos-startup"
+  },
+  {
    "name": "a dot folder on a phone",
    "os": "android",
    "home": "/storage/emulated/0",
@@ -1232,6 +1398,13 @@
    "home": "/storage/emulated/0",
    "path": "/storage/emulated/0/Documents/x.pth",
    "out": "python-starts"
+  },
+  {
+   "name": "a drive's settings of Windows on a phone's memory card",
+   "os": "android",
+   "home": "/storage/emulated/0",
+   "path": "/storage/1234-ABCD/autorun.inf",
+   "out": "windows-folder-settings"
   },
   {
    "name": "an app package on Linux is a file",
@@ -1632,12 +1805,13 @@
    }
   },
   {
-   "name": "a byte-order mark stays, as it is in the file",
+   "name": "a byte-order mark of UTF-8 is read, and is no letter of the text",
    "hex": "efbbbf68690a",
    "out": {
     "text": true,
     "textBytes": 6,
-    "left": 0
+    "left": 0,
+    "as": "hi\n"
    }
   },
   {
@@ -1658,11 +1832,79 @@
    }
   },
   {
-   "name": "UTF-16 is no text (it holds null bytes)",
+   "name": "UTF-16 with its byte-order mark is text, as Windows PowerShell and Notepad write it",
    "hex": "fffe680069000a00",
+   "out": {
+    "text": true,
+    "textBytes": 8,
+    "left": 0,
+    "as": "hi\n"
+   }
+  },
+  {
+   "name": "UTF-16 big-endian with its byte-order mark is text",
+   "hex": "feff00680069000a",
+   "out": {
+    "text": true,
+    "textBytes": 8,
+    "left": 0,
+    "as": "hi\n"
+   }
+  },
+  {
+   "name": "a letter beyond the basic plane in UTF-16",
+   "hex": "fffe3dd800de",
+   "out": {
+    "text": true,
+    "textBytes": 6,
+    "left": 0,
+    "as": "😀"
+   }
+  },
+  {
+   "name": "UTF-16 without its byte-order mark is no text (it holds null bytes)",
+   "hex": "680069000a00",
    "out": {
     "text": false,
     "left": 0
+   }
+  },
+  {
+   "name": "a null letter in UTF-16 is no text",
+   "hex": "fffe68000000",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "half of a pair in UTF-16 is no text",
+   "hex": "fffe3dd86800",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "UTF-16 of an odd length is no text",
+   "hex": "fffe680069",
+   "out": {
+    "text": false,
+    "left": 0
+   }
+  },
+  {
+   "name": "a pair of UTF-16 that the cut at 2 MB would split is left whole",
+   "first": "fffe",
+   "repeat": {
+    "hex": "6100",
+    "count": 1048574
+   },
+   "then": "3dd800de",
+   "out": {
+    "text": true,
+    "textBytes": 2097150,
+    "left": 4
    }
   },
   {
@@ -1851,6 +2093,18 @@
   [
    48000000,
    "48.0 MB"
+  ],
+  [
+   2050000,
+   "2.1 MB"
+  ],
+  [
+   2150000,
+   "2.2 MB"
+  ],
+  [
+   3050000,
+   "3.1 MB"
   ]
  ],
  "lists": [
@@ -4047,6 +4301,485 @@
     "after": [
      {
       "path": "Docs/Sleutel out",
+      "none": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "the client's own terms through a home folder reached by a link are never read",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "var/home/u/.config/sleutel-client/terms.json",
+     "file": "{}"
+    },
+    {
+     "path": "u",
+     "link": "{root}/var/home/u"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Home",
+     "path": "var/home/u"
+    }
+   ],
+   "home": "u",
+   "own": [
+    "u/.config/sleutel-client"
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Home",
+    "path": ".config/sleutel-client/terms.json"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders"
+   }
+  },
+  {
+   "name": "the client's own log through a dotfiles folder is never written",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "hm/dotfiles/local/state/sleutel-client/log.jsonl",
+     "file": "{}\n"
+    },
+    {
+     "path": "hm/.local",
+     "link": "{root}/hm/dotfiles/local"
+    }
+   ],
+   "folders": [
+    {
+     "name": "dotfiles",
+     "path": "hm/dotfiles"
+    }
+   ],
+   "home": "hm",
+   "own": [
+    "hm/.local/state/sleutel-client"
+   ],
+   "item": {
+    "op": "write",
+    "folder": "dotfiles",
+    "path": "local/state/sleutel-client/log.jsonl",
+    "text": "x"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders",
+    "after": [
+     {
+      "path": "hm/dotfiles/local/state/sleutel-client/log.jsonl",
+      "file": "{}\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a download of a text file outside Sleutel out is refused",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "a.txt",
+    "for": "download"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders",
+    "words": "Sleutel sends to your browser only the files in “Sleutel out” and files that are not text."
+   }
+  },
+  {
+   "name": "a download of a file that is no text comes from anywhere in the folder",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/photo.png",
+     "file": "PNG\u0000\u0001\u0002"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "photo.png",
+    "for": "download"
+   },
+   "out": {
+    "status": "done"
+   }
+  },
+  {
+   "name": "a download of a file in Sleutel out comes",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/Sleutel out/report.md",
+     "file": "# Report\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "Sleutel out/report.md",
+    "for": "download"
+   },
+   "out": {
+    "status": "done"
+   }
+  },
+  {
+   "name": "a download through a Sleutel out that leads to another folder of the chosen one is of that folder",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/Sleutel out",
+     "link": "real"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "read",
+    "folder": "Docs",
+    "path": "Sleutel out/b.txt",
+    "for": "download"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-in-folders",
+    "words": "Sleutel sends to your browser only the files in “Sleutel out” and files that are not text."
+   }
+  },
+  {
+   "name": "a listing leaves out a name no path can name, and counts it",
+   "os": [
+    "linux",
+    "macos",
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/real/line\nbreak.md",
+     "file": "x\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "list",
+    "folder": "Docs",
+    "path": "real"
+   },
+   "out": {
+    "status": "done",
+    "entries": [
+     [
+      "b.txt",
+      "file"
+     ]
+    ],
+    "more": 0,
+    "skipped": 1
+   }
+  },
+  {
+   "name": "a write over a read-only file is refused, and it stays",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/kept.txt",
+     "file": "kept\n",
+     "mode": "0444"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "kept.txt",
+    "text": "x\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "not-a-file",
+    "words": "This file is read-only on this computer, so Sleutel does not replace it.",
+    "after": [
+     {
+      "path": "Docs/kept.txt",
+      "file": "kept\n",
+      "mode": "0444"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write over a private file keeps it private",
+   "os": [
+    "linux",
+    "macos"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    },
+    {
+     "path": "Docs/private.txt",
+     "file": "mine\n",
+     "mode": "0600"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "private.txt",
+    "text": "mine, edited\n"
+   },
+   "out": {
+    "status": "done",
+    "replaced": true,
+    "size": 13,
+    "after": [
+     {
+      "path": "Docs/private.txt",
+      "file": "mine, edited\n",
+      "mode": "0600"
+     }
+    ]
+   }
+  },
+  {
+   "name": "a write into a bare Git repository is refused",
+   "os": [
+    "linux",
+    "macos",
+    "windows",
+    "android"
+   ],
+   "tree": [
+    {
+     "path": "Docs/a.txt",
+     "file": "hello\n"
+    },
+    {
+     "path": "Docs/real/b.txt",
+     "file": "bee\n"
+    },
+    {
+     "path": "Docs/tool.sh",
+     "file": "echo hi\n",
+     "mode": "0755"
+    },
+    {
+     "path": "Secret/s.txt",
+     "file": "secret\n"
+    }
+   ],
+   "folders": [
+    {
+     "name": "Docs",
+     "path": "Docs"
+    }
+   ],
+   "item": {
+    "op": "write",
+    "folder": "Docs",
+    "path": "app.git/config",
+    "text": "[core]\n"
+   },
+   "out": {
+    "status": "refused",
+    "reason": "never-written",
+    "rule": "git-folder",
+    "after": [
+     {
+      "path": "Docs/app.git",
       "none": true
      }
     ]

@@ -106,8 +106,10 @@ class FilesPhoneTest {
         val unknown = disk.run(folders, item("""{"op":"read","folder":"Documents","path":"big.txt"}"""))
         assertEquals(Files.READ_BYTES, unknown.text!!.length)
         assertTrue("it says the file goes on", unknown.left!! > 0)
-        // A download of a cut file would be another file: nothing of it comes.
-        val down = disk.run(folders, item("""{"op":"read","folder":"Documents","path":"big.txt","for":"download"}"""))
+        // A download of a cut file would be another file: nothing of it comes (a file of Sleutel out: a text file elsewhere
+        // is never downloaded, FilesTreesTest).
+        docs.file("Documents/Sleutel out/big.txt", "a".repeat(Files.READ_BYTES + 10))
+        val down = disk.run(folders, item("""{"op":"read","folder":"Documents","path":"Sleutel out/big.txt","for":"download"}"""))
         assertEquals(listOf<Any?>(null, null, true), listOf(down.data, down.text, down.left!! > 0))
     }
 

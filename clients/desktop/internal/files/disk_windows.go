@@ -7,7 +7,9 @@
 // opens the folders of its path one inside the other by handle (NtCreateFile with the one before as its root), checking
 // each, makes the folders it needs there, looks at its target without following it (FILE_OPEN_REPARSE_POINT: a link or
 // junction there is never replaced), writes a new file under another name in that folder and renames it in place of the
-// old one by its handle, into the folder's handle, so no path is read twice.
+// old one by its handle, into the folder's handle, so no path is read twice. A file in place of an old one gets the old
+// one's access list, less the right to run it (a new file would take its folder's, and a private file would no longer
+// be); a read-only file is never replaced.
 package files
 
 import (
@@ -248,7 +250,10 @@ func (d Disk) list(f terms.Folder, parts []string) ([]Entry, int, *failure) {
 				u[k] = binary.LittleEndian.Uint16(e[104+2*k:])
 			}
 			name := string(utf16.Decode(u))
-			if name != "." && name != ".." {
+			// A name no path of a job can name is left out and counted: a read of it would be refused.
+			if ps, reason := Parts(name, "windows"); name != "." && name != ".." && (reason != "" || len(ps) != 1 || ps[0] != name) {
+				skipped++
+			} else if name != "." && name != ".." {
 				en := Entry{Name: name, Kind: "file", Size: int64(binary.LittleEndian.Uint64(e[40:])), Modified: filetimeMs(windows.Filetime{
 					LowDateTime: binary.LittleEndian.Uint32(e[24:]), HighDateTime: binary.LittleEndian.Uint32(e[28:])})}
 				if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
@@ -281,27 +286,33 @@ func (d Disk) list(f terms.Folder, parts []string) ([]Entry, int, *failure) {
 	return entries, skipped, nil
 }
 
-func (d Disk) read(f terms.Folder, parts []string) ([]byte, int64, int64, *failure) {
+// read reads the first ReadBytes of a file: its bytes, size and time, and the real path it was read at.
+func (d Disk) read(f terms.Folder, parts []string) ([]byte, int64, int64, []string, *failure) {
 	r, fail := d.root(f, 0)
 	if fail != nil {
-		return nil, 0, 0, fail
+		return nil, 0, 0, nil, fail
 	}
 	windows.CloseHandle(r)
 	h, i, fail := d.checked(f, d.pathOf(f, parts), windows.GENERIC_READ)
 	if fail != nil {
-		return nil, 0, 0, fail
+		return nil, 0, 0, nil, fail
 	}
 	if i.dir() {
 		windows.CloseHandle(h)
-		return nil, 0, 0, refused(NotAFile)
+		return nil, 0, 0, nil, refused(NotAFile)
+	}
+	real, err := finalPath(h)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, 0, 0, nil, winFailure(err)
 	}
 	file := os.NewFile(uintptr(h), "file")
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, ReadBytes))
 	if err != nil {
-		return nil, 0, 0, winFailure(err)
+		return nil, 0, 0, nil, winFailure(err)
 	}
-	return data, max(i.size, int64(len(data))), i.modified, nil
+	return data, max(i.size, int64(len(data))), i.modified, SplitOS(real, "windows"), nil
 }
 
 // ntOpen opens a name inside a folder's handle (NtCreateFile with that handle as its root).
@@ -359,7 +370,7 @@ func (d Disk) parent(f terms.Folder, parts []string, create bool) (windows.Handl
 		windows.CloseHandle(dir)
 		return 0, "", nil, refused(NotInFolders)
 	}
-	if fail := d.deny(final); fail != nil {
+	if fail := d.deny(final, SplitOS(real, "windows")); fail != nil {
 		windows.CloseHandle(dir)
 		return 0, "", nil, fail
 	}
@@ -399,7 +410,40 @@ func targetOf(dir windows.Handle, name string) (int64, bool, *failure) {
 	if i.dir() || linkLike(h) {
 		return 0, false, refused(NotAFile)
 	}
+	if i.attrs&windows.FILE_ATTRIBUTE_READONLY != 0 {
+		return 0, false, &failure{status: "refused", reason: NotAFile, words: ReadOnlyWords}
+	}
 	return i.size, true, nil
+}
+
+// keepAccess gives the new file h the access list of the file name in dir that it replaces, without the right to run
+// it: a file only its owner could read stays so, where a new file would take its folder's list. An old file whose list
+// cannot be read, or that has none, leaves the new one as its folder makes it.
+func keepAccess(dir windows.Handle, name string, h windows.Handle) error {
+	old, err := ntOpen(dir, name, windows.READ_CONTROL, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_NON_DIRECTORY_FILE)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(old)
+	sd, err := windows.GetSecurityInfo(old, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return nil
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return nil
+	}
+	for k := 0; k < int(dacl.AceCount); k++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(dacl, uint32(k), &ace) == nil && ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE {
+			ace.Mask &^= windows.FILE_EXECUTE | windows.GENERIC_EXECUTE
+		}
+	}
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if control, _, err := sd.Control(); err == nil && control&windows.SE_DACL_PROTECTED != 0 {
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil)
 }
 
 func (d Disk) write(f terms.Folder, parts []string, data []byte) (bool, *failure) {
@@ -415,13 +459,18 @@ func (d Disk) write(f terms.Folder, parts []string, data []byte) (bool, *failure
 	b := make([]byte, 8)
 	rand.Read(b)
 	tmp := ".sleutel-write-" + hex.EncodeToString(b)
-	h, err := ntOpen(dir, tmp, windows.GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
+	h, err := ntOpen(dir, tmp, windows.GENERIC_WRITE|windows.DELETE|windows.WRITE_DAC, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
 	if err != nil {
 		return false, winFailure(err)
 	}
 	file := os.NewFile(uintptr(h), tmp)
 	defer file.Close()
-	_, err = file.Write(data)
+	if replaced {
+		err = keepAccess(dir, name, h)
+	}
+	if err == nil {
+		_, err = file.Write(data)
+	}
 	if err == nil {
 		err = file.Sync()
 	}

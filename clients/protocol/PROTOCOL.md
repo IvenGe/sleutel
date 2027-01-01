@@ -304,7 +304,12 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
    `install -D x.sh ../.local/bin/ls`) matches no prefix of a standing grant: it is asked about. A prefix that names the
    file by its folder (`./build.sh`) names that very file, and is never `ok` (Prefixes), so its grant lasts 24 hours at
    most, as one for `make`, whose Makefile commands can change too. A chat grant allows any command of its chat, so it
-   does not read `job.changeable`.
+   does not read `job.changeable`. While Files may write on the device without a question (a standing grant of Files,
+   or a chat grant of Files in any chat: the server names a job's chat), every command is `changeable`: Files can write
+   what a granted command reads (its Makefile, conftest.py, manage.py, package.json, the script it is given), so a grant
+   of some commands would be one of any command. The question says so: `Sleutel asks although you allowed commands that
+   start with “make”, because Files may write in your folders without asking now, and a file there can change what
+   “make” does.` A phone reads every command as `changeable` already.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
    A chat grant chosen at the question about a job `from: terminal` holds for the terminal jobs of that chat only,
@@ -519,7 +524,10 @@ name, and a root keeps its path (`/`, `C:`); a name the device has already gets 
 home folder or holds it is chosen only after the Terms page warns: `This is your whole home folder. Sleutel could then
 read everything in it. Choose a folder inside it instead, or confirm.` (on a phone, the root of its storage). A folder
 that holds the client's own files (its terms, its keys, its log) or lies in them is refused, but for the home folder and
-what holds it, where those files are refused one by one instead. Adding a folder widens the terms and goes through the
+what holds it, where those files are refused one by one instead. The home folder and the client's own folders are
+compared by their real paths too (a home reached through a link, `~/.config` kept in a dotfiles folder), so the real
+home folder is still `Home` and warned of, and the client's own files are never reached through a link. **Add folder**
+takes a path as people paste one: in quotes (Explorer's Copy as path) or as a `file://` address. Adding a folder widens the terms and goes through the
 client's own confirmation; removing one narrows them at once, also from the command line (`sleutel-client terms files
 remove <name>`).
 
@@ -553,28 +561,41 @@ read or written, and a file where a folder is listed or gone through is `not-a-f
 **list** gives the entries of one folder, no deeper (the AI lists a folder inside by its path): folders first, then
 files, each by the code points of their names (not UTF-16's order), at most 500 (`lists`). An entry is `{ name, kind:
 "file" | "folder", size, modified }` (bytes; ms), a symlink by where it leads, and one that leads out, to nothing or to
-no file or folder, and a pipe or a device, is left out and counted in `skipped`. The answer: `{ status: "done", op:
+no file or folder, a pipe or a device, and a name that no path of a job can name (a line break in it, bytes that are
+no UTF-8), is left out and counted in `skipped`. The answer: `{ status: "done", op:
 "list", folder, path, entries, more, skipped }`, `more` the entries past the 500th.
 
 **read** brings one file (`text`): its first 2 MB, as `text` when they are UTF-8 without a null byte (a letter the cut at
-2 MB would split is left whole for the next read), with what looks like a private key or a token hidden as in command
-output when Hide what looks like private keys and tokens is on (`hidden` counts them); else as `data` (base64) with
-`binary: true` when the file has at most 2 MB, else nothing; `left` counts the bytes not brought. The page never gives
-`data` to the AI as text: it offers it as a download. A read `for: "download"` brings the file as `data` whatever it
-holds, hides nothing, and brings nothing of a file past 2 MB. The answer: `{ status: "done", op: "read", folder, path,
+2 MB would split is left whole for the next read; a byte-order mark is no letter of it), or UTF-16 that starts with its
+byte-order mark, as Windows PowerShell and Notepad write it (without a null letter or half of a pair; a pair the cut would
+split is left whole), brought as UTF-8, with what looks like a private key or a token hidden as in command output when
+Hide what looks like private keys and tokens is on (`hidden` counts them); else as `data` (base64) with `binary: true`
+when the file has at most 2 MB, else nothing; `left` counts the bytes of the file not brought. The page never gives
+`data` to the AI as text: it lists the file under the reply, to download. A read `for: "download"` brings the file as
+`data` whatever it holds, hides nothing, and brings nothing of a file past 2 MB; it is taken only for a file in
+`Sleutel out` of the folder by its real path (what the AI wrote for the person) or a file that is no text (whose bytes
+a plain read brings too), and else refused as `not-in-folders` with `words` `Sleutel sends to your browser only the files
+in “Sleutel out” and files that are not text.`, before the question. The answer: `{ status: "done", op: "read", folder, path,
 size, modified, text | data, binary?, hidden?, left }`.
 
 **write** makes or replaces one file, never through a link: the folders it needs are made inside the chosen one (not
 through a link, never outside it, never one that the rules below refuse), and the file is written under a new name in its
-folder first and then put in place of the old one, so it never has the old one's mode: files are made with mode 0644,
-folders 0755, less the umask, so a write never makes a program. It is refused as `never-written`, with the rule's `why`
+folder first and then put in place of the old one: new files are made with mode 0644, folders 0755, less the umask, and a
+file in place of an old one gets the old one's mode without its executable bits (on Windows its access list without the
+right to run it), so a private file stays private and a write never makes a program. A file that is read-only here is
+not replaced: `refused` as `not-a-file` with `words` `This file is read-only on this computer, so Sleutel does not
+replace it.`, before the question. It is refused as `never-written`, with the rule's `why`
 as `words`, when its real path meets a rule of `files-deny.json` (`deny`): a part that starts with a dot (`.ssh`, `.git`,
 `.config`, `.bashrc` …), the Startup and AppData folders and PowerShell's profile folders on Windows, LaunchAgents,
 LaunchDaemons and the Library folder of the home folder (not iCloud Drive and the cloud folders in it) on a Mac, and a
 file that would run when opened: on Windows `.exe .bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .msi .lnk .scr .com
 .pif .hta .cpl .reg` and more, on a Mac `.app .command .tool .terminal .workflow .pkg .dmg` and more (also as the name
-of a folder on the path), on Linux `.desktop` (a `.sh` is text: it never gets the executable bit), and Python's `.pth`
-and `sitecustomize.py` everywhere. Names are compared in any case, with the four letters a disk folds to a plain one
+of a folder on the path), on Linux `.desktop .kdelnk .jar .exe .msi` (a `.sh` is text: it never gets the executable bit),
+anything in a folder whose name ends in `.git` (a bare Git repository), and Python's `.pth` and `sitecustomize.py`
+everywhere. The rules of names hold on every computer, as a disk of one OS is often written from another (a Windows
+partition of a dual boot, WSL's `/mnt/c`, a share); the rules of endings of another OS hold too where the client can tell
+the disk is of that OS's kind (from Linux NTFS, FAT, exFAT, CIFS and SMB, fuseblk and WSL's drives as Windows', HFS+ as
+macOS'; from macOS msdos, exfat, ntfs and smbfs as Windows'; `deny` cases with `disk`). Names are compared in any case, with the four letters a disk folds to a plain one
 folded too. A name that is a symlink, a folder, a pipe or anything but a regular file is not replaced (`not-a-file`).
 The answer: `{ status: "done", op: "write", folder, path, size, replaced }`.
 

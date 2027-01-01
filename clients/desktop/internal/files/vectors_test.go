@@ -32,6 +32,7 @@ type vectors struct {
 		OS   string  `json:"os"`
 		Home string  `json:"home"`
 		Path string  `json:"path"`
+		Disk string  `json:"disk"`
 		Out  *string `json:"out"`
 	} `json:"deny"`
 	Folders []struct {
@@ -49,6 +50,7 @@ type vectors struct {
 	} `json:"folders"`
 	Text []struct {
 		Name   string `json:"name"`
+		First  string `json:"first"`
 		Hex    string `json:"hex"`
 		Repeat *struct {
 			Hex   string `json:"hex"`
@@ -56,9 +58,10 @@ type vectors struct {
 		} `json:"repeat"`
 		Then string `json:"then"`
 		Out  struct {
-			Text      bool  `json:"text"`
-			TextBytes int   `json:"textBytes"`
-			Left      int64 `json:"left"`
+			Text      bool    `json:"text"`
+			TextBytes int     `json:"textBytes"`
+			Left      int64   `json:"left"`
+			As        *string `json:"as"`
 		} `json:"out"`
 	} `json:"text"`
 	Sizes [][2]any `json:"sizes"`
@@ -139,7 +142,7 @@ func nonNil(s []string) []string {
 func TestAWriteIsRefusedWhereTheDenyListSays(t *testing.T) {
 	for _, c := range readVectors(t).Deny {
 		got := ""
-		if r := Deny(c.Path, c.Home, c.OS); r != nil {
+		if r := DenyOn(SplitOS(c.Path, c.OS), SplitOS(c.Home, c.OS), c.OS, c.Disk); r != nil {
 			got = r.ID
 			if r.Why == "" {
 				t.Errorf("%s: the rule %s says no why", c.Name, r.ID)
@@ -170,10 +173,10 @@ func TestAChosenFolderIsNamedWarnedOfOrRefused(t *testing.T) {
 
 func TestWhatOfAFileIsBroughtAsText(t *testing.T) {
 	for _, c := range readVectors(t).Text {
-		var b []byte
+		b, _ := hex.DecodeString(c.First)
 		if c.Repeat != nil {
 			one, _ := hex.DecodeString(c.Repeat.Hex)
-			b = []byte(strings.Repeat(string(one), c.Repeat.Count))
+			b = append(b, strings.Repeat(string(one), c.Repeat.Count)...)
 		}
 		h, _ := hex.DecodeString(c.Hex)
 		tail, _ := hex.DecodeString(c.Then)
@@ -182,6 +185,9 @@ func TestWhatOfAFileIsBroughtAsText(t *testing.T) {
 		isText, n, left := Text(read, int64(len(b)))
 		if isText != c.Out.Text || left != c.Out.Left || (isText && n != c.Out.TextBytes) {
 			t.Errorf("%s: got %v %d %d, want %v %d %d", c.Name, isText, n, left, c.Out.Text, c.Out.TextBytes, c.Out.Left)
+		}
+		if c.Out.As != nil && (!isText || TextString(read, n) != *c.Out.As) {
+			t.Errorf("%s: the text is %q, want %q", c.Name, TextString(read, n), *c.Out.As)
 		}
 	}
 }

@@ -168,7 +168,10 @@ class FileDisk(private val docs: Docs, private val home: String = TreePath.PHONE
         val r = base(it)
         return try {
             val (f, parts) = locate(folders, it)
-            look(f, parts, it) to r
+            val look = look(f, parts, it)
+            // A download is refused before the question when it could only be refused after it.
+            if (it.op == "read" && it.forWhat == "download") downloadable(parts, head(f, parts))
+            look to r
         } catch (e: Exception) { null to r.failing(failed(e)) }
     }
 
@@ -191,6 +194,9 @@ class FileDisk(private val docs: Docs, private val home: String = TreePath.PHONE
         var skipped = 0
         val entries = ArrayList<FileEntry>()
         for (c in docs.children(f, d)) {
+            // A name no path of a job can name (a line break in it) is left out and counted: a read of it would be refused,
+            // and a line break would split the AI's listing into lines that name no file.
+            if (Files.parts(c.name, OS).let { (ps, reason) -> reason != null || ps != listOf(c.name) }) { skipped++; continue }
             when (c.kind) {
                 DocKind.FILE -> entries += FileEntry(c.name, "file", maxOf(c.size, 0), c.modified)
                 DocKind.FOLDER -> entries += FileEntry(c.name, "folder", 0, c.modified)
@@ -201,13 +207,32 @@ class FileDisk(private val docs: Docs, private val home: String = TreePath.PHONE
         return r.copy(status = "done", entries = shown, more = more, skipped = skipped)
     }
 
-    private fun read(f: Folder, parts: List<String>, r: FileResult, download: Boolean): FileResult {
+    private class Head(val doc: Doc, val data: ByteArray, val size: Long)
+
+    /** The first READ_BYTES of a file the path names, and its size. */
+    private fun head(f: Folder, parts: List<String>): Head {
         val d = found(f, parts)
         if (d.kind != DocKind.FILE) throw refused(Files.NOT_A_FILE)
         // One byte more than is brought says whether the file goes on where the provider does not say how large it is.
         val got = docs.read(f, d, Files.READ_BYTES + 1)
-        val data = if (got.size > Files.READ_BYTES) got.copyOf(Files.READ_BYTES) else got
-        val size = maxOf(d.size, got.size.toLong())
+        return Head(d, if (got.size > Files.READ_BYTES) got.copyOf(Files.READ_BYTES) else got, maxOf(d.size, got.size.toLong()))
+    }
+
+    // A read for the person's browser brings what is in Sleutel out (a phone's shared storage makes no links, so the path
+    // is where it leads), or a file that is no text, whose bytes a plain read brings too; a text file elsewhere never
+    // goes this way, with nothing of it hidden, whoever asks for it.
+    private fun downloadable(parts: List<String>, h: Head) {
+        if (parts.size > 1 && parts[0].equals(Files.OUT, ignoreCase = true)) return
+        if (!Files.text(h.data, h.size).text) return
+        throw refused(Files.NOT_IN_FOLDERS, Files.DOWNLOAD_WORDS)
+    }
+
+    private fun read(f: Folder, parts: List<String>, r: FileResult, download: Boolean): FileResult {
+        val h = head(f, parts)
+        if (download) downloadable(parts, h)
+        val d = h.doc
+        val data = h.data
+        val size = h.size
         val t = Files.text(data, size)
         val out = r.copy(status = "done", size = size, modified = d.modified)
         if (download) {
@@ -216,7 +241,7 @@ class FileDisk(private val docs: Docs, private val home: String = TreePath.PHONE
             return out.copy(data = Base64.getEncoder().encodeToString(data), binary = !t.text, left = 0)
         }
         if (t.text) {
-            var text = String(data, 0, t.n, Charsets.UTF_8)
+            var text = Files.textString(data, t.n)
             var hidden = 0
             hide?.let { h -> h(text).let { (s, n) -> text = s; hidden = n } }
             return out.copy(text = text, hidden = hidden, left = t.left)

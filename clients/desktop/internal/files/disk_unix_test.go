@@ -101,7 +101,11 @@ func TestWhatAReadBrings(t *testing.T) {
 	if r.Text == nil || *r.Text != "before\n[hidden]\nafter\n" || r.Hidden != 1 || *r.Left != 0 {
 		t.Errorf("a key is hidden in text read: %+v", r)
 	}
-	dl := item("read", "Docs", "key.txt")
+	// A download brings a file of Sleutel out as it is, for the person (a text file elsewhere is never downloaded: checks_
+	// unix_test.go, TestADownloadBringsOnlyWhatIsInSleutelOutOrIsNoText).
+	os.MkdirAll(filepath.Join(root, Out), 0o755)
+	os.WriteFile(filepath.Join(root, Out, "key.txt"), []byte("before\n"+key+"after\n"), 0o644)
+	dl := item("read", "Docs", Out+"/key.txt")
 	dl.For = "download"
 	r = d.Do(folders, dl)
 	if b, _ := base64.StdEncoding.DecodeString(*r.Data); r.Text != nil || string(b) != "before\n"+key+"after\n" || r.Hidden != 0 {

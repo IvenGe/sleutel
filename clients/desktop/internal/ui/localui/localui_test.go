@@ -469,3 +469,11 @@ func TestTheFilesRowAddsAFolderThroughTheWindowAndWarnsOfTheHomeFolder(t *testin
 		t.Error("the page has no Files row")
 	}
 }
+
+// Each folder's Remove button says which folder it takes away, for a screen reader and the keyboard, as the phone's
+// Terms screen does (Remove “Documents”). Before, every button was named just Remove.
+func TestEachRemoveButtonOfFilesNamesItsFolder(t *testing.T) {
+	if !strings.Contains(pageJS, "b.setAttribute('aria-label', 'Remove “' + f.name + '”')") {
+		t.Error("the Remove button of a folder does not name the folder")
+	}
+}

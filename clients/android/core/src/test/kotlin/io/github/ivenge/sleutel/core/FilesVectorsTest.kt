@@ -41,7 +41,7 @@ class FilesVectorsTest {
     @Test fun aWriteIsRefusedWhereTheDenyListSays() {
         val bad = ArrayList<String>()
         for (c in cases("deny")) {
-            val rule = Files.deny(c.str("path"), c.str("home"), c.str("os"))
+            val rule = Files.deny(c.str("path"), c.str("home"), c.str("os"), c["disk"] as String?)
             if (rule != null && rule.why.isBlank()) bad += "${rule.id} says no why"
             if (rule?.id != c["out"] as String?) bad += "${c.str("name")} (${c.str("os")} ${c.str("path")}): got ${rule?.id}, want ${c["out"]}"
         }
@@ -67,10 +67,12 @@ class FilesVectorsTest {
         for (c in cases("text")) {
             val rep = c.map("repeat")
             val head = if (rep.isEmpty()) ByteArray(0) else hex(rep.str("hex")).let { one -> ByteArray(rep.int("count") * one.size) { one[it % one.size] } }
-            val b = head + hex(c.str("hex")) + hex(c.str("then"))
-            val got = Files.text(b.copyOf(minOf(b.size, Files.READ_BYTES)), b.size.toLong())
+            val b = hex(c.str("first")) + head + hex(c.str("hex")) + hex(c.str("then"))
+            val read = b.copyOf(minOf(b.size, Files.READ_BYTES))
+            val got = Files.text(read, b.size.toLong())
             val out = c.map("out")
             if (got.text != out.bool("text") || got.left != out.long("left") || (got.text && got.n != out.int("textBytes"))) bad += "${c.str("name")}: got $got, want $out"
+            (out["as"] as String?)?.let { if (!got.text || Files.textString(read, got.n) != it) bad += "${c.str("name")}: the text is ${Files.textString(read, got.n)}" }
         }
         assertEquals(emptyList<String>(), bad)
     }

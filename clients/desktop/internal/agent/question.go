@@ -22,6 +22,9 @@ type Where struct {
 	// Planted is the file the command's first word runs when a standing grant would allow it but for this: it is one that
 	// commands can change (~/.local/bin/ls).
 	Planted string
+	// FilesOpen: a standing grant would allow the command but that Files may write without asking now, which can change
+	// what the command reads.
+	FilesOpen bool
 	// Windows: the question names the shell as Windows people know it (PowerShell) and says beforehand that Windows
 	// asks for administrator rights itself (§1.6, §2.7).
 	Windows bool
@@ -73,6 +76,10 @@ func QuestionFor(j proto.Job, w Where) ui.Question {
 	if words := terms.Plain(j.Act.Command, w.Shell); w.Planted != "" && len(words) > 0 {
 		name := OneLine(words[0])
 		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because “"+name+"” is "+OneLine(w.Planted)+" here, a file that other commands can change.")
+	}
+	if words := terms.Plain(j.Act.Command, w.Shell); w.FilesOpen && len(words) > 0 {
+		name := OneLine(words[0])
+		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because Files may write in your folders without asking now, and a file there can change what “"+name+"” does.")
 	}
 	if line := taintLine(j); line != "" {
 		q.Notes = append(q.Notes, line)

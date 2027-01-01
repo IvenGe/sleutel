@@ -1116,26 +1116,39 @@ path (every link on the way followed) and named by its last part, as `Documents`
 `Documents (2)`); Sleutel's server and the AI only ever see that name, never the path. When you add your whole home
 folder, the page first says `This is your whole home folder. Sleutel could then read everything in it. Choose a folder
 inside it instead, or confirm.`, and the client's window says it again; a folder that holds the client's own files
-(its terms, its key and its log) is refused, and in a home folder you chose those files are refused one by one.
+(its terms, its key and its log) is refused, and in a home folder you chose those files are refused one by one. The
+home folder and those files are known by their real paths too, so a home folder reached through a link, or `~/.config`
+kept in a dotfiles folder, changes none of this. **Add folder** takes a path as you paste it: in quotes, as Explorer's
+Copy as path gives it, or as a `file://` address, as a folder dropped from a file manager gives it. Each folder's
+**Remove** says which folder it takes away, for a screen reader (`Remove “Documents”`).
 
 With **Ask every time** the client's own window asks before each job, with what literally happens: `Sleutel wants to
 read “notes.md” in Documents.`, `Sleutel wants to write “report.md” (12 KB) in Documents › Sleutel out.` with the text
 in a box, `Sleutel wants to list the folder Documents › Projects.`, or, for several files at once, each as a numbered
 line. A file that is there already says `It replaces the file “report.md” that is there now (9 bytes).` **Allow without
 asking** lasts at most 30 days and never covers a chat that has read text from outside this computer (the web, the
-sandbox, another computer).
+sandbox, another computer). While Files may write without asking, a grant of **Only commands that start with** asks
+again: Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question
+says so.
 
 What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a
 junction or an alias that leads elsewhere: the real path is checked after every link, and the file is then opened part
 by part so that a link put in its way meanwhile fails); write through a symlink, or anything but a regular file (a
-pipe, a socket or a device is never opened); write a name that starts with a dot, a start-up folder (`autostart`,
-Windows' Startup, `LaunchAgents`, `LaunchDaemons`), a shell or PowerShell profile, or a file that runs on its own
-(`.exe .bat .cmd .ps1 .lnk .scr .reg` and more on Windows, `.app .command .pkg .dmg` and more on a Mac, `.desktop` on
-Linux; `clients/protocol/files-deny.json` has the whole list and why), upper and lower case alike. A write goes
-through a new file in the same folder, renamed in place, without the executable bit, so a `.sh` it writes does not
-run until you make it run. A listing gives 500 entries at most (and how many more), never deeper than the folder asked
-for; a read brings 2 MB at most and says how much is left; a file that is not text goes only as a download, never to
-the AI as text; a write takes 2 MB of text or one attached file; a job takes 20 files; and one answer brings 16 MB at
+pipe, a socket or a device is never opened); replace a file that is read-only (`This file is read-only on this
+computer, so Sleutel does not replace it.`); write a name that starts with a dot, a start-up folder (`autostart`,
+Windows' Startup, `LaunchAgents`, `LaunchDaemons`), a shell or PowerShell profile, a file in a bare Git repository
+(`app.git`), or a file that runs on its own (`.exe .bat .cmd .ps1 .py .lnk .scr .reg` and more on Windows, `.app
+.command .pkg .dmg .jar .py` and more on a Mac, `.desktop .jar .exe .msi` on Linux; `clients/protocol/files-deny.json`
+has the whole list and why), upper and lower case alike. The names of Windows and of a Mac are refused on every
+computer, as a disk of one is often written from another (a Windows partition, WSL's `/mnt/c`, a share), and on a disk
+of Windows seen from Linux or a Mac (NTFS, FAT, exFAT, a share) Windows' endings are refused too. A write goes through
+a new file in the same folder, renamed in place, without the executable bit, so a `.sh` it writes does not run until
+you make it run; a file it replaces keeps its mode without the executable bit (a private file stays private). A listing gives 500 entries at most (and how many more), never deeper than the folder asked
+for, and a name no path can name (a line break in it) is left out and counted; a read brings 2 MB at most and says how
+much is left; text in UTF-16 with its byte-order mark (what Windows PowerShell and Notepad write) is read as text; a
+file that is not text goes only as a download, listed under the reply, never to the AI as text; a download brings only
+what is in `Sleutel out` and files that are not text (`Sleutel sends to your browser only the files in “Sleutel out”
+and files that are not text.`); a write takes 2 MB of text or one attached file; a job takes 20 files; and one answer brings 16 MB at
 most, so a read past that says `Together the files of this job come to more than 16 MB. Read this one in a job of its
 own.` With **Hide what looks like private keys and tokens** on, a text that is read is hidden as command output is.
 
@@ -1163,7 +1176,13 @@ What only the owner can show, on the machines this repository cannot run (the fu
 
 - a real folder on Windows with a junction;
 - a real Mac folder under TCC's Documents prompt;
-- a real phone's folder picker.
+- a real phone's folder picker;
+- on Windows, a file that only you may read (its own access list, as Properties › Security shows it) that Sleutel
+  replaces keeps that list, without the right to run it; a read-only file (Properties › Read-only) is refused with
+  `This file is read-only on this computer, so Sleutel does not replace it.`;
+- on a Mac, a write to a FAT or exFAT stick, or to a share of a Windows PC, refused for `run.bat` and `app.js` and
+  done for `notes.md` (the client reads those disks as Windows' kind);
+- on Linux, the same on a real NTFS partition mounted with ntfs3 and with ntfs-3g (fuseblk), and on WSL's `/mnt/c`.
 
 ## The command line
 
