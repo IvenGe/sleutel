@@ -105,7 +105,11 @@ test('Files keeps the chats with attached files and the heading counts them', as
   assert.deepEqual(sorted(await titles()), ['Tomato greenhouse', 'Tomato seeds']);
   await chip('Files').click();
   assert.equal(await page.locator('#chatList .filter-row').count(), 0, 'off again with nothing typed: the whole list');
-  assert.ok((await heads()).includes('Chats'));
+  // Changed on purpose (IMPROVE2, ideas-3): the whole list stands under date headings, not under Chats; the chat of 40
+  // days ago under its month.
+  const month = await page.evaluate(t => { const d = new Date(t); return d.toLocaleDateString('en', { month: 'long', year: 'numeric' }); }, Date.now() - 40 * DAY);
+  const h = await heads();
+  assert.ok(!h.some(x => /result/.test(x)) && h.includes(month), h.join(', '));
 });
 
 test('Archived shows only archived chats', async () => {

@@ -3,6 +3,9 @@
 //   node --test test/unit/*.test.js
 const test = require('node:test'), assert = require('node:assert');
 const path = require('path'), { pathToFileURL } = require('url');
+// The date groups of the list of chats count calendar days where this runs: in a zone whose clocks change in spring and
+// autumn, so that a day of 23 or 25 hours is met (Brussels went to summer time on 29 March 2026).
+process.env.TZ = 'Europe/Brussels';
 
 const load = () => import(pathToFileURL(path.join(__dirname, '..', '..', 'web', 'app', 'ui', 'find.js')));
 const chat = (id, title, updatedAt, texts = [], extra = {}) => ({ id, title, updatedAt, messages: texts.map((t, i) => ({ role: i % 2 ? 'assistant' : 'user', text: t })), ...extra });
@@ -331,4 +334,83 @@ test('groupChats with only archived gives one group of archived chats with its c
   assert.deepStrictEqual(names(groupChats([c, b, a], { searching: false, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true })), [['2 results', ['c', 'b']]], 'only archived is a search of its own: one group with its count');
   assert.deepStrictEqual(groupChats([a], { searching: true, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true }).groups, [], 'no archived chat, no group');
   assert.deepStrictEqual(names(groupChats([c, b, a], { searching: true, labelFilter: null, showArchived: false, inProject: null, onlyArchived: false })), [['3 results', ['c', 'b', 'a']]], 'without it, as before');
+});
+
+test('groupChats with now: the general list in date groups, pinned first, the order of the pool in each group', async () => {
+  // A chat is in the group of the local calendar day it was last used on (updatedAt): Today, Yesterday, Previous 7 days
+  // (2 to 7 days back), Previous 30 days (8 to 30), then a group per month, newest first, and Older for a chat without a
+  // time that can be read. Pinned stays on top, Archived last when it is shown.
+  const { groupChats } = await load();
+  const now = new Date(2026, 11, 31, 10).getTime(), at = (m, d, h = 12, min = 0) => new Date(2026, m, d, h, min).getTime();
+  const names = r => r.groups.map(([name, items]) => [name, items.map(x => x.id)]);
+  const pool = [
+    chat('morning', 'M', at(11, 31, 8)), chat('future', 'F', now + 3600e3),                 // a clock that runs ahead: Today
+    chat('evening', 'E', at(11, 30, 21)), chat('three', 'T', at(11, 28, 9)), chat('twenty', 'W', at(11, 11, 15)),
+    chat('sixtyone', 'S', at(9, 31, 9)), chat('pinned', 'P', new Date(2025, 10, 26, 9).getTime(), [], { pinned: true }),
+    chat('fourhundred', 'H', new Date(2025, 10, 26, 9).getTime()), chat('oct', 'O', at(9, 2)),
+    chat('archived', 'A', at(11, 31, 7), [], { archived: true }),
+    chat('none', 'N', undefined), chat('nan', 'NaN', NaN), chat('text', 'X', 'yesterday'), chat('huge', 'Z', 1e20),
+  ];
+  const r = groupChats(pool, { searching: false, labelFilter: null, showArchived: false, inProject: null, now });
+  assert.deepStrictEqual(names(r), [
+    ['Pinned', ['pinned']], ['Today', ['morning', 'future']], ['Yesterday', ['evening']], ['Previous 7 days', ['three']],
+    ['Previous 30 days', ['twenty']], ['October 2026', ['sixtyone', 'oct']], ['November 2025', ['fourhundred']],
+    ['Older', ['none', 'nan', 'text', 'huge']]]);
+  assert.deepStrictEqual(r.archived.map(x => x.id), ['archived']);
+  assert.deepStrictEqual(r.list.map(x => x.id), pool.filter(c => !c.archived).map(c => c.id), 'the chats shown are those of the pool, in its order');
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: true, inProject: null, now })).pop(), ['Archived', ['archived']], 'Archived stays last');
+  // The groups come newest first also when the pool is in another order (the chats keep theirs inside a group).
+  const back = groupChats(pool.slice().reverse(), { searching: false, labelFilter: null, showArchived: false, inProject: null, now });
+  assert.deepStrictEqual(names(back).map(([n]) => n), ['Pinned', 'Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'October 2026', 'November 2025', 'Older']);
+  assert.deepStrictEqual(names(back)[1], ['Today', ['future', 'morning']]);
+  // The edges of the groups: 2 and 7 days back are Previous 7 days, 8 and 30 Previous 30 days, 31 the month.
+  const edges = [[2, 'Previous 7 days'], [7, 'Previous 7 days'], [8, 'Previous 30 days'], [30, 'Previous 30 days'], [31, 'November 2026']];
+  for (const [days, head] of edges) {
+    const g = groupChats([chat('x', 'X', at(11, 31 - days, 23, 59))], { searching: false, labelFilter: null, showArchived: false, inProject: null, now }).groups;
+    assert.deepStrictEqual(g.map(([n]) => n), [head], days + ' days back');
+  }
+  // Without now (nothing says what time it is) the list is one group, as before.
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: false, inProject: null })).map(([n]) => n), ['Pinned', 'Chats']);
+});
+
+test('groupChats with now counts days between midnights: just after midnight is Today, just before it Yesterday, also across a change of the clocks', async () => {
+  const { groupChats } = await load();
+  const head = (t, now) => groupChats([chat('x', 'X', t)], { searching: false, labelFilter: null, showArchived: false, inProject: null, now }).groups.map(([n]) => n)[0];
+  const midnight = new Date(2026, 11, 31).getTime();
+  assert.strictEqual(head(midnight, midnight + 60e3), 'Today', 'at midnight itself');
+  assert.strictEqual(head(midnight + 1000, midnight + 2000), 'Today', 'just after midnight');
+  assert.strictEqual(head(midnight - 1000, midnight + 2000), 'Yesterday', 'two seconds earlier, before midnight');
+  assert.strictEqual(head(new Date(2026, 11, 29, 23, 59, 59).getTime(), midnight + 1000), 'Previous 7 days', 'two days back, however few hours ago');
+  // Summer time began in Brussels on 29 March 2026 at two: that day had 23 hours. Counted in 24-hour windows from ten
+  // on 30 March, 9:30 on the 29th would be today, and 23:30 on the 27th two days back.
+  const now = new Date(2026, 2, 30, 10).getTime();
+  assert.strictEqual(new Date(2026, 2, 30).getTimezoneOffset() !== new Date(2026, 2, 28).getTimezoneOffset(), true, 'the clocks changed in between');
+  assert.strictEqual(head(new Date(2026, 2, 29, 9, 30).getTime(), now), 'Yesterday');
+  assert.strictEqual(head(new Date(2026, 2, 29, 0, 30).getTime(), now), 'Yesterday');
+  assert.strictEqual(head(new Date(2026, 2, 28, 23, 30).getTime(), now), 'Previous 7 days');
+  assert.strictEqual(head(new Date(2026, 2, 28, 0, 30).getTime(), now), 'Previous 7 days');
+  assert.strictEqual(head(new Date(2026, 2, 23, 0, 30).getTime(), now), 'Previous 7 days', 'seven days back');
+  assert.strictEqual(head(new Date(2026, 2, 22, 23, 30).getTime(), now), 'Previous 30 days', 'eight days back');
+  // And back to winter time on 25 October 2026 (a day of 25 hours).
+  const later = new Date(2026, 9, 26, 0, 30).getTime();
+  assert.strictEqual(head(new Date(2026, 9, 25, 0, 10).getTime(), later), 'Yesterday');
+  assert.strictEqual(head(new Date(2026, 9, 24, 23, 50).getTime(), later), 'Previous 7 days');
+  assert.strictEqual(head(new Date(2026, 9, 26, 0, 10).getTime(), later), 'Today');
+});
+
+test('groupChats with now: a search, a filter, a label and a project keep their one group', async () => {
+  const { groupChats } = await load();
+  const now = new Date(2026, 11, 31, 10).getTime(), day = 864e5;
+  const names = r => r.groups.map(([name, items]) => [name, items.map(x => x.id)]);
+  const a = chat('a', 'A', now - 1000, [], { labels: ['garden'] }), b = chat('b', 'B', now - 3 * day, [], { labels: ['garden'] });
+  const c = chat('c', 'C', now - 90 * day, [], { labels: ['garden'], archived: true }), p = chat('p', 'P', now - 400 * day, [], { pinned: true, labels: ['garden'] });
+  const pool = [a, b, c, p];
+  assert.deepStrictEqual(names(groupChats(pool, { searching: true, labelFilter: null, showArchived: false, inProject: null, now })), [['4 results', ['a', 'b', 'c', 'p']]], 'a search (or a filter, which makes the list a search)');
+  assert.deepStrictEqual(names(groupChats(pool.slice(0, 3), { searching: true, labelFilter: null, showArchived: false, inProject: null, now })), [['3 results', ['a', 'b', 'c']]]);
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: 'garden', showArchived: false, inProject: null, now })), [['Pinned', ['p']], ['#garden', ['a', 'b']]], 'a label');
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: true, inProject: { name: 'Garden' }, now })), [['Pinned', ['p']], ['Chats in Garden', ['a', 'b']], ['Archived', ['c']]], 'a project');
+  assert.deepStrictEqual(names(groupChats(pool, { searching: true, labelFilter: null, showArchived: false, inProject: { name: 'Garden' }, now })), [['4 results in Garden', ['a', 'b', 'c', 'p']]]);
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: false, inProject: null, onlyArchived: true, now })), [['1 result', ['c']]], 'only archived');
+  assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: true, inProject: null, now })), [['Pinned', ['p']], ['Today', ['a']], ['Previous 7 days', ['b']], ['Archived', ['c']]]);
+  assert.deepStrictEqual(groupChats([], { searching: false, labelFilter: null, showArchived: true, inProject: null, now }).groups, [], 'no chats, no heading');
 });

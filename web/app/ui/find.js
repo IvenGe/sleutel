@@ -149,18 +149,49 @@ export function filterChats(list, f, now) {
   const days = f ? SINCE_DAYS[f.since] : 0, from = days ? now - days * DAY : 0;
   return list.filter(c => !(f && f.files && !hasFiles(c)) && !(f && f.archived && !c.archived) && !(days && !(c.updatedAt >= from)));
 }
+// The date groups of the general list: the heading of a chat last used at time t (ms), seen at now, and where that
+// group stands (smaller first). Days are counted between local midnights, never in 24-hour windows, so that a chat of
+// 23:59 is Yesterday a minute after midnight and a day of 23 or 25 hours (the clocks changing) counts as one day. A time
+// ahead of now (a clock that ran ahead) is Today; a chat 31 days back or more is in the group of its month, newest
+// first; one without a time that can be read is Older, last.
+const dayOf = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function dateGroup(t, now) {
+  const d = new Date(typeof t === 'number' ? t : NaN);
+  if (!Number.isFinite(d.getTime())) return ['Older', Infinity];
+  const n = new Date(now), days = Math.round((dayOf(n) - dayOf(d)) / DAY);
+  if (days <= 0) return ['Today', 0];
+  if (days === 1) return ['Yesterday', 1];
+  if (days <= 7) return ['Previous 7 days', 2];
+  if (days <= 30) return ['Previous 30 days', 3];
+  const back = (n.getFullYear() - d.getFullYear()) * 12 + n.getMonth() - d.getMonth();
+  return [new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString('en', { month: 'long', year: 'numeric' }), 4 + back];
+}
+// The chats in their date groups, the groups in their order and the chats of a group in the order they came.
+function byDate(chats, now) {
+  const groups = new Map();
+  for (const c of chats) {
+    const [name, at] = dateGroup(c.updatedAt, now);
+    if (!groups.has(name)) groups.set(name, { at, items: [] });
+    groups.get(name).items.push(c);
+  }
+  return [...groups].sort((a, b) => a[1].at - b[1].at).map(([name, g]) => [name, g.items]);
+}
 // Which of the found chats the list shows, and under which headings. pool: the chats found, best first; searching:
 // something was typed, or a filter is on; labelFilter: the label that was clicked; inProject: the project whose chats are
 // listed (a search in it says so in its heading: "1 result in Garden"); onlyArchived: the Archived filter, which keeps
-// only the archived chats, in the one group of a search.
+// only the archived chats, in the one group of a search; now: the time it is (ms), by which the general list is put in
+// date groups (Today, Yesterday, ..., a month, Older); without it that list is one group, Chats.
 // Gives { list: the chats shown, archived: the archived chats among the found ones, groups: [[heading, chats], ...] }.
 // A search shows archived chats between the others; without one they are a group of their own, shown when asked for.
-export function groupChats(pool, { searching, labelFilter, showArchived, inProject, onlyArchived }) {
+// Only the general list has date groups: a search, a label and a project keep one group, under the heading that says
+// what it shows (the chats of a project are few). Nothing is kept of the groups: they are drawn from updatedAt each time.
+export function groupChats(pool, { searching, labelFilter, showArchived, inProject, onlyArchived, now }) {
   if (labelFilter) pool = pool.filter(c => (c.labels || []).includes(labelFilter));
   if (onlyArchived) { pool = pool.filter(c => c.archived); searching = true; }
   const archived = pool.filter(c => c.archived), list = searching ? pool : pool.filter(c => !c.archived);
+  const rest = searching ? [] : list.filter(c => !c.pinned), general = !inProject && !labelFilter && Number.isFinite(now);
   const groups = searching ? [[`${list.length} result${list.length === 1 ? '' : 's'}${inProject ? ` in ${inProject.name}` : ''}`, list]]
-    : [['Pinned', list.filter(c => c.pinned)], [inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', list.filter(c => !c.pinned)]];
+    : [['Pinned', list.filter(c => c.pinned)], ...(general ? byDate(rest, now) : [[inProject ? `Chats in ${inProject.name}` : labelFilter ? `#${labelFilter}` : 'Chats', rest]])];
   if (!searching && showArchived) groups.push(['Archived', archived]);
   return { list, archived, groups: groups.filter(([, items]) => items.length) };
 }

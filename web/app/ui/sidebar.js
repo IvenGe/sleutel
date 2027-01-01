@@ -78,8 +78,10 @@ export function renderList() {
   const filtered = filtersOn(app.filters);
   if ($('search').value.trim() || filtered) box.appendChild(filterRow(filtered));
   if (inProject || app.labelFilter) box.appendChild(allChats(inProject));
-  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length || filtered);
-  const { list, archived, groups } = groupChats(filterChats(found.list, app.filters, Date.now()), { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject, onlyArchived: !!app.filters.archived });
+  // Without a search, a filter, a label or a project, the chats stand under the day they were last used on (Today,
+  // Yesterday, Previous 7 days, ..., a month): ui/find.js groupChats.
+  const found = searchChats(all, $('search').value), searching = !!(found.terms.length || found.tags.length || filtered), now = Date.now();
+  const { list, archived, groups } = groupChats(filterChats(found.list, app.filters, now), { searching, labelFilter: app.labelFilter, showArchived: app.showArchived, inProject, onlyArchived: !!app.filters.archived, now });
   if (!list.length) box.appendChild(emptyNote(searching, inProject, filtered));
   groups.forEach(([name, items]) => {
     const h = el('div', 'list-head'); h.textContent = name; box.appendChild(h);
