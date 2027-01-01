@@ -1822,8 +1822,11 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .menu button > span:not(.check):not(.right){min-width:0;overflow-wrap:anywhere}
 .menu .right{flex:none;min-width:0;max-width:50%;overflow-wrap:anywhere;text-align:right}
 /* A row of Settings under another one (Let me check the plan first, under Work plan) stands 24 px further in; its text
-   makes room for the switch, so that on a 360 px phone the switch stays on the line of its name. */
+   makes room for the switch, so that on a 360 px phone the switch stays on the line of its name. A row whose control is
+   one switch keeps it there on any width: its text takes the room the switch leaves it (on a 320 px phone too, where
+   260 px of text pushed the switch onto a line of its own); rows with other controls still wrap as before. */
 .set-row.is-sub .set-row-text{flex-basis:200px}
+.set-row:has(> .set-row-ctl > .switch:only-child) > .set-row-text{flex-basis:0}
 /* The text of the canvas shows when it has the focus, as the other fields do: a ring of the accent colour inside its
    edge; in forced colours, where a shadow is not drawn, an outline of the system's Highlight colour. */
 .cv-text:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}

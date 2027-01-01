@@ -659,3 +659,35 @@ test('on a 360 px phone each switch row keeps its switch on the line of its name
     assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await touch.close(); }
 });
+
+// On the smallest phone (320 px) a row of any page of Settings whose control is one switch keeps the switch on the line
+// of its name (Name chats automatically, Web search, Work plan, A reply is done, ...): its text takes the room the switch
+// leaves it, instead of asking for 260 px and pushing the switch onto a line of its own. No text is squeezed below 60 px.
+test('on a 320 px phone every switch row of Settings keeps its switch on the line of its name', async () => {
+  const touch = await open(app, { viewport: { width: 320, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await touch.sl(() => window.__sl.openSettingsTab('general'));
+    const tabs = await p.evaluate(() => [...document.querySelectorAll('#setTabs .set-tab')].map(t => t.id.replace(/^tab-/, '')));
+    assert.ok(tabs.length >= 8, `the pages of Settings: ${tabs}`);
+    const below = [], narrow = [];
+    let rows = 0;
+    for (const tab of tabs) {
+      await touch.sl(t => window.__sl.openSettingsTab(t), tab);
+      await p.waitForFunction(t => { const on = document.querySelector('#setTabs .set-tab.is-on'); return on && on.id === 'tab-' + t; }, tab);
+      await p.waitForTimeout(150);
+      const got = await p.evaluate(() => [...document.querySelectorAll('#settings .set-row')].filter(r => r.getClientRects().length).map(row => {
+        const sw = row.querySelector(':scope > .set-row-ctl > .switch:only-child'), text = row.querySelector(':scope > .set-row-text');
+        if (!sw || !text) return null;
+        const t = text.getBoundingClientRect(), name = (text.querySelector('.set-row-name') || text).textContent.trim().slice(0, 40);
+        return { name, below: sw.getBoundingClientRect().top >= t.bottom - 0.5, width: Math.round(t.width) };
+      }).filter(Boolean));
+      rows += got.length;
+      below.push(...got.filter(r => r.below).map(r => `${tab}: ${r.name}`));
+      narrow.push(...got.filter(r => r.width < 60).map(r => `${tab}: ${r.name} (${r.width} px)`));
+    }
+    assert.ok(rows >= 20, `${rows} switch rows were seen`);
+    assert.deepEqual(below, [], 'these rows have their switch on a line of its own');
+    assert.deepEqual(narrow, [], 'these rows have a text narrower than 60 px');
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
