@@ -14,6 +14,7 @@ import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { heldPick, lastAnchor, openMenu } from '../ui/menu.js';
+import { envById, envName, sbxEnvs } from '../sandbox/envs.js';
 
 // A project in the list at the side. A click shows only its chats, and a second click all of them again; the project
 // that is shown is the current one of the projects (aria-current). Its ⋯ works as the one of a chat (ui/sidebar.js).
@@ -111,14 +112,26 @@ const projectText = pr => [pr.name, pr.instructions].filter(Boolean).join('\n');
 const forgetProject = text => { if (forgetSeen([text])) saveSettings(); };
 // then: what a new project is for (a chat goes in it); it gives the words of the toast, or false when it said something
 // itself (the chat was deleted meanwhile).
+// With a Sleutel server the project can name the computer its chats use (its envId, which sandbox/envs.js forNew reads):
+// Same as other chats (no envId), Default (''), or an environment by its name, in the order of Settings › Computer. An
+// environment that is gone shows as Same as other chats, as it acts; the choice changes only when another is picked, so
+// that saving the name keeps an environment that was made on another device and is not here yet.
+const SAME = '#same', DEFAULT = '#default';          // '#' is in no id of an environment (core/computers.js)
+const computerOf = pr => !pr || typeof pr.envId !== 'string' ? SAME : pr.envId === '' ? DEFAULT : envById(pr.envId) ? pr.envId : SAME;
 export function editProject(pr, then) {
+  const server = SYNC.on(), was = computerOf(pr);
+  const computer = server ? [{ id: 'computer', label: 'Computer for chats in this project', type: 'select',
+    options: [[SAME, 'Same as other chats'], [DEFAULT, 'Default'], ...sbxEnvs().filter(e => e && e.id).map(e => [e.id, envName(e)])],
+    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in + › Computer. It is used while the computer is on.' }] : [];
   openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
     fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
-      { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' }],
-    values: pr || {}, onDelete: pr ? () => deleteProject(pr) : null,
-    onSave: v => {
+      { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' },
+      ...computer],
+    values: { ...(pr || {}), computer: was }, onDelete: pr ? () => deleteProject(pr) : null,
+    onSave: ({ computer: picked, ...v }) => {
       if (!v.name) return 'Give the project a name.';
-      if (pr) { const was = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== was) forgetProject(was); } else { pr = { id: uid(), ...v }; app.projects.push(pr); }
+      if (pr) { const before = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== before) forgetProject(before); } else { pr = { id: uid(), ...v }; app.projects.push(pr); }
+      if (server && picked !== undefined && picked !== was) { if (picked === SAME) delete pr.envId; else pr.envId = picked === DEFAULT ? '' : picked; }
       saveProjects(); renderAll();
       const said = then ? then(pr) : 'Project saved';
       if (typeof said === 'string') toast(said);

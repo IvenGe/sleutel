@@ -187,7 +187,7 @@ function drawComputerMenu(refused, from = null) {
     return it;
   });
   // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way.
-  const only = list.length === 1 && on && !isDevice(list[0]) && !computerGone(list[0]) && list[0] !== forNew() ? list[0] : null;
+  const only = list.length === 1 && on && !isDevice(list[0]) && !computerGone(list[0]) && list[0] !== forNew(chat) ? list[0] : null;
   const onNow = list.filter(k => lit(k) && !isDevice(k) && !computerGone(k)).length;
   // The paired devices of the account, then the devices of this chat that it no longer lists (unpaired), which can
   // only be switched off, as an environment that was deleted.

@@ -1,0 +1,159 @@
+'use strict';
+// IMPROVE4 ideas-4: a project can name the computer its chats use (features/projects.js editProject, 'Computer for chats
+// in this project'; saved as the project's envId). A chat of the project that has no computers of its own runs its
+// commands there, as the screen of a new chat shown in the project does (sandbox/envs.js forNew); a chat that switched
+// computers keeps them; a chat outside the project follows the environment for new chats; an environment that is gone
+// counts as Same as other chats. Only with a Sleutel server. Seen failing at 0cd4726: the editor of a project had only
+// its name and its instructions (PROBE5 of the review of 0cd4726).
+//   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/project-computer.test.js
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done } = require('./lib');
+
+const skip = process.env.SLEUTEL_RUNNER_URL ? false : 'no sandbox runner (SLEUTEL_RUNNER_URL) to test against';
+let app, ui, page, script = null;
+const runs = [];      // the bodies of the commands the page sent to the sandbox of the server
+const BUILD = { id: 'ebuild', name: 'Build', image: 'base', scope: 'chat', storage: 'ram', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: '', start: '' };
+const PROJECT = 'pbuilds';
+
+before(async () => {
+  if (skip) return;
+  app = await stack(); ui = await open(app); page = ui.page;
+  page.on('request', r => { if (/\/api\/sandbox\/run\b/.test(r.url())) runs.push(r.postDataJSON()); });
+  app.model.script(req => req.stream && script ? script(req) : null);
+  await ui.sl(async e => {
+    const sl = window.__sl; sl.S.autoTitle = false; sl.S.sandbox.on = true; sl.seedEnvs();
+    if (!sl.S.sandbox.envs.some(x => x.id === e.id)) sl.S.sandbox.envs.push(e);
+    sl.projects.push({ id: 'pbuilds', name: 'Builds', instructions: '' });
+    sl.saveProjects(); sl.saveSettings(); sl.renderModes(); sl.renderAll(); await sl.sbxLoad(true);
+  }, BUILD);
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+beforeEach(async () => {
+  script = null;
+  if (page) await page.evaluate(() => { for (const id of ['editor', 'panel', 'settings']) { const d = document.getElementById(id); if (d && d.open) d.close(); } });
+  if (page && await page.locator('.menu').count()) await page.keyboard.press('Escape');
+});
+
+const run = command => ({ name: 'run_command', input: { command, timeout_seconds: 60 } });
+// The model runs one command in the first round of the reply, and then answers from its result.
+const once = command => { let left = 1; script = req => (left-- > 0 && !req.results.length ? { tools: [run(command)] } : null); };
+const ended = () => page.waitForFunction(() => document.getElementById('send').getAttribute('aria-label') === 'Send message' && !document.querySelector('#thread .live-dot, #thread .waiting'), null, { timeout: 120000, polling: 50 });
+const askRun = async command => { const from = runs.length; once(command); await ui.say('run this: ' + command); await ended(); return runs.slice(from); };
+const pillText = () => page.locator('#modes .pill .pill-text').evaluateAll(ts => ts.map(t => t.textContent).filter(t => /^Computer/.test(t)));
+const envOf = b => (b.env && b.env.id) || 'default';
+const projectRow = () => page.locator(`#chatList [data-key="project:${PROJECT}"]`);
+// The editor of the project, from the ⋯ of its row.
+async function editor() {
+  await projectRow().hover();
+  await page.click(`#chatList [data-key="project-more:${PROJECT}"]`);
+  await page.locator('.menu button', { hasText: /^Edit name and instructions/ }).click();
+  await page.waitForSelector('#editor[open]');
+}
+const picked = () => page.$eval('#ed-computer', s => s.options[s.selectedIndex].textContent);
+const envIdOf = () => ui.sl(id => { const p = window.__sl.projects.find(x => x.id === id); return p && 'envId' in p ? p.envId : undefined; }, PROJECT);
+
+test('the editor of a project names the computer its chats use', { skip }, async () => {
+  await editor();
+  const field = await page.evaluate(() => {
+    const s = document.getElementById('ed-computer'), w = s.closest('.field');
+    return { label: w.querySelector('label').textContent, help: (w.querySelector('.help') || {}).textContent, options: [...s.options].map(o => o.textContent) };
+  });
+  const envs = await ui.sl(() => window.__sl.sbxEnvs().map(e => e.name));
+  assert.deepEqual(field, { label: 'Computer for chats in this project', options: ['Same as other chats', 'Default', ...envs],
+    help: 'Chats in this project run their commands on this computer, unless another is switched on for the chat in + › Computer. It is used while the computer is on.' });
+  assert.ok(envs.includes('Build'), envs.join(', '));
+  assert.equal(await picked(), 'Same as other chats');
+  await page.selectOption('#ed-computer', { label: 'Build' });
+  await page.click('#edSave');
+  await page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await envIdOf(), 'ebuild');
+  // the choice is kept, and shown again
+  await ui.reload();
+  assert.equal(await envIdOf(), 'ebuild');
+  await editor();
+  assert.equal(await picked(), 'Build');
+  await page.click('#edCancel');
+});
+
+test('a new chat shown in the project runs its commands on that computer; one outside it on the one for new chats', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  await page.click('#newChat');
+  await projectRow().click();                                  // the project is shown: a new chat goes into it
+  assert.deepEqual(await pillText(), ['Computer: Build']);
+  const inside = await askRun('echo inside');
+  assert.equal(inside.length, 1);
+  assert.equal(envOf(inside[0]), 'ebuild');
+  const c = await ui.sl(() => { const c = window.__sl.current(); return { project: c.projectId, envId: c.envId, computers: c.computers }; });
+  assert.deepEqual(c, { project: PROJECT, envId: 'ebuild', computers: undefined }, 'the first command pinned the computer it was offered');
+  assert.deepEqual(await pillText(), ['Computer: Build']);
+  // outside the project: the environment for new chats (Default here)
+  await projectRow().click();                                  // all chats again
+  await page.click('#newChat');
+  assert.deepEqual(await pillText(), ['Computer']);
+  const outside = await askRun('echo outside');
+  assert.equal(envOf(outside[0]), 'default');
+});
+
+test('a chat of the project that switched another computer on keeps it', { skip }, async () => {
+  await page.click('#newChat');
+  await projectRow().click();
+  await ui.sl(() => { const sl = window.__sl; for (const k of sl.computersOf(null)) sl.switchComputer(null, k, false); sl.switchComputer(null, '', true); });
+  assert.deepEqual(await pillText(), ['Computer']);
+  const mine = await askRun('echo mine');
+  assert.equal(envOf(mine[0]), 'default', 'the computer switched on, not the project\'s');
+  assert.equal(await ui.sl(() => window.__sl.current().projectId), PROJECT);
+  const again = await askRun('echo again');
+  assert.equal(envOf(again[0]), 'default');
+  await projectRow().click();
+});
+
+test('a chat moved into the project follows it from its next command, when it has no computers of its own', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); });
+  await page.click('#newChat');
+  await ui.say('say: a chat without commands'); await ended();
+  const id = await ui.sl(() => window.__sl.current().id);
+  assert.deepEqual(await pillText(), ['Computer']);
+  await ui.sl(([id, p]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.projectId = p; sl.saveChats(); sl.renderAll(); }, [id, PROJECT]);
+  assert.deepEqual(await pillText(), ['Computer: Build']);
+  const moved = await askRun('echo moved');
+  assert.equal(envOf(moved[0]), 'ebuild');
+});
+
+test('once the environment is gone, the project counts as Same as other chats', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.envs = sl.S.sandbox.envs.filter(e => e.id !== 'ebuild'); sl.saveSettings(); sl.renderModes(); sl.renderAll(); });
+  await page.click('#newChat');
+  await projectRow().click();
+  assert.deepEqual(await pillText(), ['Computer'], 'the environment for new chats');
+  const gone = await askRun('echo after');
+  assert.equal(envOf(gone[0]), 'default');
+  await projectRow().click();
+  await editor();
+  assert.equal(await picked(), 'Same as other chats');
+  // Default is a choice of its own: kept as '', and Same as other chats takes the choice away.
+  await page.selectOption('#ed-computer', { label: 'Default' });
+  await page.click('#edSave'); await page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await envIdOf(), '');
+  await editor();
+  assert.equal(await picked(), 'Default');
+  await page.selectOption('#ed-computer', { label: 'Same as other chats' });
+  await page.click('#edSave'); await page.waitForFunction(() => !document.getElementById('editor').open);
+  assert.equal(await envIdOf(), undefined);
+});
+
+test('without a Sleutel server the editor of a project has no computer', { skip }, async () => {
+  const u = await open(app), p = u.page;
+  try {
+    await u.ctx.addInitScript(() => { try { localStorage.removeItem('sleutel.account'); } catch {} });
+    await u.ctx.route(/\/api\/me(\?|$)/, r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found"}' }));
+    await p.reload();
+    await p.waitForFunction(() => window.__sl && window.__sl.sync && !window.__sl.sync.on(), null, { timeout: 30000 });
+    await p.click('[aria-label="New project"]');
+    await p.waitForSelector('#editor[open]');
+    assert.deepEqual(await p.$$eval('#edBody label', ls => ls.map(l => l.textContent)), ['Project name', 'Instructions for chats in this project']);
+    assert.equal(await p.locator('#ed-computer').count(), 0);
+    await p.click('#edCancel');
+  } finally { await u.close(); }
+});
+
+test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
