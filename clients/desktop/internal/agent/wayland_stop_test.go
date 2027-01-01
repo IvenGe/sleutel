@@ -10,6 +10,7 @@ package agent
 import (
 	"context"
 	"image"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -131,5 +132,32 @@ func TestAScreenshotStepTheDesktopGivesAfterTheStopKeyIsNotSent(t *testing.T) {
 	r := w.srv.result(t, "j-aaaaaaaaaaaa")
 	if len(r.Steps) != 1 || r.Steps[0].Status != "stopped" || r.Steps[0].Image != nil || r.Status != "stopped" {
 		t.Fatalf("a batch step's picture taken after the stop key: %+v %+v", r, r.Steps)
+	}
+}
+
+// The screen locking while a step types ends the batch at once (§1.7: a locked screen is refused), so that nothing is
+// typed into the lock screen, and the desktop's session closes with it; the same on every desktop.
+func TestTheScreenLockingInTheMiddleOfATypeStepEndsTheBatchAndItsSession(t *testing.T) {
+	w := newWorld(t, askAll)
+	_, h := onWaylandWithHands(w)
+	lock := &flipLock{}
+	w.a.Lock = lock
+	w.a.BatchLimit = 5 * time.Second
+	h.hands.typing = make(chan struct{}, 1)
+	w.who.answer = func(context.Context, ui.Question) terms.Answer { return terms.Once }
+	w.a.Jobs([]proto.Job{batchJob("j-aaaaaaaaaaaa", click(10, 10), map[string]any{"do": "type", "text": "hello"}, key("Return"))})
+	<-h.hands.typing
+	locked := time.Now()
+	lock.locked.Store(true) // the person locks the screen (or it locks itself) while Sleutel types
+	r := w.srv.result(t, "j-aaaaaaaaaaaa")
+	if took := time.Since(locked); took > 2*time.Second {
+		t.Fatalf("the typing went on for %v after the screen locked: %+v", took, r.Steps)
+	}
+	if r.Status != "refused" || r.Reason != "locked" || len(r.Steps) != 2 || r.Steps[1].Reason != "locked" {
+		t.Errorf("%+v %+v", r, r.Steps)
+	}
+	until(t, h.closed)
+	if got := h.seenEvents(); !slices.Equal(got, []string{"begin", "end"}) {
+		t.Errorf("sessions %q", got)
 	}
 }

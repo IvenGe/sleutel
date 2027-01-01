@@ -62,7 +62,13 @@ var (
 	errServerLost = errors.New("server-lost")
 	errTakeover   = errors.New("takeover") // the person at this computer used the mouse or keyboard, or the stop key
 	errPausedHere = &hereStop{reason: "paused"}
+	// errLocked: the screen locked while the batch acted (§1.7): the step it was at is refused as locked, and nothing
+	// more is typed into the lock screen.
+	errLocked = errors.New("locked")
 )
+
+// lockEvery is how often the watch of a batch reads whether the screen locked while Sleutel acts.
+const lockEvery = 200 * time.Millisecond
 
 // hereStop is a stop that the terms on this computer made: Sleutel paused here, or See the screen or Use the mouse and
 // keyboard turned Off (kinds). The batch's result says so (reason paused or off), so that the page and the model learn
@@ -818,7 +824,8 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	at := 0 // the step the batch is at, for the server
 	var atMu sync.Mutex
 	server := or(a.ServerLimit, ServerLimit)
-	go a.watch(bctx, j, clk, cancel, server, func() int { atMu.Lock(); defer atMu.Unlock(); return at })
+	var stepActs atomic.Bool // a step of the screen or of the mouse and keyboard is being done now
+	go a.watch(bctx, j, clk, cancel, server, func() int { atMu.Lock(); defer atMu.Unlock(); return at }, stepActs.Load)
 
 	var (
 		out      []proto.Step
@@ -850,6 +857,8 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		switch {
 		case err == errBatchTime || err == errServerLost || err == errTakeover:
 			st.Reason = err.Error()
+		case err == errLocked: // as a step decided on a locked screen is
+			st.Status, st.Reason = "refused", "locked"
 		case errors.As(err, &here):
 			st.Reason = here.stepReason(kind)
 		}
@@ -1033,6 +1042,10 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 				end(openedStep(err, why(), func(err error) proto.Step { return stopStep(err, s.kind()) }))
 				continue
 			}
+			// The desktop's dialog can stay open a while: a screen that locked meanwhile is refused now.
+			if a.lockState() == screen.Locked {
+				cancel(errLocked)
+			}
 		}
 		if !framed {
 			framed = true
@@ -1054,7 +1067,9 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			end(stopStep(err, s.kind()))
 			break
 		}
+		stepActs.Store(s.kind() != "")
 		st := a.doStep(bctx, j, s, f, &shot, a.privateNow(), &pictures)
+		stepActs.Store(false)
 		if st.Status == "stopped" && st.Reason == errTakeover.Error() { // the desktop ended its session: the person's stop
 			cancel(errTakeover)
 		}
@@ -1154,15 +1169,17 @@ func refusedText(reason string, f facts) string {
 }
 
 // watch keeps a batch within its limits while it runs: it tells the server how far it is (or that the device asks, while
-// the question is open), hears a Stop of the page in the answer, and stops the batch past its time or when the server
-// has not been reached for too long. The server is told on a goroutine of its own, one request at a time and each for
+// the question is open), hears a Stop of the page in the answer, and stops the batch past its time, when the server
+// has not been reached for too long, or when the screen locks in the middle of a step (acts: a step of the screen or of
+// the mouse and keyboard is being done). The server is told on a goroutine of its own, one request at a time and each for
 // as long as the batch may go without it: a request that hangs (the network went away) must not keep the limits from
 // being checked.
-func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel context.CancelCauseFunc, server time.Duration, at func() int) {
+func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel context.CancelCauseFunc, server time.Duration, at func() int, acts func() bool) {
 	every := or(a.StateEvery, StateEvery)
 	tick := time.NewTicker(min(every, 50*time.Millisecond))
 	defer tick.Stop()
 	next := a.now().Add(every)
+	nextLock := time.Now().Add(lockEvery)
 	var telling atomic.Bool
 	tell := func() {
 		defer telling.Store(false)
@@ -1207,6 +1224,16 @@ func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel conte
 		if err := clk.over(a.now(), server); err != nil {
 			cancel(err)
 			return
+		}
+		// A screen that locks while a step of the screen or of the mouse and keyboard is being done ends the batch at
+		// once (§1.7), also in the middle of a step that types: its keys would go to the lock screen. Between such
+		// steps (a wait, the client's own question) each next step is decided with the lock as it is then.
+		if now := time.Now(); !now.Before(nextLock) && acts() {
+			nextLock = now.Add(lockEvery)
+			if a.lockState() == screen.Locked {
+				cancel(errLocked)
+				return
+			}
 		}
 	}
 }
