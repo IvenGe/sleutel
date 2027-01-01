@@ -292,9 +292,11 @@ page says so). The file is read in the browser: nothing of it goes to a model or
 every chat goes (this browser, the account on the Sleutel server, sealed there and here when encryption is on). This
 browser keeps about 5 MB for the site: with encryption on, or without an account, the imported chats have to fit in it,
 so the page brings in the newest conversations that fit and says how many are left out (a later import brings them in
-once there is room); with an account and encryption off, chats that do not fit are kept on the Sleutel server and not in
-this browser, and the page says so before and after the import. A file over 300 MB is not read; a zip of the export that
-is larger than that (it holds the pictures too) is unzipped first, and its conversations.json imported.
+once there is room). Sealed, text in Cyrillic, Greek or Arabic takes twice the room of text in Latin script, and Chinese
+or Japanese three times as much, so fewer such conversations fit. With an account and encryption off, chats that do not
+fit are kept on the Sleutel server and not in this browser, and the page says so before and after the import. A file
+over 300 MB is not read; a zip of the export that is larger than that (it holds the pictures too) is unzipped first, and
+its conversations.json imported.
 
 ### Files on the server
 

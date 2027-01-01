@@ -8,7 +8,7 @@
 //
 // The tests build on each other: the first imports the ChatGPT file, the third deletes two chats and imports them
 // again, the fourth deletes one while the server cannot be reached; the Claude.ai test turns encryption on (after the
-// question of the chats deleted before) and leaves it on for the two after it.
+// question of the chats deleted before) and leaves it on for the tests after it, the last one among them.
 //
 // Seen failing on ab28056 (before core/import-other.js): the ChatGPT file gave no question but the toast 'Nothing new to
 // import. 3 chats Sleutel could not read were left out.', the zip 'That file is not a Sleutel export.', and the file of
@@ -22,7 +22,9 @@
 // out, so the chat started with the answer and could not be gone on with (the service's 400), and the chat was named anew
 // by a model; a newer export said 'Nothing new to import: these 2 conversations are here already.'; a full storage was
 // said by nothing but the status line; with encryption on all 30 large conversations came in and the vault could not be
-// written; and numbers had no thousands separator ('Found 1200 ChatGPT conversations').
+// written; and numbers had no thousands separator ('Found 1200 ChatGPT conversations'). The second round: an export in
+// Cyrillic, Chinese, Greek and Arabic with encryption on was measured as text in Latin script, so more came in than the
+// vault could hold, and Sleutel could not lock (the last test).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -446,4 +448,57 @@ test('without an account, an import brings in only what fits in this browser and
     assert.deepEqual(await p.evaluate(() => { const k = Object.keys(localStorage).find(x => /chats\.v1$/.test(x)); return JSON.parse(localStorage.getItem(k)).filter(c => c.id.startsWith('chatgpt-efefefef-')).map(c => c.id).sort(); }),
       [...Array(fits).keys()].map(k => id(119 - k)).sort());
   } finally { await ctx.close(); }
+});
+
+// The vault seals the chats as base64 of their UTF-8 bytes: a letter of Cyrillic, Greek or Arabic is two bytes, one of
+// Chinese three and an emoji four, so such text takes 2.7 to 4 characters of this browser's storage for each of its
+// own, not the 1.4 of text in Latin script. An import in those scripts brings in only what fits of it as sealed, says
+// so first, and Sleutel still locks. Encryption is still on from the Claude.ai test. Seen failing before the cure
+// (ui/backup.js measured every text in characters and divided the room by 1.4): all but a few of the 30 were said to
+// fit, the vault could not be written ('the vault was written' false) and Lock now said that Sleutel was not locked.
+test('with encryption on, an import in Cyrillic, Chinese, Greek and Arabic brings in only what fits in this browser, and Sleutel still locks', async () => {
+  const id = k => `chatgpt-12121212-0000-4000-8000-${String(k).padStart(12, '0')}`;
+  const SCRIPTS = ['яблоко', 'дорога', 'солнце', '花园', '河流', '山', 'مرحبا', 'γλώσσα', '🌍'];
+  const other = n => { let out = ''; for (let i = 0; out.length < n; i++) out += SCRIPTS[i % SCRIPTS.length] + ' '; return out.slice(0, n); };
+  const file = fileOf([...Array(30).keys()].map(k => gptConv(id(k).slice(8), 'История ' + k,
+    [['user', text(`Вопрос ${k}: ` + other(25000))], ['assistant', text(`回答 ${k}: ` + other(25000))]], 1768000000 + k)));
+  const vaultSize = () => ui.sl(() => { const k = Object.keys(localStorage).find(x => /\.vault\.v1$/.test(x)); return k ? localStorage.getItem(k).length : 0; });
+  await ui.sl(() => {
+    if (!window.__toastsWatched) { const t = document.getElementById('toast'); new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, subtree: true, characterData: true }); window.__toastsWatched = true; }
+    window.__toasts = [];
+  });
+  await fill(1400000);                                   // room for about 1.1 million characters of the vault: each of these takes about 130,000
+  try {
+    const before = await vaultSize();
+    await pick('conversations.json', 'application/json', file);
+    const [, said, button] = await question();
+    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\.$/.exec(said);
+    assert.ok(m, said);
+    const fits = Number(m[1]);
+    assert.ok(fits > 1 && fits + Number(m[2]) === 30, said);
+    // Sealed, the text of one conversation alone takes 4 characters for every 3 of its UTF-8 bytes: no more of them
+    // come in than the 1,400,000 characters left can hold.
+    const sealedOne = Math.ceil(Buffer.byteLength(`Вопрос 0: ${other(25000)}回答 0: ${other(25000)}`) / 3) * 4;
+    assert.ok(fits * sealedOne <= 1400000, `${fits} conversations of at least ${sealedOne} characters sealed each do not fit in 1,400,000`);
+    assert.equal(button, `Import ${fits} chats`);
+    await page.click('#cfYes');
+    assert.equal(await toast(), `${fits} chats imported from ChatGPT.`);
+    const newest = [...Array(fits).keys()].map(k => id(29 - k)).sort();
+    assert.deepEqual(await chatsOf('chatgpt-12121212-'), newest, 'the newest ones came in');
+    await closeSettings();
+    // The vault is written a moment after a save: either it is, or the storage refused it (storeBehind).
+    await until('the vault written or refused', async () => (await vaultSize()) !== before || ui.sl(() => window.__sl.sync.storeBehind()));
+    await sleep(500);
+    assert.equal(await ui.sl(() => window.__sl.sync.storeBehind()), false, 'the vault was written');
+    assert.ok((await vaultSize()) > before + fits * 100000, 'the vault holds the chats that came in');
+    assert.deepEqual(await ui.sl(() => window.__toasts.filter(t => /storage is full/i.test(t))), []);
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+    await page.waitForSelector('#unlock[open]', { timeout: 20000 });
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    assert.deepEqual(await chatsOf('chatgpt-12121212-'), newest, 'the chats that came in were in the vault');
+    assert.equal(await ui.sl(i => window.__sl.chats.find(c => c.id === i).messages[0].content[0].text.slice(0, 20), id(29)), 'Вопрос 29: яблоко до', 'their text came back whole');
+  } finally { await unfill(); }
+  await closeSettings();
 });

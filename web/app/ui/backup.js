@@ -139,17 +139,23 @@ export async function importChats(file) {
 // messages a newer file has after it (core/import-other.js againstHere), unless it was changed here since; else it is left.
 const SERVICE = { chatgpt: 'ChatGPT', claude: 'Claude.ai' }, LABEL = { chatgpt: 'chatgpt', claude: 'claude-ai' };
 // What this browser keeps for a site: about 5 MB, in characters of what Sleutel writes (features/storage-page.js
-// LOCAL_MAX). With encryption on (the chats sealed into one vault, about 4/3 of their text: SEALED) or without an account
-// (this browser is the only place that keeps them), what an import adds has to fit in it: a vault that cannot be written
-// keeps Sleutel from locking (ui/lock.js: nothing may be lost), and a chat kept nowhere goes with the tab. KEEP_FREE is
-// left for what grows beside the chats (the notes of the sync, drafts, settings), PER_CHAT for what a chat adds to them.
-const LOCAL_MAX = 5 * MB, KEEP_FREE = 256 * 1024, SEALED = 1.4, PER_CHAT = 200;
+// LOCAL_MAX). With encryption on (the chats sealed into one vault) or without an account (this browser is the only place
+// that keeps them), what an import adds has to fit in it: a vault that cannot be written keeps Sleutel from locking
+// (ui/lock.js: nothing may be lost), and a chat kept nowhere goes with the tab. KEEP_FREE is left for what grows beside
+// the chats (the notes of the sync, drafts, settings), PER_CHAT for what a chat adds to them.
+const LOCAL_MAX = 5 * MB, KEEP_FREE = 256 * 1024, PER_CHAT = 200;
 const mustFit = () => !!S.lock || !SYNC.account();
+// What a text (JSON) takes of this browser's storage: as it is, in characters, or sealed into the vault (core/seal.js:
+// base64 of its UTF-8 bytes, 4 characters for every 3 bytes). A letter of Latin script is one byte, one of Cyrillic,
+// Greek or Arabic two, one of Chinese three and an emoji four, so the same text takes 1.3 to 4 times as much sealed.
+const utf8 = new TextEncoder();
+const sizeHere = json => (S.lock ? Math.ceil(utf8.encode(json).length / 3) * 4 : json.length);
 function roomHere() {
   let rest = 0;
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== LS_CHATS && k !== LS_VAULT) rest += k.length + (localStorage.getItem(k) || '').length; } } catch { /* counted as none */ }
-  const kept = JSON.stringify(app.chats.filter(c => !c.private)).length + (S.lock ? JSON.stringify(app.projects || []).length : 0);
-  return (LOCAL_MAX - KEEP_FREE - rest) / (S.lock ? SEALED : 1) - kept;
+  const chats = JSON.stringify(app.chats.filter(c => !c.private));
+  const kept = S.lock ? sizeHere(chats) + sizeHere(JSON.stringify(app.projects || [])) : chats.length;
+  return LOCAL_MAX - KEEP_FREE - rest - kept;
 }
 // Of what an import would do, what fits in room: the newest conversations first (by the time of the file), each one
 // that fits in what is left, in the order of the file.
@@ -176,9 +182,9 @@ async function importOther(got) {
   // Each conversation of the file: new here, here with newer messages in the file (more), changed here, or the same.
   const plan = got.chats.map(c => {
     const h = app.chats.find(x => x.id === c.id);
-    if (!h) return { c, kind: 'new', size: JSON.stringify(c).length + PER_CHAT };
+    if (!h) return { c, kind: 'new', size: sizeHere(JSON.stringify(c)) + PER_CHAT };
     const s = againstHere(h, c);
-    return { c, kind: s.kind, more: s.more, size: JSON.stringify(s.more).length };
+    return { c, kind: s.kind, more: s.more, size: sizeHere(JSON.stringify(s.more)) };
   });
   const todo = plan.filter(p => p.kind === 'new' || p.kind === 'more'), changed = plan.filter(p => p.kind === 'changed').length;
   const here = n - plan.filter(p => p.kind === 'new').length;
