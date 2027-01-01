@@ -136,15 +136,22 @@ export function toggleDictation() {
   }
   if (!ready('openai')) { toast('Speaking needs a browser with speech recognition (Chrome, Edge, Safari) or an OpenAI key.'); return; }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-    const rec = new MediaRecorder(stream), bits = [];
-    rec.ondataavailable = e => bits.push(e.data);
-    rec.onstop = () => {
-      stream.getTracks().forEach(t => t.stop()); dictation = null; micOn(false);
-      held = { blob: new Blob(bits, { type: rec.mimeType || 'audio/webm' }), lang: S.voice.lang ? S.voice.lang.slice(0, 2) : '' };
-      transcribe(held);
-    };
-    letGo();                                      // a new recording: the one kept for Try again goes
-    rec.start(); dictation = rec; micOn(true); toast('Recording… tap the microphone again to stop');
+    // A recorder that cannot be made (no MediaRecorder for this sound) or cannot start lets the microphone go at once:
+    // the browser would show it recording until the tab closes, while the microphone here shows it does not listen.
+    let rec;
+    const bits = [];
+    try {
+      rec = new MediaRecorder(stream);
+      rec.ondataavailable = e => bits.push(e.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach(t => t.stop()); dictation = null; micOn(false);
+        held = { blob: new Blob(bits, { type: rec.mimeType || 'audio/webm' }), lang: S.voice.lang ? S.voice.lang.slice(0, 2) : '' };
+        transcribe(held);
+      };
+      letGo();                                    // a new recording: the one kept for Try again goes
+      rec.start();
+    } catch (e) { stream.getTracks().forEach(t => t.stop()); throw e; }
+    dictation = rec; micOn(true); toast('Recording… tap the microphone again to stop');
   }).catch(e => toast(speechWhy(e && e.name)));
 }
 // What went wrong with the microphone or the speech recognition of the browser, in words a person can act on: the code

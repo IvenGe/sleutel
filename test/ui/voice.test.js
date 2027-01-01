@@ -1123,6 +1123,37 @@ test('a dictation that fails says why in words, never in the code of the browser
   }
 });
 
+// Through OpenAI, the microphone is given before a recording can start: when the recorder cannot be made (this browser
+// has no MediaRecorder for the sound, an old Safari) or cannot start, the microphone is let go at once, so that the
+// browser stops showing that it records, and the toast says so as any other failure of the microphone does.
+test('a recording that cannot start lets the microphone go', async () => {
+  await reset();
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || ['sk', 'test', 'openai'].join('-'); s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  const keep = await page.evaluate(() => { window.__keptRecorder = window.MediaRecorder; return true; });
+  try {
+    for (const where of ['constructor', 'start']) {
+      // The toast before goes first: the same words twice in a row are one toast to the watch of this file.
+      await page.evaluate(() => document.getElementById('toast').classList.remove('is-on'));
+      await noToasts();
+      await page.evaluate(w => {
+        window.__stopped = 0;
+        navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() { window.__stopped++; } }] });
+        window.MediaRecorder = class { constructor() { if (w === 'constructor') throw new DOMException('No recorder for this sound.', 'NotSupportedError'); this.mimeType = 'audio/webm'; }
+          start() { if (w === 'start') throw new DOMException('The recorder cannot start.', 'InvalidStateError'); } stop() {} };
+      }, where);
+      await page.click('#mic');
+      await until(async () => (await toasts()).length > 0, 'a toast');
+      await sleep(100);
+      assert.deepEqual({ stopped: await page.evaluate(() => window.__stopped), pressed: await S(() => document.getElementById('mic').getAttribute('aria-pressed')), toasts: await toasts() },
+        { stopped: 1, pressed: 'false', toasts: ['Speech recognition stopped. Tap the microphone to try again.'] }, `a recorder that throws in its ${where}`);
+    }
+  } finally {
+    if (keep) await page.evaluate(() => { window.MediaRecorder = window.__keptRecorder; });
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
+});
+
 // A Quote (ui/quote.js) puts words in the box as typing does, so it ends hands-free too: the words say the box was
 // changed, not that the person typed (they typed nothing). Nothing is sent, and the quote stays in the box.
 test('a Quote while hands-free listens ends it, says the message box was changed and sends nothing', async () => {
