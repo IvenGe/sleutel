@@ -97,6 +97,63 @@ class FilesWroteTest {
         assertEquals(1, asked.asker.asked.size)
     }
 
+    // The granted "…/make build" once Files asks again, after a Makefile Files wrote without a question: it asks, says that
+    // Files wrote after the grant, and the Makefile does not run.
+    private fun grantedMakeAsks(f: Fixture, id: String, what: String) {
+        val cur = f.agent.state().terms
+        assertNull(f.agent.changeTerms(cur.copy(terms = cur.terms.copy(files = Grant(Scope.ASK))), Source.APP))
+        f.run(job(id = id, command = command))
+        assertEquals("$what: the granted make, ran ${f.runner.runs.size}", "denied", f.result(id)["status"])
+        assertTrue("$what: the Makefile Files wrote did not run", f.runner.runs.isEmpty())
+        assertEquals(what, Questions.filesWroteNote(make), f.asker.asked.single().notes.last())
+    }
+
+    // The time the phone keeps of Files' last write without a question is never before the grant of commands it follows:
+    // with the phone's clock set back between the grant and the write (by hand, or as the network corrects it), the write
+    // was kept as made before the grant, and once Files asked again the grant of "…/make build" held and ran the Makefile
+    // Files wrote with no question at all.
+    private fun clockSetBack(back: Long) {
+        val now = FakeClock().now
+        val f = Fixture(Grant(Scope.ALLOW, set = now - 2 * hour, until = now + 20 * 24 * hour))
+        val set = f.agent.state().terms.terms.commands.set
+        f.clock.now = set - back + 1_000
+        f.write("j-3f9k2m8qa1b2")
+        assertEquals(listOf<Any?>("done", "standing"), listOf(f.result("j-3f9k2m8qa1b2")["status"], f.result("j-3f9k2m8qa1b2")["decision"]))
+        f.clock.now = set + 60_000 // the clock is right again
+        grantedMakeAsks(f, "j-3f9k2m8qa1b3", "the clock set back $back ms")
+        assertTrue("the write is kept as made at or after the grant", f.store.load().first.filesWrote >= set)
+    }
+
+    @Test fun aGrantOfSomeCommandsAsksAfterAWriteWithoutAQuestionAlsoWhenTheClockWasSetBack5Seconds() = clockSetBack(5_000L)
+
+    @Test fun aGrantOfSomeCommandsAsksAfterAWriteWithoutAQuestionAlsoWhenTheClockWasSetBackAnHour() = clockSetBack(hour)
+
+    // A grant of commands whose set lies ahead of the phone's clock (one given just before the clock was set back, or a
+    // request that named a later time) asks after a write without a question too: the write is kept as made no earlier
+    // than the grant. Before, a write stamped by the clock was always before such a grant, and it held after every write.
+    @Test fun aGrantOfSomeCommandsSetAheadOfTheClockAsksAfterAWriteWithoutAQuestion() {
+        val f = Fixture(standingFiles(FakeClock().now))
+        val cur = f.agent.state().terms
+        val ahead = Grant(Scope.ALLOW, set = f.clock.now + 45_000, until = f.clock.now + 2 * hour, prefixes = listOf("$make build"))
+        assertNull(f.agent.changeTerms(cur.copy(terms = cur.terms.copy(commands = ahead)), Source.APP))
+        assertEquals("the grant set 45 seconds ahead, confirmed on the app's own screen", listOf(1, ahead), listOf(f.asker.confirms.size, f.agent.state().terms.terms.commands))
+        f.write("j-3f9k2m8qa1b2")
+        assertEquals(listOf<Any?>("done", "standing"), listOf(f.result("j-3f9k2m8qa1b2")["status"], f.result("j-3f9k2m8qa1b2")["decision"]))
+        grantedMakeAsks(f, "j-3f9k2m8qa1b3", "a grant set ahead of the clock")
+    }
+
+    // A grant of commands set more than a minute after the phone's clock is refused, before the confirmation asks: the
+    // app's screen stamps a grant with the time it is given. Before, one set 20 hours ahead was confirmed and held after
+    // every write Files made without asking.
+    @Test fun aGrantOfCommandsSetMoreThanAMinuteAheadOfTheClockIsRefused() {
+        val f = Fixture(Grant(Scope.ASK))
+        val cur = f.agent.state().terms
+        val ahead = Grant(Scope.ALLOW, set = f.clock.now + 20 * hour, until = f.clock.now + 23 * hour, prefixes = listOf("$make build"))
+        assertEquals("“Allow without asking” for Run commands was given at a time that has not come yet on this phone's clock. Give it a new end time.",
+            f.agent.changeTerms(cur.copy(terms = cur.terms.copy(commands = ahead)), Source.APP))
+        assertEquals(listOf(0, cur.terms.commands), listOf(f.asker.confirms.size, f.agent.state().terms.terms.commands))
+    }
+
     // Kept with the terms under their MAC: a file another program changed keeps none, and turns everything off.
     @Test fun whenFilesLastWroteIsKeptUnderTheMac() {
         val dir = tempDir()

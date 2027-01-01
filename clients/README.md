@@ -1134,10 +1134,11 @@ that start with** asks again, whatever the command names, also a program named b
 Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question says so.
 It keeps asking once Files asks again, if Files wrote a file without a question after the grant was given (in a chat
 you allowed for 15 minutes, or while Files was allowed without asking): that file is still there. The client keeps,
-with its terms, when Files last did so; give the grant a new end time in Terms, and it holds again, as a grant given
-after that write does. A write you allowed at its question does not count, and with Files never allowed without asking
-nothing changes. A phone does all of this as a computer does, for a program named by its folder (one found through
-the PATH is asked about there anyway).
+with its terms, when Files last did so (never earlier than when the grant was given, so a clock set back does not let
+it hold); give the grant a new end time in Terms, and it holds again, as a grant given after that write does. A write
+you allowed at its question does not count, and with Files never allowed without asking nothing changes. A phone does
+all of this as a computer does, for a program named by its folder (one found through the PATH is asked about there
+anyway).
 
 What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a
 junction or an alias that leads elsewhere: the real path is checked after every link, and the file is then opened part

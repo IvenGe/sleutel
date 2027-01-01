@@ -78,6 +78,11 @@ class TermsChangeTest {
         assertEquals(Texts.INPUT_NEEDS_SCREEN, TermsChange.validate(with(Terms(input = Grant(Scope.ALLOW, set = now, until = now + hour))), now))
         assertEquals("“Allow without asking” for See the screen lasts at most 24 hours.", TermsChange.validate(with(Terms(screen = Grant(Scope.ALLOW, set = now, until = now + 25 * hour))), now))
         assertEquals("a prefix the closed rule refuses says what to list instead", Plain.verdictOf("python", "bash").text, TermsChange.validate(with(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour, prefixes = listOf("python")))), now))
+        // The Terms screen stamps a grant with the time it is given: a grant of commands set more than a minute after now was
+        // not given now (a request made by another way, or a clock set back since), and Files' writes would never reach it.
+        assertNull(TermsChange.validate(with(Terms(commands = Grant(Scope.ALLOW, set = now + 60_000, until = now + hour, prefixes = listOf("ls")))), now))
+        assertEquals("“Allow without asking” for Run commands was given at a time that has not come yet on this phone's clock. Give it a new end time.",
+            TermsChange.validate(with(Terms(commands = Grant(Scope.ALLOW, set = now + 60_001, until = now + hour, prefixes = listOf("ls")))), now))
         assertEquals("A question waits 30 to 300 seconds for an answer.", TermsChange.validateSettings(Settings(questionSeconds = 20)))
         assertEquals("“Allow this chat” lasts 5, 15 or 60 minutes.", TermsChange.validateSettings(Settings(chatMinutes = 10)))
         assertEquals("The log is kept 1 to 365 days.", TermsChange.validateSettings(Settings(logDays = 0)))

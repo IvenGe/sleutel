@@ -425,6 +425,14 @@ func TestTheLongestEndOfAStandingGrantPerKindAndTheTermsPageRefusals(t *testing.
 	if err := ok(func(f *File) { f.Settings.ChatMinutes = 20 }); err == nil {
 		t.Error("a chat grant of other than 5, 15 or 60 minutes")
 	}
+	// The Terms page stamps a grant with the time it is given: a grant of commands set more than a minute after now was
+	// not given now (a request made by hand, or a clock set back since), and Files' writes would never reach it.
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now+60e3, now+hour, "ls") }); err != nil {
+		t.Errorf("a grant of commands set a minute ahead: %v", err)
+	}
+	if err := ok(func(f *File) { f.Terms.Commands = standing(now+60e3+1, now+hour, "ls") }); err == nil || err.Error() != "“Allow without asking” for Run commands was given at a time that has not come yet on this computer's clock. Give it a new end time." {
+		t.Errorf("a grant of commands set more than a minute ahead: %v", err)
+	}
 }
 
 func TestAChangeIsWrittenAsTheLogSaysIt(t *testing.T) {

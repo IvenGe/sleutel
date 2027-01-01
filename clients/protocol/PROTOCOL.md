@@ -316,19 +316,20 @@ minute for the whole server and 30 per caller address, then 429 for a minute.
    says why it asks: `Sleutel asks although you allowed commands that start with “make”, because Files may write in
    your folders without asking now, and a file there can change what “make” does.` A phone works it out as a computer
    does.
-   `job.filesWrote` is when Files last wrote on the device without a question (a write decided `standing` or `chat`;
-   in ms, 0 for never). The client keeps it with its terms, under their MAC, before it writes the file, so a client that
-   ends in the middle still knows, and a terms file another program changed keeps none (and turns every kind off). A
-   file that Files wrote then is still there once Files asks again (its chat grant ended, its standing grant ended or
-   was narrowed), so a standing grant of some commands whose `set` is at that time or before it allows nothing without
-   asking either, whatever the first word names, until the person gives the grant again in the client's own window (a
-   new end time sets it anew, and a later `set` is a widening). A grant given after the last such write holds as
-   before; so does every grant while Files never wrote without a question (Off, asking every time, or no folder
-   chosen). A write the person allowed at its question does not count: the question showed what it writes. A grant of
-   any command, and a chat grant, do not read `job.filesWrote`. The question says: `Sleutel asks although you allowed
-   commands that start with “make”, because Files wrote in your folders without asking after you allowed them, and a
-   file there can change what “make” does. Give that grant a new end time in Terms to let it hold again.` A phone keeps
-   and reads it as a computer does.
+   `job.filesWrote` is when Files last wrote on the device without a question (a write decided `standing` or `chat`; in
+   ms, 0 for never). The client keeps it with its terms, under their MAC, before it writes the file, so a client that
+   ends in the middle still knows, and a terms file another program changed keeps none (and turns every kind off). The
+   time it keeps is never earlier than the `set` of the grant of commands it follows, nor than the last such write: a
+   clock set back does not make a write look older than the grant. A file that Files wrote then is still there once
+   Files asks again (its chat grant ended, its standing grant ended or was narrowed), so a standing grant of some
+   commands whose `set` is at that time or before it allows nothing without asking either, whatever the first word
+   names, until the person gives the grant again in the client's own window (a new end time sets it anew, and a later
+   `set` is a widening). A grant given after the last such write holds as before; so does every grant while Files never
+   wrote without a question (Off, asking every time, or no folder chosen). A write the person allowed at its question
+   does not count: the question showed what it writes. A grant of any command, and a chat grant, do not read
+   `job.filesWrote`. The question says: `Sleutel asks although you allowed commands that start with “make”, because
+   Files wrote in your folders without asking after you allowed them, and a file there can change what “make” does. Give
+   that grant a new end time in Terms to let it hold again.` A phone keeps and reads it as a computer does.
 5. A **chat grant** for this chat and kind holds before its end, the command is not flagged, and for a terminal there
    is a chat grant for commands too → allow, `chat`. A chat grant holds for a tainted job: a person chose it.
    A chat grant chosen at the question about a job `from: terminal` holds for the terminal jobs of that chat only,

@@ -137,13 +137,16 @@ object TermsChange {
         return lines
     }
 
-    /** What the Terms screen refuses, in its words, or null: a standing grant past its longest end, a prefix that is no plain words or not its own program, tapping without the screen, settings out of range. */
+    /** What the Terms screen refuses, in its words, or null: a standing grant past its longest end, a grant of commands set more than a minute after now, a prefix that is no plain words or not its own program, tapping without the screen, settings out of range. */
     fun validate(f: TermsFile, now: Long): String? {
         val shell = "bash"
         for (k in Kind.all) {
             val g = f.terms.of(k)
             if (g.scope != Scope.ALLOW) continue
             if (g.until <= now) return "The end of “Allow without asking” for ${Texts.kindName(k)} has passed. Choose a later one."
+            // The Terms screen stamps a grant with the time it is given: a grant of commands set more than a minute later was
+            // not given now, and Files' writes, kept by this clock, would not reach it (Decide's wroteSince).
+            if (k == Kind.COMMANDS && g.set > now + 60_000) return "“Allow without asking” for ${Texts.kindName(k)} was given at a time that has not come yet on this phone's clock. Give it a new end time."
             if (k == Kind.COMMANDS) for (p in g.prefixes.orEmpty()) {
                 val v = Plain.verdictOf(p, shell)
                 if (v.verdict == "bad" || v.verdict == "refuse") return v.text

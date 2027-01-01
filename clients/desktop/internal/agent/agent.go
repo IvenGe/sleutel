@@ -755,11 +755,13 @@ func filesUnasked(t terms.Terms, folders []terms.Folder, grants []terms.ChatGran
 
 // wroteUnasked keeps, with the terms, that Files writes here now without a question: what it writes is still there once
 // Files asks again, so a grant of some commands set before now asks until the person gives it again (askWhy.filesWrote).
-// It is kept before the file is written, so that a client that ends in the middle still knows.
+// It is kept before the file is written, so that a client that ends in the middle still knows. The time kept is never
+// before the grant of commands it follows, nor before the last such write: a clock set back since the grant (or a grant
+// set ahead of the clock) would make the write look older than the grant, and the grant would hold.
 func (a *Agent) wroteUnasked() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.st.FilesWrote = a.ms()
+	a.st.FilesWrote = max(a.ms(), a.st.FilesWrote, a.st.Terms.Terms.Commands.Set)
 	a.saveLocked()
 }
 

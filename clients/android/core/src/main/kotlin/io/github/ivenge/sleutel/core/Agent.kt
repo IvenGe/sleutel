@@ -400,9 +400,11 @@ class Agent(
     /**
      * Keeps, with the terms, that Files writes on this phone now without a question: what it writes is still there once Files
      * asks again, so a grant of some commands set before now asks until the person gives it again. Kept before the file is
-     * written, so that an app that ends in the middle still knows.
+     * written, so that an app that ends in the middle still knows. The time kept is never before the grant of commands it
+     * follows, nor before the last such write: a clock set back since the grant (or a grant set ahead of the clock) would
+     * make the write look older than the grant, and the grant would hold.
      */
-    private fun wroteUnasked() = synchronized(lock) { st = st.copy(filesWrote = clock()); saveLocked() }
+    private fun wroteUnasked() = synchronized(lock) { st = st.copy(filesWrote = maxOf(clock(), st.filesWrote, st.terms.terms.commands.set)); saveLocked() }
 
     private fun ask(j: ServerJob, s: Settings, why: AskWhy): Pair<Answer, Boolean> {
         postState(j.id, "asking")
