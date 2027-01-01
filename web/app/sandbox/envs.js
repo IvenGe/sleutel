@@ -42,11 +42,14 @@ export const forNew = chat => {
 // are switched on the computer it follows then, which is that of the project shown or picked when the project names one.
 // Once that changes (the project is no longer shown, another is picked, or Private is turned on), they go: the computer
 // of a project never goes along to a chat outside it, nor to a private chat. Switches that such a change does not touch
-// stay, and so do they when the computer for new chats changes, as before. features/projects.js asks this after it
-// changes the project of the next chat; the pills ask it at each drawing.
+// stay: a project on Default, while new chats start on Default as well, leaves the next chat on Default. So do they when
+// the computer for new chats changes, as before. features/projects.js asks this after it changes the project of the next
+// chat, and whenever the list is drawn (also while the computer is off, when the pills are not drawn); the pills ask it
+// at each drawing.
 let draftOn = null;
+const followed = own => own === null ? newChatsEnv() : own;
 export function nextComputers() {
-  if (app.draftComputers && draftOn !== nextOwn()) app.draftComputers = null;
+  if (app.draftComputers && followed(draftOn) !== followed(nextOwn())) app.draftComputers = null;
   return app.draftComputers;
 }
 // The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat (above),

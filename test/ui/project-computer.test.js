@@ -243,4 +243,100 @@ test('without a Sleutel server the editor of a project has no computer', { skip 
   } finally { await u.close(); }
 });
 
+// The nits of the recheck of IMPROVE4 step 3. While the computer is off its pills are not drawn, and they were what asked
+// whether the computers switched on for the next chat still go with it (sandbox/envs.js nextComputers): Private, All
+// chats and a project deleted on another device then left them there, and the chat took the project's computer, a
+// shared workspace here, as one of its own. The list asks now as well, which every such change draws again
+// (features/projects.js projectsPart). Seen failing on pkg-improve4-3 at ee1a020: the private chat, the chat of All
+// chats and the one after the deletion were saved with Team and Default as their computers, and showed them once the
+// computer was on again.
+const TEAM = { id: 'eteam', name: 'Team', image: 'base', scope: 'shared', storage: 'disk', net: 'none', hosts: [], vars: {}, notes: '', approve: '', setup: '', start: '' };
+// The computer on or off, as the / command and the switch in Settings › Computer do it.
+const computer = on => ui.sl(on => { const sl = window.__sl; if (sl.S.sandbox.on !== on) sl.toggleSandbox(); }, on);
+const savedChat = () => ui.sl(() => { const c = window.__sl.current(); return { private: !!c.private, project: c.projectId || null, computers: c.computers }; });
+// A project whose computer is Team; new chats start on Default. The start screen shows the project, with Default
+// switched on beside Team for the next chat, and then the computer is turned off.
+async function teamDraftThenOff(id) {
+  await computer(true);
+  await ui.sl(([e, id]) => {
+    const sl = window.__sl; sl.S.sandbox.env = '';
+    if (!sl.S.sandbox.envs.some(x => x.id === e.id)) sl.S.sandbox.envs.push(e);
+    if (!sl.projects.some(p => p.id === id)) sl.projects.push({ id, name: 'Team work', instructions: '', envId: e.id });
+    sl.saveProjects(); sl.saveSettings(); sl.renderModes(); sl.renderAll();
+  }, [TEAM, id]);
+  await page.click('#newChat');
+  if (!(await ui.sl(id => window.__sl.app.filterProject === id, id))) await page.click(`#chatList [data-key="project:${id}"]`);
+  await ui.sl(() => window.__sl.switchComputer(null, '', true));
+  assert.deepEqual(await pillText(), ['Computer: Team', 'Computer: Default']);
+  await computer(false);
+  assert.deepEqual(await pillText(), [], 'no computer pills while the computer is off');
+}
+
+test('a private chat started while the computer is off never takes the project\'s computer', { skip }, async () => {
+  await teamDraftThenOff('pteam');
+  await page.click('#privBtn');
+  await ui.say('say: hello in private'); await ended();
+  const c = await savedChat();
+  assert.deepEqual({ private: c.private, computers: c.computers }, { private: true, computers: undefined }, 'no computers of its own');
+  await computer(true);
+  assert.deepEqual(await pillText(), ['Computer'], 'the computer for new chats');
+  await page.click('#newChat');
+});
+
+test('a chat started from All chats while the computer is off never takes the project\'s computer', { skip }, async () => {
+  await teamDraftThenOff('pteam');
+  await page.click('#chatList [data-key="all-chats"]');
+  assert.equal(await ui.sl(() => window.__sl.app.filterProject), null);
+  await ui.say('say: hello outside the project'); await ended();
+  assert.deepEqual(await savedChat(), { private: false, project: null, computers: undefined }, 'outside the project, no computers of its own');
+  await computer(true);
+  assert.deepEqual(await pillText(), ['Computer'], 'the computer for new chats');
+  await page.click('#newChat');
+});
+
+test('a chat started after its project was deleted on another device never takes that project\'s computer', { skip }, async () => {
+  await teamDraftThenOff('pgone');
+  // What a sync that brings the deletion does: the projects without it (kept so, as the server has them now), and the
+  // screen painted again.
+  await ui.sl(() => { const sl = window.__sl; sl.app.projects = sl.app.projects.filter(p => p.id !== 'pgone'); sl.saveProjects(); sl.renderAll(); });
+  assert.equal(await page.locator('#chatList [data-key="project:pgone"]').count(), 0);
+  await ui.say('say: hello after the deletion'); await ended();
+  assert.deepEqual(await savedChat(), { private: false, project: null, computers: undefined }, 'outside any project, no computers of its own');
+  await computer(true);
+  assert.deepEqual(await pillText(), ['Computer'], 'the computer for new chats');
+  await page.click('#newChat');
+});
+
+// A project whose computer is Default ('') while new chats start on Default as well: the next chat follows Default either
+// way, so the computers switched on for it stay when the project is shown, and when it is left. Seen failing on
+// pkg-improve4-3 at ee1a020: both times the pills fell back to Computer, the switches gone.
+test('a project on Default keeps the computers switched on for the next chat, shown and left', { skip }, async () => {
+  await computer(true);
+  await ui.sl(e => {
+    const sl = window.__sl; sl.S.sandbox.env = '';
+    if (!sl.S.sandbox.envs.some(x => x.id === e.id)) sl.S.sandbox.envs.push(e);
+    sl.projects.push({ id: 'pdefault', name: 'On Default', instructions: '', envId: '' });
+    sl.saveProjects(); sl.saveSettings(); sl.renderModes(); sl.renderAll();
+  }, TEAM);
+  const row = () => page.click('#chatList [data-key="project:pdefault"]');
+  await page.click('#newChat');
+  assert.equal(await ui.sl(() => window.__sl.app.filterProject), null);
+  await ui.sl(() => window.__sl.switchComputer(null, 'eteam', true));
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Team']);
+  await row();                                                 // shown
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Team'], 'kept when the project is shown');
+  await row();                                                 // left
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Team'], 'kept when the project is left');
+  await ui.say('say: hello with both'); await ended();
+  assert.deepEqual((await savedChat()).computers, ['', 'eteam'], 'the chat took them');
+  // Switched on while the project is shown, they stay when it is left.
+  await page.click('#newChat'); await row();
+  assert.deepEqual(await pillText(), ['Computer']);
+  await ui.sl(() => window.__sl.switchComputer(null, 'eteam', true));
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Team']);
+  await row();
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Team'], 'kept when the project is left');
+  await ui.sl(() => window.__sl.switchComputer(null, 'eteam', false));
+});
+
 test('the page logged no errors', { skip }, () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

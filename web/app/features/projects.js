@@ -19,7 +19,8 @@ import { envById, envName, nextComputers, sbxEnvs } from '../sandbox/envs.js';
 // A project in the list at the side. A click shows only its chats, and a second click all of them again; the project
 // that is shown is the current one of the projects (aria-current). Its ⋯ works as the one of a chat (ui/sidebar.js).
 // The computers switched on for the next chat go when it then follows another computer (sandbox/envs.js nextComputers),
-// as they do wherever the project of the next chat changes (assign, the pill), also while the computer is off.
+// as they do wherever the project of the next chat changes (assign, the pill, and the list drawn: projectsPart), also
+// while the computer is off.
 export function projectItem(pr) {
   const shown = app.filterProject === pr.id;
   const row = el('div', 'chat-item' + (shown ? ' is-active' : ''));
@@ -106,6 +107,9 @@ function redrawAt(key) {
   if (to) { to.focus({ preventScroll: true }); to.scrollIntoView({ block: 'nearest' }); }
 }
 export function projectsPart() {
+  // The list is drawn after every change of the next chat's project or of Private (All chats, Private, a project deleted
+  // on another device): the computers switched on for the next chat go when it follows another computer then.
+  nextComputers();
   const n = app.projects.length, shut = folded();
   const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head');
   ph.setAttribute('role', 'heading'); ph.setAttribute('aria-level', '2');
