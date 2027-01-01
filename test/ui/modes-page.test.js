@@ -640,3 +640,22 @@ test('Privacy mask: how long the local model may take to look for names is a set
   assert.equal(await page.locator('#maskWait').count(), 0);
   await closeAll();
 });
+
+// On a 360 px phone a row of Settings whose control is a switch keeps the switch on the line of its name, also a row
+// under another one (Let me check the plan first, under Work plan), which stands 24 px further in: the text of such a
+// row makes room for the switch instead of pushing it onto a line of its own.
+test('on a 360 px phone each switch row keeps its switch on the line of its name', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    await touch.sl(() => window.__sl.openSettingsTab('modes'));
+    await p.waitForFunction(() => [...document.querySelectorAll('#settings .set-row.is-sub .switch')].some(s => s.getClientRects().length));
+    const rows = await p.evaluate(() => [...document.querySelectorAll('#settings .set-row')].filter(r => r.getClientRects().length).map(row => {
+      const sw = row.querySelector(':scope > .set-row-ctl > .switch:only-child'), text = row.querySelector(':scope > .set-row-text');
+      if (!sw || !text) return null;
+      return { name: text.querySelector('.set-row-name').textContent.trim(), sub: row.classList.contains('is-sub'), below: sw.getBoundingClientRect().top >= text.getBoundingClientRect().bottom - 0.5 };
+    }).filter(Boolean));
+    assert.ok(rows.length >= 4 && rows.some(r => r.sub), `the rows: ${JSON.stringify(rows)}`);
+    assert.deepEqual(rows.filter(r => r.below).map(r => r.name), [], 'these rows have their switch on a line of its own');
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});

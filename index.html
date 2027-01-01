@@ -1814,6 +1814,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    the name of the line keeps its room. */
 .menu button > span:not(.check):not(.right){min-width:0;overflow-wrap:anywhere}
 .menu .right{min-width:0;max-width:50%;overflow-wrap:anywhere;text-align:right}
+/* A row of Settings under another one (Let me check the plan first, under Work plan) stands 24 px further in; its text
+   makes room for the switch, so that on a 360 px phone the switch stays on the line of its name. */
+.set-row.is-sub .set-row-text{flex-basis:200px}
 </style>
 </head>
 <body>
