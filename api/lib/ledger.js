@@ -258,11 +258,13 @@ const STREAM = /^\s*text\/event-stream\s*(?:;|$)/i;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 // Dollars as the words say them: two decimals, rounded down, so that at the limit it never reads as below it.
 const dollars = micro => '$' + (Math.floor(Math.max(0, micro) / 1e4) / 100).toFixed(2);
-// The next 1st of a month, 00:00 UTC, when a limit starts again; and how it is said.
+// The next 1st of a month, 00:00 UTC, when a limit starts again; and how it is said: with the hour and its zone, as that
+// is not midnight where the person is (at 00:30 on the 1st in Brussels it is 23:30 UTC on the last day of the month), and
+// with no 'in 30 minutes', which the words would still say when the chat or the task's last run is read later.
 const nextFirst = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
-const firstOf = t => `1 ${MONTHS[new Date(nextFirst(t)).getUTCMonth()]}`;
-const OVER = (spent, limit, t) => `You reached this month's spending limit for Claude on this site: ${dollars(spent)} of ${dollars(limit)}. It starts again on ${firstOf(t)} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
-const TASK_OVER = (spent, limit, t) => `This month's spending limit for Claude on this site is reached (${dollars(spent)} of ${dollars(limit)}). The task runs again from ${firstOf(t)} (UTC), or add an Anthropic API key of your own.`;
+const firstOf = t => `00:00 UTC on 1 ${MONTHS[new Date(nextFirst(t)).getUTCMonth()]}`;
+const OVER = (spent, limit, t) => `You reached this month's spending limit for Claude on this site: ${dollars(spent)} of ${dollars(limit)}. It starts again at ${firstOf(t)}. To go on before then, add an Anthropic API key of your own in Settings.`;
+const TASK_OVER = (spent, limit, t) => `This month's spending limit for Claude on this site is reached (${dollars(spent)} of ${dollars(limit)}). The task runs again from ${firstOf(t)}, or add an Anthropic API key of your own.`;
 const BUSY = 'Too many answers from Claude at once through this site. Wait for one to finish, then try again.';
 // What the person's other messages and tasks in flight hold is a guess at the most they may cost (a photo holds what text
 // of its size would until its answer says what it used), so past the limit by that alone a message waits for them, as

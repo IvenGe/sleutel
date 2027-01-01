@@ -1534,7 +1534,7 @@ test('DELETE /spend does not give back what the site\'s key paid: the limit stil
     assert.equal((await asked()).status, 200);                                                      // $0.014 of a limit of $0.01: under it when it went
     const next = new Date(), first = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1));
     const month = first.toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' });
-    const words = `You reached this month's spending limit for Claude on this site: $0.01 of $0.01. It starts again on 1 ${month} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
+    const words = `You reached this month's spending limit for Claude on this site: $0.01 of $0.01. It starts again at 00:00 UTC on 1 ${month}. To go on before then, add an Anthropic API key of your own in Settings.`;
     let r = await asked();
     assert.equal(r.status, 429); assert.deepEqual(r.json, { type: 'error', error: { type: 'monthly_limit_error', message: words } });
     assert.ok(+r.headers['retry-after'] > 0 && +r.headers['retry-after'] <= 31 * 86400, r.headers['retry-after']);
@@ -1545,7 +1545,7 @@ test('DELETE /spend does not give back what the site\'s key paid: the limit stil
     const before = model.requests.length;
     await save(p, [task('task-over', { prompt: 'say: Over the limit.', web: false })]);
     const t = await runNow(p, 'task-over');
-    assert.equal(t.lastResult, `error: This month's spending limit for Claude on this site is reached ($0.01 of $0.01). The task runs again from 1 ${month} (UTC), or add an Anthropic API key of your own.`);
+    assert.equal(t.lastResult, `error: This month's spending limit for Claude on this site is reached ($0.01 of $0.01). The task runs again from 00:00 UTC on 1 ${month}, or add an Anthropic API key of your own.`);
     assert.equal(model.requests.slice(before).filter(x => x.said === 'say: Over the limit.').length, 0);
   } finally { await app.stop(); }
 });

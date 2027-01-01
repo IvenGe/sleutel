@@ -695,7 +695,7 @@ a one-time PIN, every new address (also `friend+1@example.test`) gets `SITE_ANTH
 people invited, set `SITE_ANTHROPIC_LIMIT=0` and give each of them a line.
 
 At or over the limit a message gets 429 with these words, and nothing reaches Anthropic:
-`You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 January (UTC).
+`You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again at 00:00 UTC on 1 January.
 To go on before then, add an Anthropic API key of your own in Settings.` The page says it once, under the reply, with
 a button to add a key of one's own; it does not ask again. A scheduled task on the key is not asked either: its run
 fails with `This month's spending limit for Claude on this site is reached (...)` and the task runs at its next time.

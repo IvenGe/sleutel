@@ -181,7 +181,7 @@ test('a service that sent nothing, also after asking again, is said in plain wor
 // The monthly limit of the site's key (api/lib/ledger.js): the API answers 429 of type monthly_limit_error with a
 // sentence that says it all. The page keeps the type, says the sentence as it is, offers a key of one's own, and does not
 // wait for it as for a busy service ('spending' in it, and a retry-after of days).
-const LIMITED = "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 January (UTC). To go on before then, add an Anthropic API key of your own in Settings.";
+const LIMITED = "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again at 00:00 UTC on 1 January. To go on before then, add an Anthropic API key of your own in Settings.";
 test('a 429 of the monthly limit of the site keeps its type, says its sentence as it is and offers a key of one\'s own', async () => {
   const { apiError, explain, errorKindOf } = await loadApi(), { busyOf, busyWait } = await load();
   const answer = (status, type, message, headers = {}) => new Response(JSON.stringify({ type: 'error', error: { type, message } }), { status, headers: { 'content-type': 'application/json', ...headers } });
