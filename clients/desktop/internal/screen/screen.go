@@ -172,6 +172,10 @@ type Shooter struct {
 // ErrNoWindows: the windows of the screen cannot be read, so nothing can be blanked, and no screenshot is taken.
 var ErrNoWindows = errors.New("the client cannot read where the windows are, so it cannot blank them")
 
+// ErrNoWindowList: a Wayland desktop tells no app where windows are (wayland.go); the agent then decides every step of
+// the mouse and keyboard without a window (agent's blindFacts), on every platform's build alike.
+var ErrNoWindowList = errors.New("your desktop does not tell apps where other windows are")
+
 // ErrCannotBlank: a Wayland desktop tells no app where other windows are, so with apps blanked no screenshot is taken
 // there (§5.4): one of theirs could show in it.
 var ErrCannotBlank = errors.New("no screenshot was taken: your desktop does not tell apps where other windows are, so Sleutel cannot keep the apps you blanked black here")

@@ -47,9 +47,6 @@ type Wayland struct {
 	bounds image.Rectangle
 }
 
-// ErrNoWindowList: a Wayland desktop tells no app where windows are.
-var ErrNoWindowList = errors.New("your desktop does not tell apps where other windows are")
-
 // Bounds is the screen as the last picture showed it; empty before the first.
 func (w *Wayland) Bounds() image.Rectangle {
 	w.mu.Lock()
