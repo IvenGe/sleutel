@@ -383,47 +383,63 @@ async function fileText(f) {
 // The most of a file that is searched and kept, here and on the server: a longer text is cut there. The entry of the file in
 // its project keeps the length that can be searched (size), as before.
 const MOST_CHARS = 3e6;
+// What adding a file that is not added says, after its name (or in its own words): the tool that reads it did not load
+// ('load', which says nothing of its text), its reading took longer than this device allows (features/mask.js gives up
+// on a PDF after 120 s: ' took too long'), any other failure is of the file (not whole: a cut download, a zip that is not
+// one; or a password keeps it), and a file read without text (a PDF is read page by page, each under a line of its own,
+// '--- page 1 ---', features/mask.js pdfText: one whose pages hold no text is a scan).
+function notReadWords(f, e) {
+  if (e && e.message === 'load') return `The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`;
+  if (e && / took too long$/.test(e.message || '')) return `${f.name} took too long to read on this device, so it was not added. Split the file, or add it on a faster device.`;
+  return `${f.name} could not be read: the file is damaged or protected with a password.`;
+}
+const noText = (text, pdf) => !text || !(pdf ? text.replace(/--- page \d+ ---/g, '') : text).trim();
 export async function kbAdd(pr, files) {
   if (!pr.kb) pr.kb = [];
-  let added = 0, lost = '';
+  let added = 0, lost = null;
   const here = [];                  // the files added that could not be sent to the server: {name, why, later}
   const cut = [];                   // the files added that were cut at MOST_CHARS: {name, length}
+  // The files not added, each in its own words: said together in the last toast, after the words of those added. Each
+  // 'Reading …' takes the place of the toast before it, so words said in between would not be seen, nor heard.
+  const left = [];
   for (const f of files) {
     toast(`Reading ${f.name}…`);
     let text = '';
-    // 'load': the tool that reads such a file (the PDF reader, the zip tool) did not load, which says nothing of its text.
-    // Any other failure is of the file: it is not whole (a cut download, a zip that is not one), or a password keeps it.
-    try { text = await fileText(f); }
-    catch (e) {
-      toast(e && e.message === 'load' ? `The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`
-        : `${f.name} could not be read: the file is damaged or protected with a password.`);
-      continue;
-    }
-    // A PDF is read page by page, each under a line of its own ('--- page 1 ---', features/mask.js pdfText): one whose
-    // pages hold no text is a scan.
+    try { text = await fileText(f); } catch (e) { left.push(notReadWords(f, e)); continue; }
     const pdf = isPdf(f);
-    if (!text || !(pdf ? text.replace(/--- page \d+ ---/g, '') : text).trim()) {
-      toast(pdf ? `${f.name}: no text found in it (a scan without text cannot be searched).` : `${f.name}: no text found in it.`); continue;
-    }
-    // The project may have been deleted on another device meanwhile (a pull took it away): nothing is sent for it.
-    if (!projectById(pr.id)) { lost = f.name; break; }
+    if (noText(text, pdf)) { left.push(pdf ? `${f.name}: no text found in it (a scan without text cannot be searched).` : `${f.name}: no text found in it.`); continue; }
+    // The project may have gone meanwhile: deleted (here, or on another device: a pull took it away), or put away with
+    // the rest by a lock (Lock now, the lock when idle: ui/lock.js empties the projects until the unlock). Nothing is sent
+    // for it then, and the toast says which of the two it was, as it is when the project is found gone.
+    if (!projectById(pr.id)) { lost = { name: f.name, locked: SYNC.paused() }; break; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, MOST_CHARS) };
     const no = await kbUpload(doc);
     if (no && SYNC.on()) { doc.unsynced = true; failedUp(doc.id, no.refused); }
     await KBDB.put(doc.id, doc);
     // Each file is listed by its project as soon as it is kept, and the project saved at once: a page that goes while a
     // later file is on its way (a reload, the tab closed) leaves no file on the server that no project lists. The project is
-    // found again by its id: one deleted on another device while the file was read and sent does not list it, so the file
-    // goes again, here and from the server, and is not added.
+    // found again by its id: one deleted while the file was read and sent, or put away by a lock, does not list it, so the
+    // file goes again, here and from the server, and is not added.
     const now = projectById(pr.id);
-    if (!now) { kbForget(doc.id); lost = f.name; break; }
+    if (!now) { kbForget(doc.id); lost = { name: f.name, locked: SYNC.paused() }; break; }
     if (doc.unsynced) here.push({ name: f.name, why: no.why, later: no.later });
     (now.kb || (now.kb = [])).push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); saveProjects(); added++;
     if (text.length > MOST_CHARS) cut.push({ name: f.name, length: text.length });
   }
   renderAll();
-  if (lost) toast(`${lost} was not added: the project was deleted on another device.`);
-  else if (added) toast(cutWords((projectById(pr.id) || pr).name, added, here, cut));
+  if (lost) toast(lost.locked ? `${lost.name} was not added: Sleutel was locked while it was being added. Unlock Sleutel and add it again.`
+    : `${lost.name} was not added: the project ${pr.name} was deleted.`);
+  else if (added || left.length) {
+    const said = added ? cutWords((projectById(pr.id) || pr).name, added, here, cut) : '', rest = leftWords(left);
+    toast(said && rest ? `${/\.$/.test(said) ? said : said + '.'} ${rest}` : said || rest);
+  }
+}
+// The words of the files not added: of the first two in full, then how many more there were.
+const LEFT_SAID = 2;
+function leftWords(left) {
+  if (!left.length) return '';
+  const more = left.length - LEFT_SAID;
+  return [...left.slice(0, LEFT_SAID), more > 0 ? `${more === 1 ? '1 more file was' : `${more} more files were`} not added.` : ''].filter(Boolean).join(' ');
 }
 // What adding files says when some were cut at MOST_CHARS: how much of the one file can be searched, or how many of them
 // were cut, after the words of adding them (addedWords); one file that was cut, and that is on the server, says it at once.

@@ -370,7 +370,9 @@ test('files added together are each listed by their project once the server has 
 
 // A project deleted on another device while a file is read and sent: the file is listed by no project here, so it is
 // not added, and it goes from the server again. Seen failing before: the page put it in the project it no longer had and
-// said '1 file added to Exam', and the file stayed on the server, listed by no project.
+// said '1 file added to Exam', and the file stayed on the server, listed by no project. The toast names the project and
+// no longer says where it was deleted, which the page cannot know (it may have been this device: the fix round of
+// IMPROVE4 step 6), changed on purpose.
 test('a file added while its project is deleted on another device is not added, says so, and goes from the server', async () => {
   await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-went', name: 'Exam', instructions: '', kb: [] }); sl.saveProjects(); });
   await roundOk();
@@ -391,7 +393,7 @@ test('a file added while its project is deleted on another device is not added, 
     await adding;
     await page.unroute(KB);
     await toastIs(/report\.txt was not added|added to Exam/);
-    assert.equal(await toastText(), 'report.txt was not added: the project was deleted on another device.');
+    assert.equal(await toastText(), 'report.txt was not added: the project Exam was deleted.');
     assert.ok(!(await listedHere()).includes(id), 'no project lists it');
     await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
     await until(async () => !(await notes()).includes(id), 'its note gone once the server has the delete');
@@ -483,6 +485,113 @@ test('a file the server refuses says why in the words of the Sleutel server, and
   await add('p-refused', 'Refused', [{ name: 'a.txt', text: 'The first page.' }, { name: 'b.txt', text: 'The second page.' }]);
   await page.unroute(KB, one);
   assert.equal(await finalToast(), '2 files added to Refused. “b.txt” is only on this device: it could not be sent to the server. It is too large for the server. Split the file, or take a smaller one.');
+});
+
+/* ================= IMPROVE4 step 6, the fix round: what adding files says ================= */
+
+// Files added together, of which some cannot be added (damaged, or without text): the last toast says which were left
+// out and why, after the words of the files added. Seen failing before (check-person e-many.out): each such toast was
+// replaced by the next 'Reading …' toast, or by '1 file added to …', before it showed, so the file left out was never
+// said, on screen nor to a screen reader.
+const textFile = (name, s) => ({ name, type: 'text/plain', b64: Buffer.from(s).toString('base64') });
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+test('files added together, of which some cannot be read or have no text, name those left out in the last toast', async () => {
+  await page.waitForFunction(() => !!window.JSZip, null, { timeout: 20000 });
+  const damaged = { name: 'letter.docx', type: DOCX, b64: b64('PK\u0003\u0004 not a whole zip') };
+  await watchToasts();
+  await addBytes('p-some', 'Some', [damaged, textFile('notes.txt', 'The notes of the meeting.')]);
+  assert.equal(await finalToast(), '1 file added to Some. letter.docx could not be read: the file is damaged or protected with a password.');
+  await watchToasts();
+  await addBytes('p-some', 'Some', [textFile('agenda.txt', 'The agenda of the next meeting.'), textFile('empty.txt', '   ')]);
+  assert.equal(await finalToast(), '1 file added to Some. empty.txt: no text found in it.');
+  // None of them can be added: the words of the first two, and how many more were left out.
+  await watchToasts();
+  await addBytes('p-some', 'Some', [damaged, textFile('empty.txt', ' '), textFile('blank.txt', ''), textFile('void.txt', '\n')]);
+  assert.equal(await finalToast(), 'letter.docx could not be read: the file is damaged or protected with a password. empty.txt: no text found in it. 2 more files were not added.');
+  assert.deepEqual(await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-some').kb.map(d => d.name)), ['notes.txt', 'agenda.txt']);
+});
+
+// A PDF whose reading takes longer than this device allows (features/mask.js: 120 s, a long PDF on a slow phone) says so.
+// Seen failing before (check-person b-pdf.out): it was said to be damaged or protected with a password.
+test('a PDF that takes longer to read than this device allows says so, and not that it is damaged', async () => {
+  await page.evaluate(() => {
+    // The 120 s of the reader are 0.3 s here, and the reading never ends, as a very long PDF on a slow phone.
+    const st = window.setTimeout;
+    window.setTimeout = (f, ms, ...a) => st(f, ms === 120000 ? 300 : ms, ...a);
+    let real = window.pdfjsLib;
+    Object.defineProperty(window, 'pdfjsLib', { configurable: true, get: () => real && new Proxy(real, { get: (o, k) => (k === 'getDocument' ? () => ({ promise: new Promise(() => {}) }) : o[k]) }), set: v => { real = v; } });
+    window.__slowBack = () => { window.setTimeout = st; delete window.pdfjsLib; window.pdfjsLib = real; };
+  });
+  try {
+    await watchToasts();
+    await addBytes('p-slow', 'Papers', [{ name: 'thesis.pdf', type: 'application/pdf', b64: b64(EMPTY_PDF + '%a copy of its own\n') }]);
+    assert.equal(await finalToast(), 'thesis.pdf took too long to read on this device, so it was not added. Split the file, or add it on a faster device.');
+  } finally { await page.evaluate(() => window.__slowBack && window.__slowBack()); }
+  assert.deepEqual(await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-slow').kb), []);
+});
+
+// A project deleted on this device (Delete project, in the list at the side) while a file is on its way: the file is not
+// added, and the toast does not say that another device deleted it. Seen failing before (check-person b-a_project_deleted_
+// on_this_device.out): 'offer.txt was not added: the project was deleted on another device.'
+test('a file added while its project is deleted on this device is not added, and says that the project was deleted', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-here-gone', name: 'Roof', instructions: '', kb: [] }); sl.saveProjects(); sl.app.filterProject = 'p-here-gone'; sl.renderAll(); });
+  await roundOk();
+  let letGo, id = null;
+  const held = new Promise(r => { letGo = r; });
+  await page.route(KB, async r => { if (r.request().method() !== 'PUT') return r.fallback(); id = r.request().url().split('/').pop(); await held; return r.fallback().catch(() => {}); });
+  try {
+    const adding = ui.sl(() => window.__sl.kbAdd(window.__sl.projects.find(p => p.id === 'p-here-gone'), [new File(['The offer of the roofer.'], 'offer.txt', { type: 'text/plain' })]));
+    await until(async () => id, 'the upload under way');
+    await page.locator('#chatList [aria-label="Options for Roof"]').click();
+    await page.locator('.menu button', { hasText: 'Delete project' }).click();
+    await toastIs(/^Project deleted/);
+    letGo(); await adding;
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); }
+  assert.equal(await toastText(), 'offer.txt was not added: the project Roof was deleted.');
+  assert.ok(!(await listedHere()).includes(id), 'no project lists it');
+  await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+  await ui.sl(() => { window.__sl.app.filterProject = null; window.__sl.renderAll(); });
+});
+
+// Lock now (or the lock when idle) while a file is on its way: the projects leave the page at the lock (ui/lock.js), so
+// the file is not added, and the toast says that Sleutel was locked, not that the project was deleted; the project is
+// there again at the unlock. Seen failing before (check-person d-lock.out): 'chapter-1.txt was not added: the project was
+// deleted on another device.', while the project came back at the unlock. Last of the file: encryption stays on after it.
+const PASS = 'correct horse battery staple';
+test('a file added while Sleutel is locked is not added, says that Sleutel was locked, and its project stays', async () => {
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  await page.locator('#lockRow button', { hasText: 'Encrypt with a passphrase' }).click();
+  await page.waitForSelector('#editor[open]');
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+  await toastIs(/^Encryption is on$/);
+  await page.evaluate(() => document.getElementById('settings').close());
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-lock', name: 'Thesis', instructions: '', kb: [] }); sl.saveProjects(); });
+  await roundOk();
+  // The files of the projects before go up sealed once encryption is on (features/kb.js kbKeep), maybe still now: only
+  // the upload of the new file is held.
+  const known = new Set(await listedHere());
+  let letGo, id = null;
+  const held = new Promise(r => { letGo = r; });
+  await page.route(KB, async r => {
+    const rid = r.request().url().split('/').pop();
+    if (r.request().method() !== 'PUT' || known.has(rid)) return r.fallback();
+    id = rid; await held; return r.fallback().catch(() => {});
+  });
+  try {
+    const adding = ui.sl(() => window.__sl.kbAdd(window.__sl.projects.find(p => p.id === 'p-lock'), [new File(['Chapter one of the thesis. '.repeat(50)], 'chapter-1.txt', { type: 'text/plain' })]));
+    await until(async () => id, 'the upload under way');
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+    await page.waitForSelector('#unlock[open]');
+    letGo(); await adding;
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); }
+  assert.equal(await toastText(), 'chapter-1.txt was not added: Sleutel was locked while it was being added. Unlock Sleutel and add it again.');
+  await page.fill('#ulPass', PASS); await page.click('#ulGo');
+  await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 30000 });
+  assert.deepEqual(await ui.sl(() => { const p = window.__sl.projects.find(x => x.id === 'p-lock'); return p && p.kb.map(d => d.name); }), [], 'the project is there, without the file');
+  await roundOk();
+  await until(async () => !(await serverIds()).includes(id), 'the file not on the server');
 });
 
 test('the page logged no errors', () => {
