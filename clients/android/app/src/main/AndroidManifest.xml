@@ -1,11 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The app's manifest. The services, screens and permissions of DESIGN device-control §6.5 come with the Android layer;
-     until then the app holds the core and asks for nothing. Backups are off: the terms and the key stay on this phone. -->
+<!-- The app's manifest (DESIGN device-control §6.5). It asks for what the design names and nothing more: the network
+     for the connection to the user's own Sleutel server, the foreground service of type specialUse that holds it and
+     shows it, notifications for the indicator and the questions, starting again at boot for Stay connected, the battery
+     exemption Setup checks asks Android for, and Termux's RUN_COMMAND. The accessibility service comes with its own
+     step (p10c). Only the launcher screen is open to other apps; no screen shows over the lock screen. Backups are off:
+     the terms and the key stay on this phone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
+    <!-- Android 11 and later show an app only the packages it names: Termux, to check it is there and to start it. -->
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
     <application
+        android:name=".SleutelApp"
         android:label="Sleutel client"
+        android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:supportsRtl="true" />
+        android:supportsRtl="true">
+
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".FirstRunActivity" android:exported="false" />
+        <activity android:name=".PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SetupActivity" android:exported="false" />
+        <!-- The question and the app's confirmation: their own task, so that they come up by themselves and leave nothing
+             behind. Turning the phone does not make them anew: a confirmation left is a Cancel, and turning it is no leaving. -->
+        <activity android:name=".QuestionActivity" android:exported="false" android:launchMode="singleTask"
+            android:taskAffinity="io.github.ivenge.sleutel.question" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode" />
+        <activity android:name=".ConfirmActivity" android:exported="false" android:launchMode="singleTask"
+            android:taskAffinity="io.github.ivenge.sleutel.confirm" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode" />
+        <activity android:name=".LogActivity" android:exported="false" />
+        <activity android:name=".AboutActivity" android:exported="false" />
+
+        <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the connection to the user's own Sleutel server, which asks to use this phone." />
+        </service>
+
+        <receiver android:name=".NoticeReceiver" android:exported="false" />
+        <receiver android:name=".TermuxResultReceiver" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
 </manifest>

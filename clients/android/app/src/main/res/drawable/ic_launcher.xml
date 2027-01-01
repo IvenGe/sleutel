@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's icon: the same key on a dark round field, so the app is found in the launcher and in Android's settings. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FF1F2A33" android:pathData="M2,24a22,22 0,1 1,44 0a22,22 0,1 1,-44 0z" />
+    <path android:fillColor="#FFF2B640"
+        android:pathData="M8,24a7,7 0,1 1,14 0a7,7 0,1 1,-14 0zM12,24a3,3 0,1 0,6 0a3,3 0,1 0,-6 0zM21,22h17v4h-3v5h-3v-5h-3v3h-3v-3h-5z" />
+</vector>
