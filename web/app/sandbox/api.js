@@ -11,6 +11,13 @@ import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 // any other failure). sbxTriedAt: when that answer came. The pills, the Computer menu and Settings say it where the
 // person looks, and a reply is offered no command that could not run (sandbox/tool.js offerNow).
 export let sbxDown = '', sbxTriedAt = 0;
+// The failure of the last sbxLoad that failed (null once the server answered): what the page says where the sandbox's
+// offer is needed and not there (sandbox/editor.js editEnv).
+export let sbxLastError = null;
+// What the page says of the sandbox computer of a server without one (sbxDown 'none'), and of one that does not answer
+// (Settings › Computer › Running now; with when to try again where nothing is drawn, sandbox/editor.js editEnv).
+export const NO_SANDBOX = 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.';
+export const SANDBOX_UNREACHED = 'The sandbox computer could not be reached.';
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
 // computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
 // without a sandbox only a paired device can run them; but a sandbox can be added there (install.sh run again), so a
@@ -79,7 +86,8 @@ export function sbxLoad(fresh, detail) {
   if (!SYNC.on()) return Promise.resolve(null);
   if (!fresh && sbxInfo && Date.now() - sbxInfoAt < 60000) return Promise.resolve(sbxInfo);
   if (sbxInfoBusy && !fresh) return sbxInfoBusy;
-  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); heard(''); return j; }, err => { heard(err && err.status === 503 ? 'none' : 'down'); return null; })
+  const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); sbxLastError = null; heard(''); return j; },
+    err => { sbxLastError = err || new Error('no answer'); heard(err && err.status === 503 ? 'none' : 'down'); return null; })
     .finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
   return sbxInfoBusy = p;
 }

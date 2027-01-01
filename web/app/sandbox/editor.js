@@ -1,12 +1,13 @@
 // Making and changing an environment: by hand, from a Git repository, or from a file.
 import { uid } from '../core/dom.js';
 import { S } from '../core/settings.js';
+import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { copyText } from '../files/save.js';
 import {
   cleanHost, envById, envName, envPkgs, envsChanged, exportEnv, freeEnvName, HOST_RULE, importEnv, PKG_EXAMPLE, PKG_KINDS, PKG_RULE, sbxEnvs, WORKDIR_RULE
 } from './envs.js';
-import { imageTitle, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { imageTitle, NO_SANDBOX, SANDBOX_UNREACHED, sbxDown, sbxHas, sbxInfo, sbxLastError, sbxLoad, sbxNew } from './api.js';
 import { openTerminal } from './terminal.js';
 import { sendStop } from './tool.js';
 import { refreshPart } from '../ui/settings-pages.js';
@@ -17,9 +18,14 @@ import { ALLOW_MAX, heldIn, keptFor, lastsUntilRemoved, prefixRefusal } from './
 // e: the environment to change, or null for a new one, which then starts from preset (from a repository, an import) when
 // given. A form that Sleutel filled in says so first, under a title that says where it came from (title).
 // more: a line that the note of such a form adds (what an imported environment asks).
+// Without what the server's sandbox offers, nothing is drawn, and the page says why (sandbox/api.js): a server without a
+// sandbox, the Sleutel server not reached (no status) or a sign-in to this site that ran out (auth), in the words of
+// core/server.js serverWords, and any other failure as a sandbox computer that does not answer, as Running now says it.
+const downWords = () => sbxDown === 'none' ? NO_SANDBOX : sbxLastError && (sbxLastError.auth || !sbxLastError.status) ? serverWords(sbxLastError)
+  : SANDBOX_UNREACHED + ' Try again in a moment.';
 export async function editEnv(e, preset, title, more) {
   const info = await sbxLoad();
-  if (!info) { toast('The server could not be reached.'); return; }
+  if (!info) { toast(downWords()); return; }
   if (!sbxNew()) { toast('Environments need a newer Sleutel server. Run install.sh on the server again.'); return; }
   // The settings come back from the server as objects of their own after every change that went up. So the environment
   // is found again by its id, now and whenever the editor acts on it: the row it was opened from may have been drawn

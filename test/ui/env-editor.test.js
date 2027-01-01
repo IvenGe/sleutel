@@ -570,3 +570,45 @@ test('the kept stop of a deleted environment is not sent once an environment of 
     if (!(await envNamed('ARTEX'))) { await computer(); await page.click('#sbxNewEnv'); await page.getByRole('menuitem', { name: 'Add ARTEX again', exact: true }).click(); await row('ARTEX').waitFor(); }
   }
 });
+
+// IMPROVE3 note 12 (errors-9): New environment, Edit and From a Git repository ask the server what its sandboxes can have
+// first. While its sandbox cannot say, the page says why: a server without a sandbox in the words Running now has for it,
+// a sandbox that does not answer in those of Running now with when to try again, never that the Sleutel server could not
+// be reached (it answered). A Sleutel of its own for each; neither needs a sandbox runner.
+test('New environment, Edit and From a Git repository say why while the sandbox of the server is down', async () => {
+  for (const [what, env, want] of [
+    ['a server without a sandbox', { RUNNER_URL: '' }, 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.'],
+    ['a sandbox that does not answer', { RUNNER_URL: 'http://127.0.0.1:1', RUNNER_TOKEN: 'nobody-there' }, 'The sandbox computer could not be reached. Try again in a moment.'],
+  ]) {
+    const own = await stack({ env }), tab = await open(own), p = tab.page;
+    const said = async () => {
+      await p.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && !!document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
+      const t = await p.evaluate(() => document.getElementById('toast').textContent);
+      await p.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      return t;
+    };
+    try {
+      await p.evaluate(() => { const sl = window.__sl; sl.seedEnvs(); sl.S.sandbox.envs.push({ id: 'edown', name: 'Down room', image: 'base', scope: 'chat', storage: 'ram', net: 'none' }); sl.saveSettings(); sl.openSettingsTab('computer'); });
+      await p.waitForSelector('#sbxNewEnv');
+      await p.click('#sbxNewEnv'); await p.getByRole('menuitem', { name: 'New environment', exact: true }).click();
+      assert.equal(await said(), want, what + ': New environment');
+      await p.locator('#setSandbox .pn-row').filter({ has: p.locator('b', { hasText: /^Down room$/ }) }).getByRole('button', { name: 'Options for Down room', exact: true }).click();
+      await p.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+      assert.equal(await said(), want, what + ': Edit');
+      await p.click('#sbxNewEnv'); await p.getByRole('menuitem', { name: 'From a Git repository', exact: true }).click();
+      await p.waitForSelector('#editor[open] #ed-url');
+      await p.fill('#ed-url', 'https://git.example.test/owner/project');
+      await p.click('#edSave');
+      assert.equal(await said(), want, what + ': From a Git repository');
+      assert.equal(await p.evaluate(() => document.getElementById('editor').open), false, what + ': no editor opens');
+      // The Sleutel server itself not reached, or a sign-in to this site that ran out: the words of core/server.js.
+      for (const [how, answer, words] of [['no answer', r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.'],
+        ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Reload the page to sign in again.']]) {
+        await p.route('**/api/sandbox/status', answer);
+        await p.click('#sbxNewEnv'); await p.getByRole('menuitem', { name: 'New environment', exact: true }).click();
+        assert.equal(await said(), words, `${what}, ${how}: New environment`);
+        await p.unroute('**/api/sandbox/status');
+      }
+    } finally { await tab.close(); await own.stop(); }
+  }
+});
