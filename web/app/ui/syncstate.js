@@ -22,10 +22,13 @@ import { exportChats } from './backup.js';
 // hears 'sync-state-changed') and soon after a change here ('sync-counts-changed', a few at a time). It stands out, as
 // it always did, while the server cannot be reached or the session ended, and when something is wrong.
 let soon = 0;
+// The clock text of the line (core/sync-status.js timeOf, which reads no clock itself): the time of day, with the weekday
+// for a time of another day, such as an older page seen yesterday (kept for a day) or a last round before a night asleep.
+const clockOf = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(new Date(t).toDateString() !== new Date().toDateString() ? { weekday: 'short' } : {}) });
 export function paintSyncState() {
   clearTimeout(soon); soon = 0;
   const st = $('syncState'); if (!st) return;
-  const now = SYNC.status(), s = statusOf(now);
+  const now = SYNC.status(), s = statusOf({ ...now, timeOf: clockOf });
   st.textContent = s.text;
   st.className = 'sync-state' + (s.level === 'bad' || s.row === 10 || s.row === 11 ? ' bad' : '');
   st.dataset.level = s.level;

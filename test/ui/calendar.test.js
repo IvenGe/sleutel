@@ -82,6 +82,25 @@ test('just after midnight on New Year\'s Day, the files are named after the new 
   await ui.sl(other => localStorage.removeItem(`sleutel.u.${other}.chats.v1`), other);
 });
 
+/* ================= the sync line ================= */
+
+// The engine keeps that an older page was used with the account for a day (core/sync.js): seen at 16:00 yesterday and
+// read at 15:00 today, a bare '16:00' reads as later today. A time of another day says its day. The state the line is
+// drawn from is the engine's, with the moment of that older page put in it. Seen failing before the cure: 'at 16:00.'
+test('the sync line gives the day of a time that was not today', async () => {
+  await page.clock.setFixedTime(new Date('2027-01-10T15:00:00+01:00'));          // Sunday 15:00 in Brussels
+  await ui.sl(() => window.__sl.openSettingsTab('account'));
+  await page.waitForSelector('#syncState');
+  const detail = whenSeen => ui.sl(async seen => {
+    const { SYNC } = await import('/app/core/sync.js'), { paintSyncState } = await import('/app/ui/syncstate.js'), own = SYNC.status;
+    SYNC.status = () => ({ ...own(), oldSeen: seen });
+    try { paintSyncState(); return document.getElementById('syncDetail').textContent; } finally { SYNC.status = own; paintSyncState(); }
+  }, whenSeen);
+  assert.match(await detail(Date.parse('2027-01-09T16:00:00+01:00')), /An older version of the page was used with this account at Sat 16:00\./);
+  assert.match(await detail(Date.parse('2027-01-10T09:30:00+01:00')), /An older version of the page was used with this account at 09:30\./);      // today: the time alone
+  await closeAll();
+});
+
 // The failures the tests made themselves are the only messages allowed: none.
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors, []);
