@@ -164,10 +164,31 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     let kept = null;
     try { kept = text === null ? null : JSON.parse(text); } catch (e) { if (strict || !(e instanceof SyntaxError)) throw e; }
     const list = kept && kept.list;
-    if (strict && text !== null && !Array.isArray(list)) throw new Error('the list of links cannot be read');
+    if (strict && text !== null && !Array.isArray(list)) throw Object.assign(new Error('the list of links cannot be read'), { notList: true });
     return Array.isArray(list) ? list.filter(x => x && typeof x === 'object') : [];
   }
   const saveList = (a, list) => files.writeJson(a.blob('shares'), { list });
+  // The list a new link is added to. A list that is there but cannot be read as one (cut off by a crash) would be written
+  // anew with the new link alone, and the sweep would then take the person's other links for copies nobody has: their
+  // lines are made again from the copies of this folder (each names its owner, and since IMPROVE3 its chat), ended ones
+  // too, so that the sweep leaves their tombstones. A copy of a chat deleted meanwhile gets no line: the sweep takes it
+  // away. A read the disk refuses (EMFILE, EIO), of the list or of the copies, goes on as an error, as with listOf.
+  function listToAdd(a) {
+    try { return listOf(a, true); } catch (e) { if (!(e instanceof SyntaxError) && !e.notList) throw e; }
+    // The listing and the reads are strict: a line left out because the disk refused a read for a moment would be lost for good.
+    const owner = path.basename(a.dir), list = [];
+    for (const f of files.namesStrict(sharesDir)) {
+      const m = COPY.exec(f); if (!m) continue;
+      let copy; try { copy = files.readJsonIfThere(path.join(sharesDir, f)); } catch (e) { if (e instanceof SyntaxError) continue; throw e; }   // a damaged copy names no one
+      const c = copy && copy.chat;
+      if (!copy || typeof copy !== 'object' || copy.owner !== owner || !c || typeof c !== 'object') continue;
+      const chatId = isId(copy.chatId) ? copy.chatId : '';
+      if (chatId && deleted(a, chatId)) continue;
+      list.push({ id: m[1], title: String(c.title || '').slice(0, 120), chatId, at: Number.isFinite(copy.at) ? copy.at : now(),
+        ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}) });
+    }
+    return list.sort((x, y) => x.at - y.at);
+  }
   // Takes back the links of this user that pass a test: the copies and their lines in the list. Gives how many
   // there were; when there were none, nothing is written.
   function drop(a, test) {
@@ -268,13 +289,14 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (deleted(a, c.id)) return reply(409, { error: DELETED });
       const clean = cleanOf(c);
       // the list is read before the copy is written: a copy without a line in the list could never be taken back. A link
-      // until stopped keeps no end at all, as the links of before.
-      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), ends = endOf(at, b.ttl, b.tz), end = ends === null ? {} : { endsAt: ends };
-      const copy = { at, ...end, owner: path.basename(a.dir), chat: clean };
+      // until stopped keeps no end at all, as the links of before. The copy names its owner and its chat, so that its line
+      // can be made again from it (listToAdd).
+      const list = listToAdd(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), ends = endOf(at, b.ttl, b.tz), end = ends === null ? {} : { endsAt: ends };
+      const chatId = isId(c.id) ? c.id : '', copy = { at, ...end, owner: path.basename(a.dir), chatId, chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // the disk is down to the floor of sync
       files.writeJson(copyFile(id), copy);
       // A copy whose line could not be written (a full disk, EIO) could never be taken back: it goes, and the error goes on.
-      try { saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]); }
+      try { saveList(a, [...list, { id, title: clean.title, chatId, at, ...end }]); }
       catch (e) { removeLink(id); throw e; }
       return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
     }],
@@ -295,7 +317,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });
       const clean = cleanOf(c), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
-      const copy = { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chat: clean };
+      const copy = { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chatId: line.chatId, chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // as POST
       // As POST: the copy first, then its line, which says when it was brought up to date.
       files.writeJson(copyFile(id), copy);

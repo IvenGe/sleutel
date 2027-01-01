@@ -30,7 +30,9 @@ test('sharing a chat keeps a copy with only what the page shows, and gives the l
   // On purpose since links have a lifetime: a link that was given none (a page of before) ends a week after it was made,
   // and the copy, the line in the list and the answer say when.
   assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK });
-  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`), { at: AT, endsAt: AT + WEEK, owner: 'ann', chat: { title: 'Trip to Rome',
+  // On purpose since IMPROVE3: the copy names its chat (chatId), so that its line can be made again from it when the list
+  // was cut off.
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`), { at: AT, endsAt: AT + WEEK, owner: 'ann', chatId: 'chat-1', chat: { title: 'Trip to Rome',
     messages: [{ role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Da Enzo.', files: [], model: 'claude-x' }] } });
   assert.deepEqual(files.disk.get('/users/ann/shares.json'), { list: [{ id: r.body.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, endsAt: AT + WEEK }] });
 });
@@ -312,7 +314,7 @@ test('a new link lives a week unless the person chose a day, a month or until st
     const r = await make(shares, account, { ttl }), end = life === null ? {} : { endsAt: AT + life };
     assert.deepEqual(r, { id: r.id, url: '/share/' + r.id, ...end }, why);
     const copy = files.disk.get(`/data/shares/${r.id}.json`);
-    assert.deepEqual({ ...copy, chat: null }, { at: AT, ...end, owner: 'ann', chat: null }, why);       // until stopped: no end is kept at all
+    assert.deepEqual({ ...copy, chat: null }, { at: AT, ...end, owner: 'ann', chatId: 'chat-1', chat: null }, why);       // until stopped: no end is kept at all (chatId: on purpose since IMPROVE3)
     assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [{ id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, ...end }], why);
     assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ id: r.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT, ...end }], why);
   }
@@ -508,7 +510,8 @@ test('PUT /share/:id puts a new copy under the same address and keeps its first 
   const u = await update(shares, account, r.id, { chat: later() });
   assert.equal(u.status, 200);
   assert.deepEqual(u.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY });
-  assert.deepEqual(files.disk.get(`/data/shares/${r.id}.json`), { at: AT, updatedAt: AT + DAY, endsAt: AT + WEEK, owner: 'ann', chat: { title: 'Trip to Rome and Naples', messages: [
+  // chatId: on purpose since IMPROVE3, as a new copy.
+  assert.deepEqual(files.disk.get(`/data/shares/${r.id}.json`), { at: AT, updatedAt: AT + DAY, endsAt: AT + WEEK, owner: 'ann', chatId: 'chat-1', chat: { title: 'Trip to Rome and Naples', messages: [
     { role: 'user', text: 'Where to eat?', files: ['map.pdf'], model: '' }, { role: 'assistant', text: 'Try Roscioli.', files: [], model: 'claude-y' },
     { role: 'user', text: 'And in Naples?', files: [], model: '' }, { role: 'assistant', text: 'Try Sorbillo.', files: [], model: 'claude-y' }] } });
   // The same address shows the chat as it is now, and not the answer that is gone; its first day and its end stay.
@@ -623,7 +626,7 @@ test('an update is cut to size as a new link is, refused as a new link is, and k
   const u = await update(shares, account, r.id, { chat: big, at: 1, endsAt: AT + 3650 * DAY, updatedAt: 2, owner: 'eve', ttl: 'none', id: 'x'.repeat(20) });
   assert.deepEqual(u.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + 60e3, cut: 100 });
   const copy = files.disk.get(`/data/shares/${r.id}.json`), fresh = await make(shares, account, { c: big });
-  assert.deepEqual({ ...copy, chat: null }, { at: AT, updatedAt: AT + 60e3, endsAt: AT + WEEK, owner: 'ann', chat: null });
+  assert.deepEqual({ ...copy, chat: null }, { at: AT, updatedAt: AT + 60e3, endsAt: AT + WEEK, owner: 'ann', chatId: 'chat-1', chat: null });      // chatId: on purpose since IMPROVE3
   assert.deepEqual(copy.chat, files.disk.get(`/data/shares/${fresh.id}.json`).chat);          // as a new link of the same chat is kept
   assert.equal(copy.chat.title.length, 120); assert.equal(copy.chat.messages.length, 500); assert.equal(copy.chat.messages[0].text.slice(0, 200001), 'x'.repeat(200000) + '\n');
   assert.deepEqual(files.disk.get('/users/ann/shares.json').list[0], { id: r.id, title: 't'.repeat(120), chatId: 'chat-1', at: AT, endsAt: AT + WEEK, updatedAt: AT + 60e3 });
@@ -995,4 +998,64 @@ test('a list that cannot be read as a list, or no folder of a user at all, makes
   createShares({ dir: '/data/shares', files, now: clock.now, dirs: () => [], at: dir => fakeAccount(files, dir) }).sweep();
   assert.equal(files.disk.has(`/data/shares/${ann.id}.json`), true, 'no folder found: no copy goes');
   assert.equal((await serve(shares, ann.url)).status, 200);
+});
+
+// A list that was cut off (a crash while it was written) names no link the page can see: the page gets an empty list and
+// the person shares again. The list written then holds the links of before too, made again from the copies this folder
+// owns (each copy names its owner, and the chat it is of), so that the sweep never takes them for copies nobody has: a
+// link given out until it is stopped still opens two days later, can be updated and stopped, and goes with its chat. A
+// link that ended is listed again for the sweep to make its tombstone; the copies of another person, and of a chat that
+// was deleted while the list could not be read, are not (the sweep takes the latter away a day on). A copy of before,
+// which names no chat, comes back as a link of no chat.
+test('a new link after a list that was cut off keeps the links of before: they are made again from the copies of this folder', async () => {
+  const { shares, files, clock, account } = setup();
+  const LIST = '/users/ann/shares.json';
+  const kept = await make(shares, account, { ttl: 'none' }), week = await make(shares, account, { c: chat({ id: 'chat-2', title: 'Notes' }) });
+  const day = await make(shares, account, { ttl: 'day', c: chat({ id: 'chat-3' }) }), gone = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-4' }) });
+  const bob = await make(shares, account, { dir: '/users/bob', ttl: 'none' });
+  const old = 'old_0123456789abcdefg', oldLine = { id: old, title: 'From before', chatId: 'chat-9', at: AT - DAY };
+  files.disk.set(`/data/shares/${old}.json`, { at: AT - DAY, owner: 'ann', chat: { title: 'From before', messages: [{ role: 'user', text: 'old words', files: [], model: '' }] } });
+  files.disk.set(LIST, { list: [oldLine, ...files.disk.get(LIST).list] });
+  files.disk.set('/data/shares/bad_0123456789abcdefg.json', 'not a copy');                         // a damaged copy: skipped
+  // The crash: the list is cut off. It reads as cut off until it is written again.
+  files.disk.set(LIST, undefined);
+  const read = files.readText; files.readText = f => (f === LIST && files.disk.get(LIST) === undefined ? `{"list":[{"id":"${kept.id}","ti` : read(f));
+  files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-4': 7 } });
+  assert.equal(shares.dropChat(account(), 'chat-4'), 0, 'the delete of chat-4 finds no line in the list that was cut off');
+  clock.set(AT + 2 * DAY);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] });
+  const next = await make(shares, account, { c: chat({ id: 'chat-5', title: 'Shared again' }) });
+  const byId = list => [...list].sort((x, y) => (x.id < y.id ? -1 : 1));
+  assert.deepEqual(byId(files.disk.get(LIST).list), byId([
+    { id: kept.id, title: 'Trip to Rome', chatId: 'chat-1', at: AT }, { id: week.id, title: 'Notes', chatId: 'chat-2', at: AT, endsAt: AT + WEEK },
+    { id: day.id, title: 'Trip to Rome', chatId: 'chat-3', at: AT, endsAt: AT + DAY }, { id: old, title: 'From before', chatId: '', at: AT - DAY },
+    { id: next.id, title: 'Shared again', chatId: 'chat-5', at: AT + 2 * DAY, endsAt: AT + 2 * DAY + WEEK }]));
+  assert.deepEqual(files.disk.get('/users/bob/shares.json').list.map(x => x.id), [bob.id], 'the list of another person is not touched');
+  clock.tick(1); shares.tick();
+  for (const [r, status] of [[kept, 200], [week, 200], [{ url: '/share/' + old }, 200], [bob, 200], [next, 200], [day, 410], [gone, 404]]) assert.equal((await serve(shares, r.url)).status, status, r.url);
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id).sort(), [kept.id, week.id, old, next.id].sort());
+  assert.equal((await call(shares, 'PUT', '/share/' + kept.id, { account: account(), body: { chat: chat() } })).status, 200, 'Update link still works');
+  assert.equal(shares.dropChat(account(), 'chat-2'), 1, 'a delete of its chat takes the link along'); assert.equal(files.disk.has(`/data/shares/${week.id}.json`), false);
+  assert.equal((await call(shares, 'DELETE', '/share/' + old, { account: account() })).status, 200, 'Stop sharing works');
+  assert.equal((await serve(shares, '/share/' + old)).status, 404);
+});
+
+// The lines are made again only from what could be read: a listing of the copies, or a read of one, that the disk refuses
+// for a moment (EMFILE, EIO) fails the new link, writes nothing and leaves the list that was cut off as it is, so that no
+// link is left out of the list for good; the next try makes them again.
+test('a new link after a list that was cut off fails, and writes nothing, when the disk refuses a read of the copies', async () => {
+  for (const refuse of ['namesStrict', 'readJsonIfThere']) {
+    const { shares, files, account } = setup();
+    const LIST = '/users/ann/shares.json', kept = await make(shares, account, { ttl: 'none' });
+    files.disk.set(LIST, undefined);
+    const read = files.readText; files.readText = f => (f === LIST && files.disk.get(LIST) === undefined ? '{"list":[{"id":"' : read(f));
+    const real = files[refuse]; let left = 1;
+    files[refuse] = (...args) => { if (left > 0 && (refuse === 'namesStrict' || args[0].endsWith(kept.id + '.json'))) { left--; throw Object.assign(new Error('EMFILE: refused'), { code: 'EMFILE' }); } return real(...args); };
+    const before = [...files.disk.keys()].sort();
+    await assert.rejects(call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id: 'chat-2' }) } }), /EMFILE/, refuse);
+    assert.deepEqual([...files.disk.keys()].sort(), before, `nothing is written (${refuse})`);
+    assert.equal(files.disk.get(LIST), undefined, refuse);
+    const again = await make(shares, account, { c: chat({ id: 'chat-2' }) });
+    assert.deepEqual(files.disk.get(LIST).list.map(x => x.id), [kept.id, again.id], refuse);
+  }
 });

@@ -2218,7 +2218,8 @@ test('everything of a person is kept in a folder of their own, in files that onl
   assert.deepEqual(file('kb/doc-0001.json'), { rev: doc.rev, size: 7, data: 'notes' }); assert.deepEqual(file('tasks.json'), { tasks: [saved] });
   // On purpose since links have a lifetime: the line and the copy keep when the link ends, a week after it was made.
   assert.deepEqual(file('shares.json'), { list: [{ id: made.id, title: 'Shared', chatId: 'chat-0001', at, endsAt: at + 7 * 864e5 }] });
-  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, endsAt: at + 7 * 864e5, owner: p.owner, chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
+  // chatId: on purpose since IMPROVE3, the copy names its chat, so that its line can be made again from it (api/lib/shares.js listToAdd).
+  assert.deepEqual(JSON.parse(fs.readFileSync(shared, 'utf8')), { at, endsAt: at + 7 * 864e5, owner: p.owner, chatId: 'chat-0001', chat: { title: 'Shared', messages: [{ role: 'user', text: 'hello', files: ['a.txt'], model: '' }, { role: 'assistant', text: 'hi', files: [], model: 'Claude' }] } });      // who is not the user is kept as the assistant
   const [line] = fs.readFileSync(path.join(p.dir, 'sandbox-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   assert.deepEqual({ ...line, t: 0 }, { t: 0, what: 'run', chat: 'chat-0001', env: 'default', box: 'box-1', cmd: 'ls', exit: 0, ms: 5 });
 });
