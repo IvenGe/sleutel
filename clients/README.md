@@ -12,10 +12,11 @@ This folder holds:
 | `VERSION` | the client version this checkout of Sleutel goes with, or `none` before the first release. Sleutel's page shows nothing of paired devices while it says `none`. |
 | `protocol/` | how a client talks to the server (`PROTOCOL.md`) and the rules every client shares, with their test cases |
 | `desktop/` | the client for Linux, Windows and macOS, in Go: `go test ./...` there |
+| `android/` | the Android app "Sleutel client", in Kotlin: `./gradlew test lint assembleRelease` there (see Android below) |
 | `sign/` | `sleutel-sign`, which signs the manifest of a release with the release key |
 | `build.sh` | every build of the desktop client, the same bytes each time |
 | `ci/` | the GitHub workflows of the Windows and macOS tests, kept here until the owner copies them into `.github/workflows/` |
-| `check-release.sh` | refuses a binary that holds the test hook; `build.sh` runs it on every binary |
+| `check-release.sh` | refuses a binary that holds the test hook, and an APK that is not signed or not the release's; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
 **commands** and, on an X11 session (Xfce, MATE, Cinnamon, an X11 KDE, any desktop that runs on an X server), **sees the
@@ -755,6 +756,105 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 - The stop key, also with the server unreachable, and its notification naming the menu in the menu bar; the
   take-over (your own mouse, a pinch or a swipe on the trackpad stops Sleutel at once); the lock
   (nothing seen or done on a locked screen or with another user's session in front).
+
+## Android
+
+The Android app, **Sleutel client** (`io.github.ivenge.sleutel`, the same name as the Linux app id), is being built in
+steps (DESIGN device-control §6.5, step P10). **This checkout holds its first step: the Gradle project and the core**,
+every decision of the app in plain Kotlin with no Android class on its classpath, tested here on the JVM against the
+same vectors as the Go clients. The screens, the connection, the accessibility service, the notifications and Termux
+come in the next steps; until then the APK installs but does nothing of its own.
+
+What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
+
+- **The protocol**: the texts a device signs, the headers of a signed request, pairing codes as typed, check codes,
+  origins and pairing links, exactly as `protocol/vectors/canonical.json`; ECDSA P-256 over SHA-256 in DER, checked
+  against the signatures Node made. On the phone the key lives in the Android Keystore and cannot leave it.
+- **The terms and every decision**: `decide()` row for row as `vectors/decide.json`, the strict prefix reader and what
+  the Terms screen says to a prefix (all 630 rows), the batch rules (`vectors/batch.json`), the chat grants.
+- **show()** of the question (`vectors/show.json`), **the risk list** read from `protocol/risk.json` itself, **what
+  the phone hides** in output (`vectors/redact.json`). The shared lists are the core's resources as they are in
+  `protocol/`, not copies, and `check-release.sh` checks that the APK holds them byte for byte.
+- **The regular expressions read as RE2 reads them.** Android's `java.util.regex` is ICU's, and neither it nor the
+  JVM's reads `\b`, `\w`, `\s`, the flag `i` or `$` as RE2 does, so the core writes each shared pattern out before it
+  compiles it (`Pattern.kt`); `PatternTest` shows where a plain compile differs.
+- **The actions as the phone does them**, as data the accessibility service is handed: a tap, a long press for
+  `right_click`, `left_click_drag` as a swipe, `scroll` as a swipe of 40 % of the screen per step, the keys Back, Home,
+  Recents and Notifications, text inserted at the cursor, Return as the IME action. What a phone cannot do (a middle
+  button, a pointer, keys held, other keys) refuses the batch before anything is asked, in its own words.
+- **Termux's RUN_COMMAND intent** (the extras, the wrapper of §6.5, the pid file `~/.sleutel/<job>.pid`, the second
+  intent that ends the command's group with TERM and then KILL after 2 seconds, and `the command may still be running
+  in Termux`), the time limit (1 to 90 seconds) and the output limits of the desktop client (16,000 characters, keys
+  hidden before the cut).
+- **screen_text**: the screen as text from the accessibility tree, without the nodes of blanked apps and of the app
+  itself, password fields only named; **the question**: its texts, its three answers, the notification whose only action
+  is Don't allow, and the rule by which the question screen takes an answer (a real touch, never `performClick`, never
+  while covered, never in its first second); and **the texts** of §1.6 to §1.9 with the phone words (`Tap and type`).
+
+Things a person on Android should know, from the core already:
+
+- **A standing grant with prefixes does not hold on a phone.** Every program in Termux is a file that other commands
+  run in Termux can change, and the app cannot look into Termux's files, so a prefix never vouches for the program it
+  names (PROTOCOL.md, Deciding, `changeable`). Such a command is asked about, and the question says why. A chat grant
+  and a standing grant for any command (24 hours at most) still hold.
+- **Termux runs what Sleutel asks with `bash -lc`**, as §6.5 writes it: a login shell that reads Termux's
+  `~/.profile`. The desktop clients start their shells without start-up files; whether the phone should too is for the
+  owner to decide once Termux runs here.
+- Where the design gives no Android words, the app says the desktop's of Termux and the phone: the first-run screen,
+  the warning on the Terms screen (`A command that Sleutel runs can do anything Termux can do, and leave programs running
+  in Termux after it ends. Allow commands only where you would let someone type in Termux on this phone.`), the acting
+  state (`… Tap Stop Sleutel to stop.`) and the question's notification (`Sleutel asks about the chat “…”. Tap to
+  answer.`). They are in `android/core/.../Texts.kt` and `Questions.kt`, to be changed in one place.
+
+### Setting the phone up
+
+The design's steps (§1.2): install the APK (Android asks to allow **Install unknown apps** for the browser); for **Run
+commands**, install Termux (F-Droid or GitHub), set `allow-external-apps=true` in `~/.termux/termux.properties` and
+allow **App info › Permissions › Additional permissions › Run commands in Termux environment** for Sleutel client; for
+**See the screen** and **Tap and type**, first **App info › ⋮ › Allow restricted settings** (Android 13 and later), then
+**Settings › Accessibility › Sleutel client**; allow notifications; and leave the app out of battery optimisation. The
+app's setup screens, which come with the next step, show which of these are done.
+
+### Building
+
+`cd clients/android && ./gradlew --max-workers=2 test lint assembleRelease` with `ANDROID_HOME` naming the Android SDK
+(platform 36, build-tools 36.1 or later). `SLEUTEL_APK=1 ANDROID_HOME=… clients/build.sh` also makes
+`sleutel-client-android.apk` and `sleutel-client-android.apk.sha256` in the release folder: built anew from the commit,
+aligned, signed with APK Signature Scheme v3 and checked by `check-release.sh` (its signature, no debug build, no test
+hook, the shared lists). Without a key of yours it is signed with **a key made for that build and thrown away**: it
+installs, but no later APK can update it, as Android updates an app only with the key that signed it. For a release,
+make your release key once (`keytool -genkeypair -keystore ~/sleutel-android.p12 -storetype PKCS12 -alias sleutel
+-keyalg EC -groupname secp256r1`), keep it off GitHub and out of every repository, and build with
+`SLEUTEL_ANDROID_KEYSTORE=~/sleutel-android.p12 SLEUTEL_ANDROID_KEY_ALIAS=sleutel SLEUTEL_ANDROID_KS_PASS=<the name of
+a variable that holds its password>`. Two builds of one commit hold the same entries byte for byte; only the signature
+differs when the key is made per build.
+
+Its dependencies, all named here with their versions: the build's Gradle 8.14.3 (the wrapper, pinned with its
+sha256), the Android Gradle Plugin 8.13.2 (`com.android.application`, and `com.android.lint` for the core), Kotlin
+2.4.21 (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`, and its standard library in the app), and for the
+tests JUnit 4.13.2. Nothing else: no Google services, no AndroidX library yet, no JSON library (the core reads and
+writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests).
+
+### The owner's checklist (P10)
+
+The checklist of the design's step P10, word for word; none of it can run here (no phone, no emulator):
+
+- **First hour**: the Termux probe of §6.5 (Android 14, 15, 16; F-Droid and Play Termux), from a background
+  `specialUse` service. If it fails, P10 ships the screen and input only, and Run commands says why.
+- **The owner's checklist** on a real phone (Android 11, 13, 15 and 16):
+  - install unknown apps;
+  - Allow restricted settings and the accessibility warning;
+  - the Termux setup, a command, and Stop ending it;
+  - a question on a locked phone shows no command and needs unlocking to allow;
+  - a banking app is black;
+  - Stop in the notification and on the overlay; swiping the notification away pauses;
+  - the connection survives Doze for an hour with the battery exemption;
+  - a reboot with Stay connected.
+
+What else only a phone shows, for the same run: the names of Termux's extras and result keys as Termux reads them
+(`Termux.kt`); that `~/.sleutel` exists before the first command (the core gives `Termux.prepare()` for the setup screen to send); that
+Termux keeps the end of an output past 100 KB; and that the question screen's rule drops a touch another accessibility
+service sent (`QuestionGate`, MotionEvent flag 0x800).
 
 ## The command line
 

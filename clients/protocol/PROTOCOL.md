@@ -206,6 +206,14 @@ the device's own is open `own`. The desktop's no in its own dialog, or a session
 nothing more; the desktop ending the session itself (the person ending the sharing it shows) stops the batch as a
 take-over. A Wayland desktop with no such portal (Sway, Hyprland) refuses the batch as `no-input` with `words`.
 
+On Android a batch may also hold `screen_text` (no input), decided as See the screen: the step's `text` is the screen
+as text, one line per node of the accessibility tree (its role, its text and where it is in the pixels of the last
+screenshot), at most 16,000 characters, without the nodes of blanked apps and of the app itself, a password field
+named and never read. A phone has no pointer, no middle button and no keys to hold: `middle_click`, `mouse_move`,
+`cursor_position`, a click or scroll with `text`, and a key other than Back, Home, Recents, Notifications and Return
+refuse the batch as `bad-job` with `words`. Commands there run in Termux, whose programs are files other commands can
+change, so a phone reads every command as `changeable` (a prefix never holds a standing grant there).
+
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, and `asking` without a step while its question is open; it stops it when an
 answer cancels it, after 60 seconds (`batch-time`, the question's time not counted), when it has not reached the server
