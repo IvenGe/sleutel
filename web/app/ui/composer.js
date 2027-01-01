@@ -3,7 +3,11 @@ import { I } from '../core/icons.js';
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { letGo } from '../core/stored.js';
+import { LSK } from '../core/storage.js';
 import { boxChanged, follow, setRepaint } from './drafts.js';
+import { selectEl, settingRow } from './controls.js';
+import { saveSetting } from './settings-save.js';
+import { kb } from './shortcuts.js';
 
 // Every change of the box (typed, written by a feature, a file added or taken off) is kept as the draft of its chat.
 export function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, innerHeight * .4) + 'px'; syncSend(); boxChanged(); }
@@ -24,6 +28,21 @@ export function syncSend() {
 }
 // A pointer that is a finger: a phone or a tablet, where a focus in the message box opens the keyboard.
 export const coarse = () => matchMedia('(pointer: coarse)').matches;
+// What Enter does in the message box: a choice of this device, kept in this browser only (never a synced setting), as
+// 'send' or 'newline'. Without one, Enter makes a new line where the pointer is a finger (the keyboard of a phone has no
+// Shift+Enter that anyone finds; Send is at hand) and sends elsewhere. Shift+Enter always makes a new line, and
+// Ctrl+Enter (⌘Enter on a Mac) always sends (ui/events.js). The keyboard of a phone is told which it is (enterkeyhint).
+const ENTER = () => LSK('enterKey');
+const enterChoice = () => { try { const v = localStorage.getItem(ENTER()); return v === 'send' || v === 'newline' ? v : ''; } catch { return ''; } };
+export const enterSends = () => { const v = enterChoice(); return v ? v === 'send' : !coarse(); };
+export function paintEnter() { $('input').setAttribute('enterkeyhint', enterSends() ? 'send' : 'enter'); }
+// Its row in Settings › General › On this device (main.js), saved as every setting is (ui/settings-save.js, with Undo),
+// but in this browser only.
+const ENTER_KEY = { label: 'Enter key', el: { id: 'enterKey' }, get: () => enterSends() ? 'send' : 'newline',
+  set: v => { try { localStorage.setItem(ENTER(), v === 'send' ? 'send' : 'newline'); } catch { /* not kept: the default holds */ } paintEnter(); } };
+export const enterRow = () => settingRow({ name: 'Enter key',
+  desc: `What Enter does in the message box. ${kb('Shift+Enter')} always makes a new line, and ${kb('Ctrl+Enter')} always sends.`,
+  control: selectEl({ id: 'enterKey', value: ENTER_KEY.get(), options: [['send', 'Sends the message'], ['newline', 'Makes a new line']], onChange: v => saveSetting(ENTER_KEY, v) }) }).row;
 // After a Remove (the × of a chip, or of a chip still being read), once the chips are drawn again: the focus goes to the
 // Remove of the chip now in its place, else of the one before, else to the message box, or on a phone to the + button,
 // where no keyboard opens by itself. at: the place of the Remove that was pressed among the Removes of the box.

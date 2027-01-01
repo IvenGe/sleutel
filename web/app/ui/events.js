@@ -16,7 +16,8 @@ import { searchSoon } from './sidebar.js';
 import { paintJump } from './thread.js';
 import { newChat, renderAll } from './navigation.js';
 import { addFiles } from './attachments.js';
-import { autosize, linesOf, readingHere, sendOff } from './composer.js';
+import { autosize, coarse, enterSends, linesOf, paintEnter, readingHere, sendOff } from './composer.js';
+import { kb, PLAIN_PASTE } from './shortcuts.js';
 import { draftCount } from './drafts.js';
 import { openPlusMenu } from './plusmenu.js';
 import { exportChats, importChats } from './backup.js';
@@ -152,6 +153,9 @@ function accountRows() {
   block.textContent = ''; block.append(...rows, help);
 }
 // The message box and the buttons next to it. Enter waits, as Send does, while a file of the message is being read.
+// Enter sends where this device says so (ui/composer.js enterSends: on a computer, unless chosen otherwise), and makes a
+// new line as the browser does elsewhere (a phone); Ctrl+Enter (⌘Enter on a Mac) always sends, Shift+Enter never. A list
+// that takes Enter in the box (the / list, features/prompts.js) has it before this: it listens first, and captures.
 function wireComposer() {
   // The browser does not put back what the box held when Back returns to this page (a share into an open Sleutel is a page
   // load of its own): that would cover the draft the box was filled with (ui/drafts.js), and the next key write it over.
@@ -161,15 +165,23 @@ function wireComposer() {
   const back = () => setTimeout(() => input.removeAttribute('autocomplete'), 0);
   if (document.readyState === 'complete') back(); else window.addEventListener('load', back, { once: true });
   input.addEventListener('input', autosize);
+  paintEnter(); matchMedia('(pointer: coarse)').addEventListener('change', paintEnter);
   input.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (!enterSends() && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     if (app.streaming) return;
     if (readingHere()) { toast('The files are still being read. Send the message once they are there.'); return; }
     submit();
   });
-  // Ctrl+Shift+V (Cmd+Shift+V on a Mac) pastes as plain text: the paste that follows it goes into the box, however long.
-  input.addEventListener('keydown', e => { plainPaste = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v' ? Date.now() : 0; });
+  // The keys that paste as plain text: the paste that follows them goes into the box, however long. Ctrl+Shift+V, and on
+  // a Mac ⌥⇧⌘V (Paste and Match Style) or ⇧⌘V: Cmd and Shift, with or without Option. Option changes e.key on a Mac
+  // (⌥⇧⌘V gives '◊'), so the key is known by its place, KeyV, as well as by its letter. Ctrl+Alt+Shift+V is none (AltGr
+  // with Shift on some keyboards).
+  input.addEventListener('keydown', e => {
+    const v = e.code === 'KeyV' || String(e.key || '').toLowerCase() === 'v';
+    plainPaste = v && e.shiftKey && (e.metaKey || (e.ctrlKey && !e.altKey)) ? Date.now() : 0;
+  });
   input.addEventListener('paste', pasted);
   // An empty Send (ui/composer.js syncSend marks it aria-disabled) keeps the focus, and a click on it sends nothing,
   // nor while a file of the message is being read. While a reply is written it is Stop.
@@ -184,7 +196,7 @@ function wireComposer() {
 // lines: a log, a file's contents) becomes an attachment of its own, 'Pasted text.txt' (then 'Pasted text 2.txt' and on
 // among the files of this box), so that the box stays small enough to write in; its chip puts it back in the box (ui/
 // composer.js). It goes as any attached text goes: the privacy mask reads it, the draft keeps it, a private chat keeps
-// nothing of it. Ctrl+Shift+V pastes it into the box as before. The first time on this device a toast says so, once;
+// nothing of it. Ctrl+Shift+V (⌥⇧⌘V on a Mac) pastes it into the box as before. The first time on this device a toast says so, once;
 // after that a screen reader is told each time, as the box stays empty (said, a line of its own that shows nothing).
 // Two texts stay in the box as any paste did before, however long:
 // - one that holds a saved password or a key Sleutel uses, while Sleutel warns before such a message goes (Settings ›
@@ -222,7 +234,9 @@ function pasted(e) {
     addFiles([new File([text], name, { type: 'text/plain' })], { pasted: true });
     let told = true;
     try { told = !!localStorage.getItem(PASTE_TOLD); if (!told) localStorage.setItem(PASTE_TOLD, '1'); } catch { /* storage refused: say nothing */ }
-    if (!told) toast('Long text added as an attachment. Use Put it in the box on the chip to edit it there.');
+    // The keys that keep a paste in the box, as the list of shortcuts writes them here (⌥⇧⌘V on a Mac); a touch screen
+    // has no such keys.
+    if (!told) toast('Long text added as an attachment. Use Put it in the box on the chip to edit it there' + (coarse() ? '.' : `, or paste with ${kb(PLAIN_PASTE)} to keep it in the box.`));
     else sayPasted(name, text);
     return;
   }

@@ -14,6 +14,7 @@ import { stepQuestion, toBottom } from './thread.js';
 import { newChat } from './navigation.js';
 import { openSettingsHome } from './settings.js';
 import { settingRow } from './controls.js';
+import { enterSends } from './composer.js';
 
 /* ---- keyboard shortcuts ---- */
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -21,9 +22,13 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 // Control is a key that stays Control on a Mac (Quote: ⌃⇧Q, as ⌘⇧Q signs out of the system); elsewhere it reads Ctrl.
 const MAC = [['Control', '⌃'], ['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
 export const kb = s => IS_MAC ? s.replace(/(?:(?:Control|Ctrl|Shift|Alt)\+)+/g, m => MAC.filter(([k]) => m.includes(k + '+')).map(([, c]) => c).join('')) : s.replace(/Control\+/g, 'Ctrl+');
+// The keys that paste a long text into the message box as text, not as an attachment (ui/events.js): ⌥⇧⌘V on a Mac
+// (Paste and Match Style), Ctrl+Shift+V elsewhere.
+export const PLAIN_PASTE = IS_MAC ? 'Ctrl+Alt+Shift+V' : 'Ctrl+Shift+V';
 // What a shortcut does, with where or when it works in brackets after it, and its keys: each key in square brackets, and
-// "or" between two. The column of keys holds nothing else, so that it never wraps a word under a key.
-const SHORTCUTS = [
+// "or" between two. The column of keys holds nothing else, so that it never wraps a word under a key. Send and New line
+// follow what Enter does on this device (ui/composer.js enterSends), as the list is drawn.
+const SHORTCUTS = () => [
   ['New chat', '[Ctrl+Shift+O]'],
   ['Search chats, actions and settings', '[Ctrl+K]'],
   ['Find in the open chat (press again for the browser’s own find)', '[Ctrl+F]'],
@@ -36,8 +41,8 @@ const SHORTCUTS = [
   ['Jump to the latest message', '[Ctrl+End]'],
   ['Go to the previous or next of your questions (outside the message box, or while it is empty)', '[Alt+↑] or [Alt+↓]'],
   ['Stop the reply that is being written (in the message box)', '[Esc]'],
-  ['Send', '[Enter]'],
-  ['New line', '[Shift+Enter]'],
+  ...(enterSends() ? [['Send', '[Enter] or [Ctrl+Enter]'], ['New line', '[Shift+Enter]']] : [['Send', '[Ctrl+Enter]'], ['New line', '[Enter] or [Shift+Enter]']]),
+  ['Paste a long text into the message box instead of as an attachment', `[${PLAIN_PASTE}]`],
   ['Prompts and commands (at the start of the message box)', '[/]'],
   ['This list', '[Ctrl+/] or [?]'],
   ['Open Settings', '[Ctrl+,]'],
@@ -62,7 +67,7 @@ const note = () => 'The buttons under a message copy, edit, branch into a new ch
 export function openShortcuts() {
   openPanel('Keyboard shortcuts', body => {
     const g = el('div', 'kbd-list');
-    SHORTCUTS.forEach(([what, keys]) => { const b = el('span'); b.textContent = what; g.append(keysEl(keys), b); });
+    SHORTCUTS().forEach(([what, keys]) => { const b = el('span'); b.textContent = what; g.append(keysEl(keys), b); });
     const p = el('p', 'help'); p.textContent = note();
     body.append(g, p);
   });
@@ -127,7 +132,7 @@ export function wireShortcuts(isListOpen = listOpen) { listOpen = isListOpen; do
 // as the panel, and the same note under them.
 function fillKeys(box) {
   box.textContent = '';
-  SHORTCUTS.forEach(([what, keys]) => box.appendChild(settingRow({ name: what, control: keysEl(keys) }).row));
+  SHORTCUTS().forEach(([what, keys]) => box.appendChild(settingRow({ name: what, control: keysEl(keys) }).row));
   const p = el('p', 'set-section-desc kbd-note'); p.textContent = note(); box.appendChild(p);
 }
 export const shortcutsSettings = { box: 'setKeys', fill: fillKeys };

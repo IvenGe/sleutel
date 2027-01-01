@@ -444,7 +444,7 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.evaluate(() => document.activeElement && document.activeElement.blur());
       await u.page.keyboard.press('?');
       await u.page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
-      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 21, 'every shortcut is there');      // 21 since IMPROVE3 (questions, note 21)
+      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 22, 'every shortcut is there');      // 22 since IMPROVE4 (the paste row, note 21), on purpose
       assert.deepEqual(await extra(u, '#panel .kbd-keys'), [], `${viewport.width} px, the panel`);
       // The words say where: the row of Find, of Undo and of the list of chats.
       const words = await u.page.$$eval('#panel .kbd-list > span:not(.kbd-keys)', ss => ss.map(s => s.textContent));
@@ -453,7 +453,7 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.click('#pnClose');
       await u.sl(() => window.__sl.openSettingsTab('prompts'));
       await u.page.waitForSelector('#setKeys .set-row .kbd-keys');
-      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 21);
+      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 22);
       assert.deepEqual(await extra(u, '#setKeys .kbd-keys'), [], `${viewport.width} px, Settings`);
     } finally { await u.close(); }
   }

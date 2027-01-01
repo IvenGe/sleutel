@@ -44,7 +44,8 @@ function longText(first = 'the log') {
   return lines.map((l, i) => (l + 'x'.repeat(80)).slice(0, each + (i === 599 ? extra : 0)).padEnd(each + (i === 599 ? extra : 0), 'x')).join('\n');
 }
 const LONG = longText();
-const TOLD = 'Long text added as an attachment. Use Put it in the box on the chip to edit it there.';
+// The words of the toast say the key that keeps a paste in the box since IMPROVE4 note 21 (recent-6), on purpose.
+const TOLD = 'Long text added as an attachment. Use Put it in the box on the chip to edit it there, or paste with Ctrl+Shift+V to keep it in the box.';
 const PUT = 'Put the pasted text back in the message box';
 const toasts = () => page.evaluate(() => window.__toasts || []);
 const box = () => page.inputValue('#input');
@@ -344,6 +345,61 @@ test('a long paste after the first time is said to a screen reader without a toa
   assert.equal((await toasts()).length, shown, 'no toast');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'input', 'the focus stays in the box');
   await fresh();
+});
+
+// IMPROVE4 note 21 (recent-6 of the review of 0cd4726): the keys that paste as plain text on a Mac are ⌥⇧⌘V (Paste and
+// Match Style), and ⇧⌘V; Option changes e.key there ('◊'), so the key is known by its code, KeyV. The first-time toast
+// names the key as the list of shortcuts writes it on that device, and on a touch screen it says nothing of keys. Seen
+// failing at 5a0c459: after ⌥⇧⌘V the 30,000 characters became a chip, and the toast named no key.
+const MAC = () => Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+// A keydown of these keys, as the browser gives it, and then a paste of text on the message box.
+const keysThenPaste = (p, keys, text) => p.evaluate(({ keys, text }) => {
+  const input = document.getElementById('input'); input.focus();
+  input.dispatchEvent(new KeyboardEvent('keydown', { ...keys, bubbles: true, cancelable: true }));
+  const dt = new DataTransfer(); dt.setData('text/plain', text);
+  const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+  input.dispatchEvent(e);
+  if (!e.defaultPrevented) input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');      // the browser's own paste
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  return { prevented: e.defaultPrevented, files: window.__sl.app.pendingFiles.length + (window.__sl.app.reading || []).length };
+}, { keys, text });
+test('on a Mac, ⌥⇧⌘V before a long paste keeps the text in the box, and the first-time toast names ⌥⇧⌘V', async () => {
+  const mac = await open(app, { context: { permissions: ['clipboard-read', 'clipboard-write'] } });
+  try {
+    await mac.ctx.addInitScript(MAC); await mac.ctx.addInitScript(watchToasts); await mac.reload();
+    assert.equal(await mac.page.evaluate(() => navigator.platform), 'MacIntel');
+    const kept = await keysThenPaste(mac.page, { key: '◊', code: 'KeyV', metaKey: true, altKey: true, shiftKey: true }, LONG);
+    assert.deepEqual(kept, { prevented: false, files: 0 }, 'no chip: the text goes into the box');
+    assert.equal((await mac.page.inputValue('#input')).length, LONG.length);
+    await mac.page.fill('#input', '');
+    // ⇧⌘V (without Option) as well.
+    assert.deepEqual(await keysThenPaste(mac.page, { key: 'v', code: 'KeyV', metaKey: true, shiftKey: true }, LONG), { prevented: false, files: 0 });
+    await mac.page.fill('#input', '');
+    // A paste without those keys becomes a chip, and the first time the toast names the key of a Mac.
+    const chip = await keysThenPaste(mac.page, { key: 'v', code: 'KeyV', metaKey: true }, longText('a Mac log'));
+    assert.equal(chip.prevented, true);
+    const words = 'Long text added as an attachment. Use Put it in the box on the chip to edit it there, or paste with ⌥⇧⌘V to keep it in the box.';
+    await until('the toast of a Mac', async () => (await mac.page.evaluate(() => window.__toasts || [])).includes(words));
+  } finally { await mac.close(); }
+});
+
+test('on a touch screen the first-time toast says only how to edit the text: no keys', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    await phone.ctx.addInitScript(watchToasts); await phone.page.evaluate(watchToasts);
+    const chip = await keysThenPaste(phone.page, {}, longText('a phone log'));
+    assert.equal(chip.prevented, true, 'a chip');
+    await until('the toast of a phone', async () => (await phone.page.evaluate(() => window.__toasts || [])).includes('Long text added as an attachment. Use Put it in the box on the chip to edit it there.'));
+  } finally { await phone.close(); }
+});
+
+test('Ctrl+Shift+V keeps a long paste in the box, as the real keys give it', async () => {
+  await fresh();
+  const kept = await keysThenPaste(page, { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }, LONG);
+  assert.deepEqual(kept, { prevented: false, files: 0 });
+  // Ctrl+Alt+Shift+V is no plain paste (AltGr on some keyboards): it is attached.
+  await page.fill('#input', '');
+  assert.equal((await keysThenPaste(page, { key: 'V', code: 'KeyV', ctrlKey: true, altKey: true, shiftKey: true }, LONG)).prevented, true);
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
