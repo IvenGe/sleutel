@@ -17,32 +17,37 @@ import { storedText } from './mask.js';
 const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
 export const WANTS_PY = /python|\bcode\b|bereken|reken|analy|grafiek|plot|chart|csv|excel|xlsx|tabel|data|statist|gemiddeld|simul|calculat|average|sum\b/i;
 export const CODE_HINT = 'Running code: the user can run ```python blocks in their own browser with one click (Pyodide: Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn and the standard library; no internet, no input()). Files the user attached are in the working folder /data (text taken from Word, Excel or PowerPoint files is saved as "<name>.txt"). Charts made with matplotlib are shown automatically; files saved in /out/ can be downloaded. When a calculation, data analysis or chart helps, write one complete script that prints its results clearly.';
-// A failure before the code runs (loading Python or the packages its imports need: the CDN could not be reached) is told
-// as 'load', one after it as 'error', an error of the code.
+// A failure while Python or the packages its imports need load (the CDN could not be reached) is told as 'load', one
+// after it as 'error', an error of the code. Pyodide does not throw for a package it could not fetch: it tells
+// errorCallback, and the run ends there as 'load', before the code runs without the package. The worker's own line that
+// makes matplotlib draw into pictures is left out when matplotlib is not there (code with a .plot( of its own).
 const PY_WORKER = `
 let py = null;
 self.onmessage = async e => {
   const { code, files, base } = e.data, send = (t, x) => self.postMessage({ t, x });
-  let running = false;
+  let loading = true;
   try {
     if (!py) { send('status', 'Loading Python (the first time takes a moment)…'); importScripts(base + 'pyodide.js'); py = await loadPyodide({ indexURL: base }); }
     py.setStdout({ batched: s => send('out', s + '\\n') }); py.setStderr({ batched: s => send('err', s + '\\n') });
     send('status', 'Loading packages…');
-    await py.loadPackagesFromImports(code, { messageCallback: () => {}, errorCallback: () => {} });
+    const failed = [];
+    await py.loadPackagesFromImports(code, { messageCallback: () => {}, errorCallback: s => failed.push(String(s)) });
+    if (failed.length) throw new Error(failed.join('\\n'));
+    loading = false;
     for (const d of ['/data', '/out']) { try { py.FS.mkdirTree(d); } catch {} }
     for (const f of py.FS.readdir('/out')) if (f !== '.' && f !== '..') { try { py.FS.unlink('/out/' + f); } catch {} }
     for (const f of files) py.FS.writeFile('/data/' + f.name, f.bytes);
     py.FS.chdir('/data');
-    const mpl = /matplotlib|pyplot|seaborn|\\.plot\\(|\\.hist\\(/.test(code);
-    if (mpl) await py.runPythonAsync("import matplotlib\\nmatplotlib.use('AGG')");
-    send('status', 'Running…'); running = true;
+    let mpl = /matplotlib|pyplot|seaborn|\\.plot\\(|\\.hist\\(/.test(code);
+    if (mpl) { try { await py.runPythonAsync("import matplotlib\\nmatplotlib.use('AGG')"); } catch { mpl = false; } }
+    send('status', 'Running…');
     const r = await py.runPythonAsync(code);
     let shown = ''; try { if (r !== undefined && r !== null) shown = String(r); } catch {} if (r && r.destroy) r.destroy();
     let imgs = [];
     if (mpl) { const l = await py.runPythonAsync("import io, base64\\nimport matplotlib.pyplot as _p\\n_l = []\\nfor _n in _p.get_fignums():\\n    _b = io.BytesIO(); _p.figure(_n).savefig(_b, format='png', dpi=110, bbox_inches='tight'); _l.append(base64.b64encode(_b.getvalue()).decode())\\n_p.close('all')\\n_l"); imgs = l.toJs(); l.destroy(); }
     const out = py.FS.readdir('/out').filter(f => f !== '.' && f !== '..').map(f => ({ name: f, bytes: py.FS.readFile('/out/' + f) }));
     send('done', { shown, imgs, files: out });
-  } catch (err) { send(running ? 'error' : 'load', String((err && err.message) || err)); }
+  } catch (err) { send(loading ? 'load' : 'error', String((err && err.message) || err)); }
 };`;
 // The worker does not run with the page's origin, which would let the code read this browser's storage and call
 // Sleutel's API with the person's cookie. It runs in a hidden frame of its own, sandbox allow-scripts alone: an origin
@@ -259,35 +264,66 @@ const ENDS = {
   time: () => 'The code was stopped after 3 minutes, the longest a run may take in the browser.',
 };
 const endOf = r => (r && Object.prototype.hasOwnProperty.call(ENDS, r.end) ? r.end : '');
-// Paints one box: the run going on, or the result kept in its message. A box is painted also while it is not in the
+// Paints one box, and keeps the focus in it: a button of the box that had it (Stop or Run again pressed with the
+// keyboard) is gone once the box is drawn anew, so the focus goes to the button of the same name, else to Stop while the
+// code runs, else to Run again, without scrolling the thread.
+function paintBox(at, key, code, r) {
+  const { box } = at, a = document.activeElement, had = a && a !== box && box.contains(a) ? a.textContent : null;
+  drawBox(at, key, code, r);
+  if (had === null || box.hidden) return;
+  const buttons = [...box.querySelectorAll('button')];
+  const to = buttons.find(b => b.textContent === had) || buttons.find(b => b.textContent === 'Stop') || buttons.find(b => b.textContent === 'Run again');
+  if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+}
+// A button named as it reads: the thread puts the focus back on the button of that name when it draws the reply anew
+// (ui/thread.js focusOn), as it does after Send the result to Sleutel, once the question is in.
+const named = b => { b.setAttribute('aria-label', b.textContent); return b; };
+// The status line of a run going on, by the run it is of: the line is drawn once and then only its words change, so its
+// Stop button stays the one that has the focus.
+const LIVE_EL = new WeakMap();
+let runDesc = 0;
+// Draws one box: the run going on, or the result kept in its message. A box is drawn also while it is not in the
 // page yet: a message is put in the thread once it is drawn whole (ui/thread.js), so a kept result shows after every
 // redraw, chat switch and reload.
-function paintBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
+function drawBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
   const id = chat.id + ':' + key, live = RUNS.get(id);
-  box.textContent = ''; box.hidden = !live && !r; if (box.hidden) return;
   if (live) {
-    const st = el('div', 'run-status'); st.innerHTML = '<span class="live-dot"></span>'; const t = el('span'); t.textContent = live.status; st.append(t, pbtn('Stop', () => live.stop && live.stop(), 'btn')); box.appendChild(st);
-    if (live.out || live.err) { const p = el('pre'); p.textContent = (live.out + live.err).slice(-RUN_KEEP); box.appendChild(p); }
+    box.hidden = false;
+    let st = box.firstElementChild;
+    if (!st || LIVE_EL.get(st) !== live) {
+      box.textContent = '';
+      st = el('div', 'run-status'); st.innerHTML = '<span class="live-dot"></span>'; st.append(el('span'), named(pbtn('Stop', () => live.stop && live.stop(), 'btn')));
+      LIVE_EL.set(st, live); box.appendChild(st);
+    }
+    st.children[1].textContent = live.status;
+    let p = st.nextElementSibling;
+    if (live.out || live.err) { if (!p) { p = el('pre'); box.appendChild(p); } p.textContent = (live.out + live.err).slice(-RUN_KEEP); } else if (p) p.remove();
     return;
   }
+  box.textContent = ''; box.hidden = !r; if (box.hidden) return;
   if (r.out && r.out.trim()) { const p = el('pre', 'run-text'); p.textContent = r.out.slice(-RUN_KEEP); box.appendChild(p); }
   if (r.err) { const p = el('pre', 'run-err'); p.textContent = r.err.slice(-6000); box.appendChild(p); }
   (r.imgs || []).forEach(src => { const img = el('img'); img.src = src; img.alt = 'Chart made by the code'; box.appendChild(img); });
-  const end = endOf(r);
-  if (end) { const p = el('p', 'run-gone'); p.textContent = ENDS[end](); box.appendChild(p); }
+  const end = endOf(r), desc = [];
+  if (end) { const p = el('p', 'run-gone'); p.textContent = ENDS[end](); p.id = 'run-desc-' + (++runDesc); desc.push(p.id); box.appendChild(p); }
   if (r.slim) { const p = el('p', 'run-gone'); p.textContent = 'Its charts and files were not kept, as this browser\'s storage was full. Run the code again to see them.'; box.appendChild(p); }
   const row = el('div', 'run-row'), meta = el('span', 'run-meta'), took = r.ms ? `, ${(r.ms / 1000).toFixed(1)} s` : '';
   meta.textContent = end === 'load' ? 'Did not run' : end ? `Stopped in your browser${took}` : `${r.err ? 'Stopped with an error' : 'Ran'} in your browser${took}`; row.appendChild(meta);
+  meta.id = 'run-desc-' + (++runDesc); desc.push(meta.id);
   (r.files || []).forEach(f => row.appendChild(pbtn(`⤓ ${f.name}`, () => {
     const bytes = f.b64 ? b64ToBytes(f.b64) : RUN_FILES.get(id + ':' + f.name); if (!bytes) { toast('This file was too big to keep. Run the code again.'); return; }
     const url = URL.createObjectURL(new Blob([bytes])), a = el('a'); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
   }, 'code-copy')));
-  row.appendChild(pbtn('Run again', () => runPython(chat, m, key, code), 'code-copy'));
+  // Run again, where the focus goes when a run ends, says how it ended to a screen reader.
+  const again = named(pbtn('Run again', () => runPython(chat, m, key, code), 'code-copy')); again.setAttribute('aria-describedby', desc.join(' ')); row.appendChild(again);
   // Python that could not be loaded and a Stop ask nothing of the model: the code was not wrong.
   const ask = end === 'time' ? 'Ask Sleutel about it' : end ? '' : r.err ? 'Ask Sleutel to fix it' : 'Send the result to Sleutel';
-  if (ask) row.appendChild(pbtn(ask, () => sendRun(chat, r), 'code-copy'));
+  if (ask) row.appendChild(named(pbtn(ask, () => sendRun(chat, r), 'code-copy')));
   box.appendChild(row);
 }
+// A code block of the output or the error: its fence one longer than any run of backticks in it, so that a line of ```
+// the code printed cannot end it (features/links.js reads no link inside a block, and the reply draws it whole).
+const fenced = t => { const f = '`'.repeat((t.match(/`+/g) || []).reduce((n, x) => Math.max(n, x.length + 1), 3)); return `${f}\n${t}\n${f}`; };
 // The result of a run goes as a message of its own (chat/send.js submit with { text, files }), with up to three of its
 // charts: what the person typed and attached in the message box stays there, for the message they were writing. A run
 // stopped by the time limit asks why, with what it printed so far.
@@ -297,7 +333,7 @@ function sendRun(chat, r) {
   const lead = endOf(r) === 'time' ? 'The code did not finish within 3 minutes in my browser, so it was stopped. Find out why (a loop that never ends, or too much work for the browser) and give the complete corrected code.'
     : r.err ? 'The code stopped with an error. Fix it and give the complete corrected code.' : 'I ran the code. Here is the result; explain what it means.';
   const text = lead
-    + (r.out && r.out.trim() ? `\n\nOutput:\n\`\`\`\n${r.out.trim().slice(-6000)}\n\`\`\`` : '') + (r.err ? `\n\nError:\n\`\`\`\n${r.err.slice(-4000)}\n\`\`\`` : '')
+    + (r.out && r.out.trim() ? `\n\nOutput:\n${fenced(r.out.trim().slice(-6000))}` : '') + (r.err ? `\n\nError:\n${fenced(r.err.slice(-4000))}` : '')
     + ((r.files || []).length ? `\n\nFiles made: ${r.files.map(f => f.name).join(', ')}` : '');
   const files = (r.imgs || []).slice(0, 3).map((src, k) => ({ type: 'image', fileName: `chart-${k + 1}.png`, source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] } }));
   submit({ text, files });
@@ -323,7 +359,7 @@ async function runPython(chat, m, key, code) {
     big.length ? `Not among the files of this run, as ${them(big, 'it is', 'they are')} larger than ${RUN_MAX / 1e6} MB: ${big.join(', ')}` : ''].filter(Boolean);
   const run = ++pyRuns;
   const res = await new Promise(resolve => {
-    let timer = 0, frame = null;
+    let timer = 0, frame = null, ran = false;
     const job = { over: false, start };
     // Ends the run, once. The next run in the queue goes once this one has left the frame (pyNext).
     const end = r => {
@@ -333,17 +369,18 @@ async function runPython(chat, m, key, code) {
       resolve(r);
     };
     // Stop and the time limit take the frame away, which ends its worker. A run that still waits has no frame yet,
-    // and the run before it goes on. why: 'stop' or 'time'.
-    const stop = why => { if (job.over) return; const f = frame; end({ stopped: why }); if (f) dropFrame(f); pyNext(); };
+    // and the run before it goes on. why: 'stop', 'time', or 'load' for the limit reached before the worker said
+    // Running… (ran): Python or its packages did not load in time, and the code never began.
+    const stop = why => { if (job.over) return; const f = frame; end(why === 'load' ? { load: true } : { stopped: why }); if (f) dropFrame(f); pyNext(); };
     function start() {
       frame = pythonFrame(chat.id); live.status = 'Starting Python…'; repaint();
-      timer = setTimeout(() => stop('time'), PY_LIMIT);
+      timer = setTimeout(() => stop(ran ? 'time' : 'load'), PY_LIMIT);
       PY_WAIT.set(run, { frame, end: r => { end(r); pyNext(); }, take: (t, x) => {
         if (t === 'done') { end(doneOf(x)); pyNext(); }
         else if (t === 'error') { end({ error: isText(x) ? x : 'Python stopped working.' }); pyNext(); }
         else if (t === 'load') { end({ load: true }); pyNext(); }
         else if (!isText(x)) return;
-        else if (t === 'status') live.status = x; else if (t === 'out') live.out = tail(live.out + x); else if (t === 'err') live.err = tail(live.err + x); else return;
+        else if (t === 'status') { live.status = x; if (x === 'Running…') ran = true; } else if (t === 'out') live.out = tail(live.out + x); else if (t === 'err') live.err = tail(live.err + x); else return;
         repaint();
       } });
       // The frame's origin is its own ('null'), so the message cannot name it; only this frame's relay reads it.

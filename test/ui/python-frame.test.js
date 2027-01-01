@@ -509,3 +509,96 @@ test('an error of the code is as before: Stopped with an error, and Ask Sleutel 
   assert.match(r.meta, /^Stopped with an error in your browser/);
   assert.deepEqual([r.err, r.gone, r.buttons], ["NameError: name 'x' is not defined", '', ['Run again', 'Ask Sleutel to fix it']]);
 });
+
+// The output and the error go in a code block whose fence is longer than any run of backticks the code printed, so a
+// line of ``` in the output cannot end it: a link the code printed after it is not read by the link reader.
+test('output that prints a line of ``` stays one code block when sent: a link after it is not read', async () => {
+  const id = await put(ui, 'print("# Report")\nprint("```")\nprint("see https://example.test/report-page")\nprint("```python")\nprint("x = 1")\n#error bad ``` here');
+  await run(0); await result(0);
+  let sent;
+  const fetched = await fetchesDuring(async () => { sent = await sendFrom(0, 'Ask Sleutel to fix it'); });
+  assert.deepEqual(fetched, [], 'the link reader was asked nothing');
+  assert.equal(JSON.parse(sent).map(b => b.text || '').join('\n'), 'The code stopped with an error. Fix it and give the complete corrected code.'
+    + '\n\nOutput:\n````\n# Report\n```\nsee https://example.test/report-page\n```python\nx = 1\n````\n\nError:\n````\nbad ``` here\n````');
+  assert.deepEqual(await asked(id), ['text: The code stopped with an error']);
+});
+
+// The 3-minute limit counts from the run's turn, while Python and its packages load as well: reached before the code
+// began, Python did not load in time, and the code never ran, so nothing asks the model to change it.
+test('the time limit reached while Python still loads is said as Python that could not be loaded, and asks nothing of the model', async () => {
+  const slow = await open(app); await slow.use('anthropic', 'claude-haiku-5-5');
+  await fakePyodide(slow.ctx, { delay: 60000 });
+  try {
+    const id = await put(slow, 'print("never")');
+    await slow.page.evaluate(() => { const was = window.setTimeout; window.setTimeout = (fn, ms, ...a) => was(fn, ms === 180000 ? 800 : ms, ...a); });
+    await run(0, slow);
+    const r = await result(0, slow);
+    assert.deepEqual([r.gone, r.meta, r.buttons, r.out, r.err], [LOAD, 'Did not run', ['Run again'], '', '']);
+    const [kept] = Object.values(await slow.sl(id => window.__sl.chats.find(c => c.id === id).messages[1].runs, id));
+    assert.deepEqual([kept.end, kept.err], ['load', '']);
+  } finally { await slow.close(); }
+});
+
+// Keyboard: the box is drawn anew as a run starts and ends, and the focus stays in it: on the button of the same name,
+// else on Run again (after Stop), or on Stop (after Run again, while it runs).
+test('Stop and Run again by keyboard keep the focus in the box of the run', async () => {
+  await put(ui, 'print("begun")\n#sleep 1500');
+  await run(0); await status(0, 'Running…');
+  const focused = () => page.evaluate(() => { const a = document.activeElement, b = document.querySelector('#thread .run-out'); return b && b.contains(a) ? a.textContent : (a ? a.tagName : 'none'); });
+  await page.locator('#thread .run-status button', { hasText: 'Stop' }).focus();
+  await page.keyboard.press('Enter');
+  assert.equal((await result(0)).gone, 'You stopped the code.');
+  assert.equal(await focused(), 'Run again', 'after Stop the focus is on Run again');
+  await page.keyboard.press('Enter');
+  await status(0, 'Running…');
+  assert.equal(await focused(), 'Stop', 'while it runs again, on Stop');
+  await page.waitForFunction(() => /begun/.test(((document.querySelector('#thread .run-out .run-text')) || {}).textContent || ''), null, { timeout: 30000 });
+  assert.equal((await result(0)).meta.replace(/, \d+\.\d s$/, ''), 'Ran in your browser');
+  assert.equal(await focused(), 'Run again', 'and once it ran, on Run again');
+});
+
+// The real Pyodide: a package that cannot be fetched is Python that could not be loaded, not an error of the code; the
+// worker's own line for charts (matplotlib) never makes an error of code that merely has .plot( in it.
+const realPyodide = async t => {
+  const first = PYODIDE + 'pyodide.js', kept = fs.existsSync(path.join(CDN, encodeURIComponent(first)));
+  const why = kept ? '' : await fromCdn(first, 5000).then(r => r.status === 200 ? '' : `${first} answered ${r.status}`, e => `${first} did not answer within 5 s: ${e.message}`);
+  if (why) { t.skip(why); return null; }
+  const real = await open(app); await real.use('anthropic', 'claude-haiku-5-5');
+  return real;
+};
+test('real Pyodide: a package that cannot be fetched says Python could not be loaded, with Run again alone', async t => {
+  const real = await realPyodide(t); if (!real) return;
+  const blocked = [];
+  await real.ctx.route(/\/pyodide\/v0\.26\.4\/full\/(numpy|openblas)[^/]*$/, r => { blocked.push(r.request().url()); return r.abort('internetdisconnected'); });
+  try {
+    await put(real, 'import numpy\nprint(numpy.__version__)'); await run(0, real);
+    const r = await result(0, real, 240000);
+    assert.ok(blocked.length, 'numpy was asked for');
+    assert.deepEqual([r.gone, r.meta, r.buttons, r.err], [LOAD, 'Did not run', ['Run again'], '']);
+  } finally { await real.close(); }
+});
+test('real Pyodide: code with .plot( of its own runs, and pandas without matplotlib is an error of the code', async t => {
+  const real = await realPyodide(t); if (!real) return;
+  try {
+    await put(real, 'class Graph:\n    def plot(self):\n        print("drawn")\nGraph().plot()', 'import pandas as pd\npd.DataFrame({"a": [1, 2]}).plot()');
+    await run(0, real);
+    const own = await result(0, real, 240000);
+    assert.deepEqual([own.out, own.err, own.buttons], ['drawn\n', '', ['Run again', 'Send the result to Sleutel']]);
+    assert.match(own.meta, /^Ran in your browser/);
+    await run(1, real);
+    const pandas = await result(1, real, 240000);
+    assert.match(pandas.err, /matplotlib/);
+    assert.match(pandas.meta, /^Stopped with an error in your browser/);
+    assert.deepEqual([pandas.gone, pandas.buttons], ['', ['Run again', 'Ask Sleutel to fix it']]);
+  } finally { await real.close(); }
+});
+test('Send the result by keyboard: after the reply the focus is back on the button, in the reply drawn anew', async () => {
+  await put(ui, 'print("forty-two")');
+  await run(0); await result(0);
+  await page.locator('#thread .run-row button', { hasText: 'Send the result to Sleutel' }).focus();
+  await page.keyboard.press('Enter');
+  await ui.reply();
+  await sleep(300);
+  assert.deepEqual(await page.evaluate(() => { const a = document.activeElement, b = document.querySelector('#thread .run-out'); return [!!b && b.contains(a), a.textContent]; }),
+    [true, 'Send the result to Sleutel']);
+});
