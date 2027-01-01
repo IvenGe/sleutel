@@ -89,6 +89,9 @@ const copyFile = id => path.join(app.dataDir, 'shares', id + '.json');
 const listFile = () => path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'shares.json');
 const named = title => page.locator('#setShares .pn-row').filter({ has: page.locator('.pn-main > b', { hasText: new RegExp(`^${title}$`) }) });
 const closeSettings = () => page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+// The moment n days of the page's calendar after t, at the same time of day: what a day, a week and a month of a link are
+// (api/lib/shares.js endOf), also in the week before a change of summer time, when that is not n times 24 hours.
+const daysOn = (t, n) => page.evaluate(([t, n]) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); }, [t, n]);
 
 /* ================= the tests ================= */
 
@@ -98,11 +101,13 @@ test('Share link asks for how long, a week first, and the link says when it ends
   await page.waitForSelector('#editor[open]');
   assert.deepEqual(await question(), { title: 'Share this chat?', text: ABOUT, label: 'Link works for', ttl: TTL, picked: 'A week', yes: 'Create link' });
   await page.selectOption('#ed-ttl', 'day');
-  const t0 = Date.now();
+  const t0 = Date.now(), asked = page.waitForRequest(r => /\/api\/share$/.test(r.url()) && r.method() === 'POST');
   await page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   await seen('the question to close', () => !document.getElementById('editor').open);
+  // The page says in which time zone its days are, so that a day ends at the same time of day here (and nothing else of it).
+  assert.deepEqual(((({ ttl, tz }) => ({ ttl, tz }))(JSON.parse((await asked).postData()))), { ttl: 'day', tz: 'Europe/Brussels' });
   const mine = (await links()).find(x => x.title === 'Daisies');
-  assert.ok(Math.abs(mine.endsAt - (t0 + DAY)) < 60000, `a day after it was made, not ${new Date(mine.endsAt).toISOString()}`);
+  assert.ok(Math.abs(mine.endsAt - await daysOn(t0, 1)) < 60000, `a day after it was made, not ${new Date(mine.endsAt).toISOString()}`);
   const line = await lineOf('Daisies');
   // On purpose since the list says when a link was last opened: nobody opened this one yet.
   assert.match(line, /^shared on .+ · ends .+ at \d\d:\d\d · no opens counted yet · https?:/);
@@ -129,7 +134,7 @@ test('an ended link leaves the list and its page says it ended', async () => {
   await menu('Moss', 'Share link'); await page.waitForSelector('#editor[open]');
   await page.click('#edSave'); await toast(/^Link copied\./);
   const mine = (await links()).find(x => x.title === 'Moss');
-  assert.ok(Math.abs(mine.endsAt - (Date.now() + 7 * DAY)) < 60000, 'a week, as nothing else was picked');
+  assert.ok(Math.abs(mine.endsAt - await daysOn(Date.now(), 7)) < 60000, 'a week, as nothing else was picked');
   await lineOf('Moss');
   // Its end has come: the copy and the list on the server's disk say so (as a week from now would).
   const copyFile = path.join(app.dataDir, 'shares', mine.id + '.json'), listFile = path.join(app.dataDir, 'users', crypto.createHash('sha256').update(app.email).digest('hex').slice(0, 32), 'shares.json');
@@ -176,7 +181,7 @@ test('the question works by keyboard alone', async () => {
   const t0 = Date.now();
   await page.keyboard.press('Enter'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const mine = (await links()).find(x => x.title === 'Clover');
-  assert.ok(Math.abs(mine.endsAt - (t0 + 30 * DAY)) < 60000, 'a month');
+  assert.ok(Math.abs(mine.endsAt - await daysOn(t0, 30)) < 60000, 'a month');
 });
 
 test('on a phone the question fits', async () => {

@@ -67,12 +67,15 @@ export function shareChat(c) {
     fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
     onSave: v => makeLink(c, v.ttl) });
 }
+// The time zone of this device, so that a day, a week or a month of a link are days of its calendar (api/lib/shares.js
+// endOf): the server keeps only the end it gives. None when the browser cannot say.
+const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } };
 // Makes the link at the moment of Create link, with the chat as it is then. Gives nothing when the question can close,
 // and the words for the line under it when trying again may help.
 async function makeLink(c, ttl) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
   try {
-    const j = await SYNC.api('POST', '/share', { chat: copyOf(c), ttl }, stop.signal);
+    const j = await SYNC.api('POST', '/share', { chat: copyOf(c), ttl, tz: zone() }, stop.signal);
     keep([...shares, { id: j.id, title: c.title, chatId: c.id, at: Date.now(), ...(Number.isFinite(j.endsAt) ? { endsAt: j.endsAt } : {}) }]);
     await copyText(location.origin + j.url, null); toast(madeWords(Number.isSafeInteger(j.cut) ? j.cut : 0));
     return null;
