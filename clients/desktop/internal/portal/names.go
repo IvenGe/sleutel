@@ -13,7 +13,11 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// DefaultTimeout is how long a request waits for the desktop: the first time, it shows the person a dialog.
+const DefaultTimeout = 60 * time.Second
 
 // The portal's names.
 const (
@@ -42,6 +46,9 @@ var (
 	ErrSlow = errors.New("the desktop did not answer in time")
 	// ErrMissing: the desktop has no such portal.
 	ErrMissing = errors.New("the desktop has no such portal")
+	// ErrNoDevices: the desktop started a RemoteDesktop session without the keyboard and the pointer (the person left
+	// its remote interaction off), so it is closed again.
+	ErrNoDevices = errors.New("the desktop did not share the mouse and keyboard")
 )
 
 // Escaped is a unique bus name as the portal puts it in an object path: without its ':' and with '_' for each '.'.

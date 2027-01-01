@@ -133,3 +133,46 @@ func TestTheTermsPageSaysWhatEachDesktopDoes(t *testing.T) {
 		}
 	}
 }
+
+// What the Terms page says of the mouse and keyboard on each Wayland desktop (§1.8, §1.9, §2.7, §2.8): on GNOME and KDE
+// that every click and key is decided as a command too, that moving the mouse does not stop Sleutel there and what does,
+// and the stop key's line only while the desktop has not bound it; on Sway and Hyprland only that there is no input.
+func TestTheTermsPageSaysHowTheMouseAndKeyboardWorkOnEachDesktop(t *testing.T) {
+	portalNames := []string{Name}
+	all := map[string]uint32{Screenshot: 2, RemoteDesktop: 2, ScreenCast: 5, GlobalShortcuts: 1}
+	for _, desk := range []string{"GNOME", "KDE"} {
+		d := Decide(Env{Wayland: "wayland-0", CurrentDesktop: desk}, portalNames, all)
+		if !d.Input || !d.StopKey {
+			t.Fatalf("%s: %+v", desk, d)
+		}
+		unbound := d.Lines()
+		for _, want := range []string{AsksText, CommandsText, NoBlankText, BlindText, TakeoverText(false), StopKeyText} {
+			if !slices.Contains(unbound, want) {
+				t.Errorf("%s, no stop key bound: no line %q in %q", desk, want, unbound)
+			}
+		}
+		d.Bound = true
+		bound := d.Lines()
+		if slices.Contains(bound, StopKeyText) || !slices.Contains(bound, TakeoverText(true)) || slices.Contains(bound, TakeoverText(false)) {
+			t.Errorf("%s, stop key bound: %q", desk, bound)
+		}
+		if !strings.Contains(TakeoverText(true), "Ctrl+Alt+Shift+Esc") || strings.Contains(TakeoverText(false), "Ctrl+Alt+Shift+Esc") {
+			t.Errorf("%q / %q", TakeoverText(true), TakeoverText(false))
+		}
+		for _, l := range append(unbound, bound...) {
+			if strings.Contains(l, "!") {
+				t.Errorf("no exclamation marks: %q", l)
+			}
+		}
+	}
+	old := Decide(Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, portalNames, map[string]uint32{Screenshot: 2, RemoteDesktop: 1, ScreenCast: 4})
+	if l := old.Lines(); old.Input || !slices.Contains(l, NoRemoteText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText(false)) {
+		t.Errorf("an older portal: %+v %q", old, l)
+	}
+	for _, env := range []Env{{Wayland: "wayland-1", CurrentDesktop: "sway"}, {Wayland: "wayland-1", CurrentDesktop: "Hyprland"}} {
+		l := Decide(env, portalNames, all).Lines()
+		if !slices.Contains(l, WLRootsText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText(false)) || slices.Contains(l, NoRemoteText) {
+			t.Errorf("%s: %q", env.CurrentDesktop, l)
+		}
+	}
+}

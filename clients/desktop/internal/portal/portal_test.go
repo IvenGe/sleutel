@@ -331,7 +331,7 @@ func TestAnAnswerSentByAnotherProgramThanThePortalDoesNotCount(t *testing.T) {
 func TestAPortalThatDoesNotAnswerAtAllHoldsTheClientUpOnlyForAMoment(t *testing.T) {
 	// The client opens the portal as it starts: a portal that hangs must not hold its start.
 	fake, conn, _ := bus(t, nil)
-	fake.HoldRegister = 3 * time.Second
+	fake.Set(func(p *testbus.Portal) { p.HoldRegister = 3 * time.Second })
 	defer func(d time.Duration) { OpenTimeout = d }(OpenTimeout)
 	OpenTimeout = 200 * time.Millisecond
 	start := time.Now()

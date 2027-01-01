@@ -19,9 +19,6 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// DefaultTimeout is how long a request waits for the desktop: the first time, it shows the person a dialog.
-const DefaultTimeout = 60 * time.Second
-
 // OpenTimeout is how long each question that opens the portal may take (Register, its owner, the versions): the client
 // opens it as it starts, and a portal that hangs must not hold the start.
 var OpenTimeout = 10 * time.Second
@@ -42,6 +39,7 @@ type Portal struct {
 	mu       sync.Mutex
 	waits    map[dbus.ObjectPath]chan *dbus.Signal
 	sessions map[dbus.ObjectPath]*Session
+	pressed  map[shortcutKey]func() // the shortcuts bound, by their session and id (remote.go)
 	closed   bool
 }
 
@@ -158,6 +156,8 @@ func (p *Portal) route() {
 				default:
 				}
 			}
+		case GlobalShortcuts + "." + activatedMember:
+			p.activated(s)
 		case sessionIface + ".Closed":
 			p.mu.Lock()
 			sess := p.sessions[s.Path]
@@ -314,10 +314,11 @@ func (p *Portal) Call(iface, method string, args ...any) error {
 type Session struct {
 	Path dbus.ObjectPath
 
-	p    *Portal
-	once sync.Once
-	done chan struct{}
-	stop func()
+	p       *Portal
+	once    sync.Once
+	closing sync.Once // one Close goes to the desktop, whoever closes it: a batch's end and a quit can meet
+	done    chan struct{}
+	stop    func()
 }
 
 // Done is closed when the session ended, on either side.
@@ -335,16 +336,19 @@ func (s *Session) ended() {
 
 // Close ends the session: the desktop takes its sharing mark away.
 func (s *Session) Close() error {
-	select {
-	case <-s.done:
-		return nil
-	default:
-	}
-	err := s.p.bus.Object(Name, s.Path).Call(sessionIface+".Close", 0).Err
-	s.ended()
-	if err != nil && missing(err) {
-		return nil // the desktop had closed it already
-	}
+	var err error
+	s.closing.Do(func() {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		err = s.p.bus.Object(Name, s.Path).Call(sessionIface+".Close", 0).Err
+		s.ended()
+		if err != nil && missing(err) {
+			err = nil // the desktop had closed it already
+		}
+	})
 	return err
 }
 

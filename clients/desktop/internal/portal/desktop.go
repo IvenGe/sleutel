@@ -78,6 +78,8 @@ type Desktop struct {
 	Screen  bool // screenshots through the Screenshot portal, after the desktop's own dialog
 	Input   bool // the mouse and keyboard through RemoteDesktop 2 with a ScreenCast source, after the desktop's dialog
 	StopKey bool // a stop key through the GlobalShortcuts portal
+	// Bound: the desktop bound the stop key for the client (after its own dialog); the client sets it once it has.
+	Bound bool
 }
 
 // Decide says what a desktop offers, from its environment, the names on the session bus (with the ones the bus starts
@@ -107,11 +109,34 @@ const (
 	// keyboard; a key for the whole desktop needs the GlobalShortcuts portal.
 	StopKeyText = "On this desktop Ctrl+Alt+Shift+Esc reaches Sleutel only while one of its own windows has the keyboard, so stop it in the tray menu."
 	OtherText   = "Sleutel sees the screen only on GNOME, KDE, Sway and Hyprland, so on this desktop it only runs commands."
+	// The desktop names no app at the point or with the keyboard: every step is decided as a command too (§2.2).
+	BlindText = "Your desktop does not tell Sleutel which app is under the pointer or has the keyboard, so here every click and every key counts as typed into a terminal: Sleutel uses the mouse and keyboard only where Run commands allows it too."
+	// RemoteDesktop older than 2 keeps no choice of the person's (no restore token), or there is no ScreenCast.
+	NoRemoteText = "Your desktop's portal has no RemoteDesktop that keeps your choice, so Sleutel does not use the mouse and keyboard here."
 )
+
+// TakeoverText says that the desktop tells Sleutel nothing of the person's own mouse and keyboard, so moving them does
+// not stop it there (§1.8), and what does: the stop key where the desktop bound it, else the tray menu, and the end of
+// the sharing that the desktop shows while Sleutel acts.
+func TakeoverText(bound bool) string {
+	stop := "stop it in the tray menu"
+	if bound {
+		stop = "press Ctrl+Alt+Shift+Esc"
+	}
+	return "Your desktop does not tell Sleutel when you use the mouse or keyboard yourself, so moving them does not stop it here: " + stop + ", or end the sharing that your desktop shows while Sleutel acts."
+}
 
 // NoPortalText says why a desktop the client knows shows it no screen: its portal (named) is not there.
 func NoPortalText(portal string) string {
 	return "This desktop has no portal through which Sleutel may see the screen (" + portal + "), so it only runs commands here."
+}
+
+// stopKeyLine adds the stop key's line while the desktop has not bound the key for the client.
+func (d Desktop) stopKeyLine(lines []string) []string {
+	if d.Bound {
+		return lines
+	}
+	return append(lines, StopKeyText)
 }
 
 // Lines are the Terms page's lines of this desktop; none on X11 and without a display, which have lines of their own.
@@ -121,12 +146,18 @@ func (d Desktop) Lines() []string {
 		if !d.Screen {
 			return []string{NoPortalText("xdg-desktop-portal")}
 		}
-		return []string{AsksText, CommandsText, NoBlankText, StopKeyText}
+		lines := []string{AsksText, CommandsText, NoBlankText}
+		if d.Input {
+			lines = append(lines, BlindText, TakeoverText(d.Bound))
+		} else {
+			lines = append(lines, NoRemoteText)
+		}
+		return d.stopKeyLine(lines)
 	case WLRoots:
 		if !d.Screen {
 			return []string{NoPortalText("xdg-desktop-portal-wlr"), WLRootsText}
 		}
-		return []string{WLRootsText, NoBlankText, StopKeyText}
+		return d.stopKeyLine([]string{WLRootsText, NoBlankText})
 	case OtherWayland:
 		return []string{OtherText}
 	}

@@ -154,6 +154,14 @@ func TestPicture(w, h int) *image.RGBA {
 // Close takes the pretend portal off the bus.
 func (p *Portal) Close() { p.conn.Close() }
 
+// Set changes the pretend desktop (its Streams, HoldRegister, DesktopDirs) under its lock: its methods run on the bus's
+// goroutines, which a test's plain write does not happen before.
+func (p *Portal) Set(fn func(p *Portal)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fn(p)
+}
+
 // Answer queues the answers of the next requests of a method (Interface.Method); a request with none queued is allowed.
 func (p *Portal) Answer(method string, as ...PortalAnswer) {
 	p.mu.Lock()
@@ -539,7 +547,21 @@ func (g shortcuts) BindShortcuts(sender dbus.Sender, s dbus.ObjectPath, list []s
 	if err := g.p.ownSession(sender, s); err != nil {
 		return "", err
 	}
-	g.p.request(ShortcutsIface+".BindShortcuts", h, nil)
+	// The desktop binds each shortcut to its preferred trigger, as one does after its dialog, and names the trigger.
+	g.p.request(ShortcutsIface+".BindShortcuts", h, func() map[string]dbus.Variant {
+		var bound []struct {
+			ID    string
+			Props map[string]dbus.Variant
+		}
+		for _, sc := range list {
+			trigger, _ := sc.Props["preferred_trigger"].Value().(string)
+			bound = append(bound, struct {
+				ID    string
+				Props map[string]dbus.Variant
+			}{sc.ID, map[string]dbus.Variant{"description": sc.Props["description"], "trigger_description": dbus.MakeVariant(trigger)}})
+		}
+		return map[string]dbus.Variant{"shortcuts": dbus.MakeVariant(bound)}
+	})
 	return h, nil
 }
 
