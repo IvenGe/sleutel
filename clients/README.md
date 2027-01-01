@@ -545,6 +545,11 @@ windows and pixels (`internal/ui/win/cover_test.go`), and on a real PC by the ch
   stopping it (take-over); a click at the edges of a second monitor left of or above the main one landing where the
   screenshot shows.
 - `sleutel-client terms` in PowerShell and in cmd; **Unpair and remove…**, and the program folder gone after it.
+- Files (P11): a folder added on the Terms page, and the client's window naming it and its path; a read and a write in
+  it; a junction inside it that leads out (`mklink /J`) refused as `not-in-folders`, and one that leads to another part
+  of it followed; a folder of OneDrive with files only online (their placeholders read, and one being downloaded);
+  `.lnk`, `.url` and `desktop.ini` never written; a name written as `REPORT.EXE` refused; a path longer than 260
+  characters read; a folder on a mapped network drive chosen, and its real path kept as `\\server\share\…`.
 
 ## Mac
 
@@ -756,6 +761,11 @@ and amd64, and `test/client/macos-release.test.js` reads the zip `clients/build.
 - The stop key, also with the server unreachable, and its notification naming the menu in the menu bar; the
   take-over (your own mouse, a pinch or a swipe on the trackpad stops Sleutel at once); the lock
   (nothing seen or done on a locked screen or with another user's session in front).
+- Files (P11): a folder in Documents, Desktop and Downloads added, and macOS's own question naming Sleutel client (the
+  bundle has no folder texts of its own yet, so macOS asks in its own words); a folder on an external disk and on a
+  network volume; iCloud Drive (`~/Library/Mobile Documents`) chosen and read while the rest of `~/Library` is refused;
+  an alias inside a folder read as the small file it is, never followed; `Report.App` and `x.command` never written; a
+  write on APFS with a name in NFD and in NFC.
 
 ## Android
 
@@ -1068,6 +1078,41 @@ Sleutel tell taps of … from yours, so only Don't allow works while it is on.` 
 `Sleutel client` as the title of the connection's notification, with its line for a locked phone as its version for
 a lock screen that hides sensitive content.
 
+## Files
+
+**Read and write files** is its own kind in the terms, Off until you turn it on, and it works only in the folders you
+choose for it on the Terms page: **Add folder** takes a folder's path (as `~/Documents`), and the client's own window
+names the folder and shows its path before it is added; **Remove** takes one away at once. A folder is kept by its real
+path (every link on the way followed) and named by its last part, as `Documents` (a second one of that name is
+`Documents (2)`); Sleutel's server and the AI only ever see that name, never the path. When you add your whole home
+folder, the page first says `This is your whole home folder. Sleutel could then read everything in it. Choose a folder
+inside it instead, or confirm.`, and the client's window says it again; a folder that holds the client's own files
+(its terms, its key and its log) is refused, and in a home folder you chose those files are refused one by one.
+
+With **Ask every time** the client's own window asks before each job, with what literally happens: `Sleutel wants to
+read “notes.md” in Documents.`, `Sleutel wants to write “report.md” (12 KB) in Documents › Sleutel out.` with the text
+in a box, `Sleutel wants to list the folder Documents › Projects.`, or, for several files at once, each as a numbered
+line. A file that is there already says `It replaces the file “report.md” that is there now (9 bytes).` **Allow without
+asking** lasts at most 30 days and never covers a chat that has read text from outside this computer (the web, the
+sandbox, another computer).
+
+What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a
+junction or an alias that leads elsewhere: the real path is checked after every link, and the file is then opened part
+by part so that a link put in its way meanwhile fails); write through a symlink, or anything but a regular file (a
+pipe, a socket or a device is never opened); write a name that starts with a dot, a start-up folder (`autostart`,
+Windows' Startup, `LaunchAgents`, `LaunchDaemons`), a shell or PowerShell profile, or a file that runs on its own
+(`.exe .bat .cmd .ps1 .lnk .scr .reg` and more on Windows, `.app .command .pkg .dmg` and more on a Mac, `.desktop` on
+Linux; `clients/protocol/files-deny.json` has the whole list and why), upper and lower case alike. A write goes
+through a new file in the same folder, renamed in place, without the executable bit, so a `.sh` it writes does not
+run until you make it run. A listing gives 500 entries at most (and how many more), never deeper than the folder asked
+for; a read brings 2 MB at most and says how much is left; a file that is not text goes only as a download, never to
+the AI as text; a write takes 2 MB of text or one attached file; a job takes 20 files; and one answer brings 16 MB at
+most, so a read past that says `Together the files of this job come to more than 16 MB. Read this one in a job of its
+own.` With **Hide what looks like private keys and tokens** on, a text that is read is hidden as command output is.
+
+`sleutel-client terms files remove Documents` takes a folder away from the command line; adding one is for the
+client's own window only.
+
 ## The command line
 
 | Command | Does |
@@ -1078,6 +1123,7 @@ a lock screen that hides sensitive content.
 | `sleutel-client terms commands off` (or `ask`, for a kind that allows without asking) | narrows a kind: `commands`, `input`, `files`, `screen` |
 | `sleutel-client terms commands until 17:30` / `until now` | an earlier end of a standing grant |
 | `sleutel-client terms commands remove git push` | takes a prefix off the list |
+| `sleutel-client terms files remove Documents` | takes a folder away from Files, by the name the client gave it |
 | `sleutel-client terms question 30` / `terms chat 5` / `terms hide on` | a shorter question time or chat grant; hide keys again |
 | `sleutel-client pause` | pauses the client; it stays paused until you resume it in its window |
 | `sleutel-client log` | what Sleutel asked and did here (kept 30 days, never sent anywhere) |
@@ -1094,7 +1140,7 @@ does, after the client's own window asked.
 | Where | What |
 |---|---|
 | the Secret Service (GNOME Keyring, KWallet) | the device key and the MAC key of the terms; without a keyring, `~/.config/sleutel-client/key.pem` and `terms-mac.secret` (mode 0600), and the client says `Your desktop has no keyring, so the key is a file. A backup of your home folder holds it.` |
-| `~/.config/sleutel-client/terms.json` | the terms, the settings and which Sleutel it is paired with, under the MAC |
+| `~/.config/sleutel-client/terms.json` | the terms, the settings (the folders of Files among them, by name and path) and which Sleutel it is paired with, under the MAC |
 | `~/.local/state/sleutel-client/log.jsonl` | the local log |
 | `~/.local/state/sleutel-client/` | the lock that keeps the client to one run per user, the mark of a running command |
 | `~/Sleutel` | the folder commands start in (they can reach everything you can, not only that folder) |
