@@ -361,7 +361,7 @@ test('what ends a round says why, and what does not end it', async () => {
   await reset();
   await tap();
   await page.type('#input', 'my own words');
-  await toasted('Hands-free ended: you typed in the message box.');
+  await toasted('Hands-free ended: the message box was changed.');
   assert.deepEqual([await pressed(), await running(), await box()], ['false', 0, 'my own words']);
 
   // A reply that fails.
@@ -1078,6 +1078,69 @@ test('a recording kept for Try again goes with its toast, and its bytes with it'
     await page.unroute(AT, refuse);
     await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
   }
+});
+
+// What dictation says when the speech of the browser or the microphone fails (IMPROVE3 step 5 (g), errors-10 of the
+// review of a8a7e0b): a sentence a person can act on, never the code of the browser ('Speech recognition stopped
+// (network).'). No speech and a stop by hand stay silent, as before.
+test('a dictation that fails says why in words, never in the code of the browser', async () => {
+  await reset();
+  // The toast before goes first: the same words twice in a row (Listening…) are one toast to the watch of this file.
+  const dictate = async code => {
+    await page.evaluate(() => document.getElementById('toast').classList.remove('is-on'));
+    await noToasts();
+    await page.click('#mic'); await toasted('Listening… tap the microphone again to stop');
+    await page.evaluate(c => window.__endRec(c), code);
+    await until(async () => (await S(() => document.getElementById('mic').getAttribute('aria-pressed'))) === 'false', 'the microphone to stop');
+    await sleep(100);
+    return (await toasts()).filter(t => !/^Listening/.test(t));
+  };
+  assert.deepEqual(await dictate('network'), ['Speech recognition needs an internet connection. Check it, then tap the microphone again.']);
+  assert.deepEqual(await dictate('audio-capture'), ['No microphone was found on this device.']);
+  assert.deepEqual(await dictate('language-not-supported'), ['Speech recognition does not know the language set in Settings › Voice.']);
+  assert.deepEqual(await dictate('bad-grammar'), ['Speech recognition stopped. Tap the microphone to try again.']);
+  assert.deepEqual(await dictate('not-allowed'), ['Allow the microphone for this site to speak.']);
+  assert.deepEqual(await dictate('no-speech'), []);
+  assert.deepEqual(await dictate('aborted'), []);
+  // Through OpenAI the microphone itself is asked for: a device without one, or one that another app holds, says so.
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || 'sk-test-openai'; s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  try {
+    const record = async name => {
+      await noToasts();
+      await page.evaluate(n => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('The device said no.', n); }; }, name);
+      await page.click('#mic');
+      await until(async () => (await toasts()).length > 0, 'a toast');
+      await sleep(100);
+      return toasts();
+    };
+    assert.deepEqual(await record('NotFoundError'), ['No microphone was found on this device.']);
+    assert.deepEqual(await record('NotReadableError'), ['The microphone is in use by another app.']);
+    assert.deepEqual(await record('NotAllowedError'), ['Allow the microphone for this site to speak.']);
+    assert.equal(await S(() => document.getElementById('mic').getAttribute('aria-pressed')), 'false');
+  } finally {
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
+});
+
+// A Quote (ui/quote.js) puts words in the box as typing does, so it ends hands-free too: the words say the box was
+// changed, not that the person typed (they typed nothing). Nothing is sent, and the quote stays in the box.
+test('a Quote while hands-free listens ends it, says the message box was changed and sends nothing', async () => {
+  await chat('say: Owls hunt at night.', /Owls hunt/);
+  await tap();
+  const before = replies().length;
+  const at = await page.evaluate(() => {
+    const prose = [...document.querySelectorAll('#thread .msg-assistant .prose')].pop(), walk = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) { const i = t.data.indexOf('hunt'); if (i < 0) continue; const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + 4); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }
+    return null;
+  });
+  await page.mouse.dblclick(at.x, at.y);
+  await page.waitForSelector('.quote-btn:not([hidden])');
+  await page.click('.quote-btn');
+  await toasted('Hands-free ended: the message box was changed.');
+  assert.deepEqual([await pressed(), await running(), await box()], ['false', 0, '> hunt\n\n']);
+  await ff(3000);
+  assert.equal(replies().length, before, 'nothing was sent');
 });
 
 test('the page logged no errors', () => {

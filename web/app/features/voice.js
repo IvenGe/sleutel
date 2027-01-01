@@ -129,7 +129,7 @@ export function toggleDictation() {
       let live = ''; for (let k = e.resultIndex; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) done += t; else live += t; }
       inp.value = wrote = start + done + live; inp.dataset.dictated = 'browser'; autosize();
     };
-    r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Allow the microphone for this site to speak.' : `Speech recognition stopped (${e.error}).`); };
+    r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(speechWhy(e.error)); };
     r.onend = () => { if (dictation === r) { dictation = null; micOn(false); } inp.focus(); };
     try { r.start(); dictation = r; micOn(true); toast('Listening… tap the microphone again to stop'); } catch { toast('Speech recognition could not start.'); }
     return;
@@ -145,8 +145,19 @@ export function toggleDictation() {
     };
     letGo();                                      // a new recording: the one kept for Try again goes
     rec.start(); dictation = rec; micOn(true); toast('Recording… tap the microphone again to stop');
-  }).catch(() => toast('Allow the microphone for this site to speak.'));
+  }).catch(e => toast(speechWhy(e && e.name)));
 }
+// What went wrong with the microphone or the speech recognition of the browser, in words a person can act on: the code
+// of the browser (onerror of a recognizer: network, audio-capture, ...) or the name of the error of getUserMedia
+// (NotFoundError, ...), never shown itself. tap: what to tap to try again (the microphone, or hands-free).
+const SPEECH_WHY = {
+  'network': tap => `Speech recognition needs an internet connection. Check it, then tap ${tap} again.`,
+  'audio-capture': () => 'No microphone was found on this device.', NotFoundError: () => 'No microphone was found on this device.',
+  NotReadableError: () => 'The microphone is in use by another app.',
+  'language-not-supported': () => 'Speech recognition does not know the language set in Settings › Voice.',
+  'not-allowed': () => ENDS.mic, 'service-not-allowed': () => ENDS.mic, NotAllowedError: () => ENDS.mic, SecurityError: () => ENDS.mic,
+};
+const speechWhy = (code, tap = 'the microphone') => (Object.hasOwn(SPEECH_WHY, code) ? SPEECH_WHY[code] : t => `Speech recognition stopped. Tap ${t} to try again.`)(tap);
 // The recording of the last dictation through OpenAI, from the moment it stopped until it became text (held): one that
 // could not be turned into text is kept for Try again, in the memory of this page only (never stored), while the toast
 // that offers it shows (ui/toast.js toastAction: two minutes, longer while it is held; closed or replaced, nothing can
@@ -202,8 +213,9 @@ export function wireMic() {
   b.setAttribute('aria-label', 'Talk hands-free'); b.title = 'Talk hands-free: Sleutel listens, answers aloud and listens again';
   b.addEventListener('click', tapHandsFree);
   mic.after(b);
-  // Typing in the box while it listens takes the box back. While the reply is read no recognizer writes in it: what is
-  // typed then stays, and Send or Enter sends it by the round (byHand).
+  // A change of the box while it listens (typing, or a Quote of ui/quote.js, which writes as typing does) takes the box
+  // back; the words say the box was changed, as nobody may have typed. While the reply is read no recognizer writes in
+  // it: what is typed then stays, and Send or Enter sends it by the round (byHand).
   $('input').addEventListener('input', () => { if (hands && (hands.phase === 'listening' || hands.phase === 'stopping')) endHands('typed'); });
   on('reply-done', replyDone);
   on('settings-replaced', paintHandsFree);
@@ -226,7 +238,7 @@ export function wireMic() {
 const PAUSE = 2000, QUIET = 60000, STOP_WAIT = 1500, AGAIN = 400, TICK = 250;
 const START = 'Hands-free: speak, then pause. Sleutel answers aloud and listens again.';
 const ENDS = { user: 'Hands-free ended.', quiet: 'Hands-free ended after a minute without speech.', chat: 'Hands-free ended: another chat was opened.',
-  typed: 'Hands-free ended: you typed in the message box.', notSent: 'Hands-free ended: the message was not sent.', error: 'Hands-free ended: the reply did not come.',
+  typed: 'Hands-free ended: the message box was changed.', notSent: 'Hands-free ended: the message was not sent.', error: 'Hands-free ended: the reply did not come.',
   stopped: 'Hands-free ended: the reply was stopped.', lock: 'Hands-free ended: Sleutel locked.', mic: 'Allow the microphone for this site to speak.',
   restart: 'Speech recognition could not start again. Tap hands-free to go on.', plan: 'Hands-free cannot run while Plan mode is on.', left: '', masked: '' };
 const recognition = () => window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -312,7 +324,7 @@ function listenOn(fresh) {
   r.onspeechend = () => { if (hands === h && h.rec === r) { h.talking = false; pauseAgain(h); } };
   r.onerror = e => {
     if (hands !== h || h.rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') endHands('mic'); else endHands('other', `Speech recognition stopped (${e.error}).`);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') endHands('mic'); else endHands('other', speechWhy(e.error, 'hands-free'));
   };
   r.onend = () => { if (hands !== h || h.rec !== r) return; if (h.phase === 'stopping') send(h); else if (h.phase === 'listening') listenOn(false); };
   try { r.start(); } catch { h.rec = null; endHands('restart'); return; }
