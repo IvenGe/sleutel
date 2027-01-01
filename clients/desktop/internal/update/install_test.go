@@ -104,23 +104,31 @@ func (g *fakeGitHub) put(version, name string, b []byte) {
 
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-// manifest of sleutel-sign's shape, signed with the test's key (or none).
-func (g *fakeGitHub) release(version, manifestVersion string, files map[string][]byte, key ed25519.PrivateKey) (manifest []byte) {
-	m := map[string]any{"version": manifestVersion, "released": "2027-01-10"}
+// canonical is a manifest as sleutel-sign manifest writes it: its fields in their order, two spaces, a newline at the end.
+func canonical(version string, sums map[string]string) []byte {
+	b, _ := json.MarshalIndent(manifest{Version: version, Released: "2027-01-10", Files: sums}, "", "  ")
+	return append(b, '\n')
+}
+
+// signRaw puts a manifest of exactly these bytes on the test's GitHub, signed with the test's key (or key).
+func (g *fakeGitHub) signRaw(version string, m []byte, key ed25519.PrivateKey) {
+	g.put(version, "manifest.json", m)
+	if key == nil {
+		key = g.priv
+	}
+	g.put(version, "manifest.json.sig", []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(key, m))+"\n"))
+}
+
+// release puts the files of a release and its manifest of sleutel-sign's shape, signed with the test's key (or key).
+func (g *fakeGitHub) release(version, manifestVersion string, files map[string][]byte, key ed25519.PrivateKey) []byte {
 	sums := map[string]string{}
 	for n, b := range files {
 		sums[n] = sum(b)
 		g.put(version, n, b)
 	}
-	m["files"] = sums
-	manifest, _ = json.MarshalIndent(m, "", "  ")
-	manifest = append(manifest, '\n')
-	g.put(version, "manifest.json", manifest)
-	if key == nil {
-		key = g.priv
-	}
-	g.put(version, "manifest.json.sig", []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(key, manifest))+"\n"))
-	return manifest
+	m := canonical(manifestVersion, sums)
+	g.signRaw(version, m, key)
+	return m
 }
 
 func tarGz(t *testing.T, entries map[string][]byte) []byte {
@@ -303,6 +311,55 @@ func TestABadSignatureOrAChangedByteOfTheManifestIsRefused(t *testing.T) {
 	nothingInstalled(t, exe)
 }
 
+// A manifest signed by the release key is installed only in the very form sleutel-sign manifest writes: Go's JSON
+// reader takes the last of two keys of one name, a key of another case and any white space, so a manifest that looks
+// like the owner's to a person could list another sum that a client would read. Each of these is signed, and refused.
+func TestAManifestNotWrittenAsSleutelSignWritesItIsRefused(t *testing.T) {
+	g := newFakeGitHub(t)
+	good := linuxArchive(t, newProgram)
+	evil := linuxArchive(t, "#!/bin/sh\necho 'not the owner build'\n")
+	mac := []byte("the Mac zip")
+	owners := canonical("0.5.0", map[string]string{"sleutel-client-linux-amd64.tar.gz": sum(good), "sleutel-client-macos.zip": sum(mac)})
+	edit := func(old, new string) []byte { return bytes.Replace(owners, []byte(old), []byte(new), 1) }
+	macLine := `    "sleutel-client-macos.zip": "` + sum(mac) + `"`
+	evilLine := `    "sleutel-client-linux-amd64.tar.gz": "` + sum(evil) + `"`
+	for _, c := range []struct {
+		name string
+		m    []byte
+		file []byte // what GitHub serves as this computer's file
+	}{
+		// A second entry for the Linux file hidden on the Mac line behind a carriage return: a terminal shows one Mac line.
+		{"a second entry behind a carriage return", edit(macLine, evilLine+",\r"+macLine), evil},
+		{"a key twice", edit(macLine, macLine+",\n"+evilLine), evil},
+		{"a files key of another case", edit("\n  }\n}\n", "\n  },\n  \"FILES\": {\"sleutel-client-linux-amd64.tar.gz\": \""+sum(evil)+"\"}\n}\n"), evil},
+		// The owner's own sums in another form: the form alone is refused.
+		{"a field of its own", edit(`  "released"`, "  \"note\": \"x\",\n  \"released\""), good},
+		{"other white space", edit(`"version": "0.5.0"`, `"version":  "0.5.0"`), good},
+		{"CR LF line ends", bytes.ReplaceAll(owners, []byte("\n"), []byte("\r\n")), good},
+		{"no newline at the end", owners[:len(owners)-1], good},
+		{"a key of another case", edit(`"version"`, `"Version"`), good},
+		{"the fields in another order", []byte(`{"files": {"sleutel-client-linux-amd64.tar.gz": "` + sum(good) + `", "sleutel-client-macos.zip": "` + sum(mac) + `"}, "released": "2027-01-10", "version": "0.5.0"}` + "\n"), good},
+	} {
+		g.signRaw("0.5.0", c.m, nil)
+		g.put("0.5.0", "sleutel-client-linux-amd64.tar.gz", c.file)
+		in, exe := linuxClient(t)
+		if _, err := install(in, "0.5.0"); err == nil || err.Error() != NotListedText {
+			t.Errorf("%s: %v, want %q", c.name, err, NotListedText)
+		}
+		nothingInstalled(t, exe)
+	}
+	// The owner's own manifest, signed, installs the owner's file.
+	g.signRaw("0.5.0", owners, nil)
+	g.put("0.5.0", "sleutel-client-linux-amd64.tar.gz", good)
+	in, exe := linuxClient(t)
+	if _, err := install(in, "0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != newProgram {
+		t.Errorf("the owner's manifest installs the owner's file: %q", b)
+	}
+}
+
 func TestAChangedByteOfTheFileIsRefused(t *testing.T) {
 	g := newFakeGitHub(t)
 	archive := linuxArchive(t, newProgram)
@@ -411,7 +468,8 @@ func TestABodyOverItsCapIsNoDownload(t *testing.T) {
 }
 
 // The server's word alone: a version with no release on GitHub shows a notice without Update, and Update of it
-// installs nothing.
+// installs nothing. Nor can it hide a real release: GitHub's newer signed release is the notice, with its Update, also
+// when the server names a higher version GitHub has no release of.
 func TestTheServersWordAloneInstallsNothing(t *testing.T) {
 	newFakeGitHub(t)
 	in, exe := linuxClient(t)
@@ -419,18 +477,28 @@ func TestTheServersWordAloneInstallsNothing(t *testing.T) {
 		t.Errorf("a version GitHub has no release of: %v", err)
 	}
 	nothingInstalled(t, exe)
+	list := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/client/version" {
 			io.WriteString(w, `{"version":"9.9.9","now":1766650000000}`)
 			return
 		}
-		io.WriteString(w, `[{"tag_name":"client-v0.5.0","assets":[{"name":"sleutel-client-linux-amd64.tar.gz"},{"name":"manifest.json"},{"name":"manifest.json.sig"}]}]`)
+		io.WriteString(w, list)
 	}))
 	defer srv.Close()
 	c := &Checker{Current: "0.4.0", ServerBase: srv.URL, ReleasesURL: srv.URL + "/releases", OS: "linux", Arch: "amd64", Target: &in.Target}
+	list = `[{"tag_name":"client-v0.4.0","assets":[{"name":"sleutel-client-linux-amd64.tar.gz"},{"name":"manifest.json"},{"name":"manifest.json.sig"}]}]`
+	if n := c.Check(context.Background()); n == nil || n.Version != "9.9.9" || n.Update {
+		t.Errorf("the server's word, with nothing newer on GitHub, is a notice without Update: %+v", n)
+	}
+	list = `[{"tag_name":"client-v0.5.0","assets":[{"name":"sleutel-client-linux-amd64.tar.gz"},{"name":"manifest.json"},{"name":"manifest.json.sig"}]}]`
 	n := c.Check(context.Background())
-	if n == nil || n.Version != "9.9.9" || n.Update {
-		t.Errorf("the server's word is a notice without Update: %+v", n)
+	if n == nil || n.Version != "0.5.0" || !n.Update {
+		t.Fatalf("GitHub's newer signed release is the notice, with Update, whatever the server names: %+v", n)
+	}
+	c.NotNow("0.5.0")
+	if n := c.Check(context.Background()); n != nil {
+		t.Errorf("after Not now of GitHub's release, the server's word brings no notice back: %+v", n)
 	}
 }
 

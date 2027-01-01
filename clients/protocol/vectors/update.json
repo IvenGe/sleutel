@@ -1,5 +1,5 @@
 {
- "about": "The update notice of DESIGN device-control §6.6 (P4, P12): once a day a client asks its server (GET /api/client/version) and GitHub's list of releases which client version is the newest, and shows 'Sleutel client 0.5.0 is available.' for a version newer than its own, unless the person chose Not now for that version. newer: whether version a is newer than b; only x.y.z counts, each part 1 to 6 ASCII digits, compared as numbers. due: whether a check is due at now (ms), a day (86400000 ms) or more after the last one (null: never checked). notice: what the notice names (null: none) when the client runs current, its server answers server (null: it cannot be asked, or its answer is no x.y.z), GitHub's list is releases (null: it cannot be read; a release counts only with a tag client-vX.Y.Z that is neither a draft nor a pre-release) and the person chose Not now for dismissed (null: for none). The higher of the server's and GitHub's version counts. assets: the file of a release that a system and architecture installs (null: the release has none for it). words: the texts, the same in every client; {version} is the version.",
+ "about": "The update notice of DESIGN device-control §6.6 (P4, P12): once a day a client asks its server (GET /api/client/version) and GitHub's list of releases which client version is the newest, and shows 'Sleutel client 0.5.0 is available.' for a version newer than its own, unless the person chose Not now for that version. newer: whether version a is newer than b; only x.y.z counts, each part 1 to 6 ASCII digits, compared as numbers. due: whether a check is due at now (ms), a day (86400000 ms) or more after the last one (null: never checked). notice: what the notice names (null: none) when the client runs current, its server answers server (null: it cannot be asked, or its answer is no x.y.z), GitHub's list is releases (null: it cannot be read; a release counts only with a tag client-vX.Y.Z that is neither a draft nor a pre-release) and the person chose Not now for dismissed (null: for none). GitHub's newest release counts when it is newer than the running client; the server's word counts only when GitHub's list cannot be read or has nothing newer, so a server that names a version GitHub has no release of cannot hide a real release (and its Update) behind a notice of its own. assets: the file of a release that a system and architecture installs (null: the release has none for it). words: the texts, the same in every client; {version} is the version.",
  "newer": [
   { "a": "0.5.0", "b": "0.4.0", "newer": true },
   { "a": "0.4.1", "b": "0.4.0", "newer": true },
@@ -85,9 +85,21 @@
    "notice": "0.6.0"
   },
   {
-   "name": "the higher of the two counts: the server's",
+   "name": "GitHub's newer release counts over a higher version only the server names, which GitHub has no release of",
    "current": "0.4.0", "server": "0.7.0", "dismissed": null,
    "releases": [{ "tag": "client-v0.6.0", "draft": false, "prerelease": false }],
+   "notice": "0.6.0"
+  },
+  {
+   "name": "Not now of GitHub's release is not undone by a higher version only the server names",
+   "current": "0.4.0", "server": "0.7.0", "dismissed": "0.6.0",
+   "releases": [{ "tag": "client-v0.6.0", "draft": false, "prerelease": false }],
+   "notice": null
+  },
+  {
+   "name": "the server's word counts when GitHub's list has nothing newer",
+   "current": "0.4.0", "server": "0.7.0", "dismissed": null,
+   "releases": [{ "tag": "client-v0.4.0", "draft": false, "prerelease": false }],
    "notice": "0.7.0"
   },
   {
@@ -142,6 +154,7 @@
   "notListed": "This download does not match the signed list of files, so it was not installed.",
   "otherSigner": "This update is not signed by the same publisher as this client, so it was not installed.",
   "noDownload": "The update could not be downloaded. Try again later.",
-  "packaged": "This client was installed by your package manager. Get the new version from the release page."
+  "packaged": "This client was installed by your package manager. Get the new version from the release page.",
+  "shared": "Other people can change the folder this client is in, so it is not updated here. Get the new version from the release page."
  }
 }

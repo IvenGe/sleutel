@@ -68,14 +68,13 @@ object Update {
     }
 
     /**
-     * The version the notice names, or null for none: the higher of the server's word (null: it could not be asked, or it
-     * named no x.y.z) and GitHub's newest release (null: its list could not be read), when it is newer than this app and
-     * the person did not choose Not now for it.
+     * The version the notice names, or null for none: GitHub's newest release (null: its list could not be read) when it
+     * is newer than this app, else the server's word (null: it could not be asked, or it named no x.y.z), when that is
+     * newer than this app and the person did not choose Not now for it. So a server that names a version GitHub has no
+     * release of cannot hide a real release behind a notice of its own.
      */
     fun notice(current: String, server: String?, releases: List<Release>?, dismissed: String?): String? {
-        var newest = server?.takeIf { isVersion(it) }
-        newestOf(releases)?.let { v -> if (newest == null || !newer(newest!!, v)) newest = v }
-        val n = newest ?: return null
+        val n = newestOf(releases)?.takeIf { newer(it, current) } ?: server?.takeIf { isVersion(it) } ?: return null
         return n.takeIf { newer(it, current) && it != dismissed }
     }
 }

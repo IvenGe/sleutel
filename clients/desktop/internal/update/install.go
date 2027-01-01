@@ -7,8 +7,10 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -37,7 +39,9 @@ const (
 	OtherSignerText = "This update is not signed by the same publisher as this client, so it was not installed."
 	NoDownloadText  = "The update could not be downloaded. Try again later."
 	PackagedText    = "This client was installed by your package manager. Get the new version from the release page."
+	SharedText      = "Other people can change the folder this client is in, so it is not updated here. Get the new version from the release page."
 	WaitText        = "The update waits until Sleutel is done here: it is asking you something or at work on this computer."
+	OldInTheWayText = "Something named sleutel-client.old.exe in this client's folder is in the way and cannot be moved, so nothing was installed."
 )
 
 var (
@@ -47,6 +51,8 @@ var (
 	ErrOtherSigner = errors.New(OtherSignerText)
 	ErrNoDownload  = errors.New(NoDownloadText)
 	ErrPackaged    = errors.New(PackagedText)
+	ErrShared      = errors.New(SharedText)
+	ErrOldInTheWay = errors.New(OldInTheWayText)
 )
 
 // The caps of what Update downloads: a manifest, its signature and one file of a release are never larger.
@@ -124,9 +130,10 @@ func TargetOf(goos, exe string) (Target, bool) {
 // start removes what an interrupted update left.
 const updatePrefix = ".sleutel-client-update-"
 
-// Writable says whether the client can write the folder Update puts the new version in: a client a package manager
-// installed (for example into /usr/bin) cannot, and offers no Update. It writes nothing there (writable_*.go).
-func Writable(dir string) bool { return writable(dir) }
+// FolderWhy says why Update may not put a new version in dir, or nil when it may: a client a package manager
+// installed (for example into /usr/bin) cannot write its folder (ErrPackaged), and a folder others can change is not
+// updated (ErrShared). It writes nothing there that stays (writable_*.go, folder.go).
+func FolderWhy(dir string) error { return folderWhy(dir) }
 
 // An Installer updates the client that runs as Current on OS and Arch, at Target.
 type Installer struct {
@@ -214,7 +221,7 @@ type Ready struct {
 }
 
 // Fetch downloads version and checks it, in this order: the signature of manifest.json against the release key, that
-// the manifest names that version and that it is newer than this one, that this computer's file is listed by a plain
+// the manifest is in the very form sleutel-sign writes, that it names that version and that it is newer than this one, that this computer's file is listed by a plain
 // name, that its sum is the one listed, and, where the running client is signed by the OS, that the new one is signed
 // by the same publisher. It writes nothing next to the client.
 func (in *Installer) Fetch(ctx context.Context, version string) (*Ready, error) {
@@ -225,8 +232,8 @@ func (in *Installer) Fetch(ctx context.Context, version string) (*Ready, error) 
 	if !Newer(version, in.Current) {
 		return nil, ErrNotNewer
 	}
-	if !Writable(filepath.Dir(in.Target.Replace)) {
-		return nil, ErrPackaged
+	if err := FolderWhy(filepath.Dir(in.Target.Replace)); err != nil {
+		return nil, err
 	}
 	base := app.Repository() + "/releases/download/client-v" + version + "/"
 	mb, err := in.get(ctx, base+"manifest.json", maxManifest)
@@ -242,6 +249,11 @@ func (in *Installer) Fetch(ctx context.Context, version string) (*Ready, error) 
 	}
 	var m manifest
 	if json.Unmarshal(mb, &m) != nil || !semver.MatchString(m.Version) || !dateRe.MatchString(m.Released) || len(m.Files) == 0 {
+		return nil, ErrNotListed
+	}
+	// Only the very bytes sleutel-sign manifest writes: Go's JSON reader takes the last of two keys of one name, a key
+	// of another case and any white space, so another form could list a sum the owner never read where they signed.
+	if canon, err := json.MarshalIndent(m, "", "  "); err != nil || !bytes.Equal(append(canon, '\n'), mb) {
 		return nil, ErrNotListed
 	}
 	if !Newer(m.Version, in.Current) {
@@ -363,8 +375,12 @@ func (r *Ready) Put() (string, error) {
 		}
 		old := filepath.Join(filepath.Dir(t.Exe), OldExe)
 		if err := remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-			remove(tmp)
-			return "", err
+			// Not an old program that is gone (a folder of that name, say, or an old program still ending): it is moved
+			// aside under Update's own prefix, which the next start removes, so that it blocks no update.
+			if rename(old, filepath.Join(dir, updatePrefix+"old-"+randomName())) != nil {
+				remove(tmp)
+				return "", ErrOldInTheWay
+			}
 		}
 		if err := rename(t.Exe, old); err != nil {
 			remove(tmp)
@@ -382,6 +398,13 @@ func (r *Ready) Put() (string, error) {
 
 // OldExe is the name the running Windows program takes while its update takes its place.
 const OldExe = "sleutel-client.old.exe"
+
+// randomName is a name no other file beside the client has.
+func randomName() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 // writeTemp writes a program in dir under a temporary name, whole and executable.
 func writeTemp(dir string, b []byte) (string, error) {

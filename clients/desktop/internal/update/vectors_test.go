@@ -144,7 +144,7 @@ func TestEveryAssetCaseOfTheVectors(t *testing.T) {
 func TestTheWordsAreTheVectors(t *testing.T) {
 	w := readUpdateVectors(t).Words
 	for k, got := range map[string]string{"open": OpenText, "notNow": NotNowText, "update": UpdateText, "notSigned": NotSignedText,
-		"notNewer": NotNewerText, "notListed": NotListedText, "otherSigner": OtherSignerText, "noDownload": NoDownloadText, "packaged": PackagedText} {
+		"notNewer": NotNewerText, "notListed": NotListedText, "otherSigner": OtherSignerText, "noDownload": NoDownloadText, "packaged": PackagedText, "shared": SharedText} {
 		if w[k] != got {
 			t.Errorf("%s: %q, the vectors say %q", k, got, w[k])
 		}

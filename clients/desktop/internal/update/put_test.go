@@ -94,6 +94,58 @@ func TestOnWindowsAFailedRenamePutsTheRunningExeBack(t *testing.T) {
 	nothingInstalled(t, exe)
 }
 
+// Something named sleutel-client.old.exe that is no old program (a folder with something in it, left by anyone who can
+// write the client's folder) blocks no update: it is moved aside under Update's own prefix, which the next start
+// removes. Where even that cannot be done, the update says so in a sentence of its own and changes nothing.
+func TestOnWindowsSomethingNamedTheOldExeIsMovedAsideAndRemovedAtTheNextStart(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.release("0.5.0", "0.5.0", map[string][]byte{"sleutel-client-windows-amd64.zip": zipOf(t, map[string][]byte{"sleutel-client.exe": []byte("MZ the new program")})}, nil)
+	in, exe := windowsClient(t)
+	dir := filepath.Dir(exe)
+	os.MkdirAll(filepath.Join(dir, OldExe, "inside"), 0o755)
+	RemoveLeftover(in.Target, 0)
+	if _, err := install(in, "0.5.0"); err != nil {
+		t.Fatalf("a folder named %s in the way: %v", OldExe, err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "MZ the new program" {
+		t.Errorf("the new exe has the name: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, OldExe)); string(b) != "the program as it runs now" {
+		t.Errorf("the running exe is %s now: %q", OldExe, b)
+	}
+	RemoveLeftover(in.Target, 0)
+	if got := namesIn(dir); strings.Join(got, " ") != "sleutel-client.exe" {
+		t.Errorf("after the next start the folder holds %v", got)
+	}
+
+	// It cannot be moved aside either: a sentence, and nothing changed.
+	in, exe = windowsClient(t)
+	dir = filepath.Dir(exe)
+	os.MkdirAll(filepath.Join(dir, OldExe, "inside"), 0o755)
+	r, err := in.Fetch(t.Context(), "0.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wasRename := rename
+	rename = func(a, b string) error {
+		if filepath.Base(a) == OldExe {
+			return errors.New("access is denied")
+		}
+		return os.Rename(a, b)
+	}
+	t.Cleanup(func() { rename = wasRename })
+	_, err = r.Put()
+	if err == nil || err.Error() != OldInTheWayText {
+		t.Errorf("the update that cannot move %s aside: %v, want %q", OldExe, err, OldInTheWayText)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "the program as it runs now" {
+		t.Errorf("the running exe is as it was: %q", b)
+	}
+	if got := namesIn(dir); strings.Join(got, " ") != "sleutel-client.exe "+OldExe {
+		t.Errorf("nothing of the update is left beside it: %v", got)
+	}
+}
+
 func macBundle(files map[string]string) map[string][]byte {
 	out := map[string][]byte{"Sleutel client.app/": nil, "Sleutel client.app/Contents/": nil, "Sleutel client.app/Contents/MacOS/": nil}
 	for n, b := range files {

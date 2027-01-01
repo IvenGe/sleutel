@@ -1,5 +1,5 @@
-// Package update tells the person when a newer client exists (DESIGN device-control §6.6): once a day it asks the
-// server which client version its checkout carries and GitHub's list of releases, and a newer version than this one
+// Package update tells the person when a newer client exists (DESIGN device-control §6.6): once a day it asks
+// GitHub's list of releases and the server which client version its checkout carries, and a newer version than this one
 // shows "Sleutel client 0.5.0 is available. [Update] [Open the release page] [Not now]". Update (install.go) is
 // offered only when the client holds the release key, the release on GitHub names a signed file for this computer and
 // the client's folder can be written; it installs nothing the release key did not sign, and never an older version.
@@ -121,18 +121,17 @@ func (c *Checker) newestRelease(ctx context.Context) (string, []string) {
 	return best, files
 }
 
-// Check asks the server and GitHub, and gives a notice when either names a newer version than this one, unless the
-// person chose Not now for it.
+// Check asks GitHub and the server, and gives a notice when either names a newer version than this one, unless the
+// person chose Not now for it. GitHub's newest release counts when it is newer than this client; the server's word
+// counts only when GitHub's list cannot be read or has nothing newer. So a server that names a version GitHub has no
+// release of cannot hide a real, signed release (and its Update) behind a notice of its own.
 func (c *Checker) Check(ctx context.Context) *Notice {
-	newest := ""
-	if c.ServerBase != "" {
+	newest, files := c.newestRelease(ctx)
+	if !Newer(newest, c.Current) && c.ServerBase != "" {
+		newest, files = "", nil
 		if v, err := proto.ServerVersion(ctx, c.client(), c.ServerBase); err == nil && semver.MatchString(v.Version) {
 			newest = v.Version
 		}
-	}
-	var files []string
-	if v, fs := c.newestRelease(ctx); v != "" && (newest == "" || !Newer(newest, v)) {
-		newest, files = v, fs
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -145,7 +144,7 @@ func (c *Checker) Check(ctx context.Context) *Notice {
 }
 
 // offer adds Update to a notice when the client holds the release key, GitHub's release of that version names this
-// computer's file with its signed manifest, and the client's folder can be written. A version only the server names
+// computer's file with its signed manifest, and the client may write its folder, which no one else may change. A version only the server names
 // has no files on GitHub's list, so its notice has no Update.
 func (c *Checker) offer(n *Notice, files []string) {
 	goos, goarch := c.OS, c.Arch
@@ -156,8 +155,8 @@ func (c *Checker) offer(n *Notice, files []string) {
 	if releaseKey() == "" || c.Target == nil || asset == "" || !slices.Contains(files, asset) || !slices.Contains(files, "manifest.json") || !slices.Contains(files, "manifest.json.sig") {
 		return
 	}
-	if !Writable(filepath.Dir(c.Target.Replace)) {
-		n.Why = PackagedText
+	if err := FolderWhy(filepath.Dir(c.Target.Replace)); err != nil {
+		n.Why = err.Error()
 		return
 	}
 	n.Update = true
