@@ -138,10 +138,14 @@ export const shareCommand = { name: 'share', note: 'share this chat with a link'
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
 // Says whether every link stopped working: false when one did not, or may not have.
 export async function unshare(list) {
+  let done = 0;
   for (const x of list) {
     // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
-    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast(notStopped(e)); return false; } }
+    // When links before this one did stop, the words say how many, and speak of the rest only: never that sharing was
+    // not stopped, which is wrong for those that did.
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast(done ? `${done} of its ${list.length} links stopped working. ` + notStopped(e, list.length - done) : notStopped(e)); return false; } }
     keep(shares.filter(y => y.id !== x.id));
+    done++;
   }
   toast('Sharing stopped. The link no longer works.');
   return true;
@@ -153,10 +157,14 @@ export async function unshare(list) {
 // broke may have reached the server too. Those say that sharing may not have stopped, and trying again tells: a link
 // that is gone answers 404, which counts as stopped.
 const STOP_NO_ROOM = 'The Sleutel server has no room left on its disk. Whoever runs the server can free some space; then choose Stop sharing again.';
-function notStopped(e) {
+// rest: how many links of the chat are left when some before them did stop (0: none stopped, the words speak of sharing).
+function notStopped(e, rest = 0) {
   const status = Number.isInteger(e && e.status) ? e.status : 0;
   const known = (e && e.auth) || (status >= 400 && status < 500) || (!status && typeof navigator !== 'undefined' && navigator.onLine === false);
-  return known ? 'Sharing was not stopped. ' + words(e) : 'Sharing may not have stopped. ' + (status === 507 ? STOP_NO_ROOM : words(e));
+  const them = rest === 1 ? 'The other link' : `The other ${rest} links`;
+  const was = rest ? `${them} ${rest === 1 ? 'was' : 'were'} not stopped. ` : 'Sharing was not stopped. ';
+  const may = rest ? `${them} may not have stopped. ` : 'Sharing may not have stopped. ';
+  return known ? was + words(e) : may + (status === 507 ? STOP_NO_ROOM : words(e));
 }
 // Stopping is asked first, from the menu of the chat and from Settings alike: whoever has the link loses it at once.
 async function stopSharing(title, list) {

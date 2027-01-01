@@ -623,3 +623,36 @@ test('signed out of this site while a private chat is open, the shared links say
   }
   assert.equal((await links()).filter(x => x.title === 'Signed out chat').length, 1, 'the link still works');
 });
+
+// Merge of IMPROVE3 part 2: Stop sharing a chat with several links asks the server once for each. When the first ones
+// stop and a later one fails, the words say how many stopped, and speak of the rest as not stopped (the server refused
+// it) or as perhaps stopped (a failure of the server, whose answer may have come after the copy went): never that
+// sharing was not stopped, which would be wrong for the links that did stop.
+test('Stop sharing a chat of two links whose second one fails says that one of them stopped', async () => {
+  const exactly = t => new RegExp('^' + t.replace(/[.()]/g, '\\$&') + '$');
+  const cases = [[r => r.fulfill({ status: 429, contentType: 'text/html', body: '<html><body>429 Too Many Requests</body></html>' }),
+    '1 of its 2 links stopped working. The other link was not stopped. The Sleutel server did not answer properly (error 429). Try again in a moment.'],
+  [r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }),
+    '1 of its 2 links stopped working. The other link may not have stopped. The Sleutel server did not answer properly (error 500). Try again in a moment.']];
+  for (const [i, [answer, words]] of cases.entries()) {
+    const id = 'c-two-' + i, title = 'Two links ' + i;
+    await put(chat(id, title));
+    const ids = [await shareOf(id, title), await shareOf(id, title)];
+    await lineOf(title); await closeSettings();
+    let n = 0;
+    const second = r => (r.request().method() === 'DELETE' && ++n === 2 ? answer(r) : r.fallback());
+    await page.route(/\/api\/share\/[A-Za-z0-9_-]+$/, second);
+    try {
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await menu(title, 'Stop sharing');
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await toast(exactly(words));
+    } finally { await page.unroute(/\/api\/share\/[A-Za-z0-9_-]+$/, second); }
+    const left = (await links()).filter(x => ids.includes(x.id));
+    assert.equal(n, 2, 'both links were asked');
+    assert.equal(left.length, 1, 'one link stopped, the other still works');
+    // The page's list follows: the link that stopped has left it, the other stays, and Stop sharing still shows.
+    await lineOf(title); await closeSettings();
+    assert.equal(await named(title).count(), 1, 'only the link that still works is listed');
+  }
+});
