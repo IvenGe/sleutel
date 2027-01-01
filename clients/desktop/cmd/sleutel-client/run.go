@@ -102,12 +102,7 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 		return err
 	}
 	defer c.page.Close()
-	if d.stopKey != nil {
-		if err := d.stopKey(c.a.StopKey); err != nil {
-			c.stopKeyOK = err
-			c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in " + menuName + " instead.")
-		}
-	}
+	c.bindStopKey()
 	var tr trayLine
 	if d.tray != nil {
 		tr, err = d.tray(c.menu, c.openTerms)
@@ -163,6 +158,22 @@ func runWith(first func(ctx context.Context, c *core, line func(string))) error 
 	return nil
 }
 
+// bindStopKey binds the stop key: an X key grab, a Windows or Mac hot key, or a shortcut the desktop binds after its
+// own dialog (Wayland's GlobalShortcuts). Where the desktop bound it, the tray line names the key again.
+func (c *core) bindStopKey() {
+	d := c.desk
+	if d.stopKey == nil {
+		return
+	}
+	if err := d.stopKey(c.a.StopKey); err != nil {
+		c.stopKeyOK = err
+		c.notify.Notify("The stop key " + stopKeyName + " is taken by another program, so it does not stop Sleutel here. Stop Sleutel in " + menuName + " instead.")
+	}
+	if d.keyBound != nil && d.keyBound() {
+		c.a.NoStopKey = false
+	}
+}
+
 // mark writes a mark of the client's in its state folder.
 func mark(path string) {
 	os.MkdirAll(filepath.Dir(path), 0o700)
@@ -175,7 +186,11 @@ func (c *core) notes() []string {
 	if c.desk.x11 {
 		out = append(out, "This desktop (X11) lets any program see and type; only this client's terms protect you here.")
 	}
-	out = append(out, c.desk.notes...)
+	if c.desk.notesOf != nil {
+		out = append(out, c.desk.notesOf()...)
+	} else {
+		out = append(out, c.desk.notes...)
+	}
 	switch c.desk.windows {
 	case "zenity":
 		out = append(out, "This desktop has no X server for the client's own window, so its questions are asked with zenity.")

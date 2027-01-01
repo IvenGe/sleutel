@@ -1,35 +1,65 @@
 //go:build linux
 
 // The Linux client on a Wayland desktop (DESIGN device-control §2.7, §6.2, step P9): on GNOME and KDE, and on Sway and
-// Hyprland, it sees the screen through the desktop's Screenshot portal, which asks the person itself the first time.
-// Before it asks the portal anything it writes its .desktop file and registers its app id with the host app registry,
-// on a connection of its own, so that the desktop keeps the person's choice; where the portal is older and has no
-// registry, it starts itself in a systemd scope named for its app id, which such a portal reads. Every other Wayland
-// desktop keeps what the client did before: commands only. The mouse and keyboard through RemoteDesktop come in the
-// next step; here the desk only learns whether the desktop offers them.
+// Hyprland, it sees the screen through the desktop's Screenshot portal, which asks the person itself the first time;
+// on GNOME and KDE it uses the mouse and keyboard through the RemoteDesktop portal, a session for each batch after the
+// desktop's own dialog, and binds its stop key through the GlobalShortcuts portal where the desktop has one. Before it
+// asks the portal anything it writes its .desktop file and registers its app id with the host app registry, on a
+// connection of its own, so that the desktop keeps the person's choice; where the portal is older and has no registry,
+// it starts itself in a systemd scope named for its app id, which such a portal reads. Every other Wayland desktop
+// keeps what the client did before: commands only.
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 
 	"sleutel/client/internal/app"
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/portal"
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/store"
 )
 
 // A waylandDesk is what the client found on a Wayland desktop: the desktop, the screen where it sees one, the lock of
-// the session, the Terms page's lines, and what closes it all.
+// the session, the mouse and keyboard where the desktop gives them with its own dialog, the Terms page's lines (notes,
+// as they were found; lines, as they are now), why there is no mouse and keyboard, the stop key's binding, and what
+// closes it all.
 type waylandDesk struct {
 	desktop portal.Desktop
 	shooter *screen.Shooter
 	lock    screen.Lock
+	hands   *input.Wayland
 	notes   []string
-	close   func()
+	extra   []string // the notes besides the desktop's own lines
+	noInput string
+	// bindStop binds the stop key through the desktop's GlobalShortcuts portal; nil where it has none.
+	bindStop func(stop func()) bool
+	bound    atomic.Bool
+	close    func()
+}
+
+// lines are the Terms page's lines now: the desktop's, with the stop key bound or not, and the others.
+func (w *waylandDesk) lines() []string {
+	d := w.desktop
+	d.Bound = w.bound.Load()
+	return append(d.Lines(), w.extra...)
+}
+
+// remoteOf is a RemoteDesktop session of the portal as the mouse and keyboard use it.
+type remoteOf struct{ *portal.Remote }
+
+func (r remoteOf) Streams() []input.Stream {
+	var out []input.Stream
+	for _, s := range r.Remote.Streams() {
+		out = append(out, input.Stream{ID: s.ID, X: s.X, Y: s.Y, W: s.W, H: s.H})
+	}
+	return out
 }
 
 // scopeWait is how long the client waits for the user manager to put it in its scope.
@@ -44,8 +74,8 @@ const (
 // openWayland finds what a Wayland desktop offers: dial makes a connection of the client's own to the session bus,
 // desktopFile writes the client's .desktop file, hide takes the client's own windows away for the moment of a capture
 // (nil where it has none). It asks the bus for its names (no portal call), then the portal, Register first.
-func openWayland(env portal.Env, dial func() (*dbus.Conn, error), desktopFile func() error, hide func() func()) waylandDesk {
-	w := waylandDesk{close: func() {}}
+func openWayland(env portal.Env, dial func() (*dbus.Conn, error), desktopFile func() error, hide func() func()) *waylandDesk {
+	w := &waylandDesk{close: func() {}}
 	kind, _ := portal.KindOf(env)
 	if kind != portal.GNOME && kind != portal.KDE && kind != portal.WLRoots {
 		w.desktop = portal.Decide(env, nil, nil)
@@ -78,15 +108,40 @@ func openWayland(env portal.Env, dial func() (*dbus.Conn, error), desktopFile fu
 		return w
 	}
 	w.desktop = portal.Decide(env, names, p.Versions())
-	w.notes = append(w.desktop.Lines(), notes...)
+	w.extra = notes
+	w.notes = w.lines()
 	if !w.desktop.Screen {
 		p.Close()
 		return w
 	}
 	lock := screen.OpenLock()
-	w.shooter = &screen.Shooter{Src: &screen.Wayland{Shot: p.Shot}, Hide: hide}
+	still := &screen.Wayland{Shot: p.Shot}
+	w.shooter = &screen.Shooter{Src: still, Hide: hide}
 	w.lock = lock
+	// Closing the portal closes every session still open with it: a quit in the middle of a batch leaves the desktop
+	// no sharing that the client did not end.
 	w.close = func() { lock.Close(); p.Close() }
+	switch {
+	case w.desktop.Input:
+		w.hands = &input.Wayland{Picture: still.Bounds, Start: func(ctx context.Context, token string) (input.Remote, string, error) {
+			r, next, err := p.StartRemote(ctx, token)
+			if err != nil {
+				return nil, next, err
+			}
+			return remoteOf{r}, next, nil
+		}}
+	case w.desktop.Kind == portal.WLRoots:
+		w.noInput = portal.WLRootsText
+	default:
+		w.noInput = portal.NoRemoteText
+	}
+	if w.desktop.StopKey {
+		w.bindStop = func(stop func()) bool {
+			_, _, err := p.BindStop(context.Background(), portal.StopShortcut, stop)
+			w.bound.Store(err == nil)
+			return err == nil
+		}
+	}
 	return w
 }
 

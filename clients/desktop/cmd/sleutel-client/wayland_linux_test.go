@@ -45,7 +45,7 @@ func waylandBus(t *testing.T, versions map[string]uint32, withPortal bool) (stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake.DesktopDirs = []string{apps}
+	fake.Set(func(p *testbus.Portal) { p.DesktopDirs = []string{apps} })
 	t.Cleanup(fake.Close)
 	return b.Addr, fake, apps
 }
@@ -69,11 +69,11 @@ func TestOnGNOMEWaylandTheClientDeskSeesTheScreenThroughThePortal(t *testing.T) 
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
-	fake.DesktopDirs = []string{filepath.Join(home, "share", "applications")}
+	fake.Set(func(p *testbus.Portal) { p.DesktopDirs = []string{filepath.Join(home, "share", "applications")} })
 	d := realDesk(false)
 	defer d.close()
-	if d.shooter == nil || d.lock == nil || d.hands != nil || !d.noStopKey {
-		t.Fatalf("GNOME on Wayland: screen %v lock %v hands %v no stop key %v", d.shooter != nil, d.lock != nil, d.hands != nil, d.noStopKey)
+	if d.shooter == nil || d.lock == nil || d.hands == nil || d.takeover == nil || !d.noStopKey {
+		t.Fatalf("GNOME on Wayland: screen %v lock %v hands %v take-over %v no stop key %v", d.shooter != nil, d.lock != nil, d.hands != nil, d.takeover != nil, d.noStopKey)
 	}
 	if !slices.Contains(d.notes, portal.AsksText) || !slices.Contains(d.notes, portal.NoBlankText) {
 		t.Errorf("notes %q", d.notes)
@@ -99,22 +99,24 @@ func TestWhatTheClientFindsOnEachWaylandDesktop(t *testing.T) {
 		screen   bool
 		line     string
 		calls    bool
+		hands    bool
 	}{
-		{"GNOME", portal.Env{Wayland: "wayland-0", Display: ":0", CurrentDesktop: "GNOME"}, nil, true, true, portal.AsksText, true},
-		{"KDE", portal.Env{Wayland: "wayland-0", Display: ":1", CurrentDesktop: "KDE"}, nil, true, true, portal.CommandsText, true},
-		{"Sway", portal.Env{Wayland: "wayland-1", CurrentDesktop: "sway"}, map[string]uint32{testbus.RegistryIface: 1, testbus.ScreenshotIf: 2}, true, true, portal.WLRootsText, true},
-		{"Hyprland", portal.Env{Wayland: "wayland-1", Hyprland: "x"}, map[string]uint32{testbus.RegistryIface: 1, testbus.ScreenshotIf: 2, testbus.ShortcutsIface: 1}, true, true, portal.WLRootsText, true},
-		{"GNOME without a portal", portal.Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, nil, false, false, portal.NoPortalText("xdg-desktop-portal"), false},
-		{"GNOME whose portal has no Screenshot", portal.Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, map[string]uint32{testbus.RegistryIface: 1, testbus.RemoteIface: 2}, true, false, portal.NoPortalText("xdg-desktop-portal"), true},
-		{"another Wayland desktop", portal.Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, nil, true, false, portal.OtherText, false},
+		{"GNOME", portal.Env{Wayland: "wayland-0", Display: ":0", CurrentDesktop: "GNOME"}, nil, true, true, portal.AsksText, true, true},
+		{"KDE", portal.Env{Wayland: "wayland-0", Display: ":1", CurrentDesktop: "KDE"}, nil, true, true, portal.CommandsText, true, true},
+		{"KDE with an older RemoteDesktop", portal.Env{Wayland: "wayland-0", CurrentDesktop: "KDE"}, map[string]uint32{testbus.RegistryIface: 1, testbus.ScreenshotIf: 2, testbus.RemoteIface: 1, testbus.ScreenCastIf: 4}, true, true, portal.NoRemoteText, true, false},
+		{"Sway", portal.Env{Wayland: "wayland-1", CurrentDesktop: "sway"}, map[string]uint32{testbus.RegistryIface: 1, testbus.ScreenshotIf: 2}, true, true, portal.WLRootsText, true, false},
+		{"Hyprland", portal.Env{Wayland: "wayland-1", Hyprland: "x"}, map[string]uint32{testbus.RegistryIface: 1, testbus.ScreenshotIf: 2, testbus.ShortcutsIface: 1}, true, true, portal.WLRootsText, true, false},
+		{"GNOME without a portal", portal.Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, nil, false, false, portal.NoPortalText("xdg-desktop-portal"), false, false},
+		{"GNOME whose portal has no Screenshot", portal.Env{Wayland: "wayland-0", CurrentDesktop: "GNOME"}, map[string]uint32{testbus.RegistryIface: 1, testbus.RemoteIface: 2}, true, false, portal.NoPortalText("xdg-desktop-portal"), true, false},
+		{"another Wayland desktop", portal.Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, nil, true, false, portal.OtherText, false, false},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			addr, fake, apps := waylandBus(t, c.versions, c.portal)
 			var hidden int
 			w := openWayland(c.env, dialer(addr), writerIn(apps), func() func() { hidden++; return func() {} })
 			defer w.close()
-			if (w.shooter != nil) != c.screen || (c.screen && w.lock == nil) {
-				t.Fatalf("screen %v lock %v", w.shooter != nil, w.lock != nil)
+			if (w.shooter != nil) != c.screen || (c.screen && w.lock == nil) || (w.hands != nil) != c.hands {
+				t.Fatalf("screen %v lock %v hands %v", w.shooter != nil, w.lock != nil, w.hands != nil)
 			}
 			if !slices.Contains(w.notes, c.line) {
 				t.Errorf("notes %q, want %q", w.notes, c.line)

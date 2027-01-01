@@ -196,6 +196,16 @@ window the question did not name. A stop that comes during that wait (a take-ove
 the batch) ends the step as `stopped` with its reason, as at any other moment, not as `changed`. A type or key step with no such click before it is named for the window that has the
 keyboard when the question is asked.
 
+On a Wayland desktop (GNOME, KDE) the device uses the mouse and keyboard through the desktop's RemoteDesktop portal, in
+one session for the batch: opened at its first step of the mouse and keyboard, after the device's question, and closed
+when the batch ends, whatever ends it. The desktop names no window at the point or with the keyboard, so there each
+such step is decided as Run commands too (`terminal`, with `words` and no `text`), the question names no app and says
+so, and no step is `changed`; while an app is blanked each such step is `blanked` (with `words`), and while a window of
+the device's own is open `own`. The desktop's no in its own dialog, or a session without the mouse and keyboard, is
+`refused` with `refused-by-os` and `words` that start `refused by your desktop`, and the batch asks that desktop
+nothing more; the desktop ending the session itself (the person ending the sharing it shows) stops the batch as a
+take-over. A Wayland desktop with no such portal (Sway, Hyprland) refuses the batch as `no-input` with `words`.
+
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, and `asking` without a step while its question is open; it stops it when an
 answer cancels it, after 60 seconds (`batch-time`, the question's time not counted), when it has not reached the server

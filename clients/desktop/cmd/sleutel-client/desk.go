@@ -68,11 +68,29 @@ func realDesk(interactive bool) *desk {
 			hide = disp.Hidden
 		}
 		w := openWayland(env, sessionDial, ownDesktopFile, hide)
-		d.notes, d.noStopKey = w.notes, true
+		d.notes, d.notesOf, d.noStopKey = w.notes, w.lines, true
 		if w.shooter != nil {
 			d.shooter, d.lock = w.shooter, w.lock
 			before := d.close
 			d.close = func() { w.close(); before() }
+		}
+		// The mouse and keyboard through the desktop's RemoteDesktop portal (GNOME, KDE); the desktop's end of a
+		// session, the person's stop in its sharing mark, is the only take-over it tells of.
+		if w.hands != nil {
+			d.hands, d.takeover = w.hands, w.hands
+		}
+		d.noInput = w.noInput
+		// The stop key as a shortcut the desktop binds (its GlobalShortcuts portal); where it does not, the X key grab
+		// as before, which reaches the client only while one of its own windows has the keyboard.
+		if w.bindStop != nil {
+			grab := d.stopKey
+			d.stopKey = func(stop func()) error {
+				if w.bindStop(stop) || grab == nil {
+					return nil
+				}
+				return grab(stop)
+			}
+			d.keyBound = w.bound.Load
 		}
 	}
 	d.notify = stderrNotes{}

@@ -17,6 +17,7 @@ import (
 
 	"sleutel/client/internal/agent"
 	"sleutel/client/internal/app"
+	"sleutel/client/internal/input"
 	"sleutel/client/internal/logbook"
 	"sleutel/client/internal/proto"
 	"sleutel/client/internal/shell"
@@ -64,7 +65,16 @@ func newCore(d *desk) *core {
 		c.a.Frame = d.frame
 		c.a.Input = d.hands
 		c.a.Takeover = d.takeover
+	} else if d.shooter != nil && d.hands != nil && d.takeover != nil {
+		// A Wayland desktop: no frame of the client's own (the desktop shows its own sharing mark while Sleutel's
+		// session lasts), the mouse and keyboard through its portal, whose restore token is kept with the terms.
+		c.a.Input = d.hands
+		c.a.Takeover = d.takeover
 	}
+	if w, ok := d.hands.(*input.Wayland); ok {
+		w.Token, w.Keep = c.a.RestoreToken, c.a.KeepRestoreToken
+	}
+	c.a.NoInput = d.noInput
 	// The lock goes with the screen, also where no frame can be drawn (a Wayland desktop): a locked screen is refused.
 	if d.shooter != nil {
 		c.a.Lock = d.lock
