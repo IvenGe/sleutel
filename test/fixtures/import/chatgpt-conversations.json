@@ -1,0 +1,75 @@
+[
+  {
+    "title": "Spring trip",
+    "create_time": 1767000000.5,
+    "update_time": 1767003600.25,
+    "id": "6a1f0c2e-1111-4a00-8000-00000000c0a1",
+    "conversation_id": "6a1f0c2e-1111-4a00-8000-00000000c0a1",
+    "current_node": "a3",
+    "mapping": {
+      "root": { "id": "root", "message": null, "parent": null, "children": ["sys"] },
+      "sys": { "id": "sys", "parent": "root", "children": ["u1", "u2"],
+        "message": { "id": "sys", "author": { "role": "system", "name": null, "metadata": {} }, "create_time": null, "update_time": null,
+          "content": { "content_type": "text", "parts": [""] }, "status": "finished_successfully", "end_turn": true, "weight": 0.0,
+          "metadata": { "is_visually_hidden_from_conversation": true }, "recipient": "all" } },
+      "u1": { "id": "u1", "parent": "sys", "children": ["a1"],
+        "message": { "id": "u1", "author": { "role": "user", "name": null, "metadata": {} }, "create_time": 1767000001.0,
+          "content": { "content_type": "text", "parts": ["Where should we go in spring?"] }, "status": "finished_successfully", "weight": 1.0, "metadata": {}, "recipient": "all" } },
+      "a1": { "id": "a1", "parent": "u1", "children": [],
+        "message": { "id": "a1", "author": { "role": "assistant", "name": null, "metadata": {} }, "create_time": 1767000002.0,
+          "content": { "content_type": "text", "parts": ["Try the mountains."] }, "status": "finished_successfully", "end_turn": true, "weight": 1.0, "metadata": {}, "recipient": "all" } },
+      "u2": { "id": "u2", "parent": "sys", "children": ["a2"],
+        "message": { "id": "u2", "author": { "role": "user", "name": null, "metadata": {} }, "create_time": 1767000100.0,
+          "content": { "content_type": "text", "parts": ["Where should we go in spring, near the sea?"] }, "status": "finished_successfully", "weight": 1.0, "metadata": {}, "recipient": "all" } },
+      "a2": { "id": "a2", "parent": "u2", "children": ["u3"],
+        "message": { "id": "a2", "author": { "role": "assistant", "name": null, "metadata": {} }, "create_time": 1767000101.0,
+          "content": { "content_type": "text", "parts": ["Try the coast.", "The dunes are quiet in April."] }, "status": "finished_successfully", "end_turn": true, "weight": 1.0, "metadata": {}, "recipient": "all" } },
+      "u3": { "id": "u3", "parent": "a2", "children": ["a3"],
+        "message": { "id": "u3", "author": { "role": "user", "name": null, "metadata": {} }, "create_time": 1767003500.0,
+          "content": { "content_type": "text", "parts": ["And in autumn?"] }, "status": "finished_successfully", "weight": 1.0, "metadata": {}, "recipient": "all" } },
+      "a3": { "id": "a3", "parent": "u3", "children": [],
+        "message": { "id": "a3", "author": { "role": "assistant", "name": null, "metadata": {} }, "create_time": 1767003600.0,
+          "content": { "content_type": "text", "parts": ["The lakes in the hills."] }, "status": "finished_successfully", "end_turn": true, "weight": 1.0, "metadata": {}, "recipient": "all" } }
+    }
+  },
+  {
+    "title": "What is in this picture",
+    "create_time": 1767100000,
+    "update_time": 1767100300,
+    "id": "6a1f0c2e-2222-4a00-8000-00000000c0a2",
+    "current_node": "b3",
+    "mapping": {
+      "b0": { "id": "b0", "message": null, "parent": null, "children": ["b1"] },
+      "b1": { "id": "b1", "parent": "b0", "children": ["b2"],
+        "message": { "id": "b1", "author": { "role": "system", "metadata": {} }, "create_time": null,
+          "content": { "content_type": "text", "parts": ["You are a helpful assistant."] }, "metadata": { "is_visually_hidden_from_conversation": true }, "recipient": "all" } },
+      "b2": { "id": "b2", "parent": "b1", "children": ["b3"],
+        "message": { "id": "b2", "author": { "role": "user", "metadata": {} }, "create_time": 1767100001,
+          "content": { "content_type": "multimodal_text", "parts": [
+            { "content_type": "image_asset_pointer", "asset_pointer": "file-service://file-made-up-0001", "size_bytes": 1024, "width": 64, "height": 48 },
+            "What is in this picture?" ] }, "metadata": {}, "recipient": "all" } },
+      "b3": { "id": "b3", "parent": "b2", "children": [],
+        "message": { "id": "b3", "author": { "role": "assistant", "metadata": {} }, "create_time": 1767100002,
+          "content": { "content_type": "text", "parts": ["A cat asleep on a chair."] }, "metadata": {}, "recipient": "all" } }
+    }
+  },
+  {
+    "title": "A haiku about rain",
+    "create_time": 1767200000,
+    "update_time": 1767200060,
+    "id": "6a1f0c2e-3333-4a00-8000-00000000c0a3",
+    "current_node": "c3",
+    "mapping": {
+      "c0": { "id": "c0", "message": null, "parent": null, "children": ["c1"] },
+      "c1": { "id": "c1", "parent": "c0", "children": ["c2"],
+        "message": { "id": "c1", "author": { "role": "user", "metadata": {} }, "create_time": 1767200001,
+          "content": { "content_type": "text", "parts": ["Write a haiku about rain."] }, "metadata": {}, "recipient": "all" } },
+      "c2": { "id": "c2", "parent": "c1", "children": ["c3"],
+        "message": { "id": "c2", "author": { "role": "assistant", "metadata": {} }, "create_time": 1767200002,
+          "content": { "content_type": "text", "parts": [""] }, "metadata": {}, "recipient": "all" } },
+      "c3": { "id": "c3", "parent": "c2", "children": [],
+        "message": { "id": "c3", "author": { "role": "assistant", "metadata": {} }, "create_time": 1767200003,
+          "content": { "content_type": "text", "parts": ["Soft rain on the roof\nthe kettle starts to murmur\nsomeone reads aloud"] }, "metadata": {}, "recipient": "all" } }
+    }
+  }
+]

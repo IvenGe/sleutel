@@ -92,7 +92,7 @@ function chatRows() {
   const block = $('exportBtn').closest('[data-part]');
   const rows = [
     settingRow({ name: 'Export chats', desc: 'A .json file with your projects and saved chats; private chats are left out.', control: $('exportBtn') }),
-    settingRow({ name: 'Import chats', desc: 'Adds the chats and projects of an export that are not here yet.', control: $('importBtn') }),
+    settingRow({ name: 'Import chats', desc: 'Adds the chats and projects of an export that are not here yet. A Sleutel export, or the export of ChatGPT or Claude.ai (the zip or its conversations.json).', control: $('importBtn') }),
     settingRow({ name: 'Delete all chats', desc: wipeText(0, 0), control: $('wipeBtn'), danger: true }),
   ].map(r => r.row);
   rows[1].querySelector('.set-row-ctl').appendChild($('importFile'));       // the file picker of Import: out of sight, and named by its id

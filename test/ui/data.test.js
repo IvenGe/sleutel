@@ -603,7 +603,7 @@ test('Export, Import, Sync now and Sign out still work from their new rows', asy
   // without a name of its own; the help is in a fold.
   assert.deepEqual(await setRows('[data-part=exportBtn]'), [
     ['Export chats', 'A .json file with your projects and saved chats; private chats are left out.'],
-    ['Import chats', 'Adds the chats and projects of an export that are not here yet.'],
+    ['Import chats', 'Adds the chats and projects of an export that are not here yet. A Sleutel export, or the export of ChatGPT or Claude.ai (the zip or its conversations.json).'],
     ['Delete all chats', 'Removes all 2 chats from all your devices. They stay in Settings › Data controls › Deleted chats for up to 60 days; their attached files are removed now.'],
   ]);
   assert.deepEqual(await page.evaluate(() => ['exportBtn', 'importBtn', 'wipeBtn'].map(id => { const b = document.getElementById(id); return [b.textContent, b.getAttribute('aria-label'), b.closest('.set-row').querySelector('.set-row-name').textContent]; })),

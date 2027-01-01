@@ -278,6 +278,17 @@ Limits of this version:
   it is reloaded (the Reload notice): it can switch back on a computer another device switched off, lose its own pick
   of an environment, and leave an aside named `computersAt` (when each computer was switched), which **Dismiss** drops.
 
+### Export and import of chats
+
+Settings › Data controls › Your chats › **Export** downloads one `.json` file with the projects and the saved chats
+(private chats are left out), the files kept on the Sleutel server put back in it; **Import** adds the chats and
+projects of such a file that are not here yet. Import also takes the export of ChatGPT or Claude.ai (the zip or its
+conversations.json): each conversation becomes a chat labelled #chatgpt or #claude-ai with the text of its messages;
+pictures and the contents of attached files are not imported. The page asks first, with how many conversations it
+found and how many of them are here already; the same file imported again adds nothing twice. The file is read in the
+browser: nothing of it goes to a model or another service, and the chats go where every chat goes (this browser, the
+account on the Sleutel server, sealed there and here when encryption is on). A file over 300 MB is not read.
+
 ### Files on the server
 
 The API can keep large attachments for a chat, so that they need not live in the browser's storage: with an account,
