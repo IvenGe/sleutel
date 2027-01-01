@@ -59,6 +59,10 @@ type PortalAnswer struct {
 	Never    bool
 }
 
+// ScreenshotDenied is xdg-desktop-portal's answer to a screenshot the person denied in its dialog, and to every later
+// one from the no it keeps: response 2, not 1 (src/screenshot.c of 1.20).
+var ScreenshotDenied = PortalAnswer{Response: 2}
+
 // A Stream is a monitor of a RemoteDesktop session with a ScreenCast source: its PipeWire node id, where it is and its
 // size in the desktop's logical pixels.
 type Stream struct {

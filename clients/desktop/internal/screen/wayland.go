@@ -93,13 +93,17 @@ func (w *Wayland) Still(stop context.Context) (*image.RGBA, error) {
 	return img, nil
 }
 
+// DeniedShotWords are the desktop's no to a screenshot, as a job's answer says it (refused-by-os, §2.7), with the way to
+// allow it again.
+const DeniedShotWords = "refused by your desktop: it did not let Sleutel client take a screenshot (you said no in its dialog, now or earlier, or closed it). To allow it, turn on screenshots for Sleutel client in your desktop's privacy settings."
+
 // stillError says why the desktop gave no picture, in the words a job's answer carries.
 func stillError(err error, timeout time.Duration) error {
 	switch {
-	case errors.Is(err, portal.ErrDenied):
-		return &Refused{Words: "refused by your desktop: it did not let Sleutel client take a screenshot. If that was not your choice, allow Sleutel client again in your desktop's privacy settings."}
-	case errors.Is(err, portal.ErrEnded):
-		return &Refused{Words: "refused by your desktop: its dialog was closed without an answer, so no screenshot was taken."}
+	// xdg-desktop-portal answers the person's Deny in its screenshot dialog with 2, and every later screenshot from the
+	// no it keeps with 2 as well (src/screenshot.c): for the Screenshot portal, 2 is the person's no as 1 is.
+	case errors.Is(err, portal.ErrDenied), errors.Is(err, portal.ErrEnded):
+		return &Refused{Words: DeniedShotWords}
 	case errors.Is(err, portal.ErrSlow), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("your desktop did not answer within %d seconds, so no screenshot was taken", int(timeout.Seconds()))
 	case errors.Is(err, portal.ErrMissing):

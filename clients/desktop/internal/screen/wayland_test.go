@@ -134,8 +134,10 @@ func TestTheDesktopsNoIsARefusalWithItsWords(t *testing.T) {
 		refused bool
 		words   string
 	}{
-		{portal.ErrDenied, true, "refused by your desktop: it did not let Sleutel client take a screenshot"},
-		{portal.ErrEnded, true, "refused by your desktop: its dialog was closed without an answer"},
+		// xdg-desktop-portal answers the person's Deny in its screenshot dialog, and every later screenshot from the no it
+		// keeps, with response 2 (src/screenshot.c): for the Screenshot portal, 2 is a no as 1 is, with the way back.
+		{portal.ErrDenied, true, DeniedShotWords},
+		{portal.ErrEnded, true, DeniedShotWords},
 		{portal.ErrSlow, false, "your desktop did not answer"},
 		{portal.ErrMissing, false, "your desktop has no Screenshot portal"},
 		{portal.ErrGone, false, "your desktop's portal was restarted while Sleutel waited for it"},
@@ -236,9 +238,9 @@ func TestAScreenshotThroughThePretendPortalOnAPrivateBus(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(fake.Dir, "*.png")); len(left) != 0 {
 		t.Errorf("the desktop's files are still there: %v", left)
 	}
-	fake.Answer(testbus.ScreenshotIf+".Screenshot", testbus.PortalAnswer{Response: 1})
+	fake.Answer(testbus.ScreenshotIf+".Screenshot", testbus.ScreenshotDenied)
 	var r *Refused
-	if _, err := (&Shooter{Src: w}).Take(image.Rectangle{}, Private{}); !errors.As(err, &r) {
+	if _, err := (&Shooter{Src: w}).Take(image.Rectangle{}, Private{}); !errors.As(err, &r) || r.Words != DeniedShotWords {
 		t.Errorf("the person's no: %v", err)
 	}
 	if m := fake.Methods(); m[0] != testbus.RegistryIface+".Register" {

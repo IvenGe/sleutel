@@ -25,6 +25,7 @@ import (
 	"sleutel/client/internal/input"
 	"sleutel/client/internal/portal"
 	"sleutel/client/internal/proto"
+	"sleutel/client/internal/screen"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/terms"
 	"sleutel/client/internal/testbus"
@@ -451,4 +452,18 @@ func until(t *testing.T, ok func() bool) {
 		}
 	}
 	t.Fatal("waited in vain")
+}
+
+// The person's Deny in GNOME's screenshot dialog, and the no the desktop keeps after it, come as response 2: the
+// screenshot is refused by the desktop in words that say how to allow it again.
+func TestTheDesktopsDenyToAScreenshotIsRefusedWithTheWayToAllowItAgain(t *testing.T) {
+	c, fake, srv := waylandCore(t, "GNOME")
+	fake.Answer(testbus.ScreenshotIf+".Screenshot", testbus.ScreenshotDenied, testbus.ScreenshotDenied)
+	for _, id := range []string{"j-deniedshot01", "j-deniedshot02"} {
+		c.a.Jobs([]proto.Job{jobOf(id, proto.Act{Do: "screenshot"})})
+		r := srv.of(t, id)
+		if r.Status != "refused" || r.Reason != "refused-by-os" || r.Words != screen.DeniedShotWords || !strings.Contains(r.Words, "privacy settings") {
+			t.Errorf("%s: %+v", id, r)
+		}
+	}
 }
