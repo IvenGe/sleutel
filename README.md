@@ -1026,6 +1026,13 @@ published: `clients/VERSION` says `none` until then, and `GET /api/client/versio
 version when its image is built (install.sh gives `clients/VERSION` of the checkout as the build argument
 `CLIENT_VERSION`, which `api/Dockerfile` writes into the image), never from a setting of its container.
 
+Client releases are tags `client-vX.Y.Z` on GitHub, and Settings › Computer › Paired devices › **Get the Sleutel
+client** links to the one `clients/VERSION` names. The workflow `clients/ci/client-release.yml` (copied once into
+`.github/workflows/`) builds and tests every client on such a tag and makes a draft release with `manifest.json`, the
+sums of its files; only the owner signs that manifest, with the release key on their own computer, and a client's
+Update installs nothing the release key did not sign. The steps, with a signed build and without: `clients/README.md`,
+Making a release (the owner).
+
 In the page, once the server names a release, Settings › Computer has a section **Paired devices** (`web/app/paired/`):
 - **Pair a device…** shows this server's address, a code that works once for 10 minutes and a pairing link to paste
   into the client, with the time the code has left. Once a client used the code, the dialog names that device and its
