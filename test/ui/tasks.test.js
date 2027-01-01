@@ -1085,11 +1085,32 @@ test('a planned retry that is seeded shows in the row', async () => {
     runs: [{ at, took: 1200, in: 0, out: 0, error: 'The model is busy', hand: true }] })]);
   await list();
   await seen('the row', () => !!document.querySelector('#setTasks .pn-row .task-bad'));
+  // A minute before midnight on the page's clock was yesterday (the test below).
   const [r] = await rows(), when = await hhmm(retryAt);
-  assert.match(r.bad[0], new RegExp(`^Last run failed, today at \\d\\d:\\d\\d: The model is busy\\. Tries again (today|tomorrow) at ${when}\\.$`));
+  assert.match(r.bad[0], new RegExp(`^Last run failed, (today|yesterday) at \\d\\d:\\d\\d: The model is busy\\. Tries again (today|tomorrow) at ${when}\\.$`));
   await sleep(500);
   assert.deepEqual(await tabMark(), { label: 'Scheduled tasks', dot: false });
   assert.deepEqual(await menu('task-later'), ['Open chat', 'Run history', 'Pause', 'Edit', '!Delete']);
+});
+
+// The same seed on a device whose clock stands 30 seconds past midnight in Brussels: the run of a minute ago was then
+// yesterday's, and its retry an hour later is today's. The midnight nearest to now, so that the page's clock stays
+// within half a day of the server's.
+test('a planned retry seeded just after midnight says the run was yesterday and the retry today', async () => {
+  const z = zoned(Date.now(), TZ), today = fromZoned(z.y, z.mo, z.d, 0, 0, TZ), next = fromZoned(z.y, z.mo, z.d + 1, 0, 0, TZ);
+  const midnight = Date.now() - today < next - Date.now() ? today : next;
+  const late = await open(app, { context: CLOCK }), p = late.page;
+  try {
+    // The run at 23:59:30, a minute before the clock of the page, however long the page takes to load.
+    await p.clock.install({ time: midnight + 30000 }); await late.reload();
+    const at = midnight - 30000, retryAt = at + 3600e3;
+    keep([task('task-later', 'Later check', { web: false, nextRun: midnight + 86400e3, lastRun: at, lastResult: 'error: The model is busy', retryAt, retryOf: at,
+      runs: [{ at, took: 1200, in: 0, out: 0, error: 'The model is busy', hand: true }] })]);
+    await late.sl(() => window.__sl.openTasks());
+    await p.waitForSelector('#setTasks .pn-row .task-bad');
+    assert.equal(await p.textContent('#setTasks .pn-row .task-bad'), 'Last run failed, yesterday at 23:59: The model is busy. Tries again today at 00:59.');
+    assert.deepEqual(late.errors, []);
+  } finally { await late.close(); }
 });
 
 // The round of the scheduler, or its retry, may be asking a task when Run now is pressed: the server then answers that
