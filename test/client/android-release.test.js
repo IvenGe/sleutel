@@ -21,6 +21,16 @@ const env = { ...process.env, GO, GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOFLAG
 
 let built = ''; // the signed APK of the first test, for the checks of the second
 
+// A release is built with the rcodesign build.sh names (it signs the Mac bundle ad hoc): a stand-in of that version on a
+// PATH of the test's own, which leaves the bundle as it is.
+function withRcodesign(t) {
+  const version = /^RCODESIGN_VERSION=([0-9.]+)$/m.exec(fs.readFileSync(path.join(CLIENTS, 'build.sh'), 'utf8'))[1];
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-bin-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, 'rcodesign'), `#!/bin/sh\ncase "$1" in --version) echo "rcodesign ${version}" ;; sign) exit 0 ;; *) exit 2 ;; esac\n`, { mode: 0o755 });
+  return `${bin}:${process.env.PATH}`;
+}
+
 test('SLEUTEL_APK=1 build.sh makes the APK, signed by a key of the build alone, with its sha256, and check-release.sh refuses an unsigned one', { skip, timeout: 3600000 }, (t) => {
   const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-apk-'));
   t.after(() => fs.rmSync(OUT, { recursive: true, force: true }));
@@ -81,7 +91,7 @@ test('check-release.sh refuses an APK that asks for more than the design allows 
 test('SLEUTEL_APK_UNSIGNED=1 build.sh leaves the APK unsigned for the owner, at the version given, in manifest.json, and checks all of it but the signature', { skip, timeout: 3600000 }, (t) => {
   const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-unsigned-'));
   t.after(() => fs.rmSync(OUT, { recursive: true, force: true }));
-  const r = spawnSync('sh', [path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT, SLEUTEL_APK_UNSIGNED: '1', SLEUTEL_VERSION: '9.8.7', SLEUTEL_MANIFEST: '1' }, encoding: 'utf8' });
+  const r = spawnSync('sh', [path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT, PATH: withRcodesign(t), SLEUTEL_APK_UNSIGNED: '1', SLEUTEL_VERSION: '9.8.7', SLEUTEL_MANIFEST: '1' }, encoding: 'utf8' });
   assert.equal(r.status, 0, `build.sh failed:\n${r.stdout}\n${r.stderr}`);
   assert.match(r.stderr, /sleutel-client-android-unsigned\.apk is not signed: sign it with your release key/);
   const apk = path.join(OUT, 'sleutel-client-android-unsigned.apk');
@@ -117,4 +127,14 @@ test('SLEUTEL_APK_UNSIGNED=1 build.sh leaves the APK unsigned for the owner, at 
   assert.equal(sg.status, 0, sg.stderr);
   const taken = spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), signed], { env, encoding: 'utf8' });
   assert.equal(taken.status, 0, 'the APK the owner signed is a release: ' + taken.stderr);
+});
+
+// Android orders an app's versions by versionCode, major*10000 + minor*100 + patch: the Gradle build itself refuses a
+// version whose minor or patch is above 99 (or whose code would pass 2100000000), also where build.sh is not used.
+test('the Android app is not built at a version Android could not order', { skip, timeout: 600000 }, () => {
+  for (const v of ['0.100.0', '1.2.100']) {
+    const r = spawnSync('./gradlew', ['--max-workers=2', '--console=plain', '--quiet', 'help'], { cwd: path.join(CLIENTS, 'android'), env: { ...env, SLEUTEL_VERSION: v }, encoding: 'utf8' });
+    assert.notEqual(r.status, 0, `${v} is refused`);
+    assert.match(r.stdout + r.stderr, /versionCode/, v);
+  }
 });

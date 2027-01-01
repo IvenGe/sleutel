@@ -11,6 +11,15 @@ plugins {
 val clientVersion = (System.getenv("SLEUTEL_VERSION")?.takeIf { it.isNotBlank() } ?: rootDir.resolve("../VERSION").readText().trim())
     .let { if (it == "none") "0.0.0" else it }
 
+// Android orders an app's versions by versionCode and installs an APK over the app only when its code is higher: with
+// major*10000 + minor*100 + patch, a minor or patch above 99 would give a newer version a lower or equal code, and a code
+// above 2100000000 is none Android takes. So such a version is no build at all (clients/build.sh refuses it too).
+val versionParts = clientVersion.split(".").map { it.toIntOrNull() ?: -1 }
+require(versionParts.size == 3 && versionParts.all { it >= 0 } && versionParts[1] <= 99 && versionParts[2] <= 99 && versionParts[0] <= 209999) {
+    "The Android app of version $clientVersion cannot be ordered by Android, whose versionCode is major*10000 + minor*100 + patch: " +
+        "a minor and a patch of at most 99 and a major of at most 209999 keep every newer version installable over the app"
+}
+
 android {
     namespace = "io.github.ivenge.sleutel"
     compileSdk = 36
@@ -20,7 +29,7 @@ android {
         minSdk = 30 // Android 11: the accessibility service's takeScreenshot
         targetSdk = 36
         versionName = clientVersion
-        versionCode = clientVersion.split(".").map { it.toIntOrNull() ?: 0 }.let { (a, b, c) -> a * 10000 + b * 100 + c }.coerceAtLeast(1)
+        versionCode = versionParts.let { (a, b, c) -> a * 10000 + b * 100 + c }.coerceAtLeast(1)
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

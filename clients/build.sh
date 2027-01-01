@@ -4,7 +4,8 @@
 # cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time (SOURCE_DATE_EPOCH), no owners
 # and fixed modes (0755): a .tar.gz for Linux, a .zip with sleutel-client.exe for Windows, a .zip with Sleutel
 # client.app for macOS. The version is SLEUTEL_VERSION when it is set (a release: the tag's x.y.z), else clients/VERSION,
-# or the one in the code while that says none. A release binary that holds the test hook (the build tag
+# or the one in the code while that says none; a release is built only with the Go of desktop/.go-version and the
+# rcodesign and build-tools named below, so that every build of its tag makes the same bytes. A release binary that holds the test hook (the build tag
 # sleutel_testhooks) stops the build. With SLEUTEL_MANIFEST=1 it writes manifest.json of every file of the release
 # (sleutel-sign manifest), which only the owner signs, with the release key on their own computer (clients/README.md).
 #
@@ -13,6 +14,11 @@
 #   SLEUTEL_APK=1 ANDROID_HOME=<the Android SDK> clients/build.sh   the APK too
 #   SLEUTEL_VERSION=0.5.0 SLEUTEL_APK=1 SLEUTEL_MANIFEST=1 clients/build.sh   a release, as clients/ci/client-release.yml builds it
 set -eu
+# The tools a release is built with, each named once, so that the owner's build of a tag and the workflow's make the
+# same bytes (clients/README.md, Making a release): rcodesign signs the Mac bundle ad hoc, build-tools align the APK.
+# The Go version is in desktop/.go-version, which the workflow's setup-go reads too.
+RCODESIGN_VERSION=0.29.0
+ANDROID_BUILD_TOOLS=36.1.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$HERE/dist}
 GO=${GO:-go}
@@ -28,6 +34,19 @@ if [ -n "${SLEUTEL_VERSION+set}" ]; then
     exit 1
   fi
   VERSION=$SLEUTEL_VERSION
+  # A release is the same bytes on every computer only when it is built with the same tools: the Go version is in every
+  # program it builds, and the rcodesign version makes the Mac bundle's signature. So a release stops before it builds
+  # anything with another Go or without that rcodesign, and says which it needs.
+  want=go$(tr -d '[:space:]' < "$HERE/desktop/.go-version")
+  have=$("$GO" env GOVERSION 2>/dev/null || echo "no Go")
+  if [ "$have" != "$want" ]; then
+    echo "A release is built with $want (clients/desktop/.go-version), so that every build of its tag makes the same bytes; this Go is $have" >&2
+    exit 1
+  fi
+  if ! rcodesign --version 2>/dev/null | grep -qwF "$RCODESIGN_VERSION"; then
+    echo "A release's Mac bundle is signed ad hoc with rcodesign $RCODESIGN_VERSION, so that every build of its tag makes the same bytes: cargo install --locked --version $RCODESIGN_VERSION apple-codesign" >&2
+    exit 1
+  fi
 else
   VERSION=$(head -n 1 "$HERE/VERSION" 2>/dev/null | tr -d '[:space:]')
   case "$VERSION" in
@@ -35,6 +54,17 @@ else
   esac
 fi
 EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$HERE" log -1 --format=%ct 2>/dev/null || echo 0)}
+# Android orders the versions of an app by its versionCode, major*10000 + minor*100 + patch (android/app/build.gradle.kts),
+# and installs an APK over the app only when its code is higher: a minor or patch above 99 would give a newer version a
+# lower or equal code, and a code above 2100000000 is none Android takes. Such an APK is refused before anything is built.
+if [ "${SLEUTEL_APK:-}" = 1 ]; then
+  major=${VERSION%%.*} rest=${VERSION#*.}
+  minor=${rest%%.*} patch=${rest#*.}
+  if [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ] || [ "$major" -gt 209999 ]; then
+    echo "The Android app of version $VERSION cannot be ordered by Android, whose versionCode is major*10000 + minor*100 + patch: a minor and a patch of at most 99 and a major of at most 209999 keep every newer version installable over the app" >&2
+    exit 1
+  fi
+fi
 
 # The lists the client is built with must be the shared ones.
 for f in risk.json runs-anything.json redact.json terminals.json files-deny.json; do
@@ -125,7 +155,15 @@ if [ "${SLEUTEL_APK:-}" = 1 ]; then
     echo "SLEUTEL_APK=1 asks for the Android APK, but ANDROID_HOME names no Android SDK (clients/README.md, Android: building)" >&2
     exit 1
   fi
-  BT=$(ls -d "$SDK"/build-tools/* | LC_ALL=C sort -V | tail -n 1)
+  # The build-tools named above align and sign the APK; a release needs them, another build takes the newest there is.
+  BT=$SDK/build-tools/$ANDROID_BUILD_TOOLS
+  if [ ! -x "$BT/zipalign" ]; then
+    if [ -n "${SLEUTEL_VERSION+set}" ]; then
+      echo "A release's APK is aligned and signed with the Android SDK's build-tools $ANDROID_BUILD_TOOLS: sdkmanager --install \"build-tools;$ANDROID_BUILD_TOOLS\"" >&2
+      exit 1
+    fi
+    BT=$(ls -d "$SDK"/build-tools/* | LC_ALL=C sort -V | tail -n 1)
+  fi
   # The app is the version of the desktop programs (app/build.gradle.kts reads SLEUTEL_VERSION first).
   (cd "$HERE/android" && SOURCE_DATE_EPOCH=$EPOCH SLEUTEL_VERSION=$VERSION ./gradlew --quiet --console=plain --max-workers="${GRADLE_WORKERS:-2}" clean :app:assembleRelease)
   apk="$OUT/sleutel-client-android.apk"
