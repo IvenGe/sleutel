@@ -195,7 +195,9 @@ test('a program that takes longer than it may is left; the answer says so, with 
   const got = await r.exec('sbx-1', WHAT, { timeoutMs: 400 });
   assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['started\n', true, null]);
   const silent = await pretend(t, { answers: { ...made('e8'), 'GET /exec/e8/json': [500, {}] }, programs: { e8: { never: true } } });
-  assert.deepEqual(await silent.exec('sbx-1', WHAT, { timeoutMs: 50 }), { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), cut: false, late: true, exit: undefined }, 'when its exit code cannot be asked either, there is none');
+  // Since IMPROVE3 making the program waits for Docker no longer than the program may take, so the limit leaves the
+  // pretend Docker the time it needs to answer on a busy machine.
+  assert.deepEqual(await silent.exec('sbx-1', WHAT, { timeoutMs: 300 }), { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), cut: false, late: true, exit: undefined }, 'when its exit code cannot be asked either, there is none');
 });
 
 // A file on its way to the one who asked goes through the runner piece by piece, so it never needs its size in memory.
