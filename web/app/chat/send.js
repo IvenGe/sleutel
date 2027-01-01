@@ -74,37 +74,48 @@ function sendAnyway(what) {
 // May this text go out as a message? True at once when it holds no saved password or key; else after the question.
 // The message box (submit) and the box that edits a sent question (ui/versions.js) both ask it.
 export async function mayGoOut(text) { const what = holdsSecret(text); return !what || await sendAnyway(what); }
-export async function submit() {
+// A message of its own for submit: { text, files }, files being blocks (features/python.js sends the result of a run so).
+// The click of Send hands submit its event, which is none.
+const givenOf = g => !!g && typeof g === 'object' && !(typeof Event !== 'undefined' && g instanceof Event) && (typeof g.text === 'string' || Array.isArray(g.files)) ? g : null;
+// Sends what the message box holds, or, given { text, files }, that text and those blocks instead: the box, its draft
+// (ui/drafts.js) and the files waiting in it (app.pendingFiles) then stay as they are, and after a question only a reply
+// that started meanwhile stops it. The rest is as for the box: the checks of the service and the model, the questions
+// about a saved password or key and about the budget, a new chat when none is open, the files kept on the server, then
+// the work plan or the reply.
+export async function submit(given) {
   if (app.streaming) { app.streaming.controller.abort(); return; }
-  const input = $('input'), text = input.value.trim();
-  if (!text && !app.pendingFiles.length) return;
+  const own = givenOf(given), input = $('input'), text = own ? String(own.text || '').trim() : input.value.trim();
+  const files = own ? (Array.isArray(own.files) ? own.files : []).filter(b => b && typeof b === 'object') : null;
+  if (!text && !(own ? files.length : app.pendingFiles.length)) return;
   if (!ready(S.provider)) { openKeyFor(S.provider); return; }
   if (!S.model) { toast(noModelText(S.provider)); return; }
+  // Whether what is to go changed while a question waited: a reply started meanwhile, or (for the box) its text changed.
+  const moved = () => !!app.streaming || (!own && input.value.trim() !== text);
   // The question waits for an answer: the message is sent as it stands then, unless a reply started meanwhile.
   if (holdsSecret(text)) {
-    if (!await mayGoOut(text)) { input.focus(); return; }
-    if (app.streaming || input.value.trim() !== text) return;
+    if (!await mayGoOut(text)) { if (!own) input.focus(); return; }
+    if (moved()) return;
   }
   // Over the monthly budget (Settings › Usage & costs), Send asks first, at most once a day; a model on this computer
   // costs nothing and is not asked about. Cancel leaves the message in the box; after the answer it goes as after the
   // question above. Retry, Continue and the steps of a work plan do not ask.
   if (!PROVIDERS[S.provider].onDevice && overBudget()) {
-    if (!await askBudget()) { input.focus(); return; }
-    if (app.streaming || input.value.trim() !== text) return;
+    if (!await askBudget()) { if (!own) input.focus(); return; }
+    if (moved()) return;
   }
   let chat = current();
-  if (!chat) { chat = { id: uid(), title: (text || app.pendingFiles[0].name).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; if (app.draftComputers) Object.assign(chat, app.draftComputers); app.draftComputers = null; app.chats.push(chat); app.currentId = chat.id; }
-  const content = app.pendingFiles.map(f => f.block);
+  if (!chat) { chat = { id: uid(), title: (text || (own ? files[0].fileName || 'New chat' : app.pendingFiles[0].name)).slice(0, 48), pinned: false, createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; if (app.privateNext) { chat.private = true; app.privateNext = false; } const pid = app.draftProject || app.filterProject; if (pid && projectById(pid)) chat.projectId = pid; app.draftProject = null; if (app.draftComputers) Object.assign(chat, app.draftComputers); app.draftComputers = null; app.chats.push(chat); app.currentId = chat.id; }
+  const content = own ? files.slice() : app.pendingFiles.map(f => f.block);
   if (text) content.push({ type: 'text', text });
   // A message that was dictated says where the sound went (features/voice.js: 'browser' or 'openai'), for the step of
   // the privacy mask.
-  const said = text && input.dataset.dictated; delete input.dataset.dictated;
+  const said = !own && text && input.dataset.dictated; if (!own) delete input.dataset.dictated;
   chat.messages.push({ role: 'user', content, ...(said ? { dictated: said } : {}) });
   saveChats();
   // Now that the chat has its id, its large files go to the Sleutel server (not those of a private chat). Each stays in
   // the message as it is until the server has it; then the chat keeps a reference in its place (core/stored.js).
   keepOnServer(chat, content);
-  input.value = ''; autosize(); app.pendingFiles = [];
+  if (!own) { input.value = ''; autosize(); app.pendingFiles = []; }
   if (S.planMode && !chat.private) await makePlan(chat); else await runAssistant(chat);
 }
 // Continue (continueReply below) asks the model to go on with a reply that was cut off, in a question of its own: the reply

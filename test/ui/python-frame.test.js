@@ -11,7 +11,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path');
-const { stack, open, done, fromCdn, CDN } = require('./lib');
+const { stack, open, done, sleep, fromCdn, CDN } = require('./lib');
 const { fakePyodide, PYODIDE, PNG } = require('./fake-pyodide');
 
 let app, ui, page, py;
@@ -366,4 +366,68 @@ test('real Pyodide prints 42', async t => {
 
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors, []);
+});
+
+// Send the result to Sleutel and Ask Sleutel to fix it send the result alone (chat/send.js submit with a message of its
+// own): what the person typed and attached in the message box of that chat stays there, and in its draft.
+const DRAFT = 'My half-written question about next year.';
+const streamed = () => app.model.requests.filter(r => r.body && r.body.stream);
+// The last question of the last request for a reply, as it went to the model.
+const lastAsk = () => { const reqs = streamed(), r = reqs[reqs.length - 1]; return JSON.stringify(r.body.messages.filter(m => m.role === 'user').pop().content); };
+// The blocks of the last question of a chat: a file by its name, a text as 'text: ' and how it starts.
+const asked = id => ui.sl(id => window.__sl.chats.find(c => c.id === id).messages.filter(m => m.role === 'user').pop().content.map(b => b.fileName || b.type + ': ' + (b.text || '').split('.')[0]), id);
+const boxNow = () => page.evaluate(() => ({ input: document.getElementById('input').value, pending: window.__sl.app.pendingFiles.map(f => f.name), chips: document.querySelectorAll('#chips .chip').length }));
+const KEPT = { input: DRAFT, pending: ['notes.txt'], chips: 1 };
+async function typeAndAttach() {
+  await page.fill('#input', DRAFT);
+  await page.setInputFiles('#file', [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('private notes about the budget\n') }]);
+  await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 1 && window.__sl.app.pendingFiles.length === 1);
+}
+async function sendFrom(i, label) {
+  const n = streamed().length;
+  await page.locator('#thread .run-out').nth(i).locator('.run-row button', { hasText: label }).click();
+  await ui.reply();
+  assert.equal(streamed().length, n + 1, 'one request for a reply');
+  const sent = lastAsk();
+  assert.ok(!sent.includes('notes.txt') && !sent.includes('private notes'), 'the file in the message box did not go: ' + sent.slice(0, 300));
+  assert.ok(!sent.includes('half-written'), 'nor the words in the message box');
+  return sent;
+}
+
+test('Send the result to Sleutel sends the result alone: the words and the file in the message box stay there, also after a reload', async () => {
+  const id = await put(ui, 'print("forty-two")');
+  await run(0); await result(0);
+  await typeAndAttach();
+  const sent = await sendFrom(0, 'Send the result to Sleutel');
+  assert.match(sent, /I ran the code\. Here is the result; explain what it means\./); assert.match(sent, /forty-two/);
+  assert.deepEqual(await asked(id), ['text: I ran the code'], 'the question in the chat is the result alone');
+  assert.deepEqual(await boxNow(), KEPT, 'the message box still holds what was typed and attached');
+  await sleep(700);                                  // the draft is written 400 ms after the last change (ui/drafts.js)
+  await ui.reload(); await ui.sl(id => window.__sl.openChat(id), id);
+  await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 1, null, { timeout: 10000 });
+  assert.deepEqual(await boxNow(), KEPT, 'and so after a reload');
+  await ui.sl(() => { document.getElementById('input').value = ''; window.__sl.app.pendingFiles.length = 0; window.__sl.renderAll(); });
+});
+
+test('a run that made a chart sends the chart with the result, and the files of the message box stay', async () => {
+  const id = await put(ui, 'import matplotlib.pyplot as plt\nprint("a chart")\n#png');
+  await run(0); await result(0);
+  await typeAndAttach();
+  const sent = await sendFrom(0, 'Send the result to Sleutel');
+  assert.match(sent, /"type":"image"/, 'the chart went with it'); assert.match(sent, /a chart/);
+  assert.deepEqual(await asked(id), ['chart-1.png', 'text: I ran the code']);
+  assert.deepEqual(await boxNow(), KEPT);
+  await ui.sl(() => { document.getElementById('input').value = ''; window.__sl.app.pendingFiles.length = 0; window.__sl.renderAll(); });
+});
+
+test('Ask Sleutel to fix it under an error sends the error alone, and the message box keeps what it held', async () => {
+  const id = await put(ui, 'print("half")\n#error ZeroDivisionError: division by zero');
+  await run(0);
+  assert.match((await result(0)).meta, /^Stopped with an error in your browser/);
+  await typeAndAttach();
+  const sent = await sendFrom(0, 'Ask Sleutel to fix it');
+  assert.match(sent, /The code stopped with an error\. Fix it and give the complete corrected code\./); assert.match(sent, /ZeroDivisionError/);
+  assert.deepEqual(await asked(id), ['text: The code stopped with an error']);
+  assert.deepEqual(await boxNow(), KEPT);
+  await ui.sl(() => { document.getElementById('input').value = ''; window.__sl.app.pendingFiles.length = 0; window.__sl.renderAll(); });
 });

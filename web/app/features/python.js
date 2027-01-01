@@ -1,6 +1,6 @@
 // Running Python in the browser (Pyodide).
 import { I } from '../core/icons.js';
-import { $, el } from '../core/dom.js';
+import { el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { answerOf, current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
@@ -8,7 +8,6 @@ import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
 import { submit } from '../chat/send.js';
 import { openChat } from '../ui/navigation.js';
-import { autosize } from '../ui/composer.js';
 import { parseInfo } from '../ui/block-names.js';
 import { keptBytes } from '../ui/attachments.js';
 import { fileBody, isStored, storedSig } from '../core/stored-rules.js';
@@ -272,14 +271,16 @@ function paintBox({ chat, m, box }, key, code, r = m.runs && m.runs[key]) {
   row.appendChild(pbtn(r.err ? 'Ask Sleutel to fix it' : 'Send the result to Sleutel', () => sendRun(chat, r), 'code-copy'));
   box.appendChild(row);
 }
+// The result of a run goes as a message of its own (chat/send.js submit with { text, files }), with up to three of its
+// charts: what the person typed and attached in the message box stays there, for the message they were writing.
 function sendRun(chat, r) {
   if (app.streaming) { toast('Wait until the reply is finished'); return; }
   if (current() !== chat) openChat(chat.id);
   const text = (r.err ? 'The code stopped with an error. Fix it and give the complete corrected code.' : 'I ran the code. Here is the result; explain what it means.')
     + (r.out && r.out.trim() ? `\n\nOutput:\n\`\`\`\n${r.out.trim().slice(-6000)}\n\`\`\`` : '') + (r.err ? `\n\nError:\n\`\`\`\n${r.err.slice(-4000)}\n\`\`\`` : '')
     + ((r.files || []).length ? `\n\nFiles made: ${r.files.map(f => f.name).join(', ')}` : '');
-  (r.imgs || []).slice(0, 3).forEach((src, k) => app.pendingFiles.push({ name: `chart-${k + 1}.png`, preview: src, block: { type: 'image', fileName: `chart-${k + 1}.png`, source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] } } }));
-  $('input').value = text; autosize(); submit();
+  const files = (r.imgs || []).slice(0, 3).map((src, k) => ({ type: 'image', fileName: `chart-${k + 1}.png`, source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] } }));
+  submit({ text, files });
 }
 async function runPython(chat, m, key, code) {
   const id = chat.id + ':' + key; if (RUNS.has(id)) return;
