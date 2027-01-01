@@ -25,7 +25,17 @@ function classpath() {
   assert.equal(r.status, 0, `the core did not build:\n${r.stdout}\n${r.stderr}`);
   const line = r.stdout.split('\n').find(l => l.startsWith('CLASSPATH='));
   assert.ok(line, r.stdout);
-  return (cp = line.slice('CLASSPATH='.length).trim());
+  // The classes in the project's build folder are copied out first: build.sh (android-release.test.js, run beside this
+  // file) starts with a clean that would delete them while the phone program still loads them.
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-android-cp-'));
+  process.on('exit', () => fs.rmSync(copy, { recursive: true, force: true }));
+  cp = line.slice('CLASSPATH='.length).trim().split(path.delimiter).map((p, i) => {
+    if (!p.startsWith(ANDROID) || !fs.existsSync(p)) return p;
+    const to = path.join(copy, String(i));
+    fs.cpSync(p, to, { recursive: true });
+    return to;
+  }).join(path.delimiter);
+  return cp;
 }
 // The job's end as the page waits for it; a phone that never answers fails the test in a minute, with what it said.
 async function done(app, asked, errs) {
