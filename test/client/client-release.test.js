@@ -183,6 +183,19 @@ test('the workflow builds with the Go of clients/desktop/.go-version, and the rc
   assert.match(fs.readFileSync(path.join(CLIENTS, 'desktop', '.go-version'), 'utf8'), /^\d+\.\d+\.\d+\n$/);
 });
 
+// The Windows and Mac tests run on the Go a release is built with, so what they pass is what the release holds.
+test('every workflow under clients/ci sets up the Go of clients/desktop/.go-version', () => {
+  const files = fs.readdirSync(path.join(CLIENTS, 'ci')).filter(f => f.endsWith('.yml')).sort();
+  assert.ok(files.includes('windows-tests.yml') && files.includes('macos-tests.yml') && files.includes('client-release.yml'), files.join(' '));
+  for (const f of files) {
+    const c = code(read(path.join(CLIENTS, 'ci', f)));
+    const setups = c.match(/uses: actions\/setup-go@v\d+\n(?: {8}.*\n)+/g) || [];
+    assert.ok(setups.length >= 1, `${f} sets up Go`);
+    for (const s of setups) assert.match(s, /go-version-file: clients\/desktop\/\.go-version\n/, `${f}:\n${s}`);
+    assert.doesNotMatch(c, /go-version:/, `${f} writes no Go version of its own`);
+  }
+});
+
 // The shared lists every client is built with: the Go client's copies (internal/protocol), the ones build.sh compares
 // before it builds, the ones check-release.sh compares in an APK, and the Android core's resources are the same set.
 test('build.sh and check-release.sh check every shared list a client is built with, files-deny.json included', () => {
