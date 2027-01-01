@@ -340,3 +340,38 @@ test('on the disk a project file saved again, sealed and readable again reads on
   assert.equal(read.whole, 0, 'the old record is never read whole');
   assert.ok(read.bytes <= 3 * 16384, `${read.bytes} bytes of the old records were read: their heads only`);
 });
+
+// A listing of the kb folder that the disk refuses for a moment (EIO) is never taken for an empty folder: a save would
+// pass the quota on an empty list, so PUT /kb answers 500 (the router's answer to a route that throws) and writes
+// nothing, and GET /kb answers 500, which the page takes as 'the server cannot say' (features/kb.js maybeSealed). A
+// folder that is not there is still empty. refusing(files, code) makes every listing of /users/ann/kb fail with code:
+// files.names gives [] for it, as files.js names does for any failure, and files.namesStrict throws it.
+const KB_DIR = '/users/ann/kb';
+function refusing(files, code) {
+  const names = files.names, strict = files.namesStrict;
+  files.names = dir => (dir === KB_DIR ? [] : names(dir));
+  files.namesStrict = dir => { if (dir === KB_DIR) { if (code === 'ENOENT') return []; throw Object.assign(new Error(`${code}: refused, scandir '${dir}'`), { code }); } return strict(dir); };
+  return () => Object.assign(files, { names, namesStrict: strict });
+}
+test('a listing of the project files that the disk refuses makes PUT /kb and GET /kb fail (500) and write nothing, never pass the quota', async () => {
+  const { files, kb, account } = roomy({ quota: 3 * MB });
+  const put = (id, data) => call(kb, 'PUT', '/kb/' + id, { account, body: { data } });
+  const mb = n => ({ text: 'y'.repeat(n * MB - 100) });
+  assert.equal((await put('doc-1', mb(1))).status, 200);
+  assert.equal((await put('doc-2', mb(1))).status, 200);
+  const back = refusing(files, 'EIO');
+  await assert.rejects(put('doc-3', mb(2)), /EIO/, 'not 200: the two other files would be counted as none');
+  assert.equal(files.disk.has(KB_DIR + '/doc-3.json'), false, 'nothing is written');
+  await assert.rejects(call(kb, 'GET', '/kb', { account }), /EIO/, 'not an empty list');
+  back();
+  assert.deepEqual([(await put('doc-3', mb(2))).status], [507], 'once the disk lists again, the quota counts');
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body.docs.map(d => d.id).sort(), ['doc-1', 'doc-2']);
+});
+
+test('a kb folder that is not there (ENOENT) is still empty: the first file is saved, and the list is empty', async () => {
+  const { files, kb, account } = roomy();
+  const back = refusing(files, 'ENOENT');
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body.docs, []);
+  assert.equal((await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: 'x' } })).status, 200);
+  back();
+});

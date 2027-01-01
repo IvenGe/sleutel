@@ -45,7 +45,9 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
     }
     const full = why => ({ full: why, from });
     if (free && free(a.dir) - (again ? Math.max(0, bytes - old) : bytes) < (again ? Math.min(SYNC_FLOOR, minFree) : minFree)) return full('disk');
-    const dir = path.join(a.dir, 'kb'), others = files.names(dir).filter(f => f.endsWith('.json') && f !== id + '.json');
+    // A listing the disk refuses throws (files.namesStrict): the save fails (500) and writes nothing, never passing the
+    // quota on a list taken for empty. A folder that is not there is empty.
+    const dir = path.join(a.dir, 'kb'), others = files.namesStrict(dir).filter(f => f.endsWith('.json') && f !== id + '.json');
     if (others.length + 1 > MAX_DOCS) return full('quota');
     const most = again ? quota * 1.5 : quota;
     let used = bytes;
@@ -54,9 +56,10 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
     return full(null);
   }
   const routes = [
+    // A listing the disk refuses throws (500), never an empty list.
     ['GET', '/kb', ({ account: a, reply }) => {
       const dir = path.join(a.dir, 'kb'), out = [];
-      for (const f of files.names(dir)) if (f.endsWith('.json')) { const r = files.readJson(path.join(dir, f), null); if (r) out.push({ id: f.slice(0, -5), rev: r.rev, size: r.size || 0 }); }
+      for (const f of files.namesStrict(dir)) if (f.endsWith('.json')) { const r = files.readJson(path.join(dir, f), null); if (r) out.push({ id: f.slice(0, -5), rev: r.rev, size: r.size || 0 }); }
       return reply(200, { docs: out });
     }],
     ['GET', ONE, ({ account: a, match, reply }) => { const r = files.readJson(fileOf(a, match[1]), null); return r ? reply(200, r) : reply(404, { error: 'Not found' }); }],
