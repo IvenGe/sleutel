@@ -125,17 +125,8 @@ func TargetOf(goos, exe string) (Target, bool) {
 const updatePrefix = ".sleutel-client-update-"
 
 // Writable says whether the client can write the folder Update puts the new version in: a client a package manager
-// installed (for example into /usr/bin) cannot, and offers no Update.
-func Writable(dir string) bool {
-	f, err := os.CreateTemp(dir, updatePrefix+"probe-*")
-	if err != nil {
-		return false
-	}
-	name := f.Name()
-	f.Close()
-	os.Remove(name)
-	return true
-}
+// installed (for example into /usr/bin) cannot, and offers no Update. It writes nothing there (writable_*.go).
+func Writable(dir string) bool { return writable(dir) }
 
 // An Installer updates the client that runs as Current on OS and Arch, at Target.
 type Installer struct {
