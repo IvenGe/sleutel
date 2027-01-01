@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's manifest. The services, screens and permissions of DESIGN device-control §6.5 come with the Android layer;
+     until then the app holds the core and asks for nothing. Backups are off: the terms and the key stay on this phone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:label="Sleutel client"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:supportsRtl="true" />
+</manifest>

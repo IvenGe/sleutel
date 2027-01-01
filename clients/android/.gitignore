@@ -1,0 +1,15 @@
+# What a build makes, and what is this computer's own: never in the repository.
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+# A key made for a test or a build is thrown away after it; the owner's release key is never here.
+*.jks
+*.keystore
+*.p12
+*.pk8
+*.pem
+keystore.properties
