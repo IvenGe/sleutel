@@ -117,10 +117,10 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 // screenshot shows all of them, in pixels, and a stream's size is in the desktop's logical pixels.
 func TestAPixelOfTheScreenshotIsAPointOfAStreamsLogicalSize(t *testing.T) {
 	one := []Stream{{ID: 51, W: 1920, H: 1080}}
-	at125 := []Stream{{ID: 51, W: 2048, H: 1152}}                                             // 2560×1440 at 125 %
-	at150 := []Stream{{ID: 51, W: 1920, H: 1080}}                                             // 2880×1620 at 150 %
-	two := []Stream{{ID: 51, W: 1920, H: 1080}, {ID: 52, X: 1920, Y: 0, W: 2048, H: 1152}}    // a 1080p screen and a 1440p one at 125 %
-	left := []Stream{{ID: 61, X: -1280, Y: 200, W: 1280, H: 800}, {ID: 62, W: 1920, H: 1080}} // a screen left of the main one, lower
+	at125 := []Stream{{ID: 51, W: 2048, H: 1152}}                                                  // 2560×1440 at 125 %
+	at150 := []Stream{{ID: 51, W: 1920, H: 1080}}                                                  // 2880×1620 at 150 %
+	two := []Stream{{ID: 51, W: 1920, H: 1080}, {ID: 52, X: 1920, Y: 0, W: 2048, H: 1152}}         // a 1080p screen and a 1440p one at 125 %
+	left := []Stream{{ID: 61, X: 0, Y: 200, W: 1280, H: 800}, {ID: 62, X: 1280, W: 1920, H: 1080}} // a screen left of the main one, lower
 	stacked := []Stream{{ID: 71, W: 1920, H: 1080}, {ID: 72, Y: 1080, W: 1920, H: 1080}}
 	type want struct {
 		id   uint32
@@ -173,6 +173,40 @@ func TestAPixelOfTheScreenshotIsAPointOfAStreamsLogicalSize(t *testing.T) {
 		got, err := PlaceOf(c.pic, c.streams, c.p)
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %+v %v, want an error that says %q", c.name, got, err, c.says)
+		}
+	}
+}
+
+// The person can share only some of the screens in the desktop's dialog (SelectSources lets them choose several): then
+// the screenshot shows screens the streams do not, and a pixel of one of those is no place on a shared one. The streams
+// must start where the desktop's layout does (0, 0), and be as many as the screens the desktop has, where the client can
+// count them (the XWayland server's monitors); else the click is refused with the words that say to choose every screen.
+func TestAPixelOfAScreenThatWasNotSharedIsNoPlace(t *testing.T) {
+	pic := image.Rect(0, 0, 3840, 2160) // four 1920×1080 screens in a 2×2 grid at 100 %
+	grid := []Stream{{ID: 1, W: 1920, H: 1080}, {ID: 2, X: 1920, W: 1920, H: 1080}, {ID: 3, Y: 1080, W: 1920, H: 1080}, {ID: 4, X: 1920, Y: 1080, W: 1920, H: 1080}}
+	for _, c := range []struct {
+		name    string
+		streams []Stream
+		screens int
+		p       image.Point
+	}{
+		{"only the top left one shared", grid[:1], 4, image.Pt(3000, 1500)},
+		{"only the top left one shared, a pixel on it", grid[:1], 4, image.Pt(100, 100)},
+		{"only the bottom right one shared", grid[3:], 0, image.Pt(3000, 1500)},
+		{"three of the four shared", grid[:3], 4, image.Pt(100, 100)},
+	} {
+		if got, err := PlaceOn(pic, c.streams, c.p, c.screens); err == nil || !strings.Contains(err.Error(), "choose every screen") {
+			t.Errorf("%s: %+v %v", c.name, got, err)
+		}
+	}
+	for _, c := range []struct {
+		p    image.Point
+		id   uint32
+		x, y float64
+	}{{image.Pt(3000, 1500), 4, 1080.5, 420.5}, {image.Pt(100, 1700), 3, 100.5, 620.5}, {image.Pt(3000, 100), 2, 1080.5, 100.5}} {
+		got, err := PlaceOn(pic, grid, c.p, 4)
+		if err != nil || got.Stream != c.id || !near(got.X, c.x) || !near(got.Y, c.y) {
+			t.Errorf("every screen shared, %v: %+v %v", c.p, got, err)
 		}
 	}
 }

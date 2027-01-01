@@ -96,12 +96,23 @@ type Place struct {
 // logical size at 125 % rounds each way by a pixel at most.
 const shapeSlack = 0.01
 
-// PlaceOf is the stream and the point of its logical size that a pixel p of the desktop's screenshot shows (pic the
-// screenshot's size). The screenshot shows every screen, in pixels; the streams cover the same screens in logical
-// pixels, so the scale is the screenshot's size over the size the streams cover together, the same across and down,
-// also at 125 % or 150 %. The pixel's middle is the point. A point between screens of other sizes, a desktop that
-// shares only some of its screens, or none, and a pixel outside the screenshot are no place.
+// PlaceOf is PlaceOn where the client cannot count the desktop's screens.
 func PlaceOf(pic image.Rectangle, streams []Stream, p image.Point) (Place, error) {
+	return PlaceOn(pic, streams, p, 0)
+}
+
+// errSomeScreens: the desktop shares fewer screens with the session than its screenshot shows.
+var errSomeScreens = errors.New("your desktop shares other screens with Sleutel than its screenshot shows; choose every screen in its dialog")
+
+// PlaceOn is the stream and the point of its logical size that a pixel p of the desktop's screenshot shows (pic the
+// screenshot's size), on a desktop of screens screens (0 where the client cannot count them). The screenshot shows
+// every screen, in pixels; the streams cover the same screens in logical pixels, so the scale is the screenshot's size
+// over the size the streams cover together, the same across and down, also at 125 % or 150 %. The pixel's middle is
+// the point. The person may share only some screens in the desktop's dialog: the streams must then still start where
+// the desktop's layout does (0, 0, as GNOME and KDE lay screens out), be as many as the screens, and have the
+// screenshot's shape; else the screenshot shows screens no stream does, and its pixels are no place. A point between
+// screens of other sizes, no screen shared, and a pixel outside the screenshot are no place either.
+func PlaceOn(pic image.Rectangle, streams []Stream, p image.Point, screens int) (Place, error) {
 	if pic.Empty() {
 		return Place{}, errors.New("Sleutel has no screenshot of this screen yet, so it cannot tell where that is; take one first")
 	}
@@ -109,10 +120,12 @@ func PlaceOf(pic image.Rectangle, streams []Stream, p image.Point) (Place, error
 		return Place{}, fmt.Errorf("%d, %d is outside the screen (%d×%d)", p.X, p.Y, pic.Dx(), pic.Dy())
 	}
 	var all image.Rectangle
+	shared := 0
 	for _, s := range streams {
 		if s.W <= 0 || s.H <= 0 {
 			continue
 		}
+		shared++
 		r := image.Rect(int(s.X), int(s.Y), int(s.X)+int(s.W), int(s.Y)+int(s.H))
 		if all.Empty() {
 			all = r
@@ -123,9 +136,12 @@ func PlaceOf(pic image.Rectangle, streams []Stream, p image.Point) (Place, error
 	if all.Empty() {
 		return Place{}, errors.New("your desktop shared no screen with Sleutel, so it cannot tell where to point")
 	}
+	if all.Min != (image.Point{}) || (screens > 0 && shared != screens) {
+		return Place{}, errSomeScreens
+	}
 	sx, sy := float64(pic.Dx())/float64(all.Dx()), float64(pic.Dy())/float64(all.Dy())
 	if d := sx/sy - 1; d > shapeSlack || d < -shapeSlack {
-		return Place{}, errors.New("your desktop shares other screens with Sleutel than its screenshot shows; choose every screen in its dialog")
+		return Place{}, errSomeScreens
 	}
 	lx := float64(all.Min.X) + (float64(p.X-pic.Min.X)+0.5)/sx
 	ly := float64(all.Min.Y) + (float64(p.Y-pic.Min.Y)+0.5)/sy
@@ -223,6 +239,12 @@ type Wayland struct {
 	// Busy says whether a window of the client's own is open now (ui.Showing of the desk's asker): it is asked before
 	// each thing sent, and while it says yes nothing is (ErrOwnWindow). What Sleutel holds is still let go of.
 	Busy func() bool
+	// Screens counts the desktop's screens (the XWayland server's monitors), read as a session begins; nil or an error
+	// where the client cannot count them. A session that shares fewer takes no move (PlaceOn).
+	Screens func() (int, error)
+	// Desk reads the keyboard the desktop types with now (its XWayland server's map, layout and Caps Lock), at each type
+	// step; nil or an error where the client cannot read it (TypeSyms).
+	Desk func() (XDesk, error)
 
 	mu      sync.Mutex
 	s       Remote
@@ -231,6 +253,7 @@ type Wayland struct {
 	buttons []int32
 	at      image.Point
 	known   bool // at is where Sleutel put the pointer in this session (the desktop tells nobody where it is)
+	screens int  // the desktop's screens when the session began; 0 where they could not be counted
 	person  chan struct{}
 }
 
@@ -265,8 +288,14 @@ func (w *Wayland) Begin(ctx context.Context) error {
 		}
 		return beginError(err, timeout)
 	}
+	screens := 0
+	if w.Screens != nil {
+		if n, err := w.Screens(); err == nil {
+			screens = n
+		}
+	}
 	w.mu.Lock()
-	w.s, w.ending, w.known = s, false, false
+	w.s, w.ending, w.known, w.screens = s, false, false, screens
 	w.keys, w.buttons = nil, nil
 	w.mu.Unlock()
 	go func() {
@@ -360,7 +389,10 @@ func (w *Wayland) move(s Remote, p image.Point) error {
 	if w.Picture != nil {
 		pic = w.Picture()
 	}
-	pl, err := PlaceOf(pic, s.Streams(), p)
+	w.mu.Lock()
+	screens := w.screens
+	w.mu.Unlock()
+	pl, err := PlaceOn(pic, s.Streams(), p, screens)
 	if err != nil {
 		return err
 	}
@@ -532,10 +564,17 @@ func (w *Wayland) Scroll(dir string, amount int, mods []uint32) error {
 	return err
 }
 
-// Type types a text, a keysym down and up for each character. The desktop tells no app which window has the keyboard
-// (into is 0 here): the agent decides every key on Wayland as typed into a terminal.
+// Type types a text, a keysym down and up for each character, but only a text the desktop types as asked with the
+// keyboard it has now (TypeSyms): else nothing of it, and a NoKeys says why. The desktop tells no app which window has
+// the keyboard (into is 0 here): the agent decides every key on Wayland as typed into a terminal.
 func (w *Wayland) Type(ctx context.Context, text string, into uint32) error {
-	syms, err := WaylandSyms(text)
+	var desk *XDesk
+	if w.Desk != nil {
+		if d, err := w.Desk(); err == nil {
+			desk = &d
+		}
+	}
+	syms, err := TypeSyms(text, desk)
 	if err != nil {
 		return err
 	}

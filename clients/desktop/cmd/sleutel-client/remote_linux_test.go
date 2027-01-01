@@ -152,6 +152,14 @@ func TestABatchOnGNOMEWaylandOpensTheDesktopsSessionDoesItsStepsAndClosesIt(t *t
 	if r := srv.of(t, "j-shotshot0001"); r.Status != "done" || r.Image == nil || r.Image.W != 192 {
 		t.Fatalf("%+v", r)
 	}
+	// A layout with h, é and €, as XWayland would say it: the desktop types only what the layout the person is in has.
+	c.desk.hands.(*input.Wayland).Desk = func() (input.XDesk, error) {
+		syms := make([]uint32, 2*248)
+		copy(syms[(43-8)*2:], []uint32{'h', 'H'})
+		copy(syms[(19-8)*2:], []uint32{0xe9, 0xc9})
+		copy(syms[(26-8)*2:], []uint32{0x20ac, 0})
+		return input.XDesk{Map: input.Keymap{Min: 8, Per: 2, Syms: syms}}, nil
+	}
 	n := len(fake.Calls())
 	c.a.Jobs([]proto.Job{batchOf("j-batchbatch01",
 		map[string]any{"do": "left_click", "coordinate": []int{100, 50}},
@@ -464,6 +472,25 @@ func TestTheDesktopsDenyToAScreenshotIsRefusedWithTheWayToAllowItAgain(t *testin
 		r := srv.of(t, id)
 		if r.Status != "refused" || r.Reason != "refused-by-os" || r.Words != screen.DeniedShotWords || !strings.Contains(r.Words, "privacy settings") {
 			t.Errorf("%s: %+v", id, r)
+		}
+	}
+}
+
+// Without an X server to read the layout from, the desktop types plain letters, digits and signs only: a text with
+// other characters is typed not at all, before its first key, and the step says which.
+func TestWithoutXWaylandATextOfOtherCharactersIsTypedNotAtAll(t *testing.T) {
+	c, fake, srv := waylandCore(t, "GNOME")
+	c.a.Jobs([]proto.Job{jobOf("j-shotshot0001", proto.Act{Do: "screenshot"})})
+	srv.of(t, "j-shotshot0001")
+	n := len(fake.Calls())
+	c.a.Jobs([]proto.Job{batchOf("j-batchbatch01", map[string]any{"do": "type", "text": "rm -rf ~/büro"})})
+	r := srv.of(t, "j-batchbatch01")
+	if r.Status != "failed" || !strings.Contains(r.Words, "not ü") || !strings.Contains(r.Words, "Sleutel typed nothing") {
+		t.Fatalf("%+v", r)
+	}
+	for _, call := range since(fake, n) {
+		if strings.Contains(call.Method, "NotifyKeyboard") {
+			t.Errorf("a key went out: %v", call.Args)
 		}
 	}
 }

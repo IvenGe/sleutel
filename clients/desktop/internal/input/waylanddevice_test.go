@@ -238,6 +238,10 @@ func TestADragMovesWithTheLeftButtonDownAndAScrollIsOneStepANotch(t *testing.T) 
 func TestTypingIsAKeysymDownAndUpACharacterAndKeysArePressedTogetherInTurn(t *testing.T) {
 	r := newRemote()
 	d := newDevice(r)
+	// A layout with €, as the desktop types only what the layout the person is in has (layout_test.go).
+	d.Desk = func() (XDesk, error) {
+		return XDesk{Map: layout(0, map[int][]uint32{38: {'a', 'A', 'a', 'A'}, 26: {'e', 'E', 'e', 'E', 0x20ac, 0}, 36: {0xff0d, 0, 0xff0d, 0}})}, nil
+	}
 	d.Begin(context.Background())
 	defer d.End()
 	if err := d.Type(context.Background(), "a€\n", 0); err != nil {
@@ -396,4 +400,21 @@ func TestNothingIsSentWhileAWindowOfTheClientsOwnIsOpen(t *testing.T) {
 		t.Errorf("what was held is let go of, nothing more is pressed: %q", got)
 	}
 	d.End()
+}
+
+// The device counts the desktop's screens when the session begins (Screens, the XWayland server's monitors), and
+// sends no move onto a session that shares fewer.
+func TestTheDeviceSendsNoMoveWhenTheDesktopSharedFewerScreensThanItHas(t *testing.T) {
+	r := newRemote(Stream{ID: 7, W: 1920, H: 1080})
+	d := &Wayland{Start: func(context.Context, string) (Remote, string, error) { return r, "", nil }, Picture: func() image.Rectangle { return image.Rect(0, 0, 3840, 2160) },
+		Screens: func() (int, error) { return 4, nil }}
+	if err := d.Begin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Move(image.Pt(100, 100)); err == nil || !strings.Contains(err.Error(), "choose every screen") {
+		t.Errorf("%v", err)
+	}
+	if got := r.seen(); len(got) != 0 {
+		t.Errorf("sent %q", got)
+	}
 }

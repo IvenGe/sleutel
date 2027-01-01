@@ -78,6 +78,12 @@ func realDesk(interactive bool) *desk {
 		// session, the person's stop in its sharing mark, is the only take-over it tells of.
 		if w.hands != nil {
 			d.hands, d.takeover = w.hands, w.hands
+			// The desktop types only what the layout the person is in has, and counts its screens: its XWayland server
+			// says both. Without one, only plain letters, digits and signs are typed, and the screens are not counted.
+			if err == nil {
+				w.hands.Desk = input.ReadXDesk
+				w.hands.Screens = func() (int, error) { x, err := input.ReadXDesk(); return x.Screens, err }
+			}
 		}
 		d.noInput = w.noInput
 		// The stop key as a shortcut the desktop binds (its GlobalShortcuts portal); where it does not, the X key grab
