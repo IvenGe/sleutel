@@ -504,3 +504,50 @@ test('a chat the server finds too large says so without Try again, and a failure
   } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, refuse); }
   assert.equal((await links()).filter(x => x.title === 'Refused chat').length, 1, 'no second link');
 });
+
+// IMPROVE3 (errors-1): a list of links that cannot be had says so, with Try again, and never 'No shared chats': the person
+// has links that still work. A list known before in this page load stays under the line. Stop sharing that fails says
+// that sharing was not stopped and why.
+test('the list of shared links says when it could not be loaded, with Try again, and never that there are none', async () => {
+  await put(chat('c-kept', 'Kept link'));
+  await shareOf('c-kept', 'Kept link');
+  const note = () => page.evaluate(() => { const n = document.querySelector('#setShares .data-note[role=status]'); return n ? n.textContent : null; });
+  const heading = () => page.evaluate(() => document.activeElement && document.activeElement.id);
+  for (const [down, words] of [[r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }), 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+    [r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.']]) {
+    await page.route('**/api/shares', down);
+    await ui.reload();
+    await ui.sl(() => window.__sl.openSettingsTab('data'));
+    await seen('the line that the list could not be loaded', () => !!document.querySelector('#setShares .data-note[role=status]'));
+    assert.equal(await note(), 'Your shared links could not be loaded. ' + words);
+    assert.doesNotMatch(await page.locator('#setShares').innerText(), /No shared chats/);
+    const again = page.locator('#setShares button', { hasText: /^Try again$/ });
+    assert.match(await again.getAttribute('class'), /^btn btn-small\b/);
+    await page.unroute('**/api/shares', down);
+    await again.click();
+    await named('Kept link').waitFor();
+    assert.equal(await note(), null, 'the line goes once the list came');
+    await seen('the focus on the heading of Shared links', () => document.activeElement && document.activeElement.id === 'ss-setShares');
+    assert.equal(await heading(), 'ss-setShares');
+    // A list known before in this page load stays under the line when the next load fails.
+    await closeSettings();
+    await page.route('**/api/shares', down);
+    await ui.sl(() => window.__sl.openSettingsTab('data'));
+    await seen('the line again', () => !!document.querySelector('#setShares .data-note[role=status]'));
+    assert.equal(await note(), 'Your shared links could not be loaded. ' + words);
+    assert.equal(await named('Kept link').count(), 1, 'the row of the list known before stays');
+    await page.unroute('**/api/shares', down);
+    await closeSettings();
+  }
+  // Stop sharing that the server does not hear of says that sharing was not stopped.
+  await lineOf('Kept link');
+  const lost = r => (r.request().method() === 'DELETE' ? r.abort('connectionrefused') : r.fallback());
+  await page.route(/\/api\/share\/[A-Za-z0-9_-]+$/, lost);
+  try {
+    await named('Kept link').getByRole('button', { name: 'Stop sharing Kept link' }).click();
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(/^Sharing was not stopped\. The Sleutel server could not be reached\. Try again in a moment\.$/);
+    assert.equal(await named('Kept link').count(), 1, 'the link stays in the list');
+  } finally { await page.unroute(/\/api\/share\/[A-Za-z0-9_-]+$/, lost); await closeSettings(); }
+  assert.equal((await links()).filter(x => x.title === 'Kept link').length, 1, 'the link still works');
+});

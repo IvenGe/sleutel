@@ -22,8 +22,15 @@ function keep(list) { shares = list; emit('shares-changed', list); }
 // The chats deleted here. Their links went with them, also while the server has not heard of the delete yet (it hears
 // with the next push, which waits a moment).
 const deletedChats = new Set();
-// The server's list of links, also those made on another device. A list that cannot be had leaves the last one.
-export async function loadShares() { if (!SYNC.on()) return; try { keep(((await SYNC.api('GET', '/shares')).shares || []).filter(x => !deletedChats.has(x.chatId))); } catch {} }
+// The server's list of links, also those made on another device. Gives whether the server answered it. A list that
+// cannot be had leaves the last one, and Settings says so (loadFailed: the error of the last load, for its words; known:
+// a list came in this page load, so that 'No shared chats' is said only when the server said so).
+let loadFailed = null, known = false;
+export async function loadShares() {
+  if (!SYNC.on()) return false;
+  try { keep(((await SYNC.api('GET', '/shares')).shares || []).filter(x => !deletedChats.has(x.chatId))); loadFailed = null; known = true; return true; }
+  catch (e) { loadFailed = e; return false; }
+}
 setTimeout(loadShares, 4000);
 // A deleted chat takes its links along (the server takes them back), so the question of a delete says so.
 export const linksNote = id => { const n = sharesOf(id).length; return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : ''; };
@@ -128,7 +135,7 @@ const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
 export async function unshare(list) {
   for (const x of list) {
     // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
-    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('The server could not be reached.'); return false; } }
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('Sharing was not stopped. ' + serverWords(e)); return false; } }
     keep(shares.filter(y => y.id !== x.id));
   }
   toast('Sharing stopped. The link no longer works.');
@@ -185,10 +192,25 @@ export async function fillShares(box) {
   if (SYNC.on()) await loadShares();
   drawShares(box);
 }
+// A list that could not be had says so first, with what the Sleutel server did and a way to ask again, which puts the
+// focus back on the heading of the section once the box is filled anew; the rows of a list that came before in this page
+// load stay under it. 'No shared chats' is said only when the server answered an empty list.
+function failedLine(box) {
+  const p = el('p', 'data-note'), again = el('button', 'btn btn-small shares-again');
+  p.setAttribute('role', 'status'); p.textContent = 'Your shared links could not be loaded. ' + serverWords(loadFailed);
+  again.type = 'button'; again.textContent = 'Try again';
+  again.onclick = async () => {
+    await fillShares(box);
+    const h = document.getElementById('ss-setShares');
+    if (h) { if (!h.matches('button, input')) h.tabIndex = -1; h.focus(); }
+  };
+  box.append(p, again);
+}
 function drawShares(box) {
   box.textContent = '';
   sectionHead(box, { count: SYNC.on() && shares.length ? shares.length : null });
   if (!SYNC.on()) { box.appendChild(settingList({ id: 'setShares', empty: 'Sharing needs the Sleutel server: open Sleutel through its own web address.' })); return; }
+  if (loadFailed) failedLine(box);
   if (shares.length) { const p = el('p', 'data-note'); p.textContent = 'Anyone with one of these links can read that chat.'; box.appendChild(p); }
   // The buttons of a row say which chat they act on: after Stop sharing the focus lands on those of the next row. A link
   // to a chat can be brought up to date from its ⋯ (a link of no chat has nothing to bring it up to date with).
@@ -197,7 +219,7 @@ function drawShares(box) {
     { label: 'Stop sharing', ariaLabel: `Stop sharing ${x.title || 'Chat'}`, danger: true, run: () => stopFromList(x, box) },
   ], ...(x.chatId ? { menu: [{ label: 'Update link', ariaLabel: `Update link to ${x.title || 'Chat'}`, dialog: true, run: () => updateLink(x, box) }] } : {}) }));
   box.appendChild(settingList({ id: 'setShares', columns: ['Chat'], rows, search: 'Search shared links',
-    empty: 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' }));
+    empty: known && !loadFailed ? 'No shared chats. Share one from its menu in the sidebar (⋯ › Share link).' : '' }));
 }
 // After Stop sharing the row is gone, from the list this device keeps: the focus goes to the row that took its place,
 // or to the heading of the section.
