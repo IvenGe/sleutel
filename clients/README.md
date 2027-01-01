@@ -831,6 +831,18 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   Sleutel did turned off) it is asked instead, and the Terms screen says `Android shows no notifications of Sleutel
   client, so its questions cannot reach you and Sleutel runs no command here without asking. Allow notifications in
   Setup checks.`
+- **Files**: its row on the Terms screen between Tap and type and See the screen (Off, Ask every time, or Allow without
+  asking until a time at most 30 days ahead), with the folders by name and place, **Remove** for each (at once), and
+  **+ Add folder**, which opens Android's own folder picker. The tree picked is kept with the access Android persists
+  for it (reading and writing, no more), named as every client names a folder (`Documents`, `Documents (2)`, `Home` for
+  the root of the phone's storage, after `This is your whole home folder. Sleutel could then read everything in it.
+  Choose a folder inside it instead, or confirm.`), and added only after the app's own confirmation; the access goes
+  back when the folder is removed, the pairing ends, or the tree never made it into the terms. A files job is decided,
+  asked and answered as on a computer, in the same words; the app lists, reads and writes only through
+  `DocumentsContract` and `ContentResolver` (no storage permission, no file path: `ManifestTest` holds it to that), makes
+  a write whole under a new name before it takes the file's name, never writes a name that starts with a dot or an app
+  package (`.apk` and the rest of `files-deny.json`'s phone rule), and leaves out of a listing a document only its own
+  app can open. A folder whose access Android took back says so on the Terms screen, and a job there is refused.
 - **What Sleutel did**: the log on this phone only, newest first, with **Leave typed text out of this log** and **Clear
   the log** (asked first). **Unpair this phone…** (asked first) tells the server, deletes the Keystore key, and says to
   unpair it in Sleutel too when the server could not be reached.
@@ -989,7 +1001,8 @@ Its dependencies, all named here with their versions: the build's Gradle 8.14.3 
 sha256), the Android Gradle Plugin 8.13.2 (`com.android.application`, and `com.android.lint` for the core), Kotlin
 2.4.21 (`org.jetbrains.kotlin.android`, `org.jetbrains.kotlin.jvm`, and its standard library in the app), and for the
 tests JUnit 4.13.2. Nothing else, in the app as in the core: no Google services, no AndroidX library, no JSON library (the core reads and
-writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests).
+writes JSON itself, so the tests run exactly the phone's code; Android's `org.json` is a stub in JVM tests). Files added
+none: its folder picker and its documents are Android's own.
 
 ### The owner's checklist (P10)
 
@@ -1047,7 +1060,16 @@ What else only a phone shows, for the same run:
 - that the key is made in the Keystore (and in its secure hardware where the phone has it), that pairing shows its check
   code as the page does, and that Unpair deletes it;
 - that the terms file changed by hand (`adb` on a debug build) leaves everything off and paused;
-- that after a reboot with Stay connected off the connection stays off.
+- that after a reboot with Stay connected off the connection stays off;
+- Files (P11): that **+ Add folder** opens the system's folder picker and that the folder picked is named as the app
+  says (`Documents`, a folder of a memory card, of Downloads, of a cloud drive); that Android 11 and later refuse the
+  root of the internal storage and Download in the picker, and that where a phone lets the root through, the home-folder
+  warning comes first; that the folder's access is kept after a reboot and given back when it is removed and at Unpair
+  (Settings › Apps › Sleutel client shows no folder then); that a read, a listing and a write in it work, a write into
+  `Sleutel out` is listed under the reply and downloads; that a write that replaces a file leaves no `.sleutel-` file
+  behind, also when the phone's storage is full; that `App.apk` and `.nomedia` are never written; that a name in other
+  letters (`NOTES.md`) finds `notes.md` on the phone's storage; that a Google Drive folder's Google Docs are left out of a
+  listing; that revoking the folder's access in Settings makes a job say so.
 
 The texts the app says where the design gives no words of its own, in `android/core/.../Texts.kt`, `TermsChange.kt`,
 `Agent.kt` and `Client.kt`, for the owner to change in one place: the channels **Connection to Sleutel** and **What
@@ -1076,7 +1098,14 @@ notifications of Sleutel client, so its questions cannot reach you and Sleutel r
 Allow notifications in Setup checks.`; the Setup row **Other accessibility services** with `Android 11 does not let
 Sleutel tell taps of … from yours, so only Don't allow works while it is on.` (Cancel in a confirmation); and
 `Sleutel client` as the title of the connection's notification, with its line for a locked phone as its version for
-a lock screen that hides sensitive content.
+a lock screen that hides sensitive content. Of Files (`Texts.kt`, `FileDisk.kt`, `Agent.kt`, and the phone's rule in
+`clients/protocol/files-deny.json`): **+ Add folder** and `No folders yet: Files can do nothing here.` (as the desktop's
+Terms page), **Remove “…”**, **Confirm** and **Cancel** after the home-folder warning, `Android no longer lets this app
+use this folder. Remove it and add it again.` on the Terms screen and `Android no longer lets this app use that folder.
+Choose it again on the Terms screen of the Sleutel client app.` in a refusal, `This phone has no folder picker, so no
+folder can be added here.`, the failures `the app that keeps this folder refused it` and `the app that keeps this folder
+would have given the file another name`, and the phone rule's `Android installs a file of this kind as an app when it is
+opened, or an app loads it as code.`
 
 ## Files
 
@@ -1112,6 +1141,29 @@ own.` With **Hide what looks like private keys and tokens** on, a text that is r
 
 `sleutel-client terms files remove Documents` takes a folder away from the command line; adding one is for the
 client's own window only.
+
+What Files does on each platform:
+
+- **Linux**: as above, on the disk itself; tested end to end here with the real client (`test/client/linux-files.test.js`).
+- **Windows**: the same rules with Windows' own (junctions and other reparse points followed and checked, names compared
+  in any case, a name that ends in a dot or a space or is a device name refused, no `.exe .bat .cmd .ps1 .lnk …`
+  written); built and vetted here, not yet run on a Windows PC.
+- **Mac**: the same rules with the Mac's (aliases never followed, LaunchAgents and `~/Library` never written but iCloud
+  Drive, names in any case); macOS itself asks before the client may read Documents, Desktop or Downloads; built and
+  vetted here, not yet run on a Mac.
+- **Android**: the folders are chosen on the app's Terms screen with Android's own folder picker, and read and written
+  only through it (the app asks for no storage permission and opens no file path); the root of the phone's storage is
+  warned of as the home folder is; an app package or code an app loads (`.apk .apks .apkm .xapk .dex .jar .so`) is never
+  written. Its core decides every case of `vectors/files.json` as the Go clients do, tested on the JVM; not yet run on a
+  phone (see **Android**, below).
+
+### The owner's checklist (P11)
+
+What only the owner can show, on the machines this repository cannot run (the fuller lists are with each platform):
+
+- a real folder on Windows with a junction;
+- a real Mac folder under TCC's Documents prompt;
+- a real phone's folder picker.
 
 ## The command line
 

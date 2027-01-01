@@ -594,3 +594,23 @@ wants to send “report.md” (12 KB) in Documents › Sleutel out to your brows
 what is read goes to; the text a write brings in its box through show(), or the attached file's name and size. A job of
 several items lists them as steps (`Read “notes.md” in Documents`). Sizes are written as `1 byte`, `999 bytes`, `12 KB`,
 `2.1 MB` (`sizes`: 1000 bytes to a KB, a KB rounded, a MB with one decimal).
+
+**On a phone** (the Android app; `os: android` in the vectors). A folder is a tree the person picked with Android's own
+folder picker (`ACTION_OPEN_DOCUMENT_TREE`), kept with the access Android persists for it, and the app has no other way
+to its storage: no storage permission, no file path. The app names the tree by where it is as the person reads it
+(`/storage/emulated/0/Documents` for the phone's storage, `/storage/<card>/…` for a memory card, the path of a folder of
+Downloads, or `/` and its own name for a folder of another app, a cloud drive or Termux), as every client names a folder;
+the root of the phone's storage is the home folder the Terms screen warns of. The path of a job is gone down name by name
+from the tree through `DocumentsContract`: a name as it is written, or, where only one name of the folder is the same in
+any case, that one (the phone's shared storage does not tell capital letters from small ones). Android's provider itself
+refuses a document that is not in the tree, and its shared storage makes no symlinks, so the trees of the vectors a
+phone's documents can hold are the ones without links, pipes and junctions. A document only its own app can open (a
+cloud drive's own documents, `FLAG_VIRTUAL_DOCUMENT`) is `not-a-file` and is left out of a listing and counted in
+`skipped`. A write is made under a new name in its folder and renamed in place once it is whole; a file it replaces is
+first moved aside under a name of its own and deleted last, and put back when anything fails, so a failed write leaves
+the old file as it was; a provider that would give the new file another name (because another program took the name
+meanwhile) fails the write (`failed`, with words) and the new file goes. A document has no mode, so no app can make a
+program by writing one. `files-deny.json` has a phone's own rule (`android-runs`): an app package or code an app loads
+(`.apk .apks .apkm .xapk .dex .jar .so`) is never written, with the dot rule (Termux's `~/.termux`, `~/.bashrc` …) and
+Python's on a phone too. A folder whose access Android took back is `refused` as `not-in-folders` with words that say so.
+The phone reports `files` in `can` and its folders by name, as the computers do.
