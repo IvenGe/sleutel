@@ -268,6 +268,18 @@ test('the news of a reply goes when another chat is shown and when a private cha
   assert.equal(await news(), 'Reply finished: twice more');
 });
 
+// What another part of the page told in the line (the question of a command, sandbox/tool.js; how a discussion of agents
+// ended, ui/steps.js) goes too when another chat is shown, also before any reply ended in this page load.
+test('whatever the status line said goes when another chat is shown, also before a reply ended in this page load', async () => {
+  const a = await put('Told here', [['hi', 'hello there']]), b = await put('Shown next', [['yo', 'hey']]);
+  await ui.sl(id => window.__sl.openChat(id), a);
+  await ui.reload();
+  await ui.sl(id => window.__sl.openChat(id), a); await sleep(300);
+  await page.evaluate(() => { document.getElementById('replyNews').textContent = 'The command: cat zqsecret-notes.txt'; });
+  await ui.sl(id => window.__sl.openChat(id), b);
+  await until('the line emptied when another chat is shown', async () => (await news()) === '');
+});
+
 const PASS = ['news', 'lock', 'test', '4412'].join('-');
 test('Lock now empties the status line', async () => {
   await page.click('#newChat');

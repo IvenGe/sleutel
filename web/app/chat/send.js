@@ -638,17 +638,23 @@ function replyNews(chat, msg, heard = '') {
 }
 // Puts words in the status line for the chat shown (chatId): the end of a reply (replyNews), how a Python run of a reply
 // ended (features/python.js), and the like. The same words as the line holds are put in a moment after it was emptied,
-// so that they are said again. What the line says stays only while the thread shows the chat it was said of (ui/thread.js
-// sets its data-chat): it goes when another chat or the start screen is drawn there, so that nothing of a private chat
-// that was left stays in the page, and at a lock and a sign-out, when the page forgets what it drew (ui/message.js).
+// so that they are said again. What the line says, whoever put it there (the question of a command, sandbox/tool.js, too),
+// stays only while the thread shows the chat it was said of (ui/thread.js sets its data-chat): it goes when another chat
+// or the start screen is drawn there, so that nothing of a private chat that was left stays in the page, and at a lock and
+// a sign-out, when the page forgets what it drew (ui/message.js).
 let newsChat = null, newsTimer = 0, newsWatch = null, newsShown = null;
+function watchNews() {
+  const th = $('thread');
+  if (newsWatch || !th) return;
+  newsShown = th.dataset.chat || '';
+  newsWatch = new MutationObserver(() => { const now = th.dataset.chat || ''; if (now !== newsShown) { newsShown = now; quietNews(); } });
+  newsWatch.observe(th, { attributes: true, attributeFilter: ['data-chat'] });
+}
+if (typeof document !== 'undefined') watchNews();
 export function tellNews(chatId, words) {
   const line = $('replyNews'), th = $('thread');
   if (!line || !th || !words) return;
-  if (!newsWatch) {
-    newsWatch = new MutationObserver(() => { const now = th.dataset.chat || ''; if (now !== newsShown) { newsShown = now; quietNews(); } });
-    newsWatch.observe(th, { attributes: true, attributeFilter: ['data-chat'] });
-  }
+  watchNews();
   newsShown = th.dataset.chat || '';
   clearTimeout(newsTimer); newsTimer = 0; newsChat = chatId;
   if (line.textContent !== words) { line.textContent = words; return; }
