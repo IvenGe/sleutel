@@ -61,6 +61,9 @@ object PhoneFacts {
 
     fun locked(c: Context) = c.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
+    /** Whether the screen is on (false while it is off or shows only the always-on display). */
+    fun interactive(c: Context) = c.getSystemService(PowerManager::class.java).isInteractive
+
     fun setup(c: Context) = SetupFacts(Build.VERSION.SDK_INT, termux(c), runCommand(c), accessibility(c), notifications(c), battery(c),
         advancedProtection(c), notifies(c), otherServices(c))
 }

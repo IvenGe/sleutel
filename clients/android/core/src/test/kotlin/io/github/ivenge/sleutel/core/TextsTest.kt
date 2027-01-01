@@ -21,6 +21,20 @@ class TextsTest {
         assertEquals("Keeps the connection to the user's own Sleutel server, which asks to use this phone.", Texts.SERVICE_PURPOSE)
     }
 
+    @Test fun aPhoneWhoseLockScreenCouldShowTheNotificationSeesNoChat() {
+        // Android shows a notification's own text on the lock screen unless the person chose to hide sensitive content,
+        // and that is not the default, so the persistent notification's line must itself leave the chat out there.
+        val chat = "Plan the trip"
+        assertEquals("Sleutel client: asking you about a chat.", LockScreen.line(State.Asking(chat), Texts.state(State.Asking(chat), "h")))
+        assertEquals("Sleutel client: running a command for a chat.", LockScreen.line(State.Running(chat), Texts.state(State.Running(chat), "h")))
+        assertEquals("Sleutel client: using the screen for a chat. Tap Stop Sleutel to stop.", LockScreen.line(State.Acting(chat), Texts.state(State.Acting(chat), "h")))
+        for (s in listOf(State.Idle, State.NotConnected, State.Paused)) assertEquals("a line without a chat stays as it is", Texts.state(s, "sleutel.example.org"), LockScreen.line(s, Texts.state(s, "sleutel.example.org")))
+        for (s in listOf(State.Asking(chat), State.Running(chat), State.Acting(chat))) assertFalse(LockScreen.line(s, Texts.state(s, "h")).contains(chat))
+        assertTrue("the lock screen is up", LockScreen.hides(interactive = true, keyguardLocked = true))
+        assertTrue("the screen is off: it may come on at the lock screen", LockScreen.hides(interactive = false, keyguardLocked = false))
+        assertFalse("unlocked and on", LockScreen.hides(interactive = true, keyguardLocked = false))
+    }
+
     @Test fun theTermsInPhoneWords() {
         assertEquals("What Sleutel may do on this phone", Texts.TERMS_TITLE)
         assertEquals("These terms live only on this phone. Sleutel's server and its pages cannot change them.", Texts.TERMS_INTRO)

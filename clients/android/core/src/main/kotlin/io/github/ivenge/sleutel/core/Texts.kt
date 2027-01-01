@@ -1,8 +1,8 @@
 // The texts a person reads on the phone (DESIGN device-control §1.2, §1.3, §1.8, §1.9, §6.5), in one place so that the
 // screens and notifications of the Android layer say exactly these: the design's words with its phone words ("phone"
 // for "computer", "Tap and type" for the mouse and keyboard, the app for the client's window). Where the design gives no
-// Android wording (the first-run screen, the Terms warning, the acting state), the desktop text is said of Termux and
-// the phone, and clients/README.md lists those lines for the owner.
+// Android wording (the first-run screen, the Terms warning, the acting state, the lines for a locked phone), the desktop
+// text is said of Termux and the phone, and clients/README.md lists those lines for the owner.
 package io.github.ivenge.sleutel.core
 
 /** What the app is doing, as its persistent notification says it (§1.8). */
@@ -13,6 +13,25 @@ sealed class State {
     data class Running(val chat: String) : State()
     data class Acting(val chat: String) : State()
     object Paused : State()
+}
+
+/**
+ * What a phone whose lock screen could show the app's notifications may read there: nothing of a command or a chat.
+ * Android shows a notification's own text on the lock screen unless the person chose to hide sensitive content, and
+ * that is not its default, so the persistent notification (the indicator, which has to stay visible) says its line
+ * without the chat's title then. The design gives no words for these lines; clients/README.md lists them.
+ */
+object LockScreen {
+    /** The lock screen is up, or the screen is off and may come on at the lock screen (or show the always-on display). */
+    fun hides(interactive: Boolean, keyguardLocked: Boolean) = !interactive || keyguardLocked
+
+    /** The persistent notification's line for such a phone: the state without the chat's title. */
+    fun line(s: State, line: String): String = when (s) {
+        is State.Asking -> "Sleutel client: asking you about a chat."
+        is State.Running -> "Sleutel client: running a command for a chat."
+        is State.Acting -> "Sleutel client: using the screen for a chat. Tap Stop Sleutel to stop."
+        else -> line
+    }
 }
 
 object Texts {
@@ -140,7 +159,7 @@ object Texts {
     fun stepWords(reason: String): String = stepWords[reason] ?: reason
 
     /** Every text, for the test that none shouts and none says computer where a phone is meant. */
-    fun all(): List<String> = listOf(State.Idle, State.NotConnected, State.Asking("a"), State.Running("a"), State.Acting("a"), State.Paused).map { state(it, "h") } +
+    fun all(): List<String> = listOf(State.Idle, State.NotConnected, State.Asking("a"), State.Running("a"), State.Acting("a"), State.Paused).flatMap { listOf(state(it, "h"), LockScreen.line(it, state(it, "h"))) } +
         listOf(SWIPED_AWAY, STOP_BUTTON, STOPPED, SERVICE_PURPOSE, RESUME_QUESTION, TERMS_TITLE, TERMS_INTRO, TERMS_WARNING, COMMANDS_LINE, TERMUX_NOT_SET_UP,
             INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN_TITLE, PRIVATE_SCREEN, ADD_APP, NO_APPS_SEEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
             FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, NO_NOTIFICATIONS, BATTERY, ADVANCED_PROTECTION, SERVICE_DESCRIPTION, waiting("482913"),

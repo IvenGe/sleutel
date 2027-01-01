@@ -1,6 +1,6 @@
 // The question on the phone (DESIGN device-control §1.6, §2.8, §6.5): its texts for a command, the screen and a batch
 // of tapping and typing, with its three answers and Don't allow as the default; the heads-up notification that
-// announces it, whose only action is Don't allow and whose lock-screen text names nothing; and QuestionGate, the rule by
+// announces it, whose only action is Don't allow and whose text names no chat and no command; and QuestionGate, the rule by
 // which the question screen takes an answer: a real touch only, pressed and let go on one button with one finger, never
 // performClick, never while covered or in its first second, and on Android 11 only Don't allow while another service
 // that can tap is on (Android 11 does not mark its touches). No answer is a No.
@@ -112,15 +112,19 @@ object Questions {
         return Question("Sleutel asks to tap and type", head, box, notes, buttons(if (asked.size > 1) "Allow these ${asked.size}" else "Allow once", s), footer(s), s.questionSeconds * 1000L)
     }
 
-    /** The heads-up notification that announces a question: tapping it opens the question screen; Allow is never one of its actions. */
-    fun notification(j: JobInfo) = Notice("Sleutel asks", "Sleutel asks about the chat “${Show.oneLine(j.chatTitle)}”. Tap to answer.", PUBLIC_TEXT, listOf(DONT_ALLOW))
+    /**
+     * The heads-up notification that announces a question: tapping it opens the question screen; Allow is never one of
+     * its actions. It names no chat and no command, because Android shows a notification's text on the lock screen unless
+     * the person chose to hide sensitive content; the question screen, which needs an unlocked phone, names them.
+     */
+    fun notification() = Notice("Sleutel asks", "$PUBLIC_TEXT. Tap to answer.", PUBLIC_TEXT, listOf(DONT_ALLOW))
 
     /** Every fixed text of the questions, for the test that none shouts. */
     fun all(): List<String> {
         val j = JobInfo("Plan the trip", "Anthropic", "model", listOf("sandbox", "device", "web", "files"))
         val s = Settings()
         val q = listOf(command(j, "sleutel.example.org", "ls", s, planted = "ls"), command(j.copy(from = "terminal"), "h", "ls", s), screen(j, s, listOf("1Password")))
-        return q.flatMap { listOf(it.title, it.footer) + it.lines + it.notes + it.buttons } + listOf(CHANNEL, PUBLIC_TEXT, STOPS_IF_CHANGED, notification(j).text, plantedNote("ls"))
+        return q.flatMap { listOf(it.title, it.footer) + it.lines + it.notes + it.buttons } + listOf(CHANNEL, PUBLIC_TEXT, STOPS_IF_CHANGED, notification().text, plantedNote("ls"))
     }
 }
 

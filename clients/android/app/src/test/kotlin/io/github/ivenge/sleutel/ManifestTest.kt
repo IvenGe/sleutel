@@ -136,16 +136,27 @@ class ManifestTest {
         for (f in sources.listFiles()!!) assertFalse(f.name, f.readText().contains("!\""))
     }
 
+    // Android shows a notification's own text on the lock screen unless the person chose to hide sensitive content, which
+    // is not the default (LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS is on), and it resets the lockscreenVisibility an app sets
+    // on a channel it makes. So what keeps the command and the chat off a locked phone is what each notification says.
     @Test fun aLockedPhoneShowsNoCommandAndNoChatInAnyNotification() {
         val n = source("Notices")
         val channels = n.substringAfter("fun channels(").substringBefore("\n    }")
         assertEquals(3, Regex("\\bNotificationChannel\\(").findAll(channels).count())
-        assertEquals("every channel is private on the lock screen (a channel keeps what it had when it was first made)", 3,
-            Regex("lockscreenVisibility = Notification\\.VISIBILITY_PRIVATE").findAll(channels).count())
-        for (f in listOf("fun connection(", "fun question(", "fun say(")) {
-            val body = n.substringAfter(f).substringBefore("\n\n")
-            assertTrue(f, body.contains("setVisibility(Notification.VISIBILITY_PRIVATE)") && body.contains("setPublicVersion("))
-        }
+        assertFalse("no channel setting that Android resets and that would only seem to hide anything", channels.contains("lockscreenVisibility ="))
+        val say = n.substringAfter("fun say(").substringBefore("\n    }")
+        assertTrue("a notice (Sleutel ran “…” for “…”) is hidden on a locked phone whatever the person's setting", say.contains("setVisibility(Notification.VISIBILITY_SECRET)"))
+        assertFalse(say.contains("VISIBILITY_PRIVATE"))
+        val question = n.substringAfter("fun question(").substringBefore("\n    }")
+        assertTrue("the question's text is the core's, which names no chat (QuestionTest)", question.contains(".setContentText(n.text)") && !question.contains("chatTitle"))
+        val connection = n.substringAfter("fun connection(").substringBefore("\n    }")
+        assertTrue("the indicator's line leaves the chat out while the lock screen could show it", connection.contains("LockScreen.line(") && connection.contains("LockScreen.hides(PhoneFacts.interactive(c), PhoneFacts.locked(c))"))
+        assertTrue("its public version has that line too", Regex("setPublicVersion\\([^)]*safe").containsMatchIn(connection))
+        val service = source("ConnectionService")
+        for (a in listOf("ACTION_SCREEN_OFF", "ACTION_SCREEN_ON", "ACTION_USER_PRESENT")) assertTrue("the line is written anew at $a", service.contains("Intent.$a"))
+        assertTrue(service.contains("registerReceiver(") && service.contains("unregisterReceiver(") && service.contains("notify.repost()"))
+        assertTrue("the other apps cannot send it", service.contains("RECEIVER_NOT_EXPORTED"))
+        assertTrue(source("PhoneFacts").contains("isInteractive"))
     }
 
     @Test fun termuxsResultComesBackOnlyToTheCallItWasMadeFor() {

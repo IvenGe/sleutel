@@ -1,9 +1,12 @@
 // The app's notifications (DESIGN device-control §1.8, §6.5): the persistent one of the connection, which is the
 // indicator (its line says what the app does; its actions are Stop and Pause; closing it pauses), the heads-up
 // notification that announces a question on the channel "Questions from Sleutel" (its only action is Don't allow, its
-// lock-screen version says only that Sleutel asks, and tapping it opens the question screen), and the notices of what
-// happened. Allow is never a notification action: any accessibility service can press one. On a locked phone every one
-// of them shows its public version only, which names no command and no chat (§6.5).
+// text says only that Sleutel asks, and tapping it opens the question screen), and the notices of what happened. Allow
+// is never a notification action: any accessibility service can press one. A locked phone shows no command and no chat
+// in any of them (§6.5). Android shows a notification's own text on the lock screen unless the person chose to hide
+// sensitive content, which is not its default, and it resets the lock-screen setting an app gives a channel it makes; so
+// the notices are secret there (shown in full once unlocked), the question names neither, and the persistent
+// notification says its line without the chat's title while the lock screen could show it.
 package io.github.ivenge.sleutel
 
 import android.app.Notification
@@ -14,6 +17,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
+import io.github.ivenge.sleutel.core.LockScreen
 import io.github.ivenge.sleutel.core.Notice
 import io.github.ivenge.sleutel.core.Notify
 import io.github.ivenge.sleutel.core.Questions
@@ -39,24 +43,20 @@ object Notices {
     private fun nm(c: Context) = c.getSystemService(NotificationManager::class.java)
 
     /**
-     * The channels: the connection (quiet), the questions (heads-up), what happened. On the lock screen each shows only its
-     * public version; a channel keeps what it had when it was first made, so this is set at its making.
+     * The channels: the connection (quiet), the questions (heads-up), what happened. No lock-screen setting is given here:
+     * Android resets the lockscreenVisibility of a channel an app makes, so what keeps a command and a chat off a locked
+     * phone is what each notification says and its own visibility.
      */
     fun channels(c: Context) {
         val nm = nm(c)
-        nm.createNotificationChannel(NotificationChannel(CONNECTION, Texts.CHANNEL_CONNECTION, NotificationManager.IMPORTANCE_LOW).apply {
-            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        })
-        nm.createNotificationChannel(NotificationChannel(QUESTIONS, Questions.CHANNEL, NotificationManager.IMPORTANCE_HIGH).apply {
-            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        })
-        nm.createNotificationChannel(NotificationChannel(NOTICES, Texts.CHANNEL_NOTICES, NotificationManager.IMPORTANCE_DEFAULT).apply {
-            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        })
+        nm.createNotificationChannel(NotificationChannel(CONNECTION, Texts.CHANNEL_CONNECTION, NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(QUESTIONS, Questions.CHANNEL, NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(NOTICES, Texts.CHANNEL_NOTICES, NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    // What a locked phone shows of a notice or of the connection: the app's name, nothing of a command or a chat.
-    private fun titleOnly(c: Context, channel: String) = Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_notice).setContentTitle(Texts.FIRST_RUN_TITLE).build()
+    // The version a person who chose to hide sensitive content on the lock screen sees there; it names no command and no chat.
+    private fun publicOf(c: Context, channel: String, title: String, text: String? = null) =
+        Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_notice).setContentTitle(title).apply { text?.let { setContentText(it) } }.build()
 
     private fun broadcast(c: Context, action: String, code: Int, job: String? = null): PendingIntent {
         val i = Intent(c, NoticeReceiver::class.java).setAction(action)
@@ -69,15 +69,21 @@ object Notices {
 
     private fun action(label: String, pi: PendingIntent) = Notification.Action.Builder(null as Icon?, label, pi).build()
 
-    /** The persistent notification: what the app does now, Stop and Pause, and a pause when the person closes it (Android 14 and later let them). */
-    fun connection(c: Context, line: String): Notification =
-        Notification.Builder(c, CONNECTION)
+    /**
+     * The persistent notification: what the app does now, Stop and Pause, and a pause when the person closes it (Android 14
+     * and later let them). While the lock screen could show it, its line leaves the chat out; ConnectionService writes it
+     * anew when the screen goes off or on and when the person unlocks.
+     */
+    fun connection(c: Context, state: State, line: String): Notification {
+        val safe = LockScreen.line(state, line)
+        val shown = if (LockScreen.hides(PhoneFacts.interactive(c), PhoneFacts.locked(c))) safe else line
+        return Notification.Builder(c, CONNECTION)
             .setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(Texts.FIRST_RUN_TITLE)
-            .setContentText(line)
-            .setStyle(Notification.BigTextStyle().bigText(line))
+            .setContentText(shown)
+            .setStyle(Notification.BigTextStyle().bigText(shown))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(titleOnly(c, CONNECTION))
+            .setPublicVersion(publicOf(c, CONNECTION, Texts.FIRST_RUN_TITLE, safe))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -86,10 +92,11 @@ object Notices {
             .addAction(action(Texts.NOTIFICATION_ACTIONS[0], broadcast(c, ACTION_STOP, 12)))
             .addAction(action(Texts.NOTIFICATION_ACTIONS[1], broadcast(c, ACTION_PAUSE, 13)))
             .build()
+    }
 
     /** The question's heads-up notification: tapping it opens the question screen; its one action is Don't allow. */
     fun question(c: Context, job: String, n: Notice, timeoutMs: Long) {
-        val locked = Notification.Builder(c, QUESTIONS).setSmallIcon(R.drawable.ic_notice).setContentTitle(n.publicText).build()
+        val locked = publicOf(c, QUESTIONS, n.publicText)
         val b = Notification.Builder(c, QUESTIONS)
             .setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(n.title)
@@ -106,10 +113,13 @@ object Notices {
 
     fun closeQuestion(c: Context) = nm(c).cancel(QUESTION_ID)
 
-    /** A notice of what happened (a command that ran under a grant, a pause, an unpairing); on a locked phone only the app's name. */
+    /**
+     * A notice of what happened (a command that ran under a grant, a pause, an unpairing). Secret: a locked phone does not
+     * show it at all, whatever the person's lock-screen setting, and it shows in full once the phone is unlocked.
+     */
     fun say(c: Context, text: String) {
         nm(c).notify(ids.getAndIncrement(), Notification.Builder(c, NOTICES).setSmallIcon(R.drawable.ic_notice).setContentTitle(Texts.FIRST_RUN_TITLE)
-            .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(titleOnly(c, NOTICES))
+            .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setVisibility(Notification.VISIBILITY_SECRET)
             .setContentIntent(open(c, MainActivity::class.java, 30)).setAutoCancel(true).build())
     }
 }
@@ -128,8 +138,14 @@ class AndroidNotify(private val c: Context) : Notify {
     override fun status(state: State, line: String) {
         this.state = state
         this.line = line
-        if (ConnectionService.running) c.getSystemService(NotificationManager::class.java).notify(Notices.CONNECTION_ID, Notices.connection(c, line))
+        repost()
         onChange()
+    }
+
+    /** Writes the persistent notification anew, as the lock screen now needs it (ConnectionService calls it when the screen goes off or on, and at unlock). */
+    fun repost() {
+        if (line.isEmpty()) return // nothing said yet: ConnectionService's own first notification stands
+        if (ConnectionService.running) c.getSystemService(NotificationManager::class.java).notify(Notices.CONNECTION_ID, Notices.connection(c, state, line))
     }
 }
 

@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -33,16 +34,25 @@ class ConnectionService : Service() {
 
     private val core get() = (application as SleutelApp).core
 
+    // The persistent notification's line names the chat only while the lock screen cannot show it (LockScreen): it is
+    // written anew when the screen goes off or on and when the person unlocks. Only Android sends these.
+    private val lockWatch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = core.notify.repost()
+    }
+
     override fun onCreate() {
         super.onCreate()
         running = true
         foreground()
+        val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(lockWatch, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(lockWatch, f)
     }
 
     // Every start asks for the foreground again: Android wants it after each startForegroundService, and the
     // notification is then the indicator from the first moment.
     private fun foreground() {
-        val n = Notices.connection(this, core.notify.line.ifEmpty { core.agent.status().second })
+        val (state, line) = if (core.notify.line.isEmpty()) core.agent.status() else core.notify.state to core.notify.line
+        val n = Notices.connection(this, state, line)
         if (Build.VERSION.SDK_INT >= 34) startForeground(Notices.CONNECTION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(Notices.CONNECTION_ID, n)
     }
@@ -70,6 +80,7 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(lockWatch)
         ended = true
         end.countDown()
         http.abort()

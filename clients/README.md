@@ -781,9 +781,13 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   own Sleutel server, which asks to use this phone.`), holding the long-poll of PROTOCOL.md with HttpURLConnection and
   signed headers. Its persistent notification is the indicator: its line says what Sleutel does here, its actions are
   **Stop** (ends what runs, pauses) and **Pause**, and closing it (Android 14 and later let you) pauses and says
-  so in the design's words. **Stay connected to Sleutel** starts it again after a restart. On a locked phone every
-  notification of the app shows only its public version (`Sleutel client`, or for a question `Sleutel asks something
-  on this phone`): no command and no chat's name.
+  so in the design's words. **Stay connected to Sleutel** starts it again after a restart. A locked phone shows no
+  command and no chat's name in any notification of the app, whatever **Sensitive notifications** is set to on the lock
+  screen (Android shows them there by default, and it ignores the lock-screen setting an app gives its channels): the
+  notices of what Sleutel did are secret there (they show in full once the phone is unlocked), the question's
+  notification names neither, and while the screen is off or the lock screen is up the persistent notification's line
+  leaves the chat out (`Sleutel client: running a command for a chat.`); the app writes it anew when the screen goes
+  off or on and when the phone is unlocked.
 - **The Terms screen** with the phone words of §1.9. A narrowing works at once, also from a notification; a widening
   (Resume included) only in the app's own confirmation, by a real touch, never while Sleutel works here or within 30
   seconds after. **Allow without asking until…** is offered for Run commands (at most 24 hours), and for See the screen
@@ -794,7 +798,7 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   file changed by another program, or one the key no longer opens, leaves everything off and paused, and the app says
   so.
 - **Questions**: a heads-up notification on the channel **Questions from Sleutel**, whose only action is **Don't allow**
-  and whose lock-screen version says only `Sleutel asks something on this phone`. Tapping it opens the question screen,
+  and which says only `Sleutel asks something on this phone. Tap to answer.`, locked or not. Tapping it opens the question screen,
   which needs an unlocked phone and holds the whole question (§1.6) with **Allow once**, **Allow this chat for 15
   minutes** and **Don't allow**. Its buttons act only on a real touch they saw themselves (never `performClick`, never
   while covered, never in their first second; hidden from other accessibility services on Android 14 and later), with
@@ -937,8 +941,10 @@ Things a person on Android should know, from the core already:
 - Where the design gives no Android words, the app says the desktop's of Termux and the phone: the first-run screen,
   the warning on the Terms screen (`A command that Sleutel runs can do anything Termux can do, and leave programs running
   in Termux after it ends. Allow commands only where you would let someone type in Termux on this phone.`), the acting
-  state (`… Tap Stop Sleutel to stop.`) and the question's notification (`Sleutel asks about the chat “…”. Tap to
-  answer.`). They are in `android/core/.../Texts.kt` and `Questions.kt`, to be changed in one place.
+  state (`… Tap Stop Sleutel to stop.`), the question's notification (`Sleutel asks something on this phone. Tap to
+  answer.`) and the persistent notification's lines while the lock screen could show it (`Sleutel client: asking you
+  about a chat.`, `Sleutel client: running a command for a chat.`, `Sleutel client: using the screen for a chat. Tap
+  Stop Sleutel to stop.`). They are in `android/core/.../Texts.kt` and `Questions.kt`, to be changed in one place.
 
 ### Setting the phone up
 
@@ -1012,8 +1018,10 @@ What else only a phone shows, for the same run:
   after, and that Stop Sleutel stops and pauses; that `screen_text` of a banking app or the app itself names nothing;
 - the question's heads-up notification and its lock-screen text, Don't allow from the notification, and that no answer
   in time is a No;
-- that a command run under a grant shows no command and no chat on the locked phone, nor does the persistent
-  notification's line;
+- with **Sensitive notifications** on the lock screen left as Android sets it (shown), that a command run under a grant
+  shows no command and no chat on the locked phone and its notice shows in full once unlocked, that the persistent
+  notification's line names no chat while the phone is locked (and while the screen is off, on the always-on display)
+  and names it again once unlocked, and that the question's notification names no chat;
 - that with Run commands Off, a batch that taps the keyboard over Termux is refused, and one that taps it over a blanked
   app or over the app's own Pair screen too; that the keyboard is black in a screenshot while a blanked app has the focus;
 - that pressing Allow once, sliding off it (onto Don't allow) and letting go allows nothing and the question waits for a
@@ -1057,7 +1065,8 @@ phone` for a batch that Stop Sleutel or the notification's Stop ended. Of the ke
 notifications of Sleutel client, so its questions cannot reach you and Sleutel runs no command here without asking.
 Allow notifications in Setup checks.`; the Setup row **Other accessibility services** with `Android 11 does not let
 Sleutel tell taps of … from yours, so only Don't allow works while it is on.` (Cancel in a confirmation); and
-`Sleutel client` alone as the lock-screen version of the connection's notification and of the notices.
+`Sleutel client` as the title of the connection's notification, with its line for a locked phone as its version for
+a lock screen that hides sensitive content.
 
 ## The command line
 

@@ -9,7 +9,6 @@ import android.content.Intent
 import io.github.ivenge.sleutel.core.Answer
 import io.github.ivenge.sleutel.core.Asker
 import io.github.ivenge.sleutel.core.Confirmation
-import io.github.ivenge.sleutel.core.JobInfo
 import io.github.ivenge.sleutel.core.Question
 import io.github.ivenge.sleutel.core.QuestionBox
 import io.github.ivenge.sleutel.core.Questions
@@ -19,7 +18,7 @@ import java.util.UUID
 
 class PhoneAsker(private val c: Context, private val questions: QuestionBox<Answer>, private val confirms: QuestionBox<Boolean>) : Asker {
     override fun ask(q: Question, job: ServerJob, stop: Stop): Answer? {
-        Notices.question(c, job.id, Questions.notification(JobInfo(job.chatTitle, job.to, job.from, job.tainted)), q.timeoutMs)
+        Notices.question(c, job.id, Questions.notification(), q.timeoutMs)
         try {
             return questions.ask(job.id, q, q.timeoutMs, Answer.TIMEOUT, stop)
         } finally {

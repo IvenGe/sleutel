@@ -51,12 +51,15 @@ class QuestionTest {
     }
 
     @Test fun theNotificationAnnouncesAndAllowsNothing() {
-        val n = Questions.notification(job)
+        val n = Questions.notification()
         assertEquals("Questions from Sleutel", Questions.CHANNEL)
         assertEquals(listOf("Don't allow"), n.actions)
         assertEquals("Sleutel asks something on this phone", n.publicText)
         assertFalse("the command is not in the notification", "ls" in n.text)
-        assertEquals("Sleutel asks about the chat “Plan the trip”. Tap to answer.", n.text)
+        // Its text names no chat either: Android shows it on the lock screen unless the person chose to hide sensitive
+        // content. The question screen, which needs an unlocked phone, names the chat.
+        assertFalse("the chat is not in the notification", "Plan the trip" in n.text || "Plan the trip" in n.title)
+        assertEquals("Sleutel asks something on this phone. Tap to answer.", n.text)
     }
 
     @Test fun onlyARealTouchOnAButtonAnswersAfterTheFirstSecond() {
