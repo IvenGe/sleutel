@@ -20,6 +20,32 @@ sourceSets {
     }
 }
 
+// The release key's public half, read at build time from the one place every client's is written,
+// clients/desktop/internal/proto/releasekey.go (DESIGN device-control §6.6, P12): the app holds the very string the
+// desktop clients hold, and a build whose file has no one line `const ReleaseKey = "…"` stops here (UpdateTest reads the
+// file again and compares).
+val releaseKeyGo = rootDir.resolve("../desktop/internal/proto/releasekey.go")
+val releaseKeySource = tasks.register("releaseKeySource") {
+    val out = layout.buildDirectory.dir("generated/releasekey/kotlin")
+    inputs.file(releaseKeyGo).withPropertyName("releaseKey").withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(out)
+    doLast {
+        val key = releaseKeyGo.readLines().filter { it.startsWith("const ReleaseKey = ") }.singleOrNull()
+            ?.let { Regex("^const ReleaseKey = \"([A-Za-z0-9+/=]*)\"$").matchEntire(it)?.groupValues?.get(1) }
+            ?: throw GradleException("$releaseKeyGo holds no one line const ReleaseKey = \"…\"")
+        val f = out.get().file("io/github/ivenge/sleutel/core/ReleaseKey.kt").asFile
+        f.parentFile.mkdirs()
+        f.writeText(
+            "// Written by the build from clients/desktop/internal/proto/releasekey.go (core/build.gradle.kts): the release key's\n" +
+                "// public half, the same string in every client. Never edited by hand, never in the repository.\n" +
+                "package io.github.ivenge.sleutel.core\n\n" +
+                "/** The public half of the project's client release key (Ed25519, base64); empty until the owner makes it. */\n" +
+                "object ReleaseKey { const val KEY = \"$key\" }\n",
+        )
+    }
+}
+kotlin.sourceSets["main"].kotlin.srcDir(releaseKeySource)
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
 }

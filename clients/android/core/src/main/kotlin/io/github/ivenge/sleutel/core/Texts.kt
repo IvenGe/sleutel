@@ -145,6 +145,9 @@ object Texts {
     const val NOT_SET_UP = "Not set up"
     const val CHANNEL_CONNECTION = "Connection to Sleutel"
     const val CHANNEL_NOTICES = "What Sleutel did"
+    const val CHANNEL_UPDATES = "Updates"
+    /** Open the release page on a phone with no app that opens web pages: the address to open elsewhere. */
+    fun noBrowser(url: String) = "No app on this phone opens web pages. The release page is $url"
     fun untilLine(whenText: String) = "Allow without asking until $whenText"
     fun version(v: String) = "Version $v"
     fun pairedWith(host: String, name: String) = "Paired with ${Show.oneLine(host)} as “${Show.oneLine(name)}”."
@@ -175,7 +178,7 @@ object Texts {
             paired("h"), PAIR_CANCELLED, NOT_REACHED, NOT_SLEUTEL, ACCESS, CHALLENGE, RESTARTED, CHANGED_BY_OTHER, UNPAIRED, questionTime(60), chatTime(15),
             pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN,
             TermsChange.BUSY, TermsChange.WIDEN_IN_APP, Agent.NOT_CHANGED, PAIR_TITLE, PAIR_HINT, PAIR_LINK, NOT_PAIRED, HTTPS_ONLY, unpairQuestion("h"), CLEAR_LOG,
-            CLEAR_LOG_QUESTION, LEAVE_TYPED_OUT, LOG_EMPTY, SET_UP, DONE, NOT_SET_UP, CHANNEL_CONNECTION, CHANNEL_NOTICES, untilLine("Fri 18:00"), version("0.1.0"),
+            CLEAR_LOG_QUESTION, LEAVE_TYPED_OUT, LOG_EMPTY, SET_UP, DONE, NOT_SET_UP, CHANNEL_CONNECTION, CHANNEL_NOTICES, CHANNEL_UPDATES, Update.text("0.5.0"), Update.OPEN, Update.NOT_NOW, noBrowser(Update.page("0.5.0")), untilLine("Fri 18:00"), version("0.1.0"),
             pairedWith("h", "Phone")) + PAIR_LABELS + UNPAIR_BUTTONS + CLEAR_LOG_BUTTONS +
         NOTIFICATION_ACTIONS + RESUME_BUTTONS + SCREENS + FIRST_RUN + FIRST_RUN_BUTTONS + PAIR_BUTTONS + stepWords.values +
         Kind.all.map(::kindName) + Scope.entries.map(::scopeName)

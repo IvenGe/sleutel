@@ -142,7 +142,7 @@ class ManifestTest {
     @Test fun aLockedPhoneShowsNoCommandAndNoChatInAnyNotification() {
         val n = source("Notices")
         val channels = n.substringAfter("fun channels(").substringBefore("\n    }")
-        assertEquals(3, Regex("\\bNotificationChannel\\(").findAll(channels).count())
+        assertEquals("the connection, the questions, what Sleutel did, and updates", 4, Regex("\\bNotificationChannel\\(").findAll(channels).count())
         assertFalse("no channel setting that Android resets and that would only seem to hide anything", channels.contains("lockscreenVisibility ="))
         val say = n.substringAfter("fun say(").substringBefore("\n    }")
         assertTrue("a notice (Sleutel ran “…” for “…”) is hidden on a locked phone whatever the person's setting", say.contains("setVisibility(Notification.VISIBILITY_SECRET)"))
@@ -221,5 +221,35 @@ class ManifestTest {
         assertTrue("the agent gets the phone's documents", app.contains("docs = docs"))
         assertTrue("access to a tree no folder of Files uses is given back", docs.contains("releasePersistableUriPermission") && app.contains("docs.release"))
         assertTrue("an ended pairing gives every folder's access back", app.substringAfter("onForget = {").substringBefore("}").contains("release"))
+    }
+
+    // The update notice (DESIGN device-control §6.6, P12, decision 3): once a day the app asks its server and GitHub's list
+    // for a newer version, and says so on the Terms screen or, when the app is not open, in a quiet notification of its
+    // own channel Updates. It opens the release page in the browser and installs nothing itself: no permission to install
+    // or remove packages, no installer, no download of an APK. Android checks the new APK's signing key when the person
+    // installs it from the release page.
+    @Test fun theUpdateNoticeOpensTheReleasePageAndInstallsNothing() {
+        val asked = manifest.all("uses-permission").map { it.a("name") }
+        for (p in listOf("REQUEST_INSTALL_PACKAGES", "INSTALL_PACKAGES", "REQUEST_DELETE_PACKAGES", "DELETE_PACKAGES", "UPDATE_PACKAGES_WITHOUT_USER_ACTION", "ENFORCE_UPDATE_OWNERSHIP"))
+            assertFalse("the app asks for no $p", "android.permission.$p" in asked)
+        val all = sources.listFiles()!!.joinToString("\n") { it.readText() }
+        for (no in listOf("PackageInstaller", "ACTION_INSTALL_PACKAGE", "application/vnd.android.package-archive", "DownloadManager", "canRequestPackageInstalls", ".apk"))
+            assertFalse("no installing or downloading: $no", all.contains(no))
+        val n = source("Notices")
+        val channels = n.substringAfter("fun channels(").substringBefore("\n    }")
+        assertTrue("a channel of its own, quiet", Regex("NotificationChannel\\(UPDATES, Texts\\.CHANNEL_UPDATES, NotificationManager\\.IMPORTANCE_LOW\\)").containsMatchIn(channels))
+        val update = n.substringAfter("fun update(").substringBefore("\n    }")
+        assertTrue("on the Updates channel, in the core's words", update.contains("Notification.Builder(c, UPDATES)") && update.contains("Update.text("))
+        assertFalse("tapping it opens the app; it has no button of its own", update.contains("addAction("))
+        assertTrue(update.contains("MainActivity::class.java"))
+        val main = source("MainActivity")
+        assertTrue("the Terms screen shows the notice with the design's two buttons", main.contains("core.updates.shown()") && main.contains("Update.OPEN") && main.contains("Update.NOT_NOW"))
+        assertTrue("Open the release page opens GitHub's page of that release in the browser", Regex("Intent\\(Intent\\.ACTION_VIEW, Uri\\.parse\\(Update\\.page\\(").containsMatchIn(main))
+        assertTrue("Not now puts that version off", main.contains("core.updates.notNow("))
+        val service = source("ConnectionService")
+        assertTrue("the connection checks once a day, first ten minutes after it starts", service.contains("core.checkUpdate()") && service.contains("10 * 60_000L"))
+        val app = source("SleutelApp")
+        assertTrue("the check asks the paired server and GitHub through the core", app.contains("UpdateCheck(") && app.contains("Updates("))
+        assertTrue("the notification only when the Terms screen is not in front", app.substringAfter("fun checkUpdate(").substringBefore("\n    }").contains("Notices.update("))
     }
 }

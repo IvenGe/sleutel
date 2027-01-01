@@ -1,7 +1,7 @@
 // The connection to the person's own Sleutel server (DESIGN device-control §6.5): a foreground service of type
 // specialUse whose persistent notification is the app's indicator. It runs the long-poll with HttpURLConnection and the
-// signed headers of PROTOCOL.md, and the agent's worker that does the jobs one after another. It ends when the phone is
-// unpaired; Stay connected starts it again at boot (BootReceiver).
+// signed headers of PROTOCOL.md, the agent's worker that does the jobs one after another, and the daily update check
+// (P12). It ends when the phone is unpaired; Stay connected starts it again at boot (BootReceiver).
 package io.github.ivenge.sleutel
 
 import android.app.Service
@@ -28,6 +28,7 @@ class ConnectionService : Service() {
     @Volatile private var ended = false
     private var poll: Thread? = null
     private var worker: Thread? = null
+    private var updates: Thread? = null
     private val http = JavaHttp()
     private val lock = Any()
     private val end = CountDownLatch(1)
@@ -81,6 +82,15 @@ class ConnectionService : Service() {
             val why = Loop(client, core.agent, ::sleep, { ended }).run()
             if (why == Why.REVOKED) stopSelf()
         }, "sleutel-poll").apply { isDaemon = true; start() }
+        // The update check, as the desktop clients do it: ten minutes after the start, then each hour whether a day has
+        // gone by since the last check (Updates keeps when that was, also across restarts of the app).
+        updates = Thread({
+            var wait = 10 * 60_000L
+            while (sleep(wait)) {
+                core.checkUpdate()
+                wait = 60 * 60_000L
+            }
+        }, "sleutel-updates").apply { isDaemon = true; start() }
     }
 
     override fun onDestroy() {

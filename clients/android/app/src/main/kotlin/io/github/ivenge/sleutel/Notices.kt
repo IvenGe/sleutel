@@ -6,7 +6,8 @@
 // in any of them (§6.5). Android shows a notification's own text on the lock screen unless the person chose to hide
 // sensitive content, which is not its default, and it resets the lock-screen setting an app gives a channel it makes; so
 // the notices are secret there (shown in full once unlocked), the question names neither, and the persistent
-// notification says its line without the chat's title while the lock screen could show it.
+// notification says its line without the chat's title while the lock screen could show it. The update notice (P12) has
+// a quiet channel of its own and names only a version.
 package io.github.ivenge.sleutel
 
 import android.app.Notification
@@ -24,14 +25,17 @@ import io.github.ivenge.sleutel.core.Questions
 import io.github.ivenge.sleutel.core.Source
 import io.github.ivenge.sleutel.core.State
 import io.github.ivenge.sleutel.core.Texts
+import io.github.ivenge.sleutel.core.Update
 import java.util.concurrent.atomic.AtomicInteger
 
 object Notices {
     const val CONNECTION = "connection"
     const val QUESTIONS = "questions"
     const val NOTICES = "notices"
+    const val UPDATES = "updates"
     const val CONNECTION_ID = 1
     const val QUESTION_ID = 2
+    const val UPDATE_ID = 3
     private val ids = AtomicInteger(100)
 
     const val ACTION_STOP = "io.github.ivenge.sleutel.STOP"
@@ -43,7 +47,8 @@ object Notices {
     private fun nm(c: Context) = c.getSystemService(NotificationManager::class.java)
 
     /**
-     * The channels: the connection (quiet), the questions (heads-up), what happened. No lock-screen setting is given here:
+     * The channels: the connection (quiet), the questions (heads-up), what happened, and updates (quiet: a newer version
+     * can wait until the person looks). No lock-screen setting is given here:
      * Android resets the lockscreenVisibility of a channel an app makes, so what keeps a command and a chat off a locked
      * phone is what each notification says and its own visibility.
      */
@@ -52,6 +57,7 @@ object Notices {
         nm.createNotificationChannel(NotificationChannel(CONNECTION, Texts.CHANNEL_CONNECTION, NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(QUESTIONS, Questions.CHANNEL, NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(NOTICES, Texts.CHANNEL_NOTICES, NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(UPDATES, Texts.CHANNEL_UPDATES, NotificationManager.IMPORTANCE_LOW))
     }
 
     // The version a person who chose to hide sensitive content on the lock screen sees there; it names no command and no chat.
@@ -122,6 +128,19 @@ object Notices {
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setVisibility(Notification.VISIBILITY_SECRET)
             .setContentIntent(open(c, MainActivity::class.java, 30)).setAutoCancel(true).build())
     }
+
+    /**
+     * The update notice while the app is not open (P12): "Sleutel client 0.5.0 is available.", quiet, naming nothing but
+     * the version, so it may show on the lock screen. Tapping it opens the Terms screen, where Open the release page and
+     * Not now are; it has no button of its own.
+     */
+    fun update(c: Context, version: String) {
+        nm(c).notify(UPDATE_ID, Notification.Builder(c, UPDATES).setSmallIcon(R.drawable.ic_notice).setContentTitle(Texts.FIRST_RUN_TITLE)
+            .setContentText(Update.text(version)).setVisibility(Notification.VISIBILITY_PUBLIC).setOnlyAlertOnce(true)
+            .setContentIntent(open(c, MainActivity::class.java, 40)).setAutoCancel(true).build())
+    }
+
+    fun closeUpdate(c: Context) = nm(c).cancel(UPDATE_ID)
 }
 
 /** The app's Notify: notices, and the persistent notification's line while the connection runs. */

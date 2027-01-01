@@ -1,7 +1,8 @@
 // The Terms screen, the app's main screen (DESIGN device-control §1.9 with the phone words): what Sleutel may do on this
 // phone, kind by kind from the widest to the narrowest, the folders of Files (chosen only with Android's own folder
 // picker), the apps to blank, the question's time and the chat grant's, hiding keys, Stay
-// connected, Pause and Unpair, with what Setup checks still miss. A narrowing works at once; a widening is asked in the
+// connected, Pause and Unpair, with what Setup checks still miss, and on top the update notice when a newer version is
+// out (P12: Open the release page, Not now). A narrowing works at once; a widening is asked in the
 // app's own confirmation, which takes only a real touch, never while Sleutel works here (the agent decides that, §2.8).
 // The first start shows What this app is; an unpaired phone shows Pair.
 package io.github.ivenge.sleutel
@@ -28,6 +29,7 @@ import io.github.ivenge.sleutel.core.Source
 import io.github.ivenge.sleutel.core.TermsChange
 import io.github.ivenge.sleutel.core.TermsFile
 import io.github.ivenge.sleutel.core.Texts
+import io.github.ivenge.sleutel.core.Update
 import java.util.Calendar
 
 class MainActivity : SecureActivity() {
@@ -41,13 +43,37 @@ class MainActivity : SecureActivity() {
             return
         }
         core.notify.onChange = { runOnUiThread { status?.text = core.agent.status().second } }
+        core.onUpdate = { runOnUiThread { render() } }
+        core.termsShown = true
+        // The screen shows the notice now, so its notification has said what it had to.
+        Notices.closeUpdate(this)
         if (core.paired()) core.connect()
         render()
     }
 
     override fun onPause() {
         core.notify.onChange = {}
+        core.termsShown = false
+        core.onUpdate = {}
         super.onPause()
+    }
+
+    /**
+     * The update notice (P12): "Sleutel client 0.5.0 is available." with Open the release page, which opens GitHub's
+     * page of that release in the browser (its APK is there; Android checks its signing key when the person installs
+     * it), and Not now, which hides that version until a newer one comes. The app installs nothing itself.
+     */
+    private fun updateNotice(col: LinearLayout) {
+        val v = core.updates.shown() ?: return
+        col.text(Update.text(v), 15f, AMBER)
+        col.button(Update.OPEN) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Update.page(v)))) } catch (e: ActivityNotFoundException) { message = Texts.noBrowser(Update.page(v)); render() }
+        }
+        col.button(Update.NOT_NOW) {
+            core.updates.notNow(v)
+            Notices.closeUpdate(this)
+            render()
+        }
     }
 
     @Deprecated("the framework's own Activity result, kept because the app uses no AndroidX")
@@ -74,6 +100,7 @@ class MainActivity : SecureActivity() {
         val now = System.currentTimeMillis()
         page(Texts.TERMS_TITLE) {
             status = text(core.agent.status().second, 14f)
+            updateNotice(this)
             message?.let { text(it, 15f, AMBER) }
             text(Texts.TERMS_INTRO)
             text(Texts.TERMS_WARNING)
@@ -166,6 +193,7 @@ class MainActivity : SecureActivity() {
     }
 
     private fun notPaired() = page(Texts.FIRST_RUN_TITLE) {
+        updateNotice(this)
         message?.let { text(it, 15f, AMBER) }
         text(Texts.NOT_PAIRED)
         button(Texts.SCREENS[1]) { startActivity(Intent(this@MainActivity, PairActivity::class.java)) }
