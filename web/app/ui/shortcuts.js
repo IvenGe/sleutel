@@ -10,7 +10,7 @@ import { openPalette } from './palette.js';
 import { findHere, findOpen, findStep } from './findbar.js';
 import { editMessage } from './versions.js';
 import { copyText } from '../files/save.js';
-import { toBottom } from './thread.js';
+import { stepQuestion, toBottom } from './thread.js';
 import { newChat } from './navigation.js';
 import { openSettingsHome } from './settings.js';
 import { settingRow } from './controls.js';
@@ -34,6 +34,7 @@ const SHORTCUTS = [
   ['Quote the text selected in a reply in your message', '[Control+Shift+Q]'],
   ['Undo a delete (while it says Undo)', '[Ctrl+Z]'],
   ['Jump to the latest message', '[Ctrl+End]'],
+  ['Go to the previous or next of your questions', '[Alt+↑] or [Alt+↓]'],
   ['Stop the reply that is being written (in the message box)', '[Esc]'],
   ['Send', '[Enter]'],
   ['New line', '[Shift+Enter]'],
@@ -106,6 +107,11 @@ function onKey(e) {
     if (i < 0) return; e.preventDefault(); const boxes = $('thread').children; if (boxes[i]) { boxes[i].scrollIntoView({ block: 'center' }); editMessage(c, i, boxes[i]); }
   }
   else if (mod && e.key === 'End' && !typing(e.target)) { e.preventDefault(); toBottom(); }
+  // Alt+↑ and Alt+↓ (Option on a Mac) go to the question before or after the top of the conversation; in a field that
+  // takes text they move its cursor, as they always did, and a menu or a dialog that is open keeps them.
+  else if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !dlg && !menuEl && !typing(e.target)) {
+    if (stepQuestion(e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault();
+  }
   else if (mod && e.key === '/' && !dlg) { e.preventDefault(); openShortcuts(); }
   else if (e.key === '?' && !mod && !typing(e.target) && !dlg) { e.preventDefault(); openShortcuts(); }
   // Esc stops a reply from the message box, and from the Stop above a discussion, whose title says so.

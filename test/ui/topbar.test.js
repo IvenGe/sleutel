@@ -38,8 +38,9 @@ async function chat(name, u = ui) {
   await p.waitForFunction(first => { const sl = window.__sl, c = sl.current(); return !sl.S.autoTitle || (c.titled && c.title !== first); }, text.slice(0, 48));
   return S(n => { const sl = window.__sl, c = sl.current(); c.title = n; sl.saveChats(); sl.renderAll(); return c.id; }, name, u);
 }
-// Move to project after Labels since IMPROVE3 (note 20), on purpose.
-const CHAT_MENU = ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete (danger)'];
+// Move to project after Labels, and for the open chat Questions in this chat after Find in chat, since IMPROVE3 (notes 20
+// and 21), on purpose.
+const CHAT_MENU = ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Questions in this chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete (danger)'];
 // Picks a line of the title's menu with the keyboard: Enter on the title opens the menu on its first line, and the arrow
 // key goes down to the line.
 async function pickByKeys(label, p = page) {

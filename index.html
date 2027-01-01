@@ -1946,6 +1946,18 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .chip .chip-put{width:auto;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:7px;color:var(--text);font-size:12.5px;white-space:nowrap;flex:none}
 .chip .chip-put:hover{background:var(--surface-2)}
 @media (pointer:coarse){.chip.is-pasted{height:auto;min-height:40px;padding:2px 0 2px 6px;gap:4px}.chip.is-pasted button{min-width:40px;height:40px}}
+/* A question that Alt+↑, Alt+↓ or a line of Questions in this chat brought to the top (ui/thread.js goToQuestion) stands
+   a little under the edge of the conversation, and shows that it has the focus when a key brought it there. The list
+   of Questions in this chat: one question a line, cut with … where it is longer than the panel, 40 px on touch. */
+#thread > .msg-user{scroll-margin-top:12px}
+#thread > .msg-user:focus{outline:none}
+#thread > .msg-user:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:14px}
+.q-list{display:flex;flex-direction:column;gap:2px}
+.q-line{display:block;width:100%;min-height:36px;padding:8px 10px;border-radius:8px;text-align:left;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.q-line:hover{background:var(--surface-2)}
+.q-line:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (pointer:coarse){.q-line{min-height:40px}}
+@media (forced-colors:active){#thread > .msg-user:focus-visible,.q-line:focus-visible{outline-color:Highlight}}
 </style>
 </head>
 <body>
@@ -2206,6 +2218,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 <link rel="modulepreload" href="/app/ui/message-delete.js">
 <link rel="modulepreload" href="/app/ui/message-parts.js">
 <link rel="modulepreload" href="/app/ui/thread.js">
+<link rel="modulepreload" href="/app/ui/questions.js">
 <link rel="modulepreload" href="/app/ui/drawn.js">
 <link rel="modulepreload" href="/app/ui/asides.js">
 <link rel="modulepreload" href="/app/ui/versions.js">

@@ -936,9 +936,10 @@ test('the menu of a chat: its entries, the keyboard, and how it closes', async (
   const seen = () => more.evaluate(b => getComputedStyle(b).opacity);
   assert.equal(await seen(), '0');                                  // the ⋯ shows when the chat is pointed at
   await r.hover(); assert.equal(await seen(), '1'); await more.click();
-  // Move to project after Labels since IMPROVE3 (note 20), on purpose.
-  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 11);
-  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
+  // Move to project after Labels, and for the open chat Questions in this chat after Find in chat, since IMPROVE3 (notes
+  // 20 and 21), on purpose.
+  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 12);
+  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Questions in this chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
   assert.match(await r.getAttribute('class'), /\bis-menu\b/);
   assert.equal(await focused(), 'Pin');
   await ui.page.keyboard.press('ArrowDown'); assert.equal(await focused(), 'Rename');

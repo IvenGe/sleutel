@@ -1,0 +1,173 @@
+'use strict';
+// IMPROVE3 note 21 (ideas-17): the questions of a long chat. Alt+↑ and Alt+↓ (Option on a Mac) bring the question above
+// or below the top of the conversation to the top and give it the focus (ui/thread.js stepQuestion, ui/shortcuts.js),
+// not while the focus is in a field that takes text; Questions in this chat, a line of the menu of the open chat, lists
+// them, and a line brings its question there (ui/questions.js). A folded long question is opened first. With a Sleutel
+// of its own (see lib.js), on the shared runner as the other browser tests:
+//   SLEUTEL_RUNNER_URL=... SLEUTEL_RUNNER_TOKEN=... node --test --test-concurrency=1 test/ui/questions-nav.test.js
+// Seen failing at the base (2054301): Alt+↑ did nothing, and no menu had such a line (the probe ideas 17 of the review
+// of a8a7e0b).
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { stack, open, done, sleep } = require('./lib');
+
+let app, ui, page;
+before(async () => {
+  app = await stack(); ui = await open(app); page = ui.page;
+  await ui.use('anthropic', 'claude-sonnet-5');
+  await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); });
+});
+after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
+
+/* ================= what the tests share ================= */
+
+async function until(what, see, ms = 10000) {
+  for (const end = Date.now() + ms; ;) { const v = await see(); if (v) return v; if (Date.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`); await sleep(50); }
+}
+// Twelve questions, each with a reply longer than the window, so that the top of the conversation is always in some
+// reply; the fifth question is long enough to be folded behind Show more.
+const Q = Array.from({ length: 12 }, (_, i) => i === 4
+  ? 'Question 5 is a long one that I wrote over many lines.\n' + Array.from({ length: 20 }, (_, k) => `Line ${k + 1} of the long question, with the details of the case.`).join('\n')
+  : `Question ${i + 1}: how do I mount the share at step ${i + 1} so that it is there after a reboot and readable by the backup job of the night?`);
+const reply = i => Array.from({ length: 24 }, (_, k) => `Paragraph ${k + 1} of the answer to question ${i + 1}.`).join('\n\n');
+async function put(title, messages) {
+  const id = await ui.sl(([title, messages]) => {
+    const sl = window.__sl, at = Date.now(), id = 'qn' + Math.random().toString(36).slice(2, 8) + at.toString(36);
+    sl.chats.push({ id, title, titled: true, createdAt: at, updatedAt: at, messages });
+    sl.saveChats(); sl.openChat(id);
+    return id;
+  }, [title, messages]);
+  await sleep(500);
+  return id;
+}
+const longChat = () => put('Mounting shares', Q.flatMap((q, i) => [{ role: 'user', content: [{ type: 'text', text: q }] },
+  { role: 'assistant', content: [{ type: 'text', text: reply(i) }], provider: 'anthropic', model: 'claude-sonnet-5' }]));
+// Where question n (from 1) stands: its top below the top of the conversation in px, and whether it has the focus.
+const where = n => page.evaluate(n => {
+  const qs = [...document.querySelectorAll('#thread > .msg-user')], q = qs[n - 1], s = document.getElementById('scroll');
+  return { top: Math.round(q.getBoundingClientRect().top - s.getBoundingClientRect().top), focused: document.activeElement === q };
+}, n);
+const focusedQuestion = () => page.evaluate(() => [...document.querySelectorAll('#thread > .msg-user')].indexOf(document.activeElement) + 1 || null);
+const toBottom = () => page.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = s.scrollHeight; });
+const scrollTop = () => page.evaluate(() => Math.round(document.getElementById('scroll').scrollTop));
+const atTop = async n => { const w = await where(n); return w.top >= 0 && w.top <= 16; };
+const blur = () => page.evaluate(() => document.activeElement && document.activeElement.blur());
+const lines = () => page.evaluate(() => [...document.querySelectorAll('.menu > button')].map(b => b._label));
+async function closeAll() { for (let i = 0; i < 3 && await page.evaluate(() => !!document.querySelector('.menu, dialog[open]')); i++) await page.keyboard.press('Escape'); }
+
+/* ================= the keys ================= */
+
+test('Alt+ArrowUp and Alt+ArrowDown go from question to question, each to the top of the conversation with the focus', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await longChat();
+    await toBottom(); await blur();
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 12, 'the last question has the focus');
+    assert.ok(await atTop(12), `question 12 at the top: ${JSON.stringify(await where(12))}`);
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 11);
+    assert.ok(await atTop(11), `question 11 at the top: ${JSON.stringify(await where(11))}`);
+    await page.keyboard.press('Alt+ArrowDown');
+    assert.equal(await focusedQuestion(), 12);
+    assert.ok(await atTop(12));
+    // scrolled away by hand, the keys go from where the conversation stands now
+    await page.evaluate(() => { const qs = [...document.querySelectorAll('#thread > .msg-user')], s = document.getElementById('scroll'); s.scrollTop += qs[2].getBoundingClientRect().top - s.getBoundingClientRect().top + 200; });
+    await page.keyboard.press('Alt+ArrowDown');
+    assert.equal(await focusedQuestion(), 4, 'the question below the top');
+    // in the message box the keys are the box's own
+    await toBottom(); await page.focus('#input');
+    const was = await scrollTop();
+    await page.keyboard.press('Alt+ArrowUp');
+    await sleep(200);
+    assert.equal(await scrollTop(), was, 'nothing scrolled');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input', 'the focus stays in the box');
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+test('with motion the keys scroll smoothly, and a second press goes on from the question the first one went to', async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => { delete document.documentElement.dataset.motion; });
+  await longChat();
+  await toBottom(); await blur();
+  await page.keyboard.press('Alt+ArrowUp'); await page.keyboard.press('Alt+ArrowUp');
+  await until('question 11 at the top with the focus', async () => (await focusedQuestion()) === 11 && await atTop(11));
+});
+
+test('a folded long question is opened when the keys go to it', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await longChat();
+    const folded = () => page.evaluate(() => !!document.querySelectorAll('#thread > .msg-user')[4].querySelector('.bubble.is-folded'));
+    assert.equal(await folded(), true, 'question 5 is folded');
+    await page.evaluate(() => { const qs = [...document.querySelectorAll('#thread > .msg-user')], s = document.getElementById('scroll'); s.scrollTop += qs[5].getBoundingClientRect().top - s.getBoundingClientRect().top; });
+    await blur();
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.equal(await focusedQuestion(), 5);
+    assert.equal(await folded(), false, 'and opened');
+    assert.ok(await atTop(5));
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+/* ================= Questions in this chat ================= */
+
+test('Questions in this chat lists the questions of the open chat; a line brings its question to the top with the focus', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    const id = await longChat();
+    await toBottom();
+    await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+    const all = await lines();
+    assert.equal(all[all.indexOf('Find in chat') + 1], 'Questions in this chat', 'right after Find in chat: ' + all.join(', '));
+    await page.locator('.menu > button', { hasText: /^Questions in this chat$/ }).click();
+    await page.waitForSelector('#panel[open]');
+    assert.equal(await page.textContent('#pnTitle'), 'Questions in this chat');
+    const shown = await page.$$eval('#pnBody button', bs => bs.map(b => b.textContent));
+    assert.equal(shown.length, 12);
+    shown.forEach((t, k) => {
+      const head = `${k + 1}. `, rest = t.slice(head.length), flat = Q[k].replace(/\s+/g, ' ');
+      assert.ok(t.startsWith(head), t);
+      assert.ok(rest.replace(/…$/, '').length <= 100, `at most 100 characters of the question: ${t}`);
+      assert.ok(flat.startsWith(rest.replace(/…$/, '')), `its start: ${t}`);
+      assert.ok(!/\n/.test(t), 'on one line');
+    });
+    assert.ok(shown[0].endsWith('…'), 'a longer question is cut with …');
+    await page.locator('#pnBody button').nth(2).click();
+    await page.waitForFunction(() => !document.getElementById('panel').open);
+    await until('question 3 at the top with the focus', async () => (await focusedQuestion()) === 3 && await atTop(3));
+    await sleep(300);
+    assert.equal(await focusedQuestion(), 3, 'and it keeps the focus once the panel has closed');
+    // the row menu of another chat has no such line; the open chat's ⋯ has it
+    const other = await put('Another chat', [{ role: 'user', content: [{ type: 'text', text: 'Hello?' }] }, { role: 'assistant', content: [{ type: 'text', text: 'Hi.' }] }]);
+    await page.hover(`#chatList [data-key="chat:${id}"]`); await page.click(`#chatList [data-key="chat-more:${id}"]`); await page.waitForSelector('.menu');
+    assert.ok(!(await lines()).includes('Questions in this chat'), 'not in the menu of a chat that is not open');
+    await closeAll();
+    await page.hover(`#chatList [data-key="chat:${other}"]`); await page.click(`#chatList [data-key="chat-more:${other}"]`); await page.waitForSelector('.menu');
+    assert.ok((await lines()).includes('Questions in this chat'), 'in the menu of the open chat');
+    await closeAll();
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+test('a folded long question that a line of the list goes to is opened first', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await longChat();
+    await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+    await page.locator('.menu > button', { hasText: /^Questions in this chat$/ }).click();
+    await page.waitForSelector('#panel[open]');
+    await page.locator('#pnBody button').nth(4).click();
+    await until('question 5 at the top', async () => (await focusedQuestion()) === 5 && await atTop(5));
+    assert.equal(await page.evaluate(() => !!document.querySelectorAll('#thread > .msg-user')[4].querySelector('.bubble.is-folded')), false);
+  } finally { await page.emulateMedia({ reducedMotion: null }); }
+});
+
+test('a chat without questions says so', async () => {
+  await put('Only a reply', [{ role: 'assistant', content: [{ type: 'text', text: 'The result of the task of the night.' }] }]);
+  await page.click('#topTitleBtn'); await page.waitForSelector('.menu');
+  await page.locator('.menu > button', { hasText: /^Questions in this chat$/ }).click();
+  await page.waitForSelector('#panel[open]');
+  assert.equal((await page.textContent('#pnBody')).trim(), 'No questions in this chat yet.');
+  await page.click('#pnClose');
+});
+
+test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
