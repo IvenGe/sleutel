@@ -221,3 +221,33 @@ test('the terminal of a chat signed out of this site says to sign in again in an
   } finally { await page.unroute('**/api/sandbox/run').catch(() => {}); await closePanel(); }
 });
 
+// IMPROVE3 note 13 (c1): on a server that names a release of the Sleutel client, + › Computer is drawn again the first
+// time after a load, once the list of paired devices is in. Esc there goes back to the + menu, on its Computer line, as
+// it does the second time and in every other menu of the + menu (IMPROVE1 note 14). A Sleutel of its own, which names a
+// release; it needs no sandbox runner.
+test('Esc in + › Computer goes back to the + menu, also the first time after a load on a server that names a client release', async () => {
+  const own = await stack({ clientVersion: '0.9.0' }), tab = await open(own), page = tab.page;
+  const state = () => page.evaluate(() => {
+    const m = document.querySelectorAll('.menu'), a = document.activeElement, line = a && a.closest('.menu') ? a : null;
+    return { menus: m.length, plus: !!m[0] && [...m[0].querySelectorAll(':scope > button')].some(b => /^Add files or photos/.test(b.textContent)),
+      focus: line ? ((line.querySelector('span') || line).firstChild || {}).textContent : a.id || a.tagName };
+  });
+  const openComputer = async () => {
+    await page.click('#attach'); await page.waitForSelector('.menu');
+    await page.locator('.menu button', { hasText: /^Computer/ }).first().click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.menu button')].some(b => /Pair a device/.test(b.textContent)), null, { timeout: 15000 });
+    await new Promise(r => setTimeout(r, 300));
+  };
+  try {
+    await page.reload(); await tab.ready();
+    assert.equal(await page.evaluate(async () => (await import('/app/paired/registry.js')).releaseNow()), null, 'a fresh load: the release is not known yet');
+    for (const time of ['the first time', 'the second time']) {
+      await openComputer();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => document.querySelectorAll('.menu').length <= 1, null, { timeout: 5000 });
+      assert.deepEqual(await state(), { menus: 1, plus: true, focus: 'Computer' }, time);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.menu'), null, { timeout: 5000 });
+    }
+  } finally { await tab.close(); await own.stop(); }
+});

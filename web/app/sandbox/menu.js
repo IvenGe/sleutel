@@ -13,7 +13,7 @@ import { editEnv, envFromRepo } from './editor.js';
 import { chatTerminal, chatTerminals, terminalName } from './terminal.js';
 import { openSettingsAt } from '../ui/settings-pages.js';
 import { subMenu } from '../ui/plusmenu.js';
-import { closeMenu, menuEl } from '../ui/menu.js';
+import { closeMenu, heldPick, menuEl } from '../ui/menu.js';
 import { renderModes } from '../ui/modes.js';
 import { deviceById, deviceName, deviceState, devicesNow, ensureDevices, isDeviceKey, pausedAllNow, releaseNow } from '../paired/registry.js';
 import { forgetList, listFresh } from '../paired/api.js';
@@ -143,11 +143,13 @@ function devicePill(k, { alone = false, server = true, out = false }) {
 // what it says of its environment, so that it is seen (and read with the line) where the toast is not.
 // Paired devices come after the environments, under their own heading, once this server names a release of the Sleutel
 // client (paired/registry.js). The first time, that and the list of devices come a moment after the menu opens: it is
-// drawn again with them while it is still open, with the focus on the line it was on.
+// drawn again with them while it is still open, with the focus on the line it was on. from: the line of the menu before
+// that opened this one (ui/menu.js heldPick), read before the wait, so that the menu drawn again knows it too, and Esc
+// there goes back to that menu as it does the second time (IMPROVE1 note 14).
 const labelOf = b => ((b.querySelector('span') || b).firstChild || {}).textContent;
 export function openComputerMenu(refused = null) {
-  const known = releaseNow() !== null && (!releaseNow() || devicesNow());
-  drawComputerMenu(refused);
+  const known = releaseNow() !== null && (!releaseNow() || devicesNow()), from = heldPick();
+  drawComputerMenu(refused, from);
   if (known) { if (releaseNow() && !listFresh()) ensureDevices(); return; }
   const mine = menuEl;
   // Drawn again once that is known: with the devices, or, where the server names no release, with a device key of the
@@ -158,13 +160,13 @@ export function openComputerMenu(refused = null) {
     // The menu closed with the focus in it would give the focus to the + button first, which a screen reader says
     // between two lines of one menu: the line lets it go, and the menu drawn again gives it back.
     if (label !== null) a.blur();
-    closeMenu(); drawComputerMenu(refused);
+    closeMenu(); drawComputerMenu(refused, from);
     const back = label && menuEl && [...menuEl.querySelectorAll(':scope > button')].find(b => labelOf(b) === label);
     if (back) back.focus({ preventScroll: true });
     if (menuEl) menuEl.scrollTop = top;
   });
 }
-function drawComputerMenu(refused) {
+function drawComputerMenu(refused, from = null) {
   seedEnvs(); sbxLoad();
   const chat = current(), list = chatComputers(chat), on = !!S.sandbox.on, lit = k => on && list.includes(k);
   const earlier = chat ? usedIn(chat).filter(k => !list.includes(k)) : [], used = k => earlier.includes(k) ? ' · used earlier in this chat' : '';
@@ -233,5 +235,5 @@ function drawComputerMenu(refused) {
   subMenu(items, { note: 'Each computer is a sandbox with files of its own. Those switched on can run the commands of your next message in this chat, and stay on until you switch them off.'
     + (onNow > 1 ? ` This server keeps at most ${sbxPerUser()} sandboxes of yours at a time.` : '')
     + (devices.length || unpaired.length ? ' A paired device is your own computer or phone: it asks there before anything happens, as you set on it.' : '')
-    + (priv ? ' This chat is private: when you leave it, its sandboxes go with their files. A shared workspace keeps what its commands wrote there.' : '') });
+    + (priv ? ' This chat is private: when you leave it, its sandboxes go with their files. A shared workspace keeps what its commands wrote there.' : ''), from });
 }
