@@ -4,7 +4,8 @@
 # is refused too, so a release keeps its symbols (build.sh links without -s), and so is a Windows program without its
 # manifest. The Mac client's universal program (a fat Mach-O, which go tool nm does not read) is split into its slices
 # with the repository's own tools/lipo, and each is checked; it must hold both, arm64 and x86_64. The Android APK is
-# checked for its signature, a debug build, the test hook and its lists (below). build.sh runs this on every binary.
+# checked for its signature, a debug build, the test hook, its permissions, its accessibility service and its lists
+# (below). build.sh runs this on every binary.
 #
 #   clients/check-release.sh <binary>
 set -eu
@@ -13,8 +14,9 @@ GO=${GO:-go}
 command -v "$GO" >/dev/null 2>&1 || GO=/usr/local/go/bin/go
 bin=${1:?usage: check-release.sh <binary>}
 # The Android app (§6.5, §7.14): its v2 or v3 signature verifies, it is no debug build, it holds no class of the test hook
-# (which lives in the debug source set only, package io.github.ivenge.sleutel.testhook), and the lists it decides by
-# are the shared files of clients/protocol, byte for byte.
+# (which lives in the debug source set only, package io.github.ivenge.sleutel.testhook), it asks for the design's
+# permissions only and lets Android alone bind its accessibility service, and the lists it decides by are the shared
+# files of clients/protocol, byte for byte.
 case "$bin" in
   *.apk)
     SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -33,6 +35,38 @@ case "$bin" in
     fi
     if unzip -p "$bin" 'classes*.dex' | grep -aq 'Lio/github/ivenge/sleutel/testhook/'; then
       echo "$bin holds the test hook (io.github.ivenge.sleutel.testhook); a release never does" >&2
+      exit 1
+    fi
+    # What it may ask of Android (§2.7, §6.5): the permissions the design names and no more (no SYSTEM_ALERT_WINDOW: the
+    # frame is the accessibility service's own overlay), and its accessibility service bound by Android alone.
+    want='android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+android.permission.INTERNET
+android.permission.POST_NOTIFICATIONS
+android.permission.RECEIVE_BOOT_COMPLETED
+android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+com.termux.permission.RUN_COMMAND'
+    got=$("$BT/aapt2" dump permissions "$bin" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | LC_ALL=C sort)
+    if [ "$got" != "$want" ]; then
+      echo "$bin asks for other permissions than the design names: $(printf '%s' "$got" | tr '\n' ' ')" >&2
+      exit 1
+    fi
+    # Each service that answers android.accessibilityservice.AccessibilityService must carry BIND_ACCESSIBILITY_SERVICE,
+    # which only Android holds; the attributes of a service come before its children in aapt2's tree.
+    open=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$bin" | awk '
+      function flush() { if (acc && perm != "android.permission.BIND_ACCESSIBILITY_SERVICE") bad = bad (bad == "" ? "" : ", ") name; n += acc }
+      /E: (service|receiver|activity|activity-alias|provider) / { if (in_) flush(); in_ = ($0 ~ /E: service /); own = 1; name = ""; perm = ""; acc = 0; next }
+      in_ && own && /A: .*:name\(/ { name = $0; sub(/.*:name\([^)]*\)="/, "", name); sub(/".*/, "", name) }
+      in_ && own && /A: .*:permission\(/ { perm = $0; sub(/.*:permission\([^)]*\)="/, "", perm); sub(/".*/, "", perm) }
+      in_ && /E: / { own = 0 }
+      in_ && /"android\.accessibilityservice\.AccessibilityService"/ { acc = 1 }
+      END { if (in_) flush(); if (n == 0) print "none"; else printf "%s", bad }')
+    if [ "$open" = none ]; then
+      echo "$bin has no accessibility service" >&2
+      exit 1
+    fi
+    if [ -n "$open" ]; then
+      echo "$bin: its accessibility service $open is not bound by Android alone (BIND_ACCESSIBILITY_SERVICE)" >&2
       exit 1
     fi
     for f in risk.json runs-anything.json redact.json terminals.json; do

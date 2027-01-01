@@ -1,7 +1,8 @@
 'use strict';
 // The Android app's release build (DESIGN device-control §6.5, §6.6, §7.14, §8 P10): SLEUTEL_APK=1 clients/build.sh
 // makes sleutel-client-android.apk and its sha256 next to it, signed with APK Signature Scheme v3 by a key made for the
-// build and thrown away (never one of the repository), and check-release.sh refuses an APK that is not signed. It needs
+// build and thrown away (never one of the repository), and check-release.sh refuses an APK that is not signed, that asks
+// for more permissions than the design names, or whose accessibility service another app could bind. It needs
 // the Android SDK (ANDROID_HOME) and a Gradle build, so it is skipped where there is none.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,6 +18,8 @@ const SDK = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
 const tools = SDK && fs.existsSync(path.join(SDK, 'build-tools')) ? fs.readdirSync(path.join(SDK, 'build-tools')).sort().map(v => path.join(SDK, 'build-tools', v)).pop() : '';
 const skip = !tools ? 'no Android SDK here (ANDROID_HOME)' : spawnSync(GO, ['version']).status !== 0 ? 'no Go toolchain here' : false;
 const env = { ...process.env, GO, GOTOOLCHAIN: 'local', CGO_ENABLED: '0', GOFLAGS: '-mod=readonly', SLEUTEL_APK: '1' };
+
+let built = ''; // the signed APK of the first test, for the checks of the second
 
 test('SLEUTEL_APK=1 build.sh makes the APK, signed by a key of the build alone, with its sha256, and check-release.sh refuses an unsigned one', { skip, timeout: 3600000 }, () => {
   const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-apk-'));
@@ -36,5 +39,36 @@ test('SLEUTEL_APK=1 build.sh makes the APK, signed by a key of the build alone, 
   const c = spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), unsigned], { env, encoding: 'utf8' });
   assert.notEqual(c.status, 0, 'an unsigned APK is no release');
   assert.match(c.stderr, /signature does not verify/);
+  built = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-kept-')), 'sleutel-client-android.apk');
+  fs.copyFileSync(apk, built);
   fs.rmSync(OUT, { recursive: true, force: true });
+});
+
+// Android's own tools, with aapt2 telling of the APK's manifest what a changed manifest would say: check-release.sh
+// must refuse an APK that asks for more than the design's permissions (SYSTEM_ALERT_WINDOW: the frame is the
+// accessibility service's own overlay) or whose accessibility service another app could bind.
+function toolsSaying(edit) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-fake-sdk-'));
+  const bt = path.join(dir, 'build-tools', '99.0.0');
+  fs.mkdirSync(bt, { recursive: true });
+  fs.symlinkSync(path.join(tools, 'apksigner'), path.join(bt, 'apksigner'));
+  fs.writeFileSync(path.join(bt, 'aapt2'), `#!/bin/sh\n"${path.join(tools, 'aapt2')}" "$@" | ${edit}\n`, { mode: 0o755 });
+  return dir;
+}
+
+test('check-release.sh refuses an APK that asks for more than the design allows or lets any app bind its accessibility service', { skip, timeout: 600000 }, (t) => {
+  if (!built) return t.skip('the APK of the first test was not built');
+  const check = (sdk) => spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), built], { env: { ...env, ANDROID_HOME: sdk }, encoding: 'utf8' });
+  const same = toolsSaying('cat');
+  assert.equal(check(same).status, 0, 'the APK as built passes: ' + check(same).stderr);
+  const overlay = toolsSaying(`sed "s/^uses-permission: name='android.permission.INTERNET'/&\\nuses-permission: name='android.permission.SYSTEM_ALERT_WINDOW'/"`);
+  const r1 = check(overlay);
+  assert.notEqual(r1.status, 0, 'an APK that asks to draw over other apps is no release');
+  assert.match(r1.stderr, /other permissions than the design names: .*android\.permission\.SYSTEM_ALERT_WINDOW/);
+  const open = toolsSaying(`grep -v 'android.permission.BIND_ACCESSIBILITY_SERVICE'`);
+  const r2 = check(open);
+  assert.notEqual(r2.status, 0, 'an accessibility service any app can bind is no release');
+  assert.match(r2.stderr, /accessibility service .*SleutelAccessibility is not bound by Android alone/);
+  for (const d of [same, overlay, open]) fs.rmSync(d, { recursive: true, force: true });
+  fs.rmSync(path.dirname(built), { recursive: true, force: true });
 });
