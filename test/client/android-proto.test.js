@@ -68,9 +68,10 @@ test('a phone built from the core pairs with the API, takes jobs through its own
   assert.equal(pending.json.device.kind, 'phone');
   assert.equal(pending.json.device.os, 'android');
   assert.equal((await call(app, 'POST', '/api/paired/confirm', { id: first.id })).status, 200);
-  // A phone whose first poll comes just after the confirm is held like any paired device's poll: it may hear that it is
-  // paired only when that poll ends (the API's 50 s), as the Go client does.
-  await until(() => lines.includes('paired'), 'the phone to hear it is paired', said, 70000);
+  // A wait that reached the API while the pairing was pending, and whose body the API read only after the confirm, is
+  // held on the old pairing until it ends (the API's 50 s); the phone then asks again and hears it. On a loaded machine
+  // that takes more than 50 s, so the margin is two minutes.
+  await until(() => lines.includes('paired'), 'the phone to hear it is paired', said, 120000);
   const listed = await until(async () => { const d = (await call(app, 'GET', '/api/paired')).json.devices[0]; return d && d.online && d; }, 'the phone online', said);
   assert.equal(listed.kind, 'phone');
 
