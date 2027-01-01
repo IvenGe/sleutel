@@ -60,8 +60,9 @@ export function watchAwake() {
   changed();
 }
 // Its row in Settings › General › On this device (main.js), saved as every setting is (ui/settings-save.js, with Undo),
-// but in this browser only. Without a wake lock in this browser the switch cannot be turned on.
-const AWAKE = { label: 'Keep the screen on while Sleutel works', el: { id: 'keepAwake' }, get: () => can() && keepAwake(),
+// but in this browser only (local: the foot never says that it syncs later). Without a wake lock in this browser the
+// switch cannot be turned on.
+const AWAKE = { label: 'Keep the screen on while Sleutel works', local: true, el: { id: 'keepAwake' }, get: () => can() && keepAwake(),
   set: v => { try { localStorage.setItem(KEY(), v ? 'on' : 'off'); } catch { /* not kept: the default holds */ } follow(); } };
 export const awakeRow = () => settingRow({ name: AWAKE.label,
   desc: can() ? 'While a reply, its commands or a work plan are being made, the screen of this device stays on, so the browser does not stop them. It turns off as usual once they are done, or after 10 minutes without anything new.'

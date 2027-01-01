@@ -37,8 +37,8 @@ const enterChoice = () => { try { const v = localStorage.getItem(ENTER()); retur
 export const enterSends = () => { const v = enterChoice(); return v ? v === 'send' : !coarse(); };
 export function paintEnter() { $('input').setAttribute('enterkeyhint', enterSends() ? 'send' : 'enter'); }
 // Its row in Settings › General › On this device (main.js), saved as every setting is (ui/settings-save.js, with Undo),
-// but in this browser only.
-const ENTER_KEY = { label: 'Enter key', el: { id: 'enterKey' }, get: () => enterSends() ? 'send' : 'newline',
+// but in this browser only (local: the foot never says that it syncs later).
+const ENTER_KEY = { label: 'Enter key', local: true, el: { id: 'enterKey' }, get: () => enterSends() ? 'send' : 'newline',
   set: v => { try { localStorage.setItem(ENTER(), v === 'send' ? 'send' : 'newline'); } catch { /* not kept: the default holds */ } paintEnter(); } };
 export const enterRow = () => settingRow({ name: 'Enter key',
   desc: `What Enter does in the message box. ${kb('Shift+Enter')} always makes a new line, and ${kb('Ctrl+Enter')} always sends.`,

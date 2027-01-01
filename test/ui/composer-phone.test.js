@@ -130,3 +130,86 @@ test('the list of shortcuts says which keys send and which make a new line on th
     assert.deepEqual(await shortcutRows(phone.page, ['Send', 'New line', PASTE]), { Send: 'Ctrl+Enter', 'New line': 'Enter or Shift+Enter', [PASTE]: 'Ctrl+Shift+V' });
   } finally { await phone.close(); }
 });
+
+// Fix round of IMPROVE4 step 7 (the check of the step, probe p1 A): the choices of this device are kept in this browser
+// only, so one changed while the Sleutel server cannot be reached is said to be saved, never that it syncs once the server
+// can be reached; a setting of the account still says so. Todo until the line of the merge in ui/settings-save.js
+// paintFoot (a setting marked local, as ui/composer.js ENTER_KEY and features/awake.js AWAKE are) is in. Seen failing:
+// 'Saved on this device. It syncs when your server can be reached.' for both rows.
+test('a choice of this device changed while the server cannot be reached is saved, and not said to sync later', { todo: 'the merge line of ui/settings-save.js paintFoot (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+  const ui = await open(app, { viewport: { width: 1280, height: 900 } }), page = ui.page;
+  const foot = want => page.waitForFunction(w => document.getElementById('setFootNote').textContent === w, want, { timeout: 5000 })
+    .catch(async () => assert.equal(await page.textContent('#setFootNote'), want));
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('general'));
+    await page.waitForSelector('#settings[open] #enterKey');
+    await ui.ctx.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await page.selectOption('#enterKey', 'newline');
+    await foot('Saved: Enter key');
+    await page.click('#keepAwake');
+    await foot('Saved: Keep the screen on while Sleutel works');
+    await page.click('#fFiles');                              // a setting of the account: it waits on this device
+    await foot('Saved on this device. It syncs when your server can be reached.');
+    await page.click('#fFiles');
+  } finally { await ui.ctx.setOffline(false); await ui.close(); }
+});
+
+// Fix round of IMPROVE4 step 7 (the check of the step, probe p1 F): the box in which a question is edited does with
+// Enter what the message box does on this device: on a phone Enter makes a new line there too, and Ctrl+Enter or its
+// button sends the edit (a new version of the question and a new reply). Todo until the line of the merge in
+// ui/versions.js (Enter sends only when enterSends(), or with Ctrl or Cmd) is in. Seen failing: Enter sent the
+// half-written edit at once ({editBoxStill:0, sentAfterEnter:1}).
+test('on a phone Enter makes a new line in the box of an edited question too, and Ctrl+Enter sends the edit', { todo: 'the merge line of ui/versions.js (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+  const ui = await open(app, PHONE), page = ui.page;
+  try {
+    await ui.say('say: the answer to edit');
+    await ui.reply(/answer to edit/);
+    const q = page.locator('#thread .msg-user').last();
+    await q.tap();
+    await q.getByRole('button', { name: 'Edit message' }).tap();
+    const box = '#thread .edit-box textarea';
+    await page.waitForSelector(box);
+    await page.fill(box, 'say: first line');
+    const before = chats().length;
+    await page.press(box, 'Enter'); await page.keyboard.type('second line');
+    await sleep(800);
+    const text = await page.evaluate(s => { const b = document.querySelector(s); return b ? b.value : null; }, box);
+    assert.deepEqual({ still: await page.locator(box).count(), sent: chats().length - before, text },
+      { still: 1, sent: 0, text: 'say: first line\nsecond line' }, 'a new line, and nothing was sent');
+    await page.press(box, 'Control+Enter');
+    await ui.reply(/first line/);
+    assert.equal(chats().length, before + 1, 'Ctrl+Enter sent the edit');
+    assert.equal(lastText(chats().pop()), 'say: first line\nsecond line');
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await ui.close(); }
+});
+
+// Fix round of IMPROVE4 step 7 (the check of the step, finding 6): the change request of the canvas does with Enter what
+// the message box does on this device: on a phone Enter makes a new line, and Ctrl+Enter or Apply change asks for the
+// change (a request to the model). Todo until the line of the merge in features/canvas.js (Enter asks only when
+// enterSends(), or with Ctrl or Cmd) is in, with its change of test/ui/canvas-live.test.js (its phone test sends with
+// Ctrl+Enter). Seen failing: Enter asked for the change at once.
+const sysOf = b => typeof b.system === 'string' ? b.system : Array.isArray(b.system) ? b.system.map(x => (x && x.text) || '').join('\n')
+  : ((b.messages || []).find(m => m.role === 'system') || {}).content || b.instructions || '';
+const canvasAsks = () => app.model.requests.filter(r => r.body && /^You edit a /.test(sysOf(r.body))).length;
+test('on a phone Enter makes a new line in the change request of the canvas, and Ctrl+Enter asks for the change', { todo: 'the merge line of features/canvas.js (linesForMerge of the fix round of IMPROVE4 step 7)' }, async () => {
+  const ui = await open(app, PHONE), page = ui.page;
+  try {
+    await ui.say('say: a chat with a canvas'); await ui.reply(/a chat with a canvas/);
+    await ui.sl(() => { const sl = window.__sl, c = sl.current();
+      c.canvas = { title: 'notes.md', kind: 'doc', lang: '', file: '', open: true, vi: 0, versions: [{ text: 'Trees grow slowly.', at: Date.now(), note: 'Start' }] };
+      sl.saveChats(); sl.renderAll(); });
+    const ask = '#canvas [aria-label="Change request"]';
+    await page.waitForSelector(ask);
+    const before = canvasAsks();
+    await page.fill(ask, 'Make it shorter');
+    await page.press(ask, 'Enter'); await page.keyboard.type('and warmer');
+    await sleep(800);
+    assert.deepEqual({ asked: canvasAsks() - before, text: await page.inputValue(ask) }, { asked: 0, text: 'Make it shorter\nand warmer' }, 'a new line, and nothing was asked');
+    await page.press(ask, 'Control+Enter');
+    await page.waitForFunction(() => { const b = document.querySelector('#canvas .cv-foot button'); return b && b.getAttribute('aria-label') === 'Apply change'; }, null, { timeout: 30000 });
+    assert.equal(canvasAsks() - before, 1, 'Ctrl+Enter asked for the change');
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await ui.close(); }
+});
