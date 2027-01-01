@@ -1090,4 +1090,57 @@ test('signed out of this site, Stop all and the Setup log say to reload the page
   }
 });
 
+// IMPROVE3 note 11 (errors-4): the activity log that could not be loaded says why in the words of the Sleutel server
+// (core/server.js serverWords): a page of nginx in its place, or a device that is offline, never that install.sh has to
+// run again, which only an older server without the log needs (it answers 404). Try again opens it anew; Clear the log
+// that failed says so in the same words.
+test('the activity log that could not be loaded says why, with Try again, and asks for install.sh only on an older server', async () => {
+  const NGINX = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
+  const NOTE = '#pnBody > .pn-note';
+  let answer = r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX });
+  await page.route('**/api/sandbox/audit', r => answer(r));
+  // The line above the log once it has loaded again: another one than the line it said before (was).
+  const logNote = async (was = '') => {
+    await page.waitForFunction(([s, was]) => { const d = document.getElementById('panel'), n = document.querySelector(s); return d.open && !!n && n.textContent !== 'Loading…' && n.textContent !== was; },
+      [NOTE, was], { timeout: 10000, polling: 50 });
+    return page.locator(NOTE).first().innerText();
+  };
+  try {
+    await computer();
+    await button('Activity log', running()).click();
+    assert.equal(await logNote(), 'The log could not be loaded. The Sleutel server did not answer properly (error 502). Try again in a moment.');
+    assert.equal(await button('Try again', page.locator('#pnBody')).count(), 1);
+    // Offline: the request never left this device (a route of the page would still answer it, so it fails as offline).
+    answer = r => r.abort('internetdisconnected');
+    await ui.ctx.setOffline(true);
+    await button('Try again', page.locator('#pnBody')).click();
+    assert.equal(await logNote('The log could not be loaded. The Sleutel server did not answer properly (error 502). Try again in a moment.'),
+      'The log could not be loaded. This device is offline. Try again once it is back online.');
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'sbxLogAgain', 'the focus on the Try again of the new failure');
+    await ui.ctx.setOffline(false);
+    assert.doesNotMatch(await page.locator('#pnBody').innerText(), /install\.sh/);
+    // An older server has no log: it answers 404, and only that asks for install.sh.
+    answer = r => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found' }) });
+    await button('Try again', page.locator('#pnBody')).click();
+    assert.equal(await logNote('The log could not be loaded. This device is offline. Try again once it is back online.'),
+      'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.');
+    // Try again once the server answers: the log is there.
+    const entries = [{ t: Date.now(), what: 'run', chat: 'terminal', env: 'default', box: 'sbx-t', cmd: 'echo again', exit: 0, ms: 20 }];
+    answer = r => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries, text: true }) })
+      : r.fulfill({ status: 502, contentType: 'text/html', body: NGINX });
+    await button('Try again', page.locator('#pnBody')).click();
+    await page.locator('#pnBody .pn-row').first().waitFor();
+    assert.equal(await page.locator('#pnBody .pn-row code').first().innerText(), 'echo again');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.matches('#pnBody > .pn-note'), null, { timeout: 5000 });
+    // Clear the log that fails says so.
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await button('Clear the log', page.locator('#pnBody')).click();
+    await toast(/^The log was not cleared\. The Sleutel server did not answer properly \(error 502\)\. Try again in a moment\.$/);
+  } finally {
+    await ui.ctx.setOffline(false);
+    await page.unroute('**/api/sandbox/audit');
+    await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -398,12 +398,13 @@ function logFilters(rows, none) {
   };
   return { row, add };
 }
-async function openSandboxLog() {
+async function openSandboxLog(again) {
   const fill = (j, problem) => openPanel('Sandbox activity', b => {
     // What paired devices did is in the same log (the server writes it there, design device-control 3.7): the note names
     // them only when there is a line of theirs, so a log of sandboxes alone reads as it always did.
     const devices = !!j && j.entries.some(x => x.what === 'paired');
     const p = el('p', 'pn-note'); p.textContent = problem || (j ? `What ran in your sandboxes${devices ? ' and on your paired devices' : ''}, newest first. The server keeps the last few hundred lines${j.text ? '' : '; with encryption on, it keeps neither the commands, nor the hosts they tried to reach, nor the error texts of the sandbox'}.` : 'Loading…'); b.appendChild(p);
+    if (!j && problem) { const foot = el('div', 'pn-foot'), retry = pbtn('Try again', () => openSandboxLog(true), 'btn btn-small'); retry.id = 'sbxLogAgain'; foot.appendChild(retry); b.appendChild(foot); }
     if (!j) return;
     if (!j.entries.length) { const n = el('p', 'pn-note'); n.textContent = 'Nothing yet.'; b.appendChild(n); }
     else {
@@ -423,13 +424,21 @@ async function openSandboxLog() {
       // the chats it sealed, and what is no longer shown must not stay readable there.
       $('panel').addEventListener('close', () => { if (b.contains(list)) b.textContent = ''; }, { once: true });
     }
-    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch { toast('The server could not be reached.'); } openSandboxLog(); })); b.appendChild(foot);
+    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch (err) { toast('The log was not cleared. ' + serverWords(err)); } openSandboxLog(); })); b.appendChild(foot);
   });
-  const problem = 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.';
+  // Why the log is not there: a server without the log (older than it: 404, or an answer of another shape) needs install.sh
+  // again; any other failure is said in the words of the Sleutel server (core/server.js serverWords: a page of nginx in
+  // its place, a device that is offline, a sign-in that ran out), with Try again, which opens the log anew. again: opened
+  // by that Try again, whose button goes while the log loads: the focus goes to the Try again of a new failure, or to the
+  // line above the log, which a screen reader then reads.
+  const OLDER = 'The log could not be loaded. It needs a newer Sleutel server: run install.sh on the server again.';
   fill(null);
-  const still = stillShown(), j = await SYNC.api('GET', '/sandbox/audit').catch(() => null);
+  let failed = null;
+  const still = stillShown(), j = await SYNC.api('GET', '/sandbox/audit').catch(err => { failed = err || {}; return null; });
   if (!still()) return;
-  try { fill(j, j ? '' : problem); } catch { fill(null, problem); }
+  const problem = !failed || failed.status === 404 ? OLDER : 'The log could not be loaded. ' + serverWords(failed);
+  try { fill(j, j ? '' : problem); } catch { fill(null, OLDER); }
+  if (again === true) { const to = $('sbxLogAgain') || $('pnBody').querySelector('.pn-note'); if (to) { if (!to.matches('button')) to.tabIndex = -1; to.focus(); } }
 }
 
 /* ---- Settings › Tools › Computer ---- */
