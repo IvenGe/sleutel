@@ -42,10 +42,10 @@ module.exports = function createBoxes({ docker, exec, list, volumes, memLimits, 
     if (scope === undefined) { const info = await docker('GET', `/containers/${name}/json`).catch(() => null); scope = info ? info.Config.Labels['sleutel.scope'] : 'shared'; }
     const stays = !wipe && scope === 'shared';
     let took = false;
-    try { await docker('DELETE', `/containers/${name}?force=1&v=1`); took = true; } catch {}
+    try { await docker('DELETE', `/containers/${name}?force=1&v=1`); took = true; } catch (e) { if (e && e.status === 504) throw e; }   // Docker did not answer: not removed
     if (why && took) noteWhy(name, why, jobs);
     forget(name, { kept: stays });
-    if (!stays) { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(() => {}); usage.delete(name); }
+    if (!stays) { for (const s of VOLS) await docker('DELETE', `/volumes/${name}-${s}`).catch(e => { if (e && e.status === 504) throw e; }); usage.delete(name); }
   }
   // Keeps a user within the number of sandboxes and the server within its memory, by removing that user's sandboxes
   // that have been unused longest. A workspace of a shared environment survives this; only its processes stop.

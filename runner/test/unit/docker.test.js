@@ -433,12 +433,12 @@ test('a stop while Docker does not answer its lists is answered 504, so the page
   assert.equal(typeof r.body.error, 'string');
 });
 // Words for people: the page shows a refusal of 500 and more as the runner words it (Settings › Computer, Stop all).
-test('a stop while Docker does not answer says so in words for people', { todo: 'runner/lib/http.js words a time-out of Docker (Lines for the merge, item 2)' }, async t => {
+test('a stop while Docker does not answer says so in words for people', async t => {
   const r = await stopWith(t, () => {});
   assert.deepEqual(r, { status: 504, body: { error: 'The sandbox computer did not answer in time (Docker is busy or stuck). Try again in a moment.' } });
 });
 const SHARED = 'sbx-aaaaaaaa1111-etest-000000';
-test('a stop whose removals Docker does not answer is answered 504 too, not as done', { todo: 'boxes.js removeBox passes on a time-out of Docker (Lines for the merge, item 1)' }, async t => {
+test('a stop whose removals Docker does not answer is answered 504 too, not as done', async t => {
   const r = await stopWith(t, (m, p, s, ok) => {
     if (m === 'GET' && p.startsWith('/containers/json')) return ok(JSON.stringify([{ Names: ['/' + SHARED], Labels: { 'sleutel.env': 'e-test', 'sleutel.scope': 'shared', 'sleutel.owner': 'aaaaaaaa1111' } }]));
     if (m === 'GET' && p.startsWith('/volumes')) return ok(JSON.stringify({ Volumes: [{ Name: SHARED + '-ws', Labels: { 'sleutel.env': 'e-test', 'sleutel.scope': 'shared' } }] }));
@@ -448,7 +448,7 @@ test('a stop whose removals Docker does not answer is answered 504 too, not as d
 
 // The images of the server are kept for 30 seconds (images.js). A Docker that did not answer is not a server without its
 // sandbox image: that would refuse every command for those 30 seconds with 'Run install.sh again', also once Docker is back.
-test('a Docker that does not answer is not taken for a server without its sandbox image', { todo: 'runner/lib/images.js passes on a time-out of Docker (Lines for the merge, item 3)' }, async t => {
+test('a Docker that does not answer is not taken for a server without its sandbox image', async t => {
   const createImages = require('../../lib/images');
   const { sock } = await bare(t, () => {});
   const { docker } = createDocker({ SOCK: sock, DOCKER_MS: 1000 });
@@ -461,7 +461,7 @@ test('a Docker that does not answer is not taken for a server without its sandbo
 // The time-out of Docker carries 504 as its code, as the runner's own refusals do, but it is no refusal of the runner's: an
 // installation of extra software that it ends is written to the log of the server, and its log says that the software
 // could not be installed, as for any other failure of Docker.
-test('an installation that Docker did not answer in time is logged and said as a failed installation', { todo: 'runner/lib/software.js tells a time-out of Docker from its own refusals (Lines for the merge, item 5)' }, async () => {
+test('an installation that Docker did not answer in time is logged and said as a failed installation', async () => {
   const createSoftware = require('../../lib/software');
   const { fakeClock, fakeDocker, fakeLog, settle, aSpec } = require('./fakes');
   const clock = fakeClock(), fake = fakeDocker({ clock }), log = fakeLog();

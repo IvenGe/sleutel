@@ -372,7 +372,8 @@ test('a Sleutel server that fails (a 500, a 502 page of nginx, a 503) is named o
   const batchOnly = url => url.pathname === '/api/batch';
   for (const [status, body, sync, user] of [
     [500, '{"error":"Internal error"}', 'The Sleutel server is not answering right now (error 500). 1 change is only on this device. Sleutel tries again every 20 seconds.', 'Server not answering. Changes sync later'],
-    [507, '{"error":"The server has no room left."}', 'The server did not take the last upload, as it has no room left; trying again. 1 change is only on this device.', 'Offline. Changes sync later'],
+    // Changed on purpose by IMPROVE3 (a full disk now answers 507 too): the words under the name said 'Offline. Changes sync later'.
+    [507, '{"error":"The server has no room left."}', 'The server did not take the last upload, as it has no room left; trying again. 1 change is only on this device.', 'Server has no room. Changes sync later'],
   ]) {
     const failBatch = r => r.fulfill({ status, contentType: 'application/json', body });
     await A.page.route(batchOnly, failBatch);

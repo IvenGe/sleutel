@@ -93,9 +93,11 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
       await forRoom(() => { coming--; counted = false; });           // the image is there now: it counts as one of them
       builds.delete(b.hash);
     } catch (e) {
-      if (!Number.isInteger(e.code)) log('build', e.message);
+      // A refusal of the runner's own says what happened as it is; anything else (Docker did not answer in time, docker.js) is logged and said after the words of a failed install.
+      const ours = Number.isInteger(e.code) && e.status !== 504;
+      if (!ours) log('build', e.message);
       if (e.code === 507) noRoom.add(st);
-      Object.assign(st, { state: 'failed', code: 1, at: clock(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (Number.isInteger(e.code) ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
+      Object.assign(st, { state: 'failed', code: 1, at: clock(), log: (st.started && st.log ? st.log.trimEnd() + '\n' : '') + '== ' + (ours ? e.message : 'The software could not be installed: ' + String(e.message).slice(0, 200)) });
     } finally {
       if (counted) forRoom(() => { coming--; });                      // no image comes of it; before the next count (next())
       await docker('DELETE', `/containers/${name}?force=1&v=1`).catch(() => {});

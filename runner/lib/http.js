@@ -88,6 +88,9 @@ module.exports = function createHttp({ TOKEN, routes, log, LARGE_WAIT = 45000 })
     } catch (e) {
       const known = Number.isInteger(e.code) && e.code >= 400 && e.code < 600;
       if (!known) log(e.message);
+      // Docker did not answer in time (docker.js): said in words for people, except for a command, whose own words say
+      // whether it ran (run.js).
+      if (known && e.code === 504 && e.status === 504 && req.url !== '/run') return send(res, 504, { error: 'The sandbox computer did not answer in time (Docker is busy or stuck). Try again in a moment.' });
       send(res, known ? e.code : 500, { error: known ? e.message : 'The sandbox could not run this: ' + String(e.message).slice(0, 200) });
     } finally { release(); }
   };
