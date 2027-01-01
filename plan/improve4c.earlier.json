@@ -1,0 +1,750 @@
+[
+ {
+  "key": "runner-and-disk (IMPROVE3 part 1, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "02285e1 A command no longer hangs for good when Docker takes it and never answers",
+    "5cba419 The clean-up of unused sandboxes runs one pass at a time",
+    "576029d The limited network refuses the private addresses the server refuses",
+    "c9acd7a Shared links and scheduled tasks stop before the server's disk is full",
+    "fbf8d31 A shared link that failed halfway leaves no copy of the chat on the server",
+    "a59cc23 A write the server's disk refuses leaves nothing half written, and says the disk is full",
+    "fd51a31 The runner's Docker tests leave a busy machine time to answer",
+    "932f871 A stuck Docker no longer makes a command look as if it may have run",
+    "84721d7 A task can be paused or deleted on a full disk, and shared links are never taken for orphans",
+    "59fb187 A full server disk and a stuck Docker are said in plain words",
+    "7aa4a27 The runner's tests hold the lines that finish the stuck-Docker work at the merge",
+    "be5bb38 Shared links keep working after their list was cut off by a crash"
+   ],
+   "done": [
+    {
+     "item": "(1) Docker calls get an end (c4)"
+    },
+    {
+     "item": "(2) One clean-up pass at a time (server-4)"
+    },
+    {
+     "item": "(3) One check of private addresses for the API and the egress proxy (c5)"
+    },
+    {
+     "item": "(4) Shared links and scheduled tasks keep the floor of sync (c6)"
+    },
+    {
+     "item": "(5) No shared copy without its line (server-1)"
+    },
+    {
+     "item": "(6) A write the disk refuses leaves nothing half written, and says so (server-2)"
+    },
+    {
+     "item": "person/should + server/should (ensure asks Docker twice, 2 x DOCKER_MS, past the API's 110 s)"
+    },
+    {
+     "item": "server/should (a stop Docker did not answer got 500 or 200, so the page dropped it)"
+    },
+    {
+     "item": "server/should (an answer Docker breaks off after its headers never settles, and reap() joins that pass for good)"
+    },
+    {
+     "item": "server/nit (DOCKER_TIMEOUT_S or BUILD_MAX_MIN too large for a Node timer)"
+    },
+    {
+     "item": "person/should + server/should (Pause and Delete of a task refused at the floor while the task keeps running)"
+    },
+    {
+     "item": "person/should (listOf swallows a cut-off shares.json, so the sweep deleted live copies)"
+    },
+    {
+     "item": "server/must (accounts.dirs() gives [] when listing users/ fails, so every copy counted as an orphan)"
+    },
+    {
+     "item": "person/should (Pause all, Rename, Unpair, Ask in Sleutel too and Pair a device showed the bare word 'disk')"
+    },
+    {
+     "item": "person/nit (tool.js doubled 'The sandbox could not run it: The sandbox computer did not answer in time …')"
+    },
+    {
+     "item": "person/nit (Stop all and the Setup log said 'The sandbox could not run this: Docker did not answer within 60 seconds')"
+    },
+    {
+     "item": "server/should: after a crash cut off someone's shares.json, their next POST /share wrote the list anew with only the new link, and the sweep removed the earlier copies a day later, so a link given out 'until stopped' answered 404 (api/lib/shares.js)"
+    },
+    {
+     "item": "person/nit: the line under the name said 'Offline. Changes sync later' for a full disk (web/app/ui/theme.js)"
+    },
+    {
+     "item": "person/nit: Stop all, Running now and the Setup log said 'Docker did not answer within 60 seconds' without 'Try again in a moment'"
+    },
+    {
+     "item": "server/should: a stop while Docker is stuck got 500 or 200, so the page dropped it (the LISTS=1 case: DELETE calls that hang gave 200 removed:1)"
+    }
+   ],
+   "notDone": [
+    {
+     "item": "GET /shares still shows 'No shared chats' while a list is cut off and before the next share",
+     "why": "The finding and its fix named only POST. Rebuilding on GET would read every copy on the server at each load of the list for as long as the list stays damaged. After the next share the list is whole again and GET shows every link. Nothing is lost in t"
+    }
+   ],
+   "merge": "At the merge: Stop sharing, Update link, the delete of a chat and GET /shares make a cut-off list of links again (api/lib/shares.js listToChange) and take back copies of chats deleted meanwhile."
+  }
+ },
+ {
+  "key": "import-chats (IMPROVE3 part 6, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "1a71c96 Import takes the export of ChatGPT and Claude.ai, and says so for a file it cannot use",
+    "f5e245e Imported ChatGPT chats keep a question made of a picture or a file, start with a question, and keep their names",
+    "30a5cc5 Import adds what a newer export says, brings in only what fits this browser, and says so",
+    "9b0bc56 With encryption on, an import in Cyrillic, Chinese, Greek or Arabic brings in only what fits, and Sleutel still locks"
+   ],
+   "done": [
+    {
+     "item": "(18) core/import-other.js readOtherExport: ChatGPT conversations.json (the branch from current_node up by parent; hidden, system, tool and other-recipient messages and empty ones left out; picture parts counted in pictures; parts joined with a line break) and Claude.ai conversations.json (text block"
+    },
+    {
+     "item": "(18) ui/backup.js importChats: reads .json or .zip (the zip opened with JSZip, or the pinned files/libs.js address when the page's copy did not load; conversations.json inflated piece by piece and stopped past 300 MB). Over 300 MB it says 'That file is too large to import here.'. For ChatGPT or Clau"
+    },
+    {
+     "item": "A chat deleted here and imported again (from ChatGPT, Claude.ai or a Sleutel export) meets its own delete on the server. It is now marked with SYNC.restored, as a restore from a backup marks its chats, so the page no longer says another device deleted it."
+    },
+    {
+     "item": "An expectation of another test changed on purpose: test/ui/data.test.js 'Export, Import, Sync now and Sign out still work from their new rows' pins the Import row's help. It is now 'Adds the chats and projects of an export that are not here yet. A Sleutel export, or the export of ChatGPT or Claude.a"
+    },
+    {
+     "item": "person/should: a ChatGPT question made of a picture or a file alone was dropped, so the chat started with the answer and could not be continued (the Messages API returns 400 'First message must be user')"
+    },
+    {
+     "item": "server-and-privacy/should: imported chats came in without titled, so the first reply asked a model for a new name and sent it the imported first question"
+    },
+    {
+     "item": "person/should: a newer export said 'Nothing new to import: this conversation is here already.' and dropped the messages said since"
+    },
+    {
+     "item": "person/should: an export larger than this browser's storage filled it, and the import toast hid the notice that storage was full (the Sleutel path too)"
+    },
+    {
+     "item": "server-and-privacy/should: with encryption on, a modest export filled the vault, so Lock now and the idle lock refused to lock; without an account the chats lived only in the tab"
+    },
+    {
+     "item": "server-and-privacy/should: a chat deleted while the server could not be reached, then imported again, was sent along with its delete and dropped here at the next load"
+    },
+    {
+     "item": "person/should: a ChatGPT zip over 300 MB said only 'That file is too large to import here.'"
+    },
+    {
+     "item": "person/nit: large numbers had no thousands separator ('Found 2000 ChatGPT conversations')"
+    },
+    {
+     "item": "server-and-privacy/should: with encryption on, an export in a script other than Latin filled the vault, so Lock now and the idle lock refused to lock (recheck r1-nonlatin-lock)"
+    }
+   ],
+   "notDone": [],
+   "merge": "At the merge: with encryption on, the room of an import also counts the secrets the vault seals (ui/backup.js roomHere, sealedSecrets)."
+  }
+ },
+ {
+  "key": "shared-links (IMPROVE3 part 2, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "9902809 The page says what went wrong with the Sleutel server in the same words everywhere",
+    "564130a A long chat can be shared, and a shared link no longer takes half the server's memory to view",
+    "1f3a3ed Shared links say when their list could not be loaded, instead of saying there are none",
+    "4daa1d7 Scheduled tasks say a full server disk in the same words as shared links, from one place",
+    "9b86084 Paired devices keep the Sleutel server's own words of a failure, apart from a page in its place",
+    "5057942 A stalled error page of the server no longer keeps the page waiting, and bare API words are not shown as sentences",
+    "59e5fe9 Shared links say to sign in from another tab, and say when sharing may not have stopped",
+    "195eeee The Setup log of a sandbox removed in the meantime says it is no longer there"
+   ],
+   "done": [
+    {
+     "item": "(9) serverWords (errors-11). web/app/core/server.js now exports SIGNED_OUT, SIGNED_OUT_ELSEWHERE (moved here from chat/api.js, which imports it and exports it again), NO_ROOM and serverWords(e, { gone, refused }). api() puts said (the JSON error string) and page (an answer that is no JSON) on every "
+    },
+    {
+     "item": "(7) Shared copies that fit in memory, and long chats that can be shared (c7, recent-5). The same rules on both sides: the last messages, at most 500 and at most 8,000,000 characters, each text counted as the copy keeps it. features/shares.js copyOf sends { chat: {id,title,messages}, before }. api/li"
+    },
+    {
+     "item": "(8) The list of shared links when it cannot be had (errors-1). loadShares gives true or false and keeps loadFailed and known. drawShares puts a data-note with role status first: 'Your shared links could not be loaded. ' + serverWords(e). Under it is a 'Try again' button (btn btn-small) that fills th"
+    },
+    {
+     "item": "Note (4) carried: step 2 moves the 507 sentence of features/tasks.js into the helper. tasks.js notSaved now takes serverWords(e) for a 507, in place of its own copy of the sentence. The words are the same."
+    },
+    {
+     "item": "Note (9) 'sbxCall, pairedCall and paired/run.js post set said the same way': pairedCall puts said (the JSON error) or page (no JSON) on its error and keeps its message, NO_ROOM for 507 included. post puts said on a JSON refusal and page on its notOurs error. Nothing on screen changes. Step 4 moves t"
+    },
+    {
+     "item": "person/should: signed-out words in shared links while a private chat is open"
+    },
+    {
+     "item": "person/should: Stop sharing says 'was not stopped' only when the page knows"
+    },
+    {
+     "item": "person/nit: Try again that fails again moves the focus to the new failure line"
+    },
+    {
+     "item": "person/nit: Setup log of a removed sandbox"
+    },
+    {
+     "item": "server-and-privacy/nit: api() waited for the body of a stalled failed answer"
+    },
+    {
+     "item": "server-and-privacy/nit: the API's bare words were shown as sentences"
+    },
+    {
+     "item": "server-and-privacy/should: share page memory (sharePageSoon Buffer per message)"
+    },
+    {
+     "item": "server-and-privacy/nit (pre-existing): old copies made on fcc6e81"
+    }
+   ],
+   "notDone": [
+    {
+     "item": "Memory aim of under 100 MB for every copy",
+     "why": "A copy of plain text now takes about 23 MB of heap and 41 MB of RSS. The worst case, a copy made only of '<' (which becomes &lt;), still grows the heap by about 101 MiB, where the base ran out of memory. What is left is in api/lib/sharepage.js, which"
+    },
+    {
+     "item": "api/lib/sharepage.js sharePageSoon returning bytes (server-and-privacy should)",
+     "why": "api/lib/sharepage.js is not in the package's file list, so the cure and its tests are in linesForMerge and are not committed on pkg-improve3-2. It is tried and passing in the scratch copy /tmp/claude-0/-home-user-sleutel/dfc5f678-5af5-5022-b951-ec856"
+    },
+    {
+     "item": "Bounding the RSS of an old one-byte copy (pre-existing nit)",
+     "why": "With the merge lines, an old copy of escaped one-byte text uses about 23 MiB of heap instead of 309 MiB. But its RSS stays near 360 MiB in-process, because the message Buffers and their Buffer.concat are both alive at the end. Bounding it fully needs"
+    }
+   ],
+   "merge": "At the merge: api/lib/sharepage.js sharePageSoon returns a Buffer, a message at a time (the linesForMerge patch, 1acd21c); Stop sharing a chat of several links whose later one fails says how many stopped and speaks of the rest (features/shares.js unshare and notStopped(e, rest), c554e64)."
+  }
+ },
+ {
+  "key": "short-windows-and-look (IMPROVE3 part 5, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "7c3fbe9 A phone held sideways or a window at 400% zoom keeps room to read and type",
+    "c7ed724 The toast with Try again no longer covers the buttons under the last reply",
+    "ac16a79 In high contrast mode the chosen command, the open chat and a listening microphone show",
+    "901a0fa On a touch screen the button to the latest message and the steps of a reply are 40 px",
+    "1f5e183 Beside an open canvas the model button keeps the name of the model whole",
+    "a79281f Dates, codes and invoice numbers in a table stay on one line",
+    "4620433 Dictation says what went wrong in plain words",
+    "3b78728 In a short window Settings keeps the focused control clear of the page heading",
+    "0dfd623 On a computer with a short window Settings opens each page at its top again",
+    "119f265 The button to the latest message follows a window that gets shorter or taller",
+    "70867a5 The toast with Try again no longer covers the voice bar or the Find bar",
+    "e4ed392 A table cell with a long run of dots or commas no longer freezes the chat",
+    "29b9e24 In high contrast mode hands-free shows when it is on",
+    "4fdfbd5 A dictation that cannot start recording lets the microphone go",
+    "3605ca7 Name the query that lays out the page as a phone once, for Settings to follow",
+    "02b0560 The toast with Try again steps aside when Find opens after it"
+   ],
+   "done": [
+    {
+     "item": "gui-1 short windows (phone held sideways 844x390 and 844x200, 400% zoom 320x256)"
+    },
+    {
+     "item": "gui-1 follow-up: Settings scroll padding in a short window"
+    },
+    {
+     "item": "gui-2 toast with Try again on a computer"
+    },
+    {
+     "item": "gui-3 forced colours"
+    },
+    {
+     "item": "gui-5 touch sizes"
+    },
+    {
+     "item": "gui-4 model button beside the canvas"
+    },
+    {
+     "item": "c10 short tokens kept whole in table cells"
+    },
+    {
+     "item": "(g) dictation words and ENDS.typed"
+    },
+    {
+     "item": "Finding 1 (should, person): Settings in a short window on a computer (500 px high or less, wider than 820 px, mouse) no longer scrolls as one dialog, so a page picked low in the list opens at its top and the line under the page head follows the scroll again"
+    },
+    {
+     "item": "Finding 3 (should, person): the 'Jump to the latest message' button follows a window that gets shorter or taller (the keyboard coming up on a phone held sideways, then going away)"
+    },
+    {
+     "item": "Finding 2 (should, person): the toast with Try again no longer covers the voice bar's Stop or the Find field, in either order"
+    },
+    {
+     "item": "Finding 6 (should, server-and-privacy): keepShort's pattern no longer backtracks over long runs of marks, so a table cell with 60,000 dots no longer freezes the chat"
+    },
+    {
+     "item": "Finding 5 (nit, person): in forced colours, hands-free that is on can be told from off"
+    },
+    {
+     "item": "Finding 7 (nit, privacy, already on fcc6e81): when the OpenAI recorder cannot be made or started, the microphone is let go"
+    },
+    {
+     "item": "Finding 4 (nit, person), branch part: core/dom.js exports the phone query once (SMALL), so Settings can listen to the same query isSmall uses"
+    },
+    {
+     "item": "Finding 2, second round: the toast with Try again shows first, then Ctrl+F. On a computer the toast kept top 58 and covered the Find field for up to two minutes."
+    }
+   ],
+   "notDone": [
+    {
+     "item": "Find across a date or code in a table cell",
+     "why": "keepShort puts the run in a span of its own, and Find (ui/findbar.js) searches each text node apart. A query that runs from such a run into the words beside it in the same cell, such as 'on 2026' in 'Paid on 2026-12-31', is no longer found. This is t"
+    },
+    {
+     "item": "Finding 4, Settings part: web/app/ui/settings-pages.js listens to SMALL instead of '(max-width:820px)'",
+     "why": "settings-pages.js is not in the package's file list, and the checker says so too. The two lines and their test are in linesForMerge, tried in the scratch copy /tmp/claude-0/-home-user-sleutel/dfc5f678-5af5-5022-b951-ec85671c999b/scratchpad/ux/build/i"
+    }
+   ],
+   "merge": "At the merge: index.html keeps both CSS blocks at the end, /* ==== improve3-2 ==== */ then /* ==== improve3 ==== */."
+  }
+ },
+ {
+  "key": "computer-signed-out (IMPROVE3 part 3, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "84f9f6f A command, the terminal, Settings › Computer and a link say when the sign-in to this site ran out",
+    "c897b9a The activity log that could not be loaded says why, with Try again",
+    "ff2e1ab New environment says why while the sandbox of the server is down",
+    "cf9d132 Esc in + › Computer goes back to the + menu also the first time after a load",
+    "c23bc58 Running now says when the sign-in to this site ran out, or the Sleutel server could not be reached",
+    "409cf63 Signed out of this site, Settings › Computer says to sign in again in another tab, so a private chat is kept",
+    "45ce8ae The computer says when the sign-in ran out, and a page of nginx is no longer taken for a server without a sandbox",
+    "6783bd7 The activity log's Try again puts the focus on the line that says why, so a screen reader reads the new reason",
+    "04495d3 A link is never read straight from the browser on a page of an account, also when the server did not answer at the load"
+   ],
+   "done": [
+    {
+     "item": "(10) A command of a reply while signed out (recent-1). sandbox/api.js sbxCall now uses redirect: 'manual'. An opaqueredirect, or a 401 whose JSON names no error type, throws Error(SIGNED_OUT_ELSEWHERE) with auth: true and no status. The runner's own 401 {error:'no'} (RUNNER_TOKEN mismatch), which th"
+    },
+    {
+     "item": "(10) The terminal of a chat while signed out. terminal.js prints '[You are signed out of this site. Open this site in another tab to sign in again.]'. io.unsent is set, so Ask about this starts 'I tried to run this in the terminal of this chat'."
+    },
+    {
+     "item": "(10) Settings › Computer while signed out. Stop all and the Setup log say SIGNED_OUT through serverWords, because sbxCall now sets auth. 'Remove my sandboxes' on an older server used its own 'The server could not be reached.'; it now goes through actFailed too. c11 stays pinned: the existing test ke"
+    },
+    {
+     "item": "(10) Links (errors-3). features/links.js getPage: while SYNC.on() the page reads through /api/fetch only, and nothing is read straight from the browser. A 302 or the API's 401 gives 'you are signed out of this site; open this site in another tab to sign in again'; this also applies without sync, sin"
+    },
+    {
+     "item": "(11) Activity log (errors-4). openSandboxLog keeps the error of GET /sandbox/audit. A 404, or an answer of another shape, keeps today's install.sh words. Any other failure says 'The log could not be loaded. ' + serverWords(e). The panel gets a 'Try again' button (#sbxLogAgain) that opens the log ane"
+    },
+    {
+     "item": "(12) New environment, Edit and From a Git repository while the sandbox is down (errors-9). sbxLoad keeps sbxLastError, and an answer clears it. api.js exports NO_SANDBOX, the sentence Running now uses, and sbxDownWords(later), shared by Running now and editEnv. A server with no sandbox gets NO_SANDB"
+    },
+    {
+     "item": "(13) The first + › Computer after a load keeps its way back (c1). openComputerMenu reads from = heldPick() before waiting for ensureDevices(). It passes from to drawComputerMenu(refused, from), which passes it to subMenu(items, { note, from }). The redrawn menu keeps its path, so Esc goes back to th"
+    },
+    {
+     "item": "Addition within note 10: Settings › Computer › Running now says SIGNED_OUT while signed out, and 'The Sleutel server could not be reached. Try again in a moment.' when the Sleutel server was not reached. It uses the same sbxDownWords. A sandbox computer that does not answer still reads 'The sandbox "
+    },
+    {
+     "item": "Findings 1 and 7 (person and server-and-privacy): with a private chat open, the computer told the person to reload after the sign-in ran out, and a reload ends the private chat without asking"
+    },
+    {
+     "item": "Finding 2 (person): once the sandbox status check hit the sign-in page, the pill and + › Computer said 'does not answer' and 'tries again in a minute'"
+    },
+    {
+     "item": "Finding 3 (person): an nginx 503 page was read as 'this server has no sandbox', and nginx 502 and 504 pages as 'the sandbox computer could not be reached'"
+    },
+    {
+     "item": "Finding 4 (person, nit): after a failed Try again of the activity log, the focus went to the new Try again button and the new reason was not read"
+    },
+    {
+     "item": "Finding 6 (server-and-privacy): a page of an account whose start check of /api/me failed read links straight from the browser"
+    }
+   ],
+   "notDone": [
+    {
+     "item": "Note 10, paired part: paired/run.js post and paired/api.js pairedCall should read an opaqueredirect or the API's 401 as auth, never 'the Sleutel server answered 0'. The device terminal's line for that",
+     "why": "In this run web/app/paired/** belongs to pkg-device-files, and the step's tests (a)-(e) do not cover it. Step 4 (paired devices and tasks) lists 'paired/api.js (pairedCall, pairedList: an end, auth, the words)', 'paired/run.js (post: auth ...)' and t"
+    },
+    {
+     "item": "Finding 5 (person, nit): the paired-device part of note 10. While signed out, a device command's act says 'the Sleutel server answered 0' and Pause says 'The server could not be reached.'",
+     "why": "The finding itself says to leave it for step 4 and make no change in this step. paired/api.js and paired/run.js belong to pkg-device-files in this run, and the plan gives them to step 4 (pairedCall and pairedList: auth; post: auth). Nothing about run"
+    }
+   ],
+   "merge": "Merged as a fast-forward. The paired part of note 10 (paired/api.js pairedCall and paired/run.js post reading a redirect or the API 401 as auth; Pause words) is left for step 4."
+  }
+ },
+ {
+  "key": "paste-projects-questions (IMPROVE3 part 7, on main 0cd4726)",
+  "result": {
+   "commits": [
+    "c86bafe A long pasted text becomes an attachment that can be put back in the box",
+    "dd8c3fa A screen reader hears Projects in the sidebar as a heading, as the date headings",
+    "8145274 Move a chat into a project, or out of one, from the chat's own menu",
+    "ea8da5e Go from question to question in a long chat, with Alt+arrows or a list",
+    "f8beca7 Move to project and Questions in this chat line up with the other lines of the menu",
+    "7f7d973 A long pasted text that holds a key or a saved password stays in the message box, so Send asks before it goes",
+    "a183690 A very long paste stays in the message box, so a reload no longer loses it",
+    "cc9dabe The chip of a pasted text reads whole on a phone and names its text to a screen reader",
+    "2214b99 The questions of a chat are only your own, show their ring, and Alt+arrows work from an empty message box",
+    "89bf6f1 Remove from project names the project the chat is in when you pick it"
+   ],
+   "done": [
+    {
+     "item": "(19) A long pasted text becomes an attachment (ideas-10). A paste into #input with no files and more than 4,000 characters or more than 80 lines is attached instead: ui/events.js pasted() calls preventDefault and addFiles([new File([text], 'Pasted text.txt' / 'Pasted text 2.txt' ..., {type:'text/pla"
+    },
+    {
+     "item": "The heading Projects of the sidebar (features/projects.js projectsPart, the .list-head inside .list-head-row) gets role='heading' and aria-level='2', like the date headings."
+    },
+    {
+     "item": "(20) Move to project from a chat's menu (ideas-14). features/projects.js has one assign(chatId, projectId, name) that finds the chat again by id and says 'This chat was deleted on another device…' as before; openProjectMenu uses it too. New moveEntry(c) returns { label 'Move to project', sub: the pr"
+    },
+    {
+     "item": "(21) The questions of a long chat (ideas-17). ui/thread.js has stepQuestion(dir) and goToQuestion(node). A step goes to the own question above or below the top of #scroll; a question already at the top, up to its 12 px scroll-margin, counts as neither. It steps from the focused question when that qu"
+    },
+    {
+     "item": "A follow-up seen on the after screenshots: the icons of Move to project and Questions in this chat are drawn at 16 px, the size of the other lines of a chat's menu, so their words line up (as ui/chat-menu.js does for the download icon)."
+    },
+    {
+     "item": "must (server-and-privacy): a long paste that holds a key Sleutel uses or a saved password went to the AI service without the 'Send a key?' question"
+    },
+    {
+     "item": "should (server-and-privacy): a paste of about 400,000 characters or more (or several pastes together) became an attachment the draft could not keep, so a reload lost it"
+    },
+    {
+     "item": "should (person): the steps of a work plan and the question of Continue were listed and stepped to as the person's own questions"
+    },
+    {
+     "item": "nit: no focus ring on a question that Alt+arrow brought to the top after a mouse click"
+    },
+    {
+     "item": "nit: Alt+↑/↓ did nothing from the message box, which has the focus after a chat opens, and the shortcut list did not say so"
+    },
+    {
+     "item": "nit: on phones the pasted chip's label was cut, so two pasted chips looked the same"
+    },
+    {
+     "item": "nit: the two 'Put it in the box' buttons could not be told apart by a screen reader"
+    },
+    {
+     "item": "nit: after the first time on a device, a long paste told a screen reader nothing"
+    },
+    {
+     "item": "nit: Remove from project named the project the chat was in when the submenu opened"
+    }
+   ],
+   "notDone": [
+    {
+     "item": "Voice control of the chip's button: its visible words 'Put it in the box' are not in its name 'Put the pasted text back in the message box' (WCAG 2.5.3, label in name)",
+     "why": "Both texts are fixed by the plan, note 19, and the toast refers to the visible words. I kept both as written. A later step could lead the name with the visible words if the owner wants."
+    },
+    {
+     "item": "Questions in this chat for a private chat",
+     "why": "The list is a line of the chat's menu, and a private chat has no menu: its title is disabled, it is not in the sidebar, and Ctrl+K shows no This chat for it. Alt+↑ and Alt+↓ do work in a private chat, and nothing of it is stored."
+    },
+    {
+     "item": "Ctrl+Z after a long paste",
+     "why": "Left out on purpose, as note 19 says: Put it in the box does it."
+    },
+    {
+     "item": "nit: a private chat cannot reach Questions in this chat, because it has no menu",
+     "why": "The cure is in web/app/ui/palette.js, which is not a file of this step. It is in linesForMerge with its test, tried on this branch and then taken out again: without the line the test fails ('Nothing found for “questions”.'); with it, questions-nav pa"
+    },
+    {
+     "item": "Optional part of the describedby nit: starting the aria-label of Put it in the box with its visible words (WCAG 2.5.3)",
+     "why": "The plan names that aria-label, 'Put the pasted text back in the message box', so it was kept. Only the description per chip was added. A voice-control user saying 'Put it in the box' may still not reach the button."
+    },
+    {
+     "item": "The ui/drafts.js line the checker offered for the draft-size finding",
+     "why": "Not needed: the cure inside the package (ui/events.js keeps such a paste in the box) fixes it without touching a file outside the step. If the owner wants very long pastes to become attachments too, that drafts.js line is still possible later."
+    }
+   ],
+   "merge": "At the merge: web/app/ui/palette.js gives a private chat the This chat lines Find in chat and Questions in this chat (the linesForMerge patch with its test in test/ui/questions-nav.test.js, 0cd4726)."
+  }
+ },
+ {
+  "key": "server-and-runner (IMPROVE4 step 1, merged on your base)",
+  "result": {
+   "commits": [
+    "0338a29 The chat of a scheduled task keeps what you write in it",
+    "28e19db A disk that fails for a moment no longer costs files in Deleted chats or passes the project quota",
+    "ca557ee The list of project files no longer holds the server up, and says how much room they take",
+    "f20d81b A command with files no longer holds up the files of other people's commands while it waits",
+    "db23ed9 A scheduled task at a time the clock has twice runs at the second one, in every time zone",
+    "b856290 The sandbox log is made shorter in one step, so a full disk never leaves half of it",
+    "e31837b A command with files that waits behind a long one no longer fills the memory of the sandbox computer"
+   ],
+   "done": [
+    {
+     "item": "(1) server-3 (must): a task's chat keeps what the person wrote in it (api/lib/tasks.js, README)"
+    },
+    {
+     "item": "(2) server-1: strict listings in chat-files.js stateReader (trash/, legacy/) and kb.js (noRoom, GET /kb)"
+    },
+    {
+     "item": "(3) server-4: GET /kb reads heads and answers { docs:[{id,rev,size,bytes,at}], quota, most }"
+    },
+    {
+     "item": "(4) server-2: runner /run copies the files of a command waiting for a busy sandbox, at most two at once (runner/lib/routes.js, runner/runner.js)"
+    },
+    {
+     "item": "(5) c3: fromZoned gives the second of a doubled time in every zone (api/lib/schedule.js)"
+    },
+    {
+     "item": "(6) c4: the sandbox log trim and forgetCommands write through a temporary file and a rename (api/lib/audit.js)"
+    },
+    {
+     "item": "should: runner/lib/routes.js /run. A command that gave up waiting kept its 20 MB copy of the files in the queue's closure until the command before it ended, so the page's repeated tries added one copy each."
+    }
+   ],
+   "notDone": [
+    {
+     "item": "person nit: web/app/core/sync-rules.js mergeChat forks a task's chat when the server cut old runs and added one while the device had its own changes",
+     "why": "Left for a later step, as the finding itself says. sync-rules.js is not in this package's list of files, and the base 0cd4726 forks too (at message 0). The checker's fix still applies to that later step: when the server lacks only task messages and a"
+    }
+   ],
+   "merge": "merged as it is"
+  }
+ },
+ {
+  "key": "python-links-import (IMPROVE4 step 2, on main 9661220)",
+  "result": {
+   "commits": [
+    "e55da34 Send the result to Sleutel no longer wipes the message you were typing",
+    "a0ad7ea Python that could not load, a Stop and the time limit are said as such",
+    "af976c1 An import from Claude.ai and ChatGPT keeps the artifacts and canvas documents",
+    "95c856b A chat imported from Claude.ai or ChatGPT before this update still takes the newer messages of a new export",
+    "81685e2 A link in a code block under a list item or in a quote is not read",
+    "9661220 Python that could not load is never taken for wrong code, and the keyboard keeps its place in a run"
+   ],
+   "done": [
+    {
+     "item": "(7) errors-1 (must): the result of a Python run is sent without touching the message box. chat/send.js has submit(given): given { text, files } sends that text and those blocks in place of what the box holds. The box, its draft and app.pendingFiles stay as they are. All the usual steps still run: th"
+    },
+    {
+     "item": "(8) errors-2: Python that could not load, a Stop and the time limit. The worker reports a failure that comes before 'Running…' as 'load' and any later one as 'error'. Stop ends the run with { stopped: 'stop' } and the 3-minute limit (PY_LIMIT) with { stopped: 'time' }. The result gets end: load|stop"
+    },
+    {
+     "item": "(9) recent-4: artifacts and canvas documents in an import. core/import-other.js claudeMessage reads the blocks in their order. An 'artifacts' tool_use with a text content (create or rewrite), or a new_str (update), becomes '**<title or Artifact>**' (an update adds ' (changed part)') followed by a fe"
+    },
+    {
+     "item": "Expectations of other tests that pin a text this step changes, changed on purpose (named)"
+    },
+    {
+     "item": "server-and-privacy should: reimport regression. A chat imported from Claude.ai or ChatGPT before this package was reported as 'changed here', and a newer export added nothing."
+    },
+    {
+     "item": "person nit: readLinks still fetched a link in a fenced log under a list item (indented) or inside a quote ('> ```')."
+    },
+    {
+     "item": "person should + server-and-privacy should: a package that could not be fetched was shown as an error of the code ('Ask Sleutel to fix it'); the worker's own matplotlib line was taken as a load failure for code with .plot( ('Did not run')."
+    },
+    {
+     "item": "person should + server-and-privacy nit: when the 3-minute limit was reached while Python was still loading, the box said 'stopped after 3 minutes' and offered 'Ask Sleutel about it'."
+    },
+    {
+     "item": "person nit + server-and-privacy should: sendRun used a fixed ``` fence, so a printed ``` line ended the block and the link reader fetched links printed after it."
+    },
+    {
+     "item": "person nit: after Stop with the keyboard the focus fell to <body>; after Send the result to Sleutel and the reply, the focus was also on <body>."
+    }
+   ],
+   "notDone": [
+    {
+     "item": "Naming an update of a Claude.ai artifact after its create",
+     "why": "Note (9) says the title is input.title, else 'Artifact'. Real Claude.ai exports carry no title on an update, so an update comes in as '**Artifact** (changed part)'. A later step could take the title from the create with the same input.id in the conve"
+    },
+    {
+     "item": "The now outdated comment in ui/drafts.js follow() ('features/python.js sendRun sends by itself')",
+     "why": "ui/drafts.js is not a file of this step. The code next to the comment is still needed for Send and Enter; only the comment's example is outdated. Nothing of it affects behaviour."
+    }
+   ],
+   "merge": "merged as it is"
+  }
+ },
+ {
+  "key": "projects-and-models (IMPROVE4 step 3, merged on your base)",
+  "result": {
+   "commits": [
+    "3afdc84 Say so when the service no longer offers the chosen model",
+    "1ac77ac Pick a model or an effort from Ctrl+K",
+    "c9df891 Use the same words for a chat and its project everywhere",
+    "20305bb Fold the Projects of the list, and show the five used last",
+    "2e4f3e0 Choose a computer for the chats of a project",
+    "f5deabf The help of a project's computer says that a chat which already ran commands keeps its computer",
+    "9e04f30 The computer of a project stays with its chats: a private chat, and a chat outside the project, never run there",
+    "1c79e68 The fold of the Projects keeps its buttons in view, and the arrow keys and a finger reach it",
+    "943d49c A note about a deprecated parameter of the model keeps the service's words",
+    "7883be9 Computers switched on for the next chat stay when only the computer for new chats changes",
+    "ee1a020 ArrowUp from the first row of the list goes to the Projects button"
+   ],
+   "done": [
+    {
+     "item": "(14) errors-3: a model the service no longer offers"
+    },
+    {
+     "item": "(13) ideas-9: models and efforts in Ctrl+K"
+    },
+    {
+     "item": "(11) gui-6: one set of words for a chat and its project"
+    },
+    {
+     "item": "(12) gui-7: the Projects of the list fold and show five"
+    },
+    {
+     "item": "(10) ideas-4: a computer for the chats of a project"
+    },
+    {
+     "item": "person should: after All projects or Fewer projects, the button that takes its place is out of view"
+    },
+    {
+     "item": "person should + server-and-privacy should: a private chat started while a project is shown ran its commands on the project's computer (a shared workspace kept what it wrote)"
+    },
+    {
+     "item": "person should + server-and-privacy nit: MODEL_GONE took a 400 about a deprecated or retired parameter/field/feature for a model that is gone"
+    },
+    {
+     "item": "person nit: '+ › Computer' offered 'Start new chats on “Default”' where new chats already start on Default"
+    },
+    {
+     "item": "person nit: 'All projects (6)' was offered while all six projects already showed"
+    },
+    {
+     "item": "person nit: the arrow keys did not reach the Projects fold button"
+    },
+    {
+     "item": "person nit: on touch the 40 px fold button reached 4 px into the first project row, which took those taps"
+    },
+    {
+     "item": "person nit: the help of the project's computer ignored that a chat which already ran commands keeps its computer, and '+' broke from '› Computer' at 320 px"
+    },
+    {
+     "item": "server-and-privacy nit: computers switched on for the next chat while a project was shown went along to a chat outside the project"
+    }
+   ],
+   "notDone": [
+    {
+     "item": "The line the checkers suggested for chat/send.js submit: `if (pid && projectById(pid) && !chat.private) chat.projectId = pid;`",
+     "why": "Not needed to close the finding: the forNew cure alone makes a private chat run on the computer for new chats, as on 0cd4726 (the probes confirm it). Putting a private chat started from a project's screen into that project is older behaviour that was"
+    }
+   ],
+   "merge": "merged as it is"
+  }
+ },
+ {
+  "key": "project-files-and-storage (IMPROVE4 step 6, merged on your base)",
+  "result": {
+   "commits": [
+    "c02027f Each project file is listed by its project as soon as the server has it",
+    "8f3c2f9 A damaged project file, or one the server refuses, says so in plain words",
+    "75adc85 Settings › Storage shows what your project files take on the server, and removes the ones no project lists",
+    "77856c0 Adding several project files says which were left out when Sleutel locks or the project goes"
+   ],
+   "done": [
+    {
+     "item": "(19) c1: each project file is listed by its project as soon as the server has it. kbAdd finds the project again by id in app.projects after each file is kept, pushes the entry and calls saveProjects() at once. If the project was deleted on another device meanwhile, the file is forgotten (kbForget, so its DELETE goes to the server) and the toast says '<file> was not added: the project was deleted o"
+    },
+    {
+     "item": "(19) errors-5 and errors-4 for project files. A fileText failure other than 'load' now says '<file> could not be read: the file is damaged or protected with a password.' A file with no text says '<file>: no text found in it.'; a PDF says the scan words, with its '--- page N ---' lines left out of the check. notSent gives {why, later}: the question about encryption, SIGNED_OUT, the 413 sentence (la"
+    },
+    {
+     "item": "(19) c2: a Project files row in Settings › Storage › On the server, under the Attachments row (or the line in its place). It reads GET /api/kb each time the page is shown (10 s limit). The text is '<sizeOf(sum of bytes, else size)> of <sizeOf(quota)> · n of 1,000 files', or '… · n files' from a server that names no quota. It has a meter 'Project files on the server' (warnAt 80%) and the status 'Al"
+    },
+    {
+     "item": "(19) errors-4 in Settings › Storage: Remove files of a chat now says 'The files could not be removed. ' + serverWords(e). A stored.js error of kind signedout is read as auth, so it gives SIGNED_OUT. Files no chat uses now say '1 file removed. The others could not be removed. ' + words, or 'The files could not be removed. ' + words when none went."
+    },
+    {
+     "item": "person should: The toast says 'the project was deleted on another device' every time the project is missing from app.projects. That also happens after Lock now or the idle lock (ui/lock.js lockNow sets app.projects = []), and after Delete project on this device. In the lock case the project still exists after unlo"
+    },
+    {
+     "item": "person should: When Remove of 'Project files no project lists' gets no answer, a server error (5xx) or a sign-in that ran out, the toast says 'The files could not be removed. … Try again in a moment.' But kbForget keeps a kbGone note for those files, so the redrawn part hides the row and its Remove button. The per"
+    },
+    {
+     "item": "person should: When several files are added together, the new 'could not be read: the file is damaged or protected with a password.' toast (and the 'no text found' one) is replaced before it is painted. The next 'Reading …' toast replaces it, and for the last file the final '1 file added to …' replaces it. The mes"
+    },
+    {
+     "item": "person nit: A PDF whose reading takes longer than the reader allows is told it is damaged or protected with a password. features/mask.js withTimeout rejects with 'Reading the PDF took too long' after 120 s, which can happen with a long PDF on a slow phone. The page knows the real cause, a time limit, so the wor"
+    },
+    {
+     "item": "person nit: Two wording errors. (1) If the offered files went meanwhile (removed elsewhere, or a project lists them now), Remove says '0 files removed'. (2) With one failure among several, the toast says 'The others could not be removed.' because removedWords gets a boolean, not a count."
+    },
+    {
+     "item": "person nit: On a server without a file store, the part now says 'This server keeps no files: attachments stay in this browser.' directly above the new row 'Project files: 0 KB of 2.0 GB · 0 of 1,000 files'. The two rows contradict each other for the person."
+    },
+    {
+     "item": "person nit: The two rows now stand side by side and give different reasons for one failure. Offline: Attachments says 'The Sleutel server could not be reached…' while Project files says 'This device is offline.' Behind nginx 502: 'could not be reached' next to 'did not answer properly (error 502)'. Signed out: "
+    },
+    {
+     "item": "person nit: The whole 'On the server' part now waits for GET /api/kb. When that request stalls, the Attachments row and the list of chats with files stay on 'Asking the Sleutel server what it keeps…' for the full 10 s. On base they showed as soon as GET /api/files answered."
+    },
+    {
+     "item": "server-and-privacy should: When you press Remove, the page asks the server for its list again (GET /api/kb). It then deletes every file from the row that the server still has and no project lists. It does not check the day rule or the delete notes against that new answer. So a file sent again after the row was drawn is delete"
+    },
+    {
+     "item": "server-and-privacy should: The plan accepted a one-day window, but its result is a file lost for every other device, and the package introduced that: the base never removed these files. Device B adds a file, the upload lands, and B's project save does not land (the tab closes or the device goes offline within about 1.5 s of t"
+    },
+    {
+     "item": "server-and-privacy nit: If Sleutel is locked (Lock now, or the idle lock) while a file is being added, the toast gives the wrong reason. Lock empties app.projects (ui/lock.js: app.projects = []), so projectById returns null. kbAdd then removes the file it just sent (kbForget) and says '<file> was not added: the project was"
+    }
+   ],
+   "linesForMerge": "none"
+  }
+ },
+ {
+  "key": "devices-and-tasks (IMPROVE3 step 4, merged on your base)",
+  "result": {
+   "commits": [
+    "aad36e2 Paired devices say what went wrong in plain words, end a request that is never answered, and keep a stop until the server has it",
+    "aca1a5f Run now and Open chat of a scheduled task say what happened",
+    "4b68ed6 With encryption on, a change made just before the tab closes is kept or the tab asks first",
+    "ae3c2c0 Open chat of a new scheduled task says its chat appears after the first run, and Run now and the task list say plainly what went wrong",
+    "7225aaa Paired devices in Settings say to sign in again in another tab, and a list that could not be loaded has Try again",
+    "44a3599 A Stop long after a device command began still reaches the server, and the device terminal says what happened"
+   ],
+   "done": [
+    {
+     "item": "(14) paired/api.js: pairedCall(route, body, ms = 20000) and pairedList now stop waiting after 20 seconds (AbortSignal.timeout). Every error message is serverWords of the error. A sign-in that ran out (opaqueredirect, a 3xx as Node gives it, or a 401 whose JSON names no error type) is auth and reads SIGNED_OUT. A 200 that is not JSON is noApi. Because of this, Pause all, Pair a device, Unpair, Ask "
+    },
+    {
+     "item": "(14) paired/run.js post: an opaqueredirect, a 3xx or the API's 401 throws Error(SIGNED_OUT_ELSEWHERE) with auth. It never says 'the Sleutel server answered 0'. An auth error on the act is neither lost nor started and sends no /stop. A stop by reference that fails (after a broken act, or after a Stop) is kept and sent again: at once on 'online', and every 5 s, until it is answered 2xx or until 62 s"
+    },
+    {
+     "item": "(14) sandbox/terminal.js openDeviceTerminal: while signed out, the line is '[You are signed out of this site. Open this site in another tab to sign in again.]' alone, and Ask about this says 'I tried to run this'. A Stop before the device answered (err.started false) prints '[stopped before the device answered]', and Ask about this starts 'I tried to run this on my device “Desk” and stopped it bef"
+    },
+    {
+     "item": "(15) features/tasks.js runNow: once POST /tasks/<id>/run answered started, a failing poll toasts 'Still running. The result will appear in the chat of the task.'. Before that answer: a 404 toasts 'This task was deleted on another device.', the list is drawn again and the focus goes to the next row. No answer at all toasts 'The Sleutel server could not be reached, so it is not known whether the tas"
+    },
+    {
+     "item": "(16) core/vault.js: new export flushVault(). If a vault write waits for its 150 ms timer, it starts at once. It is called on 'pagehide' and on 'visibilitychange' to hidden. vaultTimer is reset when its timer runs and in forgetKey. core/sync.js warnBeforeClose: a pending vault write (vaultPending, only while app.vaultKey is in hand) counts as behind. With sync off, the tab warns while the vault is "
+    },
+    {
+     "item": "person must: Every task made in the page's own editor gets a chatId when it is saved (onSave's chat() sets x.chatId = 'task' + x.id, line ~440). hasRun() counts !!t.chatId as 'has run', so Open chat of a task that has never run now says 'The chat of this task was deleted. Its next run starts it again; until then"
+    },
+    {
+     "item": "person should: A Stop pressed more than 62 seconds after the act went now sends no /stop at all. stopByRef sets until = went + STOP_MS, and sendStop returns early when Date.now() >= s.until, including on the first send. On the base, every Stop sent /stop once with the job's id. The terminal itself says a command m"
+    },
+    {
+     "item": "person should: When the sign-in to this site runs out and a private chat is open behind Settings, Pause all, Pair a device (and Rename, Unpair, Ask in Sleutel too, and the device list) in Settings › Computer › Paired devices say 'You are signed out of this site. Reload the page to sign in again.' Run now of a task"
+    },
+    {
+     "item": "person nit: A Stop while the device is still asking its person ('Asking on “Desk”…') prints '[stopped]'. Ask about this then writes 'I ran this on my device “Desk”:', which claims the command ran although the page knows the device was only asking. The package now tells 'stopped before the device answered' apart"
+    },
+    {
+     "item": "person nit: When /api/paired/act gets the API's own 500 {error:'Server error'}, the terminal on a device and a model's step both say 'Sleutel could not send it: Server error', and the model is told '…: Server error. Try again in a moment.' A 429 page of nginx gives 'the Sleutel server answered 429'. Offline giv"
+    },
+    {
+     "item": "person nit: When the sign-in runs out while the device runs a command (the /wait gets the sign-in page once the job is known), the terminal prints only '[Sleutel lost the answer of the device, so this command may have run]'. Ask about this says 'I ran this on my device “Desk”'. Nothing tells the person they are"
+    },
+    {
+     "item": "person nit: Run now answered 507 says 'The task did not start. The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.' After a press of Run now, 'this was not saved' does not say what was not saved."
+    },
+    {
+     "item": "person nit: The list of paired devices that could not be loaded now says '… The Sleutel server did not answer properly (error 500). Try again in a moment.', but nothing on the page lets the person try again; the only button is Pair a device…. The line is a plain p.list-empty with no role, so a screen reader is "
+    },
+    {
+     "item": "person nit: After Run now, if the device goes offline while the page polls, the toast correctly says 'Still running. …'. The list of tasks is then replaced by 'The server could not be reached.' with Try again, and the focus falls to BODY. The offline device gets the old words, not 'This device is offline…', and"
+    },
+    {
+     "item": "server-and-privacy should: This is a regression from the base. If the person presses Stop more than 62 seconds after the act went, the page sends no /stop at all. On 569a6c8 actOnDevice always sent one /stop naming the job and the reference. Now the stop is built with until = went + 62 s, and sendStop returns before the first"
+    },
+    {
+     "item": "server-and-privacy should: When the sign-in to this site runs out while a private chat is open, several places tell the person to reload the page: Settings › Computer › Paired devices (Pause all paired devices, Rename, Unpair, Ask in Sleutel too, the list of devices, Pair a device) and Settings › Scheduled tasks › Run now all"
+    },
+    {
+     "item": "server-and-privacy nit: Downloading a file of Sleutel out from a device still has paths the package's sign-out handling missed. The fetch of the bytes does not go through post(), so the sign-in page in its place comes back as 'the Sleutel server answered 0' in a browser (302 in Node). Note 10 says this should never appear."
+    }
+   ],
+   "linesForMerge": "none"
+  }
+ }
+]
