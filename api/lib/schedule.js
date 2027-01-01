@@ -9,11 +9,15 @@ function zoned(ms, tz) {   // the wall-clock parts of an instant in a time zone
 }
 // A wall-clock time in a time zone -> instant. A time the clock skips (02:30 the night it goes forward in Brussels) has
 // none: it is read on the clock of the day before, which gives the time as late after the jump (03:30), in zones ahead of
-// UTC and behind it alike. A time the clock has twice (the night it goes back) gives the second one.
+// UTC and behind it alike. A time the clock has twice (the night it goes back) gives the second one, in every zone: the
+// loop may land on either, depending on which side of UTC the zone is, so when the instant an hour later (or half an
+// hour, in the zones whose clocks move by half an hour) shows the same wall time, that later one is given. So 01:30 in
+// New York the night the clocks go back is 01:30 winter time, as 02:30 in Brussels is.
 function fromZoned(y, mo, d, h, mi, tz) {
   const want = Date.UTC(y, mo - 1, d, h, mi), wall = t => { const z = zoned(t, tz); return Date.UTC(z.y, z.mo - 1, z.d, z.h, z.mi); };
+  const second = t => [36e5, 18e5].map(back => t + back).find(later => wall(later) === want) || t;
   let t = want;
-  for (let k = 0; k < 3; k++) { const diff = wall(t) - want; if (!diff) return t; t -= diff; }
+  for (let k = 0; k < 3; k++) { const diff = wall(t) - want; if (!diff) return second(t); t -= diff; }
   return want - (wall(want - 864e5) - (want - 864e5));
 }
 // The calendar day of an instant in a time zone, written as 2026-03-27.
