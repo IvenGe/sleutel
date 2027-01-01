@@ -160,3 +160,25 @@ test('on a computer at 1280x450 the pages of Settings scroll on their own: a pag
   } finally { await ui.close(); }
 });
 
+// The window gets short while the button to the latest message shows, and tall again (the keyboard of a phone held
+// sideways comes up and goes, a zoom): the button follows the window, not only a scroll of the conversation. Under 90 px
+// of conversation it waits, and it comes back once there is room again.
+test('the button to the latest message follows a window that gets short and tall again', async () => {
+  const ui = await open(app, { viewport: { width: 844, height: 390 }, context: TOUCH }), page = ui.page;
+  try {
+    await chatWith(ui);
+    await toTop(page); await sleep(300);
+    const jump = () => page.evaluate(() => { const b = document.getElementById('jumpDown'), bar = document.querySelector('#main > .topbar').getBoundingClientRect();
+      if (b.hidden || !b.getClientRects().length) return 'hidden'; const r = b.getBoundingClientRect(); return r.top >= bar.bottom + 8 ? 'under the top bar' : `over the top bar (${Math.round(r.top)})`; });
+    assert.equal(await jump(), 'under the top bar');
+    await page.setViewportSize({ width: 844, height: 200 });
+    await page.waitForFunction(() => document.getElementById('scroll').clientHeight < 90);
+    await sleep(200);
+    assert.equal(await jump(), 'hidden', 'no button over a conversation under 90 px high');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForFunction(() => document.getElementById('scroll').clientHeight >= 90);
+    await sleep(200);
+    assert.equal(await jump(), 'under the top bar', 'the button is back once there is room');
+    noErrors(ui);
+  } finally { await ui.close(); }
+});

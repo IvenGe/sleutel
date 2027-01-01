@@ -203,6 +203,10 @@ export const toBottom = () => { const s = $('scroll'); s.scrollTop = s.scrollHei
 // window (a phone held sideways, 400% zoom) its top stays 8 px under the top bar at least, and while the conversation is
 // under 90 px high it waits: it would cover the little there is to read.
 const JUMP_ROOM = 90;
+// A window that gets shorter or taller (the keyboard of a phone comes up or goes, a zoom) moves the message box and the
+// room under the top bar, where the width of the conversation, which ui/events.js watches, need not change: the button
+// follows the window too. Before the chats are read there is no chat to jump in.
+addEventListener('resize', () => { if (app.chats) paintJump(); });
 export function paintJump() {
   const c = current(), b = $('jumpDown'), s = $('scroll'); if (!b) return;
   b.hidden = !c || !c.messages.length || nearBottom() || (!!s && s.clientHeight < JUMP_ROOM);
