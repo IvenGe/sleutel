@@ -1788,6 +1788,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    scrolls, instead of being centred past its top. On a computer the greeting comes at most 26 px lower. */
 .main.is-home{justify-content:safe center;padding-top:52px;overflow-y:auto}
 @media (max-width:820px){.main.is-home{padding-top:calc(52px + env(safe-area-inset-top))}}
+/* The cells of a table in a reply keep their words whole: a column is at least as wide as its longest word and long
+   text wraps at its spaces, where the text of a reply breaks a word anywhere to fit (Owne|r). A table wider than the
+   reply scrolls in its box (.table-wrap), as on a phone. */
+.prose th,.prose td{overflow-wrap:break-word}
 </style>
 </head>
 <body>
