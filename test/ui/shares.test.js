@@ -656,3 +656,76 @@ test('Stop sharing a chat of two links whose second one fails says that one of t
     assert.equal(await named(title).count(), 1, 'only the link that still works is listed');
   }
 });
+
+// IMPROVE4 note 16 (recent-3): the page asks the server for the list of shared links four seconds after it loads. When
+// that one answer failed (nginx restarting, a slow server), nothing asked again in that page load: the menu of a shared
+// chat had only Share link, no Stop sharing, and its Delete kept silent about the link. Now, while no list came, the list
+// is asked again after each round of sync that ends well, at most once a minute, and when the device comes back online,
+// until one answers; and until then Delete says that any shared links stop working too. Seen failing at the base
+// (569a6c8): GET /api/shares was asked once in 12 s, the menu had only Share link and Delete added nothing (the probe
+// recent/shares-first-load of the review of 0cd4726).
+const NGINX_502 = '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
+// The page's clock s seconds ahead (Date.now only), and back.
+const ahead = s => page.evaluate(s => { if (!window.__realNow) window.__realNow = Date.now.bind(Date); Date.now = () => window.__realNow() + s * 1000; }, s);
+const clockBack = () => page.evaluate(() => { if (window.__realNow) { Date.now = window.__realNow; delete window.__realNow; } });
+// What the menu of a chat offers of sharing, and what its Delete adds about links.
+const sharing = id => ui.sl(async id => { const m = await import('/app/features/shares.js'), c = window.__sl.chats.find(x => x.id === id); return { menu: m.shareEntries(c).map(e => e.label), note: m.linksNote(id) }; }, id);
+const round = () => ui.sl(() => window.__sl.sync.push());
+const UNKNOWN = 'If it has shared links, they stop working too.';
+test('a list of shared links that failed at the load is asked again after a round of sync, at most once a minute, until one comes', async () => {
+  await put(chat('c-late', 'Late list'));
+  await shareOf('c-late', 'Late list');
+  let asked = 0, fail = true;
+  const gate = r => { if (r.request().method() !== 'GET') return r.fallback(); asked++; return fail ? r.fulfill({ status: 502, contentType: 'text/html', body: NGINX_502 }) : r.fallback(); };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list, four seconds after the load');
+    await sleep(300);
+    assert.deepEqual(await sharing('c-late'), { menu: ['Share link'], note: UNKNOWN }, 'no list yet: Delete cannot know of a link, and says so');
+    // The Delete of the chat says it, and Undo puts the chat back.
+    await menu('Late list', 'Delete');
+    await toast(new RegExp('^Chat deleted\\. ' + UNKNOWN.replace(/\./g, '\\.') + '$'));
+    await page.locator('#toast button', { hasText: 'Undo' }).click();
+    await until(() => ui.sl(() => window.__sl.chats.some(c => c.id === 'c-late')), 'the chat back after Undo');
+    // Rounds of sync that end well within the minute of the last ask do not ask again.
+    for (let k = 0; k < 3; k++) await round();
+    await sleep(300);
+    assert.equal(asked, 1, 'not asked again within the minute');
+    // A minute on, the next round that ends well asks again (it still fails), and one more round right after it does not.
+    await ahead(61); await round();
+    await until(() => asked === 2, 'the list asked again after a round a minute later');
+    await round(); await sleep(300);
+    assert.equal(asked, 2, 'at most once a minute');
+    assert.equal((await sharing('c-late')).note, UNKNOWN);
+    // Another minute on the list comes: the menu offers Stop sharing, and Delete names the link.
+    fail = false;
+    await ahead(122); await round();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+    assert.equal((await sharing('c-late')).note, 'Its shared link stops working too.');
+    // A list that came stops the asking: neither a round a minute later nor coming back online asks again.
+    await ahead(300); await round();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await sleep(500);
+    assert.equal(asked, 3, 'asked no more once a list came');
+  } finally { await page.unroute('**/api/shares', gate); await clockBack(); }
+});
+
+test('a list of shared links that failed at the load is asked again when the device comes back online', async () => {
+  let asked = 0, fail = true;
+  const gate = r => { if (r.request().method() !== 'GET') return r.fallback(); asked++; return fail ? r.abort('connectionrefused') : r.fallback(); };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list');
+    await sleep(300);
+    assert.deepEqual(await sharing('c-late'), { menu: ['Share link'], note: UNKNOWN });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(() => asked === 2, 'the list asked again when the device came back online');
+    fail = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+  } finally { await page.unroute('**/api/shares', gate); }
+});

@@ -26,15 +26,31 @@ const deletedChats = new Set();
 // The server's list of links, also those made on another device. Gives whether the server answered it. A list that
 // cannot be had leaves the last one, and Settings says so (loadFailed: the error of the last load, for its words; known:
 // a list came in this page load, so that 'No shared chats' is said only when the server said so).
-let loadFailed = null, known = false;
+let loadFailed = null, known = false, askedAt = 0;
 export async function loadShares() {
   if (!SYNC.on()) return false;
+  askedAt = Date.now();
   try { keep(((await SYNC.api('GET', '/shares')).shares || []).filter(x => !deletedChats.has(x.chatId))); loadFailed = null; known = true; return true; }
   catch (e) { loadFailed = e; return false; }
 }
 setTimeout(loadShares, 4000);
-// A deleted chat takes its links along (the server takes them back), so the question of a delete says so.
-export const linksNote = id => { const n = sharesOf(id).length; return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : ''; };
+// While no list came in this page load (the first ask failed: nginx restarting, a slow server), it is asked again, once
+// at a time: after a round of sync that ended well (core/sync.js tells 'ok' at the end of each), at most once a minute
+// after the last ask, and when the device comes back online. Not before the first ask, four seconds after the load.
+let asking = null;
+const askAgain = () => {
+  if (known || asking || !askedAt || !SYNC.on()) return;
+  asking = loadShares().finally(() => { asking = null; });
+};
+on('sync-state-changed', s => { if (s === 'ok' && Date.now() - askedAt >= 60000) askAgain(); });
+addEventListener('online', askAgain);
+// A deleted chat takes its links along (the server takes them back), so the question of a delete says so; while the list
+// is not known (it could not be had yet), it says so of any links the chat may have.
+export const linksNote = id => {
+  const n = sharesOf(id).length;
+  if (!n && !known && SYNC.on()) return 'If it has shared links, they stop working too.';
+  return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : '';
+};
 // Chats were deleted here (from a list in Settings, from the menu of a chat, or all at once), or on another device and
 // its news has come: the server takes their links back once the delete reaches it, and the list of links follows at
 // once, also where it shows in Settings (unless the focus is in it).
