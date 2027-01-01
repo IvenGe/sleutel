@@ -314,7 +314,9 @@ and project files are counted apart: neither takes room from the other's quota. 
 is (sealed when encryption is turned on, which makes it about a third larger) is held only to that last room of chats and
 settings, on what it adds, and may take a person's project files to half again FILES_QUOTA_MB, so that no readable copy
 stays on the server once encryption is on. So is one kept again no larger than it was (readable again when encryption
-is turned off). A readable project file saved again larger without being sealed is checked as a new one.
+is turned off). What a file may be kept at is counted from the size it had when it was last checked as a new one: sealed,
+at most half again that size; readable, no larger than that. Any other save, such as a readable file saved again larger,
+or saved in turn readable and sealed and larger each time, is checked as a new one.
 
 When files go: while a chat exists its files stay, also while it is in the trash or while an old page's copy of it
 waits to be merged. Once a chat the server deleted has left its trash (deleted for good, or by the clean-up of the

@@ -233,14 +233,110 @@ test('a readable project file grown by steps, never sealed, stops at the quota a
   assert.equal(r.status, 200, 'sealed again at the same size (a new passphrase)');
 });
 
-test('the old record is read only when a sealed copy that is larger decides it', async () => {
+// The old record is read only to see whether a save may keep it again, and then only its head (the keys before data, from
+// its first bytes, as files.js readProposalHead reads one), never its data: a project file can be 3,000,000 characters.
+test('the old record is never read whole, and its head only when the save may keep it again', async () => {
   const { files, kb, account } = roomy({ quota: 1024 * MB });
-  let reads = 0; const read = files.readJson; files.readJson = (...a) => { reads++; return read(...a); };
+  let whole = 0, heads = 0; const read = files.readJson, text = files.readText, head = files.readProposalHead;
+  files.readJson = (...a) => { whole++; return read(...a); }; files.readText = (...a) => { whole++; return text(...a); };
+  files.readProposalHead = (...a) => { heads++; return head(...a); };
   const put = data => call(kb, 'PUT', '/kb/doc-1', { account, body: { data } });
   assert.equal((await put({ text: 'a'.repeat(1000) })).status, 200);
-  assert.equal((await put({ text: 'b'.repeat(1000) })).status, 200);
-  assert.equal((await put({ text: 'c'.repeat(3000) })).status, 200);
-  assert.equal(reads, 0, 'a readable record saved again is not read');
-  assert.equal((await put(sealedOf('c'.repeat(3000)))).status, 200);
-  assert.equal(reads, 1, 'a larger sealed copy reads the old record once, to see that it was readable');
+  assert.equal(heads, 0, 'a new file reads nothing');
+  assert.equal((await put({ text: 'c'.repeat(9000) })).status, 200);
+  assert.equal(heads, 0, 'nor does one saved again much larger: it is checked as a new one');
+  assert.equal((await put({ text: 'b'.repeat(9000) })).status, 200);
+  assert.equal(heads, 1, 'one saved again no larger reads the head of the old record');
+  assert.equal((await put(sealedOf('c'.repeat(9000)))).status, 200);
+  assert.equal(heads, 2, 'and so does its sealed copy');
+  assert.equal(whole, 0, 'the old record is never read whole');
+});
+
+// A client that saved one file in turn readable and sealed (the server never looks inside data.enc) took the allowance
+// again at every step: readable at the size of its sealed copy (no larger than that), then sealed half again as large as
+// that, and so on. Under FILES_MIN_FREE_MB it grew one record by steps down to the last 64 MB of the disk, and with a
+// small quota it kept a readable copy past it. The allowance is measured on the size the file had when it was last
+// checked as a new one (from, kept in the head of the record): kept again, a file is sealed at most half again that
+// size, and readable no larger than it (past the few bytes of its revision and of from). A readable copy saved again at
+// the size of the sealed one, or a sealed one saved again larger, is checked as a new file.
+const encOf = n => ({ enc: 'e'.repeat(n) });
+test('a project file saved in turn readable and sealed grows once, by its seal, under the minimum of the disk', async () => {
+  let free = 10 * 1024 * MB;
+  const { files, kb, account } = roomy({ free: () => free, minFree: 500 * MB, quota: 2048 * MB });
+  const f = '/users/ann/kb/alt2.json', size = () => files.size(f);
+  const put = data => call(kb, 'PUT', '/kb/alt2', { account, body: { data } });
+  assert.equal((await put({ text: 'k'.repeat(1000000) })).status, 200);
+  const checked = size();
+  free = 480 * MB;                                                     // a new file is refused now (the test above)
+  const steps = []; let n = 1000000;
+  for (let i = 0; i < 6; i++) {
+    let before = size(), r = await put(encOf(Math.floor(n * 1.45)));
+    steps.push(['sealed', r.status]); if (r.status === 200) { free -= Math.max(0, size() - before); n = Math.floor(n * 1.45); }
+    before = size(); r = await put({ text: 'k'.repeat(n) });
+    steps.push(['readable', r.status]); if (r.status === 200) free -= Math.max(0, size() - before);
+  }
+  assert.deepEqual(steps, [['sealed', 200], ...Array.from({ length: 11 }, (_, i) => [i % 2 ? 'sealed' : 'readable', 507])], 'only the seal of the readable file is taken');
+  assert.ok(size() <= checked * 1.5 + 4096, `the file is ${size()} bytes, at most half again the ${checked} it was checked at`);
+  assert.ok(files.disk.get(f).data.enc, 'its sealed copy stays');
+  assert.ok(free >= 480 * MB - checked, 'the disk gave what the seal added and nothing more');
+});
+
+test('saved in turn readable and sealed, a project file keeps no readable copy past the quota', async () => {
+  const { files, kb, account } = roomy({ free: () => 10 * 1024 * MB, minFree: 0, quota: 1 * MB });
+  const f = '/users/ann/kb/alt1.json', put = data => call(kb, 'PUT', '/kb/alt1', { account, body: { data } });
+  let n = 100000;
+  assert.equal((await put({ text: 'k'.repeat(n) })).status, 200);
+  const readable = [];                                                 // the sizes of the readable copies the server took
+  let ended = false;
+  for (let i = 0; i < 12 && !ended; i++) {
+    const s = Math.floor(n * 1.45);
+    if ((await put(encOf(s))).status !== 200) { ended = true; break; }
+    n = s;
+    if ((await put({ text: 'k'.repeat(n) })).status !== 200) { ended = true; break; }
+    readable.push(files.size(f));
+  }
+  assert.ok(ended, 'the steps end with a refusal');
+  assert.ok(readable.length && readable.every(b => b <= MB), `every readable copy taken is within the quota of 1 MB: ${readable}`);
+  assert.ok(files.size(f) <= 1.5 * MB, 'a sealed copy takes the account to half again its quota at the most');
+  if (!files.disk.get(f).data.enc) assert.ok(files.size(f) <= MB, 'the copy that stays readable is within the quota');
+});
+
+// The few bytes a save again may add (its revision) were taken again at every save: a readable file saved again a few
+// bytes larger each time grew without end under the minimum of the disk. They are counted from the size it was checked at.
+test('a readable project file saved again a few bytes larger each time grows by them once under the minimum', async () => {
+  let free = 10 * 1024 * MB;
+  const { files, kb, account } = roomy({ free: () => free, minFree: 500 * MB, quota: 2048 * MB });
+  const put = n => call(kb, 'PUT', '/kb/doc-1', { account, body: { data: { text: 'k'.repeat(n) } } });
+  assert.equal((await put(1000000)).status, 200);
+  free = 480 * MB;
+  const got = [];
+  for (let i = 1; i <= 4; i++) got.push((await put(1000000 + 30 * i)).status);
+  assert.deepEqual(got, [200, 507, 507, 507]);
+  assert.equal(files.disk.get('/users/ann/kb/doc-1.json').data.text.length, 1000030);
+  assert.equal((await put(1000000)).status, 200, 'saved again as it was checked');
+  assert.equal((await put(1000030)).status, 200, 'and a few bytes larger again: still within what it may add');
+});
+
+// On the disk: what a save again reads of the old record is its first bytes, never the whole file.
+test('on the disk a project file saved again, sealed and readable again reads only the head of the old record', async t => {
+  const fs = require('fs'), os = require('os'), path = require('path'), createFiles = require('../../lib/files');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sleutel-kb-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let rev = 1700000000000;
+  const kb = createKb({ files: createFiles({ now: Date.now, pid: process.pid }), nextRev: () => ++rev, free: () => 100 * 1024 * MB, minFree: 10 * MB, quota: 1024 * MB });
+  const account = { dir: path.join(root, 'ann') }, file = path.join(root, 'ann', 'kb', 'doc-1.json');
+  const put = data => call(kb, 'PUT', '/kb/doc-1', { account, body: { data } });
+  const text = 'k'.repeat(2 * MB);
+  assert.equal((await put({ text })).status, 200);
+  const { openSync, readSync, readFileSync, closeSync } = fs, ours = new Set(), read = { whole: 0, bytes: 0 };
+  fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (String(p) === file) ours.add(fd); return fd; };
+  fs.closeSync = fd => { ours.delete(fd); return closeSync(fd); };
+  fs.readSync = (fd, ...a) => { const n = readSync(fd, ...a); if (ours.has(fd)) read.bytes += n; return n; };
+  fs.readFileSync = (p, ...a) => { if (String(p) === file) read.whole++; return readFileSync(p, ...a); };
+  t.after(() => Object.assign(fs, { openSync, readSync, readFileSync, closeSync }));
+  assert.equal((await put({ text })).status, 200, 'saved again as it is');
+  assert.equal((await put(sealedOf(text))).status, 200, 'sealed as encryption is turned on');
+  assert.equal((await put({ text })).status, 200, 'readable again as it is turned off');
+  assert.equal(read.whole, 0, 'the old record is never read whole');
+  assert.ok(read.bytes <= 3 * 16384, `${read.bytes} bytes of the old records were read: their heads only`);
 });
