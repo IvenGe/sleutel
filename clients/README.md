@@ -1237,8 +1237,9 @@ bytes every time from the same commit, whatever the umask of who builds (no cgo,
 resources (manifest, version information, icon) with the repository's own `tools/winres` into a copy of the source,
 and links a program of the Windows desktop (`-H windowsgui`). It stops when a release binary holds the test hook:
 `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
-`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, and a Windows program without its
-manifest.
+`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, one whose Update could take a test's release
+key and release server (`sleutel/client/internal/update.TestReleaseHook`, in a build with the test hook only), and a
+Windows program without its manifest.
 
 For macOS it builds the client for arm64 and amd64, joins them into one universal program with the repository's own
 `tools/lipo` (`go tool nm` does not read a universal program, so `check-release.sh` splits it with the same tool and
@@ -1283,6 +1284,69 @@ keyboard in the middle of a text, Caps Lock (also with its key switching the lay
 and an X server that goes away. The lock is tested with a pretend
 logind and a pretend screen saver on dbus-daemons of the tests' own (`internal/testbus`), in a plain `go test` too. A
 plain `go test ./...` leaves the tests of the tag `x11test` out.
+
+## Updates
+
+Once a day the client asks your Sleutel server which client version it goes with (`GET /api/client/version`) and
+GitHub's list of the project's releases. A newer version shows `Sleutel client 0.5.0 is available.` in the tray menu
+(the menu bar's on a Mac) and at the top of the Terms page, with **Update**, **Open the release page** and **Not now**.
+Not now hides that version until a newer one comes. The check and Update send nothing of the client's own: no key, no
+terms, no device id.
+
+**Update** is offered only when all of these hold:
+
+- the client was built with the project's release key (a client without one shows the notice without Update);
+- the release on GitHub has this computer's file (`sleutel-client-linux-amd64.tar.gz`, `sleutel-client-windows-amd64.zip`,
+  `sleutel-client-macos.zip`, …) together with `manifest.json` and `manifest.json.sig`;
+- the client can write the folder it is in. A client a package installed (into `/usr/bin`, for example) says `This client
+  was installed by your package manager. Get the new version from the release page.` instead.
+
+A version that only your server names has no files on GitHub's list, so its notice has no Update: a server can at most
+show a notice.
+
+Update asks in the client's own window first (`Update Sleutel client to 0.5.0?`). Then it downloads `manifest.json`,
+`manifest.json.sig` and this computer's file from `https://github.com/ivenge/sleutel/releases/download/client-v0.5.0/`,
+over HTTPS, following redirects only to GitHub's own hosts, and at most 64 KB, 1 KB and 200 MB. Before anything is
+written next to the client it checks, in this order, and says why when one fails:
+
+| Check | When it fails |
+|---|---|
+| the signature of `manifest.json` against the release key built into the client | `This update is not signed by Sleutel's release key, so it was not installed.` |
+| the manifest names the version asked for, and it is newer than this one | `This is not a newer version than the one you have, so it was not installed.` |
+| this computer's file is in the manifest by a plain name, and its sha256 is the one listed | `This download does not match the signed list of files, so it was not installed.` |
+| on Windows and macOS, when this client is signed by a publisher (Authenticode, a Developer ID), the new one is signed by the same publisher | `This update is not signed by the same publisher as this client, so it was not installed.` |
+| the downloads themselves | `The update could not be downloaded. Try again later.` |
+
+Nothing is installed while the client asks you about a job, or while a job runs: Update says `The update waits until
+Sleutel is done here: it is asking you something or at work on this computer.` and goes on once it is. Then it takes no
+new job, writes the new version beside the old one under a temporary name and puts it in place:
+
+- **Linux**: the new program takes the old one's name in one step (rename), and the client starts again as the new
+  version, in the same terminal or session.
+- **Windows**: a running program cannot be written over, so the client renames itself to `sleutel-client.old.exe`, gives
+  the new one its name, starts it and ends. The new one deletes `sleutel-client.old.exe` when it starts.
+- **Mac**: the whole of `Sleutel client.app` is swapped for the new one in one step, and the client starts again. macOS
+  then asks once whether Sleutel client may use its Keychain items, and a client that is not signed with a Developer ID
+  needs its Screen Recording and Accessibility permissions again.
+
+Your terms, your pairing and your log stay as they are. What an interrupted update left beside the program is removed at
+the next start. It never installs an older version or the same one again.
+
+### The owner's checklist (P12)
+
+What only the owner can show, on the machines this repository cannot run:
+
+- on a real Windows PC, Update of a client installed in `%LOCALAPPDATA%\Programs\Sleutel client\`: the running program
+  becomes `sleutel-client.old.exe`, the new one starts, its start deletes the old file, and what SmartScreen and Defender
+  say about the new program, signed and unsigned;
+- on a real Windows PC with a client signed by the owner's certificate: an update signed by another certificate, or not
+  signed, is refused with `This update is not signed by the same publisher as this client, so it was not installed.`;
+- on a real Mac, Update of `Sleutel client.app` in `/Applications` as an administrator: the bundle is swapped whole,
+  `codesign --verify --deep --strict` still passes for it, the client starts again from the menu bar, and macOS asks about
+  the Keychain items once; as a standard user, who cannot write `/Applications`, the notice says the package-manager text;
+- on a real Mac with a Developer ID build: an update of another Team ID is refused with the publisher text;
+- on Linux, a client a `.deb` put in `/usr/bin` shows `This client was installed by your package manager. Get the new
+  version from the release page.` and no Update.
 
 ## Making a release (the owner)
 
