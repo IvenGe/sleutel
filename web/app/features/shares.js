@@ -37,11 +37,13 @@ export async function loadShares() {
 // nginx restarting, a slow server; or it could not be made, as sync was not on yet because the sign-in check of the load
 // failed too), it is asked again, once at a time: after a round of sync that ended well (core/sync.js tells 'ok' at the
 // end of each), at most once a minute after the last ask (at once after the first round when none was made), and when
-// the device comes back online. Not before those four seconds.
-let asking = null, started = false;
+// the device comes back online. Not before those four seconds. A reason to ask that comes while an ask is on its way
+// (the device came back online while that one was failing) asks once more after it.
+let asking = null, started = false, more = false;
 const askAgain = () => {
-  if (known || asking || !started || !SYNC.on()) return;
-  asking = loadShares().finally(() => { asking = null; });
+  if (known || !started || !SYNC.on()) return;
+  if (asking) { more = true; return; }
+  asking = loadShares().finally(() => { asking = null; if (more) { more = false; askAgain(); } });
 };
 setTimeout(() => { started = true; askAgain(); }, 4000);
 on('sync-state-changed', s => { if (s === 'ok' && Date.now() - askedAt >= 60000) askAgain(); });

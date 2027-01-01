@@ -782,3 +782,31 @@ test('Share link and Update link say that the texts pasted into the questions ar
   assert.equal((await question()).text, ABOUT);
   await page.evaluate(() => document.getElementById('editor').close());
 });
+
+// A reason to ask that comes while an ask is still on its way is not lost: the device comes back online while the ask
+// made before is still failing, and the list is asked once more after it. Seen failing before the repair: the 'online'
+// was dropped while an ask was on its way, so the menu kept only Share link (the flaky run of the test before this one).
+test('coming back online while an ask of the list is still failing asks once more after it', async () => {
+  let asked = 0, fail = true, slow = null;
+  const gate = async r => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    asked++;
+    if (!fail) return r.fallback();
+    if (asked === 2) await new Promise(ok => { slow = ok; });      // the second ask hangs until the test lets it fail
+    return r.abort('connectionrefused');
+  };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list');
+    await sleep(300);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(() => asked === 2 && slow, 'the second ask, on its way');
+    fail = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));     // while the second ask is on its way
+    await sleep(300);
+    slow();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+  } finally { if (slow) slow(); await page.unroute('**/api/shares', gate); }
+});
