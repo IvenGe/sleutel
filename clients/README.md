@@ -953,9 +953,11 @@ What the core holds (`android/core`, package `io.github.ivenge.sleutel.core`):
 
 Things a person on Android should know, from the core already:
 
-- **A standing grant with prefixes does not hold on a phone.** Every program in Termux is a file that other commands
-  run in Termux can change, and the app cannot look into Termux's files, so a prefix never vouches for the program it
-  names (PROTOCOL.md, Deciding, `changeable`). Such a command is asked about, and the question says why. A chat grant
+- **A standing grant with prefixes does not hold on a phone for a program found through the PATH.** Every program in
+  Termux is a file that other commands run in Termux can change, and the app cannot look into Termux's files, so a
+  prefix never vouches for the program it names by its name alone (PROTOCOL.md, Deciding, `changeable`). Such a
+  command is asked about, and the question says why. A prefix that names the program by its folder
+  (`/data/data/com.termux/files/usr/bin/make build`) holds as on a computer, with the same rules of Files; a chat grant
   and a standing grant for any command (24 hours at most) still hold.
 - **Termux runs what Sleutel asks with `bash -lc`**, as §6.5 writes it: a login shell that reads Termux's
   `~/.profile`. The desktop clients start their shells without start-up files; whether the phone should too is for the

@@ -215,7 +215,8 @@ screenshot), at most 16,000 characters, without the nodes of blanked apps and of
 picture paints black, a password field named and never read. A phone has no pointer, no middle button and no keys to hold: `middle_click`, `mouse_move`,
 `cursor_position`, a click or scroll with `text`, and a key other than Back, Home, Recents, Notifications and Return
 refuse the batch as `bad-job` with `words`. Commands there run in Termux, whose programs are files other commands can
-change, so a phone reads every command as `changeable` (a prefix never holds a standing grant there). On a phone the
+change, so a phone reads every command as `changeable`: a prefix never holds a standing grant there for a program found
+through the PATH, only for one named by its folder, and then as on a computer (Deciding, step 4). On a phone the
 app's own windows (its screens, its Stop Sleutel button) are black in every picture, and so is a border of 4 pixels
 along the screen's edges, where the frame's red strips are (Android lists no window that takes no touch); no touch
 lands within 5 pixels of an edge. While any app is blanked a window whose app Android does not name is black too, and
