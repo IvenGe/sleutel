@@ -6,6 +6,7 @@ import { keyOfModel, PROVIDERS, SERVER_PIDS, toolsOk } from '../core/providers.j
 import { app } from '../core/app.js';
 import { ready, S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { openChat } from '../ui/navigation.js';
@@ -116,9 +117,9 @@ export async function addTasks(list) {
 }
 const GONE = 'This task was deleted in the meantime, so the change was not saved.';
 // The server keeps the floor of sync for the list of tasks too (api/lib/tasks.js): when its disk is down to its last
-// room it refuses the list with 507. Trying again does not help then; whoever runs the server can.
-const NO_ROOM = 'The Sleutel server has no room left, so this was not saved. Whoever runs the server can free some space on its disk.';
-const notSaved = (e, words) => (e && e.status === 507 ? NO_ROOM : words);
+// room it refuses the list with 507. Trying again does not help then; whoever runs the server can, as the words of
+// core/server.js serverWords say, the same as for a shared link.
+const notSaved = (e, words) => (e && e.status === 507 ? serverWords(e) : words);
 // Runs that were started here and have not ended: their Run now says Running… also when the list is drawn anew, as it
 // does for a run the server says is going on. It takes no click then, and says so with aria-disabled, which leaves the
 // focus on it: a disabled button would drop the focus to the page for as long as the run takes. Like Options for
