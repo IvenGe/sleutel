@@ -27,6 +27,13 @@
 // what a step says back ({ 1: 'Terminal' }: the app a refused step met; cursor_position says 412, 300), gate a promise the
 // question waits for. A batch with a step that asks posts its state as asking once (dev.questions keeps what each
 // question covered). screenResult and batchOf are the same without the posting, for the tests of this file itself.
+// Files jobs (PROTOCOL.md, Files) are answered with dev.files(job, { decide, answer, gate }) from the device's own made-up
+// tree, dev.tree ({ Documents: { 'notes.md': 'text', Projects: { … }, 'photo.png': Buffer } }: a folder is an object, a
+// file a string or a Buffer, and the top names are the folders the person chose), which its writes change: each path is
+// decided as the clients do (outside the folders, a dot name or a file that would run never written, sizes and counts
+// capped, vectors/files.json), then decide(job) is what the terms say of the job ({ result: 'allow', via } | { result:
+// 'ask' } | { result: 'refuse', reason }), answer the answer to its one question. A question is kept in dev.questions with
+// the device's words for each file ('Sleutel wants to read “notes.md” in Documents.'), and posted as asking.
 // As a process: node test/helpers/fake-device.js <url> <code> [name] pairs, then answers every job with "done" until stopped.
 const crypto = require('crypto'), zlib = require('zlib');
 
@@ -117,6 +124,85 @@ function screenResult(job, { decide = () => ({ result: 'allow', via: 'standing' 
   return { status: end ? end.status : 'done', decision: end && end.status !== 'refused' ? null : decision, ...(end && end.reason ? { reason: end.reason } : {}), steps: out };
 }
 
+/* ---- Files: a made-up tree, decided as PROTOCOL.md (Files) says ---- */
+const DENY = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'clients', 'protocol', 'files-deny.json'), 'utf8'));
+const FILE_TEXT_MAX = 2 * 1024 * 1024, ENTRIES_MAX = 500;
+const fold = t => t.toLowerCase();
+// The parts of a path within its folder, or why it is refused (as vectors/files.json paths say it).
+function partsOf(p) {
+  if (typeof p !== 'string') return { reason: 'bad-path' };
+  if (/^[/\\~]/.test(p) || /^[A-Za-z]:/.test(p)) return { reason: 'not-in-folders' };
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(p)) return { reason: 'bad-path' };
+  const parts = p.split(/[/\\]/).filter(x => x && x !== '.');
+  return parts.includes('..') ? { reason: 'not-in-folders' } : { parts };
+}
+// The rule of files-deny.json a write to these parts meets on this OS, or null.
+function denied(parts, os) {
+  for (const r of DENY.rules) {
+    if (!r.os.includes(os)) continue;
+    const at = r.parts === 'last' ? parts.slice(-1) : parts;
+    if (r.kind === 'start' && at.some(x => r.starts.some(s => fold(x).startsWith(s)))) return r;
+    if (r.kind === 'name' && at.some(x => r.names.includes(fold(x)))) return r;
+    if (r.kind === 'ext' && at.some(x => r.exts.some(e => fold(x).endsWith(e)))) return r;
+  }
+  return null;
+}
+const isFolder = v => v && typeof v === 'object' && !Buffer.isBuffer(v);
+const bytesOf = v => (Buffer.isBuffer(v) ? v : Buffer.from(String(v), 'utf8'));
+const sizeText = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : n === 1 ? '1 byte' : `${n} bytes`);
+const place = (folder, parts) => [folder, ...parts].join(' › ');
+// What the device asks for one file, in its words (PROTOCOL.md, Files: The question).
+function fileWords(it, size) {
+  const { parts = [] } = partsOf(it.path), name = parts[parts.length - 1] || it.folder, where = place(it.folder, parts.slice(0, -1));
+  if (it.op === 'list') return `Sleutel wants to list the folder ${place(it.folder, parts)}.`;
+  if (it.op === 'write') return `Sleutel wants to write “${name}” (${sizeText(size)}) in ${where}.`;
+  return it.for === 'download' ? `Sleutel wants to send “${name}” (${sizeText(size)}) in ${where} to your browser.` : `Sleutel wants to read “${name}” in ${where}.`;
+}
+// One file of a job, before the question: refused by its path (and its target), or null.
+function fileCheck(tree, it, os) {
+  const root = tree[it.folder], p = partsOf(it.path);
+  if (!isFolder(root) || p.reason === 'not-in-folders') return { reason: 'not-in-folders' };
+  if (p.reason) return { reason: p.reason };
+  if (it.op === 'write') {
+    const rule = denied(p.parts, os);
+    if (rule) return { reason: 'never-written', words: rule.why };
+    if (!p.parts.length) return { reason: 'not-a-file' };
+    const size = it.text !== undefined ? Buffer.byteLength(it.text) : Buffer.from(it.attachment.data, 'base64').length;
+    if (size > FILE_TEXT_MAX) return { reason: 'too-large' };
+    return null;
+  }
+  let at = root;
+  for (const part of p.parts) { if (!isFolder(at) || !Object.hasOwn(at, part)) return { reason: 'not-found', words: `There is no “${part}” in ${it.folder}.` }; at = at[part]; }
+  if (it.op === 'list' && !isFolder(at)) return { reason: 'not-a-folder' };
+  if (it.op === 'read' && isFolder(at)) return { reason: 'not-a-file' };
+  return null;
+}
+// One file of a job that was allowed: done as the clients do it, the tree changed by a write.
+function fileDo(tree, it) {
+  const { parts } = partsOf(it.path), base = { op: it.op, folder: it.folder, path: it.path };
+  if (it.op === 'write') {
+    let at = tree[it.folder];
+    for (const part of parts.slice(0, -1)) { if (!isFolder(at[part])) at[part] = {}; at = at[part]; }
+    const name = parts[parts.length - 1], bytes = it.text !== undefined ? Buffer.from(it.text, 'utf8') : Buffer.from(it.attachment.data, 'base64');
+    if (isFolder(at[name])) return { status: 'refused', reason: 'not-a-file', ...base };
+    const replaced = Object.hasOwn(at, name);
+    at[name] = it.text !== undefined ? it.text : bytes;
+    return { status: 'done', ...base, size: bytes.length, replaced };
+  }
+  let at = tree[it.folder];
+  for (const part of parts) at = at[part];
+  if (it.op === 'list') {
+    const names = Object.keys(at).sort((a, b) => (isFolder(at[b]) - isFolder(at[a])) || (a < b ? -1 : a > b ? 1 : 0));
+    const entries = names.slice(0, ENTRIES_MAX).map(n => ({ name: n, kind: isFolder(at[n]) ? 'folder' : 'file', size: isFolder(at[n]) ? 0 : bytesOf(at[n]).length, modified: 1766650000000 }));
+    return { status: 'done', ...base, entries, more: Math.max(0, names.length - ENTRIES_MAX), skipped: 0 };
+  }
+  const bytes = bytesOf(at), text = !bytes.includes(0) && (() => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; } })();
+  const out = { status: 'done', ...base, size: bytes.length, modified: 1766650000000 };
+  if (it.for === 'download') return bytes.length > FILE_TEXT_MAX ? { ...out, left: bytes.length } : { ...out, data: bytes.toString('base64'), left: 0 };
+  if (typeof text === 'string') { const cut = Buffer.from(text).subarray(0, FILE_TEXT_MAX).toString('utf8').replace(/\uFFFD$/, ''); return { ...out, text: cut, left: bytes.length - Buffer.byteLength(cut) }; }
+  return bytes.length > FILE_TEXT_MAX ? { ...out, binary: true, left: bytes.length } : { ...out, data: bytes.toString('base64'), binary: true, left: 0 };
+}
+
 function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = 'linux', osText = 'Ubuntu 24.04', client = '0.1.0', can = ['commands'], report, fetch: get = fetch } = {}) {
   const base = url.replace(/\/+$/, '');
   const dev = { id: null, check: null, key: newKey(), run: hex(16), origin, name, jobs: [], heard: [], results: [], cancelled: [], questions: [], running: false, offset: 0 };
@@ -157,6 +243,27 @@ function fakeDevice({ url, origin = new URL(url).origin, name = 'Laptop', os = '
     const { question } = batchOf(decisions, opts.answer || 'once');
     if (question.length) { dev.questions.push({ job: job.id, steps: question }); await dev.state(job.id, 'asking'); if (opts.gate) await opts.gate; }
     return screenResult(job, { ...opts, decide: (s, i) => decisions[i] });
+  };
+  // A files job answered as the clients answer it (see the top of this file): each file refused by its path first, the
+  // others asked in one question when the terms say ask, then done in turn on dev.tree.
+  dev.tree = { Documents: {} };
+  dev.files = async (job, { decide = () => ({ result: 'allow', via: 'standing' }), answer = 'once', gate } = {}) => {
+    const items = job.act.items || [job.act], d = decide(job);
+    if (d.result === 'refuse') return { status: 'refused', decision: null, reason: d.reason };
+    const checked = items.map(it => fileCheck(dev.tree, it, os)), open = items.filter((it, i) => !checked[i]);
+    let decision = d.via || null;
+    if (d.result === 'ask' && open.length) {
+      const size = it => (it.op === 'write' ? (it.text !== undefined ? Buffer.byteLength(it.text) : Buffer.from(it.attachment.data, 'base64').length)
+        : it.op === 'read' ? (() => { let at = dev.tree[it.folder]; for (const x of partsOf(it.path).parts) at = at[x]; return bytesOf(at).length; })() : 0);
+      dev.questions.push({ job: job.id, files: open.map(it => fileWords(it, size(it))), chat: job.chat.title, to: job.to, tainted: job.tainted });
+      await dev.state(job.id, 'asking');
+      if (gate) await gate;
+      if (!['once', 'chat'].includes(answer)) return { status: answer === 'timeout' ? 'timeout' : 'denied', decision: null };
+      decision = answer;
+    }
+    const files = items.map((it, i) => (checked[i] ? { status: 'refused', ...checked[i], op: it.op, folder: it.folder, path: it.path } : fileDo(dev.tree, it)));
+    const first = files.find(f => f.status === 'done') ? null : files[0];
+    return { status: first ? first.status : 'done', decision: first ? null : decision, ...(first && first.reason ? { reason: first.reason } : {}), files };
   };
   // The poll loop: each answer's jobs are acked in the next poll, and answered one by one as answer() says.
   dev.start = ({ answer = () => ({ status: 'done', decision: 'once', output: { text: '', exit: 0, ms: 1 } }), onCancel = null } = {}) => {
