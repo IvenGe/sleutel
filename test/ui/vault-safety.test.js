@@ -1125,6 +1125,79 @@ test('a device that lost its encrypted copy is unlocked empty and gets every cha
   assert.deepEqual(await chatsOnServer(), was);
 });
 
+/* ================= IMPROVE3 note 16 (c8): a change made just before the tab closes ================= */
+
+// With encryption on, a change is sealed into the vault a moment later (core/vault.js: 150 ms, so that changes in a row
+// are sealed once). A tab closed in that moment kept the vault of before: the change was lost without a word when no
+// server had it. Now the tab warns before it closes while a write of the vault waits or is under way and the change is
+// nowhere else (no server, or not on it yet), and a tab that goes to the background (a phone that switches apps, then
+// closes the tab) writes the vault at once. A browser without a Sleutel server here: its requests to /api/ are refused.
+const vaultNow = page => page.evaluate(() => localStorage.getItem(Object.keys(localStorage).find(k => /\.vault\.v1$/.test(k))));
+async function titlesSealed(page) {
+  const raw = await vaultNow(page), salt = await page.evaluate(() => window.__sl.S.lock.salt);
+  return ((await (await sealing()).unseal(JSON.parse(raw), await keyOf(salt))).chats || []).map(c => c.title);
+}
+// Renames the chat id (as a rename saves it) and, in the same moment, asks the page whether it would warn before closing.
+const renameAndClose = (page, id, title) => page.evaluate(([i, t]) => {
+  const sl = window.__sl, c = sl.app.chats.find(x => x.id === i); c.title = t; c.updatedAt = Date.now(); sl.saveChats();
+  const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented;
+}, [id, title]);
+const closing = page => page.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+
+test('with encryption on and no Sleutel server, a change made just before the tab closes warns, and a tab sent to the background writes the vault at once', async () => {
+  const ctx = await a.ctx.browser().newContext({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const page = await ctx.newPage();
+    page.on('pageerror', e => errors.push('PAGE ERROR ' + e.message));
+    await page.goto(app.url); await page.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    await page.evaluate(() => window.__sl.openSettingsTab('security'));
+    await page.click('#lockRow button.btn-primary');
+    await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS); await page.click('#edSave');
+    await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 20000 });
+    await page.evaluate(() => document.getElementById('settings').close());
+    await page.evaluate(() => { const sl = window.__sl, now = Date.now();
+      sl.app.chats.unshift({ id: 'chat-closing', title: 'Before the close', pinned: false, createdAt: now, updatedAt: now, messages: [{ role: 'user', content: [{ type: 'text', text: 'Before the close' }] }] });
+      sl.saveChats(); });
+    await until('the chat sealed in the vault', async () => (await titlesSealed(page)).includes('Before the close'));
+    assert.equal(await closing(page), false, 'nothing waits: the tab closes without a question');
+    // Renamed, and the tab closed within the 150 ms: it asks first.
+    const was = await vaultNow(page);
+    assert.equal(await renameAndClose(page, 'chat-closing', 'Renamed just before the close'), true, 'the tab warns while the vault is not written yet');
+    await until('the vault written', async () => (await vaultNow(page)) !== was);
+    assert.equal(await closing(page), false, 'once the vault is written, it closes without a question');
+    assert.ok((await titlesSealed(page)).includes('Renamed just before the close'));
+    // To the background right after a change: the vault is written at once, not when its timer of 150 ms runs (which
+    // this test holds back, as a browser does for a page in the background).
+    const before = await vaultNow(page);
+    await page.evaluate(() => {
+      const real = window.setTimeout, held = window.__held = [];
+      window.setTimeout = (fn, ms, ...rest) => (ms === 150 ? (held.push(fn), -1) : real(fn, ms, ...rest));
+      try { const sl = window.__sl, c = sl.app.chats.find(x => x.id === 'chat-closing'); c.title = 'Renamed, then hidden'; c.updatedAt = Date.now(); sl.saveChats(); }
+      finally { window.setTimeout = real; }
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await until('the vault written at once', async () => (await vaultNow(page)) !== before, 5000);
+    assert.ok((await titlesSealed(page)).includes('Renamed, then hidden'), 'the sealed vault holds the new title');
+    await page.evaluate(() => { for (const fn of window.__held.splice(0)) fn(); });
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+// With a Sleutel server, the change is kept there too: the tab warns only while it is not on the server yet.
+test('with encryption on and the Sleutel server, the tab warns before it closes only while a change is in neither the vault nor on the server', async () => {
+  await inStep(a);
+  assert.equal(await a.sl(async () => { (await import('/app/core/vault.js')).saveVault(); const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }), false,
+    'a write of the vault waits, and everything is on the server: no question');
+  const id = await a.sl(() => window.__sl.app.chats.find(c => !c.private).id);
+  assert.equal(await renameAndClose(a.page, id, 'Renamed on A just before the close'), true, 'the change is neither in the vault nor on the server yet');
+  await inStep(a);
+  assert.equal(await closing(a.page), false);
+});
+
 test('the pages logged no errors', () => {
   const real = l => l.filter(e => !/Failed to load resource/.test(e));
   assert.deepEqual(real(a.errors), []);
