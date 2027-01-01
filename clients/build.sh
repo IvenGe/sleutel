@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Sleutel client for Linux and Windows (amd64 and arm64), for macOS (one universal program in Sleutel
-# client.app) and sleutel-sign, the same bytes every time from the same commit, whatever the umask of who builds: no
+# client.app), for Android (sleutel-client-android.apk, with SLEUTEL_APK=1 and an Android SDK) and sleutel-sign, the same bytes every time from the same commit, whatever the umask of who builds: no
 # cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time (SOURCE_DATE_EPOCH), no owners
 # and fixed modes (0755): a .tar.gz for Linux, a .zip with sleutel-client.exe for Windows, a .zip with Sleutel
 # client.app for macOS. The version is clients/VERSION, or the one in the code while that says none. A release binary
@@ -8,6 +8,7 @@
 #
 #   clients/build.sh              into clients/dist
 #   OUT=/tmp/x clients/build.sh   elsewhere
+#   SLEUTEL_APK=1 ANDROID_HOME=<the Android SDK> clients/build.sh   the APK too
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$HERE/dist}
@@ -93,5 +94,51 @@ find "$app" -exec touch -d "@$((EPOCH - EPOCH % 2))" {} +
 (cd "$mac" && find "Sleutel client.app" | LC_ALL=C sort | TZ=UTC zip -q -X -9 -@ "$OUT/sleutel-client-macos.zip")
 rm -rf "$mac"
 (cd "$HERE/sign" && "$GO" build -trimpath -buildvcs=false -ldflags "-w -buildid=" -o "$OUT/sleutel-sign" .)
-(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz sleutel-client-windows-*.zip sleutel-client-macos.zip)
+# Android (§6.5, §6.6): the APK from clients/android through its Gradle wrapper, built anew (clean) so that two builds
+# of one commit hold the same entries, then aligned and signed with apksigner: APK Signature Scheme v3, which every
+# Android the app runs on (11 and later) reads, so apksigner leaves v1 and v2 out; no v4 file beside it. With the owner's release key when SLEUTEL_ANDROID_KEYSTORE names it (its alias in
+# SLEUTEL_ANDROID_KEY_ALIAS, its password in the variable SLEUTEL_ANDROID_KS_PASS names, never on the command line):
+# Android installs an update only when it is signed with the same key, so only that key makes a release. Without it, a
+# key made for this build and thrown away at its end signs the APK: it proves that the APK signs and installs, and no
+# later build can update it. check-release.sh verifies the signature and the APK's contents; the APK's sha256 is written
+# next to it. The APK is made when SLEUTEL_APK=1 asks for it, with an Android SDK in ANDROID_HOME: it needs that SDK and
+# a Gradle build, which the desktop builds do not.
+SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+apks=""
+if [ "${SLEUTEL_APK:-}" = 1 ]; then
+  if [ -z "$SDK" ] || [ ! -d "$SDK/build-tools" ]; then
+    echo "SLEUTEL_APK=1 asks for the Android APK, but ANDROID_HOME names no Android SDK (clients/README.md, Android: building)" >&2
+    exit 1
+  fi
+  BT=$(ls -d "$SDK"/build-tools/* | LC_ALL=C sort -V | tail -n 1)
+  (cd "$HERE/android" && SOURCE_DATE_EPOCH=$EPOCH ./gradlew --quiet --console=plain --max-workers="${GRADLE_WORKERS:-2}" clean :app:assembleRelease)
+  apk="$OUT/sleutel-client-android.apk"
+  # The key made for this build lives in this folder only, and goes with it however the build ends.
+  work=$(mktemp -d "${TMPDIR:-/tmp}/sleutel-client-apk.XXXXXX")
+  trap 'rm -rf "$SRC" "$work"' EXIT
+  "$BT/zipalign" -f 4 "$HERE/android/app/build/outputs/apk/release/app-release-unsigned.apk" "$work/aligned.apk"
+  if [ -n "${SLEUTEL_ANDROID_KEYSTORE:-}" ]; then
+    "$BT/apksigner" sign --ks "$SLEUTEL_ANDROID_KEYSTORE" --ks-key-alias "${SLEUTEL_ANDROID_KEY_ALIAS:?the alias of the release key}" \
+      --ks-pass "env:${SLEUTEL_ANDROID_KS_PASS:?the name of the variable that holds the keystore password}" \
+      --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+    echo "sleutel-client-android.apk is signed with the release key in $SLEUTEL_ANDROID_KEYSTORE"
+  else
+    SLEUTEL_THROWAWAY_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    export SLEUTEL_THROWAWAY_PASS
+    keytool -genkeypair -keystore "$work/throwaway.p12" -storetype PKCS12 -alias build -keyalg EC -groupname secp256r1 \
+      -sigalg SHA256withECDSA -validity 2 -dname "CN=Sleutel client key made for one build and thrown away" \
+      -storepass:env SLEUTEL_THROWAWAY_PASS -keypass:env SLEUTEL_THROWAWAY_PASS >/dev/null 2>&1
+    "$BT/apksigner" sign --ks "$work/throwaway.p12" --ks-key-alias build --ks-pass env:SLEUTEL_THROWAWAY_PASS --key-pass env:SLEUTEL_THROWAWAY_PASS \
+      --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+    unset SLEUTEL_THROWAWAY_PASS
+    echo "sleutel-client-android.apk is signed with a key made for this build and thrown away: it installs, but no release can update it (clients/README.md, Android)" >&2
+  fi
+  rm -rf "$work"
+  chmod 0644 "$apk"
+  touch -d "@$EPOCH" "$apk"
+  GO="$GO" "$HERE/check-release.sh" "$apk"
+  (cd "$OUT" && sha256sum sleutel-client-android.apk > sleutel-client-android.apk.sha256)
+  apks=sleutel-client-android.apk
+fi
+(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz sleutel-client-windows-*.zip sleutel-client-macos.zip $apks)
 echo "Built sleutel-client $VERSION in $OUT"
