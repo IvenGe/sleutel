@@ -78,9 +78,17 @@ const ENTRIES = {
   },
 };
 
-// settingsOf(dir): what the user of a folder saved in the app.
-module.exports = function createAudit({ settingsOf, now, log }) {
+// settingsOf(dir): what the user of a folder saved in the app. pid: the id of this process, for the names of temporary files.
+module.exports = function createAudit({ settingsOf, now, log, pid = process.pid }) {
   const auditFile = dir => path.join(dir, 'sandbox-log.jsonl');
+  // Writes the whole of file f in one step: to a temporary file named as files.js names them (<f>.<pid>.<ms>.tmp, which the
+  // repair's sweep of leftovers knows: accounts.js LEFTOVER), readable by the server only, then renamed onto f. A write
+  // that fails removes the temporary file and throws: f stays as it was, never half of it.
+  function writeWhole(f, text) {
+    const tmp = `${f}.${pid}.${now()}.tmp`;
+    try { fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, f); }
+    catch (e) { try { fs.unlinkSync(tmp); } catch { /* not there */ } throw e; }
+  }
   // With encryption on, the server keeps nothing readable of a chat, so the log leaves out the commands themselves.
   // The settings are read every time it matters. An answer that is kept for a while would still write commands
   // down as text just after encryption was switched on, and reading them is little work next to running a command.
@@ -96,8 +104,13 @@ module.exports = function createAudit({ settingsOf, now, log }) {
       if (!more) return;
       Object.assign(e, more);
       const f = auditFile(dir);
-      // above 1 MB the older half goes
-      try { if (fs.statSync(f).size > 1024 * 1024) { const l = fs.readFileSync(f, 'utf8').split('\n'); fs.writeFileSync(f, l.slice(Math.floor(l.length / 2)).join('\n'), { mode: 0o600 }); } } catch {}
+      // Above 1 MB the older half goes, in one step (writeWhole). A trim that fails is logged, and the new line is added to
+      // the whole log as it was.
+      let size = 0; try { size = fs.statSync(f).size; } catch { /* no log yet */ }
+      if (size > 1024 * 1024) {
+        try { const l = fs.readFileSync(f, 'utf8').split('\n'); writeWhole(f, l.slice(Math.floor(l.length / 2)).join('\n')); }
+        catch (err) { log('sandbox log', 'could not be made shorter: ' + err.message); }
+      }
       fs.appendFileSync(f, JSON.stringify(e) + '\n', { mode: 0o600 });
     } catch (err) { log('sandbox log', err.message); }
   }
@@ -115,7 +128,7 @@ module.exports = function createAudit({ settingsOf, now, log }) {
       if (!/"(cmd|blocked|error)"/.test(text)) return;
       const kept = linesOf(text).map(entryOf).filter(Boolean).map(e => JSON.stringify(bare(e)) + '\n').join('');
       if (kept === text) return;
-      fs.writeFileSync(f + '.tmp', kept, { mode: 0o600 }); fs.renameSync(f + '.tmp', f);      // in one step: never half a log
+      writeWhole(f, kept);      // in one step: never half a log
     } catch (err) { log('sandbox log', err.message); }
   }
   // Told of every save of the settings (see storage.js). Settings with a lock in them mean that encryption is on.

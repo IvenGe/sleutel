@@ -140,10 +140,12 @@ test('settings that are saved again with encryption on leave a log without comma
   for (const data of [null, undefined, 'text', 7, []]) assert.doesNotThrow(() => audit.settingsSaved({ dir }, data));      // settings of any kind
 });
 
+// Changed on purpose (IMPROVE4 note 6): the new file is written under the temporary name files.js gives its files
+// (<file>.<pid>.<ms>.tmp), no longer sandbox-log.jsonl.tmp, so that is where the obstacle goes.
 test('a log whose commands cannot be taken out is reported, and does not stop the save of the settings', t => {
-  const { dir, audit, file, logged } = setup(t);
+  const { dir, audit, file, logged, clock } = setup(t);
   audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
-  fs.mkdirSync(file + '.tmp');                                      // something in the way of the new file
+  fs.mkdirSync(`${file}.${process.pid}.${clock.now()}.tmp`);       // something in the way of the new file
   assert.doesNotThrow(() => audit.settingsSaved({ dir }, { lock: { salt: 'x' } }));
   assert.equal(logged.length, 1); assert.equal(logged[0][0], 'sandbox log');
 });
@@ -354,4 +356,69 @@ test('GET /sandbox/audit with encryption on shows no refused host and no error t
   fs.appendFileSync(file, JSON.stringify({ t: 5, what: 'run', cmd: 'ls', blocked: ['clinic.example.test:443'], error: 'cannot write /workspace/x' }) + '\n');
   r = await call(audit, 'GET', '/sandbox/audit', { account: { dir } });
   assert.deepEqual(r.body.entries[0], { t: 5, what: 'run', error: 'failed' });
+});
+
+// IMPROVE4 (c4): above 1 MB the log is trimmed in one step: its newer half is written to a temporary file named as
+// files.js names them (<file>.<pid>.<ms>.tmp, which the repair's sweep of leftovers knows: accounts.js LEFTOVER), mode
+// 0600, and renamed onto the log. A write that fails removes the temporary file and is logged, and the new line is then
+// added to the whole log as it was, never to half of one. forgetCommands writes the same way.
+const LEFTOVER = /\.(\d+)\.(\d+)\.tmp$/;                  // as api/lib/accounts.js has it
+const bigLog = file => { const line = n => JSON.stringify({ t: n, what: 'run', cmd: 'x'.repeat(1000) }) + '\n'; let text = ''; for (let n = 0; n < 1100; n++) text += line(n); fs.writeFileSync(file, text); return text; };
+// writes(file, how): fs.writeFileSync of the log or of a file named after it goes through how(path, data, real); the
+// paths it was asked for are kept. An append (fs.appendFileSync writes with the flag 'a') goes on as it would. Put back
+// when the test ends.
+function writes(t, file, how) {
+  const real = fs.writeFileSync, asked = [];
+  fs.writeFileSync = function (p, data, ...rest) {
+    const append = rest[0] && typeof rest[0] === 'object' && rest[0].flag === 'a';
+    if (typeof p === 'string' && p.startsWith(file) && !append) { asked.push(p); return how(p, data, (...a) => real.call(fs, ...a)); }
+    return real.call(this, p, data, ...rest);
+  };
+  t.after(() => { fs.writeFileSync = real; });
+  return asked;
+}
+test('a trim of the log that the disk stops half-way leaves the whole log and adds the new line to it; no temporary file is left, and the failure is logged', t => {
+  const { dir, audit, file, logged } = setup(t), text = bigLog(file);
+  const asked = writes(t, file, (p, data, real) => { real(p, String(data).slice(0, 100), { mode: 0o600 }); throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); });
+  audit.record(dir, 'stop', { box: 'b' }, 200, answer({}));
+  assert.equal(asked.length, 1, 'the trim was tried');
+  const now = fs.readFileSync(file, 'utf8');
+  assert.equal(now, text + JSON.stringify({ t: 1700000000000, what: 'stop', box: 'b' }) + '\n', 'every line it had, and the new one');
+  assert.deepEqual(fs.readdirSync(dir).filter(n => n !== 'sandbox-log.jsonl'), [], 'no temporary file is left');
+  assert.ok(logged.some(l => l[0] === 'sandbox log' && /ENOSPC/.test(l.slice(1).join(' '))), JSON.stringify(logged));
+});
+
+test('the trim writes the newer half under a temporary name the repair knows, mode 0600, and renames it onto the log', t => {
+  const { dir, audit, file } = setup(t);
+  bigLog(file);
+  const asked = writes(t, file, (p, data, real) => real(p, data, { mode: 0o600 }));
+  audit.record(dir, 'stop', { box: 'b' }, 200, answer({}));
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], LEFTOVER); assert.ok(asked[0].startsWith(file + '.' + process.pid + '.'), asked[0]);
+  assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 551);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']);
+});
+
+test('taking the commands out writes the log the same way: under a temporary name the repair knows, never sandbox-log.jsonl.tmp', t => {
+  const { dir, audit, file, lines } = setup(t);
+  audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
+  let fail = false;
+  const asked = writes(t, file, (p, data, real) => {
+    if (!fail) return real(p, data, { mode: 0o600 });
+    real(p, String(data).slice(0, 10)); throw Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+  });
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' } });
+  assert.equal(asked.length, 1); assert.match(asked[0], LEFTOVER); assert.notEqual(asked[0], file + '.tmp');
+  assert.equal(lines()[0].cmd, undefined);
+  assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // A write that fails half-way leaves the log as it was, and no temporary file.
+  audit.record(dir, 'run', run(), 200, answer({ exit: 0 }));
+  const withCmd = fs.readFileSync(file, 'utf8');
+  fail = true;
+  audit.settingsSaved({ dir }, { lock: { salt: 'x' } });
+  assert.equal(asked.length, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), withCmd, 'the log as it was');
+  assert.deepEqual(fs.readdirSync(dir), ['sandbox-log.jsonl']);
 });
