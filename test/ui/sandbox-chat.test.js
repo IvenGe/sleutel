@@ -2857,3 +2857,52 @@ test('a command while the sign-in to this site ran out says to sign in in anothe
     }
   } finally { await stop(); }
 });
+
+/* ---------------- the sandbox's status on a sign-in page or a page of nginx (IMPROVE3 part 3, fix round) ---------------- */
+// The page asks the server what its sandbox offers (/api/sandbox/status) when the computer is switched on, and again a
+// minute after an answer that failed. When the sign-in page of Cloudflare Access answers that (a sign-in to this site
+// that ran out), the pill, + › Computer and Running now say the person is signed out and how to sign in again, never
+// that the sandbox does not answer and Sleutel tries again, which cannot help until they sign in. New environment says
+// it too, also from the + menu of a private chat, where a reload would end the chat: nothing says to reload. A page of
+// nginx in the API's place (a 503 while the server restarts) is a server that did not answer properly, never one without
+// a sandbox, which only the API's own 503 says (the tests of a server without a sandbox above) and which running
+// install.sh again would not help. The status is played with page.route: these tests need no runner.
+const NGINX_503 = '<html><head><title>503 Service Temporarily Unavailable</title></head><body><center><h1>503 Service Temporarily Unavailable</h1></center><hr><center>nginx</center></body></html>';
+const STATUS_DOWN = [
+  ['the sign-in page', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2F' }, body: '' }),
+    'You are signed out of this site, so commands cannot run. Open this site in another tab to sign in again.', 'You are signed out of this site', 'Signed out',
+    'You are signed out of this site. Open this site in another tab to sign in again.'],
+  ['a 503 page of nginx', r => r.fulfill({ status: 503, contentType: 'text/html', body: NGINX_503 }),
+    'The sandbox of this Sleutel server does not answer right now, so commands cannot run. Sleutel tries again in a minute.', 'Does not answer right now', 'Not answering',
+    'The Sleutel server did not answer properly (error 503). Try again in a moment.'],
+];
+for (const [what, answer, title, why, right, words] of STATUS_DOWN) test(`with ${what} in the place of the sandbox's status, the pill, + › Computer, Running now and New environment say what is wrong`, async () => {
+  const exactly = s => new RegExp('^' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+  await stop();
+  await start();
+  await page.route('**/api/sandbox/status', answer);
+  try {
+    await menu('Computer', 'Default');
+    await toast(/^Computer on, in the default environment$/);
+    await page.waitForFunction(() => { const p = [...document.querySelectorAll('#modes .pill')].find(x => /Computer/.test(x.textContent)); return !!p && p.className === 'pill is-off'; }, null, { timeout: 10000, polling: 50 });
+    assert.equal(await pill().getAttribute('title'), title, 'the pill');
+    await menu('Computer');
+    assert.equal(lines(await page.locator('.menu [role=menuitemcheckbox]').first().innerText()), 'Computer | ' + why, '+ › Computer');
+    await page.keyboard.press('Escape');
+    assert.equal(lines(await page.locator('.menu button', { hasText: 'Computer' }).first().innerText()), 'Computer | Sleutel runs commands in an isolated Linux sandbox | ' + right, 'the + menu');
+    await page.keyboard.press('Escape');
+    assert.equal(await (await settings()).locator('section[aria-labelledby="ss-sbxRunning"] .list-empty').innerText(), words, 'Running now');
+    await page.click('#setClose');
+    // New environment from the + menu of a private chat: no editor, the words, and the chat is still open.
+    await page.click('#newChat'); await page.click('#privBtn');
+    await ask('say: notes kept in this chat only');
+    const id = await ui.sl(() => { const c = window.__sl.current(); return c && c.private ? c.id : null; });
+    assert.ok(id, 'a private chat is open');
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await menu('Computer', 'New environment');
+    await toast(exactly(words));
+    assert.equal(await page.evaluate(() => document.getElementById('editor').open), false, 'no editor opens');
+    assert.equal(await ui.sl(() => { const c = window.__sl.current(); return c && c.private ? c.id : null; }), id, 'the private chat is still open');
+    assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await stop(); }
+});

@@ -24,13 +24,16 @@ import { screenPlan } from './tool.js';
 /* ---- turning it on and choosing an environment ---- */
 const NO_SERVER = 'The sandbox runs on the Sleutel server: open Sleutel through its own web address.';
 // Why the sandbox of the server cannot run commands (sandbox/api.js sbxDown), for the pills and the lines of this menu.
-// Switching the computer on asks the server, so that they say it a moment later.
+// Switching the computer on asks the server, so that they say it a moment later. A sign-in to this site that ran out
+// (auth) is renewed in another tab, as the terminal and the steps of a command say (a reload would end a private chat
+// that is open): it does not pass by itself, so it is not said as a sandbox that does not answer for now.
 const DOWN_TITLE = {
   none: 'This Sleutel server has no sandbox, so commands cannot run. Whoever runs the server can add it by running install.sh again.',
   down: 'The sandbox of this Sleutel server does not answer right now, so commands cannot run. Sleutel tries again in a minute.',
+  auth: 'You are signed out of this site, so commands cannot run. Open this site in another tab to sign in again.',
 };
-const DOWN_LINE = { none: 'Not on this server: install.sh adds it', down: 'Does not answer right now' };
-const DOWN_RIGHT = { none: 'Not installed', down: 'Not answering' };
+const DOWN_LINE = { none: 'Not on this server: install.sh adds it', down: 'Does not answer right now', auth: 'You are signed out of this site' };
+const DOWN_RIGHT = { none: 'Not installed', down: 'Not answering', auth: 'Signed out' };
 export function toggleSandbox() {
   if (!S.sandbox.on && !SYNC.on()) { toast(NO_SERVER); return; }
   S.sandbox.on = !S.sandbox.on; saveSettings(); renderModes(); toast(S.sandbox.on ? 'Computer on: Sleutel can run commands in its sandbox' : 'Computer off');

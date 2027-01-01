@@ -7,9 +7,11 @@ import { serverWords, SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 
 // Why the sandbox of the server cannot run commands now, from the last answer to sbxLoad: '' (it answered, or it was not
-// asked yet), 'none' (the server has no sandbox: the API answered 503, api/lib/sandbox.js) or 'down' (it did not answer:
-// any other failure). sbxTriedAt: when that answer came. The pills, the Computer menu and Settings say it where the
-// person looks, and a reply is offered no command that could not run (sandbox/tool.js offerNow).
+// asked yet), 'none' (the server has no sandbox: the API itself answered 503, api/lib/sandbox.js; a page of nginx with
+// that status is a server that did not answer properly, and install.sh would not help there), 'auth' (the sign-in to
+// this site ran out: sbxCall) or 'down' (it did not answer: any other failure). sbxTriedAt: when that answer came. The
+// pills, the Computer menu and Settings say it where the person looks, and a reply is offered no command that could
+// not run (sandbox/tool.js offerNow); a minute after a failure the pills ask again (sandbox/menu.js computerPill).
 export let sbxDown = '', sbxTriedAt = 0;
 // The failure of the last sbxLoad that failed (null once the server answered): what the page says where the sandbox's
 // offer is needed and not there (sandbox/editor.js editEnv).
@@ -20,12 +22,13 @@ export let sbxLastError = null;
 // (features/private.js), without asking; the terminal and the steps of a command say it the same way.
 export const sbxWords = (e, o = {}) => serverWords(e, { ...o, elsewhere: true });
 // What the page says when the last sbxLoad got no offer (Settings › Computer › Running now, and sandbox/editor.js
-// editEnv, which adds when to try again as it draws nothing): a server without a sandbox (sbxDown 'none'), the Sleutel
-// server not reached (no status) or a sign-in to this site that ran out (auth) in the words of sbxWords, and any other
-// failure as a sandbox computer that does not answer.
+// editEnv, which adds when to try again as it draws nothing): a server without a sandbox (sbxDown 'none'); the Sleutel
+// server not reached (no status), a sign-in to this site that ran out (auth) or a page of nginx or Cloudflare in the
+// API's place (page) in the words of sbxWords; and any other failure (the API's own words that its sandbox does not
+// answer) as a sandbox computer that does not answer.
 export const NO_SANDBOX = 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.';
 export const sbxDownWords = (later = false) => sbxDown === 'none' ? NO_SANDBOX
-  : sbxLastError && (sbxLastError.auth || !sbxLastError.status) ? sbxWords(sbxLastError)
+  : sbxLastError && (sbxLastError.auth || !sbxLastError.status || sbxLastError.page) ? sbxWords(sbxLastError)
     : 'The sandbox computer could not be reached.' + (later ? ' Try again in a moment.' : '');
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
 // computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
@@ -96,7 +99,7 @@ export function sbxLoad(fresh, detail) {
   if (!fresh && sbxInfo && Date.now() - sbxInfoAt < 60000) return Promise.resolve(sbxInfo);
   if (sbxInfoBusy && !fresh) return sbxInfoBusy;
   const p = sbxCall('status', { detail: !!detail }).then(j => { sbxInfo = j; sbxInfoAt = Date.now(); sbxLastError = null; heard(''); return j; },
-    err => { sbxLastError = err || new Error('no answer'); heard(err && err.status === 503 ? 'none' : 'down'); return null; })
+    err => { sbxLastError = err || new Error('no answer'); heard(err && err.auth ? 'auth' : err && err.status === 503 && !err.page ? 'none' : 'down'); return null; })
     .finally(() => { if (sbxInfoBusy === p) sbxInfoBusy = null; });
   return sbxInfoBusy = p;
 }

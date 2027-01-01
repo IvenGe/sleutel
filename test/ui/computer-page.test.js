@@ -1146,12 +1146,19 @@ test('the activity log that could not be loaded says why, with Try again, and as
 
 // IMPROVE3 note 10: Running now, which asks the server what runs, says so too when the sign-in to this site ran out or
 // the Sleutel server itself could not be reached, in the words of the rest of the page; a sandbox computer that does not
-// answer says so as before.
+// answer says so as before. A page of nginx in the API's place (a 502, 503 or 504 while the server restarts) is a Sleutel
+// server that did not answer properly, never a server without a sandbox: only the API's own 503 says that, and running
+// install.sh again would not help (the fix round of IMPROVE3 part 3).
 test('Running now says when the sign-in to this site ran out, or the Sleutel server could not be reached', async () => {
+  const NGINX = n => `<html><head><title>${n}</title></head><body><center><h1>${n}</h1></center><hr><center>nginx</center></body></html>`;
   try {
     for (const [what, answer, want] of [
       ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Open this site in another tab to sign in again.'],
       ['no answer', r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.'],
+      ['a 503 page of nginx', r => r.fulfill({ status: 503, contentType: 'text/html', body: NGINX('503 Service Temporarily Unavailable') }), 'The Sleutel server did not answer properly (error 503). Try again in a moment.'],
+      ['a 502 page of nginx', r => r.fulfill({ status: 502, contentType: 'text/html', body: NGINX('502 Bad Gateway') }), 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+      ['a 504 page of nginx', r => r.fulfill({ status: 504, contentType: 'text/html', body: NGINX('504 Gateway Time-out') }), 'The Sleutel server did not answer properly (error 504). Try again in a moment.'],
+      ['the API without a sandbox', r => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The sandbox is not installed on the server. Run install.sh again.' }) }), 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.'],
       ['the sandbox computer', r => r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The sandbox service is not reachable.' }) }), 'The sandbox computer could not be reached.']]) {
       await page.unroute('**/api/sandbox/status');
       await page.route('**/api/sandbox/status', answer);
