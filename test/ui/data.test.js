@@ -894,13 +894,16 @@ test('Account: no repeated label, and the help says encrypted while encryption i
 // core/server.js serverWords, and keeps the counts. Seen failing before the cure: 'The cost overview could not be reset,
 // because the server could not be reached. Try again.' for nginx's 502 page, the API's own 500 and a sign-in to this
 // site that ran out alike (the probe errors/p1 of the review of 0cd4726).
+// Changed on purpose by the fix round of IMPROVE4 step 5: a sign-in that ran out is renewed in another tab, as everywhere
+// else in Settings (the /costs command opens this page from a private chat, which a reload would end). Seen failing before
+// that cure: 'You are signed out of this site. Reload the page to sign in again.'
 test('Usage & costs › Reset that the server refused says why in the words of the rest of the page, and keeps the counts', async () => {
   const had = await ui.sl(() => JSON.parse(JSON.stringify(window.__sl.S.spend)));
   const ANSWERS = [
     [{ status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' },
       'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
     [{ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }, 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
-    [{ status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' }, 'You are signed out of this site. Reload the page to sign in again.']];
+    [{ status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' }, 'You are signed out of this site. Open this site in another tab to sign in again.']];
   try {
     await ui.sl(async () => (await import('/app/features/costs.js')).addSpend('anthropic', 'claude-sonnet-5', { in: 1000, out: 500 }));
     for (const [refusal, want] of ANSWERS) {

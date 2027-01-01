@@ -166,8 +166,10 @@ function paintCosts(body) {
       pbtn('Reset', async () => {
         if (!(await confirmDialog('Reset the cost overview?', 'All counted usage is cleared on every device.', 'Reset'))) return;
         // The server's count of the scheduled tasks goes first: if it stayed, the costs would come back at the next look.
-        // What went wrong is said in the words of the rest of the page (core/server.js serverWords).
-        if (SYNC.on()) { try { await SYNC.api('DELETE', '/spend', {}); } catch (e) { toast('The cost overview was not reset. ' + serverWords(e)); return; } }
+        // What went wrong is said in the words of the rest of Settings (core/server.js serverWords), where a sign-in to
+        // this site that ran out is renewed in another tab: /costs opens this page from a private chat, which a reload
+        // would end without asking (features/private.js).
+        if (SYNC.on()) { try { await SYNC.api('DELETE', '/spend', {}); } catch (e) { toast('The cost overview was not reset. ' + serverWords(e, { elsewhere: true })); return; } }
         server = { days: {}, siteDays: {} }; S.spend = { days: {}, budget: S.spend.budget }; saveSettings(); openCosts();
       }, 'btn btn-danger'));
     body.appendChild(foot);

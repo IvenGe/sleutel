@@ -340,15 +340,18 @@ test('an entry sealed under an old passphrase says it cannot be opened', async (
 
 // IMPROVE4 note 18 (errors-4): what went wrong with the Sleutel server is said in the words of core/server.js
 // serverWords, as everywhere else: nginx's page in the server's place, a sign-in to this site that ran out (Cloudflare
-// Access answers with a redirect to its sign-in page) and a device that is offline. Try again only where it can help:
-// signed out, the page has to load again. Seen failing before the cure: 'The list could not be shown: the Sleutel server
-// refused it (error 502).', '… you are signed out of the Sleutel server.' with Try again, and the same for Restore and
-// Delete for good (the probe errors/p1 of the review of 0cd4726).
+// Access answers with a redirect to its sign-in page) and a device that is offline. Seen failing before the cure: 'The
+// list could not be shown: the Sleutel server refused it (error 502).', '… you are signed out of the Sleutel server.',
+// and the same for Restore and Delete for good (the probe errors/p1 of the review of 0cd4726).
+// Changed on purpose by the fix round of IMPROVE4 step 5 (the checkers' finding on a private chat behind Settings): a
+// sign-in that ran out is renewed in another tab, as everywhere else in Settings (a reload would end a private chat that
+// is open, features/private.js), and the list keeps its Try again, which brings it once the person signed in there. Seen
+// failing before that cure: 'You are signed out of this site. Reload the page to sign in again.' without Try again.
 test('Deleted chats says what went wrong with the Sleutel server in the words of the rest of the page', async () => {
   const NGINX = { status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' };
   const SIGN_IN = { status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' };
   const BAD = 'The Sleutel server did not answer properly (error 502). Try again in a moment.';
-  const OUT = 'You are signed out of this site. Reload the page to sign in again.';
+  const OUT = 'You are signed out of this site. Open this site in another tab to sign in again.';
   await made(A, chat('trash-words', 'Words of the server'));
   await deleted(A, 'trash-words', 'Words of the server');
   // The list, as it says it could not be shown: its line, and whether it offers Try again.
@@ -358,7 +361,7 @@ test('Deleted chats says what went wrong with the Sleutel server in the words of
     await A.page.waitForSelector('#panel[open] #trashBox[data-state="failed"]', { timeout: 30000 });
     return A.page.evaluate(() => [document.querySelector('#trashBox .pn-note').textContent, !!document.getElementById('trashAgain')]);
   };
-  for (const [answer, want, again] of [[NGINX, BAD, true], [SIGN_IN, OUT, false]]) {
+  for (const [answer, want, again] of [[NGINX, BAD, true], [SIGN_IN, OUT, true]]) {
     const route = r => r.request().method() === 'GET' ? r.fulfill(answer) : r.fallback();
     await A.page.route('**/api/v2/trash', route);
     try { assert.deepEqual(await failedList(), ['The list could not be shown. ' + want, again], `the list, ${answer.status}`); }
@@ -403,6 +406,42 @@ test('Deleted chats says what went wrong with the Sleutel server in the words of
     } finally { await A.page.unroute('**/api/v2/trash/drop', route); await until('the list to be free', () => A.page.evaluate(() => document.getElementById('trashBox').getAttribute('aria-busy') !== 'true')); }
   }
   assert.ok((await trashOnServer()).some(e => e.id === 'trash-words'), 'it stays in the trash');
+  await closeAll(A);
+});
+
+// The fix round of IMPROVE4 step 5 (a nit of the checkers): Try again of the list that fails again keeps the focus where
+// a keyboard and a screen reader are, on the line that says why (as Shared links and the sandbox's activity log do), not
+// on the top of the page; once the list comes, the focus goes to its first Restore, as when it is opened. Seen failing
+// before the cure: the focus fell to the body of the page (the probe c1 of check-person).
+test('Try again of Deleted chats that fails again keeps the focus on the line that says why', async () => {
+  const NGINX = { status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' };
+  const SIGN_IN = { status: 302, headers: { location: 'https://signin.example.test/cdn-cgi/access/login' }, body: '' };
+  await made(A, chat('trash-again', 'Asked again'));
+  await deleted(A, 'trash-again', 'Asked again');
+  const focused = () => A.page.evaluate(() => { const a = document.activeElement; return a && a !== document.body ? [a.tagName, a.className, a.textContent] : ['BODY']; });
+  const route = answer => r => r.request().method() === 'GET' ? r.fulfill(answer) : r.fallback();
+  const bad = route(NGINX);
+  await A.page.route('**/api/v2/trash', bad);
+  try {
+    await closeAll(A); await dataControls(A);
+    await A.page.click('#trashShow');
+    await A.page.waitForSelector('#panel[open] #trashBox[data-state="failed"]', { timeout: 30000 });
+    for (const [answer, want] of [[null, 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+      [SIGN_IN, 'You are signed out of this site. Open this site in another tab to sign in again.']]) {
+      const other = answer && route(answer);
+      if (other) { await A.page.unroute('**/api/v2/trash', bad); await A.page.route('**/api/v2/trash', other); }
+      try {
+        await A.page.focus('#trashAgain'); await A.page.keyboard.press('Enter');
+        await A.page.waitForSelector('#panel[open] #trashBox[data-state="failed"]', { timeout: 30000 });
+        assert.deepEqual(await focused(), ['P', 'pn-note', 'The list could not be shown. ' + want], answer ? 'signed out' : 'nginx again');
+        assert.ok(await A.page.$('#trashAgain'), 'Try again is there for the next try');
+      } finally { if (other) { await A.page.unroute('**/api/v2/trash', other); await A.page.route('**/api/v2/trash', bad); } }
+    }
+  } finally { await A.page.unroute('**/api/v2/trash', bad); }
+  // The server answers: the list, with the focus on its first Restore.
+  await A.page.focus('#trashAgain'); await A.page.keyboard.press('Enter');
+  await A.page.waitForSelector('#panel[open] #trashBox[data-state="ready"]', { timeout: 30000 });
+  assert.match((await focused())[2], /^Restore$/);
   await closeAll(A);
 });
 
