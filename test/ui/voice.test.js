@@ -954,7 +954,7 @@ test('a dictation that could not be turned into text is kept for Try again, unti
   const shown = () => page.evaluate(() => { const t = document.getElementById('toast'); return { on: t.classList.contains('is-on'), text: (t.querySelector('.toast-text') || t).textContent,
     buttons: [...t.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent) }; });
   const record = async () => { await noToasts(); await page.click('#mic'); await toasted('Recording… tap the microphone again to stop'); await page.click('#mic'); };
-  const KEPT = ' Choose Try again: the recording is kept until then.', PROBLEM = "Your recording could not be turned into text. OpenAI's API had a problem." + KEPT;
+  const KEPT = ' Choose Try again while this message shows: the recording is kept until then.', PROBLEM = "Your recording could not be turned into text. OpenAI's API had a problem." + KEPT;
   const fails = async text => { await toasted(text); assert.deepEqual(await shown(), { on: true, text, buttons: ['Try again', 'Close message'] }); };
   try {
     // OpenAI answers 500: said without Retry, with Try again, and the box is as it was.
@@ -1023,6 +1023,59 @@ test('a dictation that could not be turned into text is kept for Try again, unti
     assert.equal(sent.length, 3, 'the three models were asked');
   } finally {
     await page.unroute(AT);
+    await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
+  }
+});
+
+// The recording kept for Try again goes with the toast that offers it (review of IMPROVE2 part 3): once that toast is gone
+// (its two minutes, Close message, another toast in its place), nothing can send the recording again, so its bytes are
+// let go at once instead of staying in the page's memory until the ten minutes are over. Counted in the page's memory
+// itself: the Blobs of the size of the pretend recording that are still alive after a garbage collection (an object that
+// only borrows the prototype of a Blob, as a test before may leave, has no size to read).
+test('a recording kept for Try again goes with its toast, and its bytes with it', async () => {
+  await reset();
+  const SIZE = 54321;
+  await page.evaluate(size => {
+    navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }] });
+    window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; } start() {}
+      stop() { this.ondataavailable({ data: new Blob([new Uint8Array(size)], { type: 'audio/webm' }) }); setTimeout(() => this.onstop(), 0); } };
+  }, SIZE);
+  const was = await S(() => JSON.stringify({ voice: window.__sl.S.voice, key: window.__sl.S.keys.openai || null }));
+  await S(() => { const s = window.__sl.S; s.keys.openai = s.keys.openai || 'sk-test-openai'; s.voice = { ...s.voice, engine: 'openai' }; window.__sl.saveSettings(); });
+  const AT = /api\.openai\.com\/v1\/audio\/transcriptions/;
+  const refuse = r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { message: 'The server had an error while processing your request.' } }) });
+  await page.route(AT, refuse);
+  const FAILED = "Your recording could not be turned into text. OpenAI's API had a problem. Choose Try again while this message shows: the recording is kept until then.";
+  const kept = async () => {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('HeapProfiler.enable'); await cdp.send('HeapProfiler.collectGarbage'); await cdp.send('HeapProfiler.collectGarbage');
+      const proto = await cdp.send('Runtime.evaluate', { expression: 'Blob.prototype' });
+      const all = await cdp.send('Runtime.queryObjects', { prototypeObjectId: proto.result.objectId });
+      const n = await cdp.send('Runtime.callFunctionOn', { objectId: all.objects.objectId, functionDeclaration: `function () { return this.filter(b => { try { return b.size === ${SIZE}; } catch { return false; } }).length; }`, returnByValue: true });
+      return n.result.value;
+    } finally { await cdp.detach(); }
+  };
+  const offered = () => page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('is-on') && !!t.querySelector('.toast-act'); });
+  const fail = async () => { await noToasts(); await page.click('#mic'); await toasted('Recording… tap the microphone again to stop'); await page.click('#mic'); await toasted(FAILED); };
+  try {
+    await page.mouse.move(5, 5);
+    // Kept while its toast offers Try again; gone, bytes and all, once its two minutes are over.
+    await fail();
+    assert.ok(await kept() >= 1, 'kept while Try again is offered');
+    await ff(121000);
+    assert.equal(await offered(), false);
+    assert.equal(await kept(), 0, 'let go with its toast');
+    // Close message.
+    await fail();
+    await page.click('#toast .toast-x');
+    assert.equal(await kept(), 0, 'let go when its toast is closed');
+    // Another toast in its place.
+    await fail();
+    await page.evaluate(async () => (await import('/app/ui/toast.js')).toast('Something else'));
+    assert.equal(await kept(), 0, 'let go when another toast takes its place');
+  } finally {
+    await page.unroute(AT, refuse);
     await S(w => { const o = JSON.parse(w), s = window.__sl.S; s.voice = o.voice; if (o.key) s.keys.openai = o.key; else delete s.keys.openai; window.__sl.saveSettings(); }, was);
   }
 });

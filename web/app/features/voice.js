@@ -148,15 +148,18 @@ export function toggleDictation() {
   }).catch(() => toast('Allow the microphone for this site to speak.'));
 }
 // The recording of the last dictation through OpenAI, from the moment it stopped until it became text (held): one that
-// could not be turned into text is kept for Try again, in the memory of this page only (never stored), until a new
-// recording starts, Sleutel locks, or KEEP_MS have passed since it first failed; the toast that offers it goes with it.
-// A recording let go of meanwhile (gone) is not kept again when its request fails.
+// could not be turned into text is kept for Try again, in the memory of this page only (never stored), while the toast
+// that offers it shows (ui/toast.js toastAction: two minutes, longer while it is held; closed or replaced, nothing can
+// send it again), and at most until a new recording starts, Sleutel locks, or KEEP_MS have passed since it first failed;
+// the toast goes with it. A recording let go of (gone) drops its bytes at once, and is not kept again when a request of
+// it that was on its way fails.
 const KEEP_MS = 10 * 60 * 1000;
 let held = null;                                  // { blob, lang, gone, timer, note }
 function letGo(rec = held) {
   if (!rec) return;
-  rec.gone = true; clearTimeout(rec.timer);
-  if (rec.note) rec.note.close();
+  rec.gone = true; rec.blob = null; clearTimeout(rec.timer);
+  const note = rec.note; rec.note = null;
+  if (note) note.close();
   if (held === rec) held = null;
 }
 // The recording through the speech-to-text models of OpenAI in turn: one the account does not have (404, 400) gives way
@@ -181,7 +184,8 @@ function notTurned(rec, e) {
   const why = 'Your recording could not be turned into text. ' + withoutRetry(explain(e, 'openai'));
   if (rec.gone) { toast(why); return; }
   if (!rec.timer) rec.timer = setTimeout(() => letGo(rec), KEEP_MS);
-  rec.note = toastAction(why + ' Choose Try again: the recording is kept until then.', 'Try again', () => { if (held === rec && !rec.gone) transcribe(rec); });
+  rec.note = toastAction(why + ' Choose Try again while this message shows: the recording is kept until then.', 'Try again',
+    () => { if (held === rec && !rec.gone) transcribe(rec); }, () => letGo(rec));
 }
 // The dictation that runs stops without a word: hands-free takes over the box.
 function stopDictation() {

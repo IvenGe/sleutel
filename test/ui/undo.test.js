@@ -873,7 +873,7 @@ test('Lock now while a delete can be undone makes the delete first: once unlocke
 // is closed, replaced or used, two minutes at most; that time stops while the pointer rests on it or the focus is in it,
 // and leaves 3 s at least once they go. The button runs its step once and closes the toast. It never takes the focus.
 test('a toast with a step of its own stays while it is used, runs its step once, and never takes the focus', async () => {
-  const TEXT = 'Your recording could not be turned into text. Choose Try again: the recording is kept until then.';
+  const TEXT = 'Your recording could not be turned into text. Choose Try again while this message shows: the recording is kept until then.';
   const show = () => page.evaluate(async t => { window.__ran = 0; (await import('/app/ui/toast.js')).toastAction(t, 'Try again', () => { window.__ran++; }); }, TEXT);
   const ran = () => page.evaluate(() => window.__ran);
   const shown = { on: true, role: 'status', text: TEXT, buttons: ['Try again', 'Close message'], undo: '' };
@@ -918,11 +918,42 @@ test('a toast with a step of its own stays while it is used, runs its step once,
   await show();
   await page.click('#toast .toast-act');
   assert.deepEqual([(await toastNow()).on, await ran()], [false, 1]);
-  await page.evaluate(() => document.querySelector('#toast .toast-act').click());
+  // Once used, the toast keeps no button of its step: it cannot run twice.
+  assert.equal(await page.evaluate(() => !!document.querySelector('#toast .toast-act')), false);
   assert.equal(await ran(), 1, 'once');
   // A toast after it takes its place, and the step of the one before is gone with it.
   await show();
   await page.evaluate(async () => { const b = document.querySelector('#toast .toast-act'); (await import('/app/ui/toast.js')).toast('Something else'); b.click(); });
   assert.deepEqual(await toastNow(), { on: true, role: 'status', text: 'Something else', buttons: [], undo: null });
   assert.equal(await ran(), 0);
+});
+
+// What a toast with a step of its own offered goes with it (review of IMPROVE2 part 3): gone runs once when the toast
+// ends without its step (its time is over, Close message, another toast in its place), never when the step is used, and
+// the toast that is left keeps no button of the step, nor what the step would have used.
+test('a toast with a step of its own says when it went unused, and keeps no step once it is gone', async () => {
+  const show = () => page.evaluate(async () => { window.__ran = 0; window.__gone = 0;
+    (await import('/app/ui/toast.js')).toastAction('Something could not be done. Choose Try again while this message shows.', 'Try again', () => { window.__ran++; }, () => { window.__gone++; }); });
+  const counts = () => page.evaluate(() => ({ ran: window.__ran, gone: window.__gone, step: !!document.querySelector('#toast .toast-act') }));
+  await page.mouse.move(5, 5);
+  await page.focus('#input');
+  // Its time is over.
+  await show();
+  await page.clock.fastForward(121000);
+  assert.equal((await toastNow()).on, false);
+  assert.deepEqual(await counts(), { ran: 0, gone: 1, step: false });
+  // Close message.
+  await show();
+  await closeIt();
+  assert.deepEqual(await counts(), { ran: 0, gone: 1, step: false });
+  // Another toast takes its place.
+  await show();
+  await page.evaluate(async () => (await import('/app/ui/toast.js')).toast('Something else'));
+  assert.deepEqual(await counts(), { ran: 0, gone: 1, step: false });
+  // Its step is used: it ran, and the toast did not go unused.
+  await show();
+  await page.click('#toast .toast-act');
+  assert.deepEqual(await counts(), { ran: 1, gone: 0, step: false });
+  await page.clock.fastForward(121000);
+  assert.equal((await counts()).gone, 0, 'not later either');
 });

@@ -275,6 +275,24 @@ test('the title of a chat in a project with a long name stays in sight on a phon
   assert.ok(gap >= 0 && gap <= 8, `the arrow stands ${gap}px after the words`);
 });
 
+// A toast with a step of its own (ui/toast.js toastAction: Try again after a dictation that could not be turned into
+// text) stays up to two minutes, and a phone has no pointer to hold or move it: it stands under the top bar, which stays
+// in sight and can be tapped. A toast that goes by itself keeps its place at the top (review of IMPROVE2 part 3).
+test('on a phone a toast with a step of its own stands under the top bar', async () => {
+  const touch = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const place = () => p.evaluate(() => new Promise(r => setTimeout(() => { const t = document.getElementById('toast').getBoundingClientRect(), bar = document.querySelector('.topbar').getBoundingClientRect();
+      r({ top: Math.round(t.top), bar: Math.round(bar.bottom) }); }, 400)));
+    await p.evaluate(async () => (await import('/app/ui/toast.js')).toastAction('Your recording could not be turned into text. Choose Try again while this message shows: the recording is kept until then.', 'Try again', () => {}));
+    const act = await place();
+    assert.ok(act.top >= act.bar, `the toast starts at ${act.top}px, the top bar ends at ${act.bar}px`);
+    await p.evaluate(async () => (await import('/app/ui/toast.js')).toast('Saved'));
+    const plain = await place();
+    assert.ok(plain.top < plain.bar, `a toast that goes by itself stays at the top (${plain.top}px)`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

@@ -234,11 +234,24 @@ export function undoNow() {
 // on it or the focus is in it, and 3 s at least are left once they go. The button runs run once and closes the toast.
 // It never takes the focus (when the close button of the toast before had it, the new one takes it, as toast() does),
 // and a toast after it takes its place, as one does today. Sleutel locking ends it: what it offered may not outlast the
-// lock. Gives { close }, which closes it while it is still the one that shows.
+// lock. gone runs once when it ends without its step (closed, replaced, its time over, the lock), never when the step is
+// used: what the step would have used can go with it (features/voice.js lets the recording go). It runs just after the
+// toast ended, so it may not show a toast of its own. A toast that ends keeps no button of its step, nor what its
+// closure holds. Gives { close }, which closes it while it is still the one that shows.
 const ACT_MOST = 120000;
-let acting = null;             // { left, until, timer }
-function endAction() { const a = acting; if (!a) return false; acting = null; clearTimeout(a.timer); return true; }
-function dropAction() { if (endAction() && T) T.classList.remove('is-on', 'is-act'); }
+let acting = null;             // { left, until, timer, gone }
+function endAction(used = false) {
+  const a = acting; if (!a) return false;
+  acting = null; clearTimeout(a.timer);
+  const gone = used ? null : a.gone; a.gone = null;
+  if (gone) queueMicrotask(() => tryRun(gone));
+  return true;
+}
+function dropAction() {
+  if (!endAction() || !T) return;
+  T.classList.remove('is-on', 'is-act');
+  const go = T.querySelector('.toast-act'); if (go) go.remove();
+}
 function runAction(a) {
   if (acting !== a || a.timer || T.matches(':hover') || T.contains(document.activeElement)) return;
   a.until = Date.now() + a.left; a.timer = setTimeout(() => { if (acting === a) dropAction(); }, a.left);
@@ -247,20 +260,20 @@ function holdAction(a) {
   if (!a || acting !== a || !a.timer) return;
   clearTimeout(a.timer); a.timer = 0; a.left = Math.max(a.until - Date.now(), UNDO_REST);
 }
-export function toastAction(msg, label, run) {
+export function toastAction(msg, label, run, gone = () => {}) {
   const t = T;
   if (!t) return { close() {} };
   endUndo(); endAction();
   place(); clearTimeout(toastT);
   const had = t.contains(document.activeElement);
   if (!had) focusBefore = document.activeElement;
-  const a = { left: ACT_MOST, until: 0, timer: 0 };
+  const a = { left: ACT_MOST, until: 0, timer: 0, gone };
   acting = a;
   const words = el('span', 'toast-text'), go = el('button', 'toast-undo toast-act'), x = closeButton();
   words.textContent = String(msg);
   go.type = 'button'; go.textContent = label;
-  go.addEventListener('click', () => { if (acting !== a) return; endAction(); closeToast(); t.classList.remove('is-act'); tryRun(run); });
-  x.addEventListener('click', () => { if (acting === a) endAction(); closeToast(); t.classList.remove('is-act'); });
+  go.addEventListener('click', () => { if (acting !== a) return; endAction(true); closeToast(); t.classList.remove('is-act'); go.remove(); tryRun(run); });
+  x.addEventListener('click', () => { if (acting === a) endAction(); closeToast(); t.classList.remove('is-act'); go.remove(); });
   t.replaceChildren(words, go, x);
   if (had) x.focus({ preventScroll: true });
   t.classList.remove('is-undo'); t.classList.add('is-stay', 'is-act');

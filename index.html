@@ -1778,6 +1778,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    through beside its two buttons. */
 .toast.is-on.is-act{pointer-events:auto}
 @media (max-width:820px) and (hover:none){.toast.is-on.is-act{pointer-events:none}}
+/* It stays up to two minutes, and a phone cannot move it aside: on a narrow screen it stands just under the top bar
+   (52 px and the safe area), which stays in sight and can be tapped. Under the head of a dialog that reaches up there
+   it stands lower still (ui/toast.js topFor sets --toast-top then). */
+@media (max-width:820px){.toast.is-act{--toast-top:calc(env(safe-area-inset-top) + 58px)}}
 </style>
 </head>
 <body>
