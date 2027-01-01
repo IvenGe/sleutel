@@ -14,17 +14,19 @@ import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
 import { heldPick, lastAnchor, openMenu } from '../ui/menu.js';
-import { envById, envName, sbxEnvs } from '../sandbox/envs.js';
+import { envById, envName, nextComputers, sbxEnvs } from '../sandbox/envs.js';
 
 // A project in the list at the side. A click shows only its chats, and a second click all of them again; the project
 // that is shown is the current one of the projects (aria-current). Its ⋯ works as the one of a chat (ui/sidebar.js).
+// The computers switched on for the next chat go when it then follows another computer (sandbox/envs.js nextComputers),
+// as they do wherever the project of the next chat changes (assign, the pill), also while the computer is off.
 export function projectItem(pr) {
   const shown = app.filterProject === pr.id;
   const row = el('div', 'chat-item' + (shown ? ' is-active' : ''));
   const link = el('button', 'chat-link', I.folder); link.appendChild(document.createTextNode(pr.name));
   link.title = shown ? 'Show all chats' : `Show chats in ${pr.name}`;
   link.dataset.key = 'project:' + pr.id; if (shown) link.setAttribute('aria-current', 'true');
-  link.addEventListener('click', () => { app.filterProject = app.filterProject === pr.id ? null : pr.id; app.draftProject = null; if (current() && app.filterProject && current().projectId !== app.filterProject) app.currentId = null; renderAll(); });
+  link.addEventListener('click', () => { app.filterProject = app.filterProject === pr.id ? null : pr.id; app.draftProject = null; if (current() && app.filterProject && current().projectId !== app.filterProject) app.currentId = null; nextComputers(); renderAll(); });
   const more = el('button', 'chat-more', I.more); more.setAttribute('aria-label', `Options for ${pr.name}`); more.dataset.key = 'project-more:' + pr.id;
   row.append(link, more);
   menuOnRow(row, more, at => [
@@ -217,7 +219,7 @@ export const projectEntry = ({ chat, project }) => ({ label: chat ? 'Move to pro
 // everything is painted again because the list at the side follows the project too. On the start screen it takes the
 // project away from the next chat.
 export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Remove from ${project.name}`, remove() {
-  if (chat) leaveProject(chat.id); else { app.draftProject = null; app.filterProject = null; renderAll(); }
+  if (chat) leaveProject(chat.id); else { app.draftProject = null; app.filterProject = null; nextComputers(); renderAll(); }
 } };
 // Takes the chat with this id out of its project, and names the project it was in when this is done: another device may
 // have moved it meanwhile, or taken it out already.
@@ -234,7 +236,7 @@ const wentTo = (chatId, name) => chatId ? `Moved to ${name}` : `Your next chat g
 function assign(chatId, projectId, name) {
   const chat = chatId ? app.chats.find(x => x.id === chatId) : null;
   if (chatId && !chat) { toast(`This chat was deleted on another device${name ? `, so it was not added to ${name}` : ''}`); return false; }
-  if (chat) { if (projectId) chat.projectId = projectId; else delete chat.projectId; saveChats(); } else { app.draftProject = projectId; if (!projectId) app.filterProject = null; }
+  if (chat) { if (projectId) chat.projectId = projectId; else delete chat.projectId; saveChats(); } else { app.draftProject = projectId; if (!projectId) app.filterProject = null; nextComputers(); }
   renderAll(); return true;
 }
 export function openProjectMenu() {

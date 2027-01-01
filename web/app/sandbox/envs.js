@@ -28,15 +28,28 @@ export const envName = e => e ? e.name || 'Environment' : 'Default';
 // of its own follows (forNew): that of its project when the project names one (features/projects.js, the project's
 // envId: '' Default, or an environment that is there), else the one marked for new chats, while it exists ('' Default).
 // With no chat, those of the screen of a new chat: the project picked for it or shown, which the chat goes into when it
-// is sent (chat/send.js). A project whose environment is gone counts as naming none.
+// is sent (chat/send.js). A project whose environment is gone counts as naming none. A private chat, and the screen of
+// one about to start, follow no project: the sandboxes of a private chat go with it when it is left, and the computer of
+// a project can be a shared workspace, which keeps what its commands wrote there.
 const ofProject = pid => { const pr = pid ? projectById(pid) : null, id = pr && pr.envId; return typeof id === 'string' && (id === '' || envById(id)) ? id : null; };
+export const newChatsEnv = () => typeof S.sandbox.env === 'string' && envById(S.sandbox.env) ? S.sandbox.env : '';
 export const forNew = chat => {
-  const own = ofProject(chat ? chat.projectId : app.draftProject || app.filterProject);
-  return own !== null ? own : typeof S.sandbox.env === 'string' && envById(S.sandbox.env) ? S.sandbox.env : '';
+  const own = (chat ? chat.private : app.privateNext) ? null : ofProject(chat ? chat.projectId : app.draftProject || app.filterProject);
+  return own !== null ? own : newChatsEnv();
 };
-// The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat, which the
-// chat takes when it is sent (chat/send.js), else the environment it follows (forNew).
-export const chatComputers = chat => computersOf(chat || app.draftComputers, forNew(chat));
+// The computers switched on for the chat about to start (app.draftComputers, which it takes when it is sent: chat/send.js)
+// are switched on the computer it follows then (forNew: that of the project shown or picked, or the one for new chats).
+// Once it follows another one (another project, none, Private), they go: the computer of a project never goes along to
+// a chat outside it, nor a private chat. Switches that such a change does not touch stay. features/projects.js asks this
+// after it changes the project of the next chat; the pills ask it at each drawing.
+let draftOn = null;
+export function nextComputers() {
+  if (app.draftComputers && draftOn !== forNew(null)) app.draftComputers = null;
+  return app.draftComputers;
+}
+// The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat (above),
+// else the environment it follows (forNew).
+export const chatComputers = chat => computersOf(chat || nextComputers(), forNew(chat));
 // The environment of a computer (core/computers.js envKey): null for Default, and null too when it is gone. A paired
 // device has none: it is never read as the Default sandbox (paired/registry.js knows it).
 export const computerEnv = k => kindOf(k) === 'device' ? null : envKey(k) ? envById(envKey(k)) : null;
@@ -56,7 +69,9 @@ export const envGone = chat => !!chat && computerGone(mainKey(chat) ?? '');
 // time of the switch is kept with it (computersAt), so that a sync that meets another device's copy of the chat keeps
 // a computer switched off here off (core/computers.js mergeSwitches).
 export function switchComputer(chat, key, on) {
-  const now = switched(chat || app.draftComputers, String(key), !!on, forNew(chat), Date.now());
+  const from = chat || nextComputers();
+  if (!from) draftOn = forNew(null);
+  const now = switched(from, String(key), !!on, forNew(chat), Date.now());
   if (chat) { Object.assign(chat, now); saveChats(); } else app.draftComputers = now;
   renderModes();
   return now.computers;

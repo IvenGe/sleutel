@@ -7,7 +7,7 @@ import { saveChats, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { kindOf, offerOf, usedIn } from '../core/computers.js';
 import { toast } from '../ui/toast.js';
-import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
+import { chatComputers, computerEnv, computerGone, envById, envName, envNet, forNew, newChatsEnv, NET_TEXT, sbxEnvs, seedEnvs, switchComputer, useForNewChats } from './envs.js';
 import { envSummary, sbxDown, sbxLoad, sbxPerUser, sbxTriedAt } from './api.js';
 import { editEnv, envFromRepo } from './editor.js';
 import { chatTerminal, chatTerminals, terminalName } from './terminal.js';
@@ -186,8 +186,9 @@ function drawComputerMenu(refused, from = null) {
     } };
     return it;
   });
-  // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way.
-  const only = list.length === 1 && on && !isDevice(list[0]) && !computerGone(list[0]) && list[0] !== forNew(chat) ? list[0] : null;
+  // The one way here to make a chat's only computer the one for new chats, which the pick-one list did along the way:
+  // not offered when new chats start there already, nor for the computer the chat follows (its project's).
+  const only = list.length === 1 && on && !isDevice(list[0]) && !computerGone(list[0]) && list[0] !== forNew(chat) && list[0] !== newChatsEnv() ? list[0] : null;
   const onNow = list.filter(k => lit(k) && !isDevice(k) && !computerGone(k)).length;
   // The paired devices of the account, then the devices of this chat that it no longer lists (unpaired), which can
   // only be switched off, as an environment that was deleted.

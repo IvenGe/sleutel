@@ -51,6 +51,17 @@ async function editor() {
   await page.waitForSelector('#editor[open]');
 }
 const picked = () => page.$eval('#ed-computer', s => s.options[s.selectedIndex].textContent);
+const shown = () => ui.sl(p => window.__sl.app.filterProject === p, PROJECT);
+const show = async on => { if ((await shown()) !== on) await projectRow().click(); };
+// The lines of + › Computer, opened from the + menu, and closed again (Esc once for the submenu, once for the + menu).
+async function computerLines() {
+  await page.click('#attach');
+  await page.locator('.menu button', { hasText: /^Computer/ }).first().click();
+  await page.waitForSelector('.menu .menu-head');
+  const lines = await page.$$eval('.menu button', bs => bs.map(b => b.innerText.split('\n')[0].trim()));
+  await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+  return lines;
+}
 const envIdOf = () => ui.sl(id => { const p = window.__sl.projects.find(x => x.id === id); return p && 'envId' in p ? p.envId : undefined; }, PROJECT);
 
 test('the editor of a project names the computer its chats use', { skip }, async () => {
@@ -118,6 +129,78 @@ test('a chat moved into the project follows it from its next command, when it ha
   assert.deepEqual(await pillText(), ['Computer: Build']);
   const moved = await askRun('echo moved');
   assert.equal(envOf(moved[0]), 'ebuild');
+});
+
+// The fix round of IMPROVE4 step 3. A private chat follows no project: its sandboxes go with it when it is left, and the
+// computer of a project can be a shared workspace, which keeps what its commands wrote there. So a private chat started
+// while the project is shown runs its commands on the computer for new chats, as it did before projects had computers.
+// Seen failing on pkg-improve4-3 at 2e4f3e0: the private start screen showed Computer: Build, and the command ran there.
+test('a private chat started while the project is shown runs its commands on the computer for new chats', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  await page.click('#newChat');
+  await show(true);
+  assert.deepEqual(await pillText(), ['Computer: Build']);
+  await page.click('#privBtn');
+  assert.deepEqual(await pillText(), ['Computer'], 'the private start screen follows no project');
+  const r = await askRun('echo private');
+  assert.equal(r.length, 1);
+  assert.equal(envOf(r[0]), 'default');
+  const c = await ui.sl(() => { const c = window.__sl.current(); return { private: !!c.private, envId: c.envId }; });
+  assert.deepEqual(c, { private: true, envId: '' });
+  assert.deepEqual(await pillText(), ['Computer']);
+  await page.click('#newChat'); await show(false);
+});
+
+// The computers switched on for the next chat are switched on the computer it follows then: that of the project shown.
+// Once the next chat follows another computer (the project is no longer shown, or Private is on), they go, so that the
+// computer of a project never goes along to a chat outside it. Switches that the change does not touch stay. Seen
+// failing on pkg-improve4-3 at 2e4f3e0: the chat outside the project got Build and Default as computers of its own.
+test('computers switched on for the next chat while the project is shown stay with the project', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  await page.click('#newChat');
+  await show(true);
+  await ui.sl(() => window.__sl.switchComputer(null, '', true));
+  assert.deepEqual(await pillText(), ['Computer: Build', 'Computer: Default']);
+  await show(false);
+  assert.deepEqual(await pillText(), ['Computer'], 'outside the project: the computer for new chats alone');
+  const r = await askRun('echo outside the project');
+  assert.equal(envOf(r[0]), 'default');
+  const c = await ui.sl(() => { const c = window.__sl.current(); return { project: c.projectId || null, computers: c.computers }; });
+  assert.deepEqual(c, { project: null, computers: undefined }, 'no computers of its own');
+  // Private on, after switches made in the project: they go too.
+  await page.click('#newChat'); await show(true);
+  await ui.sl(() => window.__sl.switchComputer(null, '', true));
+  await page.click('#privBtn');
+  assert.deepEqual(await pillText(), ['Computer']);
+  await page.click('#privBtn');
+  // A switch made outside any project stays when a project that names no computer is shown.
+  await show(false);
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'pnotes', name: 'Notes', instructions: '' }); sl.saveProjects(); sl.renderAll(); });
+  await ui.sl(() => window.__sl.switchComputer(null, 'ebuild', true));
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Build']);
+  await page.click('#chatList [data-key="project:pnotes"]');
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Build'], 'kept: the next chat follows Default either way');
+  await page.click('#chatList [data-key="project:pnotes"]');
+  await ui.sl(() => { const sl = window.__sl; sl.switchComputer(null, 'ebuild', false); sl.app.projects = sl.app.projects.filter(p => p.id !== 'pnotes'); sl.saveProjects(); sl.renderAll(); });
+});
+
+// Start new chats on X, in + › Computer, makes a chat's only computer the one for new chats. A chat of the project that
+// was switched to Default alone, while new chats start on Default already, is offered no such line: it would change
+// nothing. Seen failing on pkg-improve4-3 at 2e4f3e0: the line was offered, and its toast said New chats use Default.
+test('+ › Computer offers Start new chats on a computer only when new chats do not start there yet', { skip }, async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
+  await page.click('#newChat'); await show(true);
+  await ui.say('say: hello in the project'); await ended();
+  assert.equal(await ui.sl(() => window.__sl.current().projectId), PROJECT);
+  await ui.sl(() => { const sl = window.__sl, c = sl.current(); for (const k of sl.computersOf(c)) sl.switchComputer(c, k, false); sl.switchComputer(c, '', true); });
+  assert.deepEqual(await pillText(), ['Computer']);
+  assert.deepEqual((await computerLines()).filter(l => /^Start new chats on/.test(l)), []);
+  // A chat outside the project switched to Build alone still has the line.
+  await page.click('#newChat'); await show(false);
+  await ui.say('say: hello outside'); await ended();
+  await ui.sl(() => { const sl = window.__sl, c = sl.current(); for (const k of sl.computersOf(c)) sl.switchComputer(c, k, false); sl.switchComputer(c, 'ebuild', true); });
+  assert.deepEqual((await computerLines()).filter(l => /^Start new chats on/.test(l)), ['Start new chats on “Build”']);
+  await page.click('#newChat');
 });
 
 test('once the environment is gone, the project counts as Same as other chats', { skip }, async () => {
