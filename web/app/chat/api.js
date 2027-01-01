@@ -172,10 +172,13 @@ function siteKeySays(e, p, status = e.status) {
 }
 // A 400 or 404 whose words say that the model asked for is not there (any more): not found, does not exist (DeepSeek's
 // 'Model Not Exist'), not a valid model (OpenRouter's '… is not a valid model ID'), no such or unknown model, or a model
-// deprecated, decommissioned, retired or no longer available. The model has to be named before those words, within its
-// sentence (a dot inside an id such as gpt-6.5 does not end it), so that a 400 about a feature the model lacks ('This
-// model does not support image inputs.', tools, a parameter that is deprecated for this model) is never taken for one.
-const MODEL_GONE = /\bmodels?\b(?:[^.\n]|\.(?=\S)){0,160}?\b(?:not found|does not exist|doesn't exist|not exists?|(?:has been |was |is )?(?:deprecated|decommissioned|retired)|no longer available)\b|\b(?:no such|unknown) model\b|\bis not a valid model\b/i;
+// deprecated, decommissioned, retired or no longer available. Those words have to follow the model itself: the word
+// model, at most its id (bare, or in quotes or backticks), then the words ('The model `x` has been deprecated',
+// 'models/gemini-pro is not found'). So a 400 about a feature, a parameter or a field of the model ('This model does
+// not support image inputs.', 'This model's `functions` parameter is deprecated.', 'The model x does not support tools;
+// the functions field was retired.') is never taken for one. Each part of it reads on without going back far: linear
+// in the length of the message.
+const MODEL_GONE = /\bmodels?\b(?:[:=]?\s*[`'"]?[\w./:@-]+[`'"]?)?\s+(?:(?:has been|was|is|is now)\s+)?(?:not found|does not exist|doesn't exist|not exists?|deprecated|decommissioned|retired|no longer available)\b|\b(?:no such|unknown) model\b|\bis not a valid model\b/i;
 export const modelGone = e => !!e && (e.status === 400 || e.status === 404) && MODEL_GONE.test(String(e.message || ''));
 export function explain(e, p) {
   p = p || e.provider;
