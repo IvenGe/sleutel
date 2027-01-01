@@ -199,11 +199,17 @@ function editOpen(th, c) {
 export const questionKey = (c, i) => JSON.stringify([plainText(c.messages[i]), c.messages.slice(0, i).map(m => m.versions ? [m.vi, m.versions.length] : 0)]);
 export const nearBottom = () => { const s = $('scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; };
 export const toBottom = () => { const s = $('scroll'); s.scrollTop = s.scrollHeight; paintJump(); };
-// Floating "jump to latest" button: shown when you have scrolled up in a chat.
+// Floating "jump to latest" button: shown when you have scrolled up in a chat, just above the message box. In a short
+// window (a phone held sideways, 400% zoom) its top stays 8 px under the top bar at least, and while the conversation is
+// under 90 px high it waits: it would cover the little there is to read.
+const JUMP_ROOM = 90;
 export function paintJump() {
-  const c = current(), b = $('jumpDown'); if (!b) return;
-  b.hidden = !c || !c.messages.length || nearBottom();
-  if (!b.hidden) { const cw = document.querySelector('.composer-wrap'); b.style.setProperty('--jump-bottom', ((cw ? cw.offsetHeight : 130) + 14) + 'px'); }
+  const c = current(), b = $('jumpDown'), s = $('scroll'); if (!b) return;
+  b.hidden = !c || !c.messages.length || nearBottom() || (!!s && s.clientHeight < JUMP_ROOM);
+  if (b.hidden) return;
+  const cw = document.querySelector('.composer-wrap'), main = $('main'), bar = main && main.querySelector(':scope > .topbar');
+  const below = (cw ? cw.offsetHeight : 130) + 14, most = main && bar ? main.clientHeight - (bar.offsetTop + bar.offsetHeight) - 8 - b.offsetHeight : below;
+  b.style.setProperty('--jump-bottom', Math.max(0, Math.min(below, most)) + 'px');
 }
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */
 // The files the chat keeps on the Sleutel server get copies of their own for the branch first (core/stored.js copyRefs),
