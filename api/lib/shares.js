@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { isId } = require('./ids');
 const { sharePageSoon, endedPage } = require('./sharepage');
+const { zoned, fromZoned } = require('./schedule');
 
 const DAY = 864e5, MINUTE = 60e3;
 // How long a new link works, by the word the page sends: a day, a week, a month, or until it is stopped (none). Only
@@ -14,6 +15,19 @@ const DAY = 864e5, MINUTE = 60e3;
 // of before that sends none, gets a week, so that no new link stays public for ever unless someone chose that.
 const LIVES = { day: DAY, week: 7 * DAY, month: 30 * DAY, none: null };
 const lifeOf = ttl => (typeof ttl === 'string' && Object.hasOwn(LIVES, ttl) ? LIVES[ttl] : LIVES.week);
+// When a link made at `at` with that lifetime ends, or null for one until stopped. The days are those of the calendar of
+// the person who shares, when the page sends its time zone (tz): a link made at noon ends at noon that many days later
+// there, also when a change of summer time makes one of them 23 or 25 hours long (a time the clocks skip that day gives
+// the same time after the jump, schedule.js fromZoned). A zone that is none (a page of before) gives days of 24 hours.
+// The zone only counts here: nothing keeps it.
+const zoneOk = tz => { if (typeof tz !== 'string' || !tz || tz.length > 64) return false; try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
+function endOf(at, ttl, tz) {
+  const life = lifeOf(ttl);
+  if (life === null) return null;
+  if (!zoneOk(tz)) return at + life;
+  const z = zoned(at, tz);
+  return fromZoned(z.y, z.mo, z.d + life / DAY, z.h, z.mi, tz) + (at % MINUTE);
+}
 // Has the copy or the line in the list x ended at time t? One without an end (every link of before) lives until it is
 // stopped; one whose end is there but no number (damaged, written by hand) counts as ended: a link that cannot say until
 // when it may be public is not public.
@@ -242,7 +256,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const clean = cleanOf(c);
       // the list is read before the copy is written: a copy without a line in the list could never be taken back. A link
       // until stopped keeps no end at all, as the links of before.
-      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), life = lifeOf(b.ttl), end = life === null ? {} : { endsAt: at + life };
+      const list = listOf(a), id = crypto.randomBytes(15).toString('base64url'), at = now(), ends = endOf(at, b.ttl, b.tz), end = ends === null ? {} : { endsAt: ends };
       files.writeJson(copyFile(id), { at, ...end, owner: path.basename(a.dir), chat: clean });
       saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]);
       return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });

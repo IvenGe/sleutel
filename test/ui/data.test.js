@@ -93,7 +93,10 @@ async function options(box, name, line) {
   await page.locator('.menu [role^=menuitem]', { hasText: new RegExp(`^${line}$`) }).click();
 }
 const focused = () => page.evaluate(() => { const a = document.activeElement; return a ? (a.id || a.getAttribute('aria-label') || a.textContent.trim()) : null; });
-const today = () => page.evaluate(() => new Date().toLocaleDateString([], { day: 'numeric', month: 'long' }));
+// The day the page writes for the moment a chat was archived (features/archived.js, with features/shares.js dayOf),
+// from the moment kept in the chat: a list read after midnight still says the day of an archive of before it, which the
+// day of the read (as new Date() gave it here before) would not.
+const archivedDay = (id, u = ui) => u.sl(async id => (await import('/app/features/shares.js')).dayOf(window.__sl.app.chats.find(c => c.id === id).archivedAt), id);
 // Where the focus is in a list of Settings: [the name of its row, the button], or the search with what it says.
 const focusIn = box => page.evaluate(box => {
   const a = document.activeElement, r = a && a.closest(`#${box} .pn-row`);
@@ -200,8 +203,7 @@ test('Archive all moves every chat into Archived chats after a question', async 
   await page.click('#archiveAll'); await question(); await answer(true);
   await toast(/^All 2 chats archived$/);
   await seen('the archived chats in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 3);
-  const day = await today();
-  assert.deepEqual((await rows('setArchived')).map(([, when]) => when), [`archived on ${day}`, `archived on ${day}`, `archived on ${MAR3}`]);
+  assert.deepEqual((await rows('setArchived')).map(([, when]) => when), [`archived on ${await archivedDay('c-pin')}`, `archived on ${await archivedDay('c-open')}`, `archived on ${MAR3}`]);
   assert.equal(await focused(), 'archiveAll');
   // Nothing is deleted. As with Archive in the menu of a chat, a pinned chat is no longer pinned and the open chat closes.
   assert.deepEqual(await kept(), [{ title: 'Pinned one', archived: true, pinned: false }, { title: 'Open one', archived: true, pinned: false }, { title: 'Archived before', archived: true, pinned: false }]);
@@ -226,8 +228,30 @@ test('A chat archived from its menu says when it was archived', async () => {
   await page.locator('.menu [role^=menuitem]', { hasText: /^Archive$/ }).click();
   await toast(/^Chat archived/);
   await settings('data');
-  assert.deepEqual(await rows('setArchived'), [['From the menu', `archived on ${await today()}`]]);
+  assert.deepEqual(await rows('setArchived'), [['From the menu', `archived on ${await archivedDay('c-menu')}`]]);
   await page.keyboard.press('Escape'); await closed();
+});
+
+// The same a few seconds before midnight, on a device whose clock the test sets (the midnight nearest to now, so that it
+// stays within half a day of the server's clock): the list is read after midnight, and the row says the day the chat
+// was archived, which is then yesterday.
+test('A chat archived just before midnight says that day, also when the list is read after midnight', async () => {
+  await chats([]);
+  const midnight = Math.round(Date.now() / 864e5) * 864e5;
+  const late = await open(app, { context: { locale: 'en-GB' } }), p = late.page;
+  try {
+    await p.clock.install({ time: midnight - 3000 }); await late.reload();
+    await late.sl(c => { const sl = window.__sl, t = Date.now(); sl.app.chats.unshift({ ...c, createdAt: t, updatedAt: t }); sl.saveChats(); sl.renderAll(); }, chat('c-late', 'Late one'));
+    await p.hover('#chatList .chat-item'); await p.click('#chatList .chat-more[aria-label="Options for Late one"]', { force: true });
+    await p.locator('.menu [role^=menuitem]', { hasText: /^Archive$/ }).click();
+    await p.clock.fastForward(5000);                  // the seconds the toast and Settings take on a loaded machine
+    await late.sl(tab => window.__sl.openSettingsTab(tab), 'data');
+    const shown = await p.evaluate(() => [...document.querySelectorAll('#setArchived .pn-row')].map(r => [r.querySelector('.pn-main > b').textContent, r.querySelector('.pn-main > span').textContent]));
+    const day = await archivedDay('c-late', late), now = await p.evaluate(() => new Date().toLocaleDateString([], { day: 'numeric', month: 'long' }));
+    assert.deepEqual(shown, [['Late one', `archived on ${day}`]]);
+    assert.notEqual(day, now, 'read on the day after');
+    assert.deepEqual(late.errors, []);
+  } finally { await late.close(); }
 });
 
 // Asks the server for news until the page has what fn looks for.
@@ -274,7 +298,7 @@ test('Archived chats follows the chats while its page is open: Delete all, Impor
   } finally { await other.close(); }
   await pullUntil(ui, () => window.__sl.app.chats.length === 1 && !!window.__sl.app.chats[0].archived, 'the news of the other device');
   await seen('the list as the other device left it', () => [...document.querySelectorAll('#setArchived .pn-row b')].map(b => b.textContent).join() === 'Imported plain');
-  assert.deepEqual(await rows('setArchived'), [['Imported plain', `archived on ${await today()}`]]);
+  assert.deepEqual(await rows('setArchived'), [['Imported plain', `archived on ${await archivedDay('c-fol-e')}`]]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (1)');
   await page.keyboard.press('Escape'); await closed();
 });
@@ -302,7 +326,7 @@ test('Archived chats waits while it is in use: a chat that went meanwhile is not
   assert.deepEqual((await rows('setArchived')).map(([name]) => name), ['Moss notes']);
   await page.focus('#wipeBtn');
   await seen('the chat archived meanwhile in the list', () => document.querySelectorAll('#setArchived .pn-row').length === 2);
-  assert.deepEqual(await rows('setArchived'), [['Ivy notes', `archived on ${await today()}`], ['Moss notes', `archived on ${MAR2}`]]);
+  assert.deepEqual(await rows('setArchived'), [['Ivy notes', `archived on ${await archivedDay('c-use-c')}`], ['Moss notes', `archived on ${MAR2}`]]);
   assert.equal(await heading('ss-setArchived'), 'Archived chats (2)');
   assert.equal(await focused(), 'wipeBtn');
   await page.keyboard.press('Escape'); await closed();

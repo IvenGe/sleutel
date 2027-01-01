@@ -50,11 +50,15 @@ export function deviceLine(d, opts) {
 // A device whose key two programs answer with (design 1.12): its only line, in red.
 export const clonedLine = name => `Two programs answer as “${name}”. Unpair it, then pair it again.`;
 
-// A time as the page says it: '14:02' today, with the day before that; and the end of a standing grant: 'Fri 18:00',
-// with the date when it is more than six days away. In the browser's own words for days and months.
+// A time as the page says it: '14:02' today, with the day before that, and the year too for a day of another year (a
+// step in an old chat); and the end of a standing grant: 'Fri 18:00', with the date when it is more than six days away.
+// In the browser's own words for days and months.
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
-export const atText = t => (sameDay(t, Date.now()) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  : new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
+export const atText = t => {
+  const now = Date.now();
+  return sameDay(t, now) ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : new Date(t).toLocaleString([], { day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}), hour: '2-digit', minute: '2-digit' });
+};
 export const untilText = t => new Date(t).toLocaleString([], { weekday: 'short', ...(t - Date.now() > 6 * 864e5 ? { day: 'numeric', month: 'short' } : {}), hour: '2-digit', minute: '2-digit' });
 
 // The line of a device in + › Computer (design 1.4): 'Your Windows computer · online · commands ask on the device'. What

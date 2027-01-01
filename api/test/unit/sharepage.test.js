@@ -84,7 +84,32 @@ test('the ended page says the link has ended, and nothing else', () => {
 
 test('a copy with an end says in its footer until when it works', () => {
   const html = sharePage({ ...share({ title: 'T', messages: [] }), endsAt: Date.UTC(2026, 0, 22, 12) });
-  assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes. This link works until 22 January 2026.</footer>'), html.slice(-300));
+  assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes. This link works until 22 January 2026 at 12:00 UTC.</footer>'), html.slice(-300));
+});
+
+// The server can run in any time zone: the API in Docker and in the tests runs in UTC, one started by hand in the zone
+// of its machine. The page writes its days on the calendar of UTC all the same: 12:00 UTC is already the next day at
+// +12 and further east, and 23:30 UTC is in Brussels.
+test('the days on the page do not hang on the time zone the server runs in', () => {
+  const was = process.env.TZ;
+  try {
+    for (const tz of ['UTC', 'Europe/Brussels', 'America/Los_Angeles', 'Pacific/Pago_Pago', 'Asia/Tokyo', 'Pacific/Auckland', 'Pacific/Kiritimati']) {
+      process.env.TZ = tz;
+      for (const [at, day] of [[Date.UTC(2026, 0, 15, 12), '15 January 2026'], [Date.UTC(2026, 0, 15, 23, 30), '15 January 2026'], [Date.UTC(2026, 0, 15, 0, 30), '15 January 2026']]) {
+        const html = sharePage({ ...share({ title: 'T', messages: [] }, at), endsAt: at + 7 * 864e5 });
+        assert.ok(html.includes(`<span>Shared with Sleutel · ${day}</span>`), `${tz}, ${new Date(at).toISOString()}: ${html.slice(html.indexOf('<header>'), html.indexOf('</header>'))}`);
+        assert.ok(html.includes('This link works until 22 January 2026'), `${tz}, ${new Date(at).toISOString()}: ${html.slice(html.indexOf('<footer>'))}`);
+      }
+    }
+  } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+});
+
+// The link ends at a moment, not at the end of a day: one made at 00:30 on 8 January in Brussels for a day works until
+// 00:30 on the 9th there, which is 23:30 UTC on the 8th. The footer says the hour and its zone, as a visitor may be
+// anywhere (and the page says nothing of where the person who shared it is).
+test('the footer says until what hour of which day, in UTC, a link works', () => {
+  const at = Date.UTC(2027, 0, 7, 23, 30), html = sharePage({ ...share({ title: 'T', messages: [] }, at), endsAt: at + 864e5 });
+  assert.ok(html.includes('<footer>A read-only copy of a chat with AI. Answers can contain mistakes. This link works until 8 January 2027 at 23:30 UTC.</footer>'), html.slice(-300));
 });
 
 test('a copy without one keeps the footer of today', () => {

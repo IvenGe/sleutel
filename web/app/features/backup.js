@@ -2,7 +2,7 @@
 // projects with the text of their files, the settings, the scheduled tasks and, sealed, the keys; Restore from backup reads
 // one back. What goes in it, and how it is read and restored, is core/backup-file.js; this is the rows, the dialogs, the jobs.
 import { app } from '../core/app.js';
-import { el, uid } from '../core/dom.js';
+import { el, localDay, uid } from '../core/dom.js';
 import { emit } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
@@ -187,7 +187,7 @@ async function makeBackup(Zip, pass) {
   zip.file('README.txt', README(new Date(madeAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })), DEFLATE);
   const blob = await zip.generateAsync({ type: 'blob' });
   if (locked()) return stopped();
-  saveFile(`sleutel-backup-${new Date(madeAt).toISOString().slice(0, 10)}.zip`, blob);
+  saveFile(`sleutel-backup-${localDay(madeAt)}.zip`, blob);
   toast(doneLine([...new Set(lost)], { tasks: tasksRead }));
 }
 

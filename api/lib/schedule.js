@@ -7,10 +7,14 @@ function zoned(ms, tz) {   // the wall-clock parts of an instant in a time zone
   const o = {}; for (const x of f.formatToParts(new Date(ms))) o[x.type] = x.value;
   return { y: +o.year, mo: +o.month, d: +o.day, h: +o.hour % 24, mi: +o.minute, wd: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(o.weekday) + 1 };
 }
-function fromZoned(y, mo, d, h, mi, tz) {   // a wall-clock time in a time zone -> instant
-  let t = Date.UTC(y, mo - 1, d, h, mi);
-  for (let k = 0; k < 3; k++) { const z = zoned(t, tz); const diff = Date.UTC(z.y, z.mo - 1, z.d, z.h, z.mi) - Date.UTC(y, mo - 1, d, h, mi); if (!diff) break; t -= diff; }
-  return t;
+// A wall-clock time in a time zone -> instant. A time the clock skips (02:30 the night it goes forward in Brussels) has
+// none: it is read on the clock of the day before, which gives the time as late after the jump (03:30), in zones ahead of
+// UTC and behind it alike. A time the clock has twice (the night it goes back) gives the second one.
+function fromZoned(y, mo, d, h, mi, tz) {
+  const want = Date.UTC(y, mo - 1, d, h, mi), wall = t => { const z = zoned(t, tz); return Date.UTC(z.y, z.mo - 1, z.d, z.h, z.mi); };
+  let t = want;
+  for (let k = 0; k < 3; k++) { const diff = wall(t) - want; if (!diff) return t; t -= diff; }
+  return want - (wall(want - 864e5) - (want - 864e5));
 }
 // The calendar day of an instant in a time zone, written as 2026-03-27.
 function dayOf(ms, tz) { const z = zoned(ms, tz), two = n => String(n).padStart(2, '0'); return `${z.y}-${two(z.mo)}-${two(z.d)}`; }

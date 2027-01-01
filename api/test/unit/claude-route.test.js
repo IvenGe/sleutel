@@ -581,7 +581,7 @@ test('over the limit the message gets 429 and Anthropic is asked nothing; the co
   const next = new Date(Date.UTC(2026, 1, 1)), wait = String((next - c.clock.now()) / 1000);
   assert.equal(r.status, 429);
   assert.deepEqual(own(r.headers), { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'retry-after': wait });
-  assert.deepEqual(r.json, { type: 'error', error: { type: 'monthly_limit_error', message: "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again on 1 February (UTC). To go on before then, add an Anthropic API key of your own in Settings." } });
+  assert.deepEqual(r.json, { type: 'error', error: { type: 'monthly_limit_error', message: "You reached this month's spending limit for Claude on this site: $20.00 of $20.00. It starts again at 00:00 UTC on 1 February. To go on before then, add an Anthropic API key of your own in Settings." } });
   assert.equal(up.seen.length, 0, 'nothing reached Anthropic');
   assert.equal((await ask(s, 'POST', '/api/anthropic/v1/messages/count_tokens', { headers: PAGE, body: '{"model":"claude-opus-5-5"}' })).status, 200);
   assert.equal((await ask(s, 'GET', '/api/anthropic/v1/models')).status, 200);

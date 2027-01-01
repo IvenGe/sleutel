@@ -128,7 +128,9 @@ function paintCosts(body) {
       .forEach(([v, l]) => { const d = el('div'), b = el('b'), s = el('span'); b.textContent = v; s.textContent = l; d.append(b, s); big.appendChild(d); });
     body.appendChild(big);
     if (S.spend.budget > 0) { const p = Math.min(1, month / S.spend.budget), w = el('div', 'meter' + (month > S.spend.budget ? ' is-over' : '')), i = el('i'); i.style.width = (p * 100).toFixed(1) + '%'; w.appendChild(i); const t = el('p', 'pn-note'); t.textContent = `${money(month)} of your ${money(S.spend.budget)} monthly budget`; body.append(w, t); }
-    const days = Array.from({ length: 30 }, (_, k) => dayKey(Date.now() - (29 - k) * 86400e3)), vals = days.map(daySpend), top = Math.max(...vals, 0.0001);
+    // The 30 calendar days up to today, each at its noon: steps of 24 hours on the clock would skip the day the clocks go
+    // forward and count the day they go back twice, in the hour after midnight and the hour before it.
+    const days = Array.from({ length: 30 }, (_, k) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (29 - k), 12).getTime())), vals = days.map(daySpend), top = Math.max(...vals, 0.0001);
     const h = el('p', 'pn-note'); h.textContent = 'Last 30 days'; body.appendChild(h);
     // Nothing used on any of the 30 days: the words say so where 30 empty bars would stand. Use, not cost, decides: a request
     // to a model that costs nothing (a local one, or one without a price) draws the bars, as the table under them lists it.

@@ -40,7 +40,7 @@ test('a message over the monthly limit says so in plain words, once, and offers 
   const month = first.toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' });
   const box = ui.page.locator('.msg-assistant').last().locator('.msg-error-box');
   assert.equal(await box.locator('.msg-error').innerText(),
-    `You reached this month's spending limit for Claude on this site: $0.00 of $0.00. It starts again on 1 ${month} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`);
+    `You reached this month's spending limit for Claude on this site: $0.00 of $0.00. It starts again at 00:00 UTC on 1 ${month}. To go on before then, add an Anthropic API key of your own in Settings.`);
   assert.equal(await ui.page.locator('#thread .msg-error').count(), 1, 'said once');
   assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Add your own key']);
   assert.equal(seen.length, 1, 'not asked again: ' + seen.length);

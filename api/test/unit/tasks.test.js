@@ -1073,7 +1073,7 @@ test('GET /tasks shows the mark of a run only while this server runs it; one lef
 /* ---- the monthly limit of the site's key (server.js mayUse, lib/ledger.js meter.task) ---- */
 // A task on the site's key asks mayUse right before the model: null (go on as before), a sentence (the run fails with it,
 // as a failure that would fail again), or { end }, which the run calls once the model answered or failed.
-const OVER = "This month's spending limit for Claude on this site is reached ($20.00 of $20.00). The task runs again from 1 February (UTC), or add an Anthropic API key of your own.";
+const OVER = "This month's spending limit for Claude on this site is reached ($20.00 of $20.00). The task runs again from 00:00 UTC on 1 February, or add an Anthropic API key of your own.";
 function limited(mayUse, more = {}) {
   const x = setup(more), uses = [];
   const tasks = createTasks({ files: x.files, userDirs: () => x.dirs, accountAt: dir => fakeAccount(x.files, dir), settingsOf: dir => x.s.settings[dir] || {}, ask: async (...a) => { x.asked.push(a); const r = typeof x.s.answer === 'function' ? await x.s.answer(...a) : x.s.answer; if (r instanceof Error) throw r; return r; },

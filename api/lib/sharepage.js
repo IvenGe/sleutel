@@ -28,9 +28,14 @@ function mdHtml(md) {
   }
   return out.join('\n');
 }
-// A link with an end says on its page until when it works, so that whoever keeps the address knows; one until stopped
-// says nothing about it.
-const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(new Date(sh.endsAt).toLocaleDateString('en-GB', { dateStyle: 'long' }))}.` : '');
+// The days on the page are those of UTC, the calendar the server keeps its moments on, whatever time zone the server
+// runs in: the page looks the same from every server, and says nothing of where the person who shared it lives.
+const dayUtc = t => new Date(t).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+const hourUtc = t => { const d = new Date(t), two = n => String(n).padStart(2, '0'); return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`; };
+// A link with an end says on its page until when it works, so that whoever keeps the address knows: the day and the
+// hour, with its zone, as a link ends at a moment and not with its day (one made at 00:30 in Brussels for a day ends at
+// 23:30 UTC the next day, which is 00:30 the day after that there). One until stopped says nothing about it.
+const until = sh => (Number.isFinite(sh.endsAt) ? ` This link works until ${esc(dayUtc(sh.endsAt))} at ${hourUtc(sh.endsAt)}.` : '');
 // A copy that left out the first messages of a long chat (shares.js cleanOf: left, a whole number above 0) says how many,
 // above the first message; a copy of before, or a left that is anything else, says nothing.
 const leftOut = sh => {
@@ -75,7 +80,7 @@ pre{margin:0;padding:12px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,monospa
 .tw{overflow:auto}table{border-collapse:collapse;font:14px system-ui,sans-serif;margin:10px 0}td,th{border:1px solid var(--ln);padding:6px 10px;text-align:left}
 a{color:var(--ac)}blockquote{border-left:3px solid var(--ln);margin:10px 0;padding-left:12px;color:var(--mu)}footer{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;padding:20px}
 .left{color:var(--mu);font:13px system-ui,sans-serif;text-align:center;margin:0 0 8px;padding-bottom:16px;border-bottom:1px solid var(--ln)}
-</style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(new Date(sh.at).toLocaleDateString('en-GB', { dateStyle: 'long' }))}</span></header>
+</style></head><body><header>${esc(sh.chat.title || 'Shared chat')}<span>Shared with Sleutel · ${esc(dayUtc(sh.at))}</span></header>
 <main>${leftOut(sh)}${msgs}</main><footer>A read-only copy of a chat with AI. Answers can contain mistakes.${until(sh)}</footer></body></html>`;
 }
 // The page of a link whose end has come (shares.js answers it with 410): it says so, and nothing of the chat.

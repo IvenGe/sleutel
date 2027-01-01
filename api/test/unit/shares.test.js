@@ -315,6 +315,31 @@ test('a new link lives a week unless the person chose a day, a month or until st
   }
 });
 
+// A day, a week and a month are days of the calendar of the person who shares, as the page sends its time zone (tz): a
+// link made at noon ends at noon that many days later there, also across a change of summer time, when that is 23 or 25
+// hours a day. A page that sends no zone, or one that does not exist, gets days of 24 hours, as before.
+test('a link ends at the same time of day on the calendar of its sharer, also across a change of summer time', async () => {
+  const cases = [
+    // made at, ttl, tz, ends at
+    [Date.UTC(2027, 2, 25, 11), 'week', 'Europe/Brussels', Date.UTC(2027, 3, 1, 10)],         // Thu 25 March 12:00 CET -> Thu 1 April 12:00 CEST
+    [Date.UTC(2027, 2, 27, 11), 'day', 'Europe/Brussels', Date.UTC(2027, 2, 28, 10)],          // Sat 27 March 12:00 -> Sun 28 March 12:00: 23 hours
+    [Date.UTC(2027, 9, 1, 10, 15, 30, 250), 'month', 'Europe/Brussels', Date.UTC(2027, 9, 31, 11, 15, 30, 250)],      // the seconds stay
+    [Date.UTC(2027, 2, 13, 17), 'day', 'America/New_York', Date.UTC(2027, 2, 14, 16)],         // the night New York goes forward
+    [Date.UTC(2027, 0, 15, 12), 'week', 'Europe/Brussels', Date.UTC(2027, 0, 22, 12)],         // no change in between: a week of 24 hours
+    [Date.UTC(2027, 2, 25, 11), 'week', 'Mars/Olympus', Date.UTC(2027, 3, 1, 11)],            // a zone that does not exist
+    [Date.UTC(2027, 2, 25, 11), 'week', 12, Date.UTC(2027, 3, 1, 11)],
+    [Date.UTC(2027, 2, 25, 11), 'none', 'Europe/Brussels', null],
+  ];
+  for (const [at, ttl, tz, end] of cases) {
+    const files = fakeFiles(), shares = createShares({ dir: '/data/shares', files, now: fakeClock(at).now });
+    const r = (await call(shares, 'POST', '/share', { account: fakeAccount(files, '/users/ann'), body: { chat: chat(), ttl, tz } })).body, why = `${ttl} from ${new Date(at).toISOString()} in ${tz}`;
+    assert.equal(r.endsAt, end === null ? undefined : end, `${why}: ${Number.isFinite(r.endsAt) ? new Date(r.endsAt).toISOString() : r.endsAt}`);
+    const copy = files.disk.get(`/data/shares/${r.id}.json`);
+    assert.equal(copy.endsAt, end === null ? undefined : end, why);
+    assert.equal(Object.hasOwn(copy, 'tz'), false, 'the zone is not kept');
+  }
+});
+
 test('an ended link answers 410 with a page that says so from the moment it ends, and nothing of the chat', async () => {
   const { shares, clock, account } = setup();
   const r = await make(shares, account, { ttl: 'day' });
@@ -486,7 +511,7 @@ test('PUT /share/:id puts a new copy under the same address and keeps its first 
   // The same address shows the chat as it is now, and not the answer that is gone; its first day and its end stay.
   const page = await serve(shares, r.url);
   assert.equal(page.status, 200); assert.ok(page.text.includes('Try Sorbillo.')); assert.ok(page.text.includes('Try Roscioli.')); assert.equal(page.text.includes('Da Enzo'), false);
-  assert.ok(page.text.includes('Shared with Sleutel · 15 January 2026')); assert.ok(page.text.includes('This link works until 22 January 2026.'));
+  assert.ok(page.text.includes('Shared with Sleutel · 15 January 2026')); assert.ok(page.text.includes('This link works until 22 January 2026 at 12:00 UTC.'));
   const line = { id: r.id, title: 'Trip to Rome and Naples', chatId: 'chat-1', at: AT, endsAt: AT + WEEK, updatedAt: AT + DAY };
   assert.deepEqual(files.disk.get('/users/ann/shares.json').list, [line]);
   assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares, [{ ...line, lastOpened: AT + DAY }]);      // opened just now

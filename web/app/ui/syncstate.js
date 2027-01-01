@@ -2,7 +2,7 @@
 // numbers under it; and what sync asks the person or tells them: the deletes of an older page, a chat that stayed or
 // came back, an older page used lately, what another account left unsent in this browser, and a sign-in that could not
 // finish.
-import { $, el } from '../core/dom.js';
+import { $, el, localDay } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { emit, on } from '../core/events.js';
 import { saveChats } from '../core/save.js';
@@ -22,10 +22,13 @@ import { exportChats } from './backup.js';
 // hears 'sync-state-changed') and soon after a change here ('sync-counts-changed', a few at a time). It stands out, as
 // it always did, while the server cannot be reached or the session ended, and when something is wrong.
 let soon = 0;
+// The clock text of the line (core/sync-status.js timeOf, which reads no clock itself): the time of day, with the weekday
+// for a time of another day, such as an older page seen yesterday (kept for a day) or a last round before a night asleep.
+const clockOf = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(new Date(t).toDateString() !== new Date().toDateString() ? { weekday: 'short' } : {}) });
 export function paintSyncState() {
   clearTimeout(soon); soon = 0;
   const st = $('syncState'); if (!st) return;
-  const now = SYNC.status(), s = statusOf(now);
+  const now = SYNC.status(), s = statusOf({ ...now, timeOf: clockOf });
   st.textContent = s.text;
   st.className = 'sync-state' + (s.level === 'bad' || s.row === 10 || s.row === 11 ? ' bad' : '');
   st.dataset.level = s.level;
@@ -145,7 +148,7 @@ function downloadKept(acct) {
   const copy = keptCopy(acct);
   if (!copy) return;
   const out = copy.chats.filter(c => !c.private).map(c => chatForFile(withoutUploads(c)));
-  const day = new Date().toISOString().slice(0, 10), who = acct ? acct.replace(/[^A-Za-z0-9._-]+/g, '-') : 'this-browser';
+  const day = localDay(), who = acct ? acct.replace(/[^A-Za-z0-9._-]+/g, '-') : 'this-browser';
   const file = { app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: copy.projects, chats: out };
   saveFile(`sleutel-chats-${who}-${day}.json`, JSON.stringify(file, null, 2), 'application/json');
 }

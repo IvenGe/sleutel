@@ -304,7 +304,7 @@ function limited({ limit = LIMIT, clock, files } = {}) {
 // a task is asked again later, with these words.
 const HELD = "Your other answers from Claude through this site are still running and may use up the rest of this month's limit. Wait for one to finish, then try again.";
 const TASK_HELD = "Other answers from Claude on this site were still running and may use up the rest of this month's limit, so the task did not ask.";
-const words = (spent, limit, month) => `You reached this month's spending limit for Claude on this site: ${spent} of ${limit}. It starts again on 1 ${month} (UTC). To go on before then, add an Anthropic API key of your own in Settings.`;
+const words = (spent, limit, month) => `You reached this month's spending limit for Claude on this site: ${spent} of ${limit}. It starts again at 00:00 UTC on 1 ${month}. To go on before then, add an Anthropic API key of your own in Settings.`;
 const START_OPUS = Buffer.from('event: message_start\ndata: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":1}}}\n\n');
 const PING = Buffer.from('event: ping\ndata: {"type": "ping"}\n\n');
 const stream = (meter, ctx = ANN_CTX) => { const m = meter.begin(ctx, { length: 300 }); m.sent(300); m.answer(200, 'text/event-stream'); m.piece(START_OPUS); return m; };
@@ -333,6 +333,18 @@ test('at or over the limit a message is refused before Anthropic, with the words
   // A limit of $0: nothing goes, also at the start of the month.
   const none = limited({ limit: 0 });
   assert.equal(none.meter.begin(ANN_CTX, { length: 100 }).refused.message, words('$0.00', '$0.00', 'February'));
+});
+
+// The limit starts again at 00:00 UTC on the 1st, which is not midnight where the person is: at 23:30 UTC on 31 January
+// it is already 00:30 on 1 February in Brussels, and still the evening of the 31st in New York. So the words give the
+// hour and its zone, and the same whatever the clock of the person, also in a message read later.
+test('the words of the limit give the hour it starts again, 00:00 UTC on the 1st, for a message and for a task', () => {
+  const { ledger, meter } = limited({ clock: fakeClock(Date.UTC(2027, 0, 31, 23, 30)) });
+  spend(ledger, 25);
+  assert.deepEqual(meter.begin(ANN_CTX, { length: 100 }).refused, { status: 429, type: 'monthly_limit_error', headers: { 'retry-after': '1800' },
+    message: "You reached this month's spending limit for Claude on this site: $25.00 of $20.00. It starts again at 00:00 UTC on 1 February. To go on before then, add an Anthropic API key of your own in Settings." });
+  assert.equal(meter.task(DIR, 'ann@example.test', { model: 'claude-haiku-5-5', bytes: 30, web: false }),
+    "This month's spending limit for Claude on this site is reached ($25.00 of $20.00). The task runs again from 00:00 UTC on 1 February, or add an Anthropic API key of your own.");
 });
 
 test('requests at once reserve what they may cost: twenty sent together near the limit do not all go', () => {
@@ -450,7 +462,7 @@ test('a ledger that cannot be read refuses with 503 only when a limit applies', 
   assert.equal(typeof free.task(DIR, 'ann@example.test', { model: 'claude-sonnet-5', bytes: 30, web: false }).end, 'function');
 });
 
-const OVER_TASK = month => `This month's spending limit for Claude on this site is reached ($20.00 of $20.00). The task runs again from 1 ${month} (UTC), or add an Anthropic API key of your own.`;
+const OVER_TASK = month => `This month's spending limit for Claude on this site is reached ($20.00 of $20.00). The task runs again from 00:00 UTC on 1 ${month}, or add an Anthropic API key of your own.`;
 test('a task over the limit gets its own sentence', () => {
   const { ledger, meter, asked } = limited(), ask = { model: 'claude-haiku-5-5', bytes: 30, web: false };
   spend(ledger, 19.99);
