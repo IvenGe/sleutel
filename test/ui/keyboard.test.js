@@ -544,6 +544,11 @@ test('an empty Send is marked aria-disabled and stays focusable; a click on it s
   assert.deepEqual(await marks(), { aria: 'true', disabled: false, label: 'Send message' });
   await send.focus();
   assert.equal(await focused(), 'send', 'an empty Send can have the focus');
+  // It looks faded by its colours, not by an opacity of the whole button: the ring of the focus around it is drawn at
+  // full strength (fix round of IMPROVE4 step 7: at opacity .3 the ring had 1.85:1 against the box in the dark theme).
+  const look = () => send.evaluate(b => { const cs = getComputedStyle(b); return { opacity: cs.opacity, bg: cs.backgroundColor }; });
+  const faded = await look();
+  assert.equal(faded.opacity, '1', 'the empty Send with the focus is not faded as a whole, nor its focus ring');
   const before = app.model.requests.length;
   await send.click({ force: true });
   await page.keyboard.press('Enter');
@@ -553,6 +558,7 @@ test('an empty Send is marked aria-disabled and stays focusable; a click on it s
   // Typed, it is Send again; emptied, it is marked again.
   await page.fill('#input', 'say: x');
   assert.deepEqual(await marks(), { aria: null, disabled: false, label: 'Send message' });
+  assert.notEqual((await look()).bg, faded.bg, 'the empty Send looked faded next to the Send that sends');
   await page.fill('#input', '');
   assert.equal((await marks()).aria, 'true');
   // While a file is read Send is marked as well, and a click sends nothing until it is there.
