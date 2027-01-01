@@ -72,20 +72,37 @@ function moreRow(n) {
   b.setAttribute('aria-expanded', String(allShown)); b.setAttribute('aria-controls', 'projectRows');
   b.addEventListener('click', () => { allShown = !allShown; redrawAt(allShown ? 'projects:fewer' : 'projects:all'); });
   row.appendChild(b);
-  row.addEventListener('keydown', e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.defaultPrevented) stepRow(e); });
+  row.addEventListener('keydown', e => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && plain(e) && !e.defaultPrevented) stepRow(e); });
   return row;
 }
 // The arrow keys from that button to the name above or below it, as ui/sidebar.js steps from row to row.
+const plain = e => !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+const shownLinks = () => [...$('chatList').querySelectorAll('.chat-link')].filter(l => l.getClientRects().length);
 function stepRow(e) {
-  const links = [...$('chatList').querySelectorAll('.chat-link')].filter(l => l.getClientRects().length), at = links.indexOf(e.target), to = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
+  const links = shownLinks(), at = links.indexOf(e.target), to = links[at + (e.key === 'ArrowDown' ? 1 : -1)];
   e.preventDefault();
   if (at > -1 && to) to.focus();
 }
-// The list drawn again, with the focus on the control with this key, where it was on the one pressed.
+// The fold button is a stop of those keys too: ArrowDown from it goes to the first name of the list (a project, or the
+// first chat while the projects are folded), and ArrowUp from that name back to it. The list hears it before the row
+// (capture), so that the row's own step (ui/sidebar.js) leaves a key that was used alone; the list stays, only its
+// rows are drawn anew, so this is wired once.
+let upWired = false;
+function wireUpToFold() {
+  if (upWired) return;
+  upWired = true;
+  $('chatList').addEventListener('keydown', e => {
+    if (e.key !== 'ArrowUp' || !plain(e) || e.defaultPrevented || e.target !== shownLinks()[0]) return;
+    const fold = keyed('projects:fold');
+    if (fold) { e.preventDefault(); fold.focus(); }
+  }, true);
+}
+// The list drawn again, with the focus on the control with this key, where it was on the one pressed, and that control
+// in view: Fewer projects stands below the rows All projects brought in, and All projects above the rows that went.
 function redrawAt(key) {
   renderList();
   const to = keyed(key);
-  if (to) to.focus({ preventScroll: true });
+  if (to) { to.focus({ preventScroll: true }); to.scrollIntoView({ block: 'nearest' }); }
 }
 export function projectsPart() {
   const n = app.projects.length, shut = folded();
@@ -95,16 +112,19 @@ export function projectsPart() {
   fold.append(shut ? `Projects (${n})` : 'Projects'); fold.insertAdjacentHTML('beforeend', I.chev);
   fold.setAttribute('aria-expanded', String(!shut)); fold.setAttribute('aria-controls', 'projectRows');
   fold.addEventListener('click', () => { setFolded(!folded()); redrawAt('projects:fold'); });
-  ph.appendChild(fold);
+  fold.addEventListener('keydown', e => { if (e.key !== 'ArrowDown' || !plain(e)) return; const to = shownLinks()[0]; e.preventDefault(); if (to) to.focus(); });
+  ph.appendChild(fold); wireUpToFold();
   const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
   add.addEventListener('click', () => editProject(null));
   headRow.append(ph, add);
   // Folded, the box holds no rows: the arrow keys of the list (ui/sidebar.js) step over nothing hidden.
   const box = el('div', 'proj-rows'); box.id = 'projectRows'; box.hidden = shut;
   if (shut) return [headRow, box];
-  const some = n > SHOWN && !allShown ? shownIds() : null;
-  box.append(...app.projects.filter(pr => !some || some.has(pr.id)).map(pr => projectItem(pr)));
-  if (n > SHOWN) box.appendChild(moreRow(n));
+  // All projects (n) is offered only while a project is left out: the project of the open chat and the one shown can
+  // bring the rows up to all of them.
+  const ids = n > SHOWN ? shownIds() : null, few = ids ? app.projects.filter(pr => ids.has(pr.id)) : app.projects;
+  box.append(...(allShown ? app.projects : few).map(pr => projectItem(pr)));
+  if (few.length < n) box.appendChild(moreRow(n));
   if (!n) { const e = el('p', 'list-empty'); e.textContent = 'Group chats that share instructions.'; e.style.paddingTop = '2px'; box.appendChild(e); }
   return [headRow, box];
 }
