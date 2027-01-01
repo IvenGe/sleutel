@@ -1726,3 +1726,5 @@ Thu Dec 31 13:35:00 UTC 2026
 - IMPROVE4 step 6 (project-files-and-storage) DONE (wf_b2f79088-4a9): 11 confirmed, all closed (head 77856c0, 6 commits on 569a6c8), no linesForMerge, privacy 0. Full check RUNNING on pkg/improve4-6 (log check-logs/improve4-6.log, task bqzj3rzke); then fast-forward main.
 - IMPROVE3 step 4 (devices-and-tasks) DONE (wf_a227d8f8-851): 12 confirmed (1 must), all closed (head 44a3599, 6 commits on 569a6c8), no linesForMerge. Merge tree merge/i34-i46 (branch merge-i34-i46, head 557f1fc) = 569a6c8 + pkg-improve4-6 + pkg-improve3-4, clean. Its full check runs after step 6 lands.
 - IMPROVE4 step 5 (server-words) STARTED: wf_1b6c0d34-47e (task wznoh12h7), pkg/improve4-5 on 557f1fc; baseline pkg-args/baseline-557f-{common,5}.txt, earlier pkg-args/improve4c.earlier.json (11 entries).
+- LANDED IMPROVE4 step 6: main = eloquent = 77856c0 (fast-forward of pkg-improve4-6). Full check all green: lint 0e/4w, arch 10, unit 1148, api 1299/3s, runner 495, install 134, ui 2298/0/1s. Worktree and branch removed.
+- Full check of merge/i34-i46 (557f1fc = 77856c0 + pkg-improve3-4) RUNNING (log check-logs/i34-i46.log); then fast-forward main to 557f1fc.
