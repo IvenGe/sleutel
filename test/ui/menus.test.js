@@ -1430,4 +1430,31 @@ test('a right click on a row opens the menu of that row at its ⋯, not the menu
   await closeAll();
 });
 
+// A name of one long word (a project named after a file or an address) wraps inside its line of a menu instead of
+// pushing the menu wider than the screen: in + › Add to project on a 360 px phone the check mark of the chat's project
+// stays on the screen, and the menu does not scroll sideways. The + menu, which names the project on its line, too.
+test('a project named with one 80-character word keeps its check mark inside Add to project at 360 px', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
+  try {
+    const WORD = 'Quarterlyreportsandinvoicesofthegardeningcooperativeforallofthisyearandthelast12';
+    assert.equal(WORD.length, 80);
+    await touch.sl(w => { const sl = window.__sl, pid = 'pl' + Math.random().toString(36).slice(2, 7), id = 'cl' + Math.random().toString(36).slice(2, 7), at = Date.now();
+      sl.projects.push({ id: pid, name: w, instructions: '' }); sl.saveProjects();
+      sl.chats.push({ id, title: 'Invoices', pinned: false, createdAt: at, updatedAt: at, titled: true, projectId: pid,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }, { role: 'assistant', content: [{ type: 'text', text: 'hello' }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+      sl.saveChats(); sl.renderAll(); sl.openChat(id); }, WORD);
+    const fits = () => p.evaluate(() => { const m = [...document.querySelectorAll('.menu')].pop(), c = m.querySelector('.check');
+      return { sideways: m.scrollWidth > m.clientWidth + 1, menuRight: Math.round(m.getBoundingClientRect().right), check: c ? Math.round(c.getBoundingClientRect().right) : null, width: innerWidth }; });
+    await p.click('#attach'); await p.waitForSelector('.menu');
+    const plus = await fits();
+    await p.locator('.menu > button', { hasText: /^Add to project/ }).first().click();
+    await p.waitForFunction(w => [...document.querySelectorAll('.menu > button')].some(b => b.textContent.includes(w)), WORD);
+    const add = await fits();
+    assert.ok(add.check !== null, 'the project of the chat has its check mark');
+    assert.ok(add.check <= add.width && !add.sideways && add.menuRight <= add.width, `Add to project: ${JSON.stringify(add)}`);
+    assert.ok(!plus.sideways && plus.menuRight <= plus.width, `the + menu: ${JSON.stringify(plus)}`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
