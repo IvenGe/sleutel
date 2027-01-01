@@ -1114,3 +1114,30 @@ test('on a touch phone the button to the latest message and the heads of the ste
     assert.deepEqual(await measure(mouse), { heads: [['steps-head', 40], ['step-row', 39]], jump: [38, 38] }, 'with a mouse as before');
   } finally { await mouse.close(); }
 });
+
+// The hands-free button next to the microphone has the same fill of the danger colour while it is on: in forced colours
+// that fill was lost too, and on looked like off (only aria-pressed and the voice bar told). It gets the Highlight fill of
+// the listening microphone. In a page of its own, with a speech recognition and a speech synthesis that stand in for the
+// browser's, so that hands-free is offered.
+test('in forced colours hands-free that is on can be told from off', async () => {
+  const fc = await open(app, { viewport: COMPUTER }), p = fc.page;
+  await fc.ctx.addInitScript(() => {
+    window.SpeechRecognition = class { start() {} stop() { setTimeout(() => this.onend && this.onend(), 0); } abort() { this.stop(); } };
+    const synth = { speaking: false, pending: false, paused: false, speak() {}, cancel() {}, pause() {}, resume() {}, getVoices: () => [], addEventListener() {}, removeEventListener() {} };
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  });
+  try {
+    await fc.reload();
+    await p.waitForSelector('#handsFree:not([hidden])');
+    await p.emulateMedia({ forcedColors: 'active' });
+    const style = () => p.evaluate(() => { const c = getComputedStyle(document.getElementById('handsFree')); return { bg: c.backgroundColor, color: c.color }; });
+    const alpha = c => { const m = /rgba?\(([^)]*)\)/.exec(c); const v = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return v.length > 3 ? +v[3] : 1; };
+    const off = await style();
+    await p.click('#handsFree'); await p.waitForSelector('#handsFree[aria-pressed=true]');
+    await p.waitForFunction(() => document.getElementById('handsFree').getAnimations().length === 0);
+    const on = await style();
+    await p.click('#handsFree'); await p.waitForSelector('#handsFree[aria-pressed=false]');
+    assert.deepEqual({ filled: alpha(on.bg) >= 0.5 && on.bg !== off.bg, readable: on.color !== on.bg }, { filled: true, readable: true }, JSON.stringify({ off, on }));
+    assert.deepEqual(fc.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await fc.close(); }
+});

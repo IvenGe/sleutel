@@ -1908,10 +1908,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .toast.is-on.is-act{transform:translate(-50%,0)}
 /* Forced colours (the high contrast of Windows) draw every fill in the system's own colours: the chosen line of the /
    list and the open chat in the sidebar, marked by a fill, get an outline of the Highlight colour inside their edge, and
-   a microphone that listens (its fill of the danger colour) is filled with Highlight. */
+   a microphone that listens, and hands-free while it is on (their fill of the danger colour), are filled with Highlight. */
 @media (forced-colors:active){
   .slash button.is-sel,.chat-item.is-active{outline:2px solid Highlight;outline-offset:-2px}
-  #mic.is-on{forced-color-adjust:none;background:Highlight;color:HighlightText}
+  #mic.is-on,#handsFree.is-on{forced-color-adjust:none;background:Highlight;color:HighlightText}
 }
 /* On a touch screen the button to the latest message and the heads of the steps of a reply are 40 px, as the other
    controls there; with a mouse they keep their sizes (38 px, and 39 for a step). */
