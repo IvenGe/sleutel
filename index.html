@@ -1912,6 +1912,9 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
   .slash button.is-sel,.chat-item.is-active{outline:2px solid Highlight;outline-offset:-2px}
   #mic.is-on{forced-color-adjust:none;background:Highlight;color:HighlightText}
 }
+/* On a touch screen the button to the latest message and the heads of the steps of a reply are 40 px, as the other
+   controls there; with a mouse they keep their sizes (38 px, and 39 for a step). */
+@media (pointer:coarse){.jump-down{width:40px;height:40px}.steps-head,.step-row{min-height:40px}}
 </style>
 </head>
 <body>

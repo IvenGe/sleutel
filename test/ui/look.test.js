@@ -1082,3 +1082,35 @@ test('in forced colours the chosen line of the / list, the open chat and a liste
     assert.deepEqual(fc.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await fc.close(); }
 });
+
+// On a touch screen the button to the latest message and the heads of the steps of a reply that ran a command are 40 px
+// high at least, as the other controls there (IMPROVE3 note 17, gui-5: 38 and 39 px); with a mouse they keep their
+// sizes. The command is answered by the test, in the page: the sandbox is never asked.
+test('on a touch phone the button to the latest message and the heads of the steps are 40 px, with a mouse as before', async () => {
+  const measure = async u => {
+    const pg = u.page;
+    await pg.route('**/api/sandbox/run', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ exit: 0, stdout: 'total 12\nnotes.txt\n', stderr: '', box: 'b1', files: [] }) }));
+    await u.sl(() => { const S = window.__sl.S; S.sandbox.on = true; S.sandbox.allow = ['ls']; window.__sl.saveSettings(); window.__sl.renderModes(); });
+    for (let i = 0; i < 4; i++) { await u.say('say: line ' + i + ' ' + 'word '.repeat(40)); await u.reply(); }
+    await u.say('run: ls -la'); await u.reply(/Result/);
+    await pg.click('#thread .msg-assistant:last-child summary.steps-head');
+    const heads = await pg.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant:last-child :is(summary.steps-head, summary.step-row)')].filter(s => s.getClientRects().length)
+      .map(s => [s.className.split(' ')[0], Math.round(s.getBoundingClientRect().height)]));
+    await pg.evaluate(() => { const s = document.getElementById('scroll'); s.scrollTop = 0; s.dispatchEvent(new Event('scroll')); });
+    await pg.waitForSelector('#jumpDown:not([hidden])');
+    const jump = await pg.evaluate(() => { const r = document.getElementById('jumpDown').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+    return { heads, jump };
+  };
+  const touch = await open(app, { viewport: PHONE, context: { hasTouch: true, isMobile: true } });
+  try {
+    const m = await measure(touch);
+    assert.ok(m.heads.length >= 2, `${m.heads.length} heads`);
+    assert.deepEqual({ under40: m.heads.filter(([, h]) => h < 40), jump: m.jump.every(x => x >= 40) }, { under40: [], jump: true },
+      `the heads of the steps and the button to the latest message (${m.jump.join('x')}) are 40 px at least`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+  const mouse = await open(app, { viewport: COMPUTER });
+  try {
+    assert.deepEqual(await measure(mouse), { heads: [['steps-head', 40], ['step-row', 39]], jump: [38, 38] }, 'with a mouse as before');
+  } finally { await mouse.close(); }
+});
