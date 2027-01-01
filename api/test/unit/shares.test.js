@@ -906,3 +906,69 @@ test('a new link and an update are refused when the disk is down to the floor of
   assert.equal((await call(tight.shares, 'POST', '/share', { account: tight.account(), body: { chat: big } })).status, 507);
   assert.equal((await call(tight.shares, 'POST', '/share', { account: tight.account(), body: { chat: chat() } })).status, 200);
 });
+
+/* ---- a copy without its line in a list (IMPROVE3) ---- */
+
+// The copies of links on the disk, by the name of their file: no tombstone, no note of when it was opened.
+const copiesOn = files => [...files.disk.keys()].filter(f => /^\/data\/shares\/[A-Za-z0-9_-]{16,32}\.json$/.test(f)).sort();
+const refuseWrite = (files, file) => {
+  const write = files.writeJson;
+  files.writeJson = (f, v) => { if (f === file) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return write(f, v); };
+  return () => { files.writeJson = write; };
+};
+
+// POST /share writes the copy, then the line in the list. When the line cannot be written (a full disk, EIO) the person
+// gets no link, and a copy nobody could take back would stay on the disk with the whole chat in it: it is taken away.
+test('a new link whose line in the list cannot be written leaves no copy of the chat behind, and the error goes on', async () => {
+  const { shares, files, account } = setup();
+  const kept = await make(shares, account);                                       // a link there was before
+  const undo = refuseWrite(files, '/users/ann/shares.json');
+  await assert.rejects(call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ id: 'chat-2' }) } }), { code: 'ENOSPC' });
+  undo();
+  assert.deepEqual(copiesOn(files), [`/data/shares/${kept.id}.json`], 'only the copy of the link there was');
+  assert.deepEqual(files.disk.get('/users/ann/shares.json').list.map(x => x.id), [kept.id]);
+});
+
+// A copy that no list names (a write that failed halfway, on a server of before) goes with the sweep once it is a day
+// old; one younger than that may be a link being made, and every copy a list names stays, however old its file is.
+test('the sweep takes away a copy that no list names once it is a day old; a younger one, and every copy a list names, stay', async () => {
+  const { shares, files, clock, account } = setup();
+  const ann = await make(shares, account), bob = await make(shares, account, { dir: '/users/bob' }), none = await make(shares, account, { ttl: 'none' });
+  const left = 'left_0123456789abcdef', young = 'young_0123456789abcde', old = 'old_0123456789abcdefg';
+  const copy = (id, at) => { files.disk.set(`/data/shares/${id}.json`, { at, owner: 'ann', chat: { title: 'Nobody has it', messages: [{ role: 'user', text: 'private words', files: [], model: '' }] } }); files.times.set(`/data/shares/${id}.json`, at); };
+  copy(left, AT); files.disk.set(OPENED(left), { at: AT });
+  copy(young, AT + DAY - 60e3);
+  copy(old, Date.UTC(2023, 10, 14));
+  files.disk.set('/data/shares/keep_0123456789abcdef.ended.json', { endsAt: AT + DAY });          // a tombstone: not a copy
+  files.disk.set(`/data/shares/${left}.json.12.34.tmp`, { at: AT });                              // nor is a file being written
+  clock.set(AT + DAY + 1); shares.tick();
+  assert.deepEqual(copiesOn(files), [ann, bob, none].map(r => `/data/shares/${r.id}.json`).concat(`/data/shares/${young}.json`).sort(), 'the copies of a day and more that no list names are gone');
+  assert.equal(files.disk.has(OPENED(left)), false, 'with the note of when it was opened');
+  assert.equal(files.disk.has('/data/shares/keep_0123456789abcdef.ended.json'), true);
+  assert.equal(files.disk.has(`/data/shares/${left}.json.12.34.tmp`), true);
+  assert.equal((await serve(shares, '/share/' + left)).status, 404);
+  assert.equal((await serve(shares, none.url)).status, 200, 'a link that works is not touched');
+  clock.set(AT + 2 * DAY); shares.tick();
+  assert.equal(files.disk.has(`/data/shares/${young}.json`), false, 'a day later the younger one goes too');
+  assert.equal(files.disk.has(`/data/shares/${none.id}.json`), true);
+});
+
+// A folder whose list could not be read may name any copy: the sweep then takes away no copy for lacking a line, that
+// time, so that a link that works is never taken for one nobody has. The next sweep does.
+test('a sweep in which a list could not be read, or the folders could not be listed, takes away no copy for lacking a line', async () => {
+  const { shares, files, clock, account } = setup();
+  const ann = await make(shares, account, { ttl: 'none' });
+  files.disk.set('/data/shares/left_0123456789abcdef.json', { at: AT, owner: 'ann', chat: { title: 'Left', messages: [] } });
+  clock.set(AT + 2 * DAY);
+  refuseOnce(files, '/users/ann/shares.json', 'EIO');
+  shares.tick();
+  assert.deepEqual(copiesOn(files), [`/data/shares/${ann.id}.json`, '/data/shares/left_0123456789abcdef.json'].sort());
+  clock.set(AT + 2 * DAY + 10 * 60e3); shares.tick();
+  assert.deepEqual(copiesOn(files), [`/data/shares/${ann.id}.json`]);
+  // Folders that cannot be listed, or a sweep that goes through no folder: no copy goes for lacking a line.
+  const f2 = fakeFiles(), c2 = fakeClock(AT + 2 * DAY), l2 = [];
+  f2.disk.set('/data/shares/left_0123456789abcdef.json', { at: AT, owner: 'ann', chat: { title: 'Left', messages: [] } });
+  createShares({ dir: '/data/shares', files: f2, now: c2.now, log: (...a) => l2.push(a.join(' ')), dirs: () => { throw new Error('EIO: no folders'); }, at: dir => fakeAccount(f2, dir) }).sweep();
+  createShares({ dir: '/data/shares', files: f2, now: c2.now }).sweep();
+  assert.equal(f2.disk.has('/data/shares/left_0123456789abcdef.json'), true);
+});

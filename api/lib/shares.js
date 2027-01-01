@@ -37,6 +37,8 @@ const ended = (x, t) => Object.hasOwn(x, 'endsAt') && !(Number.isFinite(x.endsAt
 // it ended, and then that it does not exist. The sweep comes every 10 minutes at most.
 const TOMB_DAYS = 30 * DAY, SWEEP_EVERY = 10 * MINUTE;
 const TOMB = /^[A-Za-z0-9_-]{16,32}\.ended\.json$/;
+// The file of a copy (not a tombstone, not the note of when it was opened, not a file being written), by its link.
+const COPY = /^([A-Za-z0-9_-]{16,32})\.json$/;
 // When a link was last opened is noted at most once a minute per link, so that a link opened by many does not write
 // the disk at every visit; the moments of the notes are kept in memory, and once there are this many the ones older
 // than a minute go (they would allow a note anyway).
@@ -208,24 +210,28 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // copy of each becomes its tombstone, which holds only its end (the copy's, else the line's, else now when neither is a
   // number); the tombstone is written before the copy goes, so that the address says it ended all the way. Then the
   // tombstones 30 days past their end, or with no end, go. A folder that fails is logged and the others are swept all the
-  // same. It is all synchronous: no request comes between a read of a list and its write. A copy that has no line (a
-  // failure between the two writes of an older POST) is not swept: its address says it ended once it did. Gives how many
-  // links were taken.
+  // same. It is all synchronous: no request comes between a read of a list and its write. A copy that no list names (a
+  // failure between the two writes of an older POST) holds a whole chat that nobody can take back: it goes once its file
+  // is a day old, and only in a sweep that read the list of every folder (named: the links they name), so that a link
+  // that works is never taken for one that nobody has. Gives how many links were taken.
   let swept = null;
   function sweep() {
-    const t = now(); let n = 0, all = [];
+    const t = now(), named = new Set(); let n = 0, all = [], whole = !!at;
     swept = t;
-    if (at) try { all = dirs(); } catch (e) { log('the folders of the users could not be read for the sweep of ended links:', e.message); }
-    for (const dir of all) try { n += sweepList(at(dir), t); } catch (e) { log('the ended links in', dir, 'could not be swept:', e.message); }
+    if (at) try { all = dirs(); } catch (e) { whole = false; log('the folders of the users could not be read for the sweep of ended links:', e.message); }
+    for (const dir of all) try { n += sweepList(at(dir), t, named); } catch (e) { whole = false; log('the ended links in', dir, 'could not be swept:', e.message); }
     for (const f of files.names(sharesDir)) {
+      const copy = COPY.exec(f);
+      if (copy) { if (whole && !named.has(copy[1]) && t - files.modified(path.join(sharesDir, f)) > DAY) removeLink(copy[1]); continue; }
       if (!TOMB.test(f)) continue;
       const tomb = files.readJson(path.join(sharesDir, f), null);
       if (!(tomb && Number.isFinite(tomb.endsAt)) || tomb.endsAt + TOMB_DAYS <= t) files.remove(path.join(sharesDir, f));
     }
     return n;
   }
-  function sweepList(a, t) {
+  function sweepList(a, t, named) {
     const list = listOf(a), gone = list.filter(x => ended(x, t));
+    for (const x of list) if (typeof x.id === 'string') named.add(x.id);
     if (!gone.length) return 0;
     for (const x of gone) {
       if (typeof x.id !== 'string' || !SHARE_ID.test(x.id)) continue;
@@ -263,7 +269,9 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const copy = { at, ...end, owner: path.basename(a.dir), chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // the disk is down to the floor of sync
       files.writeJson(copyFile(id), copy);
-      saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]);
+      // A copy whose line could not be written (a full disk, EIO) could never be taken back: it goes, and the error goes on.
+      try { saveList(a, [...list, { id, title: clean.title, chatId: isId(c.id) ? c.id : '', at, ...end }]); }
+      catch (e) { removeLink(id); throw e; }
       return reply(200, { id, url: '/share/' + id, ...end, ...cutOf(clean) });
     }],
     // Update link: the chat as it is now under the same address, with the day it was first shared and its end as they
