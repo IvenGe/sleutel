@@ -45,6 +45,16 @@ class TermuxRunnerTest {
         assertEquals("the folder is made once for each start of the app", 2, t.calls.count { it == "prepare" })
     }
 
+    @Test fun aStopBeforeTheCommandIsSentSendsNothingButTheFolder() {
+        val t = FakeTermux()
+        val runner = TermuxRunner(t, FakeClock()::read)
+        assertNull("the folder is made apart from the command, before the agent's last decision", runner.prepare())
+        assertEquals(listOf("prepare"), t.calls)
+        val r = runner.run(job, "rm -rf ~/notes", 60_000, true, Stop().apply { stop() })
+        assertEquals("a command stopped before it was sent never goes to Termux", listOf("prepare"), t.calls)
+        assertTrue(r.stopped); assertNull(r.output); assertNull(r.refusal)
+    }
+
     @Test fun termuxThatIsNotThereOrSaysNoIsNoTermux() {
         val gone = FakeTermux().apply { refuse = Termux.Refusal("no-termux", Termux.NO_TERMUX) }
         assertEquals(Termux.Refusal("no-termux", Termux.NO_TERMUX), TermuxRunner(gone, FakeClock()::read).run(job, "ls", 60_000, true, Stop()).refusal)

@@ -1,9 +1,10 @@
 // A command in Termux from start to end (DESIGN device-control §6.5): once for each start of the app the folder of the
-// pid files is made, the command's RUN_COMMAND intent goes out with the design's wrapper, and its result comes back
-// through the result intent. At the time limit or a Stop the second intent ends the command's group (TERM, then KILL
-// after 2 s); the result then holds what Termux sent back and, when the kill did not end it for certain, says that the
-// command may still be running in Termux. Termux that is not there, not allowed, or has allow-external-apps off is
-// no-termux with the design's words.
+// pid files is made (prepare, which the agent calls before its last decision of the job, since Termux can take seconds
+// to answer it), the command's RUN_COMMAND intent goes out with the design's wrapper unless a Stop came first, and its
+// result comes back through the result intent. At the time limit or a Stop the second intent ends the command's group
+// (TERM, then KILL after 2 s); the result then holds what Termux sent back and, when the kill did not end it for
+// certain, says that the command may still be running in Termux. Termux that is not there, not allowed, or has
+// allow-external-apps off is no-termux with the design's words.
 package io.github.ivenge.sleutel.core
 
 import java.util.concurrent.CompletableFuture
@@ -21,6 +22,12 @@ data class Ran(val output: RunOutput?, val stopped: Boolean = false, val refusal
 
 /** What runs a command for the agent: Termux on the phone, a stand-in in the tests. */
 interface CommandRunner {
+    /**
+     * Makes ready what the first command needs (Termux's folder of the pid files), before the agent decides the job for
+     * the last time; null when it is ready, else Termux's no. Done apart from run so that this wait, which can take
+     * seconds, comes before that last decision and never between it and the command's start.
+     */
+    fun prepare(): Termux.Refusal? = null
     fun run(job: String, command: String, limitMs: Long, hide: Boolean, stop: Stop): Ran
 }
 
@@ -33,7 +40,7 @@ class TermuxRunner(
     private fun <T> within(f: CompletableFuture<T>, ms: Long): T? = try { f.get(ms, TimeUnit.MILLISECONDS) } catch (e: TimeoutException) { null }
 
     // The pid files go in ~/.sleutel, which nothing else makes; Termux's own no (allow-external-apps off) comes back here first.
-    private fun prepare(): Termux.Refusal? {
+    override fun prepare(): Termux.Refusal? {
         if (prepared) return null
         val f = CompletableFuture<TermuxResult>()
         port.send(Termux.prepare(), "prepare") { f.complete(it) }?.let { return it }
@@ -45,6 +52,8 @@ class TermuxRunner(
     override fun run(job: String, command: String, limitMs: Long, hide: Boolean, stop: Stop): Ran {
         if (!Protocol.isJobId(job)) return Ran(null, refusal = Termux.Refusal("bad-job", "this client does not know that job"))
         prepare()?.let { return Ran(null, refusal = it) }
+        // A Stop that came while the folder was made, or since the agent's last decision: the command is not sent at all.
+        if (stop.stopped) return Ran(null, stopped = true)
         val start = clock()
         val done = CompletableFuture<TermuxResult>()
         port.send(Termux.run(job, command, Termux.HOME), "$job.run") { done.complete(it) }?.let { return Ran(null, refusal = it) }

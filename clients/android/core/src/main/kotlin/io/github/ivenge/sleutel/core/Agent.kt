@@ -432,25 +432,22 @@ class Agent(
     private fun run(j: ServerJob, via: String, asked: Boolean, s: Settings) {
         postState(j.id, "running")
         val stop = stopFor(j.id)
-        if (stop.stopped) { // stopped between its question and its start (the page's Stop, Stop on the phone): nothing runs
-            post(mapOf("job" to j.id, "status" to "stopped"))
-            note(entry(j, Kind.COMMANDS).copy(decision = "Stopped in Sleutel"))
-            return
-        }
-        // Paused, turned off or unpaired while the server heard "running": decided once more, now that a Stop reaches it.
+        if (stopped(j, stop)) return // stopped between its question and its start (the page's Stop, Stop on the phone): nothing runs
+        // Termux makes its folder first, which takes seconds the first time after each start of the app; a Stop, a pause,
+        // commands turned off or an unpairing in those seconds must still keep the command out of Termux.
+        runner.prepare()?.let { return termuxSaidNo(j, it, via, asked, s) }
+        if (stopped(j, stop)) return
+        // Paused, turned off or unpaired while the server heard "running" or Termux made its folder: decided once more,
+        // right before the command goes to Termux, now that a Stop reaches it.
         decide(j).first.takeIf { it.result == "refuse" }?.let { return refuse(j, it.reason!!, Kind.COMMANDS) }
         store.mark(j.id)
         val r = try { runner.run(j.id, j.command, Termux.limitMs(j.timeout), s.hideSecrets, stop) } finally {
             store.unmark()
             synchronized(lock) { stops -= j.id; lastEnd = clock() }
         }
-        r.refusal?.let {
-            // Termux's own error is no refusal of the terms: the job failed, in Termux's words (the server keeps no reason "failed").
-            if (it.reason != "failed") return refuseWords(j, it.reason, it.words, Kind.COMMANDS)
-            post(mapOf("job" to j.id, "status" to "failed", "words" to it.words))
-            note(entry(j, Kind.COMMANDS).copy(decision = decisionWords(via, asked, s.chatMinutes), result = "Failed: " + it.words))
-            return
-        }
+        r.refusal?.let { return termuxSaidNo(j, it, via, asked, s) }
+        // Stopped right before it would have gone to Termux: nothing ran, so there is no output to post.
+        if (r.output == null && r.stopped) { post(mapOf("job" to j.id, "status" to "stopped")); note(entry(j, Kind.COMMANDS).copy(decision = "Stopped in Sleutel")); return }
         val out = r.output ?: RunOutput("", -1, 0, timedOut = false, clipped = false, hidden = 0, binary = false)
         val wasStopped = r.stopped || stop.stopped
         val result = linkedMapOf<String, Any?>("job" to j.id, "status" to if (wasStopped) "stopped" else "done", "decision" to via,
@@ -459,6 +456,21 @@ class Agent(
         post(result)
         note(entry(j, Kind.COMMANDS).copy(decision = decisionWords(via, asked, s.chatMinutes), result = resultWords(out, wasStopped, r.words)))
         if (!asked && !wasStopped) notify.say(ranText(j, via))
+    }
+
+    /** A job stopped before anything of it went to Termux: posted and written as stopped. */
+    private fun stopped(j: ServerJob, stop: Stop): Boolean {
+        if (!stop.stopped) return false
+        post(mapOf("job" to j.id, "status" to "stopped"))
+        note(entry(j, Kind.COMMANDS).copy(decision = "Stopped in Sleutel"))
+        return true
+    }
+
+    /** Termux's no: not there, not allowed, allow-external-apps off (refused), or its own error (failed, in its words; the server keeps no reason "failed"). */
+    private fun termuxSaidNo(j: ServerJob, no: Termux.Refusal, via: String, asked: Boolean, s: Settings) {
+        if (no.reason != "failed") return refuseWords(j, no.reason, no.words, Kind.COMMANDS)
+        post(mapOf("job" to j.id, "status" to "failed", "words" to no.words))
+        note(entry(j, Kind.COMMANDS).copy(decision = decisionWords(via, asked, s.chatMinutes), result = "Failed: " + no.words))
     }
 
     /** The notification of a command that ran under a grant, without a question (§1.8). */

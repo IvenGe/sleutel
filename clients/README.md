@@ -807,8 +807,10 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   PendingIntent to the app's own receiver (stdout and stderr up to Termux's 100 KB, the exit code), then the output limits
   of the desktop client. Each call's PendingIntent is its own, named by the call and by this start of the app, so a
   result Termux sends for a command of an earlier start (the app's process ended meanwhile) is taken for no other job.
-  The time limit and Stop send the second intent that ends the command's group; a Stop or a Pause while the command is
-  about to start (its state on its way to the server) lets nothing run. No Termux, or no permission to send it
+  The time limit and Stop send the second intent that ends the command's group; a Stop, a Pause, Run commands turned Off
+  or an unpairing while the command is about to start (its state on its way to the server, or Termux making the app's
+  folder before the first command after each start of the app, which can take seconds) sends nothing of the command to
+  Termux: the app decides the job once more after both, right before it goes. No Termux, or no permission to send it
   commands, refuses the job with `no-termux` and the design's words; an error of Termux that is no refusal fails the
   job with Termux's own words. A command under a standing grant shows only in its notice (`Sleutel ran …`), so while
   Android shows none of the app's notifications (the permission refused, or the channel of the connection or of what

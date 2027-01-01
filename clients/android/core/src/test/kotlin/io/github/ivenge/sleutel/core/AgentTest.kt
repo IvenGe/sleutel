@@ -15,7 +15,8 @@ import java.io.File
 class AgentTest {
     private val hour = 3_600_000L
 
-    private inner class Fixture(terms: Terms = Terms(commands = Grant(Scope.ASK)), settings: Settings = Settings(), paired: Boolean = true, val mark: String? = null) {
+    private inner class Fixture(terms: Terms = Terms(commands = Grant(Scope.ASK)), settings: Settings = Settings(), paired: Boolean = true, val mark: String? = null,
+                                termux: CommandRunner? = null) {
         val clock = FakeClock()
         val dir = tempDir()
         val sealer = SoftSealer()
@@ -31,7 +32,7 @@ class AgentTest {
         init {
             store.save(DeviceState(TermsFile(terms, settings), if (paired) PairingInfo("https://sleutel.example.org", "pd-k3m9q2x7v1c8a4tz", "Phone", clock.now) else null))
             mark?.let { store.mark(it) }
-            agent = Agent(store, runner, asker, notify, log, phone, clock::read, java.time.ZoneOffset.UTC)
+            agent = Agent(store, termux ?: runner, asker, notify, log, phone, clock::read, java.time.ZoneOffset.UTC)
             agent.server = server
             agent.start()
         }
@@ -361,6 +362,52 @@ class AgentTest {
         val f = whileTheServerHearsItStarts { it.pause(Source.NOTIFICATION) }
         assertEquals("nothing runs after Pause", emptyList<String>(), f.runner.runs)
         assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "refused", "reason" to "paused"), f.server.last())
+    }
+
+    /** Termux whose first call, the folder of the pid files, answers only when the test says, as a Termux that is not yet running does. */
+    private class SlowFolder : TermuxPort {
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val atFolder = java.util.concurrent.CountDownLatch(1)
+        val goOn = java.util.concurrent.CountDownLatch(1)
+        override fun send(call: TermuxCall, id: String, onResult: (TermuxResult) -> Unit): Termux.Refusal? {
+            calls += id
+            if (id == "prepare") Thread { atFolder.countDown(); goOn.await(10, java.util.concurrent.TimeUnit.SECONDS); onResult(TermuxResult(exitCode = 0, err = Termux.ERR_NONE)) }.start()
+            else onResult(TermuxResult(stdout = "", stderr = "", exitCode = 0, err = Termux.ERR_NONE))
+            return null
+        }
+    }
+
+    // The first command after each start of the app waits for Termux to make its folder, which can take seconds.
+    private fun whileTermuxMakesItsFolder(act: (Agent) -> Unit): Pair<Fixture, SlowFolder> {
+        val now = FakeClock().now
+        val t = SlowFolder()
+        val f = Fixture(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour)), termux = TermuxRunner(t, FakeClock()::read))
+        val worker = Thread { f.run(job(command = "rm -rf ~/notes")) }.apply { start() }
+        assertTrue(t.atFolder.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        act(f.agent)
+        t.goOn.countDown()
+        worker.join(20_000)
+        return f to t
+    }
+
+    @Test fun stopInTheNotificationWhileTermuxMakesItsFolderSendsNoCommandToTermux() {
+        val (f, t) = whileTermuxMakesItsFolder { it.stopNow() }
+        assertEquals("nothing goes to Termux after Stop", listOf("prepare"), t.calls)
+        assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "stopped"), f.server.last())
+        assertTrue(f.agent.state().terms.terms.paused)
+    }
+
+    @Test fun aPauseWhileTermuxMakesItsFolderSendsNoCommandToTermux() {
+        val (f, t) = whileTermuxMakesItsFolder { it.pause(Source.NOTIFICATION) }
+        assertTrue(f.agent.state().terms.terms.paused)
+        assertEquals("nothing goes to Termux after Pause", listOf("prepare"), t.calls)
+        assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "refused", "reason" to "paused"), f.server.last())
+    }
+
+    @Test fun commandsTurnedOffWhileTermuxMakesItsFolderSendNoCommandToTermux() {
+        val (f, t) = whileTermuxMakesItsFolder { a -> a.state().terms.let { assertNull(a.changeTerms(it.copy(terms = it.terms.copy(commands = Grant(Scope.OFF))), Source.APP)) } }
+        assertEquals("nothing goes to Termux after Off", listOf("prepare"), t.calls)
+        assertEquals("refused", f.server.last()["status"])
     }
 
     @Test fun whileAndroidShowsNoneOfTheAppsNotificationsAStandingGrantRunsNothingUnseen() {
