@@ -12,6 +12,7 @@ import { chatMenuOf } from './sidebar.js';
 import { findEntry } from './findbar.js';
 import { questionsEntry } from './questions.js';
 import { plusLines } from './plusmenu.js';
+import { modelChoices } from './modelmenu.js';
 import { openChat } from './navigation.js';
 import { openSettingsAt, openSettingsTab, settingsIndex } from './settings-pages.js';
 import { setSide } from './theme.js';
@@ -42,7 +43,8 @@ function settingsLines(typed) {
 }
 // Every line that can be found, in the order of their sources, each { label, sub, where, run } (on for a switch of the
 // + menu; chat for a chat, which its source has found already). With nothing typed the chats are the newest that are
-// not archived.
+// not archived, and no model or effort is offered: those come once something is typed, after the chats (ui/modelmenu.js
+// modelChoices).
 function allLines(raw, typed) {
   const out = [], c = current();
   if (c && !c.private) for (const it of chatMenuOf(c)) if (it && !it.heading && it.run) out.push({ label: it.label, sub: it.sub || '', where: 'This chat', danger: !!it.danger, run: it.run });
@@ -55,6 +57,7 @@ function allLines(raw, typed) {
     out.push({ label: x.title || 'New chat', sub: x.archived ? 'Archived' : '', where: 'Chat', chat: true,
       run: () => { if (app.chats.some(y => y.id === x.id)) openChat(x.id); else toast('This chat was deleted meanwhile'); } });
   }
+  if (typed) out.push(...modelChoices());
   for (const it of plusLines()) {
     if (!it || it.heading || !it.run) continue;
     const group = String(it.group || '').trim();
