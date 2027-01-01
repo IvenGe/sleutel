@@ -292,6 +292,78 @@ it('Copy and Download as Excel leave out what a cell holds but does not show', a
   assert.ok(sheet.includes('<c r="B5" t="inlineStr"><is><t xml:space="preserve">Sum\nbody</t></is></c>'), 'the open one whole');
 });
 
+// The words of a table's cells keep their letters together: a column is at least as wide as its longest word, and long
+// text wraps at its spaces. Before, a cell broke its words anywhere to fit (Owne|r, alph|a), as the text of a reply
+// does. A word with a hyphen may still wrap after its hyphen (team-|b), as any text does; CSS cannot forbid that without
+// making every column wider. On a phone the table keeps its width and scrolls in its box, as before.
+const SIX = ['Here is the table:', '', '| Name | Kind | Size | Description | Owner | Last changed |', '|---|---|---:|---|---|---|',
+  '| alpha | file | 1,234 KB | The first file of the project, with a long description that wraps | team-a | 2026-12-01 |',
+  '| beta | folder | 12 MB | Second | team-b | 2026-11-30 |', '| gamma | link | 0 B | Third one | team-c | 2026-10-02 |'].join('\n');
+// The words of the cells whose letters stand on more than one line (a line break right after a hyphen left aside), and
+// whether the table scrolls in its box.
+const splitWords = p => p.evaluate(() => {
+  const split = [];
+  for (const cell of document.querySelectorAll('#thread .msg-assistant .prose table :is(th, td)')) {
+    const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) for (const word of n.data.matchAll(/\S+/g)) {
+      let at = word.index;
+      for (const piece of word[0].match(/[^-]+-*|-+/g)) {
+        const r = document.createRange(); r.setStart(n, at); r.setEnd(n, at + piece.length); at += piece.length;
+        if (new Set([...r.getClientRects()].filter(x => x.width).map(x => Math.round(x.top))).size > 1) split.push(word[0]);
+      }
+    }
+  }
+  const wrap = document.querySelector('#thread .msg-assistant .prose .table-wrap');
+  return { split: [...new Set(split)], scrolls: wrap.scrollWidth > wrap.clientWidth + 1 };
+});
+it('at 900x800 no word of a table cell stands on two lines', async () => {
+  for (const [width, touch] of [[900, false], [1280, false], [390, true]]) {
+    const tab = await open(app, { viewport: { width, height: 800 }, ...(touch ? { context: { hasTouch: true, isMobile: true } } : {}) });
+    try {
+      await put(SIX, { on: tab });
+      await tab.page.waitForSelector('#thread .msg-assistant .prose table');
+      const seen = await splitWords(tab.page);
+      assert.deepEqual(seen.split, [], `at ${width} px these words of the table stand on two lines`);
+      if (touch) assert.ok(seen.scrolls, 'on a phone the table scrolls in its box');
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await tab.close(); }
+  }
+});
+
+// A link in a cell still breaks anywhere, as a link in the text of a reply does: its pieces between slashes and hyphens
+// are no words, and kept whole they would make its column as wide as the longest of them, so that on a phone a table
+// with a report's address scrolled sideways by 200 px. The words of the other cells stay whole.
+const LINKS = ['The sources:', '', '| Source | Link | Note |', '|---|---|---|',
+  '| Report | https://reports.example.test/2026/annual/financial-statements/consolidated-balance-sheet-and-notes.pdf | The annual report of the group |',
+  '| Site | [the site](https://example.test/a/b) | Short |'].join('\n');
+it('on a phone a table with a long link in a cell fits the reply, and its other words stay whole', async () => {
+  for (const width of [360, 390]) {
+    const tab = await open(app, { viewport: { width, height: 800 }, context: { hasTouch: true, isMobile: true } });
+    try {
+      await put(LINKS, { on: tab });
+      await tab.page.waitForSelector('#thread .msg-assistant .prose table a');
+      const seen = await tab.page.evaluate(() => {
+        const wrap = document.querySelector('#thread .msg-assistant .prose .table-wrap'), split = [];
+        for (const cell of wrap.querySelectorAll('table :is(th, td)')) {
+          const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            if (n.parentElement.closest('a')) continue;
+            for (const word of n.data.matchAll(/\S+/g)) {
+              const r = document.createRange(); r.setStart(n, word.index); r.setEnd(n, word.index + word[0].length);
+              if (new Set([...r.getClientRects()].filter(x => x.width).map(x => Math.round(x.top))).size > 1) split.push(word[0]);
+            }
+          }
+        }
+        return { sideways: wrap.scrollWidth - wrap.clientWidth, split, links: wrap.querySelectorAll('a').length };
+      });
+      assert.equal(seen.links, 2);
+      assert.ok(seen.sideways <= 1, `at ${width} px the table scrolls sideways by ${seen.sideways} px`);
+      assert.deepEqual(seen.split, [], `at ${width} px these words of the table stand on two lines`);
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally { await tab.close(); }
+  }
+});
+
 it('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

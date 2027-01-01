@@ -1782,6 +1782,62 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    (52 px and the safe area), which stays in sight and can be tapped. Under the head of a dialog that reaches up there
    it stands lower still (ui/toast.js topFor sets --toast-top then). */
 @media (max-width:820px){.toast.is-act{--toast-top:calc(env(safe-area-inset-top) + 58px)}}
+/* The start screen keeps its greeting under the top bar (the button of the sidebar and Private are in it): the bar
+   stands in the flow at the top of the start screen, where it takes its own height (with the safe area on a phone), and
+   the greeting and the message box are centred in the room under it by their auto margins. When they are taller than
+   the screen (a small phone, a long name, the keyboard up) they start under the bar and the start screen scrolls,
+   instead of being centred past its top, and the bar stays at the top, in sight, while it scrolls. On a computer the
+   greeting comes at most 26 px lower. */
+.main.is-home{justify-content:flex-start;overflow-y:auto}
+.main.is-home .topbar{position:sticky;top:0;z-index:5;background:var(--bg)}
+.main.is-home .home{margin-top:auto}
+.main.is-home .composer-wrap{margin-bottom:auto}
+/* The cells of a table in a reply keep their words whole: a column is at least as wide as its longest word and long
+   text wraps at its spaces, where the text of a reply breaks a word anywhere to fit (Owne|r). A table wider than the
+   reply scrolls in its box (.table-wrap), as on a phone. A link in a cell still breaks anywhere, as in the text of a
+   reply: the pieces of an address are no words, and kept whole they would make its column too wide for a phone. */
+.prose th,.prose td{overflow-wrap:break-word}
+.prose :is(th,td) a{overflow-wrap:anywhere}
+/* The placeholders of the search fields (the Find bar, the palette, the search of a long list in Settings, Passwords &
+   keys) are drawn in the muted colour, as those of the other fields: the browser's own grey reads 3.4:1 on a dark
+   field. */
+.find-field::placeholder,.palette-field::placeholder,.list-search input::placeholder,#vaultSearch::placeholder{color:var(--muted)}
+/* In a project the slash of the title ('Project / Chat title', ui/thread.js paintTop) has a part of its own between the
+   two that are cut short with …, so that it stays in sight; its spaces are kept, so the name of the project needs no
+   padding in the place of the last one. */
+.top-sep{flex:none;white-space:pre}
+.top-proj{padding-right:0}
+/* On a phone no wider than 420 px, Pair a device puts each label over its value, so that the address and the code, which
+   are typed into the client by hand, stand on one line and break only where they must; the pairing link, which is
+   pasted, still breaks anywhere. */
+@media (max-width:420px){.pair-what{grid-template-columns:1fr;row-gap:2px}.pair-what code{word-break:normal;overflow-wrap:anywhere}}
+/* On a touch screen the choices of a group (Settings › Appearance: theme, colour, font, size, width, density, motion,
+   contrast) are 40 px high as the other controls, and the colours 40 px wide; with a mouse they keep their sizes. */
+@media (pointer:coarse){.seg-btn{height:var(--h-s)}.seg.is-icons .seg-btn{width:40px}}
+/* A line of a menu whose name is one long word (a project named after a file or an address) wraps that word inside the
+   menu, so that the menu never grows wider than the screen and its check mark stays in sight. What a line shows at its
+   right (the project of the chat on Add to project in the + menu) takes half the line at most and wraps there, so that
+   the name of the line keeps its room. It never shrinks below its own size: 'On', '2 on', a key and the arrow of a
+   submenu stand whole next to a long text under the name; only a value longer than half the line wraps. */
+.menu button > span:not(.check):not(.right){min-width:0;overflow-wrap:anywhere}
+.menu .right{flex:none;min-width:0;max-width:50%;overflow-wrap:anywhere;text-align:right}
+/* A row of Settings under another one (Let me check the plan first, under Work plan) stands 24 px further in; its text
+   makes room for the switch, so that on a 360 px phone the switch stays on the line of its name. A row whose control is
+   one switch keeps it there on any width: its text takes the room the switch leaves it (on a 320 px phone too, where
+   260 px of text pushed the switch onto a line of its own); rows with other controls still wrap as before. */
+.set-row.is-sub .set-row-text{flex-basis:200px}
+.set-row:has(> .set-row-ctl > .switch:only-child) > .set-row-text{flex-basis:0}
+/* The text of the canvas shows when it has the focus, as the other fields do: a ring of the accent colour inside its
+   edge; in forced colours, where a shadow is not drawn, an outline of the system's Highlight colour. */
+.cv-text:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+@media (forced-colors:active){.cv-text:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
+/* On the smallest phones (380 px and less) the model button shows a Claude model without the word Claude
+   (ui/modelname.js paintModel sets data-short), so that the rest of the name stands whole; the text of the button, its
+   name for a screen reader and the model menu keep the whole name. The spacer before the button has no room left there
+   at 320 px, so the button gives 4 px of its own side room to the name ('Haiku 5.5' needs 58 px). A short name that
+   still does not fit ('Sonnet 5.5' at 320 px) ends with a … of its own, as other names do: the … of #modelName, whose
+   font size is 0 there, would not be seen, and 'Sonnet 5.' would read as another model. */
+@media (max-width:380px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
 </style>
 </head>
 <body>

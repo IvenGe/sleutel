@@ -30,12 +30,13 @@ titleBtn.addEventListener('click', () => { const c = current(); if (c && !c.priv
 // that its keyboard stays down), and not to the top of the page. The tab's title starts with the number of chats that
 // want to be looked at, '(2) ': a new result or a reply that ended while nobody looked (unread, features/notify.js), or a
 // command that waits for Run or Skip (app.waiting); the open chat not while the tab is in view. In a project the title
-// reads 'Project / Chat title', each part in a span of its own (index.html .top-proj, .top-chat): a long name of the
-// project is cut short with …, so that the title of the chat stays in sight.
+// reads 'Project / Chat title', each part in a span of its own (index.html .top-proj, .top-sep, .top-chat): a long name
+// of the project is cut short with …, so that the title of the chat stays in sight, and the slash between them stays
+// whole.
 export function paintTop() {
   const c = current(), pr = c && projectById(c.projectId), had = document.activeElement === titleBtn;
   const part = (cls, text) => { const s = el('span', cls); s.textContent = text; return s; };
-  $('topTitle').replaceChildren(...(!c ? [] : pr ? [part('top-proj', pr.name + ' / '), part('top-chat', c.title)] : [part('top-chat', c.title)]));
+  $('topTitle').replaceChildren(...(!c ? [] : pr ? [part('top-proj', pr.name), part('top-sep', ' / '), part('top-chat', c.title)] : [part('top-chat', c.title)]));
   const wants = new Set([...(app.chats || []).filter(x => x && x.unread).map(x => x.id), ...app.waiting]);
   if (c && !document.hidden) wants.delete(c.id);
   document.title = (wants.size ? `(${wants.size}) ` : '') + (!c ? 'Sleutel' : c.private ? 'Private chat – Sleutel' : `${c.title} – Sleutel`);

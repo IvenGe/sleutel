@@ -623,6 +623,31 @@ test('in forced colours the change request of the canvas and the edit box of a q
   } finally { await page.emulateMedia({ forcedColors: 'none' }); }
 });
 
+// The text of the canvas shows when it has the focus of the keyboard, as the other fields do: a ring of the accent
+// colour inside its edge; in forced colours, where a shadow is not drawn, an outline of the system's Highlight colour.
+// Before, nothing of it changed, so a person who came there with Tab could not see where the keys would type.
+test('the canvas text shows where the focus is', async () => {
+  const look = () => page.evaluate(() => { const c = getComputedStyle(document.getElementById('cvText')); return `${c.boxShadow} | ${c.outlineStyle} ${c.outlineWidth}`; });
+  const seen = {};
+  try {
+    for (const [name, forcedColors] of [['normal', 'none'], ['forced colours', 'active']]) {
+      await page.emulateMedia({ forcedColors });
+      const id = await chat('say: Words for the canvas focus ' + name + '.');
+      await trees(id, true);
+      if (!(await page.locator('#cvText').count())) await page.click('#canvas [aria-label="Edit"]');
+      await page.waitForSelector('#cvText');
+      await page.evaluate(() => document.getElementById('cvText').blur());
+      const before = await look();
+      await page.keyboard.press('Shift'); await page.focus('#cvText');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'cvText');
+      const after = await look();
+      seen[name] = { before, after, changed: before !== after };
+      await page.click('#canvas [aria-label="Close the canvas"]');
+    }
+  } finally { await page.emulateMedia({ forcedColors: 'none' }); }
+  assert.deepEqual(Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, v.changed])), { normal: true, 'forced colours': true }, JSON.stringify(seen));
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

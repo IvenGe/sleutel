@@ -159,3 +159,86 @@ test('a page without an account says its chats are kept in this browser', async 
     assert.deepEqual([w.shown, w.text, w.buttons], [true, ['Your chats are kept in this browser.', 'Start with:'], ['Add files or photos', 'Add to project', 'Install as an app', 'Hide']]);
   } finally { await ui.close(); }
 });
+
+// On a small phone the start screen of an account without chats holds the greeting, the welcome and the message box. The
+// greeting never slips under the top bar (the button of the sidebar is there): not with a long name, nor with the
+// keyboard up, when the start screen scrolls instead. On a computer it stands where it stood, at most 26 px lower (half
+// the top bar): the look of 1697212 is put back for a moment with inline styles to compare. This test has a Sleutel of
+// its own, whose account has no chat, so that the welcome shows.
+test('the welcome keeps its greeting below the top bar on a 360x640 phone, with a name and with the keyboard up', async () => {
+  const own = await stack();
+  try {
+    const ui = await open(own, { viewport: { width: 360, height: 640 }, context: { isMobile: true, hasTouch: true }, welcome: true }), p = ui.page;
+    try {
+      const at = () => p.evaluate(() => {
+        const m = document.getElementById('main'), g = document.querySelector('#home .greet').getBoundingClientRect(), bar = document.querySelector('#main > .topbar').getBoundingClientRect();
+        return { greet: Math.round(g.top), bar: Math.round(bar.bottom), scrolls: m.scrollHeight > m.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(m).overflowY) };
+      });
+      const shown = name => p.waitForFunction(n => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && document.getElementById('greetText').textContent.endsWith(n); }, name, { timeout: 30000 });
+      await shown('');
+      await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Alexandra Example'; sl.saveSettings(); await sl.sync.pull(); });
+      await ui.reload(); await shown(', Alexandra Example'); await sleep(300);
+      const phone = await at();
+      assert.ok(phone.greet >= phone.bar, `at 360x640 the greeting starts at ${phone.greet} px, under the top bar that ends at ${phone.bar} px`);
+      // The keyboard up: 400 px of the height are left.
+      await p.setViewportSize({ width: 360, height: 400 }); await sleep(300);
+      await p.evaluate(() => { document.getElementById('main').scrollTop = 0; });
+      const keyboard = await at();
+      assert.ok(keyboard.greet >= keyboard.bar, `with the keyboard up the greeting starts at ${keyboard.greet} px, under the top bar that ends at ${keyboard.bar} px`);
+      assert.ok(keyboard.scrolls, 'with the keyboard up the start screen scrolls');
+    } finally { await ui.close(); }
+    const desk = await open(own, { viewport: { width: 1280, height: 800 }, welcome: true }), d = desk.page;
+    try {
+      await d.waitForFunction(() => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && /Alexandra Example$/.test(document.getElementById('greetText').textContent); }, null, { timeout: 30000 });
+      const top = () => d.evaluate(() => Math.round(document.querySelector('#home .greet').getBoundingClientRect().top));
+      const now = await top(), bar = await d.evaluate(() => Math.round(document.querySelector('#main > .topbar').getBoundingClientRect().bottom));
+      // 1697212: the top bar stood over the start screen (out of the flow) and the greeting and the box were centred in
+      // the whole height.
+      const parts = ['#main', '#main > .topbar', '#home', '#main > .composer-wrap'];
+      await d.evaluate(sel => { const [m, b, h, c] = sel.map(s => document.querySelector(s));
+        Object.assign(m.style, { justifyContent: 'center', overflowY: 'visible' }); Object.assign(b.style, { position: 'absolute' });
+        h.style.marginTop = '0px'; c.style.marginBottom = '0px'; }, parts);
+      const was = await top();
+      await d.evaluate(sel => sel.forEach(s => document.querySelector(s).removeAttribute('style')), parts);
+      assert.ok(now >= bar, `on a computer the greeting starts at ${now} px, under the top bar that ends at ${bar} px`);
+      assert.ok(now >= was && now - was <= 26, `on a computer the greeting moved from ${was} px to ${now} px`);
+      assert.deepEqual(desk.errors.filter(e => !LOAD.test(e)), []);
+    } finally { await desk.close(); }
+  } finally { await own.stop(); }
+});
+
+// When the start screen is taller than the window and scrolls (the welcome with a name on a small phone, the keyboard
+// up, a low window on a computer), the top bar stays at the top of the screen, where its buttons can be used: Show
+// sidebar on a phone and Private on both. Before, it scrolled away with the greeting. This test has a Sleutel of its
+// own, whose account has no chat, so that the welcome shows.
+test('the top bar of the start screen stays in sight while the start screen scrolls', async () => {
+  const own = await stack();
+  try {
+    const bar = p => p.evaluate(() => {
+      const m = document.getElementById('main'), b = document.querySelector('#main > .topbar').getBoundingClientRect();
+      const hits = ['openSide', 'privBtn'].filter(id => document.getElementById(id).getClientRects().length).map(id => {
+        const r = document.getElementById(id).getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return [id, !!at && !!at.closest('#' + id)];
+      });
+      return { scrolled: Math.round(m.scrollTop), top: Math.round(b.top), bottom: Math.round(b.bottom), hits };
+    });
+    for (const [width, height, touch] of [[360, 400, true], [320, 568, true], [1280, 500, false]]) {
+      const ui = await open(own, { viewport: { width, height }, ...(touch ? { context: { isMobile: true, hasTouch: true } } : {}), welcome: true }), p = ui.page;
+      try {
+        await ui.sl(async () => { const sl = window.__sl; sl.S.name = 'Alexandra Example'; sl.saveSettings(); await sl.sync.pull(); });
+        await ui.reload();
+        await p.waitForFunction(() => { const w = document.getElementById('welcome'); return w && w.getClientRects().length && /Alexandra Example$/.test(document.getElementById('greetText').textContent); }, null, { timeout: 30000 });
+        await sleep(300);
+        const rest = await bar(p);
+        // The message box taken, and the start screen scrolled down to it as a phone does when the keyboard comes up.
+        await p.focus('#input'); await p.evaluate(() => { const m = document.getElementById('main'); m.scrollTop = m.scrollHeight; }); await sleep(200);
+        const end = await bar(p);
+        assert.ok(end.scrolled > 0, `at ${width}x${height} the start screen scrolls: ${JSON.stringify(end)}`);
+        assert.deepEqual([end.top, end.bottom], [rest.top, rest.bottom], `at ${width}x${height} the top bar stays where it was: ${JSON.stringify({ rest, end })}`);
+        assert.equal(rest.top, 0);
+        assert.ok(end.hits.length >= (touch ? 2 : 1) && end.hits.every(h => h[1]), `at ${width}x${height} the buttons of the top bar can be used: ${JSON.stringify(end.hits)}`);
+        assert.deepEqual(ui.errors.filter(e => !LOAD.test(e)), []);
+      } finally { await ui.close(); }
+    }
+  } finally { await own.stop(); }
+});
