@@ -3,26 +3,41 @@
 # client.app), for Android (sleutel-client-android.apk, with SLEUTEL_APK=1 and an Android SDK) and sleutel-sign, the same bytes every time from the same commit, whatever the umask of who builds: no
 # cgo, -trimpath, -buildvcs=false, fixed -ldflags, and archives with the commit's time (SOURCE_DATE_EPOCH), no owners
 # and fixed modes (0755): a .tar.gz for Linux, a .zip with sleutel-client.exe for Windows, a .zip with Sleutel
-# client.app for macOS. The version is clients/VERSION, or the one in the code while that says none. A release binary
-# that holds the test hook (the build tag sleutel_testhooks) stops the build.
+# client.app for macOS. The version is SLEUTEL_VERSION when it is set (a release: the tag's x.y.z), else clients/VERSION,
+# or the one in the code while that says none. A release binary that holds the test hook (the build tag
+# sleutel_testhooks) stops the build. With SLEUTEL_MANIFEST=1 it writes manifest.json of every file of the release
+# (sleutel-sign manifest), which only the owner signs, with the release key on their own computer (clients/README.md).
 #
 #   clients/build.sh              into clients/dist
 #   OUT=/tmp/x clients/build.sh   elsewhere
 #   SLEUTEL_APK=1 ANDROID_HOME=<the Android SDK> clients/build.sh   the APK too
+#   SLEUTEL_VERSION=0.5.0 SLEUTEL_APK=1 SLEUTEL_MANIFEST=1 clients/build.sh   a release, as clients/ci/client-release.yml builds it
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$HERE/dist}
 GO=${GO:-go}
 command -v "$GO" >/dev/null 2>&1 || GO=/usr/local/go/bin/go
 export CGO_ENABLED=0 GOTOOLCHAIN=${GOTOOLCHAIN:-local} GOFLAGS=-mod=readonly
-VERSION=$(head -n 1 "$HERE/VERSION" 2>/dev/null | tr -d '[:space:]')
-case "$VERSION" in
-  ''|none) VERSION=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' "$HERE/desktop/internal/app/app.go") ;;
-esac
+# A release is built at the version of its tag, which clients/VERSION does not name yet: the owner writes it there once the
+# release is published, so that servers link to it only then (clients/README.md, Making a release).
+if [ -n "${SLEUTEL_VERSION+set}" ]; then
+  # Digits and dots only (no space, no line break), then x.y.z with 1 to 6 digits each, as the clients read a version.
+  case "$SLEUTEL_VERSION" in *[!0-9.]*|'') good=no ;; *) good=yes ;; esac
+  if [ "$good" = no ] || ! printf '%s\n' "$SLEUTEL_VERSION" | grep -Eqx '[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}'; then
+    echo "SLEUTEL_VERSION \"$SLEUTEL_VERSION\" is no version x.y.z (0.5.0, say)" >&2
+    exit 1
+  fi
+  VERSION=$SLEUTEL_VERSION
+else
+  VERSION=$(head -n 1 "$HERE/VERSION" 2>/dev/null | tr -d '[:space:]')
+  case "$VERSION" in
+    ''|none) VERSION=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' "$HERE/desktop/internal/app/app.go") ;;
+  esac
+fi
 EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$HERE" log -1 --format=%ct 2>/dev/null || echo 0)}
 
 # The lists the client is built with must be the shared ones.
-for f in risk.json runs-anything.json redact.json terminals.json; do
+for f in risk.json runs-anything.json redact.json terminals.json files-deny.json; do
   if ! cmp -s "$HERE/protocol/$f" "$HERE/desktop/internal/protocol/$f"; then
     echo "clients/desktop/internal/protocol/$f differs from clients/protocol/$f: run (cd clients/desktop && go generate ./internal/protocol)" >&2
     exit 1
@@ -111,13 +126,21 @@ if [ "${SLEUTEL_APK:-}" = 1 ]; then
     exit 1
   fi
   BT=$(ls -d "$SDK"/build-tools/* | LC_ALL=C sort -V | tail -n 1)
-  (cd "$HERE/android" && SOURCE_DATE_EPOCH=$EPOCH ./gradlew --quiet --console=plain --max-workers="${GRADLE_WORKERS:-2}" clean :app:assembleRelease)
+  # The app is the version of the desktop programs (app/build.gradle.kts reads SLEUTEL_VERSION first).
+  (cd "$HERE/android" && SOURCE_DATE_EPOCH=$EPOCH SLEUTEL_VERSION=$VERSION ./gradlew --quiet --console=plain --max-workers="${GRADLE_WORKERS:-2}" clean :app:assembleRelease)
   apk="$OUT/sleutel-client-android.apk"
   # The key made for this build lives in this folder only, and goes with it however the build ends.
   work=$(mktemp -d "${TMPDIR:-/tmp}/sleutel-client-apk.XXXXXX")
   trap 'rm -rf "$SRC" "$work"' EXIT
   "$BT/zipalign" -f 4 "$HERE/android/app/build/outputs/apk/release/app-release-unsigned.apk" "$work/aligned.apk"
-  if [ -n "${SLEUTEL_ANDROID_KEYSTORE:-}" ]; then
+  if [ "${SLEUTEL_APK_UNSIGNED:-}" = 1 ]; then
+    # The release workflow without the owner's key: the APK is left unsigned, under a name no phone mistakes for the
+    # release, for the owner to sign with their release key on their own computer (clients/README.md, Making a release).
+    # Android installs no unsigned APK, and updates an app only with the key that signed it, so no key is made here.
+    apk="$OUT/sleutel-client-android-unsigned.apk"
+    cp "$work/aligned.apk" "$apk"
+    echo "sleutel-client-android-unsigned.apk is not signed: sign it with your release key before the release is published (clients/README.md, Making a release)" >&2
+  elif [ -n "${SLEUTEL_ANDROID_KEYSTORE:-}" ]; then
     "$BT/apksigner" sign --ks "$SLEUTEL_ANDROID_KEYSTORE" --ks-key-alias "${SLEUTEL_ANDROID_KEY_ALIAS:?the alias of the release key}" \
       --ks-pass "env:${SLEUTEL_ANDROID_KS_PASS:?the name of the variable that holds the keystore password}" \
       --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
@@ -136,9 +159,18 @@ if [ "${SLEUTEL_APK:-}" = 1 ]; then
   rm -rf "$work"
   chmod 0644 "$apk"
   touch -d "@$EPOCH" "$apk"
-  GO="$GO" "$HERE/check-release.sh" "$apk"
-  (cd "$OUT" && sha256sum sleutel-client-android.apk > sleutel-client-android.apk.sha256)
-  apks=sleutel-client-android.apk
+  name=$(basename "$apk")
+  GO="$GO" SLEUTEL_APK_UNSIGNED="${SLEUTEL_APK_UNSIGNED:-}" "$HERE/check-release.sh" "$apk"
+  (cd "$OUT" && sha256sum "$name" > "$name.sha256")
+  apks=$name
 fi
-(cd "$OUT" && sha256sum sleutel-client-linux-*.tar.gz sleutel-client-windows-*.zip sleutel-client-macos.zip $apks)
+files="sleutel-client-linux-amd64.tar.gz sleutel-client-linux-arm64.tar.gz sleutel-client-windows-amd64.zip sleutel-client-windows-arm64.zip sleutel-client-macos.zip $apks"
+(cd "$OUT" && sha256sum $files)
+# The manifest of the release (§6.6): its version, the day of the commit (so two builds of one tag write the same
+# bytes), and the sha256 of each file. Its signature is the owner's alone: this build never writes manifest.json.sig.
+if [ "${SLEUTEL_MANIFEST:-}" = 1 ]; then
+  released=$(date -u -d "@$EPOCH" +%F)
+  (cd "$OUT" && ./sleutel-sign manifest "$VERSION" "$released" manifest.json $files)
+  echo "manifest.json lists $(printf '%s\n' $files | wc -l | tr -d ' ') files; sign it with sleutel-sign sign on your own computer (clients/README.md, Making a release)"
+fi
 echo "Built sleutel-client $VERSION in $OUT"

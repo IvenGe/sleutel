@@ -73,3 +73,48 @@ test('check-release.sh refuses an APK that asks for more than the design allows 
   assert.notEqual(r2.status, 0, 'an accessibility service any app can bind is no release');
   assert.match(r2.stderr, /accessibility service .*SleutelAccessibility is not bound by Android alone/);
 });
+
+// The release workflow without the owner's Android key (DESIGN device-control §6.6, P12, decision 4): the APK is left
+// unsigned, as sleutel-client-android-unsigned.apk, for the owner to sign with their release key on their own computer.
+// It is built at the version given, listed in manifest.json, and check-release.sh checks all of it but the signature
+// only when asked to (SLEUTEL_APK_UNSIGNED=1); without that, an unsigned APK is still no release. No key is made.
+test('SLEUTEL_APK_UNSIGNED=1 build.sh leaves the APK unsigned for the owner, at the version given, in manifest.json, and checks all of it but the signature', { skip, timeout: 3600000 }, (t) => {
+  const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-unsigned-'));
+  t.after(() => fs.rmSync(OUT, { recursive: true, force: true }));
+  const r = spawnSync('sh', [path.join(CLIENTS, 'build.sh')], { env: { ...env, OUT, SLEUTEL_APK_UNSIGNED: '1', SLEUTEL_VERSION: '9.8.7', SLEUTEL_MANIFEST: '1' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, `build.sh failed:\n${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /sleutel-client-android-unsigned\.apk is not signed: sign it with your release key/);
+  const apk = path.join(OUT, 'sleutel-client-android-unsigned.apk');
+  assert.ok(fs.existsSync(apk));
+  assert.ok(!fs.existsSync(path.join(OUT, 'sleutel-client-android.apk')), 'no APK a phone could install by mistake');
+  assert.deepEqual(fs.readdirSync(OUT).filter(n => /\.(p12|jks|keystore|idsig)$/.test(n)), [], 'no key was made, none is left');
+  const v = spawnSync(path.join(tools, 'apksigner'), ['verify', apk], { encoding: 'utf8' });
+  assert.notEqual(v.status, 0, 'it carries no signature');
+  const badging = spawnSync(path.join(tools, 'aapt2'), ['dump', 'badging', apk], { encoding: 'utf8' }).stdout;
+  assert.match(badging, /versionName='9\.8\.7'/, 'the app is the version of the release');
+  assert.match(badging, /versionCode='90807'/);
+  const m = JSON.parse(fs.readFileSync(path.join(OUT, 'manifest.json'), 'utf8'));
+  assert.equal(m.version, '9.8.7');
+  assert.equal(m.files['sleutel-client-android-unsigned.apk'], crypto.createHash('sha256').update(fs.readFileSync(apk)).digest('hex'));
+  const asked = spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), apk], { env: { ...env, SLEUTEL_APK_UNSIGNED: '1' }, encoding: 'utf8' });
+  assert.equal(asked.status, 0, asked.stderr);
+  assert.match(asked.stderr, /is not signed yet: its signature is the owner's to add/);
+  const plain = spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), apk], { env, encoding: 'utf8' });
+  assert.notEqual(plain.status, 0, 'without SLEUTEL_APK_UNSIGNED an unsigned APK is no release');
+  assert.match(plain.stderr, /signature does not verify/);
+  // The owner's step (clients/README.md, Making a release): apksigner signs it into sleutel-client-android.apk, which
+  // check-release.sh then takes as a release. The key stands in for the owner's: made here, in the test's folder, and
+  // removed with it.
+  const keys = fs.mkdtempSync(path.join(os.tmpdir(), 'slt-release-ownerkey-'));
+  t.after(() => fs.rmSync(keys, { recursive: true, force: true }));
+  const kenv = { ...env, SLT_TEST_PASS: crypto.randomBytes(18).toString('hex') };
+  const kt = spawnSync('keytool', ['-genkeypair', '-keystore', path.join(keys, 'owner.p12'), '-storetype', 'PKCS12', '-alias', 'sleutel', '-keyalg', 'EC', '-groupname', 'secp256r1',
+    '-validity', '2', '-dname', 'CN=Made for one test', '-storepass:env', 'SLT_TEST_PASS', '-keypass:env', 'SLT_TEST_PASS'], { env: kenv, encoding: 'utf8' });
+  assert.equal(kt.status, 0, kt.stderr);
+  const signed = path.join(OUT, 'sleutel-client-android.apk');
+  const sg = spawnSync(path.join(tools, 'apksigner'), ['sign', '--ks', path.join(keys, 'owner.p12'), '--ks-key-alias', 'sleutel', '--ks-pass', 'env:SLT_TEST_PASS',
+    '--v1-signing-enabled', 'false', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true', '--v4-signing-enabled', 'false', '--out', signed, apk], { env: kenv, encoding: 'utf8' });
+  assert.equal(sg.status, 0, sg.stderr);
+  const taken = spawnSync('sh', [path.join(CLIENTS, 'check-release.sh'), signed], { env, encoding: 'utf8' });
+  assert.equal(taken.status, 0, 'the APK the owner signed is a release: ' + taken.stderr);
+});

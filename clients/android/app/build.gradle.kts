@@ -6,8 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// The client version the checkout carries (clients/VERSION): "none" before the first release.
-val clientVersion = rootDir.resolve("../VERSION").readText().trim().let { if (it == "none") "0.0.0" else it }
+// The client version: a release's (SLEUTEL_VERSION, the tag's x.y.z, which clients/build.sh passes), else the one the
+// checkout carries (clients/VERSION), "none" before the first release.
+val clientVersion = (System.getenv("SLEUTEL_VERSION")?.takeIf { it.isNotBlank() } ?: rootDir.resolve("../VERSION").readText().trim())
+    .let { if (it == "none") "0.0.0" else it }
 
 android {
     namespace = "io.github.ivenge.sleutel"

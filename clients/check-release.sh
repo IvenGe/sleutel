@@ -9,6 +9,7 @@
 # (below). build.sh runs this on every binary.
 #
 #   clients/check-release.sh <binary>
+#   SLEUTEL_APK_UNSIGNED=1 clients/check-release.sh <APK>   an APK left for the owner to sign: all but its signature
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 GO=${GO:-go}
@@ -26,7 +27,11 @@ case "$bin" in
       echo "$bin: no apksigner (ANDROID_HOME), so its signature cannot be checked" >&2
       exit 1
     fi
-    if ! out=$("$BT/apksigner" verify --verbose "$bin" 2>&1) || ! printf '%s\n' "$out" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
+    # An APK the release workflow left for the owner to sign (SLEUTEL_APK_UNSIGNED=1) is checked for all of the rest;
+    # it is no release until the owner's signature is on it, and then this check runs on it again without the setting.
+    if [ "${SLEUTEL_APK_UNSIGNED:-}" = 1 ]; then
+      echo "$bin is not signed yet: its signature is the owner's to add, and this check runs again on the signed APK" >&2
+    elif ! out=$("$BT/apksigner" verify --verbose "$bin" 2>&1) || ! printf '%s\n' "$out" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
       echo "$bin: its signature does not verify (apksigner verify): $out" >&2
       exit 1
     fi
@@ -71,7 +76,7 @@ com.termux.permission.RUN_COMMAND'
       echo "$bin: its accessibility service $open is not bound by Android alone (BIND_ACCESSIBILITY_SERVICE)" >&2
       exit 1
     fi
-    for f in risk.json runs-anything.json redact.json terminals.json; do
+    for f in risk.json runs-anything.json redact.json terminals.json files-deny.json; do
       if ! unzip -p "$bin" "$f" | cmp -s - "$HERE/protocol/$f"; then
         echo "$bin: its $f is not clients/protocol/$f" >&2
         exit 1
