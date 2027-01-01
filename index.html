@@ -1811,9 +1811,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 /* A line of a menu whose name is one long word (a project named after a file or an address) wraps that word inside the
    menu, so that the menu never grows wider than the screen and its check mark stays in sight. What a line shows at its
    right (the project of the chat on Add to project in the + menu) takes half the line at most and wraps there, so that
-   the name of the line keeps its room. */
+   the name of the line keeps its room. It never shrinks below its own size: 'On', '2 on', a key and the arrow of a
+   submenu stand whole next to a long text under the name; only a value longer than half the line wraps. */
 .menu button > span:not(.check):not(.right){min-width:0;overflow-wrap:anywhere}
-.menu .right{min-width:0;max-width:50%;overflow-wrap:anywhere;text-align:right}
+.menu .right{flex:none;min-width:0;max-width:50%;overflow-wrap:anywhere;text-align:right}
 /* A row of Settings under another one (Let me check the plan first, under Work plan) stands 24 px further in; its text
    makes room for the switch, so that on a 360 px phone the switch stays on the line of its name. */
 .set-row.is-sub .set-row-text{flex-basis:200px}

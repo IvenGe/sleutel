@@ -1457,4 +1457,40 @@ test('a project named with one 80-character word keeps its check mark inside Add
   } finally { await touch.close(); }
 });
 
+// What a line shows at its right keeps its own size: the 'On' of Work plan, Compare models and Privacy mask stands on one
+// line, and the arrow of a line with a submenu stays 14 px wide, also when the name of the line has a long text under
+// it, on a computer and on a phone. Only a long value there (the name of a project) is held to half the line.
+test('the On of a mode that is on stands on one line in the + menu, and the arrows keep their size', async () => {
+  const seen = p => p.evaluate(() => {
+    const m = [...document.querySelectorAll('.menu')].pop(), out = { on: [], arrows: [] };
+    for (const r of m.querySelectorAll(':scope > button > .right')) {
+      const name = r.parentElement.querySelector(':scope > span').childNodes[0].textContent.trim(), svg = r.querySelector('svg');
+      const text = [...r.childNodes].find(n => n.nodeType === 3 && n.data.trim());
+      if (text && text.data.trim() === 'On') {
+        const range = document.createRange(); range.selectNodeContents(text);
+        out.on.push([name, new Set([...range.getClientRects()].filter(x => x.width > 0.5).map(x => Math.round(x.top))).size]);
+      }
+      if (svg) out.arrows.push([name, Math.round(svg.getBoundingClientRect().width)]);
+    }
+    return out;
+  });
+  for (const [width, touch] of [[1280, false], [360, true]]) {
+    const tab = await open(app, { viewport: { width, height: 800 }, ...(touch ? { context: { hasTouch: true, isMobile: true } } : {}) }), p = tab.page;
+    try {
+      await tab.sl(() => { const sl = window.__sl, S = sl.S; S.planMode = true; S.compare = { ...(S.compare || {}), on: true }; S.mask = { ...(S.mask || {}), on: true }; sl.saveSettings(); sl.renderAll(); });
+      await p.click('#attach'); await p.waitForSelector('.menu');
+      const got = await seen(p);
+      assert.deepEqual(got.on.map(x => x[0]).sort(), ['Compare models', 'Privacy mask', 'Work plan'], `at ${width} px the lines with On: ${JSON.stringify(got.on)}`);
+      assert.deepEqual(got.on.filter(x => x[1] !== 1), [], `at ${width} px these On stand on more than one line`);
+      assert.ok(got.arrows.length >= 4, `at ${width} px the arrows: ${JSON.stringify(got.arrows)}`);
+      assert.deepEqual(got.arrows.filter(x => x[1] !== 14), [], `at ${width} px these arrows are not 14 px wide`);
+      await p.keyboard.press('Escape');
+      assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+    } finally {
+      await tab.sl(() => { const sl = window.__sl, S = sl.S; S.planMode = false; S.compare = { ...(S.compare || {}), on: false }; S.mask = { ...(S.mask || {}), on: false }; sl.saveSettings(); }).catch(() => {});
+      await tab.close();
+    }
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
