@@ -1044,3 +1044,41 @@ test('on a touch phone every segment button of Appearance is at least 40x40', as
   assert.deepEqual(desk.filter(b => b.h !== 28 || (b.icon && b.w !== 32)), [], 'with a mouse the choices keep their sizes');
   await page.evaluate(() => document.getElementById('settings').close());
 });
+
+// Forced colours (Windows High Contrast; IMPROVE3 note 17, gui-3 of the review of a8a7e0b): the system draws every fill
+// in its own colours, so the fill that marks the chosen line of the / list and the open chat in the sidebar was lost,
+// and a listening microphone looked like one that does not listen. The chosen line and the open chat get an outline of
+// the system's Highlight colour, and the listening microphone a Highlight fill. In a page of its own, with a speech
+// recognition that stands in for the browser's.
+test('in forced colours the chosen line of the / list, the open chat and a listening microphone can be told apart', async () => {
+  const fc = await open(app, { viewport: COMPUTER }), p = fc.page;
+  await fc.ctx.addInitScript(() => { window.SpeechRecognition = class { start() {} stop() { setTimeout(() => this.onend && this.onend(), 0); } abort() { this.stop(); } }; });
+  try {
+    await fc.reload();
+    await fc.say('say: The first chat.'); await fc.reply(/first chat/);
+    await p.click('#newChat'); await fc.say('say: The second chat.'); await fc.reply(/second chat/);
+    await p.emulateMedia({ forcedColors: 'active' });
+    const style = sel => p.evaluate(s => { const e = document.querySelector(s); if (!e) return null; const c = getComputedStyle(e); return { outline: c.outlineStyle, bg: c.backgroundColor, color: c.color }; }, sel);
+    // The alpha of a colour as getComputedStyle gives it: forced colours keep the alpha of a fill of the page, so the
+    // listening microphone's fill of 12% was Canvas at 12%, which cannot be seen (the Highlight of the browser that
+    // stands in for the system's has an alpha of its own, 0.8).
+    const alpha = c => { const m = /rgba?\(([^)]*)\)/.exec(c); const v = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []; return v.length > 3 ? +v[3] : 1; };
+    const got = {};
+    await p.fill('#input', '/'); await p.waitForSelector('#slash:not([hidden]) [role=option]'); await p.keyboard.press('ArrowDown');
+    got.slash = (await style('#slash [aria-selected=true]')).outline;
+    got.slashOther = (await style('#slash [role=option]:not([aria-selected=true])')).outline;
+    await p.fill('#input', ''); await p.keyboard.press('Escape');
+    got.chat = (await style('#chatList .chat-item.is-active')).outline;
+    got.chatOther = (await style('#chatList .chat-item:not(.is-active)')).outline;
+    const still = await style('#mic[aria-pressed=false]');
+    await p.click('#mic'); await p.waitForSelector('#mic[aria-pressed=true]');
+    await p.waitForFunction(() => document.getElementById('mic').getAnimations().length === 0);    // the fill is drawn over 0.15 s
+    const on = await style('#mic[aria-pressed=true]');
+    got.mic = { filled: alpha(on.bg) >= 0.5 && on.bg !== still.bg, readable: on.color !== on.bg };
+    await p.click('#mic'); await p.waitForSelector('#mic[aria-pressed=false]');
+    // The chosen line of the / list and the open chat have an outline, the others none; the listening microphone has a
+    // fill of its own that can be seen, with its icon in another colour.
+    assert.deepEqual(got, { slash: 'solid', slashOther: 'none', chat: 'solid', chatOther: 'none', mic: { filled: true, readable: true } }, JSON.stringify({ still, on }));
+    assert.deepEqual(fc.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await fc.close(); }
+});

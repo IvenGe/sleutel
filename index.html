@@ -1905,6 +1905,13 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    Under the head of a dialog that reaches up there it stands lower still (ui/toast.js topFor sets --toast-top then). */
 .toast.is-act{top:var(--toast-top,calc(env(safe-area-inset-top) + 58px));bottom:auto;transform:translate(-50%,-12px)}
 .toast.is-on.is-act{transform:translate(-50%,0)}
+/* Forced colours (the high contrast of Windows) draw every fill in the system's own colours: the chosen line of the /
+   list and the open chat in the sidebar, marked by a fill, get an outline of the Highlight colour inside their edge, and
+   a microphone that listens (its fill of the danger colour) is filled with Highlight. */
+@media (forced-colors:active){
+  .slash button.is-sel,.chat-item.is-active{outline:2px solid Highlight;outline-offset:-2px}
+  #mic.is-on{forced-color-adjust:none;background:Highlight;color:HighlightText}
+}
 </style>
 </head>
 <body>
