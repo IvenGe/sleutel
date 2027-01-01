@@ -92,6 +92,29 @@ object Texts {
     const val CHANGED_BY_OTHER = "The Sleutel client's terms were changed by another program, so everything is off and Sleutel is paused. Set the terms again if that was you."
     const val UNPAIRED = "This phone was unpaired from Sleutel. Pair it again to use it."
 
+    // The app's own screens where the design gives the desktop's words: the same said of the phone (clients/README.md lists them).
+    const val PAIR_TITLE = "Pair this phone with your Sleutel"
+    val PAIR_LABELS = listOf("Address of your Sleutel", "Pairing code", "Name of this phone")
+    const val PAIR_HINT = "In Sleutel: Settings › Computer › Paired devices › Pair a device…"
+    const val PAIR_LINK = "Or paste the pairing link as the address."
+    const val NOT_PAIRED = "This phone is not paired with a Sleutel."
+    const val HTTPS_ONLY = "Android lets this app reach Sleutel only over https. Use the https address of your Sleutel."
+    fun unpairQuestion(host: String) = "Unpair this phone from ${Show.oneLine(host)}?"
+    val UNPAIR_BUTTONS = listOf("Unpair", "Cancel")
+    const val CLEAR_LOG = "Clear the log"
+    const val CLEAR_LOG_QUESTION = "Clear the log of what Sleutel did on this phone?"
+    val CLEAR_LOG_BUTTONS = listOf("Clear", "Cancel")
+    const val LEAVE_TYPED_OUT = "Leave typed text out of this log"
+    const val LOG_EMPTY = "Nothing yet."
+    const val SET_UP = "Set up"
+    const val DONE = "Done"
+    const val NOT_SET_UP = "Not set up"
+    const val CHANNEL_CONNECTION = "Connection to Sleutel"
+    const val CHANNEL_NOTICES = "What Sleutel did"
+    fun untilLine(whenText: String) = "Allow without asking until $whenText"
+    fun version(v: String) = "Version $v"
+    fun pairedWith(host: String, name: String) = "Paired with ${Show.oneLine(host)} as “${Show.oneLine(name)}”."
+
     // Why a step was not done, in the log and in the step's words (the page says the model's own text).
     private val stepWords = mapOf(
         "changed" to "another app was there than the question named",
@@ -116,7 +139,10 @@ object Texts {
             INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
             FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, BATTERY, ADVANCED_PROTECTION, waiting("482913"),
             paired("h"), PAIR_CANCELLED, NOT_REACHED, NOT_SLEUTEL, ACCESS, CHALLENGE, RESTARTED, CHANGED_BY_OTHER, UNPAIRED, questionTime(60), chatTime(15),
-            pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN) +
+            pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN,
+            TermsChange.BUSY, TermsChange.WIDEN_IN_APP, Agent.NOT_CHANGED, PAIR_TITLE, PAIR_HINT, PAIR_LINK, NOT_PAIRED, HTTPS_ONLY, unpairQuestion("h"), CLEAR_LOG,
+            CLEAR_LOG_QUESTION, LEAVE_TYPED_OUT, LOG_EMPTY, SET_UP, DONE, NOT_SET_UP, CHANNEL_CONNECTION, CHANNEL_NOTICES, untilLine("Fri 18:00"), version("0.1.0"),
+            pairedWith("h", "Phone")) + PAIR_LABELS + UNPAIR_BUTTONS + CLEAR_LOG_BUTTONS +
         NOTIFICATION_ACTIONS + RESUME_BUTTONS + SCREENS + FIRST_RUN + FIRST_RUN_BUTTONS + PAIR_BUTTONS + stepWords.values +
         Kind.all.map(::kindName) + Scope.entries.map(::scopeName)
 }

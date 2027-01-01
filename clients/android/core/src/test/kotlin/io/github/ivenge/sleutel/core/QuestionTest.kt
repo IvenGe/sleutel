@@ -84,4 +84,21 @@ class QuestionTest {
         assertEquals("no answer is a No", Answer.TIMEOUT, QuestionGate(shownAt = 0).timedOut())
         assertFalse(Answer.TIMEOUT.allows()); assertTrue(Answer.CHAT.allows())
     }
+
+    @Test fun theAppsConfirmationsTakeARealTouchOnTheirButtonByTheSameRule() {
+        // Pair, Resume, a widening of the terms, Unpair and clearing the log have two buttons: the one that says yes and
+        // the one that says no. The gate says which was pressed, by the rule of the question screen.
+        val g = QuestionGate(shownAt = 0)
+        val finger = QuestionGate.Touch(down = true, atMs = 1_200, toolType = QuestionGate.TOOL_FINGER, flags = 0, button = 0)
+        g.pressed(finger); assertEquals(0, g.pressed(finger.copy(down = false, atMs = 1_300)))
+        g.pressed(finger.copy(button = 1)); assertEquals(1, g.pressed(finger.copy(down = false, atMs = 1_400, button = 1)))
+        val injected = QuestionGate(shownAt = 0)
+        injected.pressed(finger.copy(flags = QuestionGate.FLAG_FROM_ACCESSIBILITY))
+        assertEquals(null, injected.pressed(finger.copy(down = false, atMs = 1_300, flags = QuestionGate.FLAG_FROM_ACCESSIBILITY)))
+        val early = QuestionGate(shownAt = 1_000)
+        early.pressed(finger); assertEquals(null, early.pressed(finger.copy(down = false, atMs = 1_300)))
+        val locked = QuestionGate(shownAt = 0)
+        locked.hidden(1_000)
+        locked.pressed(finger); assertEquals("nothing while the phone is locked or the screen is away", null, locked.pressed(finger.copy(down = false, atMs = 1_300)))
+    }
 }

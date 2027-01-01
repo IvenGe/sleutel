@@ -140,13 +140,19 @@ class QuestionGate(shownAt: Long) {
     @Synchronized fun hidden(@Suppress("UNUSED_PARAMETER") atMs: Long) { visible = false; pressed = null }
     @Synchronized fun shown(atMs: Long) { visible = true; since = atMs; pressed = null }
 
-    @Synchronized fun touch(t: Touch): Answer? {
+    @Synchronized fun touch(t: Touch): Answer? = pressed(t)?.let(Questions::answerOf)
+
+    /**
+     * The button a touch pressed, by the rule above, or null: the app's confirmations (Pair, Resume, a widening of the
+     * terms, Unpair, clearing the log) take their two buttons by it, as the question screen its three.
+     */
+    @Synchronized fun pressed(t: Touch): Int? {
         val real = visible && t.flags and (FLAG_OBSCURED or FLAG_PARTLY_OBSCURED or FLAG_FROM_ACCESSIBILITY) == 0 && t.toolType in REAL_TOOLS
         if (!real) { pressed = null; return null }
         if (t.down) { pressed = if (t.atMs - since >= QUIET_MS) t.button else null; return null }
         val p = pressed
         pressed = null
-        return if (p != null && p == t.button) Questions.answerOf(p) else null
+        return if (p != null && p == t.button) p else null
     }
 
     fun timedOut() = Answer.TIMEOUT
