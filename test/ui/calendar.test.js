@@ -7,6 +7,7 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/calendar.test.js
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
 const { stack, open, done, sleep } = require('./lib');
 
 let app, ui, page;
@@ -42,6 +43,43 @@ test('Usage & costs draws each of the last 30 calendar days once, across the nig
       await closeAll();
     }
   } finally { await ui.sl(had => { window.__sl.S.spend = had; }, had); }
+});
+
+/* ================= the names of the files ================= */
+
+// At 00:30 on New Year's Day in Brussels it is still 31 December in UTC. The files the page gives are named after the
+// day of the device, as the passwords export (features/vault-formats.js exportName) and the README of the backup name it.
+// Seen failing before the cure: sleutel-chats-2026-12-31.json and sleutel-backup-2026-12-31.zip, with a README that
+// says 'made on 1 January 2027'.
+test('just after midnight on New Year\'s Day, the files are named after the new day, as their contents say', async () => {
+  await page.clock.setFixedTime(new Date('2027-01-01T00:30:00+01:00'));
+  assert.equal(await ui.sl(async () => (await import('/app/features/vault-formats.js')).exportName('csv')), 'sleutel-passwords-2027-01-01.csv');
+  // Export chats.
+  const [chats] = await Promise.all([page.waitForEvent('download'), ui.sl(async () => (await import('/app/ui/backup.js')).exportChats())]);
+  assert.equal(chats.suggestedFilename(), 'sleutel-chats-2027-01-01.json');
+  // Download everything, and the day its README names.
+  await ui.sl(() => window.__sl.openSettingsTab('data'));
+  await page.click('#backupBtn'); await page.waitForSelector('#editor[open]');
+  const got = page.waitForEvent('download', { timeout: 180000 });
+  await page.click('#edSave');
+  const zip = await got;
+  assert.equal(zip.suggestedFilename(), 'sleutel-backup-2027-01-01.zip');
+  const readme = await page.evaluate(async b64 => (await window.JSZip.loadAsync(b64, { base64: true })).file('README.txt').async('string'), fs.readFileSync(await zip.path()).toString('base64'));
+  assert.ok(readme.includes('A backup of Sleutel, made on 1 January 2027.'), readme);
+  await closeAll();
+  // What this browser kept of another address, downloaded from the question about it (ui/syncstate.js).
+  const other = 'other@example.test';
+  await ui.sl(other => {
+    const at = Date.now();
+    localStorage.setItem(`sleutel.u.${other}.chats.v1`, JSON.stringify([{ id: 'kept-of-other-1', title: 'Kept of another address', pinned: false, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'not on the server' }] }] }]));
+  }, other);
+  await ui.sl(async other => (await import('/app/core/events.js')).emit('accounts-kept', [{ acct: other, n: 1, readable: true }]), other);
+  await page.waitForFunction(() => document.getElementById('confirm').open && document.getElementById('cfTitle').textContent === 'Changes of another account');
+  const [kept] = await Promise.all([page.waitForEvent('download'), page.click('#cfAlt')]);
+  assert.equal(kept.suggestedFilename(), 'sleutel-chats-other-example.test-2027-01-01.json');
+  await page.waitForFunction(() => document.getElementById('confirm').open);
+  await page.click('#cfNo');
+  await ui.sl(other => localStorage.removeItem(`sleutel.u.${other}.chats.v1`), other);
 });
 
 // The failures the tests made themselves are the only messages allowed: none.

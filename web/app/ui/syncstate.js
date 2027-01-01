@@ -2,7 +2,7 @@
 // numbers under it; and what sync asks the person or tells them: the deletes of an older page, a chat that stayed or
 // came back, an older page used lately, what another account left unsent in this browser, and a sign-in that could not
 // finish.
-import { $, el } from '../core/dom.js';
+import { $, el, localDay } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { emit, on } from '../core/events.js';
 import { saveChats } from '../core/save.js';
@@ -145,7 +145,7 @@ function downloadKept(acct) {
   const copy = keptCopy(acct);
   if (!copy) return;
   const out = copy.chats.filter(c => !c.private).map(c => chatForFile(withoutUploads(c)));
-  const day = new Date().toISOString().slice(0, 10), who = acct ? acct.replace(/[^A-Za-z0-9._-]+/g, '-') : 'this-browser';
+  const day = localDay(), who = acct ? acct.replace(/[^A-Za-z0-9._-]+/g, '-') : 'this-browser';
   const file = { app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: copy.projects, chats: out };
   saveFile(`sleutel-chats-${who}-${day}.json`, JSON.stringify(file, null, 2), 'application/json');
 }

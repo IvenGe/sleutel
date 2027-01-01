@@ -1,5 +1,6 @@
 // Export and import of all chats as one file.
 import { app } from '../core/app.js';
+import { localDay } from '../core/dom.js';
 import { projectById } from '../core/chats.js';
 import { saveChats, saveProjects } from '../core/save.js';
 import { storedBlocks, withoutUploads } from '../core/stored-rules.js';
@@ -19,7 +20,7 @@ export async function exportChats() {
   const chats = app.chats.filter(c => !c.private).map(c => withoutUploads(c)), stored = chats.some(c => storedBlocks(c).length);
   if (stored) toast('Fetching the attached files from the Sleutel server…');
   const { chats: back, lost } = stored ? await withFilesBack(chats) : { chats, lost: [] }, out = back.map(c => chatForFile(c));
-  saveFile(`sleutel-chats-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: app.projects, chats: out }, null, 2), 'application/json');
+  saveFile(`sleutel-chats-${localDay()}.json`, JSON.stringify({ app: 'sleutel', version: 2, exportedAt: new Date().toISOString(), projects: app.projects, chats: out }, null, 2), 'application/json');
   toast(lost.length ? `Chats exported. ${names(lost)} could not be fetched from the Sleutel server, so the export holds ${lost.length === 1 ? 'it' : 'them'} only as a reference.`
     : 'Chats exported');
 }
