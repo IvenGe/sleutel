@@ -1,7 +1,8 @@
 //go:build linux
 
 // What the Linux client finds on its desktop (DESIGN device-control §6.2): the client's own windows on an X server, the
-// screen and the mouse and keyboard on an X11 session, notifications and the tray over D-Bus, the browser by xdg-open.
+// screen and the mouse and keyboard on an X11 session, the screen through the portal on a Wayland desktop
+// (wayland_linux.go), notifications and the tray over D-Bus, the browser by xdg-open.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"sleutel/client/internal/input"
+	"sleutel/client/internal/portal"
 	"sleutel/client/internal/screen"
 	"sleutel/client/internal/store"
 	"sleutel/client/internal/ui"
@@ -23,7 +25,8 @@ import (
 // says why); notifications and the tray over the session bus.
 func realDesk(interactive bool) *desk {
 	d := &desk{open: browser, close: func() {}, windows: "none"}
-	switch disp, err := x11.Open(); {
+	disp, err := x11.Open()
+	switch {
 	case err == nil:
 		d.asker, d.windows, d.x11 = disp, "own", true
 		d.onShown = func(fn func(any)) { disp.OnShown = func(s x11.Shown) { fn(s) } }
@@ -56,6 +59,47 @@ func realDesk(interactive bool) *desk {
 		d.asker, d.windows = fallback.NewTerminal(os.Stdin, os.Stdout), "terminal"
 	default:
 		d.asker = ui.None{}
+	}
+	// A Wayland desktop: the screen through its Screenshot portal on GNOME, KDE, Sway and Hyprland (step P9), the
+	// client's own windows (XWayland) taken away for the moment of each capture; commands only on any other.
+	if env := portal.EnvOf(os.Getenv); env.Wayland != "" {
+		var hide func() func()
+		if err == nil {
+			hide = disp.Hidden
+		}
+		w := openWayland(env, sessionDial, ownDesktopFile, hide)
+		d.notes, d.notesOf, d.noStopKey = w.notes, w.lines, true
+		if w.shooter != nil {
+			d.shooter, d.lock = w.shooter, w.lock
+			before := d.close
+			d.close = func() { w.close(); before() }
+		}
+		// The mouse and keyboard through the desktop's RemoteDesktop portal (GNOME, KDE); the desktop's end of a
+		// session, the person's stop in its sharing mark, is the only take-over it tells of.
+		if w.hands != nil {
+			d.hands, d.takeover = w.hands, w.hands
+			// The desktop types only what the layout the person is in has, and counts its screens: its XWayland server
+			// says both. Without one, only plain letters, digits and signs are typed, and the screens are not counted.
+			if err == nil {
+				w.hands.Desk = input.ReadXDesk
+				w.hands.Screens = func() (int, error) { x, err := input.ReadXDesk(); return x.Screens, err }
+			}
+		}
+		d.noInput = w.noInput
+		// The stop key as a shortcut the desktop binds (its GlobalShortcuts portal); where it does not, the X key grab
+		// as before, which reaches the client only while one of its own windows has the keyboard.
+		if w.bindStop != nil {
+			grab := d.stopKey
+			d.stopKey = func(stop func()) error {
+				if w.bindStop(stop) || grab == nil {
+					return nil
+				}
+				return grab(stop)
+			}
+			// The key the desktop bound, as it names it now: its dialog, its settings or a restart of its portal can
+			// change it or take it away.
+			d.stopKeyNow = func() (string, bool) { t := w.stopKey(); return t, t != "" }
+		}
 	}
 	d.notify = stderrNotes{}
 	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") != "" || os.Getenv("XDG_RUNTIME_DIR") != "" {

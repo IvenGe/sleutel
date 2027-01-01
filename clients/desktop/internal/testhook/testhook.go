@@ -43,6 +43,9 @@ type Hook struct {
 
 func (h *Hook) path(name string) string { return filepath.Join(h.Dir, name) }
 
+// Showing says whether a window of the client's own is open: the real windows' answer, as the hook opens none itself.
+func (h *Hook) Showing() bool { return h.Real != nil && ui.Showing(h.Real) }
+
 func (h *Hook) appendLine(name string, v any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

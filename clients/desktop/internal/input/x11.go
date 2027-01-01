@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/randr"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 
@@ -111,6 +112,38 @@ func (x *X11) group() int {
 func (x *X11) Close() {
 	x.Release()
 	x.c.Close()
+}
+
+// ReadXDesk asks the X server of DISPLAY, on a connection of its own for the moment, what a Wayland desktop's XWayland
+// says of it: its screens (RandR's monitors), the keyboard map with the layout the person is in (the XKB group), and
+// whether Caps Lock is on. XWayland mirrors the desktop's keymap; the Wayland mouse and keyboard read it at each
+// session and each type step (TypeSyms, PlaceOn).
+func ReadXDesk() (XDesk, error) {
+	if os.Getenv("DISPLAY") == "" {
+		return XDesk{}, errors.New("no X display")
+	}
+	c, err := xgb.NewConn()
+	if err != nil {
+		return XDesk{}, err
+	}
+	defer c.Close()
+	setup := xproto.Setup(c)
+	root := setup.DefaultScreen(c).Root
+	x := &X11{c: c, xkb: useXKB(c), root: root, min: setup.MinKeycode, max: setup.MaxKeycode}
+	m, err := x.keymap()
+	if err != nil {
+		return XDesk{}, err
+	}
+	d := XDesk{Map: m, Caps: x.capsLock()}
+	// RANDR without xgb's shared tables (xconn.Extension): its replies are all this asks for.
+	if xconn.Extension(c, "RANDR") {
+		if _, err := randr.QueryVersion(c, 1, 5).Reply(); err == nil {
+			if r, err := randr.GetMonitors(c, root, true).Reply(); err == nil {
+				d.Screens = len(r.Monitors)
+			}
+		}
+	}
+	return d, nil
 }
 
 // sync waits until the server has done every request so far.

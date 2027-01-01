@@ -62,7 +62,13 @@ var (
 	errServerLost = errors.New("server-lost")
 	errTakeover   = errors.New("takeover") // the person at this computer used the mouse or keyboard, or the stop key
 	errPausedHere = &hereStop{reason: "paused"}
+	// errLocked: the screen locked while the batch acted (§1.7): the step it was at is refused as locked, and nothing
+	// more is typed into the lock screen.
+	errLocked = errors.New("locked")
 )
+
+// lockEvery is how often the watch of a batch reads whether the screen locked while Sleutel acts.
+const lockEvery = 200 * time.Millisecond
 
 // hereStop is a stop that the terms on this computer made: Sleutel paused here, or See the screen or Use the mouse and
 // keyboard turned Off (kinds). The batch's result says so (reason paused or off), so that the page and the model learn
@@ -240,6 +246,22 @@ func (s *step) check() (reason, words string) {
 
 // stepsOf reads the steps of a batch job; a batch with a step the device does not take is refused whole, before
 // anything is asked or done.
+// needsHands says whether a batch holds a step that needs the mouse and keyboard (the pointer's place too): a client
+// that sees the screen without using them (a Sway or Hyprland desktop, §2.7) takes a batch of screenshots, zooms and
+// waits only.
+func needsHands(raw []json.RawMessage) bool {
+	for _, r := range raw {
+		var s struct {
+			Do string `json:"do"`
+		}
+		json.Unmarshal(r, &s)
+		if s.Do != "screenshot" && s.Do != "zoom" && s.Do != "wait" {
+			return true
+		}
+	}
+	return false
+}
+
 func stepsOf(raw []json.RawMessage) ([]step, string, string) {
 	if len(raw) == 0 || len(raw) > maxSteps {
 		return nil, "bad-job", fmt.Sprintf("A batch holds 1 to %d actions.", maxSteps)
@@ -269,6 +291,9 @@ type facts struct {
 	secure   bool
 	at, to   image.Point
 	lock     screen.LockState // the lock of the screen now, for a step of the screen or of the mouse and keyboard
+	// blind: the desktop tells no app which window is at the point or has the keyboard (Wayland): the step met no
+	// window it can name, and is decided as typed into a terminal (blindFacts).
+	blind bool
 }
 
 // into is the window the keys of a step were decided for: the one that had the keyboard (0 for none).
@@ -367,6 +392,9 @@ func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint3
 		f.secure = d.Secure()
 	}
 	ws, err := a.Screen.Src.Windows()
+	if errors.Is(err, screen.ErrNoWindowList) {
+		return a.blindFacts(s, shot, p, f)
+	}
 	if err != nil {
 		return f, errors.New("the client cannot read where the windows are, so it cannot tell where this would go")
 	}
@@ -426,6 +454,49 @@ func (a *Agent) factsWith(s step, shot fit.Shot, p screen.Private, clicked uint3
 		}
 		w, _ := screen.At(ws, at)
 		meet(&f, w, ws, dark, p)
+	}
+	return f, nil
+}
+
+// blindApp is what a step meets on a desktop that names no window to apps: decided as a terminal, said as none.
+const blindApp = "an app your desktop does not name"
+
+// blindFacts are what a step meets on a desktop that tells no app which window is at a point or has the keyboard
+// (Wayland, §2.8, §5.4): only its points. Any window could be there, a terminal or a Run dialog too, so the step is
+// decided as typed into a terminal as well: Run commands decides it too (§2.2), and no grant of the mouse and keyboard
+// covers it alone. While any app is blanked, nothing is sent, as no screenshot is taken: one of its windows could be
+// there. While a window of the client's own is open, nothing is sent (§2.8, its rule 1 on Wayland).
+func (a *Agent) blindFacts(s step, shot fit.Shot, p screen.Private, f facts) (facts, error) {
+	f.blind, f.terminal = true, blindApp
+	for _, b := range p.Blanked {
+		if strings.TrimSpace(b) != "" {
+			f.blanked = strings.TrimSpace(b)
+			break
+		}
+	}
+	if ui.Showing(a.Asker) {
+		f.own = true
+	}
+	if !s.pointer() {
+		return f, nil
+	}
+	pts := [][]int{s.Coordinate}
+	if s.Do == "left_click_drag" {
+		pts = [][]int{s.Start, s.Coordinate}
+	}
+	for i, c := range pts {
+		if c == nil { // where the pointer is: the desktop's, not a window the client could name
+			continue
+		}
+		at, ok := shot.Point(c[0], c[1])
+		if !ok {
+			return f, fmt.Errorf("%d, %d is outside the last screenshot (%d×%d).", c[0], c[1], shot.W, shot.H)
+		}
+		if i == 0 {
+			f.at = at
+		} else {
+			f.to = at
+		}
 	}
 	return f, nil
 }
@@ -617,6 +688,10 @@ func BatchQuestionFor(j proto.Job, steps []step, asked []int, f map[int]facts, s
 	if len(asked) > 1 {
 		allow = fmt.Sprintf("Allow these %d", len(asked))
 	}
+	blind := false
+	for _, i := range asked {
+		blind = blind || f[i].blind
+	}
 	q := ui.Question{
 		Title:   "Sleutel asks to use the mouse and keyboard",
 		Lines:   []string{fmt.Sprintf("For the chat “%s”:", OneLine(j.Chat.Title))},
@@ -638,7 +713,10 @@ func BatchQuestionFor(j proto.Job, steps []step, asked []int, f map[int]facts, s
 	if line := taintLine(j); line != "" {
 		q.Notes = append(q.Notes, line)
 	}
-	if acts {
+	switch {
+	case acts && blind: // the desktop names no app: Sleutel cannot tell another one is there by then
+		q.Notes = append(q.Notes, BlindNote)
+	case acts:
 		q.Notes = append(q.Notes, "Sleutel stops if another app is there by then.")
 	}
 	return q
@@ -705,7 +783,11 @@ type stepper interface {
 
 // batch does a batch job.
 func (a *Agent) batch(ctx context.Context, j proto.Job) {
-	if a.Input == nil || a.Screen == nil {
+	if a.Screen == nil || (a.Input == nil && needsHands(j.Act.Steps)) {
+		if a.Screen != nil && a.NoInput != "" { // a desktop that gives no app the mouse and keyboard with consent
+			a.refuseWords(ctx, j, "no-input", a.NoInput)
+			return
+		}
 		a.refuse(ctx, j, "no-input")
 		return
 	}
@@ -742,10 +824,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	at := 0 // the step the batch is at, for the server
 	var atMu sync.Mutex
 	server := or(a.ServerLimit, ServerLimit)
-	go a.watch(bctx, j, clk, cancel, server, func() int { atMu.Lock(); defer atMu.Unlock(); return at })
+	var stepActs atomic.Bool // a step of the screen or of the mouse and keyboard is being done now
+	go a.watch(bctx, j, clk, cancel, server, func() int { atMu.Lock(); defer atMu.Unlock(); return at }, stepActs.Load)
 
 	var (
 		out      []proto.Step
+		opened   bool // the desktop's session of the mouse and keyboard was begun (sessioned)
 		ended    bool
 		asked    bool
 		answer   terms.Answer
@@ -773,6 +857,8 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 		switch {
 		case err == errBatchTime || err == errServerLost || err == errTakeover:
 			st.Reason = err.Error()
+		case err == errLocked: // as a step decided on a locked screen is
+			st.Status, st.Reason = "refused", "locked"
 		case errors.As(err, &here):
 			st.Reason = here.stepReason(kind)
 		}
@@ -792,13 +878,15 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			deaf = true
 			return false
 		}
+		// A watch of the desktop's session hears its end, never a press: no press that answered the question is in it.
+		_, sessionEnds := a.Takeover.(sessioned)
 		go func() {
 			for {
 				select {
 				case <-bctx.Done():
 					return
 				case <-person:
-					if time.Now().UnixNano() < heldTill.Load() {
+					if !sessionEnds && time.Now().UnixNano() < heldTill.Load() {
 						continue
 					}
 					a.tookOver()
@@ -942,6 +1030,23 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			end(proto.Step{Status: "refused", Reason: "no-input", Words: TakeoverUnheardWords})
 			continue
 		}
+		// A desktop that opens the mouse and keyboard for a session (Wayland's RemoteDesktop) opens them now, after the
+		// terms and the client's own question, and shows its own dialog where the person made no choice yet; its time
+		// is not the batch's, as a question's is not. Its no is the person's answer: the batch asks it nothing more.
+		if hs, ok := a.Input.(sessioned); ok && s.kind() == terms.Input && !opened {
+			opened = true
+			clk.hold(a.now())
+			err := hs.Begin(bctx)
+			clk.go_(a.now())
+			if err != nil {
+				end(openedStep(err, why(), func(err error) proto.Step { return stopStep(err, s.kind()) }))
+				continue
+			}
+			// The desktop's dialog can stay open a while: a screen that locked meanwhile is refused now.
+			if a.lockState() == screen.Locked {
+				cancel(errLocked)
+			}
+		}
 		if !framed {
 			framed = true
 			a.frameOn()
@@ -962,7 +1067,12 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 			end(stopStep(err, s.kind()))
 			break
 		}
+		stepActs.Store(s.kind() != "")
 		st := a.doStep(bctx, j, s, f, &shot, a.privateNow(), &pictures)
+		stepActs.Store(false)
+		if st.Status == "stopped" && st.Reason == errTakeover.Error() { // the desktop ended its session: the person's stop
+			cancel(errTakeover)
+		}
 		if err := why(); err != nil && st.Status != "done" {
 			st = stopStep(err, s.kind())
 		}
@@ -974,7 +1084,14 @@ func (a *Agent) batch(ctx context.Context, j proto.Job) {
 	if stopWatch != nil {
 		stopWatch()
 	}
-	a.Input.Release()
+	if a.Input != nil {
+		a.Input.Release()
+	}
+	// The desktop's session ends with the batch, whatever ended it, so that its sharing mark shows only while
+	// Sleutel acts.
+	if hs, ok := a.Input.(sessioned); ok {
+		hs.End()
+	}
 	if framed {
 		a.frameLater()
 	}
@@ -998,18 +1115,46 @@ func kindsOf(steps []step, idx []int) []string {
 	return out
 }
 
-// refusedStep is a step the terms refused: the app it met, and why when the lock could not be told.
+// refusedStep is a step the terms refused: the app it met, and why when the lock could not be told or the desktop names
+// no app.
 func refusedStep(d terms.Decision, f facts) proto.Step {
 	st := proto.Step{Status: "refused", Reason: d.Reason, Text: refusedText(d.Reason, f)}
-	if d.Reason == "locked" && f.lock == screen.LockUnknown {
+	switch {
+	case d.Reason == "locked" && f.lock == screen.LockUnknown:
 		st.Words = UnknownLockWords
+	case f.blind && d.Reason == "terminal":
+		st.Words = BlindTerminalWords
+	case f.blind && d.Reason == "blanked":
+		st.Words = BlindBlankedWords
 	}
 	return st
 }
 
+// A sessioned device opens the mouse and keyboard only for a session the desktop shows while it lasts (Wayland's
+// RemoteDesktop, input.Wayland): begun at a batch's first step of the mouse and keyboard and ended with the batch.
+type sessioned interface {
+	Begin(ctx context.Context) error
+	End()
+}
+
+// openedStep is the step whose session did not begin: the desktop's no in its words, a stop of the batch, or its error.
+func openedStep(err, stoppedBy error, stop func(error) proto.Step) proto.Step {
+	var refused *input.Refused
+	switch {
+	case errors.As(err, &refused):
+		return proto.Step{Status: "refused", Reason: "refused-by-os", Words: refused.Words}
+	case stoppedBy != nil:
+		return stop(stoppedBy)
+	}
+	return proto.Step{Status: "failed", Words: err.Error()}
+}
+
 // refusedText is what a refused step says back: the app it met (the blanked app, the terminal, the app there now), never
-// the client's own windows.
+// the client's own windows, and none where the desktop names no app.
 func refusedText(reason string, f facts) string {
+	if f.blind {
+		return ""
+	}
 	switch reason {
 	case "blanked":
 		return f.blanked
@@ -1024,15 +1169,17 @@ func refusedText(reason string, f facts) string {
 }
 
 // watch keeps a batch within its limits while it runs: it tells the server how far it is (or that the device asks, while
-// the question is open), hears a Stop of the page in the answer, and stops the batch past its time or when the server
-// has not been reached for too long. The server is told on a goroutine of its own, one request at a time and each for
+// the question is open), hears a Stop of the page in the answer, and stops the batch past its time, when the server
+// has not been reached for too long, or when the screen locks in the middle of a step (acts: a step of the screen or of
+// the mouse and keyboard is being done). The server is told on a goroutine of its own, one request at a time and each for
 // as long as the batch may go without it: a request that hangs (the network went away) must not keep the limits from
 // being checked.
-func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel context.CancelCauseFunc, server time.Duration, at func() int) {
+func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel context.CancelCauseFunc, server time.Duration, at func() int, acts func() bool) {
 	every := or(a.StateEvery, StateEvery)
 	tick := time.NewTicker(min(every, 50*time.Millisecond))
 	defer tick.Stop()
 	next := a.now().Add(every)
+	nextLock := time.Now().Add(lockEvery)
 	var telling atomic.Bool
 	tell := func() {
 		defer telling.Store(false)
@@ -1078,6 +1225,16 @@ func (a *Agent) watch(ctx context.Context, j proto.Job, clk *clock, cancel conte
 			cancel(err)
 			return
 		}
+		// A screen that locks while a step of the screen or of the mouse and keyboard is being done ends the batch at
+		// once (§1.7), also in the middle of a step that types: its keys would go to the lock screen. Between such
+		// steps (a wait, the client's own question) each next step is decided with the lock as it is then.
+		if now := time.Now(); !now.Before(nextLock) && acts() {
+			nextLock = now.Add(lockEvery)
+			if a.lockState() == screen.Locked {
+				cancel(errLocked)
+				return
+			}
+		}
 	}
 }
 
@@ -1094,7 +1251,16 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 	failed := func(err error) proto.Step { return proto.Step{Status: "failed", Words: err.Error()} }
 	done := proto.Step{Status: "done"}
 	picture := func(r image.Rectangle) proto.Step {
-		img, err := a.Screen.Take(r, p)
+		img, err := a.Screen.TakeWithin(ctx, r, p)
+		if ctx.Err() != nil {
+			// Stopped while the desktop took it (its portal can take long): a picture it gave all the same is not
+			// sent, and the batch's loop says why it stopped.
+			return proto.Step{Status: "stopped"}
+		}
+		var refused *screen.Refused
+		if errors.As(err, &refused) { // the desktop's no ends the batch: it is asked nothing more in it (§2.7)
+			return proto.Step{Status: "refused", Reason: "refused-by-os", Words: refused.Words}
+		}
 		if err != nil {
 			return failed(err)
 		}
@@ -1163,6 +1329,18 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 		if err == nil {
 			err = a.Input.Click(c.button, c.times, s.mods)
 		}
+	}
+	if errors.Is(err, input.ErrEnded) {
+		// The desktop ended its session in the middle of the step: the person stopped the sharing it shows, which is
+		// their hand on the mouse and keyboard (§1.8).
+		a.tookOver()
+		return proto.Step{Status: "stopped", Reason: errTakeover.Error()}
+	}
+	if errors.Is(err, input.ErrOwnWindow) {
+		// A window of the client's own opened in the middle of the step (a confirmation, the pairing): nothing more is
+		// sent while it is open, and the batch ends as it would have had the window been open at the step's turn.
+		a.Input.Release()
+		return proto.Step{Status: "refused", Reason: "own"}
 	}
 	if errors.Is(err, input.ErrFocusMoved) {
 		// Another window took the keyboard in the middle of the step: no key went there (internal/input holds the

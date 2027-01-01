@@ -19,10 +19,11 @@ This folder holds:
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
 **commands** and, on an X11 session (Xfce, MATE, Cinnamon, an X11 KDE, any desktop that runs on an X server), **sees the
-screen and uses the mouse and keyboard**. A Wayland desktop (GNOME and KDE on Wayland, Sway, Hyprland) does not have
-that yet: XWayland there shows and takes only the windows of X programs, so the client runs commands only, and the
-Terms page says of the screen and of the mouse and keyboard that this version cannot do them yet; its own windows still
-ask through XWayland. The desktop's own portals come in a later version.
+screen and uses the mouse and keyboard**. On a Wayland desktop it **sees the screen through the desktop's own
+portal**: GNOME and KDE Plasma ask you in a dialog of their own the first time, and Sway and Hyprland take the
+screenshot through xdg-desktop-portal-wlr (see Wayland below). On GNOME and KDE Wayland it also **uses the mouse and
+keyboard** through the desktop's RemoteDesktop portal, after a dialog of the desktop's own, a session for each batch.
+Every other Wayland desktop runs commands only, as before. The client's own windows ask through XWayland there.
 
 ## What you see of the client
 
@@ -221,6 +222,183 @@ sign in** (on by default), `~/.config/autostart/sleutel-client.desktop`.
 
 If pairing fails, the client says why: the code expired or was used, the address cannot be reached or is not Sleutel,
 or Cloudflare stands in the way (see the main README: Paired devices, Cloudflare).
+
+## Wayland (GNOME, KDE, Sway, Hyprland and the other wlroots desktops)
+
+On a Wayland desktop no program sees the screen of another or types into it unless the desktop lets it, through its
+portal (xdg-desktop-portal), after a dialog of its own. The client uses only that portal, never a private way of the
+compositor, and never answers or hides the desktop's dialogs: they are your answer.
+
+| Desktop | Commands | See the screen | Mouse and keyboard |
+|---|---|---|---|
+| GNOME on Wayland | yes | through the Screenshot portal, after GNOME's dialog the first time | through the RemoteDesktop portal, after GNOME's dialog; each click and key decided as a command too |
+| KDE Plasma on Wayland | yes | through the Screenshot portal, after KDE's dialog the first time | through the RemoteDesktop portal, after KDE's dialog; each click and key decided as a command too |
+| Sway, river, Wayfire, labwc and other wlroots desktops (xdg-desktop-portal-wlr); Hyprland (xdg-desktop-portal-hyprland) | yes | through the Screenshot portal | no: `This desktop has no way for an app to use the mouse and keyboard with your consent, so this is not available here yet.` |
+| any other Wayland desktop, or one without a portal | yes | no | no |
+
+- **The app id first.** Before it asks the portal anything, the client writes its `.desktop` file,
+  `~/.local/share/applications/io.github.ivenge.sleutel.desktop` (the tarball's first start writes it; there is no
+  `.deb` yet), and registers its app id, `io.github.ivenge.sleutel`, with the portal's host app registry
+  (`org.freedesktop.host.portal.Registry`, xdg-desktop-portal 1.19 and later), on a connection of its own. Without an
+  app id the desktop keeps no choice of yours. With an older portal, which has no registry, the client starts itself in
+  a systemd user scope named `app-io.github.ivenge.sleutel-<n>.scope`, which such a portal reads the app id from; where
+  that fails, the Terms page says that your desktop may ask again each time. The `.desktop` file also names the
+  client's own windows (`StartupWMClass=sleutel-client`), so that GNOME and KDE show them as Sleutel client's.
+- **The first screenshot.** The client's own question comes first, as everywhere (`Sleutel asks to see your screen`).
+  Then GNOME or KDE asks in its own dialog whether Sleutel client may take screenshots; the Terms page says `On this
+  desktop, your system asks you itself the first time (a dialog of GNOME or KDE). Sleutel keeps that choice until you
+  take it back there.` The desktop answers with a picture file; the client reads it and removes it at once, so that no
+  picture of your screen stays on the disk (only a plain file of yours, written for that request, is read or removed).
+- **A no.** If you say no in the desktop's dialog, or close it, or said no there earlier, Sleutel is told `refused by
+  your desktop: it did not let Sleutel client take a screenshot (you said no in its dialog, now or earlier, or closed
+  it). To allow it, turn on screenshots for Sleutel client in your desktop's privacy settings.`, the screenshot or the
+  rest of the batch is not done, and the desktop is asked nothing more in that batch. A desktop that does not answer
+  within 60 seconds has its request closed, and its dialog with it. Stop in Sleutel, the stop key, Off or a pause on
+  this computer while the desktop still takes the picture closes that request too: no picture is sent.
+- **A portal that restarts.** When the desktop's portal ends and starts again (an update, a crash), whatever waited
+  for the old one ends at once (`your desktop's portal was restarted while Sleutel waited for it, ...`), and the
+  client registers its app id with the new portal before it asks it anything, and binds its stop key there again.
+- **Taking the choice back.** In your desktop's privacy settings (GNOME: Settings › Apps › Sleutel client; KDE Plasma:
+  System Settings › Application Permissions), or for every desktop at once in a terminal: `gdbus call --session --dest
+  org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method
+  org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot screenshot io.github.ivenge.sleutel`.
+- **No blanked apps.** A Wayland desktop tells no app where other windows are, so the client cannot paint chosen apps
+  black: the Terms page says `Your desktop does not tell apps where other windows are, so Sleutel cannot blank chosen
+  apps here. Use “Ask every time” for the screen instead.`, and while any app is on the blanked list (from an X11
+  session, say) no screenshot is taken there. The client's own windows (XWayland) are taken away for the moment of
+  each capture instead of painted black, and take no answer in their first second when they show again.
+- **No standing grant for the screen or the mouse and keyboard yet.** The client draws no frame over a Wayland
+  desktop, and the desktop shows no mark for a screenshot, so the screen and the mouse and keyboard are **Off** or **Ask
+  every time** there until the lasting notification and the small window come (next version). The lock of the session
+  is read from logind as on X11: a batch stops when the screen locks.
+- **The mouse and keyboard (GNOME, KDE).** Through the RemoteDesktop portal (version 2 and later; a KDE whose portal is
+  older gets `Your desktop's portal has no RemoteDesktop that keeps your choice, so Sleutel does not use the mouse and
+  keyboard here.`). The client's own question comes first, as everywhere; once you allow the batch, it opens a session
+  with the desktop, asks for the keyboard and the pointer and for every monitor, and the desktop shows its own dialog
+  (the first time, and again whenever it has no choice of yours to keep). The session lasts only while that batch
+  acts: GNOME shows its sharing mark in the top bar meanwhile, and the client closes the session when the batch ends,
+  whichever way it ends (done, a step not allowed, no answer, Stop, the stop key, the screen locked, a step that
+  failed, the client quitting). No session is ever open between batches.
+  - **"Remember".** The client asks the desktop to keep your choice until you take it back (`persist_mode` 2), and
+    keeps the restore token the desktop gives with the terms, under their seal, sending it with the next session so
+    that the desktop does not ask again (also after a restart). Turning the screen or the mouse and keyboard **Off**
+    on this computer makes the client forget that token, so the desktop asks again the next time; a terms file that
+    does not pass its check is read without it.
+  - **A no.** A no, a closed dialog, or a desktop that shares the screen but not the mouse and keyboard ends that batch
+    with `refused by your desktop: it did not let Sleutel client use the mouse and keyboard. If that was not your
+    choice, allow Sleutel client again in your desktop's privacy settings.` (or the words for the other two); the
+    desktop is not asked again in that batch.
+  - **Every click and every key counts as a command.** A Wayland desktop tells no app which app is under the pointer or
+    has the keyboard, so the client cannot see a terminal there: each step is decided as one typed into a terminal,
+    that is by **Run commands** as well, and the question says `Your desktop does not tell Sleutel which app is under
+    the pointer or has the keyboard, so these are asked as commands too: what Sleutel types could go into a terminal.`
+    While any app is on the blanked list it does not use them there; before each move, click, key and scroll the
+    client looks whether a window of its own is open (through XWayland), and if one is, it sends nothing more and the
+    batch ends as `own`.
+  - **Where it clicks.** The picture's pixels are turned into the desktop's own (logical) coordinates of the monitor
+    the point is on, so that a click lands right at a fractional scale (125 %, 150 %) and with several monitors; a
+    point between monitors, or a picture that does not match them, is refused rather than guessed. If the desktop
+    shares fewer monitors than it has (the client counts them through XWayland), or shares ones that do not start at
+    the top left corner of the desktop, the batch is refused with `your desktop shares other screens with Sleutel than
+    its screenshot shows; choose every screen in its dialog`: the screenshot shows every monitor, so a click would
+    land on the wrong one.
+  - **Typing.** Characters go as keysyms: a character with a keysym of its own (é, €, α) as that one, every other one
+    as its Unicode keysym. GNOME and KDE type a keysym only if the keyboard layout you are in now has a key for it,
+    and drop any other without a word, so before the first key of a type step the client reads that layout through
+    XWayland (the keyboard map and its active group) and types the text only if every character is on it; otherwise
+    it types nothing of it and says `Your keyboard layout has no key for ü, €, and your desktop types only what the
+    layout has, so Sleutel typed nothing.` Where it cannot read the layout (no XWayland), it types only plain letters,
+    digits and signs (ASCII) and says so for anything else; on a layout without Latin letters (Russian, Greek) the
+    desktop may still drop those letters without a word there, so switch to a Latin layout before Sleutel types. In a
+    third or fourth layout (us,de,ru with ru on), which XWayland's keyboard map does not hold, the client cannot tell
+    which keys the layout has, not even for plain letters, so it types nothing and presses no key, and the step says
+    `Sleutel cannot read the third or fourth keyboard layout you are in, and your desktop types only what that layout
+    has, so Sleutel typed nothing. Switch to your first or second layout and ask again.` (for a key step: `... presses
+    only keys that layout has, so Sleutel pressed nothing of this step. ...`). With Caps Lock on, the desktop would
+    turn the case of each letter, so the client sends the other case of such a letter and it comes out as asked; a
+    letter whose case Caps Lock would turn in a way the client cannot tell (one on the third level, AltGr) is not
+    typed, and the step says `Caps Lock is on, ...`. Keys and chords (Ctrl+A) go as their keysyms, modifiers let go
+    at the end, also when a batch stops half way; a key step the layout has no key for (Ctrl+A while a Russian layout
+    is on) is pressed not at all and names the key. XWayland hears which layout is on and whether Caps Lock is on from
+    the desktop while one of its windows has the keyboard, so after you switch the layout in another app it may still
+    say the one before; the owner's checklist covers that.
+  - **Taking the choice back.** Turn the mouse and keyboard Off in the Terms page: the client forgets the restore
+    token, so the desktop asks again the next time. Or take it back in your desktop's privacy settings where it lists
+    remote interaction, or end the sharing in GNOME's top-bar mark while Sleutel acts. The desktop keeps a remembered
+    choice under the restore token, not under the app id, so to remove every one of Sleutel client's in a terminal, go
+    over the portal's table:
+    `for t in $(gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.List remote-desktop | grep -o "'[^']*'" | tr -d "'"); do gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.DeletePermission remote-desktop "$t" io.github.ivenge.sleutel; done`
+- **Taking over.** A Wayland desktop does not tell an app when you use the mouse or keyboard yourself, so moving them
+  does **not** stop Sleutel there, unlike on X11, Windows and the Mac. The Terms page says so (`Your desktop does not
+  tell Sleutel when you use the mouse or keyboard yourself, so moving them does not stop it here: press the stop key
+  your desktop set (Ctrl+Alt+Shift+Escape), or end the sharing that your desktop shows while Sleutel acts.`, with the
+  key the desktop named, or `stop it in the tray menu` where it bound none). What the client does hear is
+  the desktop ending its session: ending the sharing in the desktop's mark counts as taking over, and the batch stops
+  as it does when you take over elsewhere (with the pause of the terms after a take-over).
+- **The stop key.** Where the desktop has the GlobalShortcuts portal (KDE Plasma 6 and recent GNOME), the client
+  asks it at its start to bind Ctrl+Alt+Shift+Esc as `Stop Sleutel and pause it on this computer`; the desktop shows
+  its own dialog for that the first time, and may let you pick another key. The Terms page and the tray line name the
+  key the desktop says it bound (its `trigger_description`, such as `Ctrl+Alt+Shift+Escape` or the one you picked),
+  and follow it when you change it in the desktop's settings; the key stops and pauses Sleutel wherever you are, as
+  on X11. A desktop that binds it to no key, or takes it back, counts as one that did not bind it: there, and where
+  there is no such portal, Ctrl+Alt+Shift+Esc reaches the client only while one of its own windows has the keyboard
+  (an X key grab through XWayland), so the tray line says `Stop it in the tray menu.` while Sleutel uses the screen,
+  and the Terms page says so.
+- **Sway, Hyprland and the other wlroots desktops.** No mouse and keyboard: xdg-desktop-portal-wlr and -hyprland have
+  no RemoteDesktop with a dialog, so the Terms page says `This desktop has no way for an app to use the mouse and keyboard with your consent,
+  so this is not available here yet.` and a batch there is refused with those words.
+
+**The owner's checklist** on GNOME 50 and KDE Plasma 6.x: the dialogs, "remember", the GNOME top-bar mark, the restore
+token after a restart, absolute clicks landing right at scale 125 %, the client's own window through XWayland.
+
+For this version of that list, on GNOME 50 and on KDE Plasma 6.x, each signed in on Wayland:
+1. The dialogs: the first screenshot shows the desktop's own dialog after the client's question; Allow gives the
+   picture, Deny gives `refused by your desktop` with the way to allow it again in the page, and a dialog left alone
+   for 60 seconds goes away; with the dialog open, Stop in Sleutel (or the stop key, or Off) closes it and no picture
+   is sent.
+2. "Remember": after Allow, a second screenshot (and one after the client restarts) shows no dialog; the choice shows
+   in the desktop's privacy settings under Sleutel client, and taking it back there (or with the `gdbus` line above)
+   makes the dialog come again.
+3. The app id: `busctl --user` or `gdbus` shows the portal knows the client as `io.github.ivenge.sleutel` (the dialog
+   names "Sleutel client"); with the `.desktop` file removed, the Terms page says the portal did not accept Sleutel
+   client.
+4. The client's own window through XWayland: a question shows and answers with a click; a screenshot taken while a
+   confirmation window of the client is open does not show that window; a click on Allow in its first second after it
+   came back does nothing.
+5. The picture file: no screenshot of the desktop's stays in `~/Pictures`, `~/Pictures/Screenshots` or `/tmp` after a
+   screenshot of Sleutel's.
+6. Sway (xdg-desktop-portal-wlr) and Hyprland (xdg-desktop-portal-hyprland): a screenshot works and the Terms page shows
+   the line on the mouse and keyboard; on a desktop such as COSMIC the client runs commands only.
+7. The mouse and keyboard's dialogs: a first batch shows the client's question, then the desktop's own dialog for
+   remote interaction with its way to remember the choice (whatever GNOME or KDE calls it there); Allow lets the batch
+   act, Deny and closing the dialog end it with `refused by your desktop`, and the desktop is not asked
+   again in that batch.
+8. The GNOME top-bar mark: it shows only while a batch acts and is gone when the batch ends, also after Stop, the stop
+   key, a locked screen, a step not allowed and a quit in the middle; ending the sharing there stops the batch as a
+   take-over.
+9. The restore token after a restart: with "remember" chosen, a second batch shows no dialog of the desktop's, and
+   neither does one after the client (or the session) restarts; after the mouse and keyboard are turned Off and on
+   again in the Terms page, the dialog comes again; after the `gdbus` loop above (with the client quit, and started
+   again), the dialog comes again as well.
+10. Absolute clicks landing right at scale 125 %: with the display at 125 % (and at 150 %, and with a second monitor
+    at another scale, left of the first), a click on a button seen in the picture lands on that button; with four
+    monitors in a 2×2 grid and only one chosen in the desktop's dialog, a batch is refused as sharing other screens;
+    typing `é €` in a text editor with a layout that has both (German, say) types them, and with a US layout types
+    nothing and names them; typing `Ab` with Caps Lock on types `Ab`; with a second layout (us,ru) switched to the
+    second while a Wayland app (GNOME Text Editor, Kate) has the keyboard, typing `ф` should type it (nothing at all,
+    or `a`, means XWayland still said the first layout: write down which); with Caps Lock turned on while such an app
+    has the keyboard, typing `Ab` should type `Ab` (`aB` means XWayland did not hear Caps Lock: write it down);
+    pressing Ctrl+A does what it says, and with the Russian layout on is refused and names `a`; with three layouts
+    (us,de,ru) and ru on, typing `ls -la` and pressing Ctrl+A are both refused with `Sleutel cannot read the third or
+    fourth keyboard layout you are in, ...` and nothing comes out.
+11. The stop key: the desktop's dialog for the shortcut shows at the client's start; once bound, the key stops and
+    pauses Sleutel while another app has the keyboard, and the Terms page and the tray line name the key the desktop
+    shows (also after you change it in the desktop's settings) and no longer say to use the tray.
+12. A portal restart: with the client running, `systemctl --user restart xdg-desktop-portal`; the next screenshot and
+    the next batch work, the portal knows the client as `io.github.ivenge.sleutel` again (as in item 3), and the stop
+    key still stops Sleutel.
+13. The screen locking while a batch types a long text: the typing stops within a fraction of a second and the batch
+    ends as `locked`; the GNOME top-bar mark goes away.
 
 ## Windows
 

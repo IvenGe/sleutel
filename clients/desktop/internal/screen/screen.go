@@ -6,6 +6,7 @@
 package screen
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/draw"
@@ -172,11 +173,42 @@ type Shooter struct {
 // ErrNoWindows: the windows of the screen cannot be read, so nothing can be blanked, and no screenshot is taken.
 var ErrNoWindows = errors.New("the client cannot read where the windows are, so it cannot blank them")
 
+// ErrNoWindowList: a Wayland desktop tells no app where windows are (wayland.go); the agent then decides every step of
+// the mouse and keyboard without a window (agent's blindFacts), on every platform's build alike.
+var ErrNoWindowList = errors.New("your desktop does not tell apps where other windows are")
+
+// ErrCannotBlank: a Wayland desktop tells no app where other windows are, so with apps blanked no screenshot is taken
+// there (§5.4): one of theirs could show in it.
+var ErrCannotBlank = errors.New("no screenshot was taken: your desktop does not tell apps where other windows are, so Sleutel cannot keep the apps you blanked black here")
+
+// A Refused is a capture the system refused: on a Wayland desktop, the person's no in the desktop's own dialog. Its
+// words say so, and a job ends refused-by-os with them (§2.7).
+type Refused struct{ Words string }
+
+func (r *Refused) Error() string { return r.Words }
+
+// A Still is a screen that gives the whole of it at once and tells nothing of where windows are (the Screenshot portal
+// of a Wayland desktop). The client's own windows are hidden for the moment of its capture (Shooter.Hide) instead of
+// painted black, and while any app is blanked it takes none. Its capture can take long (the desktop's own dialog the
+// first time): it ends when ctx does, and the desktop is told so, which closes its dialog.
+type Still interface {
+	Still(ctx context.Context) (*image.RGBA, error)
+}
+
 // Take captures a part of the screen (the whole screen for an empty r) with the dark windows black. The frame is hidden
 // first; then, with the screen held where the source can hold it, the windows are read before and after the pixels,
 // and every window dark in either is black: one that opened in between is too, and the frame, unmapped by then, is in
 // neither.
 func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
+	return s.TakeWithin(context.Background(), r, p)
+}
+
+// TakeWithin is Take for a job that can be stopped while the capture runs: a screen that gives its pictures slowly (a
+// Wayland desktop's portal) stops waiting when ctx ends. The others take a moment only, and are not stopped half way.
+func (s *Shooter) TakeWithin(ctx context.Context, r image.Rectangle, p Private) (*image.RGBA, error) {
+	if st, ok := s.Src.(Still); ok {
+		return s.takeStill(ctx, st, r, p)
+	}
 	b := s.Src.Bounds()
 	if r.Empty() {
 		r = b
@@ -207,4 +239,33 @@ func (s *Shooter) Take(r image.Rectangle, p Private) (*image.RGBA, error) {
 	}
 	Blank(img, r.Min, p.Dark(slices.Concat(before, after)))
 	return img, nil
+}
+
+// takeStill captures a screen that tells no windows: nothing while an app is blanked; else the whole screen with the
+// client's own windows hidden for the moment, then the part r of it (the whole for an empty r).
+func (s *Shooter) takeStill(ctx context.Context, st Still, r image.Rectangle, p Private) (*image.RGBA, error) {
+	for _, b := range p.Blanked {
+		if strings.TrimSpace(b) != "" {
+			return nil, ErrCannotBlank
+		}
+	}
+	img, err := func() (*image.RGBA, error) {
+		if s.Hide != nil {
+			defer s.Hide()()
+		}
+		return st.Still(ctx)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if r.Empty() {
+		return img, nil
+	}
+	r = r.Intersect(img.Bounds())
+	if r.Empty() {
+		return nil, errors.New("that part is outside the screen")
+	}
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.Draw(out, out.Bounds(), img, r.Min, draw.Src)
+	return out, nil
 }

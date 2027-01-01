@@ -4,6 +4,7 @@ package fallback
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,5 +237,52 @@ func TestTheTerminalShowsNoEscapeOfTheJob(t *testing.T) {
 	out := seen.String()
 	if strings.Contains(out, "\x1b") || !strings.Contains(out, "⟦U+001B⟧") || !strings.Contains(out, "Type allow to allow once") {
 		t.Errorf("%q", out)
+	}
+}
+
+// A zenity dialog and a question in the terminal are windows of the client's own while they are open (§2.8): Sleutel
+// sends no input of its own meanwhile.
+func TestZenityAndTheTerminalSayWhileTheyAsk(t *testing.T) {
+	standIn(t)
+	t.Setenv("ZENITY_SLEEP", "1")
+	z := Zenity{}
+	if z.Showing() {
+		t.Fatal("no dialog yet")
+	}
+	done := make(chan bool)
+	go func() {
+		done <- z.Confirm(context.Background(), ui.Confirmation{Title: "Pair?", Yes: "Pair", No: "Cancel"})
+	}()
+	seen := false
+	for end := time.Now().Add(900 * time.Millisecond); time.Now().Before(end) && !seen; time.Sleep(10 * time.Millisecond) {
+		seen = z.Showing()
+	}
+	<-done
+	if !seen || z.Showing() {
+		t.Errorf("while zenity ran %v, after it %v", seen, z.Showing())
+	}
+
+	in, tw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tw.Close()
+	tty := NewTerminal(in, io.Discard)
+	if tty.Showing() {
+		t.Fatal("nothing asked yet")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { done <- tty.Confirm(ctx, ui.Confirmation{Title: "Pair?", Yes: "Pair", No: "Cancel"}) }()
+	seen = false
+	for end := time.Now().Add(time.Second); time.Now().Before(end) && !seen; time.Sleep(10 * time.Millisecond) {
+		seen = tty.Showing()
+	}
+	cancel()
+	<-done
+	if !seen || tty.Showing() {
+		t.Errorf("while the terminal asked %v, after it %v", seen, tty.Showing())
+	}
+	if (ui.None{}).Showing() {
+		t.Error("no windows at all")
 	}
 }

@@ -151,7 +151,11 @@ taken:
 - the whole screen (on X11 the root window, every display on it), with every window of a blanked app (by its app name:
   `WM_CLASS` on X11, either part, in any case), every other window of that app's process, and every window of the
   client's own (its questions, its frame, the browser's window of its Terms page) painted black before anything else
-  reads the picture; a device that cannot read where the windows are takes none (`failed`, with `words`);
+  reads the picture; a device that cannot read where the windows are takes none (`failed`, with `words`). A Wayland
+  desktop tells no app where windows are: there the device takes the screen through the desktop's Screenshot portal
+  only while no app is blanked (else `failed`, with `words`), with its own windows taken away for the moment of the
+  capture instead of painted black; the desktop's no in its own dialog is `refused` with `refused-by-os` and `words`
+  that start `refused by your desktop`, and a batch asks that desktop nothing more after it;
 - the frame the device shows while Sleutel acts is hidden for the moment of the capture;
 - fitted: at most `fit.edge` pixels on its long side (default 1456; 64 to 2048 taken) and `fit.tokens` visual tokens of
   ceil(w/28) × ceil(h/28) (default 1568; 16 to 4096 taken), keeping the screen's shape, never larger than the screen
@@ -191,6 +195,16 @@ give it, and refuses the step as `changed` when it does not (`text` is the app t
 window the question did not name. A stop that comes during that wait (a take-over, a Stop, a pause or Off, a limit of
 the batch) ends the step as `stopped` with its reason, as at any other moment, not as `changed`. A type or key step with no such click before it is named for the window that has the
 keyboard when the question is asked.
+
+On a Wayland desktop (GNOME, KDE) the device uses the mouse and keyboard through the desktop's RemoteDesktop portal, in
+one session for the batch: opened at its first step of the mouse and keyboard, after the device's question, and closed
+when the batch ends, whatever ends it. The desktop names no window at the point or with the keyboard, so there each
+such step is decided as Run commands too (`terminal`, with `words` and no `text`), the question names no app and says
+so, and no step is `changed`; while an app is blanked each such step is `blanked` (with `words`), and while a window of
+the device's own is open `own`. The desktop's no in its own dialog, or a session without the mouse and keyboard, is
+`refused` with `refused-by-os` and `words` that start `refused by your desktop`, and the batch asks that desktop
+nothing more; the desktop ending the session itself (the person ending the sharing it shows) stops the batch as a
+take-over. A Wayland desktop with no such portal (Sway, Hyprland) refuses the batch as `no-input` with `words`.
 
 A chat grant chosen at the question holds for each kind the question covered. The device posts its state with `step` (from
 0) every 10 seconds while the batch runs, and `asking` without a step while its question is open; it stops it when an

@@ -13,24 +13,33 @@ func quoteExec(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s) + `"`
 }
 
+// desktopEntry is the client's .desktop entry. StartupWMClass is the WM_CLASS of the client's own windows, by which GNOME
+// and KDE tie those windows (XWayland on a Wayland desktop) to the app id the portals know the client by.
 func desktopEntry(exe string, autostart bool) string {
-	b := "[Desktop Entry]\nType=Application\nName=" + app.Name + "\nComment=Lets your own Sleutel use this computer, only as you allow\nExec=" + quoteExec(exe) + "\nTerminal=false\nCategories=Utility;\n"
+	b := "[Desktop Entry]\nType=Application\nName=" + app.Name + "\nComment=Lets your own Sleutel use this computer, only as you allow\nExec=" + quoteExec(exe) + "\nTerminal=false\nCategories=Utility;\nStartupWMClass=sleutel-client\n"
 	if autostart {
 		b += "X-GNOME-Autostart-enabled=true\n"
 	}
 	return b
 }
 
+// WriteDesktopFile writes the client's .desktop file alone, named by its app id: the portal's host app registry takes
+// the app id only of an installed .desktop file, so a Wayland client writes it before it asks the portal anything.
+func WriteDesktopFile(p Paths, exe string) error {
+	if p.DesktopFile == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p.DesktopFile), 0o755); err != nil {
+		return err
+	}
+	return writeFile(p.DesktopFile, []byte(desktopEntry(exe, false)))
+}
+
 // WriteDesktopFiles writes the client's .desktop file (named by its app id, so that the desktop's portals know it) and,
 // with Start the client when I sign in, the autostart file; without it, the autostart file is removed.
 func WriteDesktopFiles(p Paths, exe string, autostart bool) error {
-	for path, body := range map[string]string{p.DesktopFile: desktopEntry(exe, false)} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := writeFile(path, []byte(body)); err != nil {
-			return err
-		}
+	if err := WriteDesktopFile(p, exe); err != nil {
+		return err
 	}
 	if !autostart {
 		if err := os.Remove(p.Autostart); err != nil && !os.IsNotExist(err) {

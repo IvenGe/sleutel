@@ -94,10 +94,12 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 		return
 	}
 	a.frameOn()
-	// The blanked apps as they are now: one the person added while the question was open is black too.
-	img, err := a.Screen.Take(image.Rectangle{}, a.privateNow())
+	// The blanked apps as they are now: one the person added while the question was open is black too. A desktop that
+	// gives its pictures through its portal can take long (its own dialog the first time): the stop key, a Stop in
+	// Sleutel, a pause or See the screen turned Off meanwhile ends the capture, and the desktop's dialog with it.
+	img, stoppedBy, err := a.capture(ctx, j, image.Rectangle{})
 	var pic fit.Picture
-	if err == nil {
+	if err == nil && stoppedBy == nil {
 		pic, err = fit.Make(img, fitOf(j.Act.Fit), formatOf(j.Act.Format))
 	}
 	a.frameLater()
@@ -106,9 +108,25 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 	a.mu.Unlock()
 	e := a.entry(j)
 	e.Decision = decisionWords(via, asked, settings.ChatMinutes)
+	// Stopped, paused, turned off or locked while the desktop took it: a picture it gave all the same is not sent.
+	if stoppedBy != nil {
+		a.stoppedShot(ctx, j, e, stoppedBy)
+		return
+	}
+	if d := a.decideOf(j, terms.Screen); d.Result == terms.Refuse {
+		a.refuse(ctx, j, d.Reason)
+		return
+	}
+	var refused *screen.Refused
+	if errors.As(err, &refused) { // the desktop's own dialog said no: the person's answer there (§2.7)
+		a.post(ctx, proto.Result{Job: j.ID, Status: "refused", Reason: "refused-by-os", Words: refused.Words})
+		e.Result = "Not taken: " + refused.Words
+		a.note(e)
+		return
+	}
 	if err != nil {
 		words := err.Error()
-		if !errors.Is(err, screen.ErrNoWindows) {
+		if !errors.Is(err, screen.ErrNoWindows) && !errors.Is(err, screen.ErrCannotBlank) {
 			words = "the screen could not be taken: " + words
 		}
 		a.post(ctx, proto.Result{Job: j.ID, Status: "failed", Decision: decision(via), Words: words})
@@ -119,6 +137,54 @@ func (a *Agent) screenshot(ctx context.Context, j proto.Job) {
 	a.keepShot(j, fit.Shot{Screen: a.Screen.Src.Bounds(), W: pic.W, H: pic.H})
 	a.post(ctx, proto.Result{Job: j.ID, Status: "done", Decision: decision(via), Image: &proto.Image{Type: pic.Type, Data: pic.Base64(), W: pic.W, H: pic.H}})
 	e.What = "Screenshot " + pic.Words()
+	a.note(e)
+}
+
+// capture takes the screen for a job, stoppable while it runs: the job counts as acting on the screen meanwhile, so
+// that the stop key, a Stop in Sleutel, a pause and See the screen turned Off end it (stopActing, stopEverything,
+// Cancel). stoppedBy is why it was stopped, nil when it was not; a picture taken all the same is then dropped.
+func (a *Agent) capture(ctx context.Context, j proto.Job, r image.Rectangle) (img *image.RGBA, stoppedBy, err error) {
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	a.mu.Lock()
+	a.active[j.ID] = func() { cancel(a.stopCause(j.ID)) }
+	a.acting[j.ID] = true
+	stopped := a.stopped[j.ID]
+	a.mu.Unlock()
+	if stopped {
+		cancel(a.stopCause(j.ID))
+	}
+	img, err = a.Screen.TakeWithin(cctx, r, a.privateNow())
+	a.mu.Lock()
+	delete(a.active, j.ID)
+	delete(a.acting, j.ID)
+	stopped = a.stopped[j.ID]
+	a.mu.Unlock()
+	switch {
+	case context.Cause(cctx) != nil:
+		return nil, context.Cause(cctx), nil
+	case stopped:
+		return nil, a.stopCause(j.ID), nil
+	}
+	return img, nil, err
+}
+
+// stoppedShot posts a screenshot job that was stopped while the screen was taken: by the stop key (takeover), a pause
+// or See the screen turned Off here (paused, off), or in Sleutel.
+func (a *Agent) stoppedShot(ctx context.Context, j proto.Job, e logbook.Entry, cause error) {
+	r := proto.Result{Job: j.ID, Status: "stopped"}
+	var here *hereStop
+	switch {
+	case cause == errTakeover:
+		r.Reason = errTakeover.Error()
+		e.Result = "Stopped: " + batchWords[errTakeover.Error()]
+	case errors.As(cause, &here):
+		r.Reason = here.stepReason(terms.Screen)
+		e.Result = "Stopped: " + here.Error()
+	default:
+		e.Result = "Stopped in Sleutel"
+	}
+	a.post(ctx, r)
 	a.note(e)
 }
 

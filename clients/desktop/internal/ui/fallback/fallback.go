@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sleutel/client/internal/terms"
@@ -30,6 +31,13 @@ const LongLines = 15
 // Zenity asks through zenity.
 type Zenity struct{}
 
+// zenityOpen counts the zenity dialogs open now: one process of the client's at a time asks, but a confirmation of the
+// Terms page can come while a question is open.
+var zenityOpen atomic.Int32
+
+// Showing says whether a zenity dialog of the client's is open now (§2.8).
+func (Zenity) Showing() bool { return zenityOpen.Load() > 0 }
+
 // HasZenity says whether zenity is there.
 func HasZenity() bool {
 	_, err := exec.LookPath("zenity")
@@ -37,6 +45,8 @@ func HasZenity() bool {
 }
 
 func zenity(ctx context.Context, args ...string) (int, string) {
+	zenityOpen.Add(1)
+	defer zenityOpen.Add(-1)
 	cmd := exec.CommandContext(ctx, "zenity", args...)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -107,6 +117,8 @@ type Terminal struct {
 	lines chan string
 	once  sync.Once
 	mu    sync.Mutex // one question at a time
+	// asking: a question or a confirmation is open in the terminal now.
+	asking atomic.Bool
 }
 
 func NewTerminal(in *os.File, out io.Writer) *Terminal {
@@ -163,9 +175,14 @@ func (t *Terminal) word(ctx context.Context) (string, bool) {
 	}
 }
 
+// Showing says whether a question of the client's is open in the terminal now (§2.8).
+func (t *Terminal) Showing() bool { return t.asking.Load() }
+
 func (t *Terminal) Ask(ctx context.Context, q ui.Question) terms.Answer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.asking.Store(true)
+	defer t.asking.Store(false)
 	fmt.Fprint(t.out, "\n"+q.Text())
 	if len(q.Buttons) == 3 {
 		fmt.Fprintf(t.out, "Type allow to allow once, or chat to %s. Anything else, or Enter alone, is %s.\n", strings.ToLower(q.Buttons[1][:1])+q.Buttons[1][1:], q.Buttons[2])
@@ -190,6 +207,8 @@ func (t *Terminal) Ask(ctx context.Context, q ui.Question) terms.Answer {
 func (t *Terminal) Confirm(ctx context.Context, c ui.Confirmation) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.asking.Store(true)
+	defer t.asking.Store(false)
 	yes := strings.ToLower(strings.Fields(c.Yes)[0])
 	fmt.Fprintf(t.out, "\n%s\n", ui.Plain(c.Title))
 	for _, l := range c.Lines {

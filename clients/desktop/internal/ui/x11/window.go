@@ -172,6 +172,46 @@ func (d *Display) Close() {
 	d.w.Close()
 }
 
+// HideSettle is how long a capture waits after the client's own windows were taken away: XWayland unmaps a window at
+// once, the compositor takes it off the screen a frame or two later.
+var HideSettle = 150 * time.Millisecond
+
+// Hidden takes the client's own windows away (unmaps them) for the moment of a capture on a desktop that tells the
+// client nothing of where windows are (Wayland, where they run through XWayland): they cannot be painted black there,
+// so they are not on the screen when the desktop takes its picture. It gives what shows them again. A window shown
+// again starts its first second anew, as one that has just come up (§2.8).
+func (d *Display) Hidden() (restore func()) {
+	d.mu.Lock()
+	var ws []xproto.Window
+	for w := range d.windows {
+		ws = append(ws, w)
+	}
+	d.mu.Unlock()
+	if len(ws) == 0 {
+		return func() {}
+	}
+	for _, w := range ws {
+		xproto.UnmapWindow(d.c, w)
+	}
+	d.sync()
+	time.Sleep(HideSettle)
+	return func() {
+		for _, w := range ws {
+			xproto.MapWindow(d.c, w)
+		}
+		d.sync()
+	}
+}
+
+// Showing says whether a window of the client's own is open now (a question, a confirmation, the pairing, Resume, the
+// first-run screen), also for the moment a capture takes it away: on a Wayland desktop the desktop's own input reaches
+// these windows through XWayland as the person's would, so nothing of Sleutel's is sent meanwhile (§2.8).
+func (d *Display) Showing() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.windows) > 0
+}
+
 // sync waits until the server has done every request of the client so far.
 func (d *Display) sync() { xproto.GetInputFocus(d.c).Reply() }
 
@@ -323,6 +363,8 @@ func (d *Display) events() {
 		case xproto.ClientMessageEvent:
 			win = e.Window
 		case xproto.ConfigureNotifyEvent:
+			win = e.Window
+		case xproto.UnmapNotifyEvent:
 			win = e.Window
 		case xproto.MappingNotifyEvent:
 			if e.Request != xproto.MappingKeyboard {
@@ -714,6 +756,11 @@ func (d *Display) show(ctx context.Context, title string, dl Dialog, timeout tim
 				if where() != origin {
 					restart(now)
 				}
+			case xproto.UnmapNotifyEvent:
+				// Taken away for a capture (Hidden): no longer seen, so when it shows again its first second starts anew.
+				visible = false
+				gate.Visible(false, now)
+				focus.reset()
 			case xproto.EnterNotifyEvent:
 				gate.Pointer(uint32(e.Time), sent)
 			case xproto.MotionNotifyEvent:
