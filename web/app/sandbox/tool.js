@@ -1973,7 +1973,7 @@ async function deviceDownload(chat, key, shown, f, b) {
     if (got.no) { toast(notDownloaded(got.no, { shown, file })); return; }
     const url = URL.createObjectURL(got.blob), a = el('a'); a.href = url; a.download = got.name || file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast(`“${file}” came from “${shown}”.`);
-  } catch (e) { toast(`“${file}” did not come from “${shown}”: ${e.message}.`); } finally { b.removeAttribute('aria-busy'); }
+  } catch (e) { toast(`“${file}” did not come from “${shown}”: ${String(e.message).replace(/\.$/, '')}.`); } finally { b.removeAttribute('aria-busy'); }   // one full stop, also after a sentence (signed out)
 }
 // The computers of a reply that left files, as [name, { box, files }], in the order of its steps.
 function filesPerComputer(m) {

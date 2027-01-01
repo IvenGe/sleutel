@@ -5,7 +5,7 @@
 import { kindOf, seenBefore } from '../core/computers.js';
 import { describe, LATER } from './actions.js';
 import { imageSize } from '../chat/vision.js';
-import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
+import { SIGNED_OUT_ELSEWHERE, sentenceOf } from '../core/server.js';
 
 const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 // A request whose connection broke before any answer came (unreached: the page cannot tell whether the server had it),
@@ -15,24 +15,39 @@ const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' }
 // sign-in to this site that ran out (auth), in the words for a job of a chat (a reload would end the reply or close the
 // terminal): Cloudflare Access answers with a redirect to its sign-in page, which the browser gives unfollowed
 // (redirect: 'manual': opaqueredirect; Node gives the redirect itself), or the API answers 401 with no type of error
-// (api/lib/app.js). Nothing reached the Sleutel server then.
+// (api/lib/app.js). Nothing reached the Sleutel server then. The words of the rest (after 'Sleutel could not send it: '
+// in a step and the terminal, and in what the model is told) are those of core/server.js serverWords: a refusal the
+// server says in a sentence keeps it (they are written for people: 'Too many actions on your devices in a minute. Wait a
+// moment.'); a page of nginx or Cloudflare of any status in its place, and its bare words of 500 or more ('Server
+// error'), are no proper answer, with the status; its bare words under 500 ('Bad request') a refusal, with the status;
+// a request that never reached it while the browser is offline says so. The API's own 500 or more with no words (its
+// listener failed, maybe once it had queued the job) counts as such a page (notOurs).
 const signedOut = () => Object.assign(new Error(SIGNED_OUT_ELSEWHERE), { auth: true });
+const improper = status => `the Sleutel server did not answer properly (error ${status})`;
+const refused = status => `the Sleutel server refused it (error ${status})`;
+const offlineNow = () => typeof navigator !== 'undefined' && !!navigator && navigator.onLine === false;
+const redirected = res => res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400);
+const apiSignedOut = (res, j) => res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type);
 async function post(route, body, signal) {
   let res;
   try {
     res = await fetch('/api/paired/' + route, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify(body) });
-  } catch (e) { if (signal && signal.aborted) throw aborted(); throw Object.assign(new Error('the Sleutel server could not be reached'), { unreached: true }); }
-  if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw signedOut();
+  } catch (e) { if (signal && signal.aborted) throw aborted(); throw Object.assign(new Error(offlineNow() ? 'this device is offline' : 'the Sleutel server could not be reached'), { unreached: true }); }
+  if (redirected(res)) throw signedOut();
   let j;
   try { j = await res.json(); } catch {
     if (signal && signal.aborted) throw Object.assign(aborted(), { inBody: true });
     if (res.ok) throw Object.assign(new Error('its answer came back cut off'), { cut: true });
-    throw Object.assign(new Error(`the Sleutel server answered ${res.status}`), { notOurs: true, page: true, status: res.status });
+    throw Object.assign(new Error(improper(res.status)), { notOurs: true, page: true, status: res.status });
   }
-  if (res.status === 401 && !(j && j.error && typeof j.error === 'object' && j.error.type)) throw signedOut();
+  if (apiSignedOut(res, j)) throw signedOut();
   // said: the server's own text of a refusal, as core/server.js api() gives it, for serverWords to read.
-  if (!res.ok || !j || typeof j !== 'object') throw Object.assign(new Error(j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}`), j && typeof j.error === 'string' ? { said: j.error } : {});
+  if (!res.ok || !j || typeof j !== 'object') {
+    const said = j && typeof j === 'object' && typeof j.error === 'string' ? j.error : null, own = sentenceOf(said);
+    throw Object.assign(new Error(own ? said : res.ok ? 'the Sleutel server did not answer properly' : res.status >= 500 ? improper(res.status) : refused(res.status)),
+      { status: res.status, ...(said !== null ? { said } : {}), ...(!own && res.status >= 500 ? { notOurs: true } : {}) });
+  }
   return j;
 }
 // A reference of one act, 24 hex characters, made by the page (design device-control 1.10): a Stop names the job by it
@@ -41,9 +56,11 @@ async function post(route, body, signal) {
 const refOf = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
 // A stop by the reference of an act (and the job's id, once known) that the server did not take (its connection broke
 // too, the API restarted) is kept and sent again: at once when the browser says it is online again, and every 5 seconds,
-// until the server answers it, or until 62 seconds have passed since the act went. The server keeps a reference that
-// names no job for the act's 2 seconds and a minute (api/lib/paired.js STOP_MS), so that an act still on its way makes
-// none; after that a stop by it does nothing. Between the page and the server only: the device never gets a reference.
+// until the server answers it, or until 62 seconds have passed since the stop was made. The server cancels a job the
+// stop names whenever it comes, and keeps a reference that names no job for the act's 2 seconds and a minute from when
+// it has the stop (api/lib/paired.js STOP_MS, stopLater), so that an act still on its way makes none. A Stop long after
+// the act went (a command may take 90 seconds, and the device may wait for its person) is sent as any other is.
+// Between the page and the server only: the device never gets a reference.
 const STOP_MS = 62e3, STOP_AGAIN_MS = 5e3, stopsDue = new Set();
 let stopsTimer = 0, hearsOnline = false;
 const stillDue = () => { const t = Date.now(); for (const s of stopsDue) if (t >= s.until) stopsDue.delete(s); if (!stopsDue.size && stopsTimer) { clearInterval(stopsTimer); stopsTimer = 0; } return stopsDue; };
@@ -53,8 +70,8 @@ function sendStop(s) {
   post('stop', { jobs: s.jobs, refs: s.refs }).then(() => { stopsDue.delete(s); }, () => {}).finally(() => { s.busy = false; stillDue(); });
 }
 const sendDue = () => { for (const s of [...stillDue()]) sendStop(s); };
-function stopByRef(jobs, ref, went) {
-  const s = { jobs, refs: [ref], until: went + STOP_MS, busy: false };
+function stopByRef(jobs, ref) {
+  const s = { jobs, refs: [ref], until: Date.now() + STOP_MS, busy: false };
   stopsDue.add(s);
   if (!hearsOnline && typeof globalThis.addEventListener === 'function') { globalThis.addEventListener('online', sendDue); hearsOnline = true; }
   if (!stopsTimer) { stopsTimer = setInterval(sendDue, STOP_AGAIN_MS); if (stopsTimer && typeof stopsTimer.unref === 'function') stopsTimer.unref(); }
@@ -64,7 +81,8 @@ function stopByRef(jobs, ref, went) {
 // own: offline, busy, refused, failed). onState(state, step) hears 'queued', 'asking' and 'running' as the device says
 // them. Stop (signal) ends the request, which the server takes as a cancel too, and says so with /stop as well, by the
 // job's id once the page knows it and always by the act's reference; it throws an AbortError then, with started: the
-// job had reached the device (it asked or ran), or the server's answer had begun to come. An answer cut off on its way,
+// job had reached the device (it asked or ran), or the server's answer had begun to come, and state: the last the page
+// heard of it ('queued', 'asking' or 'running'). An answer cut off on its way,
 // or, once the page knew the job, a page in the place of the server's answer or a connection that broke before the
 // answer came (a phone that changes networks during the wait), throws with lost and started: the device may have done
 // the job, in part or all. So does a /wait that says the server lost track of the job (failed, lost: the API restarted
@@ -79,11 +97,12 @@ function stopByRef(jobs, ref, went) {
 // and 526 say it never reached the server, and a page under 500 comes before the API (a limit of nginx, a sign-in in
 // front of it): those say what came back, as sandbox/api.js sbxCall has it. A sign-in to this site that ran out (post:
 // auth) before the page knew the job never reached the server: it throws as it is, neither lost nor started, and stops
-// nothing; once the page knew the job, the device may have it, so it may have run (lost and started). A stop by the
+// nothing; once the page knew the job, the device may have it, so it may have run (lost and started, with signedOut
+// for the words of the terminal). A stop by the
 // reference that the server did not take is sent again (stopByRef). Any other request that fails throws its words.
 export async function actOnDevice(device, { chat, from = 'model', to = '', tainted = [], job }, signal, onState = () => {}) {
   let id = null, state = 'queued';
-  const ref = refOf(), went = Date.now(), online = typeof navigator === 'undefined' || !navigator || navigator.onLine !== false;
+  const ref = refOf(), online = !offlineNow();
   try {
     let a = await post('act', { device: device.id, chat, from, to, tainted, job, ref }, signal);
     while (!a.done) {
@@ -95,13 +114,15 @@ export async function actOnDevice(device, { chat, from = 'model', to = '', taint
     return a.done;
   } catch (e) {
     if (e.name === 'AbortError') {
-      stopByRef(id ? [id] : [], ref, went);
+      stopByRef(id ? [id] : [], ref);
       e.started = state !== 'queued' || !!e.inBody;
-    } else if (e.cut || (e.notOurs && id)) Object.assign(e, { lost: true, started: true });
+      e.state = state;
+    } else if (e.cut) Object.assign(e, { lost: true, started: true });
+    else if (e.notOurs && id) Object.assign(e, { lost: true, started: true, message: `the Sleutel server answered ${e.status}` });
     else if (e.unreached && id) Object.assign(e, { lost: true, started: true, message: 'the connection to the Sleutel server broke' });
-    else if (e.auth && id) Object.assign(e, { auth: false, lost: true, started: true, message: 'the sign-in to this site ran out while Sleutel waited for the device' });
+    else if (e.auth && id) Object.assign(e, { auth: false, signedOut: true, lost: true, started: true, message: 'the sign-in to this site ran out while Sleutel waited for the device' });
     else if ((e.unreached && online) || (e.notOurs && e.status >= 500 && ![521, 523, 525, 526].includes(e.status))) {
-      stopByRef([], ref, went);
+      stopByRef([], ref);
       Object.assign(e, { lost: true, started: true, message: e.unreached ? 'the connection broke while the command was being sent' : `the Sleutel server answered ${e.status} while the command was being sent` });
     }
     throw e;
@@ -123,8 +144,16 @@ export async function downloadFromDevice(device, { chat, to = '', folder, path }
   try {
     res = await fetch('/api/paired/fetch', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal,
       headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ job: a.done.file.job }) });
-  } catch (e) { if (signal && signal.aborted) throw aborted(); throw new Error('the Sleutel server could not be reached'); }
-  if (!res.ok) { let j = null; try { j = await res.json(); } catch {} return { no: { status: 'failed', words: j && typeof j.error === 'string' ? j.error : `the Sleutel server answered ${res.status}` } }; }
+  } catch (e) { if (signal && signal.aborted) throw aborted(); throw new Error(offlineNow() ? 'this device is offline' : 'the Sleutel server could not be reached'); }
+  // The sign-in page in the place of the bytes is a sign-in that ran out, as post() has it; a page or the API's bare
+  // words in their place is no proper answer; the server's own sentence says why ('This file is no longer on…').
+  if (redirected(res)) throw signedOut();
+  if (!res.ok) {
+    let j = null; try { j = await res.json(); } catch {}
+    if (apiSignedOut(res, j)) throw signedOut();
+    const said = j && typeof j === 'object' && typeof j.error === 'string' ? j.error : null;
+    return { no: { status: 'failed', words: sentenceOf(said) ? said : j && res.status < 500 ? refused(res.status) : improper(res.status) } };
+  }
   return { blob: await res.blob(), name: a.done.file.name };
 }
 

@@ -182,7 +182,8 @@ test('an answer of the device cut off on its way, without a Stop, may have been 
 // an act whose connection broke (IMPROVE2 note 8). Changed on purpose: until IMPROVE2 it said 'the Sleutel server
 // answered 502', so the model was told it was not done and could run it again. Cloudflare's 521, 523, 525 and 526 say
 // it never reached the server, and a page under 500 (a limit of nginx, a sign-in in front of it) comes before the API:
-// those say what came back, as before, and stop nothing.
+// those say what came back, and stop nothing. Changed on purpose in the IMPROVE3 part 4 fix round: they said 'the
+// Sleutel server answered 521', and now say it in the words of the rest of the page (core/server.js serverWords).
 test('a page of nginx in the place of the answer of a job the page knew may have been done too; on the act a page of 500 or more is stopped by the reference and may have run; a page that never reached the server says what came back', async t => {
   const { actOnDevice } = await load();
   let waitWith = 502, actWith = 502;
@@ -206,7 +207,7 @@ test('a page of nginx in the place of the answer of a job the page knew may have
     actWith = code;
     const from = seen.length;
     const never = await go('first');
-    assert.strictEqual(never.message, `the Sleutel server answered ${code}`);
+    assert.strictEqual(never.message, `the Sleutel server did not answer properly (error ${code})`);
     assert.ok(!never.lost && !never.started, `${code}: it never reached the API`);
     await new Promise(r => setTimeout(r, 100));
     assert.deepStrictEqual(seen.slice(from).map(s => s.route), ['act'], `${code}: nothing is stopped`);
@@ -250,8 +251,9 @@ test('a Stop before the act was answered stops by the reference the act carried,
 // sent". An act whose connection broke before its answer, while the browser was online, may have reached the server
 // and the device too (IMPROVE2 note 8, recent-1): it is stopped there by its reference, as a Stop does, and said to have
 // maybe run. Changed on purpose: until IMPROVE2 it said 'the Sleutel server could not be reached' and stopped nothing.
-// Offline when it went, nothing left the device: it says so, as before, and nothing is stopped.
-test('a /wait of a known job whose connection breaks before its answer may have been done: lost and started; an act whose connection broke is stopped by its reference and may have run; offline it says the server could not be reached', async t => {
+// Offline when it went, nothing left the device: it says so, and nothing is stopped. Changed on purpose in the IMPROVE3
+// part 4 fix round: it said 'the Sleutel server could not be reached', and now says that this device is offline.
+test('a /wait of a known job whose connection breaks before its answer may have been done: lost and started; an act whose connection broke is stopped by its reference and may have run; offline it says this device is offline', async t => {
   const { actOnDevice } = await load();
   let breakAct = false;
   const seen = await relay(t, (route, body, res) => {
@@ -283,7 +285,7 @@ test('a /wait of a known job whose connection breaks before its answer may have 
   t.after(() => { delete globalThis.navigator; if (had) Object.defineProperty(globalThis, 'navigator', had); });
   const offline = await go();
   if (had) { delete globalThis.navigator; Object.defineProperty(globalThis, 'navigator', had); }
-  assert.strictEqual(offline.message, 'the Sleutel server could not be reached');
+  assert.strictEqual(offline.message, 'this device is offline');
   assert.ok(!offline.lost && !offline.started, 'nothing left the device');
   await new Promise(r => setTimeout(r, 300));
   assert.deepStrictEqual(seen.map(s => s.route), ['act', 'wait', 'act', 'stop', 'act'], 'no /stop for an act sent while offline');
@@ -414,4 +416,136 @@ test('an act answered with the sign-in page, or the API\'s 401, rejects as signe
   }
   await new Promise(r => setTimeout(r, 300));
   assert.deepStrictEqual(seen.map(s => s.route), ['act', 'act'], 'no /stop');
+});
+
+/* ---- IMPROVE3 part 4 fix round: a late Stop, the state a Stop came in, and the words of a refused act ---- */
+// A Stop pressed long after the act went (a command of a device may take 90 seconds, a model's command its own time
+// limit, and the device may wait for its person's answer) is sent to the server as every Stop is, naming the job and
+// the reference of the act. The server keeps a stop by reference for 62 seconds from when it has it (api/lib/paired.js
+// stopLater), and cancels a job it names whenever: so the page keeps sending a stop it could not deliver for 62 seconds
+// from the Stop, not from the act. Before this fix a Stop 62 seconds or more after the act went sent nothing at all.
+test('a Stop 70 seconds after the act went still sends /stop naming the job and the reference of the act', async t => {
+  const { actOnDevice } = await load();
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-long', state: 'running' });
+    if (route === 'wait') return;                                  // the device runs it, the wait stays open
+    json(res, { ok: true, stopped: 1 });
+  });
+  const real = Date.now, ctl = new AbortController();
+  const run = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make long', timeout: 600 } }, ctl.signal);
+  await until(() => seen.some(s => s.route === 'wait'), 'the wait');
+  t.mock.method(Date, 'now', () => real.call(Date) + 70e3);           // the person presses Stop 70 seconds later
+  ctl.abort();
+  const err = await run.then(() => null, e => e);
+  assert.deepStrictEqual([err && err.name, err && err.started], ['AbortError', true]);
+  await until(() => stopsOf(seen).length >= 1, 'the /stop of a late Stop');
+  assert.deepStrictEqual(stopsOf(seen)[0].body, { jobs: ['j-long'], refs: [seen[0].body.ref] });
+});
+
+// What the page knew of the job when the Stop came goes along with the AbortError: 'queued' (on its way, or waiting for
+// the device to take it), 'asking' (the device asks its person) or 'running'. The terminal says a Stop while the device
+// asked as such (sandbox/terminal.js).
+test('a Stop carries the state the job was in: queued, asking or running', async t => {
+  const { actOnDevice } = await load();
+  let state = 'asking';
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-ask', state });
+    if (route === 'wait') return;
+    json(res, { ok: true, stopped: 1 });
+  });
+  for (const s of ['asking', 'running']) {
+    state = s;
+    const from = seen.length, ctl = new AbortController();
+    const run = actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, ctl.signal);
+    await until(() => seen.slice(from).some(x => x.route === 'wait'), 'the wait');
+    ctl.abort();
+    const err = await run.then(() => null, e => e);
+    assert.deepStrictEqual([err.name, err.state, err.started], ['AbortError', s, true], s);
+  }
+});
+
+// The sign-in to this site ran out while the page waited for a job the device had (the /wait answered by the sign-in
+// page): the device may have run it, so it is lost and started, as before, and it says that the person is signed out
+// (signedOut), so that the terminal can say what to do.
+test('signed out while waiting for a known job: lost and started, and it says signed out', async t => {
+  const { actOnDevice } = await load();
+  await relay(t, (route, body, res) => {
+    if (route === 'act') return json(res, { job: 'j-out', state: 'running' });
+    if (route === 'wait') { res.writeHead(302, { location: 'http://localhost:9/cdn-cgi/access/login' }); return res.end(); }
+    json(res, { ok: true, stopped: 0 });
+  });
+  const e = await actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'make long', timeout: 60 } }, new AbortController().signal).then(() => null, x => x);
+  assert.deepStrictEqual([e.lost, e.started, e.signedOut, !!e.auth], [true, true, true, false]);
+});
+
+// The words of an act the server refused or did not answer (after 'Sleutel could not send it: ' in a step and the
+// terminal, and in what the model is told), as the rest of the page says them (core/server.js serverWords): a refusal
+// the server says in a sentence keeps it; a page of nginx or Cloudflare in its place of any status, and its bare words
+// of 500 or more ('Server error'), are no proper answer, with the status; its bare words under 500 ('Bad request') a
+// refusal, with the status; offline, this device is offline. The
+// API's own 500 with no words ('Server error': its listener failed, maybe once the job was queued) may come after the
+// device had the job: it is stopped by the reference of the act and may have run, as a page of 500 or more of nginx.
+test('the words of an act the server refused or did not answer: its own sentence, else no proper answer, offline the device; a bare 500 may have run', async t => {
+  const { actOnDevice } = await load();
+  let answer = null;
+  const seen = await relay(t, (route, body, res) => {
+    if (route === 'act') return answer(res);
+    json(res, { ok: true, stopped: 0 });
+  });
+  const go = () => actOnDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, job: { do: 'run', command: 'ls', timeout: 60 } }, new AbortController().signal).then(() => null, e => e);
+  const page = status => res => { res.writeHead(status, { 'content-type': 'text/html' }); res.end(`<html><body>${status}</body></html>`); };
+  answer = res => json(res, { error: 'Too many actions on your devices in a minute. Wait a moment.' }, 429);
+  let e = await go();
+  assert.deepStrictEqual([e.message, !!e.lost], ['Too many actions on your devices in a minute. Wait a moment.', false], 'the server\'s own sentence');
+  answer = res => json(res, { error: 'Bad request' }, 400);
+  e = await go();
+  assert.deepStrictEqual([e.message, !!e.lost], ['the Sleutel server refused it (error 400)', false], 'its bare words under 500');
+  answer = page(429);
+  e = await go();
+  assert.deepStrictEqual([e.message, !!e.lost], ['the Sleutel server did not answer properly (error 429)', false], 'a page of nginx\'s rate limit');
+  answer = page(521);
+  e = await go();
+  assert.deepStrictEqual([e.message, !!e.lost], ['the Sleutel server did not answer properly (error 521)', false], 'Cloudflare: it never reached the server');
+  const from = seen.length;
+  answer = res => json(res, { error: 'Server error' }, 500);
+  e = await go();
+  assert.deepStrictEqual([e.lost, e.started, e.message], [true, true, 'the Sleutel server answered 500 while the command was being sent'], 'the API\'s bare 500 may come after the job was queued');
+  await until(() => stopsOf(seen.slice(from)).length === 1, 'the /stop after a bare 500');
+  assert.deepStrictEqual(stopsOf(seen.slice(from))[0].body, { jobs: [], refs: [seen.slice(from).find(s => s.route === 'act').body.ref] });
+  // Offline when it went: nothing left this device, and it says so.
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true, writable: true });
+  t.after(() => { delete globalThis.navigator; if (had) Object.defineProperty(globalThis, 'navigator', had); });
+  answer = res => res.destroy();
+  e = await go();
+  if (had) { delete globalThis.navigator; Object.defineProperty(globalThis, 'navigator', had); } else delete globalThis.navigator;
+  assert.deepStrictEqual([e.message, !!e.lost], ['this device is offline', false]);
+});
+
+// A file of Sleutel out fetched from a device (downloadFromDevice): the fetch of its bytes answered by the sign-in page
+// (a redirect, or the API's 401 with no type of error) is a sign-in that ran out, in the words for a place that cannot
+// reload (SIGNED_OUT_ELSEWHERE), never 'the Sleutel server answered 302' (or 0 in a browser); a page or the API's bare
+// 500 in its place is no proper answer; the server's own sentence is kept.
+test('the fetch of a download answered by the sign-in page says signed out; a page or a bare 500 is no proper answer', async t => {
+  const { downloadFromDevice } = await load();
+  let fetchWith = null;
+  await relay(t, (route, body, res) => {
+    if (route === 'download') return json(res, { done: { status: 'done', file: { job: 'j-f', name: 'notes.txt' } } });
+    if (route === 'fetch') return fetchWith(res);
+    json(res, {}, 404);
+  });
+  const go = () => downloadFromDevice({ id: 'pd-1' }, { chat: { id: 'c1', title: 't' }, folder: 'Docs', path: 'Sleutel out/notes.txt' }, new AbortController().signal).then(v => v, e => ({ threw: e }));
+  for (const [what, answer] of [['a redirect', res => { res.writeHead(302, { location: 'http://localhost:9/cdn-cgi/access/login' }); res.end(); }],
+    ['the API\'s 401', res => json(res, { error: 'Not signed in through Cloudflare Access', detail: 'no token' }, 401)]]) {
+    fetchWith = answer;
+    const r = await go();
+    assert.ok(r.threw, `${what}: it throws`);
+    assert.deepStrictEqual([r.threw.auth, r.threw.message], [true, 'You are signed out of this site. Open this site in another tab to sign in again.'], what);
+  }
+  fetchWith = res => { res.writeHead(502, { 'content-type': 'text/html' }); res.end('<html>502 Bad Gateway</html>'); };
+  assert.deepStrictEqual(await go(), { no: { status: 'failed', words: 'the Sleutel server did not answer properly (error 502)' } });
+  fetchWith = res => json(res, { error: 'Server error' }, 500);
+  assert.deepStrictEqual(await go(), { no: { status: 'failed', words: 'the Sleutel server did not answer properly (error 500)' } });
+  fetchWith = res => json(res, { error: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' }, 404);
+  assert.deepStrictEqual(await go(), { no: { status: 'failed', words: 'This file is no longer on the Sleutel server. Press it again to ask the device for it.' } });
 });

@@ -178,9 +178,11 @@ function openDeviceTerminal(key, chat) {
       + `and shows it as typed in Sleutel's terminal, not by the AI.${where} What you run is in the activity log, like the commands of the model. A command may take 90 seconds.`;
   };
   // Ask about this names the device as it is listed when it is used (terminalPanel), for a terminal opened from a chat.
-  // early: stopped before the device answered, which the words say as such.
+  // early: stopped before the device answered ('answer') or while it asked its person ('asking'), which the words say as
+  // such.
   const about = chat ? { chat, head: (x, unsent, early) => { const name = terminalName(app.chats.find(c => c && c.id === chat.id) || chat, key);
-    return `${unsent ? 'I tried to run this' : 'I ran this'} on my device “${name}”${early ? ' and stopped it before the device answered' : ''}${x == null ? '' : `, and it ended with exit code ${x}`}:`; } } : null;
+    const stop = early === 'asking' ? ' and stopped it while the device asked' : early ? ' and stopped it before the device answered' : '';
+    return `${unsent ? 'I tried to run this' : 'I ran this'} on my device “${name}”${stop}${x == null ? '' : `, and it ended with exit code ${x}`}:`; } } : null;
   // A terminal opened before the list of devices came names the device as the steps kept it, or "Device": once the list
   // is there, its title and its note name it as listed.
   terminalPanel(key, `Terminal · ${terminalName(chat, key)}`, note => {
@@ -207,12 +209,15 @@ function openDeviceTerminal(key, chat) {
       // was known): the device may have run it, so the terminal never says that it could not be sent. Any other failure
       // but a Stop left it on this device or with the server: a sign-in to this site that ran out (auth) says only to sign
       // in again in another tab (a reload would close the terminal). A Stop before the device answered (not started:
-      // still on its way, or waiting for the device to take it) says so; one once the device had it may have done part.
-      const early = err.name === 'AbortError' && !err.started;
-      if ((err.name !== 'AbortError' && !err.lost) || early) io.unsent = true;
-      if (early) io.early = true;
-      io.line(err.name === 'AbortError' ? (early ? 'stopped before the device answered' : 'stopped') : err.lost ? 'Sleutel lost the answer of the device, so this command may have run'
-        : err.auth ? SIGNED_OUT_ELSEWHERE : `Sleutel could not send it: ${err.message}`);
+      // still on its way, or waiting for the device to take it) says so, and so does one while the device still asked its
+      // person (the last the page heard of it, before any answer began to come); one once the device ran it may have done
+      // part. An answer lost as the sign-in to this site ran out (signedOut) says what to do as well.
+      const stop = err.name === 'AbortError', early = stop && !err.started ? 'answer' : stop && err.state === 'asking' && !err.inBody ? 'asking' : '';
+      if ((!stop && !err.lost) || early) io.unsent = true;
+      io.early = early;
+      io.line(stop ? (early === 'answer' ? 'stopped before the device answered' : early ? 'stopped while the device asked' : 'stopped')
+        : err.lost ? 'Sleutel lost the answer of the device, so this command may have run' + (err.signedOut ? '. ' + SIGNED_OUT_ELSEWHERE : '')
+          : err.auth ? SIGNED_OUT_ELSEWHERE : `Sleutel could not send it: ${err.message}`);
     }
   }, about);
 }
@@ -247,7 +252,7 @@ function askAbout(about, last) {
 // io.print(text) and io.line(words) write what came, with every value of io.secrets hidden; io.state says how far it is;
 // io.files holds the files it left; io.exit is the exit code of the command when it was not 0; io.unsent says that the
 // page knows it did not run (not sent, refused, stopped before it by its environment), and io.early that it was stopped
-// before the device answered (paired devices). Closing the panel stops
+// before the device answered ('answer') or while it asked ('asking', paired devices). Closing the panel stops
 // what still runs. place: 'sandbox', or the key of the paired device, whose history of commands is its own. about: for
 // the terminal of a chat, { chat, head(exit, unsent, early) }: Ask about this shows next to the state line once a command ended
 // (stopped or lost too), and puts it in the message box of that chat (askAbout).
@@ -285,7 +290,7 @@ function terminalPanel(place, title, fill, run, about = null) {
       // While it runs the button stops it, and Enter in the field does not: it says to wait (the submit below).
       go.textContent = 'Stop'; go.type = 'button'; go.classList.remove('btn-primary'); state.textContent = 'Running…'; files.textContent = '';
       if (ask) ask.hidden = true;
-      cur = { head: null, printed: '', length: 0 }; io.exit = null; io.unsent = false; io.early = false;
+      cur = { head: null, printed: '', length: 0 }; io.exit = null; io.unsent = false; io.early = '';
       await run(command, io, ctl.signal);
       const said = cur; cur = null;
       last = { command: said.head && said.head.startsWith('$ ') ? said.head.slice(2) : hideSecrets(command, io.secrets), printed: said.printed, length: said.length, exit: io.exit, unsent: io.unsent, early: io.early };

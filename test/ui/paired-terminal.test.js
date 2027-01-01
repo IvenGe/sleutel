@@ -172,13 +172,14 @@ test('a line is sent from terminal', async () => {
   assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#panel .term-in input')), true, 'the field has the focus again');
   assert.equal(sent().length, was.models, 'nothing goes to the model');
   assert.equal((await chatNow()).messages.length, c.messages.length, 'nothing is added to the chat');
-  // Stop while the device asks: the job is cancelled there too.
+  // Stop while the device asks: the job is cancelled there too, and the line says it was stopped while the device asked
+  // (changed on purpose in the IMPROVE3 part 4 fix round: it said [stopped], which Ask about this took for a run).
   desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); return null; };
   await typeIn('sleep 100');
   await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
   const asked = desk.jobs[desk.jobs.length - 1];
   await page.locator('#panel .term-in button', { hasText: 'Stop' }).click();
-  await page.waitForFunction(() => /\[stopped\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 15000, polling: 50 });
+  await page.waitForFunction(() => /\[stopped while the device asked\]\n$/.test(document.querySelector('#pnBody .term-out').textContent), null, { timeout: 15000, polling: 50 });
   await until(() => desk.cancelled.includes(asked.id), 'the cancel on the device');
   await closePanel();
   // A chat that read the output of a sandbox: the job says so, as the model's do, so that a standing grant there asks.
@@ -464,7 +465,8 @@ test('a line whose act is answered by a page of nginx says in the terminal that 
 
 // Ask about this never says 'I ran this' of a line the page knows did not run on the device: one that could not be sent
 // (offline), and one the device answered it did not run (not allowed there). Those read 'I tried to run this'. A line
-// that ran, or may have (its answer lost), keeps 'I ran this'.
+// that ran, or may have (its answer lost), keeps 'I ran this'. Offline it says that this device is offline (changed on
+// purpose in the IMPROVE3 part 4 fix round: it said that the Sleutel server could not be reached).
 test('Ask about this says I tried to run this for a line that was not sent or not run on the device', async t => {
   await newChat([desk.id]);
   const ask = page.locator('#panel button', { hasText: /^Ask about this$/ });
@@ -476,9 +478,9 @@ test('Ask about this says I tried to run this for a line that was not sent or no
   await terminalOn();
   t.after(() => ui.ctx.setOffline(false));
   await ui.ctx.setOffline(true);
-  await typeIn('touch ~/offline', '$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n');
+  await typeIn('touch ~/offline', '$ touch ~/offline\n[Sleutel could not send it: this device is offline]\n');
   await ui.ctx.setOffline(false);
-  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ touch ~/offline\n[Sleutel could not send it: the Sleutel server could not be reached]\n```\n\n');
+  assert.equal(await asked(), 'I tried to run this on my device “Desk”:\n\n```console\n$ touch ~/offline\n[Sleutel could not send it: this device is offline]\n```\n\n');
   await terminalOn();
   desk.answer = () => ({ status: 'denied', decision: 'deny' });
   await typeIn('rm -rf ~/old', '$ rm -rf ~/old\n[You did not allow it on the device]\n');
@@ -565,4 +567,51 @@ test('signed out of this site, a command of the model on the device says to sign
   const told = sent().filter(r => r.results && r.results.length).pop().results[0];
   assert.equal(told, 'Not run: the user is signed out of this site and has to sign in again in another tab. Nothing reached the device “Desk”. Do not run this or other commands until the user says they signed in.');
   assert.match(await page.locator('.msg-assistant').last().innerText(), /Could not run 1 command/);
+});
+
+/* ---- IMPROVE3 part 4 fix round: a Stop while the device asked, a sign-in that ran out while it ran, the API's bare 500 ---- */
+const askAbout = async () => {
+  await page.locator('#panel button', { hasText: /^Ask about this$/ }).click();
+  await page.waitForFunction(() => !document.getElementById('panel').open, null, { polling: 50 });
+  const v = await page.inputValue('#input'); await page.fill('#input', ''); return v;
+};
+
+// A Stop while the device still asks its person ('Asking on “Desk”…') stopped it before it ran, as far as the page
+// knows: the terminal says so, and Ask about this says it was tried, never 'I ran this'.
+test('a Stop while the device asked says so, and Ask about this says it was tried and stopped while the device asked', async () => {
+  await newChat([desk.id]);
+  await terminalOn();
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'asking'); await sleep(8000); return ANSWER(job); };
+  await page.fill('#panel .term-in input', 'make release');
+  await page.press('#panel .term-in input', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-state').textContent === 'Asking on “Desk”…', null, { timeout: 15000, polling: 50 });
+  await page.locator('#panel .term-in button', { hasText: /^Stop$/ }).click();
+  await page.waitForFunction(() => document.querySelector('#pnBody .term-out').textContent.endsWith('$ make release\n[stopped while the device asked]\n'), null, { timeout: 10000, polling: 50 });
+  assert.equal(await askAbout(), 'I tried to run this on my device “Desk” and stopped it while the device asked:\n\n```console\n$ make release\n[stopped while the device asked]\n```\n\n');
+});
+
+// The sign-in to this site ran out while the device ran the line (the wait for its answer gets the sign-in page): it may
+// have run, and the terminal says so and what to do, in one line.
+test('signed out of this site while the device ran a line: it may have run, and the terminal says to sign in again in another tab', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  const handler = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fpaired%2Fwait' }, body: '' });
+  await page.route('**/api/paired/wait', handler);
+  t.after(() => page.unroute('**/api/paired/wait', handler));
+  desk.answer = async (job, dev) => { await dev.state(job.id, 'running'); await sleep(4000); return ANSWER(job); };
+  await typeIn('make long', '$ make long\n[Sleutel lost the answer of the device, so this command may have run. You are signed out of this site. Open this site in another tab to sign in again.]\n');
+  assert.equal(await askAbout(), 'I ran this on my device “Desk”:\n\n```console\n$ make long\n[Sleutel lost the answer of the device, so this command may have run. You are signed out of this site. Open this site in another tab to sign in again.]\n```\n\n');
+});
+
+// The API's own 500 with no words ('Server error': its listener failed) on the act may come after it had queued the
+// job: the device may have run it, so the terminal says so, never 'Sleutel could not send it: Server error'.
+test('a line whose act is answered by the API\'s bare 500 says in the terminal that it may have run', async t => {
+  await newChat([desk.id]);
+  await terminalOn();
+  const handler = async route => { await route.fetch(); return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }); };
+  await page.route('**/api/paired/act', handler);
+  t.after(() => page.unroute('**/api/paired/act', handler));
+  await typeIn('touch ~/bare', '$ touch ~/bare\n[Sleutel lost the answer of the device, so this command may have run]\n');
+  assert.doesNotMatch(await printed(), /Server error|could not send it/);
+  await closePanel();
 });
