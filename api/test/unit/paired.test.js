@@ -58,13 +58,15 @@ function server(t, { limits = {}, enter = ['ann@example.com', 'bob@example.com']
     assert.ok(r.found, 'a route ' + method + ' ' + route);
     return { status: r.status, body: r.body };
   };
-  s.client = (method, pathname, { headers = {}, text = '', host = HOST, addr = '203.0.113.7' } = {}) => {
+  // wait: a promise the body waits for, as a body that comes in slowly (the poll's body is read after its headers).
+  s.client = (method, pathname, { headers = {}, text = '', host = HOST, addr = '203.0.113.7', wait } = {}) => {
     const res = fakeRes();
     let answer; const done = new Promise(r => { answer = r; });
     const reply = (status, body) => { res.status = status; res.writableEnded = true; answer({ status, body }); };
     const req = { headers: { host, 'content-type': 'application/json', 'x-sleutel': '1', ...headers } };
     // As http.js reads a body: max (a route that takes less than every body may) refuses a longer one with 413.
     const body = async ({ raw, max } = {}) => {
+      if (wait) await wait;
       s.bodyReads++; const bytes = Buffer.from(text);
       if (max !== undefined && bytes.length > max) throw Object.assign(new Error('Request body too large'), { code: 413 });
       const b = text ? JSON.parse(text) : {}; return raw ? { body: b, bytes } : b;
@@ -94,7 +96,7 @@ function device(s, { name = 'Laptop', system = 'windows', osText = 'Windows 11',
   // A signed request; o: time, nonce, run, key, origin (what is signed), host (where it arrives), headers (laid over it).
   d.send = (route, body = {}, o = {}) => {
     const text = JSON.stringify(body), pathname = '/api/client/' + route;
-    return s.client('POST', pathname, { headers: { ...d.headers('POST', pathname, text, o), ...(o.headers || {}) }, text, host: o.host, addr: o.addr });
+    return s.client('POST', pathname, { headers: { ...d.headers('POST', pathname, text, o), ...(o.headers || {}) }, text, host: o.host, addr: o.addr, wait: o.wait });
   };
   d.ask = (route, body, o) => d.send(route, body, o).done;
   d.poll = (body = {}, o) => d.send('poll', body, o);
@@ -876,6 +878,22 @@ test('a pending pairing holds one poll open, as a paired device holds one per ru
   assert.deepEqual(await polls[0].done, { status: 200, body: { pending: true, now: s.clock.now() } });
   await s.page('POST', '/paired/confirm', { id: d.id });
   assert.equal((await polls[29].done).body.paired, true, 'the last one hears the confirm');
+});
+
+// The poll of a device that waits for the page is read in two parts: its headers, which say it waits, and then its body.
+// A confirm or a cancel on the page between the two is heard by that poll at once, as by a poll that was waiting
+// already, and not 50 seconds later as a poll that still waits.
+test('a poll whose body comes in while the page confirms or cancels the pairing hears it at once', async t => {
+  for (const how of ['confirm', 'cancel']) {
+    const s = server(t), code = (await s.page('POST', '/paired/code', {})).body.code, d = device(s);
+    assert.equal((await d.pair(code)).status, 200);
+    let go; const wait = new Promise(r => { go = r; });
+    const p = d.poll({}, { wait }); await flush();
+    assert.equal((await s.page('POST', '/paired/' + how, { id: d.id })).status, 200, how);
+    go(); await flush();
+    assert.notEqual(p.res.status, null, `answered at once after the ${how}`);
+    assert.deepEqual(await p.done, how === 'confirm' ? { status: 200, body: { paired: true, jobs: [], cancel: [], now: s.clock.now() } } : { status: 401, body: { error: 'cancelled' } }, how);
+  }
 });
 
 test('a device that reports a job this server does not know, or one that ended here, is told to stop it', async t => {

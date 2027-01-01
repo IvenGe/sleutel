@@ -585,7 +585,16 @@ function createPaired({ dataDir, files, mayEnter, record = () => {}, now, random
     if (ok.cloned) { markCloned(ok.cloned.dir, ok.cloned.id); return ctx.reply(401, { error: 'cloned' }); }
     if (ok.no) return ctx.reply(...ok.no);
     const { who, run, body } = ok;
-    if (who.pend) return route === 'poll' ? pollPending(ctx, who.pend) : ctx.reply(401, {});
+    if (who.pend) {
+      if (route !== 'poll') return ctx.reply(401, {});
+      // The page confirmed or cancelled the pairing while the body of this poll came in (authorize reads it): it hears
+      // that now, as a poll that was waiting did (dropPending), and is not held 50 seconds as a poll that still waits.
+      if (pending.get(who.id) !== who.pend) {
+        const d = dropped.get(who.id);
+        return d && d.until > now() ? ctx.reply(401, { error: d.why }) : ctx.reply(200, { paired: true, jobs: [], cancel: [], now: now() });
+      }
+      return pollPending(ctx, who.pend);
+    }
     if (route === 'bye') { revoke(who.dir, who.id, 'device'); return ctx.reply(200, { ok: true }); }
     if (who.dev.state === 'cloned') return ctx.reply(401, { error: 'cloned' });
     const h = hubOf(who.id);
