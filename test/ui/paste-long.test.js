@@ -250,4 +250,39 @@ test('a long paste that holds a key Sleutel uses stays in the box, and Send asks
   } finally { await ui.sl(() => { delete window.__sl.S.keys.openai; window.__sl.saveSettings(); }); }
 });
 
+// A draft keeps 400,000 characters of the files of its box (ui/drafts.js FILES_KEEP) and 1,000,000 of what is typed: a
+// paste that would take the files of the box past the first stays in the box, as any paste did before, so that a
+// reload loses none of it (the text is nowhere else). Seen failing at f8beca7: the 405,000 characters became a chip that
+// the draft did not keep, and after the reload the box was empty (the check server-and-privacy of step 7,
+// paste-draft-size.probe.js).
+const bigText = (word, n) => Array.from({ length: n }, (_, i) => `${word} ${i} `.padEnd(89, 'y')).join('\n');
+test('a paste larger than a draft keeps of its files stays in the box, and comes back after a reload', async () => {
+  await fresh();
+  const big = bigText('huge line', 4500);
+  assert.equal(big.length, 404999);
+  await paste(big);
+  await until('the text in the box', async () => (await box()).length === big.length);
+  assert.deepEqual(await chips(), [], 'no chip');
+  await until('the draft', async () => (await valuesWith('huge line 4499 ')).length > 0);
+  await ui.reload();
+  await until('the text after the reload', async () => (await box()).length === big.length);
+  assert.equal(await box(), big);
+  assert.deepEqual(await chips(), []);
+  await page.fill('#input', '');
+
+  // the second of two pastes that fit one by one, but not together
+  await fresh();
+  const first = bigText('first part', 2800), second = bigText('second part', 2800);
+  await paste(first);
+  await until('the chip', async () => (await chips()).length === 1);
+  await paste(second);
+  await until('the second text in the box', async () => (await box()).length === second.length);
+  assert.equal((await chips()).length, 1, 'one chip');
+  await until('the draft', async () => (await valuesWith('second part 2799 ')).length > 0 && (await valuesWith('first part 2799 ')).length > 0);
+  await ui.reload();
+  await until('the chip and the text after the reload', async () => (await chips()).length === 1 && (await box()).length === second.length);
+  assert.deepEqual(await files(), ['Pasted text.txt']);
+  await fresh();
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
