@@ -74,7 +74,8 @@ test('Shift+F10 on a chat row opens its menu and Esc gives the focus back', asyn
   for (let i = 0; i < 30 && (await focused()) !== 'chat:' + id; i++) await page.keyboard.press('Tab');
   assert.equal(await focused(), 'chat:' + id);
   await page.keyboard.press('Shift+F10');
-  assert.deepEqual(await lines(), ['Pin', 'Rename', 'Labels', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown',
+  // Move to project after Labels since IMPROVE3 (note 20), on purpose.
+  assert.deepEqual(await lines(), ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown',
     'Delete']);
   assert.equal(await focused(), 'menu: Pin');
   assert.equal(await more.getAttribute('aria-expanded'), 'true'); assert.match(await row('Juniper').getAttribute('class'), /\bis-menu\b/);
@@ -443,7 +444,7 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.evaluate(() => document.activeElement && document.activeElement.blur());
       await u.page.keyboard.press('?');
       await u.page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
-      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 20, 'every shortcut is there');      // 20 since IMPROVE2 (Quote, note 19)
+      assert.equal(await u.page.locator('#panel .kbd-keys').count(), 21, 'every shortcut is there');      // 21 since IMPROVE3 (questions, note 21)
       assert.deepEqual(await extra(u, '#panel .kbd-keys'), [], `${viewport.width} px, the panel`);
       // The words say where: the row of Find, of Undo and of the list of chats.
       const words = await u.page.$$eval('#panel .kbd-list > span:not(.kbd-keys)', ss => ss.map(s => s.textContent));
@@ -452,7 +453,7 @@ test('the keys of the shortcuts are only keys, with or between two, in the panel
       await u.page.click('#pnClose');
       await u.sl(() => window.__sl.openSettingsTab('prompts'));
       await u.page.waitForSelector('#setKeys .set-row .kbd-keys');
-      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 20);
+      assert.equal(await u.page.locator('#setKeys .kbd-keys').count(), 21);
       assert.deepEqual(await extra(u, '#setKeys .kbd-keys'), [], `${viewport.width} px, Settings`);
     } finally { await u.close(); }
   }
@@ -471,6 +472,29 @@ test('the shortcuts list Quote the text selected in a reply in your message, wit
   assert.deepEqual([panel[at], panel[at - 1]], row, 'its keys stand before its words');
   assert.deepEqual(await page.$$eval('#panel .kbd-list .kbd-keys', ks => ks.map(k => [...k.querySelectorAll('kbd')].map(x => x.textContent).join(' '))).then(ks => ks[(at - 1) / 2]), 'Ctrl+Shift+Q', 'one key');
   assert.equal(panel[at - 2], 'Edit your last message', 'after Edit your last message');
+  await page.click('#pnClose');
+  await ui.sl(() => window.__sl.openSettingsTab('prompts'));
+  await page.waitForSelector('#setKeys .set-row .kbd-keys');
+  assert.ok((await page.$$eval('#setKeys .set-row', rs => rs.map(r => [r.querySelector('.set-row-name').textContent, r.querySelector('.set-row-ctl').textContent]))).some(r => r[0] === row[0] && r[1] === row[1]));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('settings').open, null, { timeout: 5000 });
+});
+
+// IMPROVE3 note 21 (ideas-17): Alt+↑ and Alt+↓ go to the previous or next of one's own questions (ui/thread.js
+// stepQuestion); the panel of Ctrl+/ and Settings name them, after Jump to the latest message. Seen failing at 2054301
+// (the probe ideas 17 of the review of a8a7e0b found no such key in the list).
+test('the shortcuts list Go to the previous or next of your questions, with Alt+↑ or Alt+↓', async () => {
+  // Its words say where the keys work since the fix round of step 7 (the message box keeps them while it has words in
+  // it), on purpose.
+  const row = ['Go to the previous or next of your questions (outside the message box, or while it is empty)', 'Alt+↑ or Alt+↓'];
+  await page.focus('#input'); await page.keyboard.press('Control+/');
+  await page.waitForSelector('#panel[open] .kbd-list .kbd-keys');
+  const panel = await page.$$eval('#panel .kbd-list > *', ns => ns.map(n => n.textContent));
+  const at = panel.indexOf(row[0]);
+  assert.ok(at > 0, JSON.stringify(panel));
+  assert.deepEqual([panel[at], panel[at - 1]], row, 'its keys stand before its words');
+  assert.equal(panel[at - 2], 'Jump to the latest message', 'after Jump to the latest message');
+  assert.deepEqual(await page.$$eval('#panel .kbd-list .kbd-keys', ks => ks.map(k => [...k.querySelectorAll('kbd')].map(x => x.textContent))).then(ks => ks[(at - 1) / 2]), ['Alt+↑', 'Alt+↓'], 'two keys');
   await page.click('#pnClose');
   await ui.sl(() => window.__sl.openSettingsTab('prompts'));
   await page.waitForSelector('#setKeys .set-row .kbd-keys');

@@ -504,7 +504,8 @@ test('an archived chat leaves the list and the screen, and is kept under Archive
   await stored(s => s.chats.some(c => c.title === 'Moss' && c.archived && !c.pinned), 'the archived chat, no longer pinned');
   await link('Moss').click();
   assert.match(await thread(), /Answer for Moss/);
-  await menu('Moss'); assert.deepEqual((await entries()).slice(0, 4), ['Pin', 'Rename', 'Labels', 'Move out of archive']);
+  // Move to project after Labels since IMPROVE3 (note 20), on purpose.
+  await menu('Moss'); assert.deepEqual((await entries()).slice(0, 5), ['Pin', 'Rename', 'Labels', 'Move to project', 'Move out of archive']);
   await choose('Move out of archive'); await toast(/^Chat back in the list$/);
   const s = await sidebar();
   assert.ok(general(s).includes('Moss')); assert.ok(!(s.Archived || []).includes('Moss')); assert.ok(!(s.Pinned || []).includes('Moss'));
@@ -935,8 +936,10 @@ test('the menu of a chat: its entries, the keyboard, and how it closes', async (
   const seen = () => more.evaluate(b => getComputedStyle(b).opacity);
   assert.equal(await seen(), '0');                                  // the ⋯ shows when the chat is pointed at
   await r.hover(); assert.equal(await seen(), '1'); await more.click();
-  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 10);
-  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Archive', 'Find in chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
+  // Move to project after Labels, and for the open chat Questions in this chat after Find in chat, since IMPROVE3 (notes
+  // 20 and 21), on purpose.
+  assert.equal(await m.getAttribute('role'), 'menu'); assert.equal(await m.locator('button[role=menuitem]').count(), 12);
+  assert.deepEqual(await entries(), ['Pin', 'Rename', 'Labels', 'Move to project', 'Archive', 'Find in chat', 'Questions in this chat', 'Share link', 'Download as Word', 'Download as PDF', 'Download as Markdown', 'Delete']);
   assert.match(await r.getAttribute('class'), /\bis-menu\b/);
   assert.equal(await focused(), 'Pin');
   await ui.page.keyboard.press('ArrowDown'); assert.equal(await focused(), 'Rename');
@@ -1006,8 +1009,10 @@ test('Share link gives a public page with the chat, until sharing is stopped', a
   await ui.page.click('#edSave'); await toast(/^Link copied\. Anyone with it can read this chat\.$/);
   const mine = (await (await fetch(app.url + 'api/shares')).json()).shares.find(x => x.title === 'Zinnias'), page = await fetch(app.url + 'share/' + mine.id);
   assert.equal(page.status, 200); assert.match(await page.text(), /Answer for Zinnias/);
-  // Find in chat stands right after Archive since PERF-FIND, so Share link is the sixth line.
-  await menu('Zinnias'); assert.deepEqual((await entries()).slice(5, 7), ['Share link', 'Stop sharing']);
+  // Find in chat stands right after Archive since PERF-FIND, and Move to project after Labels since IMPROVE3 (note 20):
+  // Stop sharing follows Share link, wherever that stands.
+  await menu('Zinnias'); const lines = await entries(), at = lines.indexOf('Share link');
+  assert.deepEqual(lines.slice(at, at + 2), ['Share link', 'Stop sharing']);
   await ui.page.keyboard.press('Escape');
   // Settings › Data controls lists the link, with its address; Stop sharing there asks first, as in the menu of the chat.
   await ui.page.click('#openSettings'); await ui.page.click('#tab-data');
@@ -1345,6 +1350,13 @@ test('once midnight has passed, the chat of a moment ago stands under Yesterday,
     assert.equal(await under('Sloe before midnight'), 'Yesterday');
     assert.deepEqual(u.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await u.close(); }
+});
+
+// The check of IMPROVE2 part 5 found the heading Projects above the projects still loose text, where the date headings
+// of the chats had become headings of the second level (IMPROVE3 step 7): it is one of them now. Seen failing at 2054301.
+test('the heading Projects of the list is a heading for a screen reader too', async () => {
+  await project('Medlar trees');
+  assert.equal(await ui.page.locator('#chatList').getByRole('heading', { name: 'Projects', level: 2, exact: true }).count(), 1);
 });
 
 test('the page logged no errors', () => {

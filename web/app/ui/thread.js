@@ -11,7 +11,7 @@ import { storedBlocks } from '../core/stored-rules.js';
 import { copyRefs } from '../core/stored.js';
 import { branchOf } from '../chat/versions.js';
 import { toast } from './toast.js';
-import { messageEl, refreshTail } from './message.js';
+import { messageEl, refreshTail, unfold } from './message.js';
 import { chatKey, headKey, settingsKey, tailKey } from './drawn.js';
 import { openChat } from './navigation.js';
 import { autosize } from './composer.js';
@@ -214,6 +214,52 @@ export function paintJump() {
   const cw = document.querySelector('.composer-wrap'), main = $('main'), bar = main && main.querySelector(':scope > .topbar');
   const below = (cw ? cw.offsetHeight : 130) + 14, most = main && bar ? main.clientHeight - (bar.offsetTop + bar.offsetHeight) - 8 - b.offsetHeight : below;
   b.style.setProperty('--jump-bottom', Math.max(0, Math.min(below, most)) + 'px');
+}
+// One's own questions, one after another (Alt+↑ and Alt+↓, ui/shortcuts.js): the question above (dir -1) or below (dir 1)
+// the top of the conversation goes to the top and gets the focus, so that a screen reader reads it; a long one folded
+// behind Show more (ui/message.js) is opened first. A question whose top is at the top of the conversation already (up to
+// the room it keeps above itself, its scroll-margin-top) is neither above nor below it. From a question that has the
+// focus and is in sight, or that a step sent on its way (its smooth scroll has not ended, and was not scrolled away
+// from), the step goes to the question before or after it, also where the end of the conversation keeps that one from
+// reaching the top. Says whether it went anywhere. The steps of a work plan and the question of Continue stand in the
+// place of a question (.msg-user.is-step), but they are Sleutel's words: the keys pass them by.
+let stepped = null;
+export function stepQuestion(dir) {
+  const s = $('scroll'), qs = s ? [...$('thread').querySelectorAll(':scope > .msg-user:not(.is-step)')] : [];
+  if (!qs.length) return false;
+  const a = document.activeElement, from = qs.indexOf(a), box = s.getBoundingClientRect();
+  const inSight = n => { const r = n.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
+  const onWay = !!stepped && stepped.node === a && s.scrollTop >= Math.min(stepped.from, stepped.to) - 2 && s.scrollTop <= Math.max(stepped.from, stepped.to) + 2;
+  let to;
+  if (from >= 0 && (inSight(a) || onWay)) to = qs[from + dir];
+  else {
+    const room = parseFloat(getComputedStyle(qs[0]).scrollMarginTop) || 0, top = n => n.getBoundingClientRect().top;
+    to = dir < 0 ? qs.filter(q => top(q) < box.top - 4).pop() : qs.find(q => top(q) > box.top + room + 4);
+  }
+  if (!to) return false;
+  goToQuestion(to);
+  return true;
+}
+// A question to the top of the conversation with the focus (smoothly, unless motion is reduced), opened when it is folded.
+export function goToQuestion(node) {
+  const folded = node.querySelector('.bubble.is-folded');
+  if (folded) unfold(folded);
+  const s = $('scroll'), still = document.documentElement.dataset.motion === 'reduce' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const room = parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
+  const to = Math.max(0, Math.min(s.scrollHeight - s.clientHeight, s.scrollTop + node.getBoundingClientRect().top - s.getBoundingClientRect().top - room));
+  stepped = { node, from: s.scrollTop, to };
+  s.scrollTo({ top: to, behavior: still ? 'instant' : 'smooth' });
+  focusQuestion(node);
+}
+// The focus on a question that a key or a line of Questions in this chat brought there, with its ring (.is-stepped,
+// index.html): Chrome does not count a key with Alt for :focus-visible when the focus before it came from the mouse. The
+// ring goes with that focus; a click on the question gives none.
+const unring = e => e.currentTarget.classList.remove('is-stepped');
+export function focusQuestion(node) {
+  node.tabIndex = -1;
+  node.classList.add('is-stepped');
+  node.addEventListener('blur', unring, { once: true });
+  node.focus({ preventScroll: true });
 }
 /* ---- branch a chat: a new chat with the messages up to and including index i ---- */
 // The files the chat keeps on the Sleutel server get copies of their own for the branch first (core/stored.js copyRefs),

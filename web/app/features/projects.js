@@ -2,7 +2,7 @@
 import { I } from '../core/icons.js';
 import { $, el, uid } from '../core/dom.js';
 import { app, holdChat } from '../core/app.js';
-import { current } from '../core/chats.js';
+import { current, projectById } from '../core/chats.js';
 import { saveChats, saveProjects, saveSettings } from '../core/save.js';
 import { SYNC } from '../core/sync.js';
 import { afterRound, toast, undoable } from '../ui/toast.js';
@@ -12,6 +12,7 @@ import { kbForget, kbNote, kbUnnote, openKnowledge } from './kb.js';
 import { forgetSeen } from './mask.js';
 import { openEditor } from '../ui/editor.js';
 import { subMenu } from '../ui/plusmenu.js';
+import { heldPick, lastAnchor, openMenu } from '../ui/menu.js';
 
 // A project in the list at the side. A click shows only its chats, and a second click all of them again; the project
 // that is shown is the current one of the projects (aria-current). Its ⋯ works as the one of a chat (ui/sidebar.js).
@@ -32,9 +33,11 @@ export function projectItem(pr) {
   return row;
 }
 // For the list at the side (a list that main.js gives to ui/sidebar.js): the projects above the chats, under a heading
-// whose + starts a new one.
+// whose + starts a new one. The heading is one for a screen reader too, of the second level as the date headings of the
+// chats (ui/sidebar.js).
 export function projectsPart() {
   const headRow = el('div', 'list-head-row'), ph = el('div', 'list-head'); ph.textContent = 'Projects';
+  ph.setAttribute('role', 'heading'); ph.setAttribute('aria-level', '2');
   const add = el('button', 'icon-btn', I.plus); add.title = 'New project'; add.setAttribute('aria-label', 'New project'); add.dataset.key = 'new-project';
   add.addEventListener('click', () => editProject(null));
   headRow.append(ph, add);
@@ -46,12 +49,20 @@ export function projectsPart() {
 // the names the privacy mask found in it go too (features/mask.js forgetSeen), with the settings that keep them.
 const projectText = pr => [pr.name, pr.instructions].filter(Boolean).join('\n');
 const forgetProject = text => { if (forgetSeen([text])) saveSettings(); };
+// then: what a new project is for (a chat goes in it); it gives the words of the toast, or false when it said something
+// itself (the chat was deleted meanwhile).
 export function editProject(pr, then) {
   openEditor({ title: pr ? 'Edit project' : 'New project', saveLabel: pr ? 'Save project' : 'Create project',
     fields: [{ id: 'name', label: 'Project name', placeholder: 'For example: SSCP exam' },
       { id: 'instructions', label: 'Instructions for chats in this project', type: 'textarea', placeholder: 'What should the model know or do in every chat in this project?', help: 'Sent with every message in this project, on top of your general instructions.' }],
     values: pr || {}, onDelete: pr ? () => deleteProject(pr) : null,
-    onSave: v => { if (!v.name) return 'Give the project a name.'; if (pr) { const was = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== was) forgetProject(was); } else { pr = { id: uid(), ...v }; app.projects.push(pr); } saveProjects(); renderAll(); toast(then ? `Added to ${pr.name}` : 'Project saved'); then && then(pr); } });
+    onSave: v => {
+      if (!v.name) return 'Give the project a name.';
+      if (pr) { const was = projectText(pr); Object.assign(pr, v); if (projectText(pr) !== was) forgetProject(was); } else { pr = { id: uid(), ...v }; app.projects.push(pr); }
+      saveProjects(); renderAll();
+      const said = then ? then(pr) : 'Project saved';
+      if (typeof said === 'string') toast(said);
+    } });
 }
 // Delete project takes it out at once, with Undo in the toast (ui/toast.js undoable); the chats in it are kept and move to
 // the general list, and the editor it came from closes. Until the delete is made (its Undo is over) nothing of it reaches
@@ -128,20 +139,49 @@ export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I
 // The project of the open chat as a pill. Its cross takes the chat out of the project, and everything is painted again
 // because the list at the side follows the project too.
 export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Take out of ${project.name}`, remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
+// Puts the chat with this id in a project (projectId; null takes it out of the one it is in), or, without a chat, the
+// next chat (the start screen). It acts on the chat as it is kept when the line is picked: while a menu was open, a pull
+// may have put a new copy of the chat in its place (one changed on another device, or the copy this device sent), or
+// taken it away, deleted on another device. Says whether the chat, or the next one, went to the project.
+function assign(chatId, projectId, name) {
+  const chat = chatId ? app.chats.find(x => x.id === chatId) : null;
+  if (chatId && !chat) { toast(`This chat was deleted on another device${name ? `, so it was not added to ${name}` : ''}`); return false; }
+  if (chat) { if (projectId) chat.projectId = projectId; else delete chat.projectId; saveChats(); } else { app.draftProject = projectId; if (!projectId) app.filterProject = null; }
+  renderAll(); return true;
+}
 export function openProjectMenu() {
-  const c = current(), activeId = c ? c.projectId : app.draftProject || app.filterProject;
-  // A line acts on the chat as it is kept when the line is picked: while the menu was open, a pull may have put a new copy
-  // of the chat in its place (one changed on another device, or the copy this device sent), or taken it away, deleted on
-  // another device. Says whether the chat, or the next one, went to the project.
-  const assign = (id, name) => {
-    const chat = c && app.chats.find(x => x.id === c.id);
-    if (c && !chat) { toast(`This chat was deleted on another device${name ? `, so it was not added to ${name}` : ''}`); return false; }
-    if (chat) { if (id) chat.projectId = id; else delete chat.projectId; saveChats(); } else { app.draftProject = id; if (!id) app.filterProject = null; }
-    renderAll(); return true;
-  };
+  const c = current(), chatId = c ? c.id : null, activeId = c ? c.projectId : app.draftProject || app.filterProject;
   subMenu([
-    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { if (assign(pr.id, pr.name)) toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
-    ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(null) }] : []),
-    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(pr.id, pr.name)) },
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
+    ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(chatId, null) }] : []),
+    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && `Added to ${pr.name}`) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true });
+}
+// Move to project, a line of the menu of a chat (main.js puts it after Labels): the project the chat is in as its second
+// line, and a menu of the projects in the place of the chat's menu, at the button it opened at (its ⋯ in the list, its
+// title; from Ctrl+K at the title of the open chat, whose chat the palette's lines are for). There the chat's project has
+// a check, Remove from project takes it out, and New project… makes one and puts the chat in it. Each acts on the chat by
+// its id. Esc closes it and gives the focus back to where the chat's menu was opened from, as Project files of a project's
+// row does. A private chat is kept nowhere, so it has no such line.
+// The folder is drawn 17 px wide elsewhere; in the menu of a chat it takes the 16 px of the other lines (ui/chat-menu.js).
+const MENU_FOLDER = I.folder.replace('width="17" height="17"', 'width="16" height="16"');
+export function moveEntry(c) {
+  if (!c || c.private) return null;
+  const now = () => app.chats.find(x => x.id === c.id) || c, pr = projectById(now().projectId);
+  return { label: 'Move to project', sub: pr ? pr.name : '', icon: MENU_FOLDER, menu: true, run: () => openMoveMenu(c.id) };
+}
+// Remove from project names the project the chat is in when the line is picked: another device may have moved it
+// meanwhile, or taken it out already.
+function openMoveMenu(chatId) {
+  const pk = heldPick(), title = $('topTitleBtn'), at = pk && pk.anchor && pk.anchor.isConnected ? pk.anchor : title;
+  const chat = app.chats.find(x => x.id === chatId), inId = chat && projectById(chat.projectId) ? chat.projectId : null;
+  const remove = () => {
+    const now = app.chats.find(x => x.id === chatId), was = now && projectById(now.projectId);
+    if (assign(chatId, null)) toast(was ? `Removed from ${was.name}` : 'This chat was already out of its project');
+  };
+  openMenu(at, [
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === inId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(`Moved to ${pr.name}`); } })),
+    ...(inId ? [{ label: 'Remove from project', icon: I.x, run: remove }] : []),
+    { label: 'New project…', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && `Moved to ${pr.name}`) },
+  ], { note: 'Chats in a project share the project’s instructions.', pick: true, returnTo: pk ? lastAnchor() || at : at });
 }

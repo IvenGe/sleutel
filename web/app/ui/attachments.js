@@ -8,7 +8,7 @@ import { holdFile, letGo } from '../core/stored.js';
 import { imageSize, imageType } from '../files/image-size.js';
 import { readOffice } from '../files/office-read.js';
 import { toast } from './toast.js';
-import { renderChips, syncSend } from './composer.js';
+import { pastedOf, renderChips, syncSend } from './composer.js';
 import { filesChanged } from './drafts.js';
 
 const IMG = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
@@ -136,8 +136,9 @@ export const filesEntry = () => ({ label: 'Add files or photos', icon: I.clip, k
 // Each file shows its chip at once while it is read (app.reading; ui/composer.js draws it), and Send and Enter wait until
 // it is there. Then they are read one by one: a file that is read goes into the list of the box it was attached in, also
 // when that box went to another chat meanwhile (ui/drafts.js keeps the list as that chat's draft, and is told); one whose
-// chip was removed meanwhile adds nothing and lets go of what was held for it.
-export async function addFiles(fileList) {
+// chip was removed meanwhile adds nothing and lets go of what was held for it. pasted: the files are texts pasted into the
+// box (ui/events.js pasted); their entries say so and keep the count of their lines, which their chips show.
+export async function addFiles(fileList, { pasted = false } = {}) {
   const files = [...fileList], list = app.pendingFiles, entries = files.map(f => ({ name: f.name || 'file', list, gone: false }));
   if (!files.length) return;
   app.reading.push(...entries);
@@ -153,6 +154,7 @@ export async function addFiles(fileList) {
       // (forgetKept), and says nothing of the file over the unlock dialog.
       const locked = !!S.lock && !app.vaultKey;
       if (got.item && got.item.block.fileRef && locked) KEPT.delete(got.item.block.fileRef);
+      if (got.item && pasted) { const p = pastedOf({ ...got.item, pasted: true }); if (p) Object.assign(got.item, { pasted: true, lines: p.lines }); }
       if (got.item) { e.list.push(got.item); filesChanged(e.list); }
       if (got.say && !locked) toast(got.say);
     }

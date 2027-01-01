@@ -16,15 +16,48 @@ export function syncSend() {
   b.setAttribute('aria-label', busy ? 'Stop reply' : 'Send message'); b.title = busy ? 'Stop reply' : reading ? 'The files are still being read' : 'Send message';
   b.disabled = !busy && (reading || (!$('input').value.trim() && !app.pendingFiles.length));
 }
+// The lines of a text, as a person counts them: a line break at its very end starts no line of its own.
+export const linesOf = text => String(text || '').replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length;
+// A text pasted into the box that became an attachment (ui/events.js pasted, ui/attachments.js addFiles): its text and
+// its lines, or null for any other file. Its entry says pasted; one that a draft kept (ui/drafts.js keeps a name and a
+// block) is known by its name and its block, as the paste made them.
+const PASTED = /^Pasted text(?: \d+)?\.txt$/;
+export function pastedOf(f) {
+  const b = f && f.block, name = (f && f.name) || '';
+  if (!b || b.type !== 'text' || typeof b.text !== 'string' || !(f.pasted || PASTED.test(name))) return null;
+  const head = `<file name="${name}">\n`, tail = '\n</file>';
+  if (!b.text.startsWith(head) || !b.text.endsWith(tail) || b.text.length < head.length + tail.length) return null;
+  const text = b.text.slice(head.length, b.text.length - tail.length);
+  return { text, lines: Number.isInteger(f.lines) ? f.lines : linesOf(text) };
+}
+// Put it in the box: the pasted text goes back into the message box where its cursor is (at the end of what it holds
+// when it had none: a box filled by the page has its cursor there), as typed text, and its chip goes.
+function putBack(f) {
+  const p = pastedOf(f), at = app.pendingFiles.indexOf(f), t = $('input');
+  if (!p || at < 0) return;
+  app.pendingFiles.splice(at, 1); letGo(f.block);
+  const start = t.selectionStart ?? t.value.length, end = t.selectionEnd ?? start;
+  t.focus(); t.setSelectionRange(start, end);
+  if (!document.execCommand('insertText', false, p.text)) t.setRangeText(p.text, start, end, 'end');
+  renderChips(); autosize();
+}
 // The box follows what is open first (ui/drafts.js follow): a chat archived, deleted or put back, Private turned on or off.
+// A pasted text's chip says how many lines it has, and has Put it in the box.
 export function renderChips() {
   const moved = follow();
   const box = $('chips'), had = box.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
   box.textContent = '';
   app.pendingFiles.forEach((f, i) => {
-    const c = el('div', 'chip');
+    const p = pastedOf(f), c = el('div', p ? 'chip is-pasted' : 'chip');
     if (f.preview) { const img = el('img'); img.src = f.preview; img.alt = ''; c.appendChild(img); } else c.insertAdjacentHTML('beforeend', `<span class="chip-ico">${I.doc}</span>`);
-    const s = el('span'); s.textContent = f.name || 'Pasted image'; c.appendChild(s);
+    const s = el('span'); s.textContent = p ? `${f.name.replace(/\.txt$/, '')} · ${p.lines.toLocaleString('en-US')} ${p.lines === 1 ? 'line' : 'lines'}` : f.name || 'Pasted image'; c.appendChild(s);
+    if (p) {
+      // Its name says what it does; the words of its chip say which text, as each Remove names its file.
+      const put = el('button', 'chip-put'); put.type = 'button'; put.textContent = 'Put it in the box';
+      s.id = 'chipName' + i; put.setAttribute('aria-describedby', s.id);
+      put.setAttribute('aria-label', 'Put the pasted text back in the message box');
+      put.addEventListener('click', () => putBack(f)); c.appendChild(put);
+    }
     const x = el('button', '', I.x); x.setAttribute('aria-label', `Remove ${f.name || 'attachment'}`);
     x.addEventListener('click', () => { const [off] = app.pendingFiles.splice(i, 1); if (off) letGo(off.block); renderChips(); syncSend(); });
     c.appendChild(x); box.appendChild(c);

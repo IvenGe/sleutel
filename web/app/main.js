@@ -239,7 +239,8 @@ import { setChatMenu, setListTop } from './ui/sidebar.js';
 import { setWelcome } from './ui/welcome.js';
 import { archiveEntry, deleteEntry, downloadEntries, labelsEntry, pinEntry, renameEntry } from './ui/chat-menu.js';
 import { findEntry } from './ui/findbar.js';
-import { projectsPart } from './features/projects.js';
+import { questionsEntry } from './ui/questions.js';
+import { moveEntry, projectsPart } from './features/projects.js';
 import { linksNote, shareEntries } from './features/shares.js';
 setCommandAsk(sandboxAskEl);                    // the question "run this command?" under a command that waits for an OK
 setCommandMore(sandboxStepMore);                // under a command whose hosts the network list refused: Allow <host>
@@ -262,7 +263,7 @@ setReplyAfter([comparePart]);                   // after the row of buttons unde
 setBranchFields({ keep: ['projectId', 'private', 'labels', 'maskMap', 'maskWords', 'maskKeep', 'namesSeen', 'computers', 'envId', 'computersAt'], drop: ['compare', 'titleUsage'], mark: ['copied'] });
 setListTop([projectsPart]);                     // what stands above the chats in the list, top to bottom
 setWelcome({ starters: [filesEntry, projectEntry, computerEntry], sandbox: sbxLoad });     // the welcome of an account without chats: what it starts with
-setChatMenu([pinEntry, renameEntry, labelsEntry, archiveEntry, findEntry, shareEntries, downloadEntries, maskPanelEntry, costEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
+setChatMenu([pinEntry, renameEntry, labelsEntry, moveEntry, archiveEntry, findEntry, questionsEntry, shareEntries, downloadEntries, maskPanelEntry, costEntry, c => deleteEntry(c, linksNote(c.id))]);       // the menu of a chat, top to bottom
 startStepClock();                               // the time a reply in the making has taken, above its steps
 // ---- (end of the conversation on screen) ----
 applyTheme();
