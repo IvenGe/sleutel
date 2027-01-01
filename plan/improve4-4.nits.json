@@ -1,0 +1,5 @@
+[
+ {"from":"IMPROVE4 step 4 recheck-2 (nit)","what":"ui/message.js: the open pasted fold's height cure guesses the top bar and message box take a fixed 190 px. With a taller box (several typed lines, an attached chip, Extra large text) the open pasted text is again taller than the chat that shows, so a swipe over it scrolls the text instead of the chat. Measure the real heights (#scroll clientHeight) instead; the repair's test only measures an empty box."},
+ {"from":"IMPROVE4 step 4 notDone","what":"After a discussion of agents, #replyNews tells '3 agents discussed in 2 rounds' and then at once 'Reply finished: ...' (by design; agents-live.test.js expects both). One joined sentence is a wording choice for later."},
+ {"from":"IMPROVE4 step 4 notDone","what":"The 'Pasted text.txt' chip (ui/message-parts.js) stays above the question next to the new fold; it gives the download. Consider hiding the chip of a pasted block that shows as a fold, keeping a Download in the fold."}
+]
