@@ -26,7 +26,12 @@ const OSES = ['linux', 'windows', 'macos', 'android'], KINDS = ['commands', 'inp
 const TAINTS = ['sandbox', 'device', 'web', 'files'], ASKS = ['never', 'risky', 'always'], DOS = ['run', 'screenshot', 'batch', 'files'];
 const STATUSES = ['done', 'denied', 'timeout', 'refused', 'failed', 'stopped'], DECISIONS = ['once', 'chat', 'standing'];
 const REASONS = ['off', 'paused', 'cloned', 'locked', 'secure-desktop', 'elevated', 'blanked', 'own', 'terminal', 'not-in-apps', 'changed', 'takeover', 'batch-time',
-  'server-lost', 'refused-by-os', 'no-termux', 'no-accessibility', 'restarted', 'expired', 'seen-before', 'bad-job', 'too-many-keys', 'no-screen', 'no-input'];
+  'server-lost', 'refused-by-os', 'no-termux', 'no-accessibility', 'restarted', 'expired', 'seen-before', 'bad-job', 'too-many-keys', 'no-screen', 'no-input',
+  // Files (PROTOCOL.md, Files): why a file was not read, written or listed.
+  'not-in-folders', 'bad-path', 'never-written', 'not-a-file', 'not-a-folder', 'not-found', 'too-large', 'too-many-files'];
+// What a files answer may hold: 20 files a job, 500 entries a listing, 2 MB of text a read, a file of 2 MB as base64.
+const FILES_MAX = 20, ENTRIES_MAX = 500, FILE_TEXT_MAX = 2 * 1024 * 1024, FILE_DATA_MAX = Math.ceil(FILE_TEXT_MAX / 3) * 4, FOLDERS_MAX = 20;
+const FILE_OPS = ['list', 'read', 'write'];
 const CLIENT_ROUTES = ['pair', 'poll', 'state', 'result', 'rotate', 'bye'];
 
 // ---- the texts a device signs, and the codes (clients/protocol/PROTOCOL.md; vectors/canonical.json) ----
@@ -104,6 +109,12 @@ function reportOf(r) {
   if (shell) out.shell = shell;
   if (workdir) out.workdir = workdir;
   if (Array.isArray(r.can)) out.can = KINDS.filter(k => r.can.includes(k));
+  // The folders of Files by the names the device gave them: the page names them to the AI. A device never sends their
+  // paths, and whatever else it sends is kept to a name on one line.
+  if (Array.isArray(r.folders)) {
+    const names = r.folders.map(f => clean(f, 100)).filter(Boolean).slice(0, FOLDERS_MAX);
+    if (names.length) out.folders = names;
+  }
   return out;
 }
 const whole = (v, lo, hi) => (Number.isSafeInteger(v) && v >= lo && v <= hi ? v : undefined);
@@ -121,6 +132,28 @@ function outputOf(o) {
   for (const k of ['timedOut', 'clipped', 'binary']) if (typeof o[k] === 'boolean') out[k] = o[k];
   if (hidden !== undefined) out.hidden = hidden;
   if (left !== undefined) out.left = left;
+  return out;
+}
+// One file of a files answer (PROTOCOL.md, Files), with only its own fields, each within its size. A path stays as the
+// device gave it within its folder: the page shows it to the person and names it to the AI.
+function fileOf(f) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) f = {};
+  const out = { status: STATUSES.includes(f.status) ? f.status : 'failed' };
+  if (REASONS.includes(f.reason)) out.reason = f.reason;
+  const words = clean(f.words, 300);
+  if (words) out.words = words;
+  out.op = FILE_OPS.includes(f.op) ? f.op : '';
+  out.folder = clean(f.folder, 100);
+  out.path = clean(f.path, 4096, { spaces: false });
+  if (Array.isArray(f.entries)) {
+    out.entries = f.entries.slice(0, ENTRIES_MAX).filter(e => e && (e.kind === 'file' || e.kind === 'folder') && clean(e.name, 255, { spaces: false }))
+      .map(e => ({ name: clean(e.name, 255, { spaces: false }), kind: e.kind, size: whole(e.size, 0, Number.MAX_SAFE_INTEGER) ?? 0, modified: whole(e.modified, 0, Number.MAX_SAFE_INTEGER) ?? 0 }));
+  }
+  for (const k of ['more', 'skipped', 'hidden']) { const n = whole(f[k], 0, 1e9); if (n !== undefined) out[k] = n; }
+  for (const k of ['size', 'modified', 'left']) { const n = whole(f[k], 0, Number.MAX_SAFE_INTEGER); if (n !== undefined) out[k] = n; }
+  if (typeof f.text === 'string') out.text = f.text.slice(0, FILE_TEXT_MAX);
+  if (typeof f.data === 'string' && f.data.length <= FILE_DATA_MAX && /^[A-Za-z0-9+/]*={0,2}$/.test(f.data)) out.data = f.data;
+  for (const k of ['binary', 'replaced']) if (typeof f[k] === 'boolean') out[k] = f[k];
   return out;
 }
 // The result of a job as the device posts it, with only what the page may get, each within its size.
@@ -144,6 +177,7 @@ function resultFrom(b) {
       return step;
     });
   }
+  if (Array.isArray(b.files)) r.files = b.files.slice(0, FILES_MAX).map(fileOf);
   return r;
 }
 // The server's own word for a stop it made (Pause all), with the steps a batch had done by then: the one it stopped at

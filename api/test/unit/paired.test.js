@@ -1102,3 +1102,53 @@ test('Stops by references that name no job keep at most 100 per account and star
   assert.equal(jobs.length, 1, 'past its time the act makes its job');
   await s.after(2000, late);
 });
+
+// Files (P11; PROTOCOL.md, Files): a files act reaches the device as the page sent it, and the answer reaches the page
+// file by file, each with only its own fields, each within its size; a reason of Files is kept, and what is no shape of
+// an answer is dropped. The device reports its folders by name, never by path.
+test('a files act and its answer: each file with only its fields, within its size; the reasons of Files are kept', async t => {
+  const s = server(t), d = await pairOne(s);
+  const open = d.poll(); await flush();
+  const job = { do: 'files', items: [{ op: 'list', folder: 'Documents', path: '' }, { op: 'read', folder: 'Documents', path: 'notes.md' },
+    { op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', text: '# Report\n' }, { op: 'read', folder: 'Documents', path: '../x' }] };
+  const asked = act(s, d, job);
+  const { jobs } = await take(d, open);
+  assert.deepEqual(jobs[0].act, job, 'the device gets the act as the page sent it');
+  const text = 'a'.repeat(3 * 1024 * 1024);
+  await d.ask('result', { job: jobs[0].id, status: 'done', decision: 'once', files: [
+    { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 17, modified: 1766650000000, extra: 1 }, { name: 'a\u202eb', kind: 'folder', size: 0, modified: 1 }, { name: 'x', kind: 'pipe' }], more: 3, skipped: 1, extra: 'not kept' },
+    { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: 17, modified: 1766650000000, text, hidden: 1, left: 0 },
+    { status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', size: 9, replaced: false },
+    { status: 'refused', reason: 'bad-path', words: 'A path may not go up with “..”.', op: 'read', folder: 'Documents', path: '../x' },
+    { status: 'sideways', reason: 'made-up', op: 'delete', folder: 7, path: null },
+  ] });
+  const r = (await s.after(2000, asked)).body.done;
+  assert.equal(r.status, 'done');
+  assert.equal(r.files.length, 5);
+  assert.deepEqual(r.files[0], { status: 'done', op: 'list', folder: 'Documents', path: '', entries: [{ name: 'notes.md', kind: 'file', size: 17, modified: 1766650000000 }, { name: 'ab', kind: 'folder', size: 0, modified: 1 }], more: 3, skipped: 1 });
+  assert.equal(r.files[1].text.length, 2 * 1024 * 1024, 'a read text is cut at 2 MB');
+  assert.deepEqual({ ...r.files[1], text: undefined }, { status: 'done', op: 'read', folder: 'Documents', path: 'notes.md', size: 17, modified: 1766650000000, text: undefined, hidden: 1, left: 0 });
+  assert.deepEqual(r.files[2], { status: 'done', op: 'write', folder: 'Documents', path: 'Sleutel out/report.md', size: 9, replaced: false });
+  assert.deepEqual(r.files[3], { status: 'refused', reason: 'bad-path', words: 'A path may not go up with “..”.', op: 'read', folder: 'Documents', path: '../x' });
+  assert.deepEqual(r.files[4], { status: 'failed', op: '', folder: '', path: '' }, 'what is no shape of an answer is dropped');
+  for (const reason of ['not-in-folders', 'bad-path', 'never-written', 'not-a-file', 'not-a-folder', 'not-found', 'too-large', 'too-many-files']) {
+    const o = d.poll(); await flush();
+    const a = act(s, d, { do: 'files', op: 'read', folder: 'Documents', path: 'a' });
+    const got = await take(d, o);
+    await d.ask('result', { job: got.jobs[0].id, status: 'refused', reason, files: [{ status: 'refused', reason, op: 'read', folder: 'Documents', path: 'a' }] });
+    const done = (await s.after(2000, a)).body.done;
+    assert.equal(done.reason, reason, reason);
+    assert.equal(done.files[0].reason, reason, reason);
+  }
+});
+
+test('a device reports its folders of Files by name, on one line each, at most 20, never a path', () => {
+  const { reportOf } = createPaired;
+  const names = ['Documents', 'Sleutel out', 'Notes\n(2)', 'a\u202eb', '', 7, ...Array.from({ length: 30 }, (_, i) => 'F' + i)];
+  const r = reportOf({ terms: { files: 'ask' }, can: ['commands', 'files'], folders: names });
+  assert.deepEqual(r.folders.slice(0, 4), ['Documents', 'Sleutel out', 'Notes (2)', 'ab']);
+  assert.equal(r.folders.length, 20);
+  assert.deepEqual(r.can, ['commands', 'files']);
+  assert.equal(reportOf({ folders: 'Documents' }).folders, undefined);
+  assert.equal(reportOf({ folders: [] }).folders, undefined);
+});
