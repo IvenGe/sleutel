@@ -250,13 +250,15 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
 
     /** The time limit of a batch and the last time it reached the server, both held while its question is open (batch.go clock). */
     private class Clock(var deadline: Long, var reached: Long) {
+        // A steady clock may read any number, zero too: whether it is held is kept apart from when.
+        private var holding = false
         private var held = 0L
-        @Synchronized fun hold(now: Long) { held = now }
-        @Synchronized fun go(now: Long) { if (held != 0L) { val d = now - held; deadline += d; reached += d; held = 0 } }
-        @Synchronized fun reach(now: Long) { if (held == 0L) reached = now }
-        @Synchronized fun asking() = held != 0L
+        @Synchronized fun hold(now: Long) { held = now; holding = true }
+        @Synchronized fun go(now: Long) { if (holding) { val d = now - held; deadline += d; reached += d; holding = false } }
+        @Synchronized fun reach(now: Long) { if (!holding) reached = now }
+        @Synchronized fun asking() = holding
         @Synchronized fun over(now: Long, server: Long): String? = when {
-            held != 0L -> null
+            holding -> null
             now > deadline -> "batch-time"
             now - reached > server -> "server-lost"
             else -> null
