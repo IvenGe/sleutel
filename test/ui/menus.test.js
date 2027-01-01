@@ -819,9 +819,10 @@ const everything = async on => {
     sl.saveSettings(); sl.renderModes();
   }, on);
 };
+// With the chat Roses open the line of the project reads Move to project (changed on purpose, IMPROVE4 gui-6).
 const PLUS_ALL_ON = [...PLUS_TOP,
   '# Project',
-  '{folder} Add to project [Garden>]',
+  '{folder} Move to project [Garden>]',
   '{doc} Project files · Files Sleutel searches in Garden [1>]',
   '# Web',
   '{globe} Web search (on)',
@@ -1068,7 +1069,8 @@ test('a pill opens the menu of its + menu line, and its cross turns it off', asy
     await closeAll();
     assert.deepEqual(await text('Research').evaluate(t => [t.tagName, t.hasAttribute('aria-haspopup')]), ['SPAN', false]);
 
-    assert.deepEqual(await page.locator('#modes .pill-x').evaluateAll(xs => xs.map(x => x.getAttribute('aria-label'))), ['Take out of Garden', 'Turn off Research',
+    // The × of the project's pill is named Remove from (changed on purpose, IMPROVE4 gui-6: it was Take out of).
+    assert.deepEqual(await page.locator('#modes .pill-x').evaluateAll(xs => xs.map(x => x.getAttribute('aria-label'))), ['Remove from Garden', 'Turn off Research',
       'Turn off Plain language', 'Turn off Study coach', 'Turn off Tickets', 'Turn off Computer', 'Turn off Work plan', 'Turn off 3 agents', 'Turn off Compare',
       'Turn off Save tokens', 'Turn off Privacy mask']);
     await page.click('#modes .pill-x[aria-label="Turn off Compare"]');
@@ -1098,7 +1100,7 @@ test('a pill that goes with the keyboard on it hands the focus to the pill next 
     await everything(false);
     await S(id => { const sl = window.__sl; sl.chats.find(c => c.id === id).projectId = 'garden'; sl.saveChats(); sl.renderAll(); }, roses);
     assert.deepEqual(await pills(), ['Garden — Project']);
-    assert.equal(await cross('Take out of Garden'), '#input');
+    assert.equal(await cross('Remove from Garden'), '#input');
   } finally {
     await page.fill('#input', ''); await closeAll(); await everything(false);
     await S(id => { const sl = window.__sl; sl.chats.find(c => c.id === id).projectId = 'garden'; sl.saveChats(); sl.renderAll(); }, roses);
@@ -1118,7 +1120,7 @@ test('Tab goes from the message box through the pills to the buttons under them,
     await page.focus('#input');
     const seen = [];
     for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); seen.push(await at()); }
-    assert.deepEqual(seen, ['pill-text Garden (rings: pill solid, text none)', 'pill-x Take out of Garden (rings: pill none, text none)',
+    assert.deepEqual(seen, ['pill-text Garden (rings: pill solid, text none)', 'pill-x Remove from Garden (rings: pill none, text none)',
       'pill-text Work plan (rings: pill solid, text none)', 'pill-x Turn off Work plan (rings: pill none, text none)', '#attach', '#mic']);
   } finally { await S(() => { const sl = window.__sl; sl.S.planMode = false; sl.saveSettings(); sl.renderModes(); }); }
 });
@@ -1431,9 +1433,10 @@ test('a right click on a row opens the menu of that row at its ⋯, not the menu
 });
 
 // A name of one long word (a project named after a file or an address) wraps inside its line of a menu instead of
-// pushing the menu wider than the screen: in + › Add to project on a 360 px phone the check mark of the chat's project
+// pushing the menu wider than the screen: in + › Move to project on a 360 px phone the check mark of the chat's project
 // stays on the screen, and the menu does not scroll sideways. The + menu, which names the project on its line, too.
-test('a project named with one 80-character word keeps its check mark inside Add to project at 360 px', async () => {
+// (With the chat open the line reads Move to project: changed on purpose, IMPROVE4 gui-6.)
+test('a project named with one 80-character word keeps its check mark inside Move to project at 360 px', async () => {
   const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } }), p = touch.page;
   try {
     const WORD = 'Quarterlyreportsandinvoicesofthegardeningcooperativeforallofthisyearandthelast12';
@@ -1447,11 +1450,11 @@ test('a project named with one 80-character word keeps its check mark inside Add
       return { sideways: m.scrollWidth > m.clientWidth + 1, menuRight: Math.round(m.getBoundingClientRect().right), check: c ? Math.round(c.getBoundingClientRect().right) : null, width: innerWidth }; });
     await p.click('#attach'); await p.waitForSelector('.menu');
     const plus = await fits();
-    await p.locator('.menu > button', { hasText: /^Add to project/ }).first().click();
+    await p.locator('.menu > button', { hasText: /^Move to project/ }).first().click();
     await p.waitForFunction(w => [...document.querySelectorAll('.menu > button')].some(b => b.textContent.includes(w)), WORD);
     const add = await fits();
     assert.ok(add.check !== null, 'the project of the chat has its check mark');
-    assert.ok(add.check <= add.width && !add.sideways && add.menuRight <= add.width, `Add to project: ${JSON.stringify(add)}`);
+    assert.ok(add.check <= add.width && !add.sideways && add.menuRight <= add.width, `Move to project: ${JSON.stringify(add)}`);
     assert.ok(!plus.sideways && plus.menuRight <= plus.width, `the + menu: ${JSON.stringify(plus)}`);
     assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await touch.close(); }

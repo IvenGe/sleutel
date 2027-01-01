@@ -134,11 +134,24 @@ function rowFocus(id) {
   const to = links[i + 1] || links[i - 1];
   return { key, next: to ? (key.startsWith('project-more:') ? to.dataset.key.replace(/^project:/, 'project-more:') : to.dataset.key) : '' };
 }
-// The line of the + menu that opens the list of projects. It names the project the open chat is in.
-export const projectEntry = ({ project }) => ({ label: 'Add to project', icon: I.folder, right: project ? project.name : '', menu: true, run: openProjectMenu });
-// The project of the open chat as a pill. Its cross takes the chat out of the project, and everything is painted again
-// because the list at the side follows the project too.
-export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Take out of ${project.name}`, remove() { if (chat) { delete chat.projectId; saveChats(); } else { app.draftProject = null; app.filterProject = null; } renderAll(); } };
+// The line of the + menu that opens the list of projects. It names the project the open chat is in. With a chat open it
+// moves that chat (Move to project, as in the chat's own menu); on the start screen it picks the project of the next
+// chat (Add to project).
+export const projectEntry = ({ chat, project }) => ({ label: chat ? 'Move to project' : 'Add to project', icon: I.folder, right: project ? project.name : '', menu: true, run: openProjectMenu });
+// The project of the open chat as a pill. Its cross takes the chat out of the project (and says so, as the menus do), and
+// everything is painted again because the list at the side follows the project too. On the start screen it takes the
+// project away from the next chat.
+export const projectPill = ({ chat, project }) => project && { text: project.name, title: 'Project', removeLabel: `Remove from ${project.name}`, remove() {
+  if (chat) leaveProject(chat.id); else { app.draftProject = null; app.filterProject = null; renderAll(); }
+} };
+// Takes the chat with this id out of its project, and names the project it was in when this is done: another device may
+// have moved it meanwhile, or taken it out already.
+function leaveProject(chatId) {
+  const now = app.chats.find(x => x.id === chatId), was = now && projectById(now.projectId);
+  if (assign(chatId, null)) toast(was ? `Removed from ${was.name}` : 'This chat was already out of its project');
+}
+// What a toast says once a chat, or the next chat (the start screen), went to a project.
+const wentTo = (chatId, name) => chatId ? `Moved to ${name}` : `Your next chat goes to ${name}`;
 // Puts the chat with this id in a project (projectId; null takes it out of the one it is in), or, without a chat, the
 // next chat (the start screen). It acts on the chat as it is kept when the line is picked: while a menu was open, a pull
 // may have put a new copy of the chat in its place (one changed on another device, or the copy this device sent), or
@@ -152,9 +165,9 @@ function assign(chatId, projectId, name) {
 export function openProjectMenu() {
   const c = current(), chatId = c ? c.id : null, activeId = c ? c.projectId : app.draftProject || app.filterProject;
   subMenu([
-    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(`${c ? 'Chat added' : 'Your next chat goes'} to ${pr.name}`); } })),
-    ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => assign(chatId, null) }] : []),
-    { label: 'New project', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && `Added to ${pr.name}`) },
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === activeId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(wentTo(chatId, pr.name)); } })),
+    ...(activeId ? [{ label: 'Remove from project', icon: I.x, run: () => (chatId ? leaveProject(chatId) : assign(null, null)) }] : []),
+    { label: 'New project…', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && wentTo(chatId, pr.name)) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true });
 }
 // Move to project, a line of the menu of a chat (main.js puts it after Labels): the project the chat is in as its second
@@ -175,13 +188,9 @@ export function moveEntry(c) {
 function openMoveMenu(chatId) {
   const pk = heldPick(), title = $('topTitleBtn'), at = pk && pk.anchor && pk.anchor.isConnected ? pk.anchor : title;
   const chat = app.chats.find(x => x.id === chatId), inId = chat && projectById(chat.projectId) ? chat.projectId : null;
-  const remove = () => {
-    const now = app.chats.find(x => x.id === chatId), was = now && projectById(now.projectId);
-    if (assign(chatId, null)) toast(was ? `Removed from ${was.name}` : 'This chat was already out of its project');
-  };
   openMenu(at, [
-    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === inId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(`Moved to ${pr.name}`); } })),
-    ...(inId ? [{ label: 'Remove from project', icon: I.x, run: remove }] : []),
-    { label: 'New project…', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && `Moved to ${pr.name}`) },
+    ...app.projects.map(pr => ({ label: pr.name, icon: I.folder, checked: pr.id === inId, run: () => { if (assign(chatId, pr.id, pr.name)) toast(wentTo(chatId, pr.name)); } })),
+    ...(inId ? [{ label: 'Remove from project', icon: I.x, run: () => leaveProject(chatId) }] : []),
+    { label: 'New project…', icon: I.plus, dialog: true, run: () => editProject(null, pr => assign(chatId, pr.id, pr.name) && wentTo(chatId, pr.name)) },
   ], { note: 'Chats in a project share the project’s instructions.', pick: true, returnTo: pk ? lastAnchor() || at : at });
 }

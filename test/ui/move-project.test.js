@@ -216,4 +216,79 @@ test('Remove from project names the project the chat is in when the line is pick
   await closeAll();
 });
 
+/* ================= IMPROVE4 gui-6: one set of words for a chat and a project ================= */
+
+// The line of the + menu says what it does: Move to project with a chat open, Add to project on the start screen (the
+// next chat goes there); every submenu ends with New project…, which opens a dialog; the toasts say Moved to, Your next
+// chat goes to, and Removed from, also from the × of the pill, whose name says Remove from. Seen failing at 0cd4726: the
+// line said Add to project with a chat open, its last line was New project, the toast said Chat added to Home, and the
+// pill's × was named Take out of Home.
+test('the + menu, the pill and the toasts use the same words for a chat and a project', async () => {
+  const home = await project('Home');
+  const plusLine = () => page.locator('.menu > button', { hasText: /^(Move|Add) to project/ });
+  const pick = label => page.locator('.menu > button').evaluateAll((bs, l) => { const b = bs.find(x => x._label === l); if (!b) throw new Error('no line ' + l + ' in ' + bs.map(x => x._label).join(', ')); b.click(); }, label);
+  const id = await put('Kitchen plans');
+  await closeAll();
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  assert.equal(await plusLine().evaluate(b => b._label), 'Move to project', 'with a chat open');
+  await plusLine().click();
+  await until('the submenu', async () => (await lines()).includes('Home'));
+  assert.equal((await lines()).slice(-1)[0], 'New project…');
+  await clearToasts();
+  await pick('Home');
+  assert.equal(await projectOf(id), home);
+  await until('the toast', async () => (await lastToast()) === 'Moved to Home');
+  // the pill of the project: its × says what it does, and says it in a toast
+  const x = page.locator('#modes .pill-x').first();
+  assert.equal(await x.getAttribute('aria-label'), 'Remove from Home');
+  await clearToasts();
+  await x.click();
+  assert.equal(await projectOf(id), null, 'out of the project');
+  await until('the toast', async () => (await lastToast()) === 'Removed from Home');
+  // Remove from project of the + menu says the same
+  await ui.sl(([id, home]) => { const sl = window.__sl, c = sl.chats.find(x => x.id === id); c.projectId = home; sl.saveChats(); sl.renderAll(); }, [id, home]);
+  await closeAll();
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await plusLine().click();
+  await until('the submenu', async () => (await lines()).includes('Remove from project'));
+  assert.deepEqual((await lines()).slice(-2), ['Remove from project', 'New project…']);
+  await clearToasts();
+  await pick('Remove from project');
+  assert.equal(await projectOf(id), null);
+  await until('the toast', async () => (await lastToast()) === 'Removed from Home');
+  // New project… with a chat open moves the chat into it
+  await closeAll();
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await plusLine().click();
+  await until('the submenu', async () => (await lines()).includes('New project…'));
+  await clearToasts();
+  await pick('New project…');
+  await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-name', 'Garage'); await page.click('#edSave');
+  await until('the toast', async () => (await lastToast()) === 'Moved to Garage');
+  const garage = await ui.sl(() => window.__sl.projects.find(p => p.name === 'Garage').id);
+  assert.equal(await projectOf(id), garage);
+  // on the start screen the next chat goes to the project
+  await page.click('#newChat');
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  assert.equal(await plusLine().evaluate(b => b._label), 'Add to project', 'on the start screen');
+  await plusLine().click();
+  await until('the submenu', async () => (await lines()).includes('Home'));
+  assert.equal((await lines()).slice(-1)[0], 'New project…');
+  await clearToasts();
+  await pick('Home');
+  await until('the toast', async () => (await lastToast()) === 'Your next chat goes to Home');
+  await closeAll();
+  await page.click('#attach'); await page.waitForSelector('.menu');
+  await plusLine().click();
+  await until('the submenu', async () => (await lines()).includes('New project…'));
+  await clearToasts();
+  await pick('New project…');
+  await page.waitForSelector('#editor[open]');
+  await page.fill('#ed-name', 'Attic'); await page.click('#edSave');
+  await until('the toast', async () => (await lastToast()) === 'Your next chat goes to Attic');
+  await closeAll();
+  await page.click('#newChat');
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

@@ -702,25 +702,27 @@ test('the instructions of a project go to the model with every message, after th
   } finally { await ui.sl(() => { window.__sl.S.system = ''; window.__sl.saveSettings(); }); }
 });
 
+// Changed on purpose (IMPROVE4 gui-6): with a chat open the line of + reads Move to project, its last line New project…,
+// the toast Moved to, and the cross of the pill is named Remove from.
 test('a chat is put into a project from the + menu, and taken out again', async () => {
   await project('Shed'); await chat('Spades');
   await ui.page.click('#attach');
   const heads = await ui.page.locator('.menu .menu-head').allInnerTexts(), all = await entries();
-  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Add to project') - 1], 'Prompts and commands');   // Project is the group after the first one
-  await choose('Add to project');
+  assert.equal(heads[0], 'Project'); assert.equal(all[all.indexOf('Move to project') - 1], 'Prompts and commands');   // Project is the group after the first one
+  await choose('Move to project');
   const list = await entries();
-  assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project');
+  assert.equal(list[0], 'Back'); assert.equal(list[list.length - 1], 'New project…');
   assert.ok(list.includes('Shed') && !list.includes('Remove from project'), list.join(', '));
   assert.equal(await ui.page.innerText('.menu .menu-note'), 'Chats in a project share the project’s instructions.');
-  await choose('Shed'); await toast(/^Chat added to Shed$/);
+  await choose('Shed'); await toast(/^Moved to Shed$/);
   assert.equal(await top(), 'Shed / Spades'); assert.deepEqual(await pills(), ['Shed']);
   await stored(s => { const p = s.projects.find(x => x.name === 'Shed'), c = s.chats.find(x => x.title === 'Spades'); return p && c && c.projectId === p.id; }, 'the chat in the project');
-  await ui.page.click('#attach'); await choose('Add to project');
+  await ui.page.click('#attach'); await choose('Move to project');
   assert.equal(await ui.page.locator('.menu button').nth((await entries()).indexOf('Shed')).locator('.check').count(), 1);   // the project of this chat is ticked
-  await choose('Remove from project');
+  await choose('Remove from project'); await toast(/^Removed from Shed$/);
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
-  await ui.page.click('#attach'); await choose('Add to project'); await choose('Shed');
-  await ui.page.click('#modes [aria-label="Take out of Shed"]');    // the cross next to the name of the project does the same
+  await ui.page.click('#attach'); await choose('Move to project'); await choose('Shed');
+  await ui.page.click('#modes [aria-label="Remove from Shed"]');    // the cross next to the name of the project does the same
   assert.equal(await top(), 'Spades'); assert.deepEqual(await pills(), []);
   await stored(s => s.chats.some(c => c.title === 'Spades' && !c.projectId), 'the chat outside the project');
 });
@@ -739,9 +741,9 @@ test('the project of the next chat can be chosen before its first message', asyn
 
 test('a new project can be made from the + menu, and the open chat goes into it at once', async () => {
   await chat('Herbs');
-  await ui.page.click('#attach'); await choose('Add to project'); await choose('New project');
+  await ui.page.click('#attach'); await choose('Move to project'); await choose('New project…');
   await ui.page.fill('#ed-name', 'Kitchen'); await ui.page.click('#edSave');
-  await toast(/^Added to Kitchen$/);
+  await toast(/^Moved to Kitchen$/);
   assert.equal(await top(), 'Kitchen / Herbs'); assert.ok((await sidebar()).Projects.includes('Kitchen'));
 });
 
