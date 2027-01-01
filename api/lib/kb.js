@@ -55,12 +55,25 @@ module.exports = function createKb({ files, nextRev, free = null, minFree = 0, q
     for (const f of others) { used += files.size(path.join(dir, f)); if (used > most) return full('quota'); }
     return full(null);
   }
+  // What the list says of one record: its revision and size (the length of its data) from its head (PUT writes { rev,
+  // size, from?, data }, data last: readProposalHead reads the keys before data from the first bytes of the file, never
+  // the data), and, from the disk, its size there (bytes, what the quota counts) and when it was last written (at, ms).
+  // A record whose head gives no rev (keys in another order, a head that could not be read) is read whole, as before
+  // heads were read; one that cannot be read at all is left out.
+  function entryOf(dir, f) {
+    const file = path.join(dir, f);
+    let r = headOf(file);
+    if (!r || r.rev === undefined) r = files.readJson(file, null);
+    if (!r || typeof r !== 'object') return null;
+    return { id: f.slice(0, -5), rev: r.rev, size: r.size || 0, bytes: files.size(file), at: Math.floor(files.modified(file)) };
+  }
   const routes = [
-    // A listing the disk refuses throws (500), never an empty list.
+    // { docs: [{ id, rev, size, bytes, at }], quota, most }: quota the bytes of project files the account may keep (null
+    // when there is none), most MAX_DOCS. A listing the disk refuses throws (500), never an empty list.
     ['GET', '/kb', ({ account: a, reply }) => {
       const dir = path.join(a.dir, 'kb'), out = [];
-      for (const f of files.namesStrict(dir)) if (f.endsWith('.json')) { const r = files.readJson(path.join(dir, f), null); if (r) out.push({ id: f.slice(0, -5), rev: r.rev, size: r.size || 0 }); }
-      return reply(200, { docs: out });
+      for (const f of files.namesStrict(dir)) if (f.endsWith('.json')) { const e = entryOf(dir, f); if (e) out.push(e); }
+      return reply(200, { docs: out, quota: Number.isFinite(quota) ? quota : null, most: MAX_DOCS });
     }],
     ['GET', ONE, ({ account: a, match, reply }) => { const r = files.readJson(fileOf(a, match[1]), null); return r ? reply(200, r) : reply(404, { error: 'Not found' }); }],
     // After the body is read and before anything is written, the room: 507 { error: 'disk' } or { error: 'quota' }. The

@@ -47,6 +47,11 @@ const end = server => new Promise(done => { server.closeAllConnections(); server
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const b64 = v => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
 const ownerOf = email => crypto.createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 32);      // the name of a person's folder, and their name at the runner
+// GET /kb of an account without project files (changed on purpose in IMPROVE4 note 3: the answer also names the quota of
+// project files, 2,048 MB when FILES_QUOTA_MB is not set, and the most files one account keeps). kbOf: an entry of the list
+// as the tests before that compared it, without its size on the disk (bytes) and when it was written (at).
+const KB_NONE = { docs: [], quota: 2048 * 1024 * 1024, most: 1000 };
+const kbOf = ({ id, rev, size }) => ({ id, rev, size });
 const byId = (a, b) => (a.id || a.data.id) < (b.id || b.data.id) ? -1 : 1;
 
 let tmp, cf, runner, model, door, web, insider, clockScript, setClock, viaWeb;
@@ -650,7 +655,7 @@ test('a new account starts empty', async () => {
   assert.deepEqual(news(s), { chats: [], deleted: [] });      // no settings and no projects yet
   assert.ok(s.now >= t0 && s.now < Date.now() + 5000, 'now is the revision of the account, at least the clock of its first request');
   assert.deepEqual([s.more, s.legacy, s.oldSeen, s.lock, s.maxChat], [false, 0, 0, '', 32 * 1024 * 1024]); assert.ok(s.boot > 0 && s.boot <= t0, 'boot: when the API started');
-  assert.deepEqual(await ok(p.get('/kb')), { docs: [] }); assert.deepEqual((await ok(p.get('/tasks'))).tasks, []);
+  assert.deepEqual(await ok(p.get('/kb')), KB_NONE); assert.deepEqual((await ok(p.get('/tasks'))).tasks, []);
   assert.deepEqual(await ok(p.get('/shares')), { shares: [] }); assert.deepEqual(await ok(p.get('/sandbox/audit')), { entries: [], text: true });
 });
 
@@ -843,7 +848,7 @@ test('a knowledge file is stored, listed with its size, read back, replaced and 
   const p = who(), doc = { id: 'doc-0001', name: 'notes.txt', text: 'Water the tomatoes twice a week. ✓' }, sealed = 'v1:sealed-by-the-browser';
   const a = await ok(p.put('/kb/doc-0001', { data: doc })), b = await ok(p.put('/kb/doc-0002', { data: sealed }));
   assert.deepEqual(await ok(p.get('/kb/doc-0001')), { rev: a.rev, size: JSON.stringify(doc).length, data: doc });
-  assert.deepEqual((await ok(p.get('/kb'))).docs.sort(byId), [{ id: 'doc-0001', rev: a.rev, size: JSON.stringify(doc).length }, { id: 'doc-0002', rev: b.rev, size: sealed.length + 2 }]);
+  assert.deepEqual((await ok(p.get('/kb'))).docs.sort(byId).map(kbOf), [{ id: 'doc-0001', rev: a.rev, size: JSON.stringify(doc).length }, { id: 'doc-0002', rev: b.rev, size: sealed.length + 2 }]);
   const c = await ok(p.put('/kb/doc-0001', { data: { ...doc, text: 'Shorter.' } }));
   assert.ok(c.rev > b.rev); assert.deepEqual(await ok(p.get('/kb/doc-0001')), { rev: c.rev, size: JSON.stringify({ ...doc, text: 'Shorter.' }).length, data: { ...doc, text: 'Shorter.' } });
   assert.deepEqual(await ok(p.del('/kb/doc-0001')), { ok: true });
@@ -857,7 +862,7 @@ test('a knowledge file needs data and a plain name', async () => {
   const p = who();
   for (const body of [{}, { text: 'x' }]) { const r = await p.put('/kb/doc-0001', body); assert.equal(r.status, 400); assert.deepEqual(r.json, { error: 'data missing' }); }
   for (const id of ['abc', 'x'.repeat(65), 'doc.json', 'a%2Fb%2Fc', '..%2F..%2Fsettings', 'doc%00001']) assert.equal((await p.put('/kb/' + id, { data: 'x' })).status, 404, id);
-  assert.deepEqual(await ok(p.get('/kb')), { docs: [] });
+  assert.deepEqual(await ok(p.get('/kb')), KB_NONE);
 });
 
 /* ---------------- reading web pages ---------------- */
@@ -2161,7 +2166,7 @@ test('what one person stores cannot be reached by another', async () => {
   await ok(sandbox(ann, 'run', { session: 'chat-of-ann', command: 'echo ann' }));
   // Eve has an empty account,
   assert.deepEqual(news(await eve.sync()), { chats: [], deleted: [] });
-  assert.deepEqual(await ok(eve.get('/kb')), { docs: [] }); assert.equal((await eve.get('/kb/doc-of-ann')).status, 404);
+  assert.deepEqual(await ok(eve.get('/kb')), KB_NONE); assert.equal((await eve.get('/kb/doc-of-ann')).status, 404);
   assert.deepEqual((await ok(eve.get('/tasks'))).tasks, []); assert.equal((await eve.post('/tasks/task-of-ann/run')).status, 404);
   assert.deepEqual(await ok(eve.get('/shares')), { shares: [] }); assert.deepEqual(await logOf(eve), []);
   // and what she does under the names of Ann's things happens in her own
@@ -2182,7 +2187,8 @@ test('the data folder of an installation that has been in use is read as it is',
   assert.deepEqual(await ok(p.get('/me')), { email: OLD.email, sync: 1, maxChat: 32 * MB, maxBody: 40 * MB, lock: '', trash: { plain: 0 } });
   assert.deepEqual(s.chats, [rec('chat-old-1', 1700000000001, OLD.chat)]); assert.deepEqual(s.deleted, [['chat-old-gone', 1700000000003]]);      // a chat whose file is lost is passed over
   assert.deepEqual(s.settings, doc(1700000000002, OLD.settings)); assert.deepEqual(s.projects, doc(1700000000004, OLD.projects));
-  assert.deepEqual(await ok(p.get('/kb')), { docs: [{ id: 'doc-old-1', rev: 1700000000006, size: JSON.stringify(OLD.doc).length }] });
+  const kbList = await ok(p.get('/kb'));
+  assert.deepEqual({ ...kbList, docs: kbList.docs.map(kbOf) }, { ...KB_NONE, docs: [{ id: 'doc-old-1', rev: 1700000000006, size: JSON.stringify(OLD.doc).length }] });
   assert.deepEqual(await ok(p.get('/kb/doc-old-1')), { rev: 1700000000006, size: JSON.stringify(OLD.doc).length, data: OLD.doc });
   assert.deepEqual((await ok(p.get('/tasks'))).tasks, OLD.tasks); assert.deepEqual(await ok(p.get('/shares')), { shares: OLD.shares });
   const shared = await call(old, 'GET', '/share/' + OLD.share);
@@ -2363,7 +2369,7 @@ test('a full disk by FILES_MIN_FREE_MB refuses project files, and sync goes on u
     const p = who(app);
     const kb = await p.put('/kb/doc-1', { data: { text: 'y'.repeat(1024 * 1024) } });
     assert.deepEqual([kb.status, kb.json], [507, { error: 'disk' }]);
-    assert.deepEqual(await ok(p.get('/kb')), { docs: [] });
+    assert.deepEqual(await ok(p.get('/kb')), KB_NONE);
     const batch = await p.post('/batch', { put: [{ id: 'chat-room-1', title: 'Still syncs' }] });
     assert.equal(batch.status, 200, batch.text);
     assert.equal((await p.put('/settings', { data: { theme: 'dark' } })).status, 200);
@@ -2415,4 +2421,30 @@ test('a chat of 700 messages of 64,000 characters is shared as the page sends it
   assert.ok(page.text.includes('Message 700.') && page.text.includes('Message 576.') && !page.text.includes('Message 575.'));
   const whole = await p.post('/share', { chat: { id: 'chat-long-1', title: 'Roof diary', messages } });
   assert.equal(whole.status, 413, 'the whole chat is larger than a request may be');
+});
+
+// IMPROVE4 (server-4): the list of project files is read from the heads of their records, never from the records whole.
+// With 50 project files of 4 MB each the list used to parse 200 MB of JSON on every GET /kb (about a third of a second
+// on the machine this was written on, during which the server answered nobody; 30 of them took about 0.2 s there, so
+// the count was raised until the old list took twice the limit); now it reads the first bytes of each file. The answer also
+// says each file's size on the disk and when it was written, the account's quota and the most files it may keep.
+test('GET /kb lists 50 project files of 4 MB from their heads, in under 150 ms, with the quota and the most files', async () => {
+  const p = who(), n = 50;
+  assert.equal((await p.get('/kb')).status, 200);
+  const dir = path.join(p.dir, 'kb'), text = 'w'.repeat(4 * 1024 * 1024), want = [];
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < n; i++) {
+    const id = 'doc-' + String(i).padStart(3, '0'), data = { name: `part ${i}.txt`, text }, rev = 1700000000000 + i, size = JSON.stringify(data).length;
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ rev, size, data }));      // as PUT /kb writes it: data last
+    want.push({ id, rev, size });
+  }
+  let best = Infinity, r;
+  for (let i = 0; i < 3; i++) { const t0 = performance.now(); r = await p.get('/kb'); best = Math.min(best, performance.now() - t0); }
+  console.log(`# GET /kb of ${n} files of 4 MB: ${best.toFixed(1)} ms (the best of three)`);
+  assert.equal(r.status, 200);
+  const docs = r.json.docs.sort((a, b) => (a.id < b.id ? -1 : 1));
+  assert.deepEqual(docs.map(({ id, rev, size }) => ({ id, rev, size })), want);
+  assert.ok(best < 150, `GET /kb took ${best.toFixed(1)} ms`);
+  for (const d of docs) { assert.equal(d.bytes, fs.statSync(path.join(dir, d.id + '.json')).size); assert.ok(Math.abs(d.at - fs.statSync(path.join(dir, d.id + '.json')).mtimeMs) < 1); }
+  assert.equal(r.json.quota, 2048 * 1024 * 1024); assert.equal(r.json.most, 1000);
 });

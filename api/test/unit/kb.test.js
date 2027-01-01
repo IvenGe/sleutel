@@ -33,14 +33,15 @@ test('a file that is not there is "Not found"', async () => {
 
 test('the list gives id, revision number and size of every file, not the files themselves', async () => {
   const { files, kb, account } = setup();
-  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body, { docs: [] });
+  assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body, { docs: [], quota: null, most: 1000 });
   await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: 'aaaa' } });
   await call(kb, 'PUT', '/kb/doc-2', { account, body: { data: 'bb' } });
   files.disk.set('/users/ann/kb/doc-1.json.4242.1.tmp', {});       // left behind by a write that was cut off
   files.disk.set('/users/ann/kb/old.json', { rev: 5, data: 'no size yet' });
   files.disk.set('/users/ann/kb/empty.json', null);
   const r = await call(kb, 'GET', '/kb', { account });
-  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)), [{ id: 'doc-1', rev: 101, size: 6 }, { id: 'doc-2', rev: 102, size: 4 }, { id: 'old', rev: 5, size: 0 }]);
+  // Changed on purpose (IMPROVE4 note 3): each entry also says its size on the disk (bytes) and when it was written (at).
+  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)).map(({ id, rev, size }) => ({ id, rev, size })), [{ id: 'doc-1', rev: 101, size: 6 }, { id: 'doc-2', rev: 102, size: 4 }, { id: 'old', rev: 5, size: 0 }]);
 });
 
 test('removing a file always answers ok, and does not read a body', async () => {
@@ -374,4 +375,42 @@ test('a kb folder that is not there (ENOENT) is still empty: the first file is s
   assert.deepEqual((await call(kb, 'GET', '/kb', { account })).body.docs, []);
   assert.equal((await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: 'x' } })).status, 200);
   back();
+});
+
+// The list of project files is read from the heads of their records (files.readProposalHead: the keys before data,
+// from the first bytes of the file), never from the whole record: a person with many large project files no longer
+// holds the server up each time the list is asked. Each entry says its size on the disk (bytes, what the quota counts)
+// and when it was last written (at, ms); the answer says the account's quota of project files (null when there is none)
+// and the most files it may keep (most).
+test('GET /kb reads the heads of the records only: id, rev, size, bytes and at of each, with the quota and the most files', async () => {
+  const { files, kb, account } = roomy({ quota: 5 * MB });
+  await call(kb, 'PUT', '/kb/doc-1', { account, body: { data: { text: 'aaaa' } } });
+  await call(kb, 'PUT', '/kb/doc-2', { account, body: { data: { enc: 'v1:' + 'b'.repeat(40) } } });
+  files.times.set(KB_DIR + '/doc-1.json', 1700000000123); files.times.set(KB_DIR + '/doc-2.json', 1700000000456);
+  const readJson = files.readJson;
+  files.readJson = (f, d) => { if (f.startsWith(KB_DIR + '/')) throw new Error('a record was read whole: ' + f); return readJson(f, d); };
+  const r = await call(kb, 'GET', '/kb', { account });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.docs.sort((a, b) => a.id.localeCompare(b.id)), [
+    { id: 'doc-1', rev: 101, size: 15, bytes: files.size(KB_DIR + '/doc-1.json'), at: 1700000000123 },
+    { id: 'doc-2', rev: 102, size: 53, bytes: files.size(KB_DIR + '/doc-2.json'), at: 1700000000456 }]);
+  assert.equal(r.body.quota, 5 * MB); assert.equal(r.body.most, 1000);
+  assert.deepEqual(Object.keys(r.body), ['docs', 'quota', 'most']);
+  const none = createKb({ files, nextRev: () => 1 });      // a part built without a quota
+  assert.equal((await call(none, 'GET', '/kb', { account })).body.quota, null);
+});
+
+test('GET /kb reads a record whole only when its head gives no rev, and leaves out one that cannot be read at all', async () => {
+  const { files, kb, account } = roomy();
+  files.disk.set(KB_DIR + '/data-first.json', { data: 'x', rev: 7, size: 3 });       // keys in another order: the head has no rev
+  files.disk.set(KB_DIR + '/old.json', { rev: 5, data: 'no size yet' });
+  files.disk.set(KB_DIR + '/empty.json', null);
+  files.disk.set(KB_DIR + '/broken.json', { rev: 9, size: 1, data: 'x' });
+  const head = files.readProposalHead, whole = [];
+  files.readProposalHead = f => { if (f.endsWith('/broken.json')) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); return head(f); };
+  const readJson = files.readJson;
+  files.readJson = (f, d) => { whole.push(f.slice(KB_DIR.length + 1)); return f.endsWith('/broken.json') ? d : readJson(f, d); };
+  const docs = (await call(kb, 'GET', '/kb', { account })).body.docs.sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(docs.map(d => [d.id, d.rev, d.size]), [['data-first', 7, 3], ['old', 5, 0]]);
+  assert.deepEqual(whole.sort(), ['broken.json', 'data-first.json', 'empty.json']);
 });
