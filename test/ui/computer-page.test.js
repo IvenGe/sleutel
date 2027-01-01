@@ -1054,11 +1054,12 @@ test('the refusals of the API of 500 and more keep their words in Stop all and t
 
 // IMPROVE3 note 10 (recent-1): a sign-in to this site that ran out answers with a redirect to the sign-in page of
 // Cloudflare Access, which the page does not follow, or the API answers 401 with no type of error: Stop all and the Setup
-// log say so, and that a reload signs in again (Settings keeps nothing a reload would lose), never that the Sleutel
-// server could not be reached. The runner's own 401 (the API and the runner do not agree on RUNNER_TOKEN), which the API
-// passes on, is a refusal of the server, not a sign-in.
-test('signed out of this site, Stop all and the Setup log say to reload the page to sign in again', async () => {
-  const SIGNED_OUT = 'You are signed out of this site. Reload the page to sign in again.';
+// log say so, and that signing in again in another tab helps, never that the Sleutel server could not be reached. A
+// reload would end a private chat that is open behind Settings, and its sandboxes with their files (the fix round of
+// IMPROVE3 part 3 changed this on purpose from 'Reload the page to sign in again.'). The runner's own 401 (the API and
+// the runner do not agree on RUNNER_TOKEN), which the API passes on, is a refusal of the server, not a sign-in.
+test('signed out of this site, Stop all and the Setup log say to sign in again in another tab', async () => {
+  const SIGNED_OUT = 'You are signed out of this site. Open this site in another tab to sign in again.';
   const ANSWERS = [['a redirect to the sign-in page', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login?redirect_url=%2Fapi%2Fsandbox%2Fstop' }, body: '' }), SIGNED_OUT],
     ['the API\'s own 401', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Not signed in through Cloudflare Access', detail: 'no header' }) }), SIGNED_OUT],
     ['the runner\'s 401', r => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'no' }) }), 'The Sleutel server refused this (error 401).']];
@@ -1149,7 +1150,7 @@ test('the activity log that could not be loaded says why, with Try again, and as
 test('Running now says when the sign-in to this site ran out, or the Sleutel server could not be reached', async () => {
   try {
     for (const [what, answer, want] of [
-      ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Reload the page to sign in again.'],
+      ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Open this site in another tab to sign in again.'],
       ['no answer', r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.'],
       ['the sandbox computer', r => r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The sandbox service is not reachable.' }) }), 'The sandbox computer could not be reached.']]) {
       await page.unroute('**/api/sandbox/status');
@@ -1161,6 +1162,58 @@ test('Running now says when the sign-in to this site ran out, or the Sleutel ser
   } finally {
     await playStatus({ ...OFFERS, sandboxes: [] });
     await closeSettings();
+  }
+});
+
+// The fix round of IMPROVE3 part 3: a private chat open behind Settings ends with a reload, without a question, and its
+// sandboxes go with their files (features/private.js). Settings › Computer has no Reload of its own, as Shared links has
+// none (features/shares.js): a sign-in that ran out is renewed in another tab there, in Stop all, the activity log, Clear
+// the log and Running now alike, and the private chat is still open after all of them.
+test('signed out while a private chat is open, Settings › Computer says to sign in in another tab, and the private chat stays', async () => {
+  const SIGN_IN = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' });
+  const ELSEWHERE = 'You are signed out of this site. Open this site in another tab to sign in again.';
+  const entries = [{ t: Date.now(), what: 'run', chat: 'terminal', env: 'default', box: 'sbx-t', cmd: 'echo private', exit: 0, ms: 20 }];
+  let log = SIGN_IN;
+  const said = async () => {
+    await page.waitForFunction(() => document.getElementById('toast').classList.contains('is-on') && !!document.getElementById('toast').textContent, null, { timeout: 10000, polling: 50 });
+    const t = await page.evaluate(() => document.getElementById('toast').textContent);
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    return t;
+  };
+  await playStatus({ ...OFFERS, sandboxes: [RUNNING({ box: 'sbx-private-signed-out' })] });
+  // A new chat from the page itself: an earlier test on a phone's width may have left the sidebar closed.
+  await S(() => window.__sl.newChat()); await page.click('#privBtn');
+  await ui.say('say: private notes for the trip'); await ui.reply(/private notes for the trip/);
+  const id = await S(() => { const c = window.__sl.current(); return c && c.private ? c.id : null; });
+  assert.ok(id, 'a private chat is open');
+  await page.route('**/api/sandbox/stop', SIGN_IN);
+  await page.route('**/api/sandbox/audit', r => log(r));
+  try {
+    await computer();
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await button('Stop all', running()).click();
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    assert.equal(await said(), ELSEWHERE, 'Stop all');
+    await button('Activity log', running()).click();
+    await page.waitForFunction(() => { const d = document.getElementById('panel'), n = document.querySelector('#pnBody > .pn-note'); return d.open && !!n && n.textContent !== 'Loading…'; }, null, { timeout: 10000, polling: 50 });
+    assert.equal(await page.locator('#pnBody > .pn-note').first().innerText(), 'The log could not be loaded. ' + ELSEWHERE, 'the activity log');
+    log = r => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries, text: true }) }) : SIGN_IN(r);
+    await button('Try again', page.locator('#pnBody')).click();
+    await page.locator('#pnBody .pn-row').first().waitFor();
+    await button('Clear the log', page.locator('#pnBody')).click();
+    assert.equal(await said(), 'The log was not cleared. ' + ELSEWHERE, 'Clear the log');
+    await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    await page.unroute('**/api/sandbox/status');
+    await page.route('**/api/sandbox/status', SIGN_IN);
+    await computer();
+    assert.equal(await running().locator('.list-empty').innerText(), ELSEWHERE, 'Running now');
+    assert.equal(await S(() => { const c = window.__sl.current(); return c && c.private ? c.id : null; }), id, 'the private chat is still open');
+  } finally {
+    await page.unroute('**/api/sandbox/stop').catch(() => {});
+    await page.unroute('**/api/sandbox/audit').catch(() => {});
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await page.evaluate(() => { for (const id of ['panel', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    await S(() => window.__sl.newChat());
   }
 });
 

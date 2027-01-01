@@ -601,9 +601,11 @@ test('New environment, Edit and From a Git repository say why while the sandbox 
       await p.click('#edSave');
       assert.equal(await said(), want, what + ': From a Git repository');
       assert.equal(await p.evaluate(() => document.getElementById('editor').open), false, what + ': no editor opens');
-      // The Sleutel server itself not reached, or a sign-in to this site that ran out: the words of core/server.js.
+      // The Sleutel server itself not reached, or a sign-in to this site that ran out: the words of core/server.js. A
+      // sign-in is renewed in another tab (a reload would end a private chat that is open, whose + menu has New
+      // environment too; changed on purpose in the fix round of IMPROVE3 part 3).
       for (const [how, answer, words] of [['no answer', r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.'],
-        ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Reload the page to sign in again.']]) {
+        ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Open this site in another tab to sign in again.']]) {
         await p.route('**/api/sandbox/status', answer);
         await p.click('#sbxNewEnv'); await p.getByRole('menuitem', { name: 'New environment', exact: true }).click();
         assert.equal(await said(), words, `${what}, ${how}: New environment`);

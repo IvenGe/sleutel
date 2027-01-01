@@ -4,7 +4,6 @@ import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
-import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
 import { openPanel, pbtn } from '../ui/panel.js';
 import { badge, moreFold, sectionHead, selectEl, settingList, settingRow, settingSection, switchEl } from '../ui/controls.js';
@@ -14,7 +13,7 @@ import { openChat } from '../ui/navigation.js';
 import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
-import { envSummary, sbxCall, sbxDownWords, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { envSummary, sbxCall, sbxDownWords, sbxHas, sbxInfo, sbxLoad, sbxNew, sbxWords } from './api.js';
 import { sbxState } from './tool.js';
 import { editAllowed, editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
@@ -226,8 +225,10 @@ function drawRunning(body, info, opened) {
 // sandbox service that cannot be reached, the sandbox that is not installed and what to do about it, api/lib/sandbox.js).
 // The API's listener answers a failure it has no words for with 500 'Server error' (api/lib/http.js), which says no
 // more than such a page. The Setup log says the same (openSetupLog), apart from a sandbox that is gone by then. Those
-// are the words of core/server.js serverWords, which sbxCall gives the server's own sentence (said) to read.
-const actFailed = err => serverWords(err);
+// are the words of core/server.js serverWords, which sbxCall gives the server's own sentence (said) to read, as the
+// sandbox says them (sandbox/api.js sbxWords): a sign-in that ran out is renewed in another tab, which keeps a private
+// chat that is open behind Settings.
+const actFailed = err => sbxWords(err);
 async function act(body, what, done) {
   try { await sbxCall('stop', what); sbxState.clear(); toast(done); } catch (err) { toast(actFailed(err)); }
   if (body.isConnected) fillRunning(body, true);
@@ -321,7 +322,7 @@ function openSetupLog(s) {
   show('', 'Loading…');
   const still = stillShown();
   sbxCall('log', { box: s.box }).then(j => still() && show(j.log || '', j.state === 'running' ? 'The scripts of this environment are running. This is the end of their output so far.' : j.state === 'failed' ? `A script stopped with exit code ${j.code}. This is the end of its output.` : j.state === 'stopped' ? 'This sandbox is not running.' : j.state === 'due' ? 'The scripts of this environment have not run since this sandbox started. They start with the next command Sleutel asks you about.' : j.log ? 'The scripts of this environment finished. This is the end of their output.' : 'This sandbox has no setup or start script, or they wrote nothing.'),
-    err => still() && show('', serverWords(err, { gone: LOG_GONE })));
+    err => still() && show('', sbxWords(err, { gone: LOG_GONE })));
 }
 // The activity log, in the panel: what ran in the sandboxes and on the paired devices, newest first. A command longer
 // than the line it shows opens whole under it (the server keeps 2,000 characters of it). A line of a chat of this page
@@ -425,10 +426,10 @@ async function openSandboxLog(again) {
       // the chats it sealed, and what is no longer shown must not stay readable there.
       $('panel').addEventListener('close', () => { if (b.contains(list)) b.textContent = ''; }, { once: true });
     }
-    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch (err) { toast('The log was not cleared. ' + serverWords(err)); } openSandboxLog(); })); b.appendChild(foot);
+    const foot = el('div', 'pn-foot'); foot.appendChild(pbtn('Clear the log', async () => { try { await SYNC.api('DELETE', '/sandbox/audit', {}); toast('The log was cleared.'); } catch (err) { toast('The log was not cleared. ' + sbxWords(err)); } openSandboxLog(); })); b.appendChild(foot);
   });
   // Why the log is not there: a server without the log (older than it: 404, or an answer of another shape) needs install.sh
-  // again; any other failure is said in the words of the Sleutel server (core/server.js serverWords: a page of nginx in
+  // again; any other failure is said in the words of the Sleutel server (sandbox/api.js sbxWords: a page of nginx in
   // its place, a device that is offline, a sign-in that ran out), with Try again, which opens the log anew. again: opened
   // by that Try again, whose button goes while the log loads: the focus goes to the Try again of a new failure, or to the
   // line above the log, which a screen reader then reads.
@@ -437,7 +438,7 @@ async function openSandboxLog(again) {
   let failed = null;
   const still = stillShown(), j = await SYNC.api('GET', '/sandbox/audit').catch(err => { failed = err || {}; return null; });
   if (!still()) return;
-  const problem = !failed || failed.status === 404 ? OLDER : 'The log could not be loaded. ' + serverWords(failed);
+  const problem = !failed || failed.status === 404 ? OLDER : 'The log could not be loaded. ' + sbxWords(failed);
   try { fill(j, j ? '' : problem); } catch { fill(null, OLDER); }
   if (again === true) { const to = $('sbxLogAgain') || $('pnBody').querySelector('.pn-note'); if (to) { if (!to.matches('button')) to.tabIndex = -1; to.focus(); } }
 }

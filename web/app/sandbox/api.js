@@ -14,13 +14,19 @@ export let sbxDown = '', sbxTriedAt = 0;
 // The failure of the last sbxLoad that failed (null once the server answered): what the page says where the sandbox's
 // offer is needed and not there (sandbox/editor.js editEnv).
 export let sbxLastError = null;
+// What the sandbox's places say of a failure of the Sleutel server: the words of core/server.js serverWords, where a
+// sign-in that ran out is renewed in another tab. None of them has a Reload of its own, as Shared links has none
+// (features/shares.js), and a reload would end a private chat that is open, and its sandboxes with their files
+// (features/private.js), without asking; the terminal and the steps of a command say it the same way.
+export const sbxWords = (e, o = {}) => serverWords(e, { ...o, elsewhere: true });
 // What the page says when the last sbxLoad got no offer (Settings › Computer › Running now, and sandbox/editor.js
 // editEnv, which adds when to try again as it draws nothing): a server without a sandbox (sbxDown 'none'), the Sleutel
-// server not reached (no status) or a sign-in to this site that ran out (auth) in the words of core/server.js
-// serverWords, and any other failure as a sandbox computer that does not answer.
+// server not reached (no status) or a sign-in to this site that ran out (auth) in the words of sbxWords, and any other
+// failure as a sandbox computer that does not answer.
 export const NO_SANDBOX = 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.';
-export const sbxDownWords = (later = false) => sbxDown === 'none' ? NO_SANDBOX : sbxLastError && (sbxLastError.auth || !sbxLastError.status) ? serverWords(sbxLastError)
-  : 'The sandbox computer could not be reached.' + (later ? ' Try again in a moment.' : '');
+export const sbxDownWords = (later = false) => sbxDown === 'none' ? NO_SANDBOX
+  : sbxLastError && (sbxLastError.auth || !sbxLastError.status) ? sbxWords(sbxLastError)
+    : 'The sandbox computer could not be reached.' + (later ? ' Try again in a moment.' : '');
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
 // computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
 // without a sandbox only a paired device can run them; but a sandbox can be added there (install.sh run again), so a
@@ -38,7 +44,7 @@ const NEVER_REACHED = [521, 523, 525, 526];
 // answers with a redirect to its sign-in page, which comes back unfollowed (redirect: 'manual', opaqueredirect), or the
 // API answers 401 with no type of error (api/lib/app.js: 'Not signed in through Cloudflare Access'). The request never
 // reached the Sleutel server, so nothing ran: auth, without a status, in the words for a place that a reload would end
-// (a command of a reply, the terminal), which core/server.js serverWords gives for Settings as the words of a reload.
+// (a command of a reply, the terminal), which Settings › Computer says too (sbxWords).
 // The runner's own 401 ('no': the API and the runner do not agree on RUNNER_TOKEN), which the API passes on, is a
 // refusal of the server, not a sign-in.
 const signedOut = () => Object.assign(new Error(SIGNED_OUT_ELSEWHERE), { auth: true });
