@@ -1115,3 +1115,95 @@ test('Stop sharing, Update link, the delete of a chat and the list of links work
   assert.deepEqual(ids(), [upd.id, next.id]);
   assert.deepEqual(files.disk.get('/users/bob/shares.json'), bobList, 'the list of another person is not touched');
 });
+
+// IMPROVE3 (c7, recent-5): the rules of a copy, the same on the page (web/app/features/shares.js copyOf) and here: the
+// last messages of the chat, at most 500 of them and at most 8,000,000 characters of text in all, each text counted as
+// the copy keeps it (cut to 200,000 and the line about the rest). Walking back from the last message, a message that
+// would take the total past 8,000,000 ends the copy; the last message is always kept. The page says how many messages
+// came before the ones it sends (before), and the copy's left, and the answer's cut, add those the server left out itself.
+const sized = (n, size, more = {}) => chat({ messages: Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: String(i + 1).padEnd(size, i % 2 ? 'a' : 'q') })), ...more });
+test('a copy holds at most 8,000,000 characters of text: of 45 messages of 200,000 characters the last 40', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: sized(45, 200000) } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK, cut: 5 });
+  const copy = files.disk.get(`/data/shares/${r.body.id}.json`).chat;
+  assert.equal(copy.messages.length, 40); assert.equal(copy.left, 5);
+  assert.equal(copy.messages.reduce((n, m) => n + m.text.length, 0), 8000000);
+  assert.ok(copy.messages[0].text.startsWith('6'), 'the first message kept is the 6th'); assert.ok(copy.messages.at(-1).text.startsWith('45'));
+  assert.ok((await serve(shares, r.body.url)).text.includes('The first 5 messages of this chat are not in this copy.'));
+});
+
+test('the messages the page says came before count in left and cut', async () => {
+  const { shares, files, account } = setup();
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: numbered(500), before: 200 } });
+  assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK, cut: 200 });
+  const copy = files.disk.get(`/data/shares/${r.body.id}.json`).chat;
+  assert.equal(copy.messages.length, 500); assert.equal(copy.left, 200); assert.equal(copy.messages[0].text, 'message 1');
+  assert.ok((await serve(shares, r.body.url)).text.includes('The first 200 messages of this chat are not in this copy.'));
+  // What the page sent before and what the server left out itself add up.
+  const s = await call(shares, 'POST', '/share', { account: account(), body: { chat: numbered(510), before: 7 } });
+  assert.equal(s.body.cut, 17); assert.equal(files.disk.get(`/data/shares/${s.body.id}.json`).chat.left, 17);
+  // The most before can be: a billion.
+  const t = await call(shares, 'POST', '/share', { account: account(), body: { chat: numbered(3), before: 1e9 } });
+  assert.equal(t.body.cut, 1e9);
+});
+
+test('a before that is no whole number from 0 to 1,000,000,000 counts as none', async () => {
+  const { shares, files, account } = setup();
+  for (const before of ['5', -1, 1.5, 2e9, NaN, null, true, [3], { n: 3 }, 1e9 + 1]) {
+    const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: numbered(20), before } });
+    assert.equal(r.status, 200, JSON.stringify(before));
+    assert.deepEqual(r.body, { id: r.body.id, url: '/share/' + r.body.id, endsAt: AT + WEEK }, JSON.stringify(before));
+    assert.equal(Object.hasOwn(files.disk.get(`/data/shares/${r.body.id}.json`).chat, 'left'), false, JSON.stringify(before));
+  }
+});
+
+test('the last message is always kept, also when it alone is 200,000 characters', async () => {
+  const { shares, files, account } = setup();
+  const last = 'z'.repeat(200000), messages = [{ role: 'user', text: 'Read this' }, { role: 'assistant', text: last }];
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ messages }) } });
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`).chat.messages.map(m => m.text), ['Read this', last]);
+  // Walking back, the message that would take the total past 8,000,000 ends the copy, even when a shorter one came before it.
+  const many = [{ role: 'user', text: 'short' }, ...Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', text: 'w'.repeat(199999) })), { role: 'user', text: 'x'.repeat(250000) }];
+  const s = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ messages: many }) } });
+  const copy = files.disk.get(`/data/shares/${s.body.id}.json`).chat;
+  // 200,055 for the last one (cut, with the line about the rest) and 39 of 199,999: 8,000,016 would be too many with the 40th.
+  assert.equal(copy.messages.length, 39); assert.equal(s.body.cut, 3); assert.equal(copy.messages.at(-1).text.length, 200055);
+});
+
+test('a copy that the page cut already is kept as it came: cutting it again changes nothing', async () => {
+  const { shares, files, account } = setup();
+  const fence = '`'.repeat(3), REST = '\n\n[The rest of this message is not in the shared copy.]';
+  const code = 'Here:\n' + fence + 'sh\n' + 'echo hi\n'.repeat(30000), mine = 'm'.repeat(250000);
+  const once = [code.slice(0, 200000) + '\n' + fence + REST, mine.slice(0, 200000) + REST];
+  const r = await call(shares, 'POST', '/share', { account: account(), body: { chat: chat({ messages: [{ role: 'user', text: once[1] }, { role: 'assistant', text: once[0] }] }) } });
+  assert.deepEqual(files.disk.get(`/data/shares/${r.body.id}.json`).chat.messages.map(m => m.text), [once[1], once[0]]);
+});
+
+test('a long chat as the page sends it is shared, and one an older page sends whole keeps to the rules', async () => {
+  // 700 messages of 64,000 characters: 44.8 million characters, more than the 40 MB a request may bring (MAX_BODY_MB).
+  // The page sends its last 125 (8,000,000 characters) and says the 575 before them; an older page that sent a chat of
+  // that size whole was refused with 413, and one under the limit gets the same rules here.
+  const { shares, files, account } = setup();
+  const whole = sized(700, 64000), body = { chat: { ...whole, messages: whole.messages.slice(-125) }, before: 575 };
+  assert.ok(JSON.stringify(body).length < 40 * 1024 * 1024, 'the page\'s copy fits in a request');
+  const r = await call(shares, 'POST', '/share', { account: account(), body });
+  assert.equal(r.status, 200); assert.equal(r.body.cut, 575);
+  const copy = files.disk.get(`/data/shares/${r.body.id}.json`).chat;
+  assert.equal(copy.messages.length, 125); assert.equal(copy.left, 575); assert.ok(copy.messages.at(-1).text.startsWith('700'));
+  const s = await call(shares, 'POST', '/share', { account: account(), body: { chat: sized(600, 64000) } });
+  assert.equal(s.body.cut, 475); assert.equal(files.disk.get(`/data/shares/${s.body.id}.json`).chat.messages.length, 125);
+});
+
+test('Update link keeps to the same rules and counts the page\'s before', async () => {
+  const { shares, files, clock, account } = setup();
+  const r = await make(shares, account);
+  clock.tick(DAY);
+  const u = await update(shares, account, r.id, { chat: sized(45, 200000), before: 10 });
+  assert.deepEqual(u.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY, cut: 15 });
+  const copy = files.disk.get(`/data/shares/${r.id}.json`).chat;
+  assert.equal(copy.messages.length, 40); assert.equal(copy.left, 15);
+  const v = await update(shares, account, r.id, { chat: numbered(30), before: 'many' });
+  assert.deepEqual(v.body, { id: r.id, url: r.url, endsAt: AT + WEEK, updatedAt: AT + DAY });
+});

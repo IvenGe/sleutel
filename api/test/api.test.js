@@ -2390,3 +2390,22 @@ test('with FILES_MIN_FREE_MB above what the disk has, a shared link and the list
     assert.equal(t.status, 200, t.text); assert.deepEqual(t.json.tasks.map(x => x.title), ['Still saved']);
   } finally { await app.stop(); }
 });
+
+// IMPROVE3 (c7, recent-5): a long chat can be shared. The page sends only what the copy keeps (its last messages, at most
+// 500 and at most 8,000,000 characters of text) and says how many came before (before); the answer names them all
+// (cut), and the public page says so. A chat sent whole that is larger than the body the API takes (MAX_BODY_MB, 40 MB
+// here) is still refused with 413, as before: the page no longer sends one.
+test('a chat of 700 messages of 64,000 characters is shared as the page sends it, its last 125, and the page says 575 came before', async () => {
+  const p = who(), part = 'The roof needs new tiles along the north side. '.repeat(1362).slice(0, 64000);
+  const messages = Array.from({ length: 700 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `Message ${i + 1}. ` + part.slice(14) }));
+  const sent = { chat: { id: 'chat-long-1', title: 'Roof diary', messages: messages.slice(-125) }, before: 575 };
+  assert.ok(JSON.stringify(sent).length < 40 * 1024 * 1024);
+  const made = await ok(p.post('/share', sent));
+  assert.equal(made.cut, 575);
+  const page = await call(main, 'GET', made.url);
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes('The first 575 messages of this chat are not in this copy.'));
+  assert.ok(page.text.includes('Message 700.') && page.text.includes('Message 576.') && !page.text.includes('Message 575.'));
+  const whole = await p.post('/share', { chat: { id: 'chat-long-1', title: 'Roof diary', messages } });
+  assert.equal(whole.status, 413, 'the whole chat is larger than a request may be');
+});

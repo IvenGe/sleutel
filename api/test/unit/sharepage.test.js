@@ -213,3 +213,16 @@ test('a copy that left out the first messages of the chat says how many, above t
     assert.ok(page.includes('<main><div class="u">'), JSON.stringify(left));
   }
 });
+
+// IMPROVE3: a copy now keeps at most 8,000,000 characters of text (shares.js cleanOf), but a copy made before this holds
+// up to 500 messages of up to 200,000 characters: it is read and drawn as it is, every message in order and no line about
+// messages before, as it was drawn before.
+test('a copy made before IMPROVE3, of 500 messages and no left, is drawn as before: every message, in order', async () => {
+  const messages = Array.from({ length: 500 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `message ${i + 1} ` + 'w'.repeat(20000), files: [], model: i % 2 ? 'claude-x' : '' }));
+  const sh = share({ title: 'Kept as it was', messages });
+  const html = await sharePageSoon(sh);
+  assert.equal(html, sharePage(sh));
+  assert.equal(html.includes('class="left"'), false);
+  let at = -1;
+  for (let i = 1; i <= 500; i++) { const next = html.indexOf(`message ${i} `, at + 1); assert.ok(next > at, `message ${i} in its place`); at = next; }
+});

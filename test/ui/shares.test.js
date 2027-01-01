@@ -428,3 +428,79 @@ test('a link the server has no room for says so, on Create link and on Update li
   } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, full); }
   assert.equal((await links()).filter(x => x.title === 'Full disk').length, 1, 'no second link');
 });
+
+/* ================= IMPROVE3 part 2: long chats, refusals and a list that cannot be had ================= */
+
+// IMPROVE3 (c7, recent-5): the page keeps to the rules of a copy (features/shares.js copyOf, api/lib/shares.js cleanOf):
+// the last messages of the chat, at most 500 and at most 8,000,000 characters of text. It sends only those, with how
+// many came before them, so a long chat is no longer refused as too large; and it says how many go into the copy.
+// 700 messages of 64,000 characters: 8,000,000 / 64,000 = 125 go, the 575 before them do not. The chat is kept in this
+// tab only (it is far larger than a chat the browser or the sync keeps), and it goes again at the end.
+test('a chat of 700 messages of 64,000 characters shares its last 125, and the question, the request and the words say so', async () => {
+  await ui.sl(() => {
+    const sl = window.__sl, part = 'The roof needs new tiles along the north side. '.repeat(1362).slice(0, 64000), now = Date.now();
+    sl.app.chats.unshift({ id: 'c-roof', title: 'Roof diary', createdAt: now, updatedAt: now, messages: Array.from({ length: 700 }, (_, i) => (i % 2
+      ? { role: 'assistant', content: [{ type: 'text', text: part }], provider: 'anthropic', model: 'claude-sonnet-5' } : { role: 'user', content: [{ type: 'text', text: part }] })) });
+  });
+  try {
+    const shareIt = () => ui.sl(async () => { const m = await import('/app/features/shares.js'); m.shareChat(window.__sl.app.chats.find(c => c.id === 'c-roof')); });
+    await shareIt(); await page.waitForSelector('#editor[open]');
+    assert.equal((await question()).text, 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). Only its last 125 messages go into the copy. You can stop sharing at any time.');
+    const sent = page.waitForRequest(r => /\/api\/share$/.test(r.url()) && r.method() === 'POST'), statuses = [];
+    const onResponse = r => { if (/\/api\/share$/.test(r.url())) statuses.push(r.status()); };
+    page.on('response', onResponse);
+    try {
+      await page.click('#edSave');
+      await toast(/^Link copied\. Anyone with it can read the last 125 messages of this chat; the 575 before them are not in the copy\.$/);
+    } finally { page.off('response', onResponse); }
+    const body = JSON.parse((await sent).postData());
+    assert.equal(body.chat.messages.length, 125); assert.equal(body.before, 575); assert.deepEqual(statuses, [200]);
+    assert.deepEqual(Object.keys(body.chat), ['id', 'title', 'messages']);
+    const mine = (await links()).find(x => x.title === 'Roof diary');
+    assert.ok((await (await fetch(app.url + 'share/' + mine.id)).text()).includes('The first 575 messages of this chat are not in this copy.'));
+    await lineOf('Roof diary');
+    const put = page.waitForRequest(r => /\/api\/share\//.test(r.url()) && r.method() === 'PUT');
+    await rowOptions('Roof diary', 'Update link');
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(/^Link updated\. It shows the last 125 messages of the chat as it is now\.$/);
+    const again = JSON.parse((await put).postData());
+    assert.equal(again.chat.messages.length, 125); assert.equal(again.before, 575);
+    await closeSettings();
+  } finally {
+    await ui.sl(() => { const sl = window.__sl, i = sl.app.chats.findIndex(c => c.id === 'c-roof'); if (i >= 0) sl.app.chats.splice(i, 1); });
+  }
+});
+
+// A refusal of the server says what it means: a chat too large for this server cannot be shared by trying again, so the
+// words do not say to; any other failure says what the Sleutel server did (core/server.js serverWords).
+test('a chat the server finds too large says so without Try again, and a failure of the server says what it did', async () => {
+  await put(chat('c-refused', 'Refused chat'));
+  await shareOf('c-refused', 'Refused chat');
+  const answers = [[413, { error: 'too large' }, 'This chat is too large to share on this server.'],
+    [500, { error: 'Server error' }, 'The Sleutel server did not answer properly (error 500). Try again in a moment.']];
+  let answer = null;
+  const refuse = r => (['POST', 'PUT'].includes(r.request().method()) ? r.fulfill({ status: answer[0], contentType: 'application/json', body: JSON.stringify(answer[1]) }) : r.fallback());
+  await page.route(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, refuse);
+  try {
+    await menu('Refused chat', 'Share link'); await page.waitForSelector('#editor[open]');
+    for (const a of answers) {
+      answer = a;
+      await page.click('#edSave');
+      await seen(`the words for ${a[0]} under the question`, t => { const l = document.querySelector('#edBody [role=alert]'); return !!l && l.textContent === t; }, a[2]);
+      assert.equal(await page.evaluate(() => document.getElementById('editor').open), true);
+      if (a[0] === 413) assert.doesNotMatch(await page.locator('#editor').innerText(), /Try again/);
+    }
+    await page.click('#edCancel');
+    await seen('the question to close', () => !document.getElementById('editor').open);
+    await lineOf('Refused chat');
+    for (const a of answers) {
+      answer = a;
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await rowOptions('Refused chat', 'Update link');
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await toast(new RegExp('^' + a[2].replace(/[.()]/g, '\\$&') + '$'));
+    }
+    await closeSettings();
+  } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, refuse); }
+  assert.equal((await links()).filter(x => x.title === 'Refused chat').length, 1, 'no second link');
+});
