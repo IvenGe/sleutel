@@ -101,6 +101,9 @@ type Agent struct {
 	// NoStopKey: the stop key does not reach the client wherever the person is (a Wayland desktop, whose XWayland gets
 	// the key only while an X window has the keyboard): the tray line says where to stop Sleutel instead (§1.8).
 	NoStopKey bool
+	// NoInput says why this desktop gives no app the mouse and keyboard with the person's consent (Sway, Hyprland:
+	// §2.7), for a batch that would use them; empty where the client says only that it cannot.
+	NoInput string
 
 	mu      sync.Mutex
 	st      store.State
@@ -261,6 +264,7 @@ func (a *Agent) Load() error {
 func (a *Agent) tampered(why string) {
 	a.mu.Lock()
 	a.st.Terms = a.st.Terms.Off()
+	a.st.Restore = ""
 	a.Grants.EndAll()
 	a.saveLocked()
 	a.mu.Unlock()
@@ -1012,6 +1016,9 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 	if next.Terms.Paused {
 		a.Grants.EndAll()
 	}
+	if offAt(next) {
+		a.st.Restore = "" // the desktop asks again the next time
+	}
 	if a.Log != nil {
 		a.Log.Days, a.Log.LeaveTypedOut = next.Settings.LogDays, next.Settings.LeaveTypedOut
 	}
@@ -1027,6 +1034,35 @@ func (a *Agent) ChangeTerms(ctx context.Context, next terms.File, src terms.Sour
 		a.note(logbook.Entry{From: "terms", Event: c.Line(src)})
 	}
 	return nil
+}
+
+// offAt says whether terms have the screen or the mouse and keyboard Off: then no restore token of the desktop's
+// RemoteDesktop session is kept (§2.7).
+func offAt(f terms.File) bool {
+	return f.Terms.Of(terms.Screen).Scope == terms.Off || f.Terms.Of(terms.Input).Scope == terms.Off
+}
+
+// RestoreToken is the restore token of the desktop's last RemoteDesktop session (Wayland), kept with the terms: sent
+// again, it stands for the person's choice in the desktop's dialog, which then shows no more.
+func (a *Agent) RestoreToken() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.st.Restore
+}
+
+// KeepRestoreToken keeps the desktop's new restore token with the terms ("" for none: a token is good for one start).
+// While the screen or the mouse and keyboard is Off, none is kept.
+func (a *Agent) KeepRestoreToken(t string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if offAt(a.st.Terms) {
+		t = ""
+	}
+	if a.st.Restore == t {
+		return
+	}
+	a.st.Restore = t
+	a.saveLocked()
 }
 
 // stopsActing says whether a change of the terms ends what Sleutel does on the screen now, and why: a pause, or the

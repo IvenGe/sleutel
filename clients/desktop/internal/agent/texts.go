@@ -115,6 +115,14 @@ const UnknownLockWords = "the client cannot tell whether the screen is locked, s
 // person's own hand (§1.8).
 const TakeoverUnheardWords = "the client cannot hear when you use the mouse or keyboard yourself, so it does not use them"
 
+// What a step says on a desktop that tells no app which window is at the point or has the keyboard (Wayland, §2.8,
+// §5.4): every click and key is decided as typed into a terminal too, and nothing is sent while an app is blanked.
+const (
+	BlindTerminalWords = "your desktop does not tell Sleutel which app is under the pointer or has the keyboard, so on this desktop every click and key counts as typed into a terminal, and running commands is off"
+	BlindBlankedWords  = "your desktop does not tell Sleutel which app is under the pointer or has the keyboard, so while you have blanked apps it does not use the mouse and keyboard here"
+	BlindNote          = "Your desktop does not tell Sleutel which app is under the pointer or has the keyboard, so these are asked as commands too: what Sleutel types could go into a terminal."
+)
+
 // NoStandingText says why the Terms page offers Off and Ask every time only, for the screen or the mouse and keyboard
 // (§1.9: not offered on X11 while the client cannot tell whether the screen is locked).
 func NoStandingText(kind string) string {

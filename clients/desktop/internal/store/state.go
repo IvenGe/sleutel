@@ -28,10 +28,13 @@ type Pairing struct {
 	KeyAt  int64  `json:"keyAt"`
 }
 
-// State is what the protected file holds: the terms and settings, and the pairing.
+// State is what the protected file holds: the terms and settings, the pairing, and the restore token of the desktop's
+// RemoteDesktop session on Wayland (§2.7, §6.2): it stands for the person's choice in the desktop's dialog, so it is
+// kept with the terms, under their MAC, and a file another program changed keeps none.
 type State struct {
 	Terms   terms.File `json:"terms"`
 	Pairing *Pairing   `json:"pairing,omitempty"`
+	Restore string     `json:"restore,omitempty"`
 }
 
 // A Store keeps the State in <config>/terms.json under an HMAC-SHA256 whose key is in the keyring.
