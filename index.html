@@ -1801,6 +1801,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
    padding in the place of the last one. */
 .top-sep{flex:none;white-space:pre}
 .top-proj{padding-right:0}
+/* On a phone no wider than 420 px, Pair a device puts each label over its value, so that the address and the code, which
+   are typed into the client by hand, stand on one line and break only where they must; the pairing link, which is
+   pasted, still breaks anywhere. */
+@media (max-width:420px){.pair-what{grid-template-columns:1fr;row-gap:2px}.pair-what code{word-break:normal;overflow-wrap:anywhere}}
 </style>
 </head>
 <body>

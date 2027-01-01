@@ -410,3 +410,27 @@ test('keyboard: the dialog takes and gives back the focus; at 390 px nothing is 
     assert.deepEqual(small, []);
   } finally { await touch.close(); }
 });
+
+// On a small phone the address in Pair a device is typed into the client by hand: it stands on one line, under its
+// label, instead of breaking after any letter in a narrow column next to the label. The code too; the pairing link,
+// which is pasted, still breaks where it must.
+test('on a 360x640 phone the address in Pair a device stands on one line', async () => {
+  const touch = await open(app, { viewport: { width: 360, height: 640 }, context: { hasTouch: true, isMobile: true } });
+  try {
+    const p = touch.page;
+    await touch.sl(() => window.__sl.openSettingsTab('computer'));
+    await p.waitForFunction(() => { const s = document.querySelector('#setSandbox section[aria-labelledby="ss-pairedDevices"]'); return !!s && !/Loading…/.test(s.innerText) && !!document.getElementById('pairedPair'); }, null, { timeout: 20000 });
+    await p.locator('#pairedPair').scrollIntoViewIfNeeded();
+    await p.click('#pairedPair');
+    await p.waitForFunction(() => document.getElementById('pairDlg').open && !!document.getElementById('pairCode'), null, { timeout: 10000 });
+    const lines = await p.evaluate(() => Object.fromEntries(['pairAddress', 'pairCode', 'pairLink'].map(id => {
+      const c = document.getElementById(id), r = document.createRange(); r.selectNodeContents(c);
+      return [id, { text: c.textContent, lines: new Set([...r.getClientRects()].filter(x => x.width).map(x => Math.round(x.top))).size, right: Math.round(c.getBoundingClientRect().right) }];
+    })));
+    assert.equal(lines.pairAddress.text, new URL(app.url).origin);
+    assert.equal(lines.pairAddress.lines, 1, `the address stands on ${lines.pairAddress.lines} lines: ${JSON.stringify(lines)}`);
+    assert.equal(lines.pairCode.lines, 1);
+    assert.ok(Object.values(lines).every(l => l.right <= 360), `all of it stays on the screen: ${JSON.stringify(lines)}`);
+    assert.deepEqual(touch.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await touch.close(); }
+});
