@@ -12,6 +12,7 @@
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { stack, open, done, sleep } = require('./lib');
+const { fakePyodide } = require('./fake-pyodide');
 
 let app, ui, page;
 before(async () => {
@@ -19,6 +20,7 @@ before(async () => {
   ui = await open(app, { viewport: { width: 1280, height: 800 } }); page = ui.page;
   await ui.use('anthropic', 'claude-haiku-5-5');
   await ui.sl(() => { const S = window.__sl.S; S.autoTitle = false; window.__sl.saveSettings(); });
+  await fakePyodide(ui.ctx);
 });
 after(async () => { if (ui) await ui.close(); if (app) await app.stop(); await done(); });
 beforeEach(async () => { await page.keyboard.press('Escape'); });
@@ -145,6 +147,132 @@ test('a reply that ends in a chat that is not open says nothing; the same words 
   await page.evaluate(() => { const l = document.getElementById('replyNews'); window.__told = []; new MutationObserver(() => window.__told.push(l.textContent)).observe(l, { childList: true, characterData: true, subtree: true }); });
   await ask('say: twice', /twice/);
   await until('the second news', () => page.evaluate(() => window.__told.includes('Reply finished: twice')));
+});
+
+/* ================= what else ends in the open chat is said ================= */
+
+// The thread was the live region that said how a Python run of a reply ended, that a work plan waits to be checked, and
+// that another model answered the same question (Compare). It is none now, so each says so in #replyNews itself, in the
+// open chat only. Seen failing before the repair (the probe p2-readers of the person's check of IMPROVE4 step 4): a run
+// and a plan put nothing into any live region, and #replyNews stayed empty.
+const RUN = 'Run this Python code in your browser', FENCE = '```';
+const putPython = (title, code) => ui.sl(([title, text]) => {
+  const sl = window.__sl, at = Date.now(), id = 'rp' + Math.random().toString(36).slice(2, 8) + at.toString(36);
+  sl.chats.push({ id, title, titled: true, createdAt: at, updatedAt: at, messages: [{ role: 'user', content: [{ type: 'text', text: 'Work it out.' }] },
+    { role: 'assistant', content: [{ type: 'text', text }], provider: 'anthropic', model: 'claude-haiku-5-5' }] });
+  sl.saveChats(); sl.openChat(id);
+  return id;
+}, [title, 'Here it is.\n\n' + FENCE + 'python\n' + code + '\n' + FENCE]);
+async function runIt(code) {
+  await putPython('Python ' + Date.now().toString(36), code);
+  await page.waitForSelector(`#thread button[title="${RUN}"]`);
+  await quiet();
+  await page.locator(`#thread button[title="${RUN}"]`).first().click();
+}
+const ended = () => page.waitForFunction(() => { const b = document.querySelector('#thread .run-out'); return !!b && !!b.querySelector('.run-meta'); }, null, { timeout: 30000 });
+test('how a Python run in the open chat ended is said: its output, its error, or that it was stopped', async () => {
+  await runIt('print("the answer is 42")');
+  await ended();
+  await until('the news of the run', async () => (await news()) === 'Ran in your browser: the answer is 42');
+  await runIt('#sleep 1');
+  await ended();
+  await until('the news of a run without output', async () => (await news()) === 'Ran in your browser.');
+  await runIt('print("before")\n#error ZeroDivisionError: division by zero');
+  await ended();
+  const err = (await page.locator('#thread .run-err').first().textContent()).trim().split('\n').pop().replace(/\s+/g, ' ').trim();
+  await until('the news of an error', async () => (await news()) === 'Stopped with an error in your browser: ' + err);
+  assert.match(err, /division by zero/);
+  await runIt('#sleep 20000');
+  await page.waitForFunction(() => /Stop$/.test((document.querySelector('#thread .run-status') || {}).textContent || ''), null, { timeout: 30000 });
+  await page.locator('#thread .run-status button', { hasText: 'Stop' }).click();
+  await ended();
+  await until('the news of a Stop', async () => (await news()) === 'You stopped the code.');
+});
+
+test('a Python run that ends in a chat that is not open says nothing', async () => {
+  await runIt('#sleep 1500\nprint("elsewhere")');
+  const other = await put('Not the run', [['hi', 'hello there']]);
+  await ui.sl(id => window.__sl.openChat(id), other);
+  await sleep(2500);
+  assert.equal(await news(), '');
+});
+
+// The lines of features/plan.js and features/compare.js this step hands over for the merge (linesForMerge of IMPROVE4
+// step 4, tried in a copy of this tree); until they land these are todos.
+test('a work plan that waits to be checked says so', { todo: 'needs the features/plan.js line of the merge (IMPROVE4 step 4)' }, async () => {
+  const sys = r => { const b = r.body, x = b.system || b.instructions || ''; return Array.isArray(x) ? x.map(y => y.text || '').join('\n') : String(x); };
+  app.model.script(req => /You plan work for a chat assistant/.test(sys(req)) ? { text: '{"title":"Two parts","steps":[{"title":"Write part one"},{"title":"Write part two"}]}' } : null);
+  await ui.sl(() => { const sl = window.__sl; sl.S.planMode = true; sl.S.planReview = true; sl.saveSettings(); sl.renderModes(); });
+  try {
+    await page.click('#newChat');
+    await quiet();
+    await ui.say('Write me a long story in two parts');
+    await until('the news of the plan', async () => (await news()) === 'Work plan ready: Two parts, 2 steps. Check it, then choose Start.', 30000);
+  } finally {
+    await ui.sl(() => { const sl = window.__sl; sl.S.planMode = false; sl.S.planReview = false; sl.saveSettings(); sl.renderModes(); });
+    app.model.script(null);
+  }
+});
+
+test('an answer of another model to the same question (Compare) is said once it is in', { todo: 'needs the features/compare.js line of the merge (IMPROVE4 step 4)' }, async () => {
+  app.model.script(r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Sonnet says B.' } : { text: 'Haiku says A.' }) : null);
+  await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: true, models: ['anthropic::claude-sonnet-5'] }); sl.saveSettings(); sl.renderModes(); });
+  try {
+    await page.click('#newChat');
+    await quiet();
+    await ui.say('Which is better, A or B?');
+    await until('the news of the other answer', async () => (await news()) === 'Claude Sonnet 5 answered too: Sonnet says B.', 30000);
+  } finally {
+    await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: false, models: [] }); sl.saveSettings(); sl.renderModes(); });
+    app.model.script(null);
+  }
+});
+
+/* ================= nothing of a chat that is gone stays in the line ================= */
+
+// The status line held the start of the last reply for good: after another chat was opened, after a private chat was left
+// (the chat itself is gone from the page), and after Lock now (the thread is empty under the unlock dialog). It is
+// emptied when the thread shows another chat, at a lock and at a sign-out. Seen failing before the repair (the probe
+// p1-news-left of the server-and-privacy check of IMPROVE4 step 4): #replyNews still said 'Reply finished: zq…' each time.
+test('the news of a reply goes when another chat is shown and when a private chat is left', async () => {
+  await page.click('#newChat');
+  await ask('say: zqfirst reply', /zqfirst/);
+  await until('the news', async () => (await news()) === 'Reply finished: zqfirst reply');
+  const other = await put('Another chat', [['hi', 'hello there']]);
+  await ui.sl(id => window.__sl.openChat(id), other);
+  await until('the line emptied when another chat is shown', async () => (await news()) === '');
+  // a private chat, left for the chat before
+  await ui.sl(() => { window.__sl.newChat(); window.__sl.app.privateNext = true; window.__sl.renderAll(); });
+  await ask('say: zqprivate the treasure is under the old oak', /zqprivate/);
+  assert.equal(await ui.sl(() => !!(window.__sl.current() || {}).private), true, 'a private chat');
+  await until('the news of the private reply', async () => /zqprivate/.test(await news()));
+  await ui.sl(id => window.__sl.openChat(id), other);
+  await until('the line emptied when the private chat was left', async () => (await news()) === '');
+  assert.equal(await page.evaluate(() => document.documentElement.outerHTML.includes('zqprivate')), false, 'nothing of the private chat in the page');
+  // The same words said twice are still said again (the line is emptied first, and set a moment later).
+  await page.click('#newChat');
+  await ask('say: twice more', /twice more/);
+  await until('the first news', async () => (await news()) === 'Reply finished: twice more');
+  await ask('say: twice more', /twice more/);
+  await sleep(400);
+  assert.equal(await news(), 'Reply finished: twice more');
+});
+
+const PASS = ['news', 'lock', 'test', '4412'].join('-');
+test('Lock now empties the status line', async () => {
+  await page.click('#newChat');
+  await ask('say: zqlocked the account number is 123', /zqlocked/);
+  await until('the news', async () => /zqlocked/.test(await news()));
+  await ui.sl(() => window.__sl.openSettingsTab('security'));
+  await page.click('#lockRow button.btn-primary');
+  await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
+  await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await page.click('#edSave');
+  await page.waitForFunction(() => document.getElementById('toast').textContent === 'Encryption is on', null, { timeout: 30000 });
+  await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+  await page.waitForSelector('#unlock[open]');
+  await until('the line emptied at the lock', async () => (await news()) === '');
+  assert.equal(await page.evaluate(() => document.documentElement.outerHTML.includes('zqlocked')), false, 'nothing of the reply in the page');
 });
 
 test('the page logged no errors', () => {
