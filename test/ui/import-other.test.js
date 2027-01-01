@@ -114,7 +114,7 @@ test('the ChatGPT conversations.json: asked first, then three chats labelled #ch
   assert.equal(await page.getAttribute('#importFile', 'accept'), 'application/json,.json,application/zip,.zip');
   await pick('conversations.json', 'application/json', CHATGPT);
   assert.deepEqual(await question(), ['Import from ChatGPT?',
-    'Found 3 ChatGPT conversations. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported.',
+    'Found 3 ChatGPT conversations. They come in as chats labelled #chatgpt, with the text of their messages and their canvas documents; pictures, the contents of attached files and the work of tools (searches, code that ran) are not imported.',
     'Import 3 chats']);
   await page.click('#cfYes');
   assert.equal(await toast(), '3 chats imported from ChatGPT.');
@@ -189,7 +189,7 @@ test('a chat deleted here and imported again comes back, and no other device is 
   await gone(GPT_IDS[2], true); await gone('imp-own-1', true);
   await pick('conversations.json', 'application/json', CHATGPT);
   assert.deepEqual(await question(), ['Import from ChatGPT?',
-    'Found 3 ChatGPT conversations, 2 of them already here. It comes in as a chat labelled #chatgpt, with the text of its messages; pictures and the contents of attached files are not imported.',
+    'Found 3 ChatGPT conversations, 2 of them already here. It comes in as a chat labelled #chatgpt, with the text of its messages and its canvas documents; pictures, the contents of attached files and the work of tools (searches, code that ran) are not imported.',
     'Import 1 chat']);
   await page.click('#cfYes');
   assert.equal(await toast(), '1 chat imported from ChatGPT.');
@@ -285,7 +285,7 @@ test('a newer export adds what was said since to a chat imported before, and lea
   await ui.sl(id => { const c = window.__sl.chats.find(x => x.id === id); c.messages.push({ role: 'user', content: [{ type: 'text', text: 'And owls?' }] }); window.__sl.saveChats([id]); }, 'chatgpt-' + BIRDS);
   await pick('conversations.json', 'application/json', version(4, 1767500000));
   assert.deepEqual(await question(), ['Import from ChatGPT?',
-    'Found 2 ChatGPT conversations, all of them already here. 1 conversation here has newer messages in this file, which are added to it as text; pictures and the contents of attached files are not imported. ' +
+    'Found 2 ChatGPT conversations, all of them already here. 1 conversation here has newer messages in this file, which are added to it as text, with their canvas documents; pictures, the contents of attached files and the work of tools (searches, code that ran) are not imported. ' +
     '1 conversation here was changed since it was imported, so it stays as it is.',
     'Update 1 chat']);
   await page.click('#cfYes');
@@ -317,7 +317,7 @@ test('an import larger than this browser keeps says so, first and after: the cha
     await pick('conversations.json', 'application/json', file);
     const [title, words8, button] = await question();
     assert.deepEqual([title, button], ['Import from ChatGPT?', 'Import 8 chats']);
-    assert.match(words8, /^Found 8 ChatGPT conversations\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\. They hold about \d+ KB of text, more than this browser has room for: they are kept on your Sleutel server and not in this browser, and until some chats are deleted, what changes here reaches only the server\.$/);
+    assert.match(words8, /^Found 8 ChatGPT conversations\. They come in as chats labelled #chatgpt, with the text of their messages and their canvas documents; pictures, the contents of attached files and the work of tools \(searches, code that ran\) are not imported\. They hold about \d+ KB of text, more than this browser has room for: they are kept on your Sleutel server and not in this browser, and until some chats are deleted, what changes here reaches only the server\.$/);
     await page.click('#cfYes');
     assert.equal(await toast(), '8 chats imported from ChatGPT. Browser storage is full, so they are ' + FULL);
     assert.equal(await ui.sl(() => window.__sl.sync.storeBehind()), true);
@@ -339,7 +339,7 @@ test('the zip of a Claude.ai export: Cancel imports nothing; with encryption on,
   const file = zip([['users.json', Buffer.from('[]')], ['conversations.json', CLAUDE], ['projects.json', Buffer.from('[]')]]);
   await pick('data-2026-12-03.zip', 'application/zip', file);
   assert.deepEqual(await question(), ['Import from Claude.ai?',
-    'Found 2 Claude.ai conversations. They come in as chats labelled #claude-ai, with the text of their messages; pictures and the contents of attached files are not imported.',
+    'Found 2 Claude.ai conversations. They come in as chats labelled #claude-ai, with the text of their messages and their artifacts; pictures, the contents of attached files and the work of tools (searches, code that ran) are not imported.',
     'Import 2 chats']);
   await page.click('#cfNo');
   await sleep(500);
@@ -386,7 +386,7 @@ test('with encryption on, an import brings in only what fits in this browser, sa
   try {
     await pick('conversations.json', 'application/json', file);
     const [, said, button] = await question();
-    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\.$/.exec(said);
+    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages and their canvas documents; pictures, the contents of attached files and the work of tools \(searches, code that ran\) are not imported\.$/.exec(said);
     assert.ok(m, said);
     const fits = Number(m[1]);
     assert.ok(fits > 1 && fits < 30 && fits + Number(m[2]) === 30, said);
@@ -474,7 +474,7 @@ test('with encryption on, an import in Cyrillic, Chinese, Greek and Arabic bring
     const before = await vaultSize();
     await pick('conversations.json', 'application/json', file);
     const [, said, button] = await question();
-    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\.$/.exec(said);
+    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages and their canvas documents; pictures, the contents of attached files and the work of tools \(searches, code that ran\) are not imported\.$/.exec(said);
     assert.ok(m, said);
     const fits = Number(m[1]);
     assert.ok(fits > 1 && fits + Number(m[2]) === 30, said);
@@ -554,4 +554,50 @@ test('with encryption on, the room of an import leaves out what the saved passwo
     assert.equal((await chatsOf('chatgpt-a7a7a7a7-')).length, fits, 'the chats that came in were in the vault');
   } finally { await unfill(); }
   await closeSettings();
+});
+
+// What Claude.ai made in an artifact and ChatGPT wrote in a canvas comes in with the chat, in its place in the answer, as
+// a code block of the chat, drawn as the code blocks of replies are; the question before the import says so. Nothing of
+// it goes to a model.
+test('an artifact of Claude.ai and a canvas of ChatGPT come in as code blocks of the chat, and the question says so', async () => {
+  const models = app.model.requests.length;
+  const ART = 'claude-abababab-0000-4000-8000-000000000001', DOC = 'chatgpt-abababab-0000-4000-8000-000000000002';
+  const claudeFile = fileOf([{ uuid: ART.slice(7), name: 'Adder', created_at: '2026-12-05T10:00:00Z', updated_at: '2026-12-05T10:05:00Z', chat_messages: [
+    { sender: 'human', text: 'Write an add function', content: [{ type: 'text', text: 'Write an add function' }] },
+    { sender: 'assistant', text: 'Here it is.\n\n```\nThis block is not supported on your current device yet.\n```\n\nCall add(1, 2).', content: [
+      { type: 'text', text: 'Here it is.' },
+      { type: 'tool_use', name: 'artifacts', input: { id: 'add', type: 'application/vnd.ant.code', language: 'python', title: 'add.py', command: 'create', content: 'def add(a, b):\n    return a + b' } },
+      { type: 'tool_result', name: 'artifacts', content: [{ type: 'text', text: 'OK' }] },
+      { type: 'text', text: 'Call add(1, 2).' }] }] }]);
+  await pick('conversations.json', 'application/json', claudeFile);
+  const [title, said] = await question();
+  assert.equal(title, 'Import from Claude.ai?');
+  assert.match(said, /It comes in as a chat labelled #claude-ai, with the text of its messages and its artifacts; pictures, the contents of attached files and the work of tools \(searches, code that ran\) are not imported\./);
+  await page.click('#cfYes');
+  assert.equal(await toast(), '1 chat imported from Claude.ai.');
+  await closeSettings();
+  const block = () => page.evaluate(() => { const m = [...document.querySelectorAll('#thread .msg-assistant')].pop(), c = m && m.querySelector('.code');
+    return c ? { name: c.querySelector('.code-name').textContent, code: c.querySelector('pre code').textContent, text: m.innerText } : null; });
+  await ui.sl(id => window.__sl.openChat(id), ART);
+  await seen('the artifact as a code block', () => { const m = [...document.querySelectorAll('#thread .msg-assistant')].pop(); return !!m && !!m.querySelector('.code pre code'); });
+  const art = await block();
+  assert.equal(art.name, 'python'); assert.match(art.code, /def add\(a, b\):\n {4}return a \+ b/);
+  assert.match(art.text, /Here it is\.[\s\S]*add\.py[\s\S]*Call add\(1, 2\)\./, 'in its place between the words of the answer');
+  assert.doesNotMatch(art.text, /not supported on your current device/);
+  // A canvas of ChatGPT.
+  const node = (k, parent, role, recipient, content) => ({ id: k, parent, children: [], message: { id: k, author: { role }, recipient, content } });
+  const mapping = { a: node('a', null, 'user', 'all', text('Write a letter to my neighbour about the hedge')),
+    b: node('b', 'a', 'assistant', 'canmore.create_textdoc', { content_type: 'code', text: JSON.stringify({ name: 'Letter', type: 'document', content: 'Dear neighbour, the hedge between our gardens has grown over the path.' }) }),
+    c: node('c', 'b', 'tool', 'all', text('Successfully created text document')), d: node('d', 'c', 'assistant', 'all', text('I drafted the letter in the canvas.')) };
+  mapping.a.children = ['b']; mapping.b.children = ['c']; mapping.c.children = ['d'];
+  await pick('conversations.json', 'application/json', fileOf([{ id: DOC.slice(8), title: 'Hedge letter', create_time: 1768900000, update_time: 1768900100, current_node: 'd', mapping }]));
+  const [, gpt] = await question();
+  assert.match(gpt, /It comes in as a chat labelled #chatgpt, with the text of its messages and its canvas documents; pictures, the contents of attached files and the work of tools \(searches, code that ran\) are not imported\./);
+  await page.click('#cfYes');
+  assert.equal(await toast(), '1 chat imported from ChatGPT.');
+  await closeSettings();
+  await ui.sl(id => window.__sl.openChat(id), DOC);
+  await seen('the canvas as a code block', () => [...document.querySelectorAll('#thread .msg-assistant .code pre code')].some(c => /Dear neighbour/.test(c.textContent)));
+  assert.match(await page.evaluate(() => document.getElementById('thread').innerText), /Letter[\s\S]*Dear neighbour[\s\S]*I drafted the letter in the canvas\./);
+  assert.equal(app.model.requests.length, models, 'nothing of it went to a model');
 });

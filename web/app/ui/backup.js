@@ -139,6 +139,9 @@ export async function importChats(file) {
 // any chat is; nothing of them goes to a model. A conversation here already (by its id, from an import before) gets the
 // messages a newer file has after it (core/import-other.js againstHere), unless it was changed here since; else it is left.
 const SERVICE = { chatgpt: 'ChatGPT', claude: 'Claude.ai' }, LABEL = { chatgpt: 'chatgpt', claude: 'claude-ai' };
+// What the model wrote beside its answers there, which comes in with the text (core/import-other.js), and what stays out.
+const MADE = { chatgpt: 'canvas documents', claude: 'artifacts' };
+const NOT_IMPORTED = 'pictures, the contents of attached files and the work of tools (searches, code that ran) are not imported';
 // What this browser keeps for a site: about 5 MB, in characters of what Sleutel writes (features/storage-page.js
 // LOCAL_MAX). With encryption on (the chats sealed into one vault) or without an account (this browser is the only place
 // that keeps them), what an import adds has to fit in it: a vault that cannot be written keeps Sleutel from locking
@@ -178,7 +181,7 @@ const nothingNew = (n, changed) => {
   return `Nothing was imported: ${these} here already, and ${which} changed here since ${one(changed, 'it was', 'they were')} imported, so ${one(changed, 'it stays as it is', 'they stay as they are')}`;
 };
 async function importOther(got) {
-  const name = SERVICE[got.from], label = LABEL[got.from], left = leftOut(got.skipped);
+  const name = SERVICE[got.from], label = LABEL[got.from], made = MADE[got.from], left = leftOut(got.skipped);
   const after = line => toast(left ? `${line}. ${left}.` : line + '.');
   const n = got.chats.length;
   if (!n) { after(`Nothing to import from ${name}`); return; }
@@ -202,8 +205,8 @@ async function importOther(got) {
   const lines = [
     `Found ${count(n, name + ' conversation')}${!here ? '' : here < n ? `, ${num(here)} of them already here` : n === 1 ? ', already here' : ', all of them already here'}.`,
     out ? `Only ${num(fit.length)} of the ${num(todo.length)} to bring in ${one(fit.length, 'fits', 'fit')} in this browser's storage (${why}): the newest that fit come in, the other ${num(out)} ${one(out, 'is', 'are')} left out until there is room.` : '',
-    fresh ? `${one(fresh, 'It comes in as a chat', 'They come in as chats')} labelled #${label}, with the text of ${one(fresh, 'its', 'their')} messages; pictures and the contents of attached files are not imported.` : '',
-    more ? `${n === 1 ? 'It has' : one(more, '1 conversation here has', `${num(more)} conversations here have`)} newer messages in this file, which are added to ${one(more, 'it', 'them')}${fresh ? '' : ' as text; pictures and the contents of attached files are not imported'}.` : '',
+    fresh ? `${one(fresh, 'It comes in as a chat', 'They come in as chats')} labelled #${label}, with the text of ${one(fresh, 'its', 'their')} messages and ${one(fresh, 'its', 'their')} ${made}; ${NOT_IMPORTED}.` : '',
+    more ? `${n === 1 ? 'It has' : one(more, '1 conversation here has', `${num(more)} conversations here have`)} newer messages in this file, which are added to ${one(more, 'it', 'them')}${fresh ? '' : ` as text, with their ${made}; ${NOT_IMPORTED}`}.` : '',
     changed ? `${one(changed, '1 conversation here was', `${num(changed)} conversations here were`)} changed since ${one(changed, 'it was', 'they were')} imported, so ${one(changed, 'it stays as it is', 'they stay as they are')}.` : '',
     !mustFit() && size > room ? `${one(fit.length, 'It holds', 'They hold')} ${sizeOf(size)} of text, more than this browser has room for: ${one(fit.length, 'it is', 'they are')} kept on your Sleutel server and not in this browser, and until some chats are deleted, what changes here reaches only the server.` : '',
   ].filter(Boolean);

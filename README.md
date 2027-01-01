@@ -283,20 +283,21 @@ Limits of this version:
 Settings › Data controls › Your chats › **Export** downloads one `.json` file with the projects and the saved chats
 (private chats are left out), the files kept on the Sleutel server put back in it; **Import** adds the chats and
 projects of such a file that are not here yet. Import also takes the export of ChatGPT or Claude.ai (the zip or its
-conversations.json): each conversation becomes a chat labelled #chatgpt or #claude-ai, with its title and the text of
-its messages; pictures and the contents of attached files are not imported (the names of attached files, or "a
-picture", stand as the last line of their message). The page asks first, with how many conversations it found and how
-many of them are here already; the same file imported again adds nothing twice, and a newer export adds what was said
-since to a chat imported before, unless that chat was changed here since its import (it is then left as it is, and the
-page says so). The file is read in the browser: nothing of it goes to a model or another service, and the chats go where
-every chat goes (this browser, the account on the Sleutel server, sealed there and here when encryption is on). This
-browser keeps about 5 MB for the site: with encryption on, or without an account, the imported chats have to fit in it,
-so the page brings in the newest conversations that fit and says how many are left out (a later import brings them in
-once there is room). Sealed, text in Cyrillic, Greek or Arabic takes twice the room of text in Latin script, and Chinese
-or Japanese three times as much, so fewer such conversations fit. With an account and encryption off, chats that do not
-fit are kept on the Sleutel server and not in this browser, and the page says so before and after the import. A file
-over 300 MB is not read; a zip of the export that is larger than that (it holds the pictures too) is unzipped first, and
-its conversations.json imported.
+conversations.json): each conversation becomes a chat labelled #chatgpt or #claude-ai with its title, and the chats come
+in with the text of their messages and their artifacts or canvas documents (each as its title and a code block, in its
+place in the answer); pictures, the contents of attached files and the work of tools (searches, code that ran) are not
+imported (the names of attached files, or "a picture", stand as the last line of their message). The page asks first,
+with how many conversations it found and how many of them are here already; the same file imported again adds nothing
+twice, and a newer export adds what was said since to a chat imported before, unless that chat was changed here since
+its import (it is then left as it is, and the page says so). The file is read in the browser: nothing of it goes to a
+model or another service, and the chats go where every chat goes (this browser, the account on the Sleutel server,
+sealed there and here when encryption is on). This browser keeps about 5 MB for the site: with encryption on, or without
+an account, the imported chats have to fit in it, so the page brings in the newest conversations that fit and says how
+many are left out (a later import brings them in once there is room). Sealed, text in Cyrillic, Greek or Arabic takes
+twice the room of text in Latin script, and Chinese or Japanese three times as much, so fewer such conversations fit.
+With an account and encryption off, chats that do not fit are kept on the Sleutel server and not in this browser, and
+the page says so before and after the import. A file over 300 MB is not read; a zip of the export that is larger than
+that (it holds the pictures too) is unzipped first, and its conversations.json imported.
 
 ### Files on the server
 

@@ -1,9 +1,10 @@
 // The export of ChatGPT or Claude.ai (their conversations.json, taken out of the zip by ui/backup.js) as chats of
 // Sleutel. Only the rules are here: nothing in this module touches the page, what is stored or the network, so
 // test/unit/import-other.test.js checks it without a browser. What comes in is the text of the conversation as it was
-// shown: the questions and answers of the branch that was open, without what the service kept for itself (its system
-// messages, hidden messages, calls to its tools, the model's reasoning). Pictures and the contents of attached files
-// stay out; the names of attached files stand as the last line of their message.
+// shown: the questions and answers of the branch that was open, with what the model wrote in an artifact of Claude.ai
+// or a canvas of ChatGPT, without what the service kept for itself (its system messages, hidden messages, the work of
+// its other tools, the model's reasoning). Pictures and the contents of attached files stay out; the names of attached
+// files stand as the last line of their message.
 import { isChatId } from './stored-rules.js';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v), isText = v => typeof v === 'string';
@@ -28,22 +29,55 @@ const attached = (names, pictures) => names.length ? 'Attached: ' + names.join('
 // The line a conversation starts with when its first question could not be read (a kind of message that is not imported):
 // a chat that starts with an answer could not be gone on with, as a service takes a conversation only from a question.
 const NO_FIRST = '(The first question of this conversation could not be imported.)';
+// What the model wrote in an artifact or a canvas, as a line with its name and a code block of its text: the fence longer
+// than any run of backticks in the text, so that the block holds all of it. A name is one line; a language is one word.
+const oneLine = t => (isText(t) ? t.replace(/\s+/g, ' ').trim() : '');
+const langOf = t => (isText(t) && /^[\w+#.-]{1,30}$/.test(t.trim()) ? t.trim() : '');
+function codeBlock(head, text, lang) {
+  const fence = '`'.repeat((text.match(/`+/g) || []).reduce((n, r) => Math.max(n, r.length + 1), 3));
+  return `${head}\n\n${fence}${lang}\n${text.replace(/\n$/, '')}\n${fence}`;
+}
 
 /* ---- ChatGPT ---- */
 // The kinds of content that are no part of the conversation as it was shown: the model's reasoning and the texts
 // ChatGPT keeps about the person and itself. A message of another kind it shows (code, a quote of a page) cannot be read
 // here and is counted as left out.
 const QUIET = new Set(['thoughts', 'reasoning_recap', 'user_editable_context', 'model_editable_context']);
+// A canvas (canmore): the model's message to canmore.create_textdoc holds the text it wrote there, and one to
+// canmore.update_textdoc its changes, as JSON in the text of a code content or in the first text part. A canvas comes in
+// as its name and a code block (type code/python in Python, 'document' as text); a change as the name of the last canvas
+// of the conversation (doc.name) and the text put in, 'rewritten' when it took the whole text, else 'changed part'.
+// null: JSON that cannot be read, which makes the message one that could not be read.
+const CANVAS = new Set(['canmore.create_textdoc', 'canmore.update_textdoc']);
+const WHOLE = /^(?:\(\?[a-z]+\))?(?:\.\*|\^\.\*\$)$|^\/(?:\.\*|\^\.\*\$)\/[a-z]*$/i;
+function canvasText(m, doc) {
+  const c = m.content, raw = !isObj(c) ? undefined : c.content_type === 'code' ? c.text : Array.isArray(c.parts) ? c.parts[0] : undefined;
+  let j = null;
+  try { j = isText(raw) ? JSON.parse(raw) : null; } catch { j = null; }
+  if (!isObj(j)) return null;
+  if (m.recipient === 'canmore.create_textdoc') {
+    if (!isText(j.content)) return null;
+    doc.name = oneLine(j.name) || 'Canvas';
+    const type = isText(j.type) ? j.type : '';
+    return codeBlock(`**${doc.name}**`, j.content, type.startsWith('code/') ? langOf(type.slice(5)) : '');
+  }
+  const ups = Array.isArray(j.updates) ? j.updates.filter(u => isObj(u) && isText(u.replacement)) : [];
+  if (!ups.length) return null;
+  const name = doc.name || 'Canvas';
+  return ups.map(u => codeBlock(`**${name}** (${isText(u.pattern) && WHOLE.test(u.pattern.trim()) ? 'rewritten' : 'changed part'})`, u.replacement, '')).join('\n\n');
+}
 // The text of a message of the branch: '' when it is none of the conversation (the service's own, hidden, or a call to
 // a tool), null when it is one that cannot be read. The parts of a text are joined with a line break; a picture among
 // them is counted in pictures (seen) and left out, a spoken question keeps what was transcribed of it. The names of the
 // files attached to it (metadata.attachments) stand as its last line, 'Attached: report.pdf', as they do for Claude.ai;
 // a message of pictures alone that have no name is 'Attached: a picture'. So a question made of a file or a picture
-// alone keeps its place in the chat, and the answer to it is not the first message.
-function gptText(m, seen) {
+// alone keeps its place in the chat, and the answer to it is not the first message. What the model wrote in a canvas is
+// a message of its own (canvasText); doc holds the name of the last canvas of the conversation.
+function gptText(m, seen, doc) {
   if (!isObj(m) || !isObj(m.author)) return '';
   const role = m.author.role;
   if (role !== 'user' && role !== 'assistant') return '';
+  if (role === 'assistant' && CANVAS.has(m.recipient)) return canvasText(m, doc);
   if (isObj(m.metadata) && m.metadata.is_visually_hidden_from_conversation) return '';
   if (m.recipient !== undefined && m.recipient !== null && m.recipient !== 'all') return '';
   const c = m.content;
@@ -81,10 +115,10 @@ function branchOf(mapping, current) {
 }
 function fromChatGPT(conv, seen) {
   if (!isObj(conv) || !isObj(conv.mapping)) return null;
-  const messages = [];
+  const messages = [], doc = { name: '' };
   let unread = 0;
   for (const n of branchOf(conv.mapping, conv.current_node)) {
-    const role = isObj(n.message) && isObj(n.message.author) ? n.message.author.role : '', t = gptText(n.message, seen);
+    const role = isObj(n.message) && isObj(n.message.author) ? n.message.author.role : '', t = gptText(n.message, seen, doc);
     if (t === null) unread++;
     else if (t.trim()) messages.push(message(role, t));
   }
@@ -95,11 +129,22 @@ function fromChatGPT(conv, seen) {
 }
 
 /* ---- Claude.ai ---- */
-// A message of the conversation: its text blocks joined with an empty line (the message's text when it has none), and
-// the names of the files attached to it as its last line. null when it cannot be read.
+// An artifact: a call of the tool 'artifacts' whose input holds the text the model wrote (content, to create or rewrite
+// it) or a part of it (new_str, to update it), as its title and a code block in the language it names, else the one of
+// its type. '' for any other block: the calls of other tools (a search, the analysis tool) and their results.
+const ARTIFACT_LANG = { 'text/html': 'html', 'image/svg+xml': 'svg', 'application/vnd.ant.react': 'jsx', 'application/vnd.ant.mermaid': 'mermaid', 'text/markdown': 'markdown', 'application/vnd.ant.code': '' };
+function artifactOf(b) {
+  if (!isObj(b) || b.type !== 'tool_use' || b.name !== 'artifacts' || !isObj(b.input)) return '';
+  const i = b.input, update = i.command === 'update', text = update ? i.new_str : i.content;
+  if (!isText(text) || !text.trim()) return '';
+  const lang = langOf(i.language) || (isText(i.type) && own(ARTIFACT_LANG, i.type) ? ARTIFACT_LANG[i.type] : '');
+  return codeBlock(`**${oneLine(i.title) || 'Artifact'}**${update ? ' (changed part)' : ''}`, text, lang);
+}
+// A message of the conversation: its text blocks and artifacts in their order, joined with an empty line (the message's
+// text when it has none), and the names of the files attached to it as its last line. null when it cannot be read.
 function claudeMessage(m, seen) {
   if (!isObj(m) || (m.sender !== 'human' && m.sender !== 'assistant')) return null;
-  const blocks = Array.isArray(m.content) ? m.content.filter(b => isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim()).map(b => b.text) : [];
+  const blocks = Array.isArray(m.content) ? m.content.map(b => (isObj(b) && b.type === 'text' && isText(b.text) && b.text.trim() ? b.text : artifactOf(b))).filter(Boolean) : [];
   const text = blocks.length ? blocks.join('\n\n') : isText(m.text) ? m.text : '';
   const files = [...(Array.isArray(m.attachments) ? m.attachments : []), ...(Array.isArray(m.files) ? m.files : [])].filter(f => isObj(f) && isText(f.file_name) && f.file_name.trim());
   seen.pictures += files.filter(f => f.file_kind === 'image').length;

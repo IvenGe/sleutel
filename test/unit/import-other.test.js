@@ -184,3 +184,87 @@ test('againstHere: a newer export of a conversation imported before adds what ca
   assert.deepStrictEqual(againstHere({ messages: [] }, v1), { kind: 'more', more: v1.messages });
   assert.deepStrictEqual(againstHere({}, v1).kind, 'changed', 'a chat here without a list of messages is left alone');
 });
+
+// What Claude.ai made in an artifact and ChatGPT wrote in a canvas is part of the answer as it was shown: it comes in, in
+// its place among the text of the answer, as a line with its title and a code block of its text. What the tools of the
+// service did (a search, the analysis tool, their results) stays out and is not counted, as before.
+const FENCE = '```';
+test('a Claude.ai artifact comes in in its place as its title and a code block; an update as its changed part', async () => {
+  const { readOtherExport } = await load();
+  const code = 'def add(a, b):\n    return a + b';
+  const answer = content => ({ uuid: 'conv-artifact', name: 'Adder', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:05:00Z', chat_messages: [
+    { sender: 'human', text: 'Write an add function', content: [{ type: 'text', text: 'Write an add function' }] },
+    { sender: 'assistant', text: 'Here it is.\n\n```\nThis block is not supported on your current device yet.\n```\n\nCall add(1, 2).', content }] });
+  const got = readOtherExport([answer([
+    { type: 'text', text: 'Here it is.' },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'add', type: 'application/vnd.ant.code', language: 'python', title: 'add.py', command: 'create', content: code } },
+    { type: 'tool_result', name: 'artifacts', content: [{ type: 'text', text: 'OK' }] },
+    { type: 'text', text: 'Call add(1, 2).' }])]);
+  assert.deepStrictEqual(said(got.chats[0])[1], ['assistant', `Here it is.\n\n**add.py**\n\n${FENCE}python\n${code}\n${FENCE}\n\nCall add(1, 2).`]);
+  assert.deepStrictEqual(got.skipped, { chats: 0, messages: 0 });
+  // An update is its changed part; a rewrite is the artifact whole; the language comes from its type where none is named.
+  const more = readOtherExport([answer([
+    { type: 'tool_use', name: 'artifacts', input: { id: 'add', command: 'update', title: 'add.py', old_str: 'a + b', new_str: 'return a + b + 0' } },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'page', command: 'rewrite', type: 'text/html', content: '<p>Hello</p>' } },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'pic', command: 'create', type: 'image/svg+xml', title: 'Dot', content: '<svg></svg>' } },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'app', command: 'create', type: 'application/vnd.ant.react', title: 'App', content: 'export default () => null;' } },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'flow', command: 'create', type: 'application/vnd.ant.mermaid', title: 'Flow', content: 'graph TD; A-->B' } },
+    { type: 'tool_use', name: 'artifacts', input: { id: 'doc', command: 'create', type: 'text/markdown', title: 'Notes', content: '# Notes' } }])]);
+  assert.deepStrictEqual(said(more.chats[0])[1][1].split('\n\n'), [
+    '**add.py** (changed part)', `${FENCE}\nreturn a + b + 0\n${FENCE}`,
+    '**Artifact**', `${FENCE}html\n<p>Hello</p>\n${FENCE}`,
+    '**Dot**', `${FENCE}svg\n<svg></svg>\n${FENCE}`,
+    '**App**', `${FENCE}jsx\nexport default () => null;\n${FENCE}`,
+    '**Flow**', `${FENCE}mermaid\ngraph TD; A-->B\n${FENCE}`,
+    '**Notes**', `${FENCE}markdown\n# Notes\n${FENCE}`]);
+  // A text that holds a fence of its own gets a longer one, so that the block holds the whole text.
+  const inner = 'Write it so:\n```js\nx()\n```\nand so: ````';
+  const fenced = readOtherExport([answer([{ type: 'tool_use', name: 'artifacts', input: { id: 'md', command: 'create', type: 'text/markdown', title: 'Readme', content: inner } }])]);
+  assert.strictEqual(said(fenced.chats[0])[1][1], `**Readme**\n\n\`\`\`\`\`markdown\n${inner}\n\`\`\`\`\``);
+  // Other tools (a search, the analysis tool) and their results add nothing and are not counted.
+  const tools = readOtherExport([answer([
+    { type: 'tool_use', name: 'web_search', input: { query: 'add function' } }, { type: 'tool_result', name: 'web_search', content: [{ type: 'text', text: 'results' }] },
+    { type: 'tool_use', name: 'repl', input: { code: 'console.log(1)' } }, { type: 'text', text: 'Done.' }])]);
+  assert.deepStrictEqual([said(tools.chats[0])[1], tools.skipped], [['assistant', 'Done.'], { chats: 0, messages: 0 }]);
+});
+
+test('a ChatGPT canvas comes in as its name and a code block; a rewrite and a changed part as such; one that cannot be read is counted', async () => {
+  const { readOtherExport } = await load();
+  const letter = 'Dear neighbour, the hedge between our gardens has grown over the path.';
+  const conv = (id, list) => {
+    const mapping = {}; let prev = null;
+    list.forEach(([role, recipient, content], i) => { const k = `${id}-${i}`; mapping[k] = { id: k, parent: prev, children: [], message: { author: { role }, recipient, content } }; if (prev) mapping[prev].children = [k]; prev = k; });
+    return { id, title: 'Letter', create_time: 1764583200, update_time: 1764583300, mapping, current_node: prev };
+  };
+  const code = json => ({ content_type: 'code', language: 'json', text: JSON.stringify(json) });
+  const text = t => ({ content_type: 'text', parts: [t] });
+  const got = readOtherExport([conv('conv-canvas', [
+    ['user', 'all', text('Write a letter to my neighbour about the hedge')],
+    ['assistant', 'canmore.create_textdoc', code({ name: 'Letter', type: 'document', content: letter })],
+    ['tool', 'all', text('Successfully created text document')],
+    ['assistant', 'all', text('I drafted the letter in the canvas.')],
+    ['user', 'all', text('Make it shorter.')],
+    ['assistant', 'canmore.update_textdoc', code({ updates: [{ pattern: '.*', multiple: false, replacement: 'Dear neighbour, please trim the hedge.' }] })],
+    ['assistant', 'canmore.update_textdoc', code({ updates: [{ pattern: 'please', replacement: 'kindly' }, { pattern: '(?s)^.*$', replacement: 'All of it anew.' }] })],
+    ['assistant', 'canmore.create_textdoc', text(JSON.stringify({ name: 'add', type: 'code/python', content: 'print(1 + 2)' }))],
+    ['assistant', 'browser', code({ query: 'hedge law' })],
+    ['assistant', 'all', text('Both are in the canvas.')]])]);
+  assert.deepStrictEqual(said(got.chats[0]), [
+    ['user', 'Write a letter to my neighbour about the hedge'],
+    ['assistant', `**Letter**\n\n${FENCE}\n${letter}\n${FENCE}`],
+    ['assistant', 'I drafted the letter in the canvas.'],
+    ['user', 'Make it shorter.'],
+    ['assistant', `**Letter** (rewritten)\n\n${FENCE}\nDear neighbour, please trim the hedge.\n${FENCE}`],
+    ['assistant', `**Letter** (changed part)\n\n${FENCE}\nkindly\n${FENCE}\n\n**Letter** (rewritten)\n\n${FENCE}\nAll of it anew.\n${FENCE}`],
+    ['assistant', `**add**\n\n${FENCE}python\nprint(1 + 2)\n${FENCE}`],
+    ['assistant', 'Both are in the canvas.']]);
+  assert.deepStrictEqual(got.skipped, { chats: 0, messages: 0 }, 'the message to the browser tool adds nothing and counts nothing');
+  // A canvas whose JSON does not parse is a message that could not be read; an update before any canvas is named 'Canvas'.
+  const broken = readOtherExport([conv('conv-canvas-broken', [
+    ['user', 'all', text('Draft it')],
+    ['assistant', 'canmore.update_textdoc', code({ updates: [{ pattern: 'x', replacement: 'y' }] })],
+    ['assistant', 'canmore.create_textdoc', { content_type: 'code', text: '{"name": "Letter", "content": "cut off' }],
+    ['assistant', 'all', text('Done.')]])]);
+  assert.deepStrictEqual(said(broken.chats[0]), [['user', 'Draft it'], ['assistant', `**Canvas** (changed part)\n\n${FENCE}\ny\n${FENCE}`], ['assistant', 'Done.']]);
+  assert.deepStrictEqual(broken.skipped, { chats: 0, messages: 1 });
+});
