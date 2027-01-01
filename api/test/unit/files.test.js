@@ -424,3 +424,22 @@ test('readProposalHead reads a proposal\'s head from its first 16 KB, without it
   files.writeTextDurable(f, '{"pid":'); assert.equal(files.readProposalHead(f), null);
   assert.equal(files.readProposalHead(path.join(dir, 'none.json')), null);
 });
+
+// A write the disk refuses halfway (ENOSPC, EIO, EDQUOT) leaves what it wrote in its temporary file: writeJson takes
+// that file away, as the durable write does, and fails. Nothing else sweeps such a file (the folders of project files
+// are no part of the repair), so without this it would take its room for good. The disk is played by fs.writeFileSync,
+// which writes the first half of the bytes and then throws, as a full disk does.
+test('a write the disk refuses halfway fails and leaves no temporary file, and the old record stays', t => {
+  const { dir, files } = setup(t), f = path.join(dir, 'tasks.json');
+  files.writeJson(f, { v: 1 });
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, opts) => {
+    const bytes = Buffer.from(String(data));
+    real(file, bytes.subarray(0, bytes.length >> 1), opts);
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+  });
+  assert.throws(() => files.writeJson(f, { v: 2, text: 'y'.repeat(5000) }), { code: 'ENOSPC' });
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(dir), ['tasks.json'], 'no *.tmp');
+  assert.deepEqual(files.readJson(f, null), { v: 1 });
+});

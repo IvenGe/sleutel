@@ -119,8 +119,14 @@ function createRouter() {
 // carry text in their code (ENOSPC, ECONNRESET), and Node's own carry names (ERR_INVALID_URL): none of those is a status.
 const isStatus = code => Number.isInteger(code) && code >= 400 && code <= 599;
 
+// A write the disk refused for want of room: the file system is full (ENOSPC), or the quota of the server's user on it
+// is used up (EDQUOT).
+const FULL = new Set(['ENOSPC', 'EDQUOT']);
+
 // Turns the handler of the whole API into what http.createServer takes. A handler that fails is logged, and the
-// caller gets the status the failure carries in its code (see readBody), or a 500 that says nothing more.
+// caller gets the status the failure carries in its code (see readBody), 507 { error: 'disk' } for a full disk (the
+// answer of a write the server refuses itself for room, so the page says the server has no room left), or a 500 that
+// says nothing more.
 // Whatever fails, it ends here: one request that goes wrong must never end the process for everyone else.
 function listener(handle, log) {
   return (req, res) => {
@@ -129,6 +135,7 @@ function listener(handle, log) {
       try {
         // An answer that has begun cannot be taken back: the connection is closed, so the caller sees that it broke off.
         if (res.headersSent) return res.destroy();
+        if (e && FULL.has(e.code)) return send(res, 507, { error: 'disk' });
         const status = isStatus(e && e.code) ? e.code : 500;
         send(res, status, { error: status === 500 ? 'Server error' : e.message });
       } catch { try { res.destroy(); } catch {} }

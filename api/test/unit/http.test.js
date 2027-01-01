@@ -151,8 +151,10 @@ test('a failure that carries a status in its code is answered with that status a
   assert.equal(res.status, 413); assert.equal(res.text, '{"error":"too large"}'); assert.equal(logged.length, 1);
 });
 
-test('a failure whose code is no status (a full disk, a caller who hung up, an address that cannot be read) is a 500 like any other', async () => {
-  for (const code of ['ENOSPC', 'ECONNRESET', 'ERR_INVALID_URL', '404', 200, 302, 399, 600, 404.5, true]) {
+// On purpose since IMPROVE3: a full disk (ENOSPC, EDQUOT) is a 507 of its own, below; every other code that is no status
+// stays a 500.
+test('a failure whose code is no status (a caller who hung up, an address that cannot be read) is a 500 like any other', async () => {
+  for (const code of ['ECONNRESET', 'EIO', 'ERR_INVALID_URL', '404', 200, 302, 399, 600, 404.5, true]) {
     const logged = [], res = fakeRes();
     listener(async () => { throw Object.assign(new Error('secret detail'), { code }); }, e => logged.push(e))({}, res);
     await new Promise(r => setImmediate(r));
@@ -289,4 +291,24 @@ test('a body can be read with its bytes as they came, for a route that checks a 
   const plain = fakeReq(), p = createBodyReader(1000)(plain);
   plain.emit('data', sent); plain.emit('end');
   assert.deepEqual(await p, { a: 1, t: 'é é' }, 'without the option, the body alone as before');
+});
+
+// A write the disk refuses for want of room (ENOSPC, or EDQUOT for a quota of the file system) is answered 507
+// { error: 'disk' }, as the server answers when it refuses a write itself for room: the page then says that the server
+// has no room left, not that something went wrong. It is logged as every failure is.
+test('a failure of a full disk (ENOSPC, EDQUOT) is answered 507 disk; a status in the code is answered as before', async () => {
+  for (const code of ['ENOSPC', 'EDQUOT']) {
+    const logged = [], res = fakeRes();
+    listener(async () => { throw Object.assign(new Error(code + ': no space left on device, write'), { code }); }, e => logged.push(e))({}, res);
+    await new Promise(r => setImmediate(r));
+    assert.equal(res.status, 507, code); assert.equal(res.text, '{"error":"disk"}'); assert.equal(logged.length, 1);
+  }
+  const res = fakeRes();
+  listener(async () => { throw Object.assign(new Error('Conflict'), { code: 409 }); }, () => {})({}, res);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual([res.status, res.text], [409, '{"error":"Conflict"}']);
+  const other = fakeRes();
+  listener(async () => { throw new Error('anything else'); }, () => {})({}, other);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual([other.status, other.text], [500, '{"error":"Server error"}']);
 });

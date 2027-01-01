@@ -34,8 +34,9 @@ module.exports = function createFiles({ now, pid }) {
   function writeJson(f, v) {
     fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
     const tmp = `${f}.${pid}.${now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 });
-    fs.renameSync(tmp, f);
+    // A write the disk refuses halfway (ENOSPC, EIO) leaves what it wrote: the temporary file goes, as in writeTextDurable.
+    try { fs.writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 }); fs.renameSync(tmp, f); }
+    catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
   }
   const exists = f => fs.existsSync(f);
   const remove = f => { try { fs.unlinkSync(f); } catch {} };                         // a file that is not there is fine
