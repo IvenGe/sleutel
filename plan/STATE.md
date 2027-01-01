@@ -1668,3 +1668,4 @@ Thu Dec 31 13:35:00 UTC 2026
 - Plan: land part 4 (7883f4d) when its check is green; then full check on merge/calendar (a8a7e0b) and land.
 - LANDED IMPROVE2 part 4: main = eloquent = 7883f4d. Full check on 7883f4d: lint 0e/4w, arch 10, unit 1098, api 1235/3s, runner 465, install 134, ui 2116/0/1s. Worktrees pkg/improve2-4 and merge/improve2-4 and their branches removed.
 - Calendar full check running on merge/calendar (a8a7e0b): check-logs/merge-calendar.log.
+- LANDED calendar sweep: main = eloquent = a8a7e0b. Full check on a8a7e0b: lint 0e/4w, arch 10, unit 1099, api 1240/3s, runner 465, install 134, ui 2124/0/1s. Worktrees/branches pkg-calendar, merge-calendar removed.
