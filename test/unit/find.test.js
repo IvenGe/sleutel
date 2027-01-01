@@ -414,3 +414,27 @@ test('groupChats with now: a search, a filter, a label and a project keep their 
   assert.deepStrictEqual(names(groupChats(pool, { searching: false, labelFilter: null, showArchived: true, inProject: null, now })), [['Pinned', ['p']], ['Today', ['a']], ['Previous 7 days', ['b']], ['Archived', ['c']]]);
   assert.deepStrictEqual(groupChats([], { searching: false, labelFilter: null, showArchived: true, inProject: null, now }).groups, [], 'no chats, no heading');
 });
+
+// The check of improve2-5 (server-and-privacy) timed the list of 3,000 chats at three times its draw on 7883f4d: the
+// name of a month was read with toLocaleDateString for every chat 31 days back or more, and each such call makes a new
+// formatter of its own (about 57 µs). The names come from one formatter, made once, and are the same as before.
+test('groupChats names the months of 5,000 old chats without a new formatter for each chat, in the same words', async () => {
+  const { groupChats } = await load();
+  const now = new Date(2026, 11, 31, 10).getTime(), day = 864e5;
+  const pool = Array.from({ length: 5000 }, (_, i) => chat('c' + i, 'C' + i, now - (31 + (i % 1800)) * day));
+  const Real = Intl.DateTimeFormat, date = Date.prototype.toLocaleDateString, str = Date.prototype.toLocaleString;
+  let made = 0;
+  Intl.DateTimeFormat = function (...a) { made++; return new Real(...a); };
+  Date.prototype.toLocaleDateString = function (...a) { made++; return date.apply(this, a); };
+  Date.prototype.toLocaleString = function (...a) { made++; return str.apply(this, a); };
+  let r;
+  try { r = groupChats(pool, { searching: false, labelFilter: null, showArchived: false, inProject: null, now }); }
+  finally { Intl.DateTimeFormat = Real; Date.prototype.toLocaleDateString = date; Date.prototype.toLocaleString = str; }
+  const heads = r.groups.map(([name]) => name);
+  assert.ok(made <= heads.length, `${made} formatters for ${heads.length} groups of ${pool.length} chats`);
+  // The headings are as toLocaleDateString gives them for the first day of each month (as the page showed them before).
+  const month = t => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString('en', { month: 'long', year: 'numeric' }); };
+  assert.deepStrictEqual(heads, [...new Set(pool.map(c => month(c.updatedAt)))]);
+  assert.strictEqual(heads[0], 'November 2026');
+  assert.strictEqual(r.groups.reduce((n, [, items]) => n + items.length, 0), 5000, 'every chat in one group');
+});

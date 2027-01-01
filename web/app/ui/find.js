@@ -155,6 +155,11 @@ export function filterChats(list, f, now) {
 // ahead of now (a clock that ran ahead) is Today; a chat 31 days back or more is in the group of its month, newest
 // first; one without a time that can be read is Older, last.
 const dayOf = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+// The name of a month ('November 2026') from one formatter, made once: toLocaleDateString with options makes a new one
+// at every call, which for every chat of a long list made the list three times slower to draw. It reads the middle of
+// the month in UTC, so that its name is that of the month asked whatever zone this device is in, also when it changes.
+const MONTH = new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const monthName = d => MONTH.format(Date.UTC(d.getFullYear(), d.getMonth(), 15));
 function dateGroup(t, now) {
   const d = new Date(typeof t === 'number' ? t : NaN);
   if (!Number.isFinite(d.getTime())) return ['Older', Infinity];
@@ -164,7 +169,7 @@ function dateGroup(t, now) {
   if (days <= 7) return ['Previous 7 days', 2];
   if (days <= 30) return ['Previous 30 days', 3];
   const back = (n.getFullYear() - d.getFullYear()) * 12 + n.getMonth() - d.getMonth();
-  return [new Date(d.getFullYear(), d.getMonth(), 1).toLocaleDateString('en', { month: 'long', year: 'numeric' }), 4 + back];
+  return [monthName(d), 4 + back];
 }
 // The chats in their date groups, the groups in their order and the chats of a group in the order they came.
 function byDate(chats, now) {
