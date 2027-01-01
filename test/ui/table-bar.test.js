@@ -364,6 +364,60 @@ it('on a phone a table with a long link in a cell fits the reply, and its other 
   }
 });
 
+// A date, a code or a number of an invoice in a cell stands on one line (IMPROVE3 note 17, c10 of the review of
+// 7e806b4): a run of letters and digits joined by '-', '/', '.' or ':' of at most 16 characters keeps together, where an
+// 8-column table at 900 px put '2026-' over '12-31'. A longer run (a path, an address) still wraps. The text of the cell
+// is the same: the table's Copy gives the same tab-separated text as before, and Copy and the Markdown download of the
+// reply hold the reply as it was written, without a tag or a character of the page.
+const CODES = ['The invoices:', '', '| Date | Code | Invoice | Team | Owner | Amount | State | Where |', '|---|---|---|---|---|---:|---|---|',
+  '| 2026-12-31 | ABC-123 | INV-2026-0001 | finance-team | Someone with a rather long name | 1,234.50 | Paid in full and on time after the second reminder | /srv/data/finance-team/reports/2026/quarter-four/summary.csv |',
+  '| 2027-01-15 | XYZ-9 | INV-2026-0002 | ops | Another person of the team | 99.00 | Waiting for the approval of the owner | /srv/data/ops/reports/2027/january/summary-of-all.csv |'].join('\n');
+it('at 900x800 a date, a code and an invoice number in a cell stand on one line; a path still wraps, and the copies are the same', async () => {
+  const tab = await open(app, { viewport: { width: 900, height: 800 } }), p = tab.page;
+  try {
+    await put(CODES, { on: tab });
+    await p.waitForSelector('#thread .msg-assistant .prose table');
+    // The text of the cells is as it was, checked first so that a run on the code before this change shows it too: each
+    // cell holds the words of its cell in the reply, and the table's Copy, Copy reply and the Markdown download are as
+    // before.
+    const cells = await p.evaluate(() => [...document.querySelectorAll('#thread .msg-assistant .prose table tr')].map(r => [...r.cells].map(c => c.textContent)));
+    assert.deepEqual(cells, CODES.split('\n').slice(2).filter(l => !/^\|-/.test(l)).map(l => l.slice(2, -2).split(' | ')));
+    await p.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = t => { window.__copied.push(t); return Promise.resolve(); }; });
+    const reply = p.locator('#thread .msg-assistant').last();
+    await reply.getByRole('button', { name: 'Copy table', exact: true }).click();
+    await reply.getByRole('button', { name: 'Copy reply', exact: true }).click();
+    await p.waitForFunction(() => window.__copied.length === 2);
+    const [tsv, text] = await p.evaluate(() => window.__copied);
+    assert.equal(tsv, ['Date\tCode\tInvoice\tTeam\tOwner\tAmount\tState\tWhere',
+      "'2026-12-31\tABC-123\tINV-2026-0001\tfinance-team\tSomeone with a rather long name\t1,234.50\tPaid in full and on time after the second reminder\t/srv/data/finance-team/reports/2026/quarter-four/summary.csv",
+      "'2027-01-15\tXYZ-9\tINV-2026-0002\tops\tAnother person of the team\t99.00\tWaiting for the approval of the owner\t/srv/data/ops/reports/2027/january/summary-of-all.csv"].join('\n'), 'the Copy of the table is as before (a date first in a row keeps its apostrophe, files/cells.js tsvOf)');
+    assert.equal(text, CODES, 'Copy reply gives the reply as it was written');
+    const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 60000 }), (async () => {
+      await reply.locator('.msg-actions button', { hasText: 'Download reply' }).click();
+      await p.locator('.menu button').filter({ hasText: /^Markdown/ }).first().click();
+    })()]);
+    assert.equal(fs.readFileSync(await dl.path(), 'utf8'), CODES + '\n', 'the Markdown download is the reply as it was written');
+    const lines = await p.evaluate(() => {
+      const tops = word => {
+        for (const cell of document.querySelectorAll('#thread .msg-assistant .prose table td')) {
+          const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+          for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            const i = n.data.indexOf(word); if (i < 0) continue;
+            const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + word.length);
+            return new Set([...r.getClientRects()].filter(x => x.width).map(x => Math.round(x.top))).size;
+          }
+        }
+        return 0;
+      };
+      return Object.fromEntries(['2026-12-31', 'ABC-123', 'INV-2026-0001', 'finance-team', '/srv/data/finance-team/reports/2026/quarter-four/summary.csv'].map(w => [w, tops(w)]));
+    });
+    assert.deepEqual(lines, { '2026-12-31': 1, 'ABC-123': 1, 'INV-2026-0001': 1, 'finance-team': 1, '/srv/data/finance-team/reports/2026/quarter-four/summary.csv': lines['/srv/data/finance-team/reports/2026/quarter-four/summary.csv'] },
+      `these stand on more than one line: ${JSON.stringify(lines)}`);
+    assert.ok(lines['/srv/data/finance-team/reports/2026/quarter-four/summary.csv'] > 1, 'the path of 60 characters still wraps');
+    assert.deepEqual(tab.errors.filter(e => !/Failed to load resource/.test(e)), []);
+  } finally { await tab.close(); }
+});
+
 it('the page logged no errors', () => {
   assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []);
   if (phone) assert.deepEqual(phone.errors.filter(e => !/Failed to load resource/.test(e)), []);

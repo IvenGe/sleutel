@@ -1916,6 +1916,10 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 .composer-tools{container:tools / inline-size}
 @container tools (max-width:372px){#effortName{display:none}}
 @container tools (max-width:332px){#modelName[data-short]{font-size:0}#modelName[data-short]::before{content:attr(data-short);font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis}#modelBtn{padding:0 4px}}
+/* A date, a code or the number of an invoice in a cell of a reply's table stands on one line (ui/markdown.js keepShort
+   puts such a run of 16 characters at most in a span.nobr), where an 8-column table at 900 px put '2026-' over '12-31';
+   a longer run, such as a path, still breaks. */
+.prose td .nobr,.prose th .nobr{white-space:nowrap}
 </style>
 </head>
 <body>

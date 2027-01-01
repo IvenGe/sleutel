@@ -256,6 +256,36 @@ function wrapTables(root, bar) {
     if (!bar || (outer && root.contains(outer))) return;
     const box = el('div', 'table-box'); w.replaceWith(box); box.append(tableBar(t, box, ++n, bar.ctx), w);
   });
+  keepShort(root);
+}
+// A date, a code or the number of an invoice in a cell (2026-12-31, ABC-123, INV-2026-0001, 12:30, v1.2) stands on one
+// line: a run of letters and digits joined by '-', '/', '.' or ':', of at most 16 characters between spaces (what
+// stands around it, such as brackets or a comma after it, left aside), goes in a span.nobr, which index.html keeps
+// whole. A longer run (a path, an address) still breaks, and so does a link. The text of the cell is the same: the
+// table's Copy, a copy of a selection and the downloads (made from the text of the reply) read it as before, and Find
+// finds the run, a text node of its own now (as a word in bold, it is searched apart from the words beside it).
+const SHORT_RUN = /^[\p{L}\p{N}]+(?:[-/.:][\p{L}\p{N}]+)+$/u, SHORT_MOST = 16;
+const SHORT_SKIP = 'a, pre, button, svg, .math, .katex, .nobr';
+function keepShort(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), found = [];
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const p = n.parentElement;
+    if (p && /[-/.:]/.test(n.data) && p.closest('td, th') && !p.closest(SHORT_SKIP)) found.push(n);
+  }
+  for (const n of found) {
+    const parts = n.data.split(/(\s+)/), out = document.createDocumentFragment();
+    let any = false, text = '';
+    for (const part of parts) {
+      const m = /^([([{"'“‘«]*)(.*?)([)\]}"'”’»,;:.!?]*)$/su.exec(part), core = m ? m[2] : '';
+      if (!core || core.length > SHORT_MOST || !SHORT_RUN.test(core)) { text += part; continue; }
+      any = true;
+      text += m[1]; if (text) out.append(text); text = m[3];
+      out.append(el('span', 'nobr')); out.lastChild.textContent = core;
+    }
+    if (!any) continue;
+    if (text) out.append(text);
+    n.replaceWith(out);
+  }
 }
 // The bar: Copy, as tab-separated text that a spreadsheet takes in as the table (a selection loses the columns), and
 // Download as Excel, the table as a sheet of its own. n is the number of the table among the bars of the text.
