@@ -9,6 +9,7 @@ import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { modelList, modelName } from '../chat/models.js';
 import { signedOutWhy } from '../chat/api.js';
+import { tellNews } from '../chat/send.js';
 import { renderProse } from '../ui/markdown.js';
 import { nearBottom, renderThread, toBottom } from '../ui/thread.js';
 import { copyText } from '../files/save.js';
@@ -80,7 +81,12 @@ export function startCompare(chat, msg, sendChat, sys, prov, model, signal) {
         for (const card of [c, there]) if (card) { delete card.busy; Object.assign(card, got); }
         if (!now) return;
         saveChats();
-        if (app.currentId === now.id && !msg.pending) { const stick = nearBottom(); renderThread(); if (stick) toBottom(); }
+        if (app.currentId === now.id && !msg.pending) {
+          const stick = nearBottom(); renderThread(); if (stick) toBottom();
+          // The thread is no live region (index.html): the other model's answer is said in the status line outside it.
+          const said = String(got.text || '').replace(/\s+/g, ' ').trim(), name = modelName(c.prov, c.model);
+          tellNews(now.id, got.error ? `${name} could not answer: ${got.error}` : `${name} answered too: ${said.length > 300 ? said.slice(0, 300).trimEnd() + '…' : said}`);
+        }
       } finally { if (--left === 0) release(); }
     };
     // What the answer took is kept on its card (usage), for what the chat cost (core/prices.js chatCost).

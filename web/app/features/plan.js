@@ -7,7 +7,7 @@ import { answerOf, current, plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { withBytes } from '../core/stored.js';
 import { toast } from '../ui/toast.js';
-import { retry, runAssistant } from '../chat/send.js';
+import { retry, runAssistant, tellNews } from '../chat/send.js';
 import { renderThread, toBottom } from '../ui/thread.js';
 import { renderAll } from '../ui/navigation.js';
 import { heldStep, markRead, markSeen, maskCount, maskFiles, maskLabel, maskOn, maskText, readAll, readForNames, unmaskText } from './mask.js';
@@ -78,6 +78,8 @@ export async function makePlan(chat) {
   msg.content[0].text = planText(plan);
   if (masked) { msg.masked = readAll(controller.signal); if (msg.masked) markSeen(chat, [planWords(plan)]); }
   chat.plan = plan; chat.updatedAt = Date.now(); saveChats(); renderAll();
+  // The thread is no live region (index.html): a plan that waits to be checked says so in the status line outside it.
+  if (plan.state === 'draft' && app.currentId === chat.id) tellNews(chat.id, `Work plan ready: ${plan.title}, ${plan.steps.length} steps. Check it, then choose Start.`);
   if (plan.state !== 'draft') await runPlan(chat, 1);                 // the run counts the request for the plan too
 }
 // What keeps the reply to a step from finishing it, or '' when it does: it holds an answer, without an error, and was

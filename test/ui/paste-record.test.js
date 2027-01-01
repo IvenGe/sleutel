@@ -152,8 +152,8 @@ test('a long pasted question is in the Markdown and Word downloads, the search, 
 // Find in chat walks the bubble of a question only, and leaves out what is in a closed fold (ui/findbar.js rootOf, looks):
 // that it reaches a pasted text and opens its fold needs the lines of ui/findbar.js this step hands over for the merge
 // (linesForMerge of IMPROVE4 step 4), which also scroll the text within its fold to the match. With them the test passes
-// (tried in a copy of this tree); until they land it is a todo.
-test('Find in chat finds a word of a pasted text once, opens its fold and shows the word in it', { todo: 'needs the ui/findbar.js lines of the merge (IMPROVE4 step 4)' }, async () => {
+// (tried in a copy of this tree); they landed with the merge of the step.
+test('Find in chat finds a word of a pasted text once, opens its fold and shows the word in it', async () => {
   assert.ok(pastedChat, 'the chat of the test before');
   await ui.sl(title => window.__sl.openChat(window.__sl.chats.find(c => c.title === title).id), pastedChat);
   await ui.sl(async () => (await import('/app/ui/thread.js')).renderThread());
@@ -237,10 +237,10 @@ test('a file attached with the name of a paste stays a file', async () => {
 // 400,000 characters) goes to the Sleutel server after the send like any large attachment (core/stored.js), and its block
 // became a reference without the text: the fold, the downloads and the search lost it. It stays in the question with the
 // line of core/stored-rules.js this step hands over for the merge (linesForMerge of IMPROVE4 step 4, tried in a copy of
-// this tree); until it lands this is a todo. Seen failing (the probe p3-paste-stored of the server-and-privacy check):
+// this tree), which landed with the merge of the step. Seen failing (the probe p3-paste-stored of the server-and-privacy check):
 // after the move, no fold, '_Attached: Pasted text.txt_' without the text, and the search found nothing.
 const BIG = Array.from({ length: 4000 }, (_, i) => i === 2000 ? 'row 2001: the quokkaflight record is here' : `row ${i + 1}: ` + 'x'.repeat(60)).join('\n');
-test('a long pasted text larger than what a chat keeps inline stays in the question', { todo: 'needs the core/stored-rules.js line of the merge (IMPROVE4 step 4)' }, async () => {
+test('a long pasted text larger than what a chat keeps inline stays in the question', async () => {
   await page.click('#newChat');
   await page.evaluate(async () => { window.__uploads = []; (await import('/app/core/events.js')).on('uploads-changed', list => window.__uploads.push(list.length)); });
   await paste(BIG);

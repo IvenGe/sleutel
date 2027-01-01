@@ -512,3 +512,11 @@ test('another device moving the same chat: an upload in it, of any size or part,
   assert.equal(rivalOf([f('A')], fid, chat, none), null);
   assert.equal(rivalOf(undefined, fid, chat, none), null);
 });
+
+test('a text pasted into the message box stays in its question, whatever its size; the same text attached as a file goes to the server', async () => {
+  const { shouldStore } = await load();
+  const big = { ...text(300000), fileName: 'Pasted text.txt', text: `<file name="Pasted text.txt">\n${'x'.repeat(300000)}\n</file>` };
+  assert.ok(shouldStore(big, ON), 'an attached text of 300,000 characters goes to the server');
+  assert.ok(!shouldStore({ ...big, pasted: true }, ON), 'a pasted one stays in the chat');
+  assert.ok(shouldStore({ ...big, pasted: false }, ON), 'a file attached under the name of a paste is a file');
+});

@@ -105,9 +105,11 @@ export function plainSize(b, size) {
 }
 // Does this block go to the server? Only with an account, outside a private chat, while not locked and when the server
 // keeps files (limits: its answer to GET /api/files); only an attachment of its own over INLINE_MAX that the page and
-// the server both take. size: the bytes of a binary file, which its block does not carry.
+// the server both take. size: the bytes of a binary file, which its block does not carry. A text pasted into the message
+// box (pasted: true, ui/attachments.js) stays in its question as the person's own words, as it did before a long paste
+// became an attachment (core/message.js pastedText); a paste is at most what a draft keeps (ui/events.js DRAFT_FILES).
 export function shouldStore(b, { account, private: priv, locked, limits, size } = {}) {
-  if (!account || priv || locked || !limits || !b || b.web || b.dropped) return false;
+  if (!account || priv || locked || !limits || !b || b.web || b.dropped || b.pasted === true) return false;
   const k = kindOf(b); if (!k) return false;
   const n = plainSize(b, size);
   return n > INLINE_MAX && n <= MAX_FILE && storedSize(n, PART_MIN) <= limits.maxFile;

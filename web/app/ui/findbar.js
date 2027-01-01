@@ -82,11 +82,14 @@ function onKey(e) {
 
 export const findOpen = () => !!shown;
 
-// Where Find looks in a message: the bubble of a question and the text of a reply, not an edit box and not the reply that
-// is being written (chat/send.js paints that one as it comes).
+// Where Find looks in a message: the bubble of a question and the texts pasted into it (ui/message.js: each in a fold of
+// its own, closed or open, which toView opens to show a match), and the text of a reply; not an edit box and not the
+// reply that is being written (chat/send.js paints that one as it comes). One element, or a list of them in their order.
 function rootOf(box, m) {
   if (!box.classList.contains('msg') || (m && m.pending)) return null;
-  return box.classList.contains('msg-user') ? box.querySelector(':scope > .bubble') : box._prose || box.querySelector(':scope > .prose');
+  if (!box.classList.contains('msg-user')) return box._prose || box.querySelector(':scope > .prose');
+  const roots = [...box.querySelectorAll(':scope > .bubble, :scope > .pasted-fold > .pasted-text')];
+  return roots.length ? roots : null;
 }
 function looks(n) {
   const p = n.parentElement;
@@ -101,8 +104,14 @@ function hitsOf(n, key) {
   memo.set(n, { data: n.data, key, hits });
   return hits;
 }
-// The elements and text nodes of a message in reading order, without what Find leaves out (looks).
-const walkIn = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
+// The elements and text nodes of a message in reading order, without what Find leaves out (looks); of a list of roots,
+// those of each in turn.
+const walkOne = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: looks });
+function walkIn(root) {
+  if (!Array.isArray(root)) return walkOne(root);
+  let i = 0, walk = walkOne(root[0]);
+  return { nextNode() { for (;;) { const n = walk.nextNode(); if (n || ++i >= root.length) return n; walk = walkOne(root[i]); } } };
+}
 // The matches as the page shows them now, in reading order. A word cut by an element (bold in its middle) is not found:
 // each text node is searched on its own. Past FIND_MAX places the thousand marked are those around where one reads
 // (from): up to half of them above that message, the rest from there on to the end and then from the top. A chat opens
@@ -279,13 +288,17 @@ function toView() {
   const x = shown && shown.matches[shown.now];
   if (!x || !x.node.isConnected) return;
   unfold(x.node);
-  const s = $('scroll'), r = x.range.getBoundingClientRect();
+  const s = $('scroll');
+  let r = x.range.getBoundingClientRect();
   if (!r.width && !r.height) return;
+  // A block that scrolls within itself (a long line of code sideways, a pasted text of a question downwards) brings the
+  // match into its own view first.
   for (let p = x.node.parentElement; p && p !== s; p = p.parentElement) {
-    if (p.scrollWidth <= p.clientWidth || !/(auto|scroll)/.test(getComputedStyle(p).overflowX)) continue;
-    const pr = p.getBoundingClientRect();
-    if (r.left < pr.left || r.right > pr.right) p.scrollLeft += r.left - pr.left - pr.width / 3;
+    const pr = p.getBoundingClientRect(), cs = getComputedStyle(p);
+    if (p.scrollWidth > p.clientWidth && /(auto|scroll)/.test(cs.overflowX) && (r.left < pr.left || r.right > pr.right)) p.scrollLeft += r.left - pr.left - pr.width / 3;
+    if (p.scrollHeight > p.clientHeight && /(auto|scroll)/.test(cs.overflowY) && (r.top < pr.top || r.bottom > pr.bottom)) p.scrollTop += r.top - pr.top - pr.height / 3;
   }
+  r = x.range.getBoundingClientRect();
   const sr = s.getBoundingClientRect(), still = document.documentElement.dataset.motion === 'reduce' || matchMedia('(prefers-reduced-motion: reduce)').matches;
   s.scrollTo({ top: s.scrollTop + (r.top - sr.top) - (sr.height - r.height) / 2, behavior: still ? 'instant' : 'smooth' });
 }

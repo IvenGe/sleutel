@@ -198,8 +198,8 @@ test('a Python run that ends in a chat that is not open says nothing', async () 
 });
 
 // The lines of features/plan.js and features/compare.js this step hands over for the merge (linesForMerge of IMPROVE4
-// step 4, tried in a copy of this tree); until they land these are todos.
-test('a work plan that waits to be checked says so', { todo: 'needs the features/plan.js line of the merge (IMPROVE4 step 4)' }, async () => {
+// step 4, tried in a copy of this tree), which landed with the merge of the step.
+test('a work plan that waits to be checked says so', async () => {
   const sys = r => { const b = r.body, x = b.system || b.instructions || ''; return Array.isArray(x) ? x.map(y => y.text || '').join('\n') : String(x); };
   app.model.script(req => /You plan work for a chat assistant/.test(sys(req)) ? { text: '{"title":"Two parts","steps":[{"title":"Write part one"},{"title":"Write part two"}]}' } : null);
   await ui.sl(() => { const sl = window.__sl; sl.S.planMode = true; sl.S.planReview = true; sl.saveSettings(); sl.renderModes(); });
@@ -214,7 +214,7 @@ test('a work plan that waits to be checked says so', { todo: 'needs the features
   }
 });
 
-test('an answer of another model to the same question (Compare) is said once it is in', { todo: 'needs the features/compare.js line of the merge (IMPROVE4 step 4)' }, async () => {
+test('an answer of another model to the same question (Compare) is said once it is in', async () => {
   app.model.script(r => /A or B/.test(r.said) ? (!r.stream ? { text: 'Sonnet says B.' } : { text: 'Haiku says A.' }) : null);
   await ui.sl(() => { const sl = window.__sl; Object.assign(sl.S.compare, { on: true, models: ['anthropic::claude-sonnet-5'] }); sl.saveSettings(); sl.renderModes(); });
   // The other model's answer is held until the reply has ended: it is said once it comes after the reply.
