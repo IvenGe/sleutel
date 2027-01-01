@@ -93,6 +93,11 @@ const TOO_LARGE = 'This chat is too large to share on this server.';
 const TTLS = [['day', 'A day'], ['week', 'A week'], ['month', 'A month'], ['none', 'Until you stop sharing']];
 // A chat of which this device has only the list entry yet (sync.js fetches the rest): a copy of it would be empty.
 const SLIM = 'This chat is still being fetched from the Sleutel server. Try again in a moment.';
+// What the Sleutel server did (core/server.js serverWords). These places have no Reload of their own: a sign-in to this
+// site that ran out is renewed in another tab, which keeps this page and a private chat that is open, as a compared
+// answer and an agent say (a reload would end the private chat without asking), and Try again or the same button again
+// works once that is done.
+const words = e => serverWords(e, { elsewhere: true });
 // A server that has not answered within 20 seconds counts as one that did not make the link, so that the question
 // does not stay busy for good (a link it made all the same is in the list the next time it is read).
 const WAIT = 20000;
@@ -110,10 +115,10 @@ export function shareChat(c) {
 // endOf): the server keeps only the end it gives. None when the browser cannot say.
 const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } };
 // Makes the link at the moment of Create link, with the chat as it is then. Gives nothing when the question can close,
-// and else the words for the line under it: a chat too large for the server, or what the Sleutel server did
-// (core/server.js serverWords: it could not be reached, did not answer in time or properly, has no room left on its
-// disk, which the server refuses with 507 as it keeps the floor of sync, or the server's own words), which say whether
-// trying again may help.
+// and else the words for the line under it: a chat too large for the server, or what the Sleutel server did (words:
+// it could not be reached, did not answer in time or properly, has no room left on its disk, which the server refuses
+// with 507 as it keeps the floor of sync, the sign-in to this site ran out, or the server's own words), which say
+// whether trying again may help.
 async function makeLink(c, ttl) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT), copy = copyOf(c);
   try {
@@ -125,21 +130,33 @@ async function makeLink(c, ttl) {
     // The server refuses a chat that another device deleted (409): trying again would not help. The news of the delete is fetched at once.
     if (e.message === 'HTTP 409') { toast('This chat was deleted on another device, so it cannot be shared.'); SYNC.pull(); return null; }
     if (e.status === 413) return TOO_LARGE;
-    return serverWords(stop.signal.aborted ? Object.assign(e, { timedOut: true }) : e);
+    return words(stop.signal.aborted ? Object.assign(e, { timedOut: true }) : e);
   } finally { clearTimeout(timer); }
 }
 // The / command that shares the open chat. A private chat is never shared.
 export const shareCommand = { name: 'share', note: 'share this chat with a link', run: ({ chat }) => { if (chat && !chat.private) shareChat(chat); else toast('Open a saved chat first'); } };
 const maskOnAny = c => !!(c.maskMap && Object.keys(c.maskMap).length);
-// Says whether every link stopped working: false when the server could not be reached.
+// Says whether every link stopped working: false when one did not, or may not have.
 export async function unshare(list) {
   for (const x of list) {
     // A link the server no longer has (404) was taken back already, by a delete of its chat on another device: that is done too.
-    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast('Sharing was not stopped. ' + serverWords(e)); return false; } }
+    try { await SYNC.api('DELETE', '/share/' + x.id, {}); } catch (e) { if (e.message !== 'HTTP 404') { toast(notStopped(e)); return false; } }
     keep(shares.filter(y => y.id !== x.id));
   }
   toast('Sharing stopped. The link no longer works.');
   return true;
+}
+// What a Stop sharing that failed says. That the link still works only when the page knows: the sign-in page answered in
+// the API's place, the device is offline, or the server (or nginx or Cloudflare in front of it) refused the request
+// (4xx). The server takes the copy away before it writes the list (api/lib/shares.js), which is the safe order, so a
+// full disk (507) or another failure of 500 and more may come when the link no longer opens; a request whose connection
+// broke may have reached the server too. Those say that sharing may not have stopped, and trying again tells: a link
+// that is gone answers 404, which counts as stopped.
+const STOP_NO_ROOM = 'The Sleutel server has no room left on its disk. Whoever runs the server can free some space; then choose Stop sharing again.';
+function notStopped(e) {
+  const status = Number.isInteger(e && e.status) ? e.status : 0;
+  const known = (e && e.auth) || (status >= 400 && status < 500) || (!status && typeof navigator !== 'undefined' && navigator.onLine === false);
+  return known ? 'Sharing was not stopped. ' + words(e) : 'Sharing may not have stopped. ' + (status === 507 ? STOP_NO_ROOM : words(e));
 }
 // Stopping is asked first, from the menu of the chat and from Settings alike: whoever has the link loses it at once.
 async function stopSharing(title, list) {
@@ -192,17 +209,18 @@ export async function fillShares(box) {
   if (SYNC.on()) await loadShares();
   drawShares(box);
 }
-// A list that could not be had says so first, with what the Sleutel server did and a way to ask again, which puts the
-// focus back on the heading of the section once the box is filled anew; the rows of a list that came before in this page
-// load stay under it. 'No shared chats' is said only when the server answered an empty list.
+// A list that could not be had says so first, with what the Sleutel server did and a way to ask again; the rows of a
+// list that came before in this page load stay under it. 'No shared chats' is said only when the server answered an
+// empty list. Once the box is filled anew the focus goes to the line that says the list failed again, drawn anew, so that
+// a reader hears it, or to the heading of the section once the list came.
 function failedLine(box) {
   const p = el('p', 'data-note'), again = el('button', 'btn btn-small shares-again');
-  p.setAttribute('role', 'status'); p.textContent = 'Your shared links could not be loaded. ' + serverWords(loadFailed);
+  p.setAttribute('role', 'status'); p.textContent = 'Your shared links could not be loaded. ' + words(loadFailed);
   again.type = 'button'; again.textContent = 'Try again';
   again.onclick = async () => {
     await fillShares(box);
-    const h = document.getElementById('ss-setShares');
-    if (h) { if (!h.matches('button, input')) h.tabIndex = -1; h.focus(); }
+    const to = box.querySelector('.data-note[role=status]') || document.getElementById('ss-setShares');
+    if (to) { if (!to.matches('button, input')) to.tabIndex = -1; to.focus(); }
   };
   box.append(p, again);
 }
@@ -249,8 +267,8 @@ async function updateLink(x, box) {
     // The row stays, with its new day: the focus goes back to its ⋯, where Update link was picked.
     await drawAgain(box, drawShares, null, () => { const r = shownRows(box).find(r => r.dataset.key === x.id); return (r && r.querySelector('.row-menu')) || document.getElementById('ss-setShares'); });
   } catch (e) {
-    // Any other failure says what the Sleutel server did (core/server.js serverWords), the server with no room on its disk too.
-    toast(NOT_UPDATED[e.message] || serverWords(e));
+    // Any other failure says what the Sleutel server did (words), the server with no room on its disk too.
+    toast(NOT_UPDATED[e.message] || words(e));
     // From here a 409 can only mean a chat deleted on another device (the menu is only on a link of a chat, and the copy
     // is of that chat): the server took all its links along, so they leave this list now, and the pull fetches the news.
     // The chat is not taken for deleted here: the pull can keep it (a chat changed here and not pushed yet is kept,
