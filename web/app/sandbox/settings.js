@@ -14,7 +14,7 @@ import { openChat } from '../ui/navigation.js';
 import { closeTo } from '../ui/dialog.js';
 import { renderModes } from '../ui/modes.js';
 import { ARTEX_ENV, envById, envName, envNet, envPkgs, envsChanged, freeEnvName, NET_TEXT, sbxEnvs, seedEnvs, useForNewChats } from './envs.js';
-import { envSummary, NO_SANDBOX, SANDBOX_UNREACHED, sbxCall, sbxDown, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
+import { envSummary, sbxCall, sbxDownWords, sbxHas, sbxInfo, sbxLoad, sbxNew } from './api.js';
 import { sbxState } from './tool.js';
 import { editAllowed, editEnv, envFromRepo, envImport } from './editor.js';
 import { openTerminal, termBoxes } from './terminal.js';
@@ -193,9 +193,10 @@ async function fillRunning(body, refocus, quiet) {
   if (body.contains(document.activeElement)) refocusing.add(body);
   body.removeAttribute('aria-busy'); body.textContent = '';
   // A server without a sandbox (sandbox/api.js sbxDown 'none') says so, and what helps; one whose sandbox does not answer
-  // may answer at the next Refresh.
+  // may answer at the next Refresh; a Sleutel server that was not reached, or a sign-in to this site that ran out, says
+  // so (sandbox/api.js sbxDownWords).
   if (info) drawRunning(body, info, opened);
-  else { describe(body, ''); body.appendChild(line(sbxDown === 'none' ? NO_SANDBOX : SANDBOX_UNREACHED)); }
+  else { describe(body, ''); body.appendChild(line(sbxDownWords())); }
   if (refocusing.has(body) && lost()) { const r = $('sbxRefresh'); if (r) r.focus(); }
   refocusing.delete(body);
 }

@@ -1143,4 +1143,25 @@ test('the activity log that could not be loaded says why, with Try again, and as
   }
 });
 
+// IMPROVE3 note 10: Running now, which asks the server what runs, says so too when the sign-in to this site ran out or
+// the Sleutel server itself could not be reached, in the words of the rest of the page; a sandbox computer that does not
+// answer says so as before.
+test('Running now says when the sign-in to this site ran out, or the Sleutel server could not be reached', async () => {
+  try {
+    for (const [what, answer, want] of [
+      ['signed out', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' }), 'You are signed out of this site. Reload the page to sign in again.'],
+      ['no answer', r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.'],
+      ['the sandbox computer', r => r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The sandbox service is not reachable.' }) }), 'The sandbox computer could not be reached.']]) {
+      await page.unroute('**/api/sandbox/status');
+      await page.route('**/api/sandbox/status', answer);
+      await computer();
+      assert.equal(await running().locator('.list-empty').innerText(), want, what);
+      await closeSettings();
+    }
+  } finally {
+    await playStatus({ ...OFFERS, sandboxes: [] });
+    await closeSettings();
+  }
+});
+
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });

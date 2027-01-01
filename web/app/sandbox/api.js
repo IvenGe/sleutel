@@ -3,7 +3,7 @@ import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
 import { renderModes } from '../ui/modes.js';
 import { isDeviceKey } from '../paired/registry.js';
-import { SIGNED_OUT_ELSEWHERE } from '../core/server.js';
+import { serverWords, SIGNED_OUT_ELSEWHERE } from '../core/server.js';
 import { chatComputers, envNet, envPkgs, NET_TEXT } from './envs.js';
 
 // Why the sandbox of the server cannot run commands now, from the last answer to sbxLoad: '' (it answered, or it was not
@@ -14,10 +14,13 @@ export let sbxDown = '', sbxTriedAt = 0;
 // The failure of the last sbxLoad that failed (null once the server answered): what the page says where the sandbox's
 // offer is needed and not there (sandbox/editor.js editEnv).
 export let sbxLastError = null;
-// What the page says of the sandbox computer of a server without one (sbxDown 'none'), and of one that does not answer
-// (Settings › Computer › Running now; with when to try again where nothing is drawn, sandbox/editor.js editEnv).
+// What the page says when the last sbxLoad got no offer (Settings › Computer › Running now, and sandbox/editor.js
+// editEnv, which adds when to try again as it draws nothing): a server without a sandbox (sbxDown 'none'), the Sleutel
+// server not reached (no status) or a sign-in to this site that ran out (auth) in the words of core/server.js
+// serverWords, and any other failure as a sandbox computer that does not answer.
 export const NO_SANDBOX = 'This Sleutel server has no sandbox. Whoever runs the server can add it by running install.sh again.';
-export const SANDBOX_UNREACHED = 'The sandbox computer could not be reached.';
+export const sbxDownWords = (later = false) => sbxDown === 'none' ? NO_SANDBOX : sbxLastError && (sbxLastError.auth || !sbxLastError.status) ? serverWords(sbxLastError)
+  : 'The sandbox computer could not be reached.' + (later ? ' Try again in a moment.' : '');
 // The model of a reply in this chat can be offered the computer: it is on, the server is there, and the chat has a
 // computer switched on (sandbox/envs.js chatComputers): one whose last one was switched off runs no commands. On a server
 // without a sandbox only a paired device can run them; but a sandbox can be added there (install.sh run again), so a
