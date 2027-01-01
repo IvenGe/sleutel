@@ -173,8 +173,11 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
   // lines are made again from the copies of this folder (each names its owner, and since IMPROVE3 its chat), ended ones
   // too, so that the sweep leaves their tombstones. A copy of a chat deleted meanwhile gets no line: the sweep takes it
   // away. A read the disk refuses (EMFILE, EIO), of the list or of the copies, goes on as an error, as with listOf.
-  function listToAdd(a) {
-    try { return listOf(a, true); } catch (e) { if (!(e instanceof SyntaxError) && !e.notList) throw e; }
+  function listToAdd(a) { const { list, mended } = readList(a); return mended ? list.filter(x => !(x.chatId && deleted(a, x.chatId))) : list; }
+  // The list as it is, or made again from the copies when it cannot be read (mended: true). A made-again list holds the
+  // links of chats deleted meanwhile too: listToAdd leaves them out, listToChange takes them back.
+  function readList(a) {
+    try { return { list: listOf(a, true), mended: false }; } catch (e) { if (!(e instanceof SyntaxError) && !e.notList) throw e; }
     // The listing and the reads are strict: a line left out because the disk refused a read for a moment would be lost for good.
     const owner = path.basename(a.dir), list = [];
     for (const f of files.namesStrict(sharesDir)) {
@@ -183,20 +186,32 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const c = copy && copy.chat;
       if (!copy || typeof copy !== 'object' || copy.owner !== owner || !c || typeof c !== 'object') continue;
       const chatId = isId(copy.chatId) ? copy.chatId : '';
-      if (chatId && deleted(a, chatId)) continue;
       list.push({ id: m[1], title: String(c.title || '').slice(0, 120), chatId, at: Number.isFinite(copy.at) ? copy.at : now(),
         ...(Object.hasOwn(copy, 'endsAt') ? { endsAt: copy.endsAt } : {}), ...(Number.isFinite(copy.updatedAt) ? { updatedAt: copy.updatedAt } : {}) });
     }
-    return list.sort((x, y) => x.at - y.at);
+    return { list: list.sort((x, y) => x.at - y.at), mended: true };
   }
+  // The list that Stop sharing, Update link, the delete of a chat and the list of links work on. A list that was cut off
+  // is made again (readList) and written at once, and the copies of chats deleted meanwhile go with it: else a link the
+  // page still shows would be answered 404 (which the page takes for 'already stopped') while it keeps opening. soft (the
+  // list of links): a write of the list the disk refuses is logged, and the list is shown all the same.
+  function mendList(a, soft = false) {
+    const { list, mended } = readList(a);
+    if (!mended) return { list, stale: [] };
+    const stale = list.filter(x => x.chatId && deleted(a, x.chatId)), kept = list.filter(x => !stale.includes(x));
+    for (const x of stale) removeLink(x.id);
+    try { saveList(a, kept); } catch (e) { if (!soft) throw e; log('the list of links in', a.dir, 'was made again but could not be written:', e.message); }
+    return { list: kept, stale };
+  }
+  const listToChange = (a, soft) => mendList(a, soft).list;
   // Takes back the links of this user that pass a test: the copies and their lines in the list. Gives how many
   // there were; when there were none, nothing is written.
   function drop(a, test) {
-    const list = listOf(a), gone = list.filter(test);
-    if (!gone.length) return 0;
+    const { list, stale } = mendList(a), gone = list.filter(test), before = stale.filter(test).length;   // before: taken back as the list was made again
+    if (!gone.length) return before;
     for (const x of gone) if (typeof x.id === 'string' && SHARE_ID.test(x.id)) removeLink(x.id);
     saveList(a, list.filter(x => !gone.includes(x)));
-    return gone.length;
+    return before + gone.length;
   }
   // Takes back every link to one chat of this user. For when that chat is deleted: who deletes a chat means it to
   // be gone, also for the people who have a link to it. A disk that refuses the list for a moment does not stop the
@@ -281,7 +296,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
     // is no longer anyone's to copy or stop.
     ['GET', '/shares', ({ account: a, reply }) => {
       const t = now();
-      reply(200, { shares: listOf(a).filter(x => !ended(x, t)).map(x => { const o = lastOpenedOf(x); return o === undefined ? x : { ...x, lastOpened: o }; }) });
+      reply(200, { shares: listToChange(a, true).filter(x => !ended(x, t)).map(x => { const o = lastOpenedOf(x); return o === undefined ? x : { ...x, lastOpened: o }; }) });
     }],
     ['POST', '/share', async ({ account: a, body, reply }) => {
       const b = await body(), c = b.chat || {}, refused = refusalOf(c);
@@ -306,7 +321,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const b = await body(), c = b.chat || {}, refused = refusalOf(c);
       if (refused) return reply(400, { error: refused });
       // The moment the body is there counts: a link that ended while it came is not brought up to date.
-      const id = match[1], list = listOf(a), line = list.find(x => x.id === id), t = now();
+      const id = match[1], list = listToChange(a), line = list.find(x => x.id === id), t = now();
       // An ended link says so also once the sweep took its line: its address says so to anyone (servePublic). The copy is
       // what the address shows, so a copy that says it ended is never brought back by a line that lost its end.
       if ((line && ended(line, t)) || endedAt(id, files.readJson(copyFile(id), null), t)) return reply(410, { error: 'This link has ended.' });
@@ -325,7 +340,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       return reply(200, { id, url: '/share/' + id, ...end, updatedAt: t, ...cutOf(clean) });
     }],
     ['DELETE', /^\/share\/([A-Za-z0-9_-]{16,32})$/, ({ account: a, match, reply }) => {
-      const list = listOf(a); if (!list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });
+      const list = listToChange(a); if (!list.some(x => x.id === match[1])) return reply(404, { error: 'Not found' });
       removeLink(match[1]);
       saveList(a, list.filter(x => x.id !== match[1])); return reply(200, { ok: true });
     }],

@@ -1000,14 +1000,14 @@ test('a list that cannot be read as a list, or no folder of a user at all, makes
   assert.equal((await serve(shares, ann.url)).status, 200);
 });
 
-// A list that was cut off (a crash while it was written) names no link the page can see: the page gets an empty list and
-// the person shares again. The list written then holds the links of before too, made again from the copies this folder
-// owns (each copy names its owner, and the chat it is of), so that the sweep never takes them for copies nobody has: a
+// A list that was cut off (a crash while it was written) is made again at the next new link, delete of a chat or load of
+// the list of links: it holds the links of before, made again from the copies this folder owns (each copy names its owner, and the chat it is of), so that the sweep never takes them for copies nobody has: a
 // link given out until it is stopped still opens two days later, can be updated and stopped, and goes with its chat. A
-// link that ended is listed again for the sweep to make its tombstone; the copies of another person, and of a chat that
-// was deleted while the list could not be read, are not (the sweep takes the latter away a day on). A copy of before,
-// which names no chat, comes back as a link of no chat.
-test('a new link after a list that was cut off keeps the links of before: they are made again from the copies of this folder', async () => {
+// link that ended is listed again for the sweep to make its tombstone; the copies of another person are not, and a copy
+// of a chat that was deleted while the list could not be read is taken back. A copy of before, which names no chat,
+// comes back as a link of no chat: it is stopped from Settings › Data controls, and the delete of its chat does not take
+// it along.
+test('a link, the delete of a chat or the list of links after a list that was cut off keeps the links of before: they are made again from the copies of this folder', async () => {
   const { shares, files, clock, account } = setup();
   const LIST = '/users/ann/shares.json';
   const kept = await make(shares, account, { ttl: 'none' }), week = await make(shares, account, { c: chat({ id: 'chat-2', title: 'Notes' }) });
@@ -1021,9 +1021,12 @@ test('a new link after a list that was cut off keeps the links of before: they a
   files.disk.set(LIST, undefined);
   const read = files.readText; files.readText = f => (f === LIST && files.disk.get(LIST) === undefined ? `{"list":[{"id":"${kept.id}","ti` : read(f));
   files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-4': 7 } });
-  assert.equal(shares.dropChat(account(), 'chat-4'), 0, 'the delete of chat-4 finds no line in the list that was cut off');
+  // Changed on purpose by IMPROVE3 (the delete of a chat and the list of links make a list that was cut off again): the
+  // delete of chat-4 found no line (0), and the list of links was empty until the next new link.
+  assert.equal(shares.dropChat(account(), 'chat-4'), 1, 'the delete of chat-4 takes its link back from the list made again');
+  assert.equal(files.disk.has(`/data/shares/${gone.id}.json`), false);
   clock.set(AT + 2 * DAY);
-  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body, { shares: [] });
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), [old, kept.id, week.id]);
   const next = await make(shares, account, { c: chat({ id: 'chat-5', title: 'Shared again' }) });
   const byId = list => [...list].sort((x, y) => (x.id < y.id ? -1 : 1));
   assert.deepEqual(byId(files.disk.get(LIST).list), byId([
@@ -1058,4 +1061,57 @@ test('a new link after a list that was cut off fails, and writes nothing, when t
     const again = await make(shares, account, { c: chat({ id: 'chat-2' }) });
     assert.deepEqual(files.disk.get(LIST).list.map(x => x.id), [kept.id, again.id], refuse);
   }
+});
+
+// Stop sharing, Update link, the delete of a chat and the list of links work on a list that was cut off (a crash while it
+// was written) as on one that is whole: the list is made again from the copies of this folder and written at once, so that
+// a link the page still shows is taken back when it is stopped, not answered 404 while it keeps opening (the page takes a
+// 404 for 'already stopped'). A copy of a chat deleted while the list could not be read is taken back with it. The list
+// of links is made again too, and shown also when the disk refuses to write it back.
+test('Stop sharing, Update link, the delete of a chat and the list of links work on a list that was cut off', async () => {
+  const { shares, files, clock, account } = setup();
+  const LIST = '/users/ann/shares.json';
+  const stop = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-1', title: 'Stop me' }) });
+  const upd = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-2', title: 'Update me' }) });
+  const del = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-3', title: 'Delete my chat' }) });
+  const meanwhile = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-4', title: 'Deleted meanwhile' }) });
+  const bob = await make(shares, account, { dir: '/users/bob', ttl: 'none' });
+  const bobList = files.disk.get('/users/bob/shares.json');
+  // The crash cuts the list to nothing, the usual shape of a power cut. It reads as cut off until it is written again.
+  const cut = () => files.disk.set(LIST, undefined);
+  const read = files.readText; files.readText = f => (f === LIST && files.disk.get(LIST) === undefined ? '' : read(f));
+  const ids = () => files.disk.get(LIST).list.map(x => x.id);
+  cut();
+  files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-4': 7 } });
+  // The list of links: made again, written at once, without the link of the chat deleted meanwhile, whose copy goes.
+  const write = files.writeJson; let refuse = 1;
+  files.writeJson = (f, v) => { if (f === LIST && refuse-- > 0) throw Object.assign(new Error('ENOSPC: no room'), { code: 'ENOSPC' }); return write(f, v); };
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), [stop.id, upd.id, del.id], 'shown also when the list cannot be written back');
+  assert.equal(files.disk.get(LIST), undefined, 'the write was refused');
+  assert.deepEqual((await call(shares, 'GET', '/shares', { account: account() })).body.shares.map(x => x.id), [stop.id, upd.id, del.id]);
+  assert.deepEqual(ids(), [stop.id, upd.id, del.id], 'the list is whole again');
+  assert.equal((await serve(shares, meanwhile.url)).status, 404, 'the link of the chat deleted meanwhile is taken back');
+  // Stop sharing on a list that was cut off takes the link back at once.
+  cut();
+  assert.equal((await call(shares, 'DELETE', '/share/' + stop.id, { account: account() })).status, 200);
+  assert.equal((await serve(shares, stop.url)).status, 404);
+  assert.deepEqual(ids(), [upd.id, del.id]);
+  // Update link on a list that was cut off.
+  cut();
+  const put = await call(shares, 'PUT', '/share/' + upd.id, { account: account(), body: { chat: chat({ id: 'chat-2', title: 'Updated' }) } });
+  assert.equal(put.status, 200);
+  assert.deepEqual(files.disk.get(LIST).list.map(x => [x.id, x.title]), [[upd.id, 'Updated'], [del.id, 'Delete my chat']]);
+  // The delete of a chat on a list that was cut off takes its link along.
+  cut();
+  files.disk.set('/users/ann/index.json', { chats: {}, deleted: { 'chat-3': 8, 'chat-4': 7 } });
+  assert.equal(shares.dropChat(account(), 'chat-3'), 1);
+  assert.equal((await serve(shares, del.url)).status, 404);
+  assert.deepEqual(ids(), [upd.id]);
+  // Two days, a new link and a sweep later, what was stopped stays stopped.
+  clock.set(AT + 2 * DAY);
+  const next = await make(shares, account, { ttl: 'none', c: chat({ id: 'chat-5' }) });
+  clock.tick(1); shares.tick();
+  for (const [r, status] of [[stop, 404], [del, 404], [meanwhile, 404], [upd, 200], [next, 200], [bob, 200]]) assert.equal((await serve(shares, r.url)).status, status, r.url);
+  assert.deepEqual(ids(), [upd.id, next.id]);
+  assert.deepEqual(files.disk.get('/users/bob/shares.json'), bobList, 'the list of another person is not touched');
 });
