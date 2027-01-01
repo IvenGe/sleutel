@@ -32,19 +32,21 @@ export const envName = e => e ? e.name || 'Environment' : 'Default';
 // one about to start, follow no project: the sandboxes of a private chat go with it when it is left, and the computer of
 // a project can be a shared workspace, which keeps what its commands wrote there.
 const ofProject = pid => { const pr = pid ? projectById(pid) : null, id = pr && pr.envId; return typeof id === 'string' && (id === '' || envById(id)) ? id : null; };
+const nextOwn = () => app.privateNext ? null : ofProject(app.draftProject || app.filterProject);
 export const newChatsEnv = () => typeof S.sandbox.env === 'string' && envById(S.sandbox.env) ? S.sandbox.env : '';
 export const forNew = chat => {
-  const own = (chat ? chat.private : app.privateNext) ? null : ofProject(chat ? chat.projectId : app.draftProject || app.filterProject);
+  const own = chat ? (chat.private ? null : ofProject(chat.projectId)) : nextOwn();
   return own !== null ? own : newChatsEnv();
 };
 // The computers switched on for the chat about to start (app.draftComputers, which it takes when it is sent: chat/send.js)
-// are switched on the computer it follows then (forNew: that of the project shown or picked, or the one for new chats).
-// Once it follows another one (another project, none, Private), they go: the computer of a project never goes along to
-// a chat outside it, nor a private chat. Switches that such a change does not touch stay. features/projects.js asks this
-// after it changes the project of the next chat; the pills ask it at each drawing.
+// are switched on the computer it follows then, which is that of the project shown or picked when the project names one.
+// Once that changes (the project is no longer shown, another is picked, or Private is turned on), they go: the computer
+// of a project never goes along to a chat outside it, nor to a private chat. Switches that such a change does not touch
+// stay, and so do they when the computer for new chats changes, as before. features/projects.js asks this after it
+// changes the project of the next chat; the pills ask it at each drawing.
 let draftOn = null;
 export function nextComputers() {
-  if (app.draftComputers && draftOn !== forNew(null)) app.draftComputers = null;
+  if (app.draftComputers && draftOn !== nextOwn()) app.draftComputers = null;
   return app.draftComputers;
 }
 // The computers switched on for the next message of a chat; with no chat, those of the screen of a new chat (above),
@@ -70,7 +72,7 @@ export const envGone = chat => !!chat && computerGone(mainKey(chat) ?? '');
 // a computer switched off here off (core/computers.js mergeSwitches).
 export function switchComputer(chat, key, on) {
   const from = chat || nextComputers();
-  if (!from) draftOn = forNew(null);
+  if (!from) draftOn = nextOwn();
   const now = switched(from, String(key), !!on, forNew(chat), Date.now());
   if (chat) { Object.assign(chat, now); saveChats(); } else app.draftComputers = now;
   renderModes();

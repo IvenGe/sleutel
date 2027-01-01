@@ -153,7 +153,8 @@ test('a private chat started while the project is shown runs its commands on the
 
 // The computers switched on for the next chat are switched on the computer it follows then: that of the project shown.
 // Once the next chat follows another computer (the project is no longer shown, or Private is on), they go, so that the
-// computer of a project never goes along to a chat outside it. Switches that the change does not touch stay. Seen
+// computer of a project never goes along to a chat outside it. Switches that the change does not touch stay, and so do
+// they when the computer for new chats changes. Seen
 // failing on pkg-improve4-3 at 2e4f3e0: the chat outside the project got Build and Default as computers of its own.
 test('computers switched on for the next chat while the project is shown stay with the project', { skip }, async () => {
   await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
@@ -181,6 +182,9 @@ test('computers switched on for the next chat while the project is shown stay wi
   await page.click('#chatList [data-key="project:pnotes"]');
   assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Build'], 'kept: the next chat follows Default either way');
   await page.click('#chatList [data-key="project:pnotes"]');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = 'ebuild'; sl.saveSettings(); sl.renderModes(); });
+  assert.deepEqual(await pillText(), ['Computer: Default', 'Computer: Build'], 'kept when the computer for new chats changes, as before');
+  await ui.sl(() => { const sl = window.__sl; sl.S.sandbox.env = ''; sl.saveSettings(); sl.renderModes(); });
   await ui.sl(() => { const sl = window.__sl; sl.switchComputer(null, 'ebuild', false); sl.app.projects = sl.app.projects.filter(p => p.id !== 'pnotes'); sl.saveProjects(); sl.renderAll(); });
 });
 
