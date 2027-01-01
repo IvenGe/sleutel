@@ -17,9 +17,10 @@ import { settingRow } from './controls.js';
 
 /* ---- keyboard shortcuts ---- */
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-// On a Mac the keys are written as a Mac writes them, in its order: ⌥ before ⇧ before ⌘ (Ctrl+Shift+O is ⇧⌘O).
-const MAC = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
-export const kb = s => IS_MAC ? s.replace(/(?:(?:Ctrl|Shift|Alt)\+)+/g, m => MAC.filter(([k]) => m.includes(k + '+')).map(([, c]) => c).join('')) : s;
+// On a Mac the keys are written as a Mac writes them, in its order: ⌃ before ⌥ before ⇧ before ⌘ (Ctrl+Shift+O is ⇧⌘O).
+// Control is a key that stays Control on a Mac (Quote: ⌃⇧Q, as ⌘⇧Q signs out of the system); elsewhere it reads Ctrl.
+const MAC = [['Control', '⌃'], ['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']];
+export const kb = s => IS_MAC ? s.replace(/(?:(?:Control|Ctrl|Shift|Alt)\+)+/g, m => MAC.filter(([k]) => m.includes(k + '+')).map(([, c]) => c).join('')) : s.replace(/Control\+/g, 'Ctrl+');
 // What a shortcut does, with where or when it works in brackets after it, and its keys: each key in square brackets, and
 // "or" between two. The column of keys holds nothing else, so that it never wraps a word under a key.
 const SHORTCUTS = [
@@ -30,6 +31,7 @@ const SHORTCUTS = [
   ['Attach files', '[Ctrl+U]'],
   ['Copy the last reply', '[Ctrl+Shift+;]'],
   ['Edit your last message', '[Ctrl+Shift+E]'],
+  ['Quote the text selected in a reply in your message', '[Control+Shift+Q]'],
   ['Undo a delete (while it says Undo)', '[Ctrl+Z]'],
   ['Jump to the latest message', '[Ctrl+End]'],
   ['Stop the reply that is being written (in the message box)', '[Esc]'],
