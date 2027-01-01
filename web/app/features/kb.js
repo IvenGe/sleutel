@@ -372,8 +372,8 @@ async function fileText(f) {
 const MOST_CHARS = 3e6;
 export async function kbAdd(pr, files) {
   if (!pr.kb) pr.kb = [];
-  let added = 0;
-  const here = [];                  // the files added that could not be sent to the server: {name, why}
+  let added = 0, lost = '';
+  const here = [];                  // the files added that could not be sent to the server: {name, why, later}
   const cut = [];                   // the files added that were cut at MOST_CHARS: {name, length}
   for (const f of files) {
     toast(`Reading ${f.name}…`);
@@ -381,14 +381,25 @@ export async function kbAdd(pr, files) {
     // 'load': the tool that reads such a file (the PDF reader, the zip tool) did not load, which says nothing of its text.
     try { text = await fileText(f); } catch (e) { if (e && e.message === 'load') { toast(`The tool that reads ${f.name} did not load, so it could not be added. Check the connection and try again.`); continue; } }
     if (!text || !text.trim()) { toast(`${f.name}: no text found in it (a scan without text cannot be searched).`); continue; }
+    // The project may have been deleted on another device meanwhile (a pull took it away): nothing is sent for it.
+    if (!projectById(pr.id)) { lost = f.name; break; }
     const doc = { id: uid(), projectId: pr.id, name: f.name, size: text.length, at: Date.now(), text: text.slice(0, MOST_CHARS) };
     const no = await kbUpload(doc);
-    if (no && SYNC.on()) { doc.unsynced = true; here.push({ name: f.name, why: no.why }); failedUp(doc.id, no.refused); }
-    await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); added++;
+    if (no && SYNC.on()) { doc.unsynced = true; failedUp(doc.id, no.refused); }
+    await KBDB.put(doc.id, doc);
+    // Each file is listed by its project as soon as it is kept, and the project saved at once: a page that goes while a
+    // later file is on its way (a reload, the tab closed) leaves no file on the server that no project lists. The project is
+    // found again by its id: one deleted on another device while the file was read and sent does not list it, so the file
+    // goes again, here and from the server, and is not added.
+    const now = projectById(pr.id);
+    if (!now) { kbForget(doc.id); lost = f.name; break; }
+    if (doc.unsynced) here.push({ name: f.name, why: no.why, later: no.later });
+    (now.kb || (now.kb = [])).push({ id: doc.id, name: doc.name, size: doc.text.length, at: doc.at }); saveProjects(); added++;
     if (text.length > MOST_CHARS) cut.push({ name: f.name, length: text.length });
   }
-  saveProjects(); renderAll();
-  if (added) toast(cutWords(pr.name, added, here, cut));
+  renderAll();
+  if (lost) toast(`${lost} was not added: the project was deleted on another device.`);
+  else if (added) toast(cutWords((projectById(pr.id) || pr).name, added, here, cut));
 }
 // What adding files says when some were cut at MOST_CHARS: how much of the one file can be searched, or how many of them
 // were cut, after the words of adding them (addedWords); one file that was cut, and that is on the server, says it at once.
@@ -424,14 +435,15 @@ export async function kbRestore(pr, docs) {
       const no = await kbUpload(doc);
       if (SYNC.paused()) return null;
       if (no && SYNC.on()) { doc.unsynced = true; failedUp(doc.id, no.refused); }
+      // Listed and saved at once, as kbAdd does: a reload that cuts the restore short leaves each file it sent listed.
       await KBDB.put(doc.id, doc); pr.kb.push({ id: doc.id, name: doc.name, size: doc.size, at: doc.at });
+      if (!SYNC.paused()) saveProjects();
       return { no };
     });
     if (!no) break;
     if (no.no && SYNC.on()) here.push({ name: d.name, why: no.no.why });
     added++;
   }
-  if (added && !SYNC.paused()) saveProjects();
   return { added, here };
 }
 // What adding files says: how many were added, and which of them are on this device only, and why. Such a file keeps its

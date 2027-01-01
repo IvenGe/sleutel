@@ -335,6 +335,89 @@ test('when the page leaves as Sign out forgets the account, a file that a projec
   await ui.reload();
 });
 
+/* ================= IMPROVE4: each file listed at once ================= */
+
+// Each file that goes up is listed by its project as soon as the server has it (IMPROVE4, c1): the project is saved after
+// each file, not once after the last. Seen failing before: files added together went up one at a time and the project
+// was saved only after the last, so a page that went (a reload) while a later one was on its way left the files sent
+// before it on the server, listed by no project, for good (review-a8a7 kb-orphan.out: 'the page lists [] ; the server
+// keeps [...]').
+const listedHere = () => ui.sl(() => window.__sl.projects.flatMap(p => (p.kb || []).map(d => d.id)));
+test('files added together are each listed by their project once the server has them, also when the page goes before the last is sent', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-each', name: 'Roof', instructions: '', kb: [] }); sl.saveProjects(); });
+  await roundOk();
+  const before = await serverIds();
+  let puts = 0;
+  // The first file reaches the server; the second is held, as on a slow line, until the page goes.
+  await page.route(KB, r => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; if (puts === 1) return r.fallback(); });
+  ui.sl(() => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'p-each');
+    return sl.kbAdd(pr, [new File(['The minutes of the meeting about the roof.'], 'minutes.txt', { type: 'text/plain' }), new File(['The offer of the roofer.'], 'offer.txt', { type: 'text/plain' })]); }).catch(() => {});
+  await until(async () => puts === 2, 'the second upload under way');
+  const sent = (await serverIds()).filter(id => !before.includes(id));
+  assert.equal(sent.length, 1, 'the first file is on the server');
+  await page.reload();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await ui.ready();
+  await roundOk(); await roundOk();
+  const listed = await listedHere(), now = (await serverIds()).filter(id => !before.includes(id));
+  assert.deepEqual(now.filter(id => !listed.includes(id)), [], 'no file on the server that no project lists');
+  assert.deepEqual(now, sent);
+  assert.deepEqual((await filesMenu('p-each')).lines.map(([name]) => name), ['minutes.txt'], 'the first file shows in Project files');
+  await page.keyboard.press('Escape');
+});
+
+// A project deleted on another device while a file is read and sent: the file is listed by no project here, so it is
+// not added, and it goes from the server again. Seen failing before: the page put it in the project it no longer had and
+// said '1 file added to Exam', and the file stayed on the server, listed by no project.
+test('a file added while its project is deleted on another device is not added, says so, and goes from the server', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-went', name: 'Exam', instructions: '', kb: [] }); sl.saveProjects(); });
+  await roundOk();
+  const other = await open(app);
+  try {
+    await until(async () => { await other.sl(() => window.__sl.sync.pull()); return other.sl(() => window.__sl.projects.some(p => p.id === 'p-went')); }, 'the project on the other device');
+    let letGo, id = null;
+    const held = new Promise(r => { letGo = r; });
+    await page.route(KB, async r => { if (r.request().method() !== 'PUT') return r.fallback(); id = r.request().url().split('/').pop(); await held; return r.fallback().catch(() => {}); });
+    await watchToasts();
+    const adding = ui.sl(() => { const sl = window.__sl, pr = sl.projects.find(p => p.id === 'p-went');
+      return sl.kbAdd(pr, [new File(['The questions of last year.'], 'report.txt', { type: 'text/plain' })]); });
+    await until(async () => id, 'the upload under way');
+    // Deleted on the other device, and pulled here while the file is on its way.
+    await other.sl(async () => { const sl = window.__sl; sl.projects.splice(sl.projects.findIndex(p => p.id === 'p-went'), 1); sl.saveProjects(); await sl.sync.push(); });
+    await until(async () => { await ui.sl(() => window.__sl.sync.pull()); return !(await ui.sl(() => window.__sl.projects.some(p => p.id === 'p-went'))); }, 'the delete pulled here');
+    letGo();
+    await adding;
+    await page.unroute(KB);
+    await toastIs(/report\.txt was not added|added to Exam/);
+    assert.equal(await toastText(), 'report.txt was not added: the project was deleted on another device.');
+    assert.ok(!(await listedHere()).includes(id), 'no project lists it');
+    await until(async () => !(await serverIds()).includes(id), 'the file gone from the server');
+    await until(async () => !(await notes()).includes(id), 'its note gone once the server has the delete');
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await other.close(); }
+});
+
+// A restore from a backup (features/kb.js kbRestore) saves the project after each file, as adding does: one that a reload
+// cuts short keeps every file it sent listed. Seen failing before: the project was saved after the last file only.
+test('a restore of project files that a reload cuts short keeps each file it sent listed by its project', async () => {
+  await ui.sl(() => { const sl = window.__sl; sl.projects.push({ id: 'p-back2', name: 'Restored', instructions: '', kb: [] }); sl.saveProjects(); });
+  await roundOk();
+  const before = await serverIds();
+  let puts = 0;
+  await page.route(KB, r => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; if (puts === 1) return r.fallback(); });
+  ui.sl(async () => {
+    const kb = await import('/app/features/kb.js'), pr = window.__sl.projects.find(p => p.id === 'p-back2'), at = Date.now();
+    return kb.kbRestore(pr, [{ id: 'restoredfile1', name: 'one.txt', at, text: 'The first file of the backup.' }, { id: 'restoredfile2', name: 'two.txt', at, text: 'The second file of the backup.' }]);
+  }).catch(() => {});
+  await until(async () => puts === 2, 'the second upload under way');
+  await page.reload();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await ui.ready();
+  await roundOk(); await roundOk();
+  const listed = await listedHere(), now = (await serverIds()).filter(id => !before.includes(id));
+  assert.deepEqual(now, ['restoredfile1']);
+  assert.deepEqual(now.filter(id => !listed.includes(id)), [], 'no file on the server that no project lists');
+});
+
 test('the page logged no errors', () => {
   // The refusals the tests make on purpose: no connection, a full server, and a Sleutel server that fails (502).
   assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (507 \(Insufficient Storage\)|502 \(Bad Gateway\)))$/.test(e)), []);
