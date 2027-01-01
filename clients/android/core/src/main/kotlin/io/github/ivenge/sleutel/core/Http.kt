@@ -38,8 +38,9 @@ class JavaHttp(private val connectMs: Int = 20_000, private val readMs: Int = 80
             c.requestMethod = r.method
             for ((k, v) in r.headers) c.setRequestProperty(k, v)
             if (r.body != null) {
+                // Not in fixed-length streaming mode: there a 401 comes back without its body (HttpURLConnection keeps
+                // it for an authentication it would retry), and "revoked" would read as a server that is not Sleutel.
                 c.doOutput = true
-                c.setFixedLengthStreamingMode(r.body.size)
                 c.outputStream.use { it.write(r.body) }
             }
             val status = c.responseCode
