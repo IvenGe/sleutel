@@ -7,13 +7,22 @@
 //   SLEUTEL_RUNNER_URL=http://127.0.0.1:18790 SLEUTEL_RUNNER_TOKEN=test node --test --test-concurrency=1 test/ui/import-other.test.js
 //
 // The tests build on each other: the first imports the ChatGPT file, the third deletes two chats and imports them
-// again, the last turns encryption on (after the question of those two deleted chats) and leaves it on.
+// again, the fourth deletes one while the server cannot be reached; the Claude.ai test turns encryption on (after the
+// question of the chats deleted before) and leaves it on for the two after it.
 //
 // Seen failing on ab28056 (before core/import-other.js): the ChatGPT file gave no question but the toast 'Nothing new to
 // import. 3 chats Sleutel could not read were left out.', the zip 'That file is not a Sleutel export.', and the file of
 // another kind 'Nothing new to import. 1 chat Sleutel could not read was left out.' (c3). The third test failed on the
 // cure without SYNC.restored: '“From a Sleutel export” was deleted on another device, but it had changes that were not
 // on the server yet, so it was kept.'
+//
+// The fix round (the checkers' findings on pkg-improve3-6), each seen failing before its cure: a zip over 300 MB said
+// 'That file is too large to import here.'; a chat deleted while the server could not be reached and imported again kept
+// its delete (sync.deleting true) and was gone here after a reload; a question made of a picture or a file alone was left
+// out, so the chat started with the answer and could not be gone on with (the service's 400), and the chat was named anew
+// by a model; a newer export said 'Nothing new to import: these 2 conversations are here already.'; a full storage was
+// said by nothing but the status line; with encryption on all 30 large conversations came in and the vault could not be
+// written; and numbers had no thousands separator ('Found 1200 ChatGPT conversations').
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -69,6 +78,31 @@ async function question() {
 }
 const chatsOf = prefix => ui.sl(p => window.__sl.chats.filter(c => c.id.startsWith(p)).map(c => c.id).sort(), prefix);
 const chips = () => page.evaluate(() => [...document.querySelectorAll('#chatList .label-chip')].map(b => b.textContent));
+// A ChatGPT conversation of one branch, made here: [role, content, metadata] for each message, first to last.
+function gptConv(id, title, list, at = 1767300000) {
+  const mapping = {};
+  let prev = null;
+  list.forEach(([role, content, metadata = {}], i) => {
+    const k = `${id}-${i}`;
+    mapping[k] = { id: k, parent: prev, children: [], message: { id: k, author: { role }, content, recipient: 'all', metadata } };
+    if (prev) mapping[prev].children = [k];
+    prev = k;
+  });
+  return { id, title, create_time: at - 100, update_time: at, mapping, current_node: prev };
+}
+const text = t => ({ content_type: 'text', parts: [t] });
+const words = n => { let out = ''; for (let i = 0; out.length < n; i++) out += 'word' + (i % 997) + ' '; return out.slice(0, n); };
+const fileOf = list => Buffer.from(JSON.stringify(list));
+// This browser's storage filled with made-up text under a key of its own, so that it has leave characters of room (it
+// keeps 5,242,880 characters for the site): an import of a few hundred KB then meets a full storage as a large export
+// does (about 13 MB of ChatGPT conversations fill it at once).
+const FILLER = 'filler-of-this-test';
+const fill = leave => ui.sl(([key, n]) => {
+  let used = 0;
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== key) used += k.length + (localStorage.getItem(k) || '').length; }
+  localStorage.setItem(key, 'x'.repeat(5242880 - used - n - key.length));
+}, [FILLER, leave]);
+const unfill = () => ui.sl(key => localStorage.removeItem(key), FILLER);
 const titles = () => page.evaluate(() => [...document.querySelectorAll('#chatList .chat-link')].map(a => a.textContent));
 
 test('the ChatGPT conversations.json: asked first, then three chats labelled #chatgpt that open with their text; the same file again adds nothing', async () => {
@@ -127,6 +161,15 @@ test('a file that is none of the three kinds says so; a Sleutel export comes in 
     const input = document.getElementById('importFile'); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
   });
   assert.equal(await toast(), 'That file is too large to import here.');
+  // A zip that large is the export of the service with its pictures: the conversations.json inside it is what to import.
+  await clearToast(); await dataControls();
+  await page.evaluate(() => {
+    const mb = new Blob([new Uint8Array(1 << 20)]), head = new Uint8Array([0x50, 0x4b, 3, 4]);
+    const f = new File([head, ...Array(301).fill(mb)], 'chatgpt-export.zip', { type: 'application/zip' });
+    const dt = new DataTransfer(); dt.items.add(f);
+    const input = document.getElementById('importFile'); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  assert.equal(await toast(), 'That zip is too large to open here. Unzip it and import the conversations.json inside it.');
   await closeSettings();
 });
 
@@ -158,6 +201,135 @@ test('a chat deleted here and imported again comes back, and no other device is 
   assert.deepEqual(await ui.sl(() => window.__toasts.filter(t => /another device/.test(t))), []);
 });
 
+// Deleted while the server cannot be reached (or while the delete waits for its Undo), then imported again from the same
+// file: the delete that had not gone is not made, so that sync does not send it with the chat and this browser does not
+// drop the chat at the next load (it did, while the server kept it, and a third import offered it as new again).
+test('a chat deleted while the server cannot be reached and imported again before the delete went stays: here, on the server and after a reload', async () => {
+  const id = GPT_IDS[1];
+  assert.ok(await probe.chatOnServer(app, id));
+  await page.route(/\/api\//, r => r.abort());
+  try {
+    await ui.sl(i => { window.__sl.sync.deleted([i]); window.__sl.saveChats(); window.__sl.renderAll(); }, id);
+    assert.equal(await ui.sl(i => window.__sl.sync.deleting(i), id), true);
+    await pick('conversations.json', 'application/json', CHATGPT);
+    assert.equal((await question())[2], 'Import 1 chat');
+    await page.click('#cfYes');
+    assert.equal(await toast(), '1 chat imported from ChatGPT.');
+    assert.equal(await ui.sl(i => window.__sl.sync.deleting(i), id), false, 'the delete that had not gone is not made');
+  } finally { await page.unroute(/\/api\//); }
+  await closeSettings();
+  for (let i = 0; i < 4; i++) { await ui.sl(() => Promise.resolve(window.__sl.sync.pull()).catch(() => {})); await sleep(300); }
+  await ui.reload();
+  assert.deepEqual(await chatsOf('chatgpt-'), GPT_IDS);
+  assert.ok(await probe.chatOnServer(app, id), 'the server keeps it');
+  await pick('conversations.json', 'application/json', CHATGPT);
+  assert.equal(await toast(), 'Nothing new to import: these 3 conversations are here already.');
+  await closeSettings();
+});
+
+// A question made of a picture or a file alone: 'Attached: a picture' and 'Attached: report.pdf' stand for it, so that the
+// chat starts with the person's question and can be gone on with (the Messages API refuses a list that starts with the
+// model's answer: 'First message must be user', which the pretend model here answers as well). The chat keeps the name
+// it had in ChatGPT: no model is asked for a new one after the first reply here.
+test('a question of a picture or a file alone comes in as the first question; the chat goes on with the service and keeps its name', async () => {
+  const PLANT = 'chatgpt-dddddddd-0000-4000-8000-000000000001', REPORT = 'chatgpt-dddddddd-0000-4000-8000-000000000002';
+  const picture = { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-made-up-0003', width: 8, height: 8 };
+  const file = fileOf([
+    gptConv(PLANT.slice(8), 'Photo of a plant', [['user', { content_type: 'multimodal_text', parts: [picture] }], ['assistant', text('That looks like a fern that needs more light.')]]),
+    gptConv(REPORT.slice(8), 'A report I sent', [['user', text(''), { attachments: [{ id: 'file-1', name: 'report.pdf' }] }], ['assistant', text('The report covers the garden budget for spring.')],
+      ['user', text('What is the total?'), { attachments: [{ id: 'file-2', name: 'prices.xlsx' }] }], ['assistant', text('It is 420 in all.')]]),
+  ]);
+  app.model.script(req => {
+    const m = (req.body && req.body.messages) || [];
+    return req.format === 'anthropic' && m.length && m[0].role !== 'user' ? { error: { status: 400, message: 'messages: first message must use the "user" role' } } : null;
+  });
+  try {
+    await pick('conversations.json', 'application/json', file);
+    assert.equal((await question())[2], 'Import 2 chats');
+    await page.click('#cfYes');
+    assert.equal(await toast(), '2 chats imported from ChatGPT.');
+    await closeSettings();
+    const said = await ui.sl(ids => ids.map(id => window.__sl.chats.find(c => c.id === id).messages.map(m => m.role + ': ' + m.content.map(b => b.text).join(''))), [PLANT, REPORT]);
+    assert.deepEqual(said, [['user: Attached: a picture', 'assistant: That looks like a fern that needs more light.'],
+      ['user: Attached: report.pdf', 'assistant: The report covers the garden budget for spring.', 'user: What is the total?\n\nAttached: prices.xlsx', 'assistant: It is 420 in all.']]);
+    await ui.sl(id => window.__sl.openChat(id), PLANT);
+    await seen('the imported chat', () => document.querySelectorAll('#thread .msg').length === 2);
+    const n = app.model.requests.length;
+    await ui.say('say: Give it a brighter window.');
+    assert.match(await ui.reply(), /Give it a brighter window\./);
+    await sleep(1500);                                   // a request for a new name would follow the reply at once
+    const asked = app.model.requests.slice(n).filter(r => r.format === 'anthropic');
+    assert.deepEqual(asked[0].body.messages.map(m => m.role), ['user', 'assistant', 'user']);
+    assert.deepEqual(asked.filter(r => /You name conversations/.test(JSON.stringify(r.body))).length, 0, 'no model is asked for a new name');
+    assert.deepEqual(await ui.sl(id => { const c = window.__sl.chats.find(x => x.id === id); return [c.title, !!c.titled]; }, PLANT), ['Photo of a plant', true]);
+  } finally { app.model.script(null); }
+});
+
+// A newer export, after more was said in ChatGPT: a chat imported before and not changed here since gets what came
+// after; one changed here stays as it is, and the page says so rather than that there is nothing new.
+test('a newer export adds what was said since to a chat imported before, and leaves one that was changed here', async () => {
+  const GARDEN = 'eeeeeeee-0000-4000-8000-000000000001', BIRDS = 'eeeeeeee-0000-4000-8000-000000000002';
+  const garden = ['When do I plant beans?', 'In May.', 'And peas?', 'In March.'], birds = ['Which bird sings at dawn?', 'The blackbird.', 'And at night?', 'The nightingale.'];
+  const turns = list => list.map((t, i) => [i % 2 ? 'assistant' : 'user', text(t)]);
+  const version = (k, at) => fileOf([gptConv(GARDEN, 'Garden plan', turns(garden.slice(0, k)), at), gptConv(BIRDS, 'Bird song', turns(birds.slice(0, k)), at)]);
+  const textsOf = id => ui.sl(i => window.__sl.chats.find(c => c.id === i).messages.map(m => m.content[0].text), id);
+  await pick('conversations.json', 'application/json', version(2, 1767400000));
+  assert.equal((await question())[2], 'Import 2 chats');
+  await page.click('#cfYes');
+  assert.equal(await toast(), '2 chats imported from ChatGPT.');
+  // Bird song goes on here with a question of its own.
+  await ui.sl(id => { const c = window.__sl.chats.find(x => x.id === id); c.messages.push({ role: 'user', content: [{ type: 'text', text: 'And owls?' }] }); window.__sl.saveChats([id]); }, 'chatgpt-' + BIRDS);
+  await pick('conversations.json', 'application/json', version(4, 1767500000));
+  assert.deepEqual(await question(), ['Import from ChatGPT?',
+    'Found 2 ChatGPT conversations, all of them already here. 1 conversation here has newer messages in this file, which are added to it as text; pictures and the contents of attached files are not imported. ' +
+    '1 conversation here was changed since it was imported, so it stays as it is.',
+    'Update 1 chat']);
+  await page.click('#cfYes');
+  assert.equal(await toast(), '1 chat updated from ChatGPT.');
+  assert.deepEqual(await textsOf('chatgpt-' + GARDEN), garden);
+  assert.deepEqual(await textsOf('chatgpt-' + BIRDS), [...birds.slice(0, 2), 'And owls?']);
+  assert.equal(await ui.sl(i => window.__sl.chats.find(c => c.id === i).updatedAt, 'chatgpt-' + GARDEN), 1767500000 * 1000);
+  // The same file again: nothing comes in, and the page says why the newer messages of Bird song stay out.
+  await pick('conversations.json', 'application/json', version(4, 1767500000));
+  assert.equal(await toast(), 'Nothing was imported: these 2 conversations are here already, and 1 of them was changed here since it was imported, so it stays as it is.');
+  assert.equal(await page.locator('#confirm[open]').count(), 0);
+  await closeSettings();
+  // The chat brought up to date reaches the server with its four messages, and opens with them.
+  await until('the updated chat on the server', async () => /In March\./.test(JSON.stringify(await probe.chatOnServer(app, 'chatgpt-' + GARDEN))));
+  await ui.sl(id => window.__sl.openChat(id), 'chatgpt-' + GARDEN);
+  await seen('the four messages', () => document.querySelectorAll('#thread .msg').length === 4 && /In March\./.test(document.getElementById('thread').innerText));
+});
+
+// With an account and encryption off, chats that do not fit in this browser are kept on the Sleutel server: the question
+// says so first, and the toast after the import says that the storage is full (the notice core/save.js gave in the same
+// moment was replaced by the import's toast before it was ever seen). A Sleutel export says the same.
+test('an import larger than this browser keeps says so, first and after: the chats are on the Sleutel server, not in this browser', async () => {
+  const long = k => `Conversation ${k}: ` + words(34000);
+  const ids = [...Array(8).keys()].map(k => `ffffffff-0000-4000-8000-00000000000${k}`), all = [...ids.map(id => 'chatgpt-' + id), 'imp-own-big'];
+  const file = fileOf(ids.map((id, k) => gptConv(id, 'Long talk ' + k, [['user', text(long(k))], ['assistant', text(`Noted ${k}.`)]], 1767600000 + k)));
+  const FULL = 'kept on your Sleutel server and not in this browser; until some chats are deleted, what changes here reaches only the server.';
+  await fill(100000);
+  try {
+    await pick('conversations.json', 'application/json', file);
+    const [title, words8, button] = await question();
+    assert.deepEqual([title, button], ['Import from ChatGPT?', 'Import 8 chats']);
+    assert.match(words8, /^Found 8 ChatGPT conversations\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\. They hold about \d+ KB of text, more than this browser has room for: they are kept on your Sleutel server and not in this browser, and until some chats are deleted, what changes here reaches only the server\.$/);
+    await page.click('#cfYes');
+    assert.equal(await toast(), '8 chats imported from ChatGPT. Browser storage is full, so they are ' + FULL);
+    assert.equal(await ui.sl(() => window.__sl.sync.storeBehind()), true);
+    const now = Date.now(), sleutel = { app: 'sleutel', version: 2, chats: [{ id: 'imp-own-big', title: 'A long chat of our own', createdAt: now, updatedAt: now,
+      messages: [{ role: 'user', content: [{ type: 'text', text: long(9) }] }, { role: 'assistant', content: [{ type: 'text', text: 'Noted.' }] }] }] };
+    await pick('sleutel-chats.json', 'application/json', Buffer.from(JSON.stringify(sleutel)));
+    assert.equal(await toast(), '1 chat imported. Browser storage is full, so it is ' + FULL);
+    await until('the imported chats on the server', async () => (await Promise.all(all.map(id => probe.chatOnServer(app, id)))).every(Boolean));
+  } finally { await unfill(); }
+  // Room again: they are deleted, this browser keeps what is left, and its storage is no longer full.
+  await ui.sl(list => { window.__sl.sync.deleted(list); window.__sl.saveChats(); window.__sl.saveSettings(); window.__sl.saveProjects(); window.__sl.renderAll(); }, all);
+  await until('room in this browser again', () => ui.sl(() => !window.__sl.sync.storeBehind()));
+  await until('the deletes on the server', async () => (await Promise.all(all.map(id => probe.chatOnServer(app, id)))).every(c => !c));
+  await closeSettings();
+});
+
 test('the zip of a Claude.ai export: Cancel imports nothing; with encryption on, two chats labelled #claude-ai, sealed here and on the server', async () => {
   const n = ui.errors.length, models = app.model.requests.length;
   const file = zip([['users.json', Buffer.from('[]')], ['conversations.json', CLAUDE], ['projects.json', Buffer.from('[]')]]);
@@ -174,7 +346,7 @@ test('the zip of a Claude.ai export: Cancel imports nothing; with encryption on,
   await page.click('#lockRow button.btn-primary');
   await page.fill('#ed-p1', PASS); await page.fill('#ed-p2', PASS);
   await clearToast(); await page.click('#edSave');
-  // The two chats deleted in the test before are in the server's trash unencrypted, so the page asks first.
+  // The chats deleted in the tests before are in the server's trash unencrypted, so the page asks first.
   await seen('the question of the deleted chats', () => !!document.querySelector('#confirm[open]'));
   assert.equal(await page.locator('#cfTitle').innerText(), 'Turn encryption on?');
   await page.click('#cfYes');
@@ -196,4 +368,82 @@ test('the zip of a Claude.ai export: Cancel imports nothing; with encryption on,
   for (const id of CLAUDE_IDS) assert.doesNotMatch(JSON.stringify(await probe.chatOnServer(app, id)), /Lentil soup|report\.pdf|garden budget/);
   assert.equal(app.model.requests.length, models, 'no request went to a model');
   assert.deepEqual(ui.errors.slice(n).filter(e => !/Failed to load resource/.test(e)), []);
+});
+
+// With encryption on every chat is sealed into one vault in this browser: an import that would not fit in it brings in
+// only what fits, the newest first, and says so before anything comes in; the vault is written, and Lock now still locks
+// (a vault that cannot be written keeps Sleutel from locking, so that nothing is lost).
+test('with encryption on, an import brings in only what fits in this browser, says so first, and Sleutel still locks', async () => {
+  const id = k => `chatgpt-abababab-0000-4000-8000-${String(k).padStart(12, '0')}`;
+  const file = fileOf([...Array(30).keys()].map(k => gptConv(id(k).slice(8), 'Story ' + k,
+    [['user', text(`Story ${k}: ` + words(25000))], ['assistant', text(`Answer ${k}: ` + words(25000))]], 1767700000 + k)));
+  await ui.sl(() => { window.__toasts = []; const t = document.getElementById('toast'); new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, subtree: true, characterData: true }); });
+  await fill(1400000);                                   // room for about a million characters of chats, sealed: fewer than 30 of 50,000
+  try {
+    await pick('conversations.json', 'application/json', file);
+    const [, said, button] = await question();
+    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage \(with encryption on, every chat is kept in it\): the newest that fit come in, the other (\d+) are left out until there is room\. They come in as chats labelled #chatgpt, with the text of their messages; pictures and the contents of attached files are not imported\.$/.exec(said);
+    assert.ok(m, said);
+    const fits = Number(m[1]);
+    assert.ok(fits > 1 && fits < 30 && fits + Number(m[2]) === 30, said);
+    assert.equal(button, `Import ${fits} chats`);
+    await page.click('#cfYes');
+    assert.equal(await toast(), `${fits} chats imported from ChatGPT.`);
+    const newest = [...Array(fits).keys()].map(k => id(29 - k)).sort();
+    assert.deepEqual(await chatsOf('chatgpt-abababab-'), newest, 'the newest ones came in');
+    await closeSettings();
+    await sleep(1500);                                   // the vault is written a moment after a save
+    assert.equal(await ui.sl(() => window.__sl.sync.storeBehind()), false, 'the vault was written');
+    assert.deepEqual(await ui.sl(() => window.__toasts.filter(t => /storage is full/i.test(t))), []);
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+    await page.waitForSelector('#unlock[open]', { timeout: 20000 });
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    assert.deepEqual(await chatsOf('chatgpt-abababab-'), newest, 'the chats that came in were in the vault');
+  } finally { await unfill(); }
+  await closeSettings();
+});
+
+test('numbers are written with a thousands separator: 1,200 conversations', async () => {
+  const file = fileOf([...Array(1200).keys()].map(k => gptConv(`cdcdcdcd-0000-4000-8000-${String(k).padStart(12, '0')}`, 'Short ' + k, [['user', text('Hi ' + k)], ['assistant', text('Hello ' + k)]], 1767800000 + k)));
+  await pick('conversations.json', 'application/json', file);
+  const [, said, button] = await question();
+  assert.match(said, /^Found 1,200 ChatGPT conversations\. They come in as chats/);
+  assert.equal(button, 'Import 1,200 chats');
+  await page.click('#cfYes');
+  assert.equal(await toast(), '1,200 chats imported from ChatGPT.');
+  await closeSettings();
+});
+
+// Without an account this browser is the only place that keeps the chats: an import that would not fit in its storage
+// brings in only what fits, the newest first, and says so first, so that nothing imported lives only in the tab. A page
+// of its own, without an account (every request to the Sleutel server fails), so that nothing of the account above
+// is in it.
+test('without an account, an import brings in only what fits in this browser and says so first; what came in is kept here', async () => {
+  const ctx = await ui.ctx.browser().newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    await ctx.addInitScript(() => { try { localStorage.setItem('sleutel.test', '1'); localStorage.setItem('sleutel.welcome', 'hidden'); } catch {} });
+    await ctx.route(/\/api\//, r => r.abort());
+    const p = await ctx.newPage();
+    await p.goto(app.url); await p.waitForFunction(() => window.__sl && window.__sl.sync, null, { timeout: 30000 });
+    assert.equal(await p.evaluate(() => window.__sl.sync.account()), '');
+    const id = k => `chatgpt-efefefef-0000-4000-8000-${String(k).padStart(12, '0')}`;
+    const file = fileOf([...Array(120).keys()].map(k => gptConv(id(k).slice(8), 'Notes ' + k,
+      [['user', text(`Notes ${k}: ` + words(25000))], ['assistant', text(`Kept ${k}: ` + words(25000))]], 1767900000 + k)));   // 6 million characters
+    await p.evaluate(() => window.__sl.openSettingsTab('data'));
+    await p.waitForSelector('#importFile', { state: 'attached' });
+    await p.setInputFiles('#importFile', { name: 'conversations.json', mimeType: 'application/json', buffer: file });
+    await p.locator('#confirm[open]').waitFor({ timeout: 30000 });
+    const said = await p.locator('#cfText').innerText(), m = /^Found 120 ChatGPT conversations\. Only (\d+) of the 120 to bring in fit in this browser's storage \(without an account, it is the only place your chats are kept\): the newest that fit come in, the other (\d+) are left out until there is room\./.exec(said);
+    assert.ok(m, said);
+    const fits = Number(m[1]);
+    assert.ok(fits > 1 && fits < 120 && fits + Number(m[2]) === 120, said);
+    assert.equal(await p.locator('#cfYes').innerText(), `Import ${fits} chats`);
+    await p.click('#cfYes');
+    await p.waitForFunction(n => document.getElementById('toast').textContent === `${n} chats imported from ChatGPT.`, fits, { timeout: 20000 });
+    assert.equal(await p.evaluate(() => window.__sl.sync.storeBehind()), false, 'this browser kept them');
+    assert.deepEqual(await p.evaluate(() => { const k = Object.keys(localStorage).find(x => /chats\.v1$/.test(x)); return JSON.parse(localStorage.getItem(k)).filter(c => c.id.startsWith('chatgpt-efefefef-')).map(c => c.id).sort(); }),
+      [...Array(fits).keys()].map(k => id(119 - k)).sort());
+  } finally { await ctx.close(); }
 });
