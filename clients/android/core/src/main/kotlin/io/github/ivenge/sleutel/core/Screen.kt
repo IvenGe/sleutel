@@ -52,6 +52,18 @@ interface Hands {
     fun enterKey(): Boolean
 }
 
+/** The frame's red strips along the screen's edges (§1.8): Android lists no window that takes no touch, so the core knows them by their place. */
+object FrameEdge {
+    const val PX = 4
+    /** How far inside the screen's edges every touch of Sleutel's stays: off the strips, which are windows of the app itself. */
+    const val INSET = PX + 1
+
+    fun strips(s: Rect): List<Rect> = listOf(
+        Rect(s.left, s.top, s.right, s.top + PX), Rect(s.left, s.bottom - PX, s.right, s.bottom),
+        Rect(s.left, s.top, s.left + PX, s.bottom), Rect(s.right - PX, s.top, s.right, s.bottom),
+    )
+}
+
 /** The frame: a red border and the Stop Sleutel button, drawn by the service while Sleutel acts on the screen (§1.8). */
 interface Frame {
     /** Shows it; false when Android did not let it be drawn. */
@@ -70,6 +82,8 @@ interface PhoneScreen {
     fun tree(): List<WindowNodes>
     /** An app's name as the phone shows it; its package name where Android does not say. */
     fun label(pkg: String): String
+    /** The phone's touch-and-hold delay (ViewConfiguration.getLongPressTimeout), a setting of the person's. */
+    fun longPressTimeout(): Long
     val hands: Hands
     val frame: Frame
 }
@@ -125,14 +139,17 @@ object Screenshots {
     }
 
     /**
-     * The picture the model gets (§5.4): every window of a blanked app and of the app itself painted black first, then
+     * The picture the model gets (§5.4): every window of a blanked app and of the app itself (with frame, the frame's
+     * strips too) painted black first, then
      * the part a zoom asks for cropped (in the screen's pixels), then fitted as Fit says, in the format asked. Gives the
      * picture, or the words of why none fits.
      */
-    fun make(r: Raster, windows: List<Window>, blanked: Set<String>, own: String, region: Rect?, fit: Fit, format: String): Pair<Picture?, String?> {
+    fun make(r: Raster, windows: List<Window>, blanked: Set<String>, own: String, region: Rect?, fit: Fit, format: String, frame: Boolean = false): Pair<Picture?, String?> {
         val all = Rect(0, 0, r.width, r.height)
         // Black first, on the whole screen: a zoom crops what is already black, so no part of a blanked app is ever read.
         for (b in Blank.rects(windows, blanked, own).map { it.intersect(all) }.filter { !it.isEmpty }.distinct()) r.black(b)
+        // The frame shows while Sleutel takes the picture; its strips are the app's own windows, black as the others are.
+        if (frame) for (b in FrameEdge.strips(all).filter { !it.isEmpty }) r.black(b)
         val part = if (region == null) r else {
             val c = region.intersect(all)
             if (c.isEmpty) return null to "that part is outside the screen"
@@ -209,25 +226,28 @@ object Guard {
 
     /**
      * Why the service may not send an action now, or null (§2.8): nothing while a question or a confirmation of the app
-     * is open, nothing on the lock screen, no touch whose path crosses a window of the app itself, and no key or text
-     * while the app itself has the input focus.
+     * is open, nothing on the lock screen, no touch whose path crosses a window of the app itself or a key of the soft
+     * keyboard while that types into the app itself, and no key or text while the app itself has the input focus.
      */
     fun check(a: PhoneAction, pending: Boolean, locked: Boolean, windows: List<Window>, own: String): Refusal? {
         if (a is PhoneAction.Wait) return null
         if (pending) return Refusal("own", ASKING)
         if (locked) return Refusal("locked")
+        val ownFocus = windows.firstOrNull { it.focused }?.pkg == own
         return when (a) {
-            is PhoneAction.Gesture -> if (a.strokes.any { s -> s.path.any { (x, y) -> Blank.appAt(windows, x.toInt() to y.toInt()) == own } }) Refusal("own") else null
+            is PhoneAction.Gesture -> if (a.strokes.any { s -> s.path.any { (x, y) ->
+                    Blank.windowAt(windows, x.toInt() to y.toInt()).let { w -> w?.pkg == own || (w?.ime == true && ownFocus) }
+                } }) Refusal("own") else null
             // A key, Return and text go where the input focus is; Home, Recents and Notifications would also take the
             // app's own screen (a question, the Terms screen) away from the person.
-            else -> if (windows.firstOrNull { it.focused }?.pkg == own) Refusal("own") else null
+            else -> if (ownFocus) Refusal("own") else null
         }
     }
 
-    /** Whether strokes are a gesture Android takes: 1 to 20 strokes of at least 1 ms, 60 s in all, every point on the screen. */
+    /** Whether strokes are a gesture Android takes: 1 to 20 strokes of at least 1 ms, 60 s in all with their holds, every point on the screen. */
     fun sane(strokes: List<Stroke>, screen: Rect): Boolean =
         strokes.size in 1..MAX_STROKES && strokes.all { s ->
-            s.durationMs >= 1 && s.startMs >= 0 && s.startMs + s.durationMs <= MAX_GESTURE_MS && s.path.isNotEmpty() &&
+            s.durationMs >= 1 && s.startMs >= 0 && s.holdMs >= 0 && s.startMs + s.durationMs + s.holdMs <= MAX_GESTURE_MS && s.path.isNotEmpty() &&
                 s.path.all { (x, y) -> x >= screen.left && y >= screen.top && x < screen.right && y < screen.bottom }
         }
 }

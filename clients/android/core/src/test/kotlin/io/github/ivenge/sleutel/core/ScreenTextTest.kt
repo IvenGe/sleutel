@@ -65,4 +65,15 @@ class ScreenTextTest {
         val r = ScreenText.of(listOf(WindowNodes("com.example.mail", layer = 1, root = deep)), emptySet(), own, shot, hide = false)
         assertTrue(r.text.isEmpty() || r.text.length <= ScreenText.MAX)
     }
+
+    @Test fun aWindowWhoseAppAndroidDoesNotNameIsLeftOutWhileAnyAppIsBlankedAsInThePicture() {
+        val secret = Node("android.widget.TextView", "Balance 4,210.55", null, Rect(0, 100, 1080, 200), null)
+        val unnamed = WindowNodes(null, 2, Node("android.widget.FrameLayout", null, null, screen, null, children = listOf(secret)))
+        assertEquals("the screenshot paints it black, so screen_text reads none of it", ScreenText.LEFT_OUT, ScreenText.of(listOf(unnamed), setOf("com.example.bank"), own, shot, hide = true).text)
+        assertTrue("with no app blanked it is read", ScreenText.of(listOf(unnamed), emptySet(), own, shot, hide = true).text.contains("4,210.55"))
+        // A node Android names no app for is its window's: in a window of Mail it is read, as Mail's.
+        val mail = WindowNodes("com.example.mail", 1, n("android.widget.FrameLayout", b = screen, kids = arrayOf(
+            Node("android.widget.TextView", "Inbox", null, Rect(40, 100, 400, 180), null))))
+        assertTrue(ScreenText.of(listOf(mail), setOf("com.example.bank"), own, shot, hide = true).text.contains("Inbox"))
+    }
 }

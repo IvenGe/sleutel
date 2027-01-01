@@ -68,8 +68,8 @@ class MainActivity : SecureActivity() {
             text(Texts.TERMS_WARNING)
             for (l in Setup.termsLines(facts)) text(l, 15f, AMBER).setOnClickListener { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
             kind(this, Kind.COMMANDS, terms, now, listOf(Texts.COMMANDS_LINE))
-            kind(this, Kind.INPUT, terms, now, listOfNotNull(Texts.INPUT_LINE, needsService(facts.accessibility)))
-            kind(this, Kind.SCREEN, terms, now, listOfNotNull(Texts.SCREEN_LINE, needsService(facts.accessibility)))
+            kind(this, Kind.INPUT, terms, now, listOfNotNull(Texts.INPUT_LINE, Setup.serviceLine(facts)))
+            kind(this, Kind.SCREEN, terms, now, listOfNotNull(Texts.SCREEN_LINE, Setup.serviceLine(facts)))
             gap()
             blanking(this, terms)
             gap()
@@ -114,8 +114,6 @@ class MainActivity : SecureActivity() {
             }.create().secure().show()
         }
     }
-
-    private fun needsService(on: Boolean) = if (on) null else Texts.stepWords("no-accessibility").replaceFirstChar { it.uppercase() } + "."
 
     private fun notPaired() = page(Texts.FIRST_RUN_TITLE) {
         message?.let { text(it, 15f, AMBER) }

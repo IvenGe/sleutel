@@ -89,16 +89,26 @@ data class Shot(val screen: Rect, val w: Int, val h: Int) {
     fun outside(x: Int, y: Int) = "Not done: $x, $y is outside the last screenshot (${w}×$h)."
 }
 
-/** A window on the phone's screen as the accessibility service finds it: its app's package, its bounds, its layer, whether it has the input focus, and its id (the same window keeps it). */
-data class Window(val pkg: String?, val bounds: Rect, val layer: Int, val focused: Boolean = false, val id: Int = -1)
+/**
+ * A window on the phone's screen as the accessibility service finds it: its app's package, its bounds, its layer, whether
+ * it has the input focus, its id (the same window keeps it), and whether it is the soft keyboard (an input method's
+ * window, TYPE_INPUT_METHOD), whose keys type into the window that has the input focus.
+ */
+data class Window(val pkg: String?, val bounds: Rect, val layer: Int, val focused: Boolean = false, val id: Int = -1, val ime: Boolean = false)
 
 object Blank {
     /**
      * The windows painted black before a screenshot is fitted, or a zoom cropped: every window of a blanked app and of the
      * app itself, and while any app is blanked also a window whose app Android does not name (it could be that app's).
+     * The soft keyboard is as black as the app it types into: its suggestions show what is typed there.
      */
-    fun rects(windows: List<Window>, blanked: Set<String>, own: String): List<Rect> =
-        windows.filter { if (it.pkg == null) blanked.isNotEmpty() else it.pkg in blanked || it.pkg == own }.map { it.bounds }
+    fun rects(windows: List<Window>, blanked: Set<String>, own: String): List<Rect> {
+        val keysOut = windows.firstOrNull { it.focused }?.let { hidden(it.pkg, blanked, own) } == true
+        return windows.filter { hidden(it.pkg, blanked, own) || (it.ime && keysOut) }.map { it.bounds }
+    }
+
+    /** Whether an app's windows are kept from Sleutel's eyes: a blanked app, the app itself, and while any app is blanked one Android does not name. */
+    fun hidden(pkg: String?, blanked: Set<String>, own: String) = if (pkg == null) blanked.isNotEmpty() else pkg in blanked || pkg == own
 
     /** The app of the topmost window at a point of the screen. */
     fun appAt(windows: List<Window>, p: Pair<Int, Int>): String? = windowAt(windows, p)?.pkg

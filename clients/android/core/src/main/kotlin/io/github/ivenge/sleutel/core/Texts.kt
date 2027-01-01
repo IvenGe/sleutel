@@ -81,6 +81,7 @@ object Texts {
     const val BATTERY = "Android stops apps that run in the background to save battery. Let Sleutel client run, or it disconnects while the phone sleeps."
     /** The service's description in Settings › Accessibility. */
     const val SERVICE_DESCRIPTION = "Lets your own Sleutel see the screen of this phone and tap and type on it, only as the terms in the Sleutel client app allow. A red frame with Stop Sleutel shows while it does."
+    const val NO_NOTIFICATIONS = "Android shows no notifications of Sleutel client, so its questions cannot reach you and Sleutel runs no command here without asking. Allow notifications in Setup checks."
     const val ADVANCED_PROTECTION = "Advanced Protection is on, so Android does not let this app see or use the screen. Commands still work."
 
     // Pairing (§1.3).
@@ -142,7 +143,7 @@ object Texts {
     fun all(): List<String> = listOf(State.Idle, State.NotConnected, State.Asking("a"), State.Running("a"), State.Acting("a"), State.Paused).map { state(it, "h") } +
         listOf(SWIPED_AWAY, STOP_BUTTON, STOPPED, SERVICE_PURPOSE, RESUME_QUESTION, TERMS_TITLE, TERMS_INTRO, TERMS_WARNING, COMMANDS_LINE, TERMUX_NOT_SET_UP,
             INPUT_LINE, SCREEN_LINE, INPUT_NEEDS_SCREEN, ANY_COMMAND, PRIVATE_SCREEN_TITLE, PRIVATE_SCREEN, ADD_APP, NO_APPS_SEEN, HIDE_SECRETS, SECRETS_NOTE, STAY_CONNECTED, PAUSE, UNPAIR, DOZE,
-            FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, BATTERY, ADVANCED_PROTECTION, SERVICE_DESCRIPTION, waiting("482913"),
+            FIRST_RUN_TITLE, TERMUX_SETUP, RESTRICTED_SETTINGS, ACCESSIBILITY_BEFORE, NOTIFICATIONS_NEEDED, NO_NOTIFICATIONS, BATTERY, ADVANCED_PROTECTION, SERVICE_DESCRIPTION, waiting("482913"),
             paired("h"), PAIR_CANCELLED, NOT_REACHED, NOT_SLEUTEL, ACCESS, CHALLENGE, RESTARTED, CHANGED_BY_OTHER, UNPAIRED, questionTime(60), chatTime(15),
             pairQuestion("h").first, pairQuestion("h").second, Termux.NO_TERMUX, Termux.MAY_STILL_RUN,
             TermsChange.BUSY, TermsChange.WIDEN_IN_APP, Agent.NOT_CHANGED, PAIR_TITLE, PAIR_HINT, PAIR_LINK, NOT_PAIRED, HTTPS_ONLY, unpairQuestion("h"), CLEAR_LOG,

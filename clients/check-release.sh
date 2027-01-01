@@ -43,6 +43,7 @@ case "$bin" in
 android.permission.FOREGROUND_SERVICE_SPECIAL_USE
 android.permission.INTERNET
 android.permission.POST_NOTIFICATIONS
+android.permission.QUERY_ADVANCED_PROTECTION_MODE
 android.permission.RECEIVE_BOOT_COMPLETED
 android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
 com.termux.permission.RUN_COMMAND'

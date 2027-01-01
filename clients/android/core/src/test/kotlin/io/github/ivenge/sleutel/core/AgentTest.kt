@@ -326,4 +326,55 @@ class AgentTest {
         assertNotNull(f.store.load().first.pairing)
         assertTrue(f.lines().single().endsWith("(pairing)   Paired with sleutel.example.org as “Phone”"))
     }
+
+    /** A server whose answer to a job's "running" comes late, as one over a slow network does. */
+    private class SlowRunning(private val inner: FakeServer) : Server by inner {
+        val atRunning = java.util.concurrent.CountDownLatch(1)
+        val goOn = java.util.concurrent.CountDownLatch(1)
+        override fun state(job: String, state: String, step: Int?): List<String> {
+            if (state == "running") { atRunning.countDown(); goOn.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            return inner.state(job, state, step)
+        }
+    }
+
+    private fun whileTheServerHearsItStarts(act: (Agent) -> Unit): Fixture {
+        val now = FakeClock().now
+        val f = Fixture(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour)))
+        val slow = SlowRunning(f.server)
+        f.agent.server = slow
+        val worker = Thread { f.run(job()) }.apply { start() }
+        assertTrue(slow.atRunning.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        act(f.agent)
+        slow.goOn.countDown()
+        worker.join(10_000)
+        return f
+    }
+
+    @Test fun stopInTheNotificationWhileTheServerHearsThatACommandStartsLetsNothingRun() {
+        val f = whileTheServerHearsItStarts { it.stopNow() }
+        assertEquals("nothing runs after Stop", emptyList<String>(), f.runner.runs)
+        assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "stopped"), f.server.last())
+        assertTrue(f.agent.state().terms.terms.paused)
+    }
+
+    @Test fun aPauseWhileTheServerHearsThatACommandStartsLetsNothingRun() {
+        val f = whileTheServerHearsItStarts { it.pause(Source.NOTIFICATION) }
+        assertEquals("nothing runs after Pause", emptyList<String>(), f.runner.runs)
+        assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "refused", "reason" to "paused"), f.server.last())
+    }
+
+    @Test fun whileAndroidShowsNoneOfTheAppsNotificationsAStandingGrantRunsNothingUnseen() {
+        val now = FakeClock().now
+        val f = Fixture(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour)))
+        f.phone.notifies = false
+        f.asker.answer = Answer.TIMEOUT // its question cannot be announced either
+        f.run(job())
+        assertEquals("nothing runs without a sign", emptyList<String>(), f.runner.runs)
+        assertEquals(1, f.asker.asked.size)
+        assertFalse("the question does not say it asks for a prefix", f.asker.asked.single().notes.any { it.startsWith("Sleutel asks although you allowed commands that start") })
+        assertEquals(mapOf("job" to "j-3f9k2m8qa1b2", "status" to "timeout"), f.server.last())
+        f.phone.notifies = true
+        f.run(job(id = "j-3f9k2m8qa1b3"))
+        assertEquals("once Android shows them again, the standing grant holds", "standing", f.server.last()["decision"])
+    }
 }

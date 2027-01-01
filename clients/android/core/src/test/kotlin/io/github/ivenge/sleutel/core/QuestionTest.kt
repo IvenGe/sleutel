@@ -5,6 +5,7 @@ package io.github.ivenge.sleutel.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,6 +73,7 @@ class QuestionTest {
             g4.touch(finger); assertEquals("covered at its end, flags $flags", null, g4.touch(finger.copy(down = false, atMs = 11_300, flags = flags)))
         }
         val g5 = QuestionGate(shownAt = 0)
+        // Android gives a press's ACTION_UP to the view that took its ACTION_DOWN; should an UP come to another button all the same, it answers nothing.
         g5.touch(finger.copy(button = 1)); assertEquals("pressed on one button, let go on another", null, g5.touch(finger.copy(down = false, atMs = 11_300, button = 0)))
         val g6 = QuestionGate(shownAt = 0)
         g6.touch(finger.copy(toolType = QuestionGate.TOOL_UNKNOWN)); assertEquals(null, g6.touch(finger.copy(down = false, atMs = 11_300, toolType = QuestionGate.TOOL_UNKNOWN)))
@@ -100,5 +102,47 @@ class QuestionTest {
         val locked = QuestionGate(shownAt = 0)
         locked.hidden(1_000)
         locked.pressed(finger); assertEquals("nothing while the phone is locked or the screen is away", null, locked.pressed(finger.copy(down = false, atMs = 1_300)))
+    }
+
+    private val press = QuestionGate.Touch(down = true, atMs = 1_200, toolType = QuestionGate.TOOL_FINGER, flags = 0, button = 0)
+
+    /** A MotionEvent on a 300x120 button, as GateButton hands it over. */
+    private fun event(action: Int, at: Long, x: Float = 150f, y: Float = 60f, pointers: Int = 1, button: Int = 0) =
+        QuestionGate.touchOf(action, pointers, x, y, 300, 120, at, QuestionGate.TOOL_FINGER, 0, button)
+
+    @Test fun aPressThatSlidesOffItsButtonOrGetsASecondFingerAnswersNothing() {
+        // Android sends a gesture's ACTION_UP to the view that took its ACTION_DOWN, wherever the finger is let go.
+        val slid = QuestionGate(shownAt = 0)
+        for (e in listOf(event(QuestionGate.ACTION_DOWN, 1_200), event(QuestionGate.ACTION_MOVE, 1_250, y = 200f))) assertNull(slid.pressed(e!!))
+        assertEquals("let go over Don't allow after a press on Allow once", null, slid.pressed(event(QuestionGate.ACTION_UP, 1_300, y = 260f)!!))
+        val back = QuestionGate(shownAt = 0)
+        for (e in listOf(event(QuestionGate.ACTION_DOWN, 1_200), event(QuestionGate.ACTION_MOVE, 1_250, x = -20f), event(QuestionGate.ACTION_MOVE, 1_280))) back.pressed(e!!)
+        assertEquals("a press that left its button does not count when it comes back", null, back.pressed(event(QuestionGate.ACTION_UP, 1_300)!!))
+        val outside = QuestionGate(shownAt = 0)
+        outside.pressed(event(QuestionGate.ACTION_DOWN, 1_200)!!)
+        assertEquals("let go outside, no move between", null, outside.pressed(event(QuestionGate.ACTION_UP, 1_300, x = 400f)!!))
+        val two = QuestionGate(shownAt = 0)
+        for (e in listOf(event(QuestionGate.ACTION_DOWN, 1_200), event(QuestionGate.ACTION_POINTER_DOWN, 1_220, pointers = 2), event(QuestionGate.ACTION_POINTER_UP, 1_240, pointers = 2))) two.pressed(e!!)
+        assertEquals("a second finger ends the press", null, two.pressed(event(QuestionGate.ACTION_UP, 1_300)!!))
+        val cancelled = QuestionGate(shownAt = 0)
+        cancelled.pressed(event(QuestionGate.ACTION_DOWN, 1_200)!!); cancelled.pressed(event(QuestionGate.ACTION_CANCEL, 1_250)!!)
+        assertEquals("a press Android cancelled (a scroll took it) answers nothing", null, cancelled.pressed(event(QuestionGate.ACTION_UP, 1_300)!!))
+        val still = QuestionGate(shownAt = 0)
+        for (e in listOf(event(QuestionGate.ACTION_DOWN, 1_200), event(QuestionGate.ACTION_MOVE, 1_250, x = 160f))) still.pressed(e!!)
+        assertEquals("a press that stays on its button counts", 0, still.pressed(event(QuestionGate.ACTION_UP, 1_300)!!))
+        assertNull("hover and the like are no touch", QuestionGate.touchOf(7, 1, 1f, 1f, 300, 120, 1_300, QuestionGate.TOOL_MOUSE, 0, 0))
+        assertEquals(press.copy(down = false, atMs = 1_300, inside = false), event(QuestionGate.ACTION_UP, 1_300, x = 300f))
+    }
+
+    @Test fun onAndroid11AServiceThatCanTapLeavesOnlyDontAllowAndTheScreenSaysWhy() {
+        val clicker = OtherService("Auto Clicker", taps = true)
+        assertEquals(clicker, OtherTaps.unmarked(30, listOf(OtherService("Magnifier", taps = false), clicker)))
+        assertNull("Android 12 marks such a touch (FLAG_FROM_ACCESSIBILITY)", OtherTaps.unmarked(31, listOf(clicker)))
+        assertNull(OtherTaps.unmarked(30, listOf(OtherService("Magnifier", taps = false))))
+        assertEquals("Android 11 does not let Sleutel tell taps of Auto Clicker from yours, so only Don't allow works while it is on.", OtherTaps.words("Auto Clicker", Questions.DONT_ALLOW))
+        val g = QuestionGate(shownAt = 0, only = 2)
+        g.pressed(press); assertNull("Allow once does nothing", g.pressed(press.copy(down = false, atMs = 1_300)))
+        g.pressed(press.copy(button = 1)); assertNull(g.pressed(press.copy(down = false, atMs = 1_400, button = 1)))
+        g.pressed(press.copy(button = 2)); assertEquals(Answer.NO, g.touch(press.copy(down = false, atMs = 1_500, button = 2)))
     }
 }

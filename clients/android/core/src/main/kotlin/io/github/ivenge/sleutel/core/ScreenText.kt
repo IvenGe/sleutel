@@ -1,7 +1,9 @@
 // screen_text: the phone's screen as text for the model (DESIGN device-control §4.4, §5.4), from the accessibility
 // tree the service reads (getWindows, each window's root): one line per node with a role, its text and where it is in
 // the pixels of the last screenshot, at most 16,000 characters. Nodes of blanked apps and of the app itself are left
-// out, a window of theirs leaves one line that names nothing, and a password field is only named, never read.
+// out, a window of theirs leaves one line that names nothing, and a password field is only named, never read. What the
+// screenshot paints black is left out alike: a window Android names no app for while any app is blanked, and the soft
+// keyboard while the app it types into is left out.
 package io.github.ivenge.sleutel.core
 
 /** A node of the accessibility tree as the core reads it: its class, its text or description, its bounds on the screen, its app. */
@@ -10,8 +12,8 @@ data class Node(
     val password: Boolean = false, val clickable: Boolean = false, val editable: Boolean = false, val children: List<Node> = emptyList(),
 )
 
-/** A window of the screen: its app, its layer (the topmost highest) and the root of its tree. */
-data class WindowNodes(val pkg: String?, val layer: Int, val root: Node?)
+/** A window of the screen: its app, its layer (the topmost highest), the root of its tree, whether it has the input focus, and whether it is the soft keyboard. */
+data class WindowNodes(val pkg: String?, val layer: Int, val root: Node?, val focused: Boolean = false, val ime: Boolean = false)
 
 data class ScreenTextResult(val text: String, val hidden: Int)
 
@@ -21,17 +23,19 @@ object ScreenText {
     private const val CUT_ROOM = 40
 
     fun of(windows: List<WindowNodes>, blanked: Set<String>, own: String, shot: Shot, hide: Boolean): ScreenTextResult {
-        fun out(pkg: String?) = pkg != null && (pkg in blanked || pkg == own)
+        // The screenshot's rule (Blank.rects): what is black in the picture is not read either.
+        fun out(pkg: String?) = Blank.hidden(pkg, blanked, own)
+        val keysOut = windows.firstOrNull { it.focused }?.let { out(it.pkg) } == true
         val lines = ArrayList<String>()
         var hidden = 0
         for (w in windows.sortedByDescending { it.layer }) {
-            if (out(w.pkg)) { lines += LEFT_OUT; continue }
+            if (out(w.pkg) || (w.ime && keysOut)) { lines += LEFT_OUT; continue }
             // Walked with a stack of its own: a tree may be deeper than the thread's stack.
             val stack = ArrayDeque<Node>()
             w.root?.let { stack.addLast(it) }
             while (stack.isNotEmpty()) {
                 val n = stack.removeLast()
-                if (out(n.pkg)) continue
+                if (out(n.pkg ?: w.pkg)) continue // a node Android names no app for is its window's
                 for (c in n.children.asReversed()) stack.addLast(c)
                 val line = lineOf(n, shot, hide) ?: continue
                 hidden += line.second

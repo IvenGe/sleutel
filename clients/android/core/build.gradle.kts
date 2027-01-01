@@ -27,6 +27,9 @@ dependencies {
 lint {
     warningsAsErrors = false
     abortOnError = true
+    // TrulyRandom warns of SecureRandom on Android 4.3 and older, whose seeding was weak; the app needs Android 11
+    // (minSdk 30), which seeds it from the kernel. An @Suppress on the field does not reach this check.
+    disable += "TrulyRandom"
 }
 
 tasks.test {

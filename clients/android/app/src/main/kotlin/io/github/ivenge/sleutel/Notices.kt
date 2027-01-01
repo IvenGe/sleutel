@@ -2,7 +2,8 @@
 // indicator (its line says what the app does; its actions are Stop and Pause; closing it pauses), the heads-up
 // notification that announces a question on the channel "Questions from Sleutel" (its only action is Don't allow, its
 // lock-screen version says only that Sleutel asks, and tapping it opens the question screen), and the notices of what
-// happened. Allow is never a notification action: any accessibility service can press one.
+// happened. Allow is never a notification action: any accessibility service can press one. On a locked phone every one
+// of them shows its public version only, which names no command and no chat (§6.5).
 package io.github.ivenge.sleutel
 
 import android.app.Notification
@@ -37,15 +38,25 @@ object Notices {
 
     private fun nm(c: Context) = c.getSystemService(NotificationManager::class.java)
 
-    /** The channels: the connection (quiet), the questions (heads-up, nothing of them on the lock screen), what happened. */
+    /**
+     * The channels: the connection (quiet), the questions (heads-up), what happened. On the lock screen each shows only its
+     * public version; a channel keeps what it had when it was first made, so this is set at its making.
+     */
     fun channels(c: Context) {
         val nm = nm(c)
-        nm.createNotificationChannel(NotificationChannel(CONNECTION, Texts.CHANNEL_CONNECTION, NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CONNECTION, Texts.CHANNEL_CONNECTION, NotificationManager.IMPORTANCE_LOW).apply {
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        })
         nm.createNotificationChannel(NotificationChannel(QUESTIONS, Questions.CHANNEL, NotificationManager.IMPORTANCE_HIGH).apply {
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         })
-        nm.createNotificationChannel(NotificationChannel(NOTICES, Texts.CHANNEL_NOTICES, NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(NOTICES, Texts.CHANNEL_NOTICES, NotificationManager.IMPORTANCE_DEFAULT).apply {
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        })
     }
+
+    // What a locked phone shows of a notice or of the connection: the app's name, nothing of a command or a chat.
+    private fun titleOnly(c: Context, channel: String) = Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_notice).setContentTitle(Texts.FIRST_RUN_TITLE).build()
 
     private fun broadcast(c: Context, action: String, code: Int, job: String? = null): PendingIntent {
         val i = Intent(c, NoticeReceiver::class.java).setAction(action)
@@ -65,6 +76,8 @@ object Notices {
             .setContentTitle(Texts.FIRST_RUN_TITLE)
             .setContentText(line)
             .setStyle(Notification.BigTextStyle().bigText(line))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(titleOnly(c, CONNECTION))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -93,10 +106,11 @@ object Notices {
 
     fun closeQuestion(c: Context) = nm(c).cancel(QUESTION_ID)
 
-    /** A notice of what happened (a command that ran under a grant, a pause, an unpairing). */
+    /** A notice of what happened (a command that ran under a grant, a pause, an unpairing); on a locked phone only the app's name. */
     fun say(c: Context, text: String) {
         nm(c).notify(ids.getAndIncrement(), Notification.Builder(c, NOTICES).setSmallIcon(R.drawable.ic_notice).setContentTitle(Texts.FIRST_RUN_TITLE)
-            .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open(c, MainActivity::class.java, 30)).setAutoCancel(true).build())
+            .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(titleOnly(c, NOTICES))
+            .setContentIntent(open(c, MainActivity::class.java, 30)).setAutoCancel(true).build())
     }
 }
 

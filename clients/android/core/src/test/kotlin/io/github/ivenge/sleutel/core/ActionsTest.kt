@@ -107,4 +107,33 @@ class ActionsTest {
         assertEquals("a cursor past the end", TextEdit.Result("abX", 3), TextEdit.insert("ab", 9, 9, "X", showingHint = false))
         assertEquals("a cursor inside a surrogate pair is moved before it", TextEdit.Result("aX\ud83d\ude00", 2), TextEdit.insert("a\ud83d\ude00", 2, 2, "X", showingHint = false))
     }
+
+    @Test fun aLongPressLastsPastThePhonesOwnTouchAndHoldDelay() {
+        val s = (step("do" to "right_click", "coordinate" to listOf(10L, 10L)) as BatchStep.Read.Ok).step
+        fun ms(t: Long) = ((Actions.plan(s, shot, screen, longPressTimeoutMs = t) as Planned.Do).actions.single() as PhoneAction.Gesture).strokes.single().durationMs
+        assertEquals("Android's default (400 ms)", Actions.LONG_PRESS_MS, ms(400))
+        assertTrue("Touch & hold delay: Medium", ms(1000) >= 1300)
+        assertTrue("Touch & hold delay: Long", ms(1500) >= 1800)
+        assertTrue("within what a gesture may last", ms(120_000) <= Guard.MAX_GESTURE_MS)
+    }
+
+    @Test fun aScrollHoldsItsFingerStillBeforeLettingGoSoTheListDoesNotFlingOn() {
+        val p = plan("do" to "scroll", "scroll_direction" to "down", "scroll_amount" to 2L) as Planned.Do
+        for (a in p.actions) assertEquals(Actions.SCROLL_HOLD_MS, (a as PhoneAction.Gesture).strokes.single().holdMs)
+        assertTrue(Actions.SCROLL_HOLD_MS >= 100)
+        val tap = (plan("do" to "left_click", "coordinate" to listOf(10L, 10L)) as Planned.Do).actions.single() as PhoneAction.Gesture
+        assertEquals("a tap lets go at once", 0L, tap.strokes.single().holdMs)
+    }
+
+    @Test fun noTouchLandsInTheOuterFivePixelsWhereTheFramesStripsAre() {
+        for (m in listOf(
+            mapOf("do" to "left_click", "coordinate" to listOf(0L, 0L)), mapOf("do" to "left_click", "coordinate" to listOf(654L, 1455L)),
+            mapOf("do" to "right_click", "coordinate" to listOf(654L, 0L)),
+            mapOf("do" to "left_click_drag", "start_coordinate" to listOf(0L, 1455L), "coordinate" to listOf(654L, 0L)),
+            mapOf("do" to "scroll", "scroll_direction" to "down", "coordinate" to listOf(327L, 1455L)), mapOf("do" to "scroll", "scroll_direction" to "up", "coordinate" to listOf(0L, 0L)),
+            mapOf("do" to "scroll", "scroll_direction" to "left", "coordinate" to listOf(0L, 700L)), mapOf("do" to "scroll", "scroll_direction" to "right", "coordinate" to listOf(654L, 700L)),
+        )) for (a in ((Actions.plan((BatchStep.read(m) as BatchStep.Read.Ok).step, shot, screen)) as Planned.Do).actions) {
+            for ((x, y) in (a as PhoneAction.Gesture).strokes.flatMap { it.path }) assertTrue("$m: $x, $y", x >= 5 && y >= 5 && x <= 1074 && y <= 2394)
+        }
+    }
 }

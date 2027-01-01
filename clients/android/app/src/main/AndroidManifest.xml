@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- Android 16 and later: whether Advanced Protection keeps the accessibility service off, for Setup checks to say so
+         (§2.7). A normal permission: Android grants it at install and it reads nothing but that. -->
+    <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
 
     <!-- Android 11 and later show an app only the packages it names: Termux, to check it is there and to start it. -->
     <queries>

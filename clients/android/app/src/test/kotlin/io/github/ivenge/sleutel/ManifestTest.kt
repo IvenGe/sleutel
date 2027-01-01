@@ -36,6 +36,7 @@ class ManifestTest {
                 "android.permission.POST_NOTIFICATIONS", // the indicator and the questions
                 "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", // Setup checks: Battery
                 "com.termux.permission.RUN_COMMAND", // Run commands through Termux
+                "android.permission.QUERY_ADVANCED_PROTECTION_MODE", // Setup checks: whether Advanced Protection keeps the service off (§2.7)
             ),
             asked,
         )
@@ -133,5 +134,44 @@ class ManifestTest {
     @Test fun everyFileSaysWhatItIsFor() {
         for (f in sources.listFiles()!! + File("src/test/kotlin/io/github/ivenge/sleutel").listFiles()!!) assertTrue(f.name, f.readText().startsWith("// "))
         for (f in sources.listFiles()!!) assertFalse(f.name, f.readText().contains("!\""))
+    }
+
+    @Test fun aLockedPhoneShowsNoCommandAndNoChatInAnyNotification() {
+        val n = source("Notices")
+        val channels = n.substringAfter("fun channels(").substringBefore("\n    }")
+        assertEquals(3, Regex("\\bNotificationChannel\\(").findAll(channels).count())
+        assertEquals("every channel is private on the lock screen (a channel keeps what it had when it was first made)", 3,
+            Regex("lockscreenVisibility = Notification\\.VISIBILITY_PRIVATE").findAll(channels).count())
+        for (f in listOf("fun connection(", "fun question(", "fun say(")) {
+            val body = n.substringAfter(f).substringBefore("\n\n")
+            assertTrue(f, body.contains("setVisibility(Notification.VISIBILITY_PRIVATE)") && body.contains("setPublicVersion("))
+        }
+    }
+
+    @Test fun termuxsResultComesBackOnlyToTheCallItWasMadeFor() {
+        val t = source("TermuxLink")
+        assertFalse("no result PendingIntent has its extras replaced by a later one", t.contains("FLAG_UPDATE_CURRENT"))
+        assertTrue("one result each, and a PendingIntent of its own per call", t.contains("FLAG_ONE_SHOT") && t.contains(".setIdentifier("))
+        assertFalse("no request code of a count that starts again with the process", t.contains("getAndIncrement"))
+        assertTrue("the receiver reads the call from the identifier, which Termux cannot change", t.substringAfter("class TermuxResultReceiver").contains("intent.identifier"))
+    }
+
+    @Test fun theQuestionsButtonsReadWhereTheFingerIsAndHowMany() {
+        val g = source("GateButton")
+        assertTrue(g, g.contains("QuestionGate.touchOf(") && g.contains("e.pointerCount") && g.contains("width") && g.contains("height"))
+        for (f in listOf("QuestionActivity", "ConfirmActivity")) assertTrue("$f leaves only its No to a touch Android 11 cannot tell", source(f).contains("OtherTaps.unmarked("))
+    }
+
+    @Test fun theServiceSaysWhatTheCoreNeedsOfTheScreen() {
+        val a = source("SleutelAccessibility")
+        assertTrue("the soft keyboard is named as such", a.contains("TYPE_INPUT_METHOD"))
+        assertTrue("the person's touch-and-hold delay", a.contains("ViewConfiguration.getLongPressTimeout()"))
+        assertTrue("a scroll ends with the finger held still", a.contains("continueStroke("))
+        assertTrue("the frame's width is the core's", a.contains("FrameEdge.PX") && !a.contains("FRAME_PX = 4"))
+        val p = source("PhoneFacts")
+        assertTrue("Advanced Protection is read for Setup checks", p.contains("isAdvancedProtectionEnabled") && p.substringAfter("fun setup(").contains("advancedProtection(c)"))
+        assertTrue("a channel turned off counts as no notifications", p.contains("IMPORTANCE_NONE"))
+        assertTrue("the other services that can tap", p.contains("CAPABILITY_CAN_PERFORM_GESTURES"))
+        assertTrue(manifest.all("uses-permission").any { it.a("name") == "android.permission.QUERY_ADVANCED_PROTECTION_MODE" })
     }
 }

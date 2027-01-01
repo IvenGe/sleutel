@@ -81,4 +81,13 @@ class HandsTest {
             for (a in p.actions) assertTrue("$m", Guard.sane((a as PhoneAction.Gesture).strokes, screen))
         }
     }
+
+    @Test fun whileTheAppItselfHasTheFocusNoKeyOfTheSoftKeyboardIsTapped() {
+        val keyboard = Window("com.example.keyboard", Rect(0, 1500, 1080, 2400), 5, ime = true)
+        val key = PhoneAction.Gesture(listOf(Stroke(listOf(500f to 2000f), 0, 50)))
+        assertEquals("it types into the app's own field", Refusal("own"), Guard.check(key, pending = false, locked = false, listOf(Window(own, Rect(0, 0, 1080, 1500), 1, focused = true), keyboard), own))
+        assertNull(Guard.check(key, pending = false, locked = false, listOf(Window("org.example.notes", Rect(0, 0, 1080, 1500), 1, focused = true), keyboard), own))
+        assertFalse("a hold counts in a gesture's 60 seconds", Guard.sane(listOf(Stroke(listOf(10f to 10f), 59_000, 900, holdMs = 200)), Rect(0, 0, 1080, 2400)))
+        assertTrue(Guard.sane(listOf(Stroke(listOf(10f to 10f, 10f to 500f), 0, 300, holdMs = 150)), Rect(0, 0, 1080, 2400)))
+    }
 }

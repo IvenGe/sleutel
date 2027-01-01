@@ -1,7 +1,8 @@
 // See the screen and Tap and type on the phone, as the Go client's agent does its screenshot and batch jobs (DESIGN
 // device-control §1.6, §1.7, §2.3, §2.8, §4.4, §5.4, §6.5; PROTOCOL.md, A screenshot and A batch). Every step is decided
-// by the terms on this phone at its own turn, with what is on the screen then: the window at its point or with the input
-// focus, whether it is a blanked app, the app itself or Termux. At the first step that asks, one question covers it and
+// by the terms on this phone at its own turn, with what is on the screen then: the window at its point (where a swipe or a
+// scroll's finger lands too) or with the input focus, whether it is a blanked app, the app itself or Termux; a touch on the
+// soft keyboard is the app it types into as well. At the first step that asks, one question covers it and
 // every later step that asks; each step it names is bound to the window it named. The blanked apps and the app itself
 // are black in every picture, and the core's guard checks each gesture, key and text right before the service sends it.
 // A batch runs 60 seconds at most, stops when the server has not been reached for 30 seconds, when the phone locks while
@@ -13,10 +14,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class ScreenJobs(private val a: Agent, private val own: String) {
-    /** What a step meets on the screen now: the app at its point or with the input focus (its package and name), and what that app is. */
+    /**
+     * What a step meets on the screen now: the app at its point or with the input focus (its package and name), and what
+     * that app is; keyboard when it touches the soft keyboard, whose keys type into the app named; blankedLabel the name
+     * of the blanked app it meets, for the refusal to say.
+     */
     data class Facts(
         val app: String? = null, val label: String? = null, val terminal: String? = null, val blanked: Boolean = false,
         val own: Boolean = false, val locked: Boolean = false, val window: Int? = null, val fails: String? = null,
+        val keyboard: Boolean = false, val blankedLabel: String? = null,
     )
 
     companion object {
@@ -46,21 +52,29 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
         val wins = try { ps.windows() } catch (e: Exception) { emptyList() }
         val points = ArrayList<Pair<Int, Int>>()
         for (c in listOfNotNull(if (s.action == "left_click_drag") s.start else null, if (s.action in SEES || s.action == "type" || s.action == "key" || s.action == "wait") null else s.coordinate)) {
-            points += shot.point(c.first, c.second) ?: return Facts(locked = locked, fails = shot.outside(c.first, c.second))
+            // Where the touch lands: the point kept inside the screen's edges as Actions.plan keeps it.
+            points += shot.point(c.first, c.second)?.let { Actions.inside(it, ps.bounds()) } ?: return Facts(locked = locked, fails = shot.outside(c.first, c.second))
         }
         if (s.action == "scroll" && s.coordinate == null) ps.bounds().let { b -> points += (b.left + b.right) / 2 to (b.top + b.bottom) / 2 }
+        // A scroll's finger lands where its swipe starts, 20 % of the screen away from its point: maybe in another window.
+        if (s.action == "scroll") (Actions.plan(s, shot, ps.bounds()) as? Planned.Do)?.actions?.filterIsInstance<PhoneAction.Gesture>()?.firstOrNull()
+            ?.strokes?.forEach { st -> st.path.first().let { points += it.first.toInt() to it.second.toInt() } }
+        val focused = wins.firstOrNull { it.focused }
+        var keyboard = false
         val met: List<Window?> = when {
-            points.isNotEmpty() -> points.map { Blank.windowAt(wins, it) }
-            s.action == "type" || s.action == "key" -> listOf(wins.firstOrNull { it.focused })
+            // A key of the soft keyboard types into the window that has the input focus: the step is that app's first.
+            points.isNotEmpty() -> points.map { Blank.windowAt(wins, it) }.flatMap { w -> if (w?.ime == true) { keyboard = true; listOf(focused, w) } else listOf(w) }
+            s.action == "type" || s.action == "key" -> listOf(focused)
             else -> return Facts(locked = locked)
         }
         val first = met.firstOrNull()
         val pkgs = met.mapNotNull { it?.pkg }
+        val blankedApp = pkgs.firstOrNull { it in blanked && it != own }
         return Facts(
             app = first?.pkg, label = first?.pkg?.let(ps::label), terminal = pkgs.firstNotNullOfOrNull { p -> terminals.firstOrNull { it.match == p }?.name },
             // A window whose app Android does not name could be a blanked app's: while any is blanked, it counts as one.
-            blanked = pkgs.any { it in blanked && it != own } || (blanked.isNotEmpty() && met.any { it != null && it.pkg == null }),
-            own = pkgs.any { it == own }, locked = locked, window = first?.id,
+            blanked = blankedApp != null || (blanked.isNotEmpty() && met.any { it != null && it.pkg == null }),
+            own = pkgs.any { it == own }, locked = locked, window = first?.id, keyboard = keyboard, blankedLabel = blankedApp?.let(ps::label),
         )
     }
 
@@ -92,7 +106,8 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
     private fun refusedStep(d: Decision, f: Facts): Map<String, Any?> {
         val m = linkedMapOf<String, Any?>("status" to "refused", "reason" to d.reason)
         when (d.reason) {
-            "blanked", "changed", "not-in-apps" -> f.label?.let { m["text"] = it }
+            "blanked" -> f.blankedLabel?.let { m["text"] = it }
+            "changed", "not-in-apps" -> f.label?.let { m["text"] = it }
             "terminal" -> f.terminal?.let { m["text"] = it }
         }
         return m
@@ -151,7 +166,7 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
                 if (stop.stopped) null else {
                     // The windows before and after: one that opened or moved while the screen was taken is black too.
                     val after = try { ps.windows() } catch (e: Exception) { emptyList() }
-                    val made = Screenshots.make(got.raster, before + after, blankedNow(), own, region, fit, format)
+                    val made = Screenshots.make(got.raster, before + after, blankedNow(), own, region, fit, format, frame = true)
                     if (made.first != null && region == null) lastSize = got.raster.width to got.raster.height
                     made
                 }
@@ -309,7 +324,7 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
                     }
                     clk.hold(ms())
                     a.stateQuiet(j.id, "asking")
-                    val q = Questions.batch(JobInfo(j.chatTitle, j.to, j.from, j.tainted), steps.mapIndexed { k, st -> StepFacts(st, fs[k]?.label, fs[k]?.terminal != null) },
+                    val q = Questions.batch(JobInfo(j.chatTitle, j.to, j.from, j.tainted), steps.mapIndexed { k, st -> StepFacts(st, fs[k]?.label, fs[k]?.terminal != null, fs[k]?.keyboard == true) },
                         question, settings, labels(ps, settings.blanked))
                     val ans = a.askNow(q, j, stop)
                     clk.go(ms())
@@ -400,7 +415,7 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
             }
             "screen_text" -> linkedMapOf("status" to "done", "text" to ScreenText.of(ps.tree(), blankedNow(), own, shot[0], settings.hideSecrets).text)
             "wait" -> if (stop.await(s.durationMs)) stopped else done
-            else -> when (val p = Actions.plan(s, shot[0], ps.bounds())) {
+            else -> when (val p = Actions.plan(s, shot[0], ps.bounds(), ps.longPressTimeout())) {
                 is Planned.Fails -> failed(p.words)
                 is Planned.Do -> act(p.actions, ps, stop)
                 is Planned.Screen -> failed(GESTURE_REFUSED)
@@ -441,9 +456,9 @@ internal class ScreenJobs(private val a: Agent, private val own: String) {
 
     /** A step as the log writes it: as the question names it, without the typed text, which the log keeps apart. */
     private fun logLine(s: BatchStep, f: Facts): String {
-        var d = Questions.describe(StepFacts(s, f.label, f.terminal != null)).replaceFirst(", in ", " in ")
+        var d = Questions.describe(StepFacts(s, f.label, f.terminal != null, f.keyboard)).replaceFirst(", in ", " in ")
         if (s.action == "type") d = d.substringBefore(':')
-        d = d.removeSuffix(" ⟵ typing into a terminal runs commands")
+        d = d.removeSuffix(Questions.TERMINAL_NOTE)
         return d.replaceFirstChar { it.lowercaseChar() }
     }
 

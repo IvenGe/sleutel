@@ -26,13 +26,16 @@ import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import io.github.ivenge.sleutel.core.Encoding
 import io.github.ivenge.sleutel.core.Field
 import io.github.ivenge.sleutel.core.Frame
+import io.github.ivenge.sleutel.core.FrameEdge
 import io.github.ivenge.sleutel.core.Hands
 import io.github.ivenge.sleutel.core.Node
 import io.github.ivenge.sleutel.core.PhoneScreen
@@ -59,7 +62,6 @@ class SleutelAccessibility : AccessibilityService() {
         private const val WAIT_MS = 5_000L
         private const val MAX_NODES = 4_000
         private const val MAX_DEPTH = 200
-        private const val FRAME_PX = 4 // the frame of §1.8: 4 px, red
     }
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
@@ -116,8 +118,9 @@ class SleutelAccessibility : AccessibilityService() {
         override fun windows(): List<Window> = (this@SleutelAccessibility.windows ?: emptyList()).map { w ->
             val r = android.graphics.Rect()
             w.getBoundsInScreen(r)
-            // A window whose root Android does not give names no app: the core blanks it while any app is blanked.
-            Window(w.root?.packageName?.toString(), rectOf(r), w.layer, w.isFocused, w.id)
+            // A window whose root Android does not give names no app: the core blanks it while any app is blanked. The soft
+            // keyboard is the input method's window: its keys type into the window that has the input focus.
+            Window(w.root?.packageName?.toString(), rectOf(r), w.layer, w.isFocused, w.id, ime = w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD)
         }
 
         override fun capture(): Taken {
@@ -143,8 +146,8 @@ class SleutelAccessibility : AccessibilityService() {
 
         override fun tree(): List<WindowNodes> {
             val ws = this@SleutelAccessibility.windows ?: emptyList()
-            if (ws.isEmpty()) return rootInActiveWindow?.let { listOf(WindowNodes(it.packageName?.toString(), 0, nodeOf(it))) } ?: emptyList()
-            return ws.map { w -> val root = w.root; WindowNodes(root?.packageName?.toString(), w.layer, root?.let(::nodeOf)) }
+            if (ws.isEmpty()) return rootInActiveWindow?.let { listOf(WindowNodes(it.packageName?.toString(), 0, nodeOf(it), focused = true)) } ?: emptyList()
+            return ws.map { w -> val root = w.root; WindowNodes(root?.packageName?.toString(), w.layer, root?.let(::nodeOf), w.isFocused, w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) }
         }
 
         // The tree as the core reads it, at most 4,000 nodes and 200 deep; a password field's text is never read.
@@ -165,6 +168,9 @@ class SleutelAccessibility : AccessibilityService() {
             return conv(root, 0)
         }
 
+        // The person's Touch & hold delay (Settings › Accessibility): a long press lasts past it.
+        override fun longPressTimeout(): Long = ViewConfiguration.getLongPressTimeout().toLong()
+
         override fun label(pkg: String): String = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
         } catch (e: Exception) { pkg }
@@ -174,19 +180,34 @@ class SleutelAccessibility : AccessibilityService() {
     private inner class Fingers : Hands {
         override fun gesture(strokes: List<Stroke>): Boolean {
             val g = GestureDescription.Builder()
-            for (st in strokes) {
+            val descs = strokes.map { st ->
                 val p = Path()
                 p.moveTo(st.path[0].first, st.path[0].second)
                 for (pt in st.path.drop(1)) p.lineTo(pt.first, pt.second)
-                g.addStroke(GestureDescription.StrokeDescription(p, st.startMs, st.durationMs))
+                // A stroke with a hold keeps its finger down (willContinue) for the hold below.
+                GestureDescription.StrokeDescription(p, st.startMs, st.durationMs, st.holdMs > 0).also { g.addStroke(it) }
             }
+            if (!send(g.build(), strokes.maxOf { it.startMs + it.durationMs })) return false
+            // The hold: the same finger stays still at its end, then lets go; lifted while moving, it would fling the list on.
+            val held = strokes.indices.filter { strokes[it].holdMs > 0 }
+            if (held.isEmpty()) return true
+            val h = GestureDescription.Builder()
+            for (i in held) {
+                val end = strokes[i].path.last()
+                h.addStroke(descs[i].continueStroke(Path().apply { moveTo(end.first, end.second) }, 0, strokes[i].holdMs, false))
+            }
+            return send(h.build(), held.maxOf { strokes[it].holdMs })
+        }
+
+        // dispatchGesture, waited for until Android says it completed; false when it was cancelled or not taken.
+        private fun send(g: GestureDescription, ms: Long): Boolean {
             val done = CountDownLatch(1)
             var ok = false
-            val sent = dispatchGesture(g.build(), object : GestureResultCallback() {
+            val sent = dispatchGesture(g, object : GestureResultCallback() {
                 override fun onCompleted(d: GestureDescription?) { ok = true; done.countDown() }
                 override fun onCancelled(d: GestureDescription?) { done.countDown() }
             }, main)
-            return sent && done.await(strokes.maxOf { it.startMs + it.durationMs } + WAIT_MS, TimeUnit.MILLISECONDS) && ok
+            return sent && done.await(ms + WAIT_MS, TimeUnit.MILLISECONDS) && ok
         }
 
         override fun global(action: Int) = performGlobalAction(action)
@@ -231,7 +252,8 @@ class SleutelAccessibility : AccessibilityService() {
     /**
      * The frame: four red strips along the edges and the Stop Sleutel button, each a window of its own, so that it covers
      * nothing else: a window of this app is black in Sleutel's screenshots and never tapped (§2.8 rule 1). The strips
-     * take no touch; the button takes any, because stopping only narrows.
+     * take no touch, so Android does not list them; the core knows them by their place. The button takes any touch,
+     * because stopping only narrows.
      */
     private inner class Overlay : Frame {
         private val views = ArrayList<View>()
@@ -258,7 +280,9 @@ class SleutelAccessibility : AccessibilityService() {
         private fun add() {
             val wm = getSystemService(WindowManager::class.java)
             val full = WindowManager.LayoutParams.MATCH_PARENT
-            for ((w, h, g) in listOf(Triple(full, FRAME_PX, Gravity.TOP), Triple(full, FRAME_PX, Gravity.BOTTOM), Triple(FRAME_PX, full, Gravity.START), Triple(FRAME_PX, full, Gravity.END))) {
+            // The frame of §1.8: 4 px, red. Android lists no window that takes no touch, so the core paints these strips
+            // black in every picture by their place (FrameEdge) and keeps every touch off them.
+            for ((w, h, g) in listOf(Triple(full, FrameEdge.PX, Gravity.TOP), Triple(full, FrameEdge.PX, Gravity.BOTTOM), Triple(FrameEdge.PX, full, Gravity.START), Triple(FrameEdge.PX, full, Gravity.END))) {
                 val v = View(this@SleutelAccessibility).apply { setBackgroundColor(Color.RED) }
                 wm.addView(v, params(w, h, g, touchable = false))
                 views += v

@@ -24,8 +24,7 @@ object Protocol {
 
     fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-    // Android 11 and later seed SecureRandom from the kernel; the warning for Android 4.3 and older does not apply (minSdk 30).
-    @Suppress("TrulyRandom")
+    // Android 11 and later seed SecureRandom from the kernel; lint's TrulyRandom, for Android 4.3 and older, is off for the core.
     private val random = SecureRandom()
 
     /** 16 random bytes in lower-case hex: a nonce for every request, a run id for every start. */

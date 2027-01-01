@@ -37,9 +37,28 @@ class SetupTest {
     }
 
     @Test fun theTermsScreenSaysWhatIsMissing() {
-        assertEquals(listOf(Texts.TERMUX_NOT_SET_UP, Texts.DOZE), Setup.termsLines(none))
+        assertEquals(listOf(Texts.TERMUX_NOT_SET_UP, Texts.DOZE, Texts.NO_NOTIFICATIONS), Setup.termsLines(none))
         assertEquals(emptyList<String>(), Setup.termsLines(all))
         assertEquals(listOf(Texts.DOZE), Setup.termsLines(all.copy(battery = false)))
+        assertEquals("a channel of the app turned off in Android's settings", listOf(Texts.NO_NOTIFICATIONS), Setup.termsLines(all.copy(notifies = false)))
+    }
+
+    @Test fun advancedProtectionIsSaidWhileItKeepsTheServiceOff() {
+        assertEquals(Texts.ADVANCED_PROTECTION, Setup.rows(none.copy(sdk = 36, advancedProtection = true)).first { it.id == "accessibility" }.text)
+        assertEquals("the service on all the same: nothing to say of it", Texts.ACCESSIBILITY_BEFORE, Setup.rows(all.copy(sdk = 36, advancedProtection = true)).first { it.id == "accessibility" }.text)
+        assertEquals(Texts.ADVANCED_PROTECTION, Setup.serviceLine(none.copy(advancedProtection = true)))
+        assertEquals("The Sleutel client accessibility service is not on.", Setup.serviceLine(none))
+        assertNull(Setup.serviceLine(all))
+    }
+
+    @Test fun onAndroid11AnotherServiceThatCanTapIsNamedInSetupChecks() {
+        val clicker = OtherService("Auto Clicker", taps = true)
+        val row = Setup.rows(none.copy(sdk = 30, others = listOf(clicker))).single { it.id == "others" }
+        assertEquals("Other accessibility services", row.title)
+        assertEquals(OtherTaps.words("Auto Clicker", Questions.DONT_ALLOW), row.text)
+        assertFalse(row.done); assertEquals(Setup.Opens.ACCESSIBILITY, row.opens)
+        assertTrue(Setup.rows(none.copy(sdk = 31, others = listOf(clicker))).none { it.id == "others" })
+        assertTrue(Setup.rows(none.copy(sdk = 30, others = listOf(OtherService("Magnifier", taps = false)))).none { it.id == "others" })
     }
 
     @Test fun theQuestionScreenHasOneQuestionAtATimeAndTakesAnAnswerForItOnly() {

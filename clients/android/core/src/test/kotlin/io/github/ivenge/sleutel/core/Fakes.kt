@@ -80,9 +80,10 @@ class FakeNotify : Notify {
     override fun status(state: State, line: String) { lines += line }
 }
 
-class FakePhone(var locked: Boolean = false, var accessibility: Boolean = false) : Phone {
+class FakePhone(var locked: Boolean = false, var accessibility: Boolean = false, var notifies: Boolean = true) : Phone {
     override fun locked() = locked
     override fun accessibility() = accessibility
+    override fun notifies() = notifies
 }
 
 /** The Keystore's HMAC key of the phone, as a fixed key in the JVM. */
@@ -146,7 +147,7 @@ class FakeHands : Hands {
     var gestureWorks = true
     var imeEnterWorks = true
     var onGesture: () -> Unit = {}
-    override fun gesture(strokes: List<Stroke>): Boolean { calls += "gesture " + strokes.joinToString(" ") { s -> s.path.joinToString("-") { "${it.first.toInt()},${it.second.toInt()}" } + "@${s.startMs}+${s.durationMs}" }; onGesture(); return gestureWorks }
+    override fun gesture(strokes: List<Stroke>): Boolean { calls += "gesture " + strokes.joinToString(" ") { s -> s.path.joinToString("-") { "${it.first.toInt()},${it.second.toInt()}" } + "@${s.startMs}+${s.durationMs}" + (if (s.holdMs > 0) "~${s.holdMs}" else "") }; onGesture(); return gestureWorks }
     override fun global(action: Int): Boolean { calls += "global $action"; return true }
     override fun focused(): Field? = field
     override fun setText(text: String, cursor: Int): Boolean { calls += "setText $text|$cursor"; return setTextWorks }
@@ -173,6 +174,8 @@ class FakeScreen(var size: Rect = Rect(0, 0, 1080, 2400)) : PhoneScreen {
     var nodes: List<WindowNodes> = emptyList()
     val labels = mutableMapOf("org.example.notes" to "Notes", "com.termux" to "Termux", "org.example.bank" to "Bank", OWN to "Sleutel client")
     var onCapture: () -> Unit = {}
+    var longPress = Actions.LONG_PRESS_TIMEOUT_MS
+    override fun longPressTimeout() = longPress
     override fun bounds() = size
     override fun windows() = wins
     override fun capture(): Taken {

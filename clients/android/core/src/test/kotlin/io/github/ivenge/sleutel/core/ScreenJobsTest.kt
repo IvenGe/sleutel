@@ -294,8 +294,11 @@ class ScreenJobsTest {
         assertEquals(541L to 1200L, (img["w"] as Number).toLong() to (img["h"] as Number).toLong())
         val text = (steps[1] as Map<*, *>)["text"] as String
         assertTrue(text, text.contains("“Shopping list”") && !text.contains("Balance") && text.contains(ScreenText.LEFT_OUT))
-        assertEquals("black 0,1200,1080,2400", f.screen.lastRaster!!.ops.first())
-        assertTrue(f.screen.lastRaster!!.ops.indexOfFirst { it.startsWith("crop") } == 1)
+        val ops = f.screen.lastRaster!!.ops
+        assertEquals("black 0,1200,1080,2400", ops.first())
+        // The blanked app, then the frame's four strips, are black before the zoom crops.
+        assertEquals(5, ops.indexOfFirst { it.startsWith("crop") })
+        assertTrue(ops.take(5).all { it.startsWith("black") })
     }
 
     @Test fun thePicturesOfOneBatchHaveABudgetAndAPointOutsideTheShotFailsItsStep() {
@@ -329,5 +332,104 @@ class ScreenJobsTest {
         f.run(batch(tap(10, 10)))
         assertTrue(f.notify.lines.contains(Texts.state(State.Acting("Plan the trip"), "sleutel.example.org")))
         assertFalse("no longer acting once the batch is done", f.agent.status().first is State.Acting)
+    }
+
+    /** The soft keyboard: a window of its own app (TYPE_INPUT_METHOD) over the lower part; the app above it, made smaller for it, has the input focus. */
+    private fun keyboardOver(app: String) = listOf(
+        Window(app, Rect(0, 0, 1080, 1500), 1, focused = true, id = 7),
+        Window("com.example.keyboard", Rect(0, 1500, 1080, 2400), 5, id = 11, ime = true),
+    )
+
+    // Pixel (327, 1200) of the 655x1456 shot is 539,1978 on the screen: one of the keyboard's keys.
+    @Test fun aTapOnTheKeyboardIsDecidedAsTypingIntoTheAppThatHasTheFocus() {
+        val now = FakeClock().now
+        val off = Fixture(Terms(commands = Grant(Scope.OFF), input = standing(now), screen = standing(now)))
+        off.screen.wins = keyboardOver("com.termux")
+        off.run(batch(tap(327, 1200), tap(300, 1250), tap(600, 1400)))
+        assertEquals("with Run commands Off, no key that types into Termux is tapped", mapOf("status" to "refused", "reason" to "terminal", "text" to "Termux"), off.steps().single())
+        assertTrue(off.screen.hands.calls.isEmpty())
+        val bank = Fixture(Terms(input = standing(now), screen = standing(now)), Settings(blanked = listOf("org.example.bank")))
+        bank.screen.wins = keyboardOver("org.example.bank")
+        bank.run(batch(tap(327, 1200)))
+        assertEquals("no key that types into a blanked app", mapOf("status" to "refused", "reason" to "blanked", "text" to "Bank"), bank.steps().single())
+        assertTrue(bank.screen.hands.calls.isEmpty())
+        val self = Fixture(Terms(input = standing(now), screen = standing(now)))
+        self.screen.wins = keyboardOver(own)
+        self.run(batch(tap(327, 1200)))
+        assertEquals("no key that types into the app itself (its Pair fields)", mapOf("status" to "refused", "reason" to "own"), self.steps().single())
+        assertTrue(self.screen.hands.calls.isEmpty())
+        val notes = Fixture(Terms(input = standing(now), screen = standing(now)))
+        notes.screen.wins = keyboardOver("org.example.notes")
+        notes.run(batch(tap(327, 1200)))
+        assertEquals("typing into Notes by its keys is tapping and typing in Notes", "done", notes.server.last()["status"])
+        assertEquals(listOf("gesture 539,1978@0+50"), notes.screen.hands.calls)
+    }
+
+    @Test fun theQuestionOfATapOnTheKeyboardSaysItTypesAndIntoWhichApp() {
+        val f = Fixture(Terms(commands = Grant(Scope.ASK), input = Grant(Scope.ASK), screen = Grant(Scope.ASK)))
+        f.screen.wins = keyboardOver("com.termux")
+        f.run(batch(tap(327, 1200)))
+        assertEquals("1. Tap at 327, 1200 on the keyboard, typing into Termux ⟵ typing into a terminal runs commands", f.asker.asked.single().box!!.text)
+        assertTrue(f.lines().single(), f.lines().single().contains("Tap at 327, 1200 on the keyboard, typing into Termux   Asked: allowed once"))
+    }
+
+    @Test fun whileABlankedAppOrTheAppItselfHasTheFocusTheKeyboardIsBlackToo() {
+        val now = FakeClock().now
+        val f = Fixture(Terms(screen = standing(now)), Settings(blanked = listOf("org.example.bank")))
+        f.screen.wins = keyboardOver("org.example.bank")
+        f.run(job(act = mapOf("do" to "screenshot")))
+        assertEquals("its suggestions show what is typed into the bank", PixelRaster.BLACK, f.screen.lastRaster!!.at(500, 2000))
+        val g = Fixture(Terms(screen = standing(now)))
+        g.screen.wins = keyboardOver("org.example.notes")
+        g.run(job(act = mapOf("do" to "screenshot")))
+        assertEquals(PixelRaster.WHITE, g.screen.lastRaster!!.at(500, 2000))
+        // screen_text leaves the keyboard's words out the same way.
+        val t = Fixture(Terms(screen = standing(now)), Settings(blanked = listOf("org.example.bank")))
+        t.screen.wins = keyboardOver("org.example.bank")
+        t.screen.nodes = listOf(
+            WindowNodes("org.example.bank", 1, Node("android.widget.EditText", "Transfer to", null, Rect(0, 100, 1080, 200), "org.example.bank"), focused = true),
+            WindowNodes("com.example.keyboard", 5, Node("android.widget.TextView", "4,210.55", null, Rect(0, 1500, 1080, 1600), "com.example.keyboard"), ime = true),
+        )
+        t.run(batch(mapOf("do" to "screen_text")))
+        val text = (t.steps().single() as Map<*, *>)["text"] as String
+        assertFalse(text, text.contains("4,210.55") || text.contains("Transfer"))
+    }
+
+    @Test fun aScrollIsDecidedWhereItsFingerLandsAsWellAsAtItsPoint() {
+        val now = FakeClock().now
+        val f = Fixture(Terms(input = standing(now), screen = standing(now)), Settings(blanked = listOf("org.example.bank")))
+        // Split screen: Notes above, the blanked bank below.
+        f.screen.wins = listOf(Window("org.example.notes", Rect(0, 0, 1080, 1200), 1, focused = true, id = 7), Window("org.example.bank", Rect(0, 1200, 1080, 2400), 1, id = 8))
+        // Pixel (327, 600) is 539,989 in Notes; scrolling down, the finger lands 480 px lower, in the bank.
+        f.run(batch(mapOf("do" to "scroll", "coordinate" to listOf(327L, 600L), "scroll_direction" to "down", "scroll_amount" to 1L)))
+        assertEquals("the refusal names the blanked app", mapOf("status" to "refused", "reason" to "blanked", "text" to "Bank"), f.steps().single())
+        assertTrue(f.screen.hands.calls.isEmpty())
+    }
+
+    @Test fun theFramesStripsAreBlackInThePictureAndNoTouchLandsOnThem() {
+        val now = FakeClock().now
+        val f = Fixture(Terms(input = standing(now), screen = standing(now)))
+        // Should Android list the frame's four strips as windows of the app, a scroll near an edge still lands in the app.
+        f.screen.wins = listOf(Window("org.example.notes", Rect(0, 0, 1080, 2400), 1, focused = true, id = 7),
+            Window(own, Rect(0, 0, 1080, 4), 20, id = 90), Window(own, Rect(0, 2396, 1080, 2400), 20, id = 91),
+            Window(own, Rect(0, 0, 4, 2400), 20, id = 92), Window(own, Rect(1076, 0, 1080, 2400), 20, id = 93))
+        // Pixel (327, 1300) is 539,2143; a scroll down starts 480 px lower, past the bottom edge, and is kept 5 px inside it.
+        f.run(batch(mapOf("do" to "scroll", "coordinate" to listOf(327L, 1300L), "scroll_direction" to "down", "scroll_amount" to 1L), tap(0, 0)))
+        assertEquals(listOf("done", "done"), f.steps().map { (it as Map<*, *>)["status"] })
+        assertEquals(listOf("gesture 539,2394-539,1663@0+300~150", "gesture 5,5@0+50"), f.screen.hands.calls)
+        // The strips are black where they are drawn, whether Android lists them or not (it leaves out windows that take no touch).
+        val g = Fixture(Terms(screen = standing(now)))
+        g.run(job(act = mapOf("do" to "screenshot")))
+        val r = g.screen.lastRaster!!
+        for ((x, y) in listOf(500 to 0, 500 to 3, 500 to 2396, 500 to 2399, 0 to 1200, 3 to 1200, 1076 to 1200, 1079 to 1200)) assertEquals("$x,$y", PixelRaster.BLACK, r.at(x, y))
+        for ((x, y) in listOf(500 to 4, 500 to 2395, 4 to 1200, 1075 to 1200)) assertEquals("$x,$y", PixelRaster.WHITE, r.at(x, y))
+    }
+
+    @Test fun aLongPressLastsPastThePhonesOwnTouchAndHoldDelay() {
+        val now = FakeClock().now
+        val f = Fixture(Terms(input = standing(now)))
+        f.screen.longPress = 1500 // Settings › Accessibility › Touch & hold delay: Long
+        f.run(batch(mapOf("do" to "right_click", "coordinate" to listOf(328L, 728L))))
+        assertEquals(listOf("gesture ${at(328, 728)}@0+1800"), f.screen.hands.calls)
     }
 }

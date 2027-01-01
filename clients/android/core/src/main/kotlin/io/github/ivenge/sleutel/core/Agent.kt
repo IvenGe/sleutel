@@ -32,6 +32,8 @@ interface Phone {
     fun locked(): Boolean
     /** Whether the Sleutel client accessibility service is on. */
     fun accessibility(): Boolean
+    /** Whether Android shows this app's notifications: the permission, and the channels of the connection and of what Sleutel did. */
+    fun notifies(): Boolean
 }
 
 class Agent(
@@ -232,6 +234,8 @@ class Agent(
     private fun stopEverything() {
         val all = synchronized(lock) {
             queue.forEach { stopped += it.id }
+            // Also the job at hand, between its question and its start: its Stop is registered only once it starts.
+            current?.let { stopped += it.id }
             stops.values.toList()
         }
         all.forEach { it.stop() }
@@ -344,7 +348,11 @@ class Agent(
         run(j, via, asked, s)
     }
 
-    /** decide() for a command now. planted: the program a standing grant with prefixes would allow but for Termux's files, for the question to say why it asks. */
+    /**
+     * decide() for a command now. planted: the program a standing grant with prefixes would allow but for Termux's files,
+     * for the question to say why it asks. A standing grant's only sign on a phone is the notice that the command ran
+     * (§1.8): while Android shows none of this app's notifications, it asks instead, so nothing runs unseen.
+     */
     private fun decide(j: ServerJob): Pair<Decision, String?> {
         val t = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
         val now = clock()
@@ -357,6 +365,7 @@ class Agent(
             val was = Decide.decide(t, list, job.copy(changeable = false), Step(), now)
             if (was.result == "allow" && was.via == "standing") planted = words!![0]
         }
+        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Decision.ASK to null
         return d to planted
     }
 
@@ -423,11 +432,13 @@ class Agent(
     private fun run(j: ServerJob, via: String, asked: Boolean, s: Settings) {
         postState(j.id, "running")
         val stop = stopFor(j.id)
-        if (stop.stopped) { // the page stopped it between its question and its start: nothing runs
+        if (stop.stopped) { // stopped between its question and its start (the page's Stop, Stop on the phone): nothing runs
             post(mapOf("job" to j.id, "status" to "stopped"))
             note(entry(j, Kind.COMMANDS).copy(decision = "Stopped in Sleutel"))
             return
         }
+        // Paused, turned off or unpaired while the server heard "running": decided once more, now that a Stop reaches it.
+        decide(j).first.takeIf { it.result == "refuse" }?.let { return refuse(j, it.reason!!, Kind.COMMANDS) }
         store.mark(j.id)
         val r = try { runner.run(j.id, j.command, Termux.limitMs(j.timeout), s.hideSecrets, stop) } finally {
             store.unmark()
