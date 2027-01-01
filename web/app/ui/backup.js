@@ -7,6 +7,7 @@ import { saveChats, saveProjects } from '../core/save.js';
 import { LS_CHATS } from '../core/storage.js';
 import { SYNC } from '../core/sync.js';
 import { LS_VAULT } from '../core/vault.js';
+import { sealedSecrets } from '../core/sync-rules.js';
 import { storedBlocks, withoutUploads } from '../core/stored-rules.js';
 import { copyRefs, keepAll, withFilesBack } from '../core/stored.js';
 import { chatForFile, readChatsFile } from '../core/chat-file.js';
@@ -154,7 +155,9 @@ function roomHere() {
   let rest = 0;
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== LS_CHATS && k !== LS_VAULT) rest += k.length + (localStorage.getItem(k) || '').length; } } catch { /* counted as none */ }
   const chats = JSON.stringify(app.chats.filter(c => !c.private));
-  const kept = S.lock ? sizeHere(chats) + sizeHere(JSON.stringify(app.projects || [])) : chats.length;
+  // Sealed, the vault holds the secrets of the settings too (core/vault.js contents: keys, saved passwords, memory, the
+  // names the mask found): they take of the same room.
+  const kept = S.lock ? sizeHere(chats) + sizeHere(JSON.stringify(app.projects || [])) + sizeHere(JSON.stringify(sealedSecrets(S))) : chats.length;
   return LOCAL_MAX - KEEP_FREE - rest - kept;
 }
 // Of what an import would do, what fits in room: the newest conversations first (by the time of the file), each one

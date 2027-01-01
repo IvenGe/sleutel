@@ -24,7 +24,9 @@
 // said by nothing but the status line; with encryption on all 30 large conversations came in and the vault could not be
 // written; and numbers had no thousands separator ('Found 1200 ChatGPT conversations'). The second round: an export in
 // Cyrillic, Chinese, Greek and Arabic with encryption on was measured as text in Latin script, so more came in than the
-// vault could hold, and Sleutel could not lock (the last test).
+// vault could hold, and Sleutel could not lock (test 12). At the merge: the saved passwords the vault holds were not
+// counted, so after an import beside a long list of them the vault could not be written and Sleutel could not lock (the
+// last test).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -499,6 +501,57 @@ test('with encryption on, an import in Cyrillic, Chinese, Greek and Arabic bring
     await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
     assert.deepEqual(await chatsOf('chatgpt-12121212-'), newest, 'the chats that came in were in the vault');
     assert.equal(await ui.sl(i => window.__sl.chats.find(c => c.id === i).messages[0].content[0].text.slice(0, 20), id(29)), 'Вопрос 29: яблоко до', 'their text came back whole');
+  } finally { await unfill(); }
+  await closeSettings();
+});
+
+// With encryption on, the vault holds the secrets of the settings too (core/vault.js contents: keys, saved passwords,
+// memory, the names the mask found). A long list of saved passwords, moved over from a password manager, takes of the
+// same room as the chats: an import that counted only the chats brought in as many as with no passwords, the vault
+// could then not be written, and Lock now refused to lock. The room left for the import is what the storage has free,
+// less what the page keeps free for what grows (KEEP_FREE, 256 KB).
+test('with encryption on, the room of an import leaves out what the saved passwords take of the vault, and Sleutel still locks', async () => {
+  const id = k => `chatgpt-a7a7a7a7-0000-4000-8000-${String(k).padStart(12, '0')}`;
+  const file = fileOf([...Array(30).keys()].map(k => gptConv(id(k).slice(8), 'Notes ' + k,
+    [['user', text(`Notes ${k}: ` + words(25000))], ['assistant', text(`Kept ${k}: ` + words(25000))]], 1768800000 + k)));
+  const vaultSize = () => ui.sl(() => { const k = Object.keys(localStorage).find(x => /\.vault\.v1$/.test(x)); return k ? localStorage.getItem(k).length : 0; });
+  await ui.sl(() => {
+    if (!window.__toastsWatched) { const t = document.getElementById('toast'); new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, subtree: true, characterData: true }); window.__toastsWatched = true; }
+    window.__toasts = [];
+  });
+  // 2,500 made-up saved passwords, about half a million characters sealed: more than the 256 KB kept free.
+  const kept = await ui.sl(async n => {
+    const P = await import('/app/core/passwords.js');
+    const list = [...Array(n).keys()].map(k => ({ kind: 'login', name: 'Made-up site ' + k, username: `person${k}@example.test`, password: 'not-a-real-one-' + k + '-' + 'x'.repeat(20),
+      url: `https://site${k}.example.test/login`, notes: 'A note of this made-up item, ' + 'kept for the test. '.repeat(6) }));
+    const got = P.putItems(list); return got ? got.length : -1;
+  }, 2500);
+  assert.ok(kept >= 2500, `the saved passwords were kept (${kept})`);
+  await until('the vault holds the saved passwords', async () => (await vaultSize()) > 400000);
+  await fill(1400000);
+  try {
+    const before = await vaultSize();
+    await pick('conversations.json', 'application/json', file);
+    const [, said, button] = await question();
+    const m = /^Found 30 ChatGPT conversations\. Only (\d+) of the 30 to bring in fit in this browser's storage/.exec(said);
+    assert.ok(m, said);
+    const fits = Number(m[1]);
+    const sealedOne = Math.ceil(Buffer.byteLength(`Notes 0: ${words(25000)}Kept 0: ${words(25000)}`) / 3) * 4;
+    assert.ok(fits > 1 && fits * sealedOne <= 1400000 - 256 * 1024, `${fits} conversations of ${sealedOne} characters sealed each fit in the 1,400,000 free less the 256 KB kept free; the passwords took the rest`);
+    assert.equal(button, `Import ${fits} chats`);
+    await page.click('#cfYes');
+    assert.equal(await toast(), `${fits} chats imported from ChatGPT.`);
+    await closeSettings();
+    await until('the vault written or refused', async () => (await vaultSize()) !== before || ui.sl(() => window.__sl.sync.storeBehind()));
+    await sleep(500);
+    assert.equal(await ui.sl(() => window.__sl.sync.storeBehind()), false, 'the vault was written');
+    assert.deepEqual(await ui.sl(() => window.__toasts.filter(t => /storage is full/i.test(t))), []);
+    await ui.sl(() => window.__sl.openSettingsTab('security'));
+    await page.locator('#lockRow button', { hasText: 'Lock now' }).click();
+    await page.waitForSelector('#unlock[open]', { timeout: 20000 });
+    await page.fill('#ulPass', PASS); await page.click('#ulGo');
+    await page.waitForFunction(() => !document.getElementById('unlock').open, null, { timeout: 20000 });
+    assert.equal((await chatsOf('chatgpt-a7a7a7a7-')).length, fits, 'the chats that came in were in the vault');
   } finally { await unfill(); }
   await closeSettings();
 });
