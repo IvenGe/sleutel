@@ -1,7 +1,7 @@
 // The app and the one core it holds for its screens, its connection, its receivers and its accessibility service: the
 // terms store in the app's private storage under the Keystore's MAC, the log, the question and confirmation boxes,
-// Termux, the service's screen while it is on, and the agent that decides every job by the terms on this phone (DESIGN
-// device-control §2.8, §6.5).
+// Termux, the service's screen while it is on, the agent that decides every job by the terms on this phone (DESIGN
+// device-control §2.8, §6.5), and the update notice with what it keeps in the app's preferences (§6.6, P12).
 package io.github.ivenge.sleutel
 
 import android.app.Application
@@ -9,11 +9,15 @@ import android.content.Context
 import android.content.Intent
 import io.github.ivenge.sleutel.core.Agent
 import io.github.ivenge.sleutel.core.Answer
+import io.github.ivenge.sleutel.core.JavaHttp
 import io.github.ivenge.sleutel.core.Logbook
 import io.github.ivenge.sleutel.core.PhoneScreen
 import io.github.ivenge.sleutel.core.QuestionBox
 import io.github.ivenge.sleutel.core.TermsStore
 import io.github.ivenge.sleutel.core.TermuxRunner
+import io.github.ivenge.sleutel.core.UpdateCheck
+import io.github.ivenge.sleutel.core.UpdateKept
+import io.github.ivenge.sleutel.core.Updates
 import java.io.File
 
 class SleutelApp : Application() {
@@ -80,10 +84,42 @@ class Core(val app: Context) {
 
     fun paired() = agent.state().pairing != null && DeviceKeys.load() != null
 
+    /**
+     * The update notice (P12): once a day the paired server's word and GitHub's list, each a plain GET that carries
+     * nothing of the phone's. The app never downloads or installs an APK; the notice opens the release page.
+     */
+    val updates = Updates(PrefsKept(app), version(), System::currentTimeMillis) { dismissed ->
+        UpdateCheck(JavaHttp(20_000, 30_000), version()).newest(agent.state().pairing?.origin, dismissed)
+    }
+
+    /** Whether the Terms screen is in front, and what it does when a check finds a notice (it draws itself anew). */
+    @Volatile var termsShown = false
+    @Volatile var onUpdate: () -> Unit = {}
+
+    /** The daily check: a notice it finds goes to the Terms screen when that is in front, else to a quiet notification. */
+    fun checkUpdate() {
+        val v = updates.daily() ?: return
+        if (termsShown) onUpdate() else Notices.update(app, v)
+    }
+
     /** Starts the connection: a foreground service of type specialUse while the phone is paired. */
     fun connect() {
         if (paired()) app.startForegroundService(Intent(app, ConnectionService::class.java))
     }
 
     fun disconnect() { app.stopService(Intent(app, ConnectionService::class.java)) }
+}
+
+/** What the update notice keeps between the app's starts, in its own preferences: the last check, Not now, the last notice. */
+class PrefsKept(c: Context) : UpdateKept {
+    private val p = c.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    override var last: Long?
+        get() = if (p.contains("last")) p.getLong("last", 0) else null
+        set(v) { val e = p.edit(); if (v == null) e.remove("last") else e.putLong("last", v); e.apply() }
+    override var dismissed: String?
+        get() = p.getString("dismissed", null)
+        set(v) { p.edit().putString("dismissed", v).apply() }
+    override var notice: String?
+        get() = p.getString("notice", null)
+        set(v) { p.edit().putString("notice", v).apply() }
 }

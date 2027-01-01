@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: clients/desktop/go.mod
+          go-version-file: clients/desktop/.go-version
           cache-dependency-path: clients/desktop/go.sum
       - name: Vet
         run: go vet ./... ; if ($LASTEXITCODE) { exit 1 } ; go vet -tags wintest ./... ; if ($LASTEXITCODE) { exit 1 }

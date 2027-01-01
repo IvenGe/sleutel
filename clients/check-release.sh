@@ -1,6 +1,7 @@
 #!/bin/sh
 # Says whether a client binary may be released: it must not hold the test hook (the build tag sleutel_testhooks), whose
-# marker symbol is sleutel/client/internal/testhook.Marker, read with go tool nm. A binary whose symbols cannot be read
+# marker symbol is sleutel/client/internal/testhook.Marker, read with go tool nm, nor the one place where Update can
+# take a test's release key and release server instead of the compiled-in key, sleutel/client/internal/update.TestReleaseHook. A binary whose symbols cannot be read
 # is refused too, so a release keeps its symbols (build.sh links without -s), and so is a Windows program without its
 # manifest. The Mac client's universal program (a fat Mach-O, which go tool nm does not read) is split into its slices
 # with the repository's own tools/lipo, and each is checked; it must hold both, arm64 and x86_64. The Android APK is
@@ -8,6 +9,7 @@
 # (below). build.sh runs this on every binary.
 #
 #   clients/check-release.sh <binary>
+#   SLEUTEL_APK_UNSIGNED=1 clients/check-release.sh <APK>   an APK left for the owner to sign: all but its signature
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 GO=${GO:-go}
@@ -25,7 +27,11 @@ case "$bin" in
       echo "$bin: no apksigner (ANDROID_HOME), so its signature cannot be checked" >&2
       exit 1
     fi
-    if ! out=$("$BT/apksigner" verify --verbose "$bin" 2>&1) || ! printf '%s\n' "$out" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
+    # An APK the release workflow left for the owner to sign (SLEUTEL_APK_UNSIGNED=1) is checked for all of the rest;
+    # it is no release until the owner's signature is on it, and then this check runs on it again without the setting.
+    if [ "${SLEUTEL_APK_UNSIGNED:-}" = 1 ]; then
+      echo "$bin is not signed yet: its signature is the owner's to add, and this check runs again on the signed APK" >&2
+    elif ! out=$("$BT/apksigner" verify --verbose "$bin" 2>&1) || ! printf '%s\n' "$out" | grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true'; then
       echo "$bin: its signature does not verify (apksigner verify): $out" >&2
       exit 1
     fi
@@ -70,7 +76,7 @@ com.termux.permission.RUN_COMMAND'
       echo "$bin: its accessibility service $open is not bound by Android alone (BIND_ACCESSIBILITY_SERVICE)" >&2
       exit 1
     fi
-    for f in risk.json runs-anything.json redact.json terminals.json; do
+    for f in risk.json runs-anything.json redact.json terminals.json files-deny.json; do
       if ! unzip -p "$bin" "$f" | cmp -s - "$HERE/protocol/$f"; then
         echo "$bin: its $f is not clients/protocol/$f" >&2
         exit 1
@@ -80,11 +86,16 @@ com.termux.permission.RUN_COMMAND'
     ;;
 esac
 # hooked says whether one program (not a universal one) holds the test hook; 2 when its symbols cannot be read.
+# released says whether its Update can only check with the compiled-in release key: 1 when it holds the mark of the
+# test's release key (update.TestReleaseHook).
 hooked() {
   if ! syms=$("$GO" tool nm "$1" 2>/dev/null); then
     return 2
   fi
   printf '%s\n' "$syms" | grep -q 'sleutel/client/internal/testhook\.Marker'
+}
+released() {
+  ! "$GO" tool nm "$1" 2>/dev/null | grep -q 'sleutel/client/internal/update\.TestReleaseHook'
 }
 # A universal Mach-O starts with FAT_MAGIC, 0xcafebabe, big-endian.
 if [ "$(head -c 4 "$bin" | od -An -tx1 | tr -d ' \n')" = cafebabe ]; then
@@ -108,6 +119,10 @@ if [ "$(head -c 4 "$bin" | od -An -tx1 | tr -d ' \n')" = cafebabe ]; then
       echo "$bin: the symbols of its $(basename "$slice") slice cannot be read, so it cannot be checked for the test hook; a release keeps them" >&2
       exit 1
     fi
+    if ! released "$slice"; then
+      echo "$bin lets Update take a test's release key in its $(basename "$slice") slice (sleutel/client/internal/update.TestReleaseHook); a release never does" >&2
+      exit 1
+    fi
   done
   exit 0
 fi
@@ -116,6 +131,10 @@ if hooked "$bin"; then
   exit 1
 elif [ $? -eq 2 ]; then
   echo "$bin: its symbols cannot be read, so it cannot be checked for the test hook; a release keeps them" >&2
+  exit 1
+fi
+if ! released "$bin"; then
+  echo "$bin lets Update take a test's release key (sleutel/client/internal/update.TestReleaseHook); a release never does" >&2
   exit 1
 fi
 # A Windows release carries its manifest (build.sh, tools/winres): without it Windows' guess at installers may ask for

@@ -477,3 +477,51 @@ func TestEachRemoveButtonOfFilesNamesItsFolder(t *testing.T) {
 		t.Error("the Remove button of a folder does not name the folder")
 	}
 }
+
+// The update notice on the Terms page (P12): the notice's text with Update (where the client offers it), a link to
+// the release page and Not now; Update and Not now go to the client, which asks its own window before it installs.
+func TestTheTermsPageShowsTheUpdateNoticeWithUpdateOpenAndNotNow(t *testing.T) {
+	p := newPage(t, nil)
+	var updated, dismissed int
+	notice := &UpdateView{Version: "0.5.0", Text: "Sleutel client 0.5.0 is available.", Link: "https://github.com/ivenge/sleutel/releases/tag/client-v0.5.0", Update: true}
+	p.s.Do.Update = func() *UpdateView { return notice }
+	p.s.Do.DoUpdate = func(context.Context) (string, error) {
+		updated++
+		return "Asking you in the client's own window first.", nil
+	}
+	p.s.Do.NotNow = func() { dismissed++; notice = nil }
+	cookie := p.signIn(t)
+	var v View
+	json.Unmarshal(p.do("GET", "/api/view", "", map[string]string{"Cookie": cookie}).Body.Bytes(), &v)
+	if v.Update == nil || v.Update.Text != "Sleutel client 0.5.0 is available." || !v.Update.Update || v.Update.Link != "https://github.com/ivenge/sleutel/releases/tag/client-v0.5.0" {
+		t.Fatalf("the view holds the notice: %+v", v.Update)
+	}
+	if code, out := post(t, p, cookie, "/api/update", map[string]any{}); code != 200 || out["text"] != "Asking you in the client's own window first." || updated != 1 {
+		t.Fatalf("%d %v %d", code, out, updated)
+	}
+	if w := p.do("POST", "/api/update", `{}`, map[string]string{"Content-Type": "application/json"}); w.Code == 200 || updated != 1 {
+		t.Fatalf("without the cookie nothing is updated: %d %d", w.Code, updated)
+	}
+	if code, out := post(t, p, cookie, "/api/update/not-now", map[string]any{}); code != 200 || dismissed != 1 {
+		t.Fatalf("%d %v %d", code, out, dismissed)
+	}
+	var after View
+	json.Unmarshal(p.do("GET", "/api/view", "", map[string]string{"Cookie": cookie}).Body.Bytes(), &after)
+	if after.Update != nil {
+		t.Errorf("after Not now the page shows no notice: %+v", after.Update)
+	}
+	// A client that offers no update at all: no notice, and the route refuses.
+	q := newPage(t, nil)
+	c2 := q.signIn(t)
+	if code, _ := post(t, q, c2, "/api/update", map[string]any{}); code != 400 {
+		t.Fatalf("%d", code)
+	}
+	for _, want := range []string{"'/api/update'", "'/api/update/not-now'", "'Open the release page'", "'Not now'", "'Update'", "u.why", "u.line", "https://github.com/"} {
+		if !strings.Contains(pageJS, want) {
+			t.Errorf("the page's script lacks %s", want)
+		}
+	}
+	if !strings.Contains(pageHTML, `id="update"`) {
+		t.Error("the page has no place for the notice")
+	}
+}

@@ -20,6 +20,11 @@ const pageHTML = `<!DOCTYPE html>
 <p class="warn">A command that Sleutel runs can do anything you can, also change these terms and leave programs running after it ends. Allow commands only where you would let someone type at this computer.</p>
 <p id="status" class="status"></p>
 <p id="message" class="message" role="status" aria-live="polite"></p>
+<section id="update" class="notice" hidden>
+<p><b id="update-text"></b></p>
+<p><button id="update-now" hidden>Update</button> <a id="update-open" target="_blank" rel="noopener noreferrer">Open the release page</a> <button id="update-not-now">Not now</button></p>
+<p id="update-line" class="sub"></p>
+</section>
 <section id="pairing" hidden>
 <h2>Pair this computer with your Sleutel</h2>
 <label>Address of your Sleutel <input id="pair-address" placeholder="https://sleutel.example.org" autocomplete="off"></label>
@@ -75,6 +80,7 @@ h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 28px; }
 .status { font-weight: 600; }
 .message:empty { display: none; }
 .message { background: #e8f0fe; padding: 8px 12px; border-radius: 6px; }
+.notice { background: #e6f4ea; padding: 4px 12px; border-radius: 6px; }
 .kind { border-top: 1px solid #ddd; padding: 12px 0; }
 .kind h3 { font-size: 15px; margin: 0 0 6px; display: flex; justify-content: space-between; gap: 12px; }
 label { display: block; margin: 6px 0; }
@@ -156,8 +162,22 @@ function kindBox(k, g) {
   }
   return box;
 }
+// The notice of a newer client: Update where the client offers it, the release page (on GitHub only) and Not now; the
+// line says why there is no Update, or what an update under way does now.
+function drawUpdate(u) {
+  $('update').hidden = !u;
+  if (!u) return;
+  $('update-text').textContent = u.text;
+  $('update-now').hidden = !u.update;
+  $('update-now').textContent = 'Update';
+  const open = $('update-open'); open.textContent = 'Open the release page';
+  if (typeof u.link === 'string' && u.link.startsWith('https://github.com/')) open.href = u.link; else open.removeAttribute('href');
+  $('update-not-now').textContent = 'Not now';
+  $('update-line').textContent = u.line || u.why || '';
+}
 function draw(v) {
   view = v;
+  drawUpdate(v.update);
   $('status').textContent = v.status;
   $('pairing').hidden = !!v.paired;
   $('pairing-line').textContent = v.pairing || '';
@@ -206,6 +226,7 @@ async function load(live) {
   // Every few seconds only what the client says is drawn again, not the choices the person may be making.
   if (!live || !view || !!v.paired !== !!view.paired) { draw(v); return; }
   view.status = v.status;
+  drawUpdate(v.update);
   $('status').textContent = v.status; $('pairing-line').textContent = v.pairing || '';
   $('left-line').hidden = !v.left; $('left-text').textContent = v.left === 1 ? '1 program from Sleutel commands is still running.' : v.left + ' programs from Sleutel commands are still running.';
   const log = $('log'); log.textContent = '';
@@ -221,6 +242,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $('clear').addEventListener('click', () => call('/api/log/clear'));
   $('add-folder').addEventListener('click', () => addFolder(false));
   $('folder-confirm').addEventListener('click', () => addFolder(true));
+  $('update-now').addEventListener('click', () => call('/api/update'));
+  $('update-not-now').addEventListener('click', () => call('/api/update/not-now'));
   $('pair').addEventListener('click', () => call('/api/pair', { address: $('pair-address').value, code: $('pair-code').value, name: $('pair-name').value }));
   load(false);
   setInterval(() => load(true), 5000);

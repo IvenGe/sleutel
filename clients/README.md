@@ -15,7 +15,7 @@ This folder holds:
 | `android/` | the Android app "Sleutel client", in Kotlin: `./gradlew test lint assembleRelease` there (see Android below) |
 | `sign/` | `sleutel-sign`, which signs the manifest of a release with the release key |
 | `build.sh` | every build of the desktop client, the same bytes each time |
-| `ci/` | the GitHub workflows of the Windows and macOS tests, kept here until the owner copies them into `.github/workflows/` |
+| `ci/` | the GitHub workflows of the Windows and macOS tests and of a release (`client-release.yml`), kept here until the owner copies them into `.github/workflows/` |
 | `check-release.sh` | refuses a binary that holds the test hook, and an APK that is not signed or not the release's; `build.sh` runs it on every binary |
 
 The design, with every text the client shows, is DESIGN device-control. Linux is the first system; this version runs
@@ -843,6 +843,16 @@ What the app does now (`android/app`, package `io.github.ivenge.sleutel`):
   a write whole under a new name before it takes the file's name, never writes a name that starts with a dot or an app
   package (`.apk` and the rest of `files-deny.json`'s phone rule), and leaves out of a listing a document only its own
   app can open. A folder whose access Android took back says so on the Terms screen, and a job there is refused.
+- **The update notice** (P12): while the connection runs, ten minutes after it starts and then each hour whether a day
+  has gone by, the app asks its server (`GET /api/client/version`) and GitHub's list of releases, as the desktop clients
+  do and by the same rules (`protocol/vectors/update.json`, which the Go and the Kotlin tests both read). A newer version
+  shows `Sleutel client 0.5.0 is available.` at the top of the Terms screen with **Open the release page** (GitHub's page
+  of that release, in the browser) and **Not now** (that version only, also after the app starts again). While the
+  Terms screen is not open it comes as a quiet notification of its own channel **Updates**, which opens the Terms screen.
+  The app installs nothing itself and asks for no permission to install apps: you download `sleutel-client-android.apk`
+  from the release page and install it, and Android installs it over the app only when the same key signed both. The
+  check sends nothing of the phone's. The app also holds the release key's public half, read when it is built from
+  `desktop/internal/proto/releasekey.go`, so every client has the same string; it checks nothing with it itself.
 - **What Sleutel did**: the log on this phone only, newest first, with **Leave typed text out of this log** and **Clear
   the log** (asked first). **Unpair this phone…** (asked first) tells the server, deletes the Keystore key, and says to
   unpair it in Sleutel too when the server could not be reached.
@@ -1024,6 +1034,10 @@ The checklist of the design's step P10, word for word; none of it can run here (
 
 What else only a phone shows, for the same run:
 
+- the update notice (P12): the **Updates** notification on a real phone (quiet, shown on the lock screen, opening the
+  Terms screen), Open the release page opening the browser at the release, Not now still hiding it after the app
+  starts again, the release's APK installing over the app with the pairing and the terms kept, and Android refusing an
+  APK signed with another key;
 - the names of Termux's extras and result keys as Termux reads them (`Termux.kt`); that the folder `~/.sleutel`, which
   the app makes before the first command of each start, is there; that Termux keeps the end of an output past 100 KB;
 - that Android lets the connection start Termux's service from the background, and what the app says when it does not
@@ -1233,12 +1247,24 @@ does, after the client's own window asked.
 `sleutel-client-windows-amd64.zip`, `sleutel-client-windows-arm64.zip`, `sleutel-client-macos.zip` and `sleutel-sign`
 in `clients/dist`, the same
 bytes every time from the same commit, whatever the umask of who builds (no cgo, `-trimpath`, `-buildvcs=false`, fixed
-`-ldflags`, archives with the commit's time and the modes `0755`). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else. For Windows it writes the program's
+`-ldflags`, archives with the commit's time and the modes `0755`). It needs Go 1.24, `tar`, `gzip` and `zip`, and nothing else;
+a release (`SLEUTEL_VERSION` set) needs the very Go of `desktop/.go-version` and the rcodesign `RCODESIGN_VERSION`
+names, and stops before it builds anything without them, saying which it needs. For Windows it writes the program's
 resources (manifest, version information, icon) with the repository's own `tools/winres` into a copy of the source,
 and links a program of the Windows desktop (`-H windowsgui`). It stops when a release binary holds the test hook:
 `clients/check-release.sh` reads the binary's symbols with `go tool nm` and refuses one that has
-`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, and a Windows program without its
-manifest.
+`sleutel/client/internal/testhook.Marker`, or whose symbols cannot be read, one whose Update could take a test's release
+key and release server (`sleutel/client/internal/update.TestReleaseHook`, in a build with the test hook only), and a
+Windows program without its manifest.
+
+For a release, `SLEUTEL_VERSION=0.5.0` builds at that version (the tag's; anything but x.y.z stops the build before it
+starts; with the APK, so does a minor or a patch above 99, which Android's versionCode could not order, and the Gradle
+build refuses it too), and `SLEUTEL_MANIFEST=1` writes `manifest.json` with `sleutel-sign manifest`: the version,
+the day of the commit and the sha256 of every file, the same bytes from two builds of one tag. It never writes
+`manifest.json.sig`. `SLEUTEL_APK_UNSIGNED=1` leaves the APK unsigned as `sleutel-client-android-unsigned.apk`, for the
+owner to sign, and `check-release.sh` then checks all of it but the signature (it checks the signed APK again later).
+Both the build and `check-release.sh` compare every shared list a client is built with (`risk.json`,
+`runs-anything.json`, `redact.json`, `terminals.json`, `files-deny.json`) with `protocol/`.
 
 For macOS it builds the client for arm64 and amd64, joins them into one universal program with the repository's own
 `tools/lipo` (`go tool nm` does not read a universal program, so `check-release.sh` splits it with the same tool and
@@ -1284,32 +1310,222 @@ and an X server that goes away. The lock is tested with a pretend
 logind and a pretend screen saver on dbus-daemons of the tests' own (`internal/testbus`), in a plain `go test` too. A
 plain `go test ./...` leaves the tests of the tag `x11test` out.
 
+## Updates
+
+Once a day the client asks your Sleutel server which client version it goes with (`GET /api/client/version`) and
+GitHub's list of the project's releases. A newer version shows `Sleutel client 0.5.0 is available.` in the tray menu
+(the menu bar's on a Mac) and at the top of the Terms page, with **Update**, **Open the release page** and **Not now**.
+Not now hides that version until a newer one comes. The check and Update send nothing of the client's own: no key, no
+terms, no device id.
+
+**Update** is offered only when all of these hold:
+
+- the client was built with the project's release key (a client without one shows the notice without Update);
+- the release on GitHub has this computer's file (`sleutel-client-linux-amd64.tar.gz`, `sleutel-client-windows-amd64.zip`,
+  `sleutel-client-macos.zip`, …) together with `manifest.json` and `manifest.json.sig`;
+- the client can write the folder it is in. A client a package installed (into `/usr/bin`, for example) says `This client
+  was installed by your package manager. Get the new version from the release page.` instead;
+- no one else can change that folder: one another user owns, or one others may write without the sticky bit, says
+  `Other people can change the folder this client is in, so it is not updated here. Get the new version from the release
+  page.` (someone who can change it could put a program of their own in the new version's place just before it starts).
+  Root, and on a Mac the admin group of `/Applications`, are not others; nor is your own group where the system gives
+  each user one, named as they are and with no one else in it (Ubuntu, Debian and Fedora do, and `mkdir` there makes a
+  folder that group may write). A folder of yours that others may write gets Update once you take that away
+  (`chmod go-w` on the folder), if no one else is meant to change it. On Windows the client's own folder under
+  `%LOCALAPPDATA%` is the person's alone; Update does not read a folder's access list there.
+
+A version that only your server names has no files on GitHub's list, so its notice has no Update: a server can at most
+show a notice. When GitHub has a newer release than the client, the notice names that release, whatever the server
+says; the server's word counts only when GitHub's list cannot be read or has nothing newer, so a server cannot hide a
+real release behind a version of its own.
+
+Update asks in the client's own window first (`Update Sleutel client to 0.5.0?`). Then it downloads `manifest.json`,
+`manifest.json.sig` and this computer's file from `https://github.com/ivenge/sleutel/releases/download/client-v0.5.0/`,
+over HTTPS, following redirects only to GitHub's own hosts, and at most 64 KB, 1 KB and 200 MB. Before anything is
+written next to the client it checks, in this order, and says why when one fails:
+
+| Check | When it fails |
+|---|---|
+| the signature of `manifest.json` against the release key built into the client | `This update is not signed by Sleutel's release key, so it was not installed.` |
+| the manifest names the version asked for, and it is newer than this one | `This is not a newer version than the one you have, so it was not installed.` |
+| the manifest is in the very form `sleutel-sign manifest` writes (no key twice, no key of another case, no other white space), and this computer's file is in it by a plain name with the sha256 listed | `This download does not match the signed list of files, so it was not installed.` |
+| on Windows and macOS, when this client is signed by a publisher (Authenticode, a Developer ID), the new one is signed by the same publisher | `This update is not signed by the same publisher as this client, so it was not installed.` |
+| the downloads themselves | `The update could not be downloaded. Try again later.` |
+
+Nothing is installed while the client asks you about a job, or while a job runs: Update says `The update waits until
+Sleutel is done here: it is asking you something or at work on this computer.` and goes on once it is. Then it takes no
+new job, writes the new version beside the old one under a temporary name and puts it in place:
+
+- **Linux**: the new program takes the old one's name in one step (rename), and the client starts again as the new
+  version, in the same terminal or session.
+- **Windows**: a running program cannot be written over, so the client renames itself to `sleutel-client.old.exe`, gives
+  the new one its name, starts it and ends. The new one deletes `sleutel-client.old.exe` when it starts. Something of
+  that name that is in the way (a folder, say) is moved aside first and removed at the next start; where even that
+  cannot be done, Update says `Something named sleutel-client.old.exe in this client's folder is in the way and cannot
+  be moved, so nothing was installed.`
+- **Mac**: the whole of `Sleutel client.app` is swapped for the new one in one step, and the client starts again. macOS
+  then asks once whether Sleutel client may use its Keychain items, and a client that is not signed with a Developer ID
+  needs its Screen Recording and Accessibility permissions again.
+
+Your terms, your pairing and your log stay as they are. What an interrupted update left beside the program is removed at
+the next start. It never installs an older version or the same one again.
+
+### The owner's checklist (P12)
+
+What only the owner can show, on the machines this repository cannot run:
+
+- on a real Windows PC, Update of a client installed in `%LOCALAPPDATA%\Programs\Sleutel client\`: the running program
+  becomes `sleutel-client.old.exe`, the new one starts, its start deletes the old file, and what SmartScreen and Defender
+  say about the new program, signed and unsigned;
+- on a real Windows PC with a client signed by the owner's certificate: an update signed by another certificate, or not
+  signed, is refused with `This update is not signed by the same publisher as this client, so it was not installed.`;
+- on a real Mac, Update of `Sleutel client.app` in `/Applications` as an administrator: the bundle is swapped whole,
+  `codesign --verify --deep --strict` still passes for it, the client starts again from the menu bar, and macOS asks about
+  the Keychain items once; as a standard user, who cannot write `/Applications`, the notice says the package-manager text;
+- on a real Mac with a Developer ID build: an update of another Team ID is refused with the publisher text;
+- on Linux, a client a `.deb` put in `/usr/bin` shows `This client was installed by your package manager. Get the new
+  version from the release page.` and no Update.
+- the release workflow's first run on a real tag `client-v…` (only GitHub runs it): `cargo install` of the rcodesign
+  version `clients/build.sh` names succeeds on `ubuntu-latest`, and `codesign --verify --deep --strict` passes on the
+  bundle rcodesign signed ad hoc, on `macos-latest`; a draft release with every file and `manifest.json`; without
+  secrets the Mac zip is the build's own and the APK is left unsigned (`sleutel-client-android-unsigned.apk`); with
+  them, a notarized copy that `spctl --assess` passes and an APK signed with the Android key; and the comparison of
+  step 4 with the owner's own build of the tag (the Go of `clients/desktop/.go-version`) showing no line that differs
+  but those of the files the workflow signed;
+- on a real phone, the update notice: the Updates notification, Open the release page and Not now, and installing the
+  release's APK over the app (Android, Updates in the Android section).
+- the signing commands of Making a release, step 5, with the owner's own certificates (none is here): the osslsigncode
+  line on each Windows zip (then `./sleutel-sign verify … --files` passes and a signed Windows client takes the update),
+  and, with a Developer ID, the `rcodesign sign` and `rcodesign notary-submit` lines of the pinned rcodesign version
+  (their options as `--help` names them), after which `codesign --verify --deep --strict` and `spctl --assess` pass on
+  a Mac and a signed Mac client takes the update.
+
 ## Making a release (the owner)
 
-A release is signed with the **release key**, an Ed25519 key pair. Its public half is built into every client, so a
-client can check an update by itself. Its private half is yours alone: make it on your own computer, keep it off
-GitHub and out of every repository, and keep a copy somewhere safe. Whoever has it can sign client releases. Losing it
-means a new client version with a new key.
+A release is a tag `client-vX.Y.Z` whose GitHub release holds the files of every system and `manifest.json`, the list
+of their sha256 sums, with `manifest.json.sig`, its signature by the **release key** (Ed25519). A client's Update
+installs only a release whose manifest that key signed, newer than itself (see Updates); a phone installs an APK over
+the app only when the same **Android key** signed both. Both keys are yours alone: make them on your own computer,
+keep them off GitHub and out of every repository, and keep a copy somewhere safe. Whoever has the release key can sign
+client releases; losing it means a new client version with a new key, which older clients cannot take by Update.
+Losing the Android key means every phone must uninstall the app and install it again, which unpairs it.
 
-The first release, `client-v0.1.0`, once:
+**You sign only what you built yourself.** The workflow's draft is a second build, which you compare with yours; it is
+never what you sign. Anyone who can write the draft (a collaborator, a token with `contents: write`, a step of the
+workflow) could put a file of their own there, and the release key would then vouch for it. So every file of the
+release, its manifest and the manifest's signature come from your own build of the tag, in `clients/dist`.
 
-1. On your own computer: `cd clients/sign && go build && ./sleutel-sign keygen ~/sleutel-release.key`. It prints the
-   public key (`Public key: …`).
-2. Put that public key in `clients/desktop/internal/proto/releasekey.go` (`const ReleaseKey = "…"`), and commit it.
+Builds are the same bytes from the same tag when they are made with the same tools, each named in one place: the Go
+version in `clients/desktop/.go-version` (every program holds it; `clients/build.sh` stops a release with another
+Go), the rcodesign that signs the Mac bundle ad hoc (`RCODESIGN_VERSION` in `clients/build.sh`, installed with `cargo
+install --locked --version <that version> apple-codesign`; a release stops without it), and for the APK the Android
+SDK's build-tools (`ANDROID_BUILD_TOOLS` in `clients/build.sh`), JDK 21, and the Gradle, Android Gradle plugin and
+Kotlin versions the build files of `clients/android` name (the Gradle wrapper fetches its own Gradle).
 
-Every release (here for 0.1.0):
+### Once
 
-1. Set `var Version = "0.1.0"` in `clients/desktop/internal/app/app.go`, and write `0.1.0` in `clients/VERSION` and in
-   `web/app/paired/release.js` (`export const RELEASE = '0.1.0';`; test/unit/paired-release.test.js fails until the two
-   say the same). This release commit is what makes Paired devices appear in Sleutel's Settings.
-2. `clients/build.sh` (on a clean checkout of that commit).
-3. `cd clients/dist && ./sleutel-sign manifest 0.1.0 $(date -u +%F) manifest.json sleutel-client-linux-*.tar.gz`, then
-   `./sleutel-sign sign ~/sleutel-release.key manifest.json`, and check it with
-   `./sleutel-sign verify <the public key> manifest.json --files`.
-4. Tag the commit `client-v0.1.0` and push the tag. On GitHub, make a release for that tag and upload
-   `sleutel-client-linux-amd64.tar.gz`, `sleutel-client-linux-arm64.tar.gz`, `manifest.json` and `manifest.json.sig`.
-   The Linux client needs no other signature; Windows and macOS builds come later, with their own signing.
-5. Push the release commit to main. Servers that update themselves pick it up; a server with a paired device installs
-   only signed commits (main README: Paired devices, updates).
+1. The release key, on your own computer: `cd clients/sign && go build -o sleutel-sign . && ./sleutel-sign keygen
+   ~/sleutel-release.key`. It prints the public key (`Public key: …`). Put that public key in
+   `clients/desktop/internal/proto/releasekey.go` (`const ReleaseKey = "…"`) and commit it. The desktop clients are
+   built with it, and the Android app reads that same line when it is built (`android/core/build.gradle.kts`), so every
+   client holds one key. Until then no client offers Update: the notice has Open the release page and Not now only.
+2. The Android key, on your own computer: `keytool -genkeypair -keystore ~/sleutel-android.p12 -storetype PKCS12 -alias
+   sleutel -keyalg EC -groupname secp256r1 -validity 10000 -dname "CN=Sleutel client"`.
+3. The tools of a release build, on the computer you build on: the Go of `clients/desktop/.go-version`, rcodesign
+   (`cargo install --locked --version <RCODESIGN_VERSION of clients/build.sh> apple-codesign`), and an Android SDK with
+   the build-tools `clients/build.sh` names (`sdkmanager --install "build-tools;<ANDROID_BUILD_TOOLS>"`).
+4. The release workflow: `mkdir -p .github/workflows && cp clients/ci/client-release.yml .github/workflows/`, then commit
+   and push it (pushing a workflow needs a token with the `workflow` scope, or GitHub's web page). It needs nothing else:
+   it builds and tests every client and makes the draft you compare with. Secrets are optional; each step that signs
+   skips without its secrets, and what they sign on GitHub's runner is never what you release:
+   - `SLEUTEL_ANDROID_KEYSTORE_BASE64` (`base64 -w0 ~/sleutel-android.p12`), `SLEUTEL_ANDROID_KEY_ALIAS` (`sleutel`) and
+     `SLEUTEL_ANDROID_KEY_PASSWORD`: the draft's APK is then signed with your Android key;
+   - `SLEUTEL_APPLE_CERTIFICATE_BASE64` (your Developer ID Application certificate with its key, a .p12, in base64),
+     `SLEUTEL_APPLE_CERTIFICATE_PASSWORD` and `SLEUTEL_APPLE_IDENTITY` (`Developer ID Application: … (TEAMID)`), and to
+     notarize, an App Store Connect API key: `SLEUTEL_APPLE_API_KEY_BASE64` (the .p8, in base64),
+     `SLEUTEL_APPLE_API_KEY_ID` and `SLEUTEL_APPLE_API_ISSUER`: the runner then checks that your certificate signs and
+     notarizes the bundle, and the draft holds that signed copy.
 
-Builds are reproducible, so anyone can check that a release's files are the ones `clients/build.sh` makes from its tag.
+   A key in the repository's secrets can be used by anyone who can run a workflow of the repository: with your Developer
+   ID there, they can sign a Mac program with your Team ID, which macOS and a client signed by you accept as yours. Leave
+   those secrets out unless you want the runner's check. The release key never goes into a secret: the workflow has no
+   step that could use it.
+
+### Every release (here 0.5.0)
+
+1. Set `var Version = "0.5.0"` in `clients/desktop/internal/app/app.go` (the version of a build that is given none),
+   commit, and push to main. Leave `clients/VERSION` as it is: servers link to the version it names, and 0.5.0 is not
+   published yet.
+2. Tag that commit and push the tag: `git tag client-v0.5.0 && git push origin client-v0.5.0`.
+3. **With the workflow**, the tag starts `client-release.yml`: the tests (Go, X11, sleutel-sign, the Android app's, the
+   Windows tests on `windows-latest`, the bundle on `macos-latest`), every file built with `clients/build.sh` at the
+   tag's version, and a **draft** release `client-v0.5.0` with the files and `manifest.json`. **Without it**, skip the
+   comparison of step 4 and make the draft from your own build in step 7 (`gh release create client-v0.5.0 --draft`).
+4. **Build the tag yourself and compare.** On your own computer, in a clean checkout of the tag (`git checkout
+   client-v0.5.0`), with the Go of `clients/desktop/.go-version` and the rcodesign `clients/build.sh` names:
+   `SLEUTEL_VERSION=0.5.0 SLEUTEL_APK=1 SLEUTEL_APK_UNSIGNED=1 SLEUTEL_MANIFEST=1 ANDROID_HOME=<your Android SDK>
+   clients/build.sh` makes every file and `manifest.json` in `clients/dist`. Download the draft only to compare it
+   with yours: `gh release download client-v0.5.0 --dir ~/release-0.5.0`, then `diff ~/release-0.5.0/manifest.json
+   clients/dist/manifest.json` and `(cd ~/release-0.5.0 && sha256sum sleutel-client-*.tar.gz sleutel-client-*.zip
+   sleutel-client-android*.apk) | diff - <(cd clients/dist && sha256sum sleutel-client-*.tar.gz sleutel-client-*.zip
+   sleutel-client-android*.apk)`. No line may differ, but for the files the workflow signed with your secrets: the APK
+   (the draft's `sleutel-client-android.apk` against your `sleutel-client-android-unsigned.apk`) and, with your
+   Developer ID, `sleutel-client-macos.zip`. Any other difference means the two builds are not of the same bytes: stop,
+   sign nothing, and find out why (another Go, another rcodesign, a checkout that is not clean). Never sign or upload a
+   file of `~/release-0.5.0`.
+5. **Sign what needs your keys, in your own build** (`cd clients/dist`):
+   - the APK: `apksigner sign --ks ~/sleutel-android.p12 --ks-key-alias sleutel --v1-signing-enabled false
+     --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out sleutel-client-android.apk
+     sleutel-client-android-unsigned.apk && ../check-release.sh sleutel-client-android.apk && rm
+     sleutel-client-android-unsigned.apk sleutel-client-android-unsigned.apk.sha256`;
+   - the Windows programs, with a code-signing certificate, for each of `amd64` and `arm64` (here `amd64`): `unzip
+     sleutel-client-windows-amd64.zip && osslsigncode sign -pkcs12 <your certificate> -askpass -n "Sleutel client" -t
+     <a timestamp server> -in sleutel-client.exe -out signed.exe && mv signed.exe sleutel-client.exe && rm
+     sleutel-client-windows-amd64.zip && TZ=UTC zip -X -D -9 sleutel-client-windows-amd64.zip sleutel-client.exe &&
+     ../check-release.sh sleutel-client.exe && rm sleutel-client.exe` (or `signtool` on Windows). Update takes only the
+     entry `sleutel-client.exe` out of the zip, alone: a program left as `signed.exe` installs on no computer;
+   - the Mac bundle, with a Developer ID (without one, leave `sleutel-client-macos.zip` as the build made it, signed ad
+     hoc): `unzip sleutel-client-macos.zip && rcodesign sign --p12-file <your Developer ID .p12> --p12-password-file
+     <a file with its password> --code-signature-flags runtime --for-notarization "Sleutel client.app" && rcodesign
+     notary-submit --api-key-path <your App Store Connect key, as rcodesign encode-app-store-connect-api-key writes it>
+     --staple "Sleutel client.app" && rm sleutel-client-macos.zip && (find "Sleutel client.app" | LC_ALL=C sort |
+     TZ=UTC zip -q -X -9 -@ sleutel-client-macos.zip) && rm -r "Sleutel client.app"` (`rcodesign sign --help` and
+     `rcodesign notary-submit --help` name the options of the version you have). rcodesign signs and notarizes on Linux
+     and Windows as well as on a Mac;
+   - then write the manifest anew over your files as they are now, with the date of the manifest the build wrote:
+     `./sleutel-sign manifest 0.5.0 "$(sed -n 's/^  "released": "\(.*\)",$/\1/p' manifest.json)" manifest.json
+     sleutel-client-linux-amd64.tar.gz sleutel-client-linux-arm64.tar.gz sleutel-client-windows-amd64.zip
+     sleutel-client-windows-arm64.zip sleutel-client-macos.zip sleutel-client-android.apk`.
+6. **Sign the manifest**, still in `clients/dist`: `./sleutel-sign sign ~/sleutel-release.key manifest.json` writes
+   `manifest.json.sig`; check it with `./sleutel-sign verify <the public key> manifest.json --files`, which also opens
+   each archive and says which one no client could install.
+7. **Upload** from `clients/dist`, over what the draft holds: `gh release upload client-v0.5.0 --clobber manifest.json
+   manifest.json.sig sleutel-client-linux-amd64.tar.gz sleutel-client-linux-arm64.tar.gz sleutel-client-windows-amd64.zip
+   sleutel-client-windows-arm64.zip sleutel-client-macos.zip sleutel-client-android.apk`, and remove what is not yours:
+   `gh release delete-asset client-v0.5.0 sleutel-client-android-unsigned.apk` when the draft has it.
+8. **Publish the draft**: `gh release view client-v0.5.0 --json assets --jq '.assets[].name'` lists exactly the eight
+   files of step 7; then `gh release edit client-v0.5.0 --draft=false`, or Publish release on its page. Clients see the
+   new version within a day; their Update checks the signature, the version and the sums itself.
+9. **Write the version into `clients/VERSION` on main** (`0.5.0`) and into `web/app/paired/release.js`
+   (`export const RELEASE = '0.5.0';`; `test/unit/paired-release.test.js` fails until the two say the same), commit
+   and push. Servers that update themselves pick it up, and Settings › Computer › Paired devices › **Get the Sleutel
+   client** links to `client-v0.5.0` from then on; the first release's commit is also what makes Paired devices appear
+   there. A server with a paired device installs only signed commits (main README: Paired devices, updates).
+
+### Signed or not: what people see
+
+| | Signed | Not signed by the OS's means |
+|---|---|---|
+| Linux | the manifest the release key signed is all it needs | the same |
+| Windows | Authenticode with your certificate: Windows names the publisher, and Update takes only a program of the same publisher; SmartScreen may still warn while a new certificate has no reputation | **Windows protected your PC** (SmartScreen): **More info › Run anyway**; Smart App Control blocks it; Defender may quarantine it (see Windows) |
+| Mac | Developer ID and notarized: it opens at once, Update takes only the same Team ID, and an update keeps the Screen Recording and Accessibility grants | signed ad hoc by `clients/build.sh` with rcodesign: macOS refuses the first start until **System Settings › Privacy & Security › Open Anyway**; after each update macOS asks about the Keychain again and the grants must be given again |
+| Android | signed with your Android key: it installs over the app it updates | Android installs no unsigned APK; one signed with another key does not install over the app (uninstall first, which unpairs it) |
+
+Once you publish a release with an Authenticode signature (or a Developer ID), sign every later release with a
+certificate of the same subject (the same Team ID): a release that is not signed, or is signed by another subject, is
+refused by every client that runs a signed version, with `This update is not signed by the same publisher as this
+client, so it was not installed.`, and those clients must be installed by hand from the release page. A renewed
+certificate keeps its subject only when its name and organization are the same.
+
+Whatever the OS's signature, `manifest.json.sig` is what Update needs: a release without it, or whose manifest another
+key signed, is never installed by Update, and its notice only links to its page.
