@@ -688,51 +688,79 @@ func grantsFor(list []terms.ChatGrant, j proto.Job) []terms.ChatGrant {
 	return out
 }
 
-// decide reads the terms for a job now. planted is the file the command's first word runs when it is one that commands
-// can change and a standing grant would allow the command but for that, for the question to say why it asks; filesOpen
-// says it asks because Files may write without asking, which can change what any command reads (its Makefile, its
-// conftest.py, the script it is given, the program itself), so a grant of some commands is then no grant of those
-// alone, whatever the first word names (terms.Job.FilesOpen).
-func (a *Agent) decide(j proto.Job) (d terms.Decision, planted string, filesOpen bool) {
+// Why a standing grant would allow a command that is asked about: the one note its question carries (the program found
+// through the PATH first, as one note of the kind is enough).
+type askWhy struct {
+	planted    string // the file the first word runs, one that commands can change
+	filesOpen  bool   // Files may write without asking now
+	filesWrote bool   // Files wrote without asking after the grant was set, and what it wrote is still there
+}
+
+// decide reads the terms for a job now, with why it asks where a standing grant would allow it but for the file its
+// first word runs, Files writing without asking now (which can change what any command reads: its Makefile, its
+// conftest.py, the script it is given, the program itself), or a write of Files without a question since the grant was
+// set (terms.Job.FilesOpen, FilesWrote): a grant of some commands is then no grant of those alone, whatever the first
+// word names.
+func (a *Agent) decide(j proto.Job) (d terms.Decision, why askWhy) {
 	a.mu.Lock()
 	t := a.st.Terms.Terms
 	t.Cloned = a.cloned
+	folders := a.st.Terms.Settings.Folders
+	wrote := a.st.FilesWrote
 	a.mu.Unlock()
 	now := a.ms()
 	fam := shell.Family(a.Runner.ShellPath())
-	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted}
+	job := terms.Job{Kind: terms.Commands, Command: j.Act.Command, Shell: fam, Chat: grantChat(j), Tainted: j.Tainted, FilesWrote: wrote}
 	var path string
 	if words := terms.Plain(j.Act.Command, fam); len(words) > 0 {
 		path, job.Changeable = a.Runner.Program(words[0])
 	}
 	all := a.Grants.List(now)
 	grants := grantsFor(all, j)
-	job.FilesOpen = filesUnasked(t, all, now)
+	job.FilesOpen = filesUnasked(t, folders, all, now)
 	d = terms.Decide(t, grants, job, terms.Step{}, now)
-	if d.Result == terms.Asks && (job.Changeable || job.FilesOpen) {
-		bare := job
-		bare.Changeable, bare.FilesOpen = false, false
-		if was := terms.Decide(t, grants, bare, terms.Step{}, now); was.Result == terms.Allowed && was.Via == "standing" {
-			// A standing grant would allow it but for these: the question says which, the program found through the PATH
-			// first, as one note of the kind is enough.
-			byPath := job
-			byPath.FilesOpen = false
-			if terms.Decide(t, grants, byPath, terms.Step{}, now).Result == terms.Asks {
-				return d, a.shown(path), false
-			}
-			return d, "", job.FilesOpen
-		}
+	if d.Result != terms.Asks || !(job.Changeable || job.FilesOpen || job.FilesWrote != 0) {
+		return d, askWhy{}
 	}
-	return d, "", false
+	bare := job
+	bare.Changeable, bare.FilesOpen, bare.FilesWrote = false, false, 0
+	if was := terms.Decide(t, grants, bare, terms.Step{}, now); was.Result != terms.Allowed || was.Via != "standing" {
+		return d, askWhy{}
+	}
+	byPath := job
+	byPath.FilesOpen, byPath.FilesWrote = false, 0
+	if terms.Decide(t, grants, byPath, terms.Step{}, now).Result == terms.Asks {
+		return d, askWhy{planted: a.shown(path)}
+	}
+	open := job
+	open.FilesWrote = 0
+	if terms.Decide(t, grants, open, terms.Step{}, now).Result == terms.Asks {
+		return d, askWhy{filesOpen: true}
+	}
+	return d, askWhy{filesWrote: true}
 }
 
 // filesUnasked says whether Files may write here now without a question in some chat: by a standing grant, whatever a
 // job says the chat has read (the server writes that), or by a grant of any chat (the server names a job's chat too).
-func filesUnasked(t terms.Terms, grants []terms.ChatGrant, now int64) bool {
+// With no folder chosen Files can write nothing, and it does not count.
+func filesUnasked(t terms.Terms, folders []terms.Folder, grants []terms.ChatGrant, now int64) bool {
+	if len(folders) == 0 {
+		return false
+	}
 	if terms.Decide(t, nil, terms.Job{Kind: terms.Files}, terms.Step{}, now).Result == terms.Allowed {
 		return true
 	}
 	return t.Files.Scope != terms.Off && slices.ContainsFunc(grants, func(g terms.ChatGrant) bool { return g.Kind == terms.Files && g.Until > now })
+}
+
+// wroteUnasked keeps, with the terms, that Files writes here now without a question: what it writes is still there once
+// Files asks again, so a grant of some commands set before now asks until the person gives it again (askWhy.filesWrote).
+// It is kept before the file is written, so that a client that ends in the middle still knows.
+func (a *Agent) wroteUnasked() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.st.FilesWrote = a.ms()
+	a.saveLocked()
 }
 
 // handle does one job: decide, ask when the terms say so, run, post, log.
@@ -764,7 +792,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 		a.refuse(ctx, j, "bad-job")
 		return
 	}
-	d, planted, filesOpen := a.decide(j)
+	d, why := a.decide(j)
 	if d.Result == terms.Refuse {
 		a.refuse(ctx, j, d.Reason)
 		return
@@ -772,7 +800,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 	via, asked := d.Via, d.Result == terms.Asks
 	settings := a.State().Terms.Settings
 	if asked {
-		answer, stopped := a.ask(ctx, j, settings, planted, filesOpen)
+		answer, stopped := a.ask(ctx, j, settings, why)
 		if a.notAllowed(ctx, j, answer, stopped) {
 			return
 		}
@@ -781,7 +809,7 @@ func (a *Agent) handle(ctx context.Context, j proto.Job) {
 			a.Grants.Add(grantChat(j), terms.Commands, a.ms(), time.Duration(settings.ChatMinutes)*time.Minute)
 		}
 		// Paused, turned off or unpaired while the question was open: the answer no longer counts.
-		if d, _, _ := a.decide(j); d.Result == terms.Refuse {
+		if d, _ := a.decide(j); d.Result == terms.Refuse {
 			a.refuse(ctx, j, d.Reason)
 			return
 		}
@@ -810,8 +838,9 @@ func (a *Agent) notAllowed(ctx context.Context, j proto.Job, answer terms.Answer
 	return true
 }
 
-func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, planted string, filesOpen bool) (terms.Answer, bool) {
-	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes, Planted: planted, FilesOpen: filesOpen, Windows: a.Windows}))
+func (a *Agent) ask(ctx context.Context, j proto.Job, s terms.Settings, why askWhy) (terms.Answer, bool) {
+	return a.askWith(ctx, j, s, QuestionFor(j, Where{Host: a.host(), Shell: shell.Family(a.Runner.ShellPath()), Dir: a.shownDir(), Seconds: s.QuestionSeconds, ChatMinutes: s.ChatMinutes,
+		Planted: why.planted, FilesOpen: why.filesOpen, FilesWrote: why.filesWrote, Windows: a.Windows}))
 }
 
 // askWith asks a question about a job in the client's own window, for as long as the terms say (30 to 300 seconds);

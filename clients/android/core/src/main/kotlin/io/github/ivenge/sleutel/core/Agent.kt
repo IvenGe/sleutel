@@ -335,13 +335,13 @@ class Agent(
             "files" -> return files(j)
             else -> return refuse(j, "bad-job", Kind.COMMANDS)
         }
-        val (d, planted, filesOpen) = decide(j)
+        val (d, why) = decide(j)
         if (d.result == "refuse") return refuse(j, d.reason!!, Kind.COMMANDS)
         var via = d.via ?: ""
         val asked = d.result == "ask"
         val s = settings()
         if (asked) {
-            val (answer, wasStopped) = ask(j, s, planted, filesOpen)
+            val (answer, wasStopped) = ask(j, s, why)
             if (notAllowed(j, answer, wasStopped)) return
             via = answer.id
             if (answer == Answer.CHAT) grants.add(ChatGrants.chatOf(j.chatId, j.from), Kind.COMMANDS, clock(), s.chatMinutes * 60_000L)
@@ -353,41 +353,60 @@ class Agent(
     }
 
     /**
-     * decide() for a command now. planted: the program a standing grant with prefixes would allow but for Termux's files;
-     * filesOpen: that word when the grant would allow it but that Files may write without asking now (a file it wrote can
-     * change what any command does, whatever the first word names); each for the question to say why it asks. A standing
-     * grant's only sign on a phone is the notice that the command ran (§1.8): while Android shows none of this app's
-     * notifications, it asks instead, so nothing runs unseen.
+     * Why a standing grant with prefixes would allow a command that is asked about, for the one note its question carries (the
+     * word its first word names): planted, Termux's files that other commands can change; filesOpen, Files may write without
+     * asking now; filesWrote, Files wrote without asking after the grant was set, and what it wrote is still there.
      */
-    private fun decide(j: ServerJob): Triple<Decision, String?, String?> {
-        val t = synchronized(lock) { st.terms.terms.copy(cloned = cloned) }
+    private data class AskWhy(val planted: String? = null, val filesOpen: String? = null, val filesWrote: String? = null)
+
+    /**
+     * decide() for a command now, with why it asks where a standing grant would allow it but for Termux's files, Files writing
+     * without asking now, or a write of Files without a question since the grant was set (a file it wrote can change what any
+     * command does, whatever the first word names). A standing grant's only sign on a phone is the notice that the command ran
+     * (§1.8): while Android shows none of this app's notifications, it asks instead, so nothing runs unseen.
+     */
+    private fun decide(j: ServerJob): Pair<Decision, AskWhy> {
+        val (t, folders, wrote) = synchronized(lock) { Triple(st.terms.terms.copy(cloned = cloned), st.terms.settings.folders, st.filesWrote) }
         val now = clock()
         val words = Plain.words(j.command, SHELL)
         val job = Job(Kind.COMMANDS, j.command, SHELL, ChatGrants.chatOf(j.chatId, j.from), j.tainted,
-            changeable = Termux.PROGRAMS_CHANGEABLE && !words.isNullOrEmpty(), filesOpen = filesUnasked(t, now))
+            changeable = Termux.PROGRAMS_CHANGEABLE && !words.isNullOrEmpty(), filesOpen = filesUnasked(t, folders, now), filesWrote = wrote)
         val list = grants.forJob(j.chatId, j.from, now)
         val d = Decide.decide(t, list, job, Step(), now)
-        if (d.result == "ask" && (job.changeable || job.filesOpen)) {
-            val was = Decide.decide(t, list, job.copy(changeable = false, filesOpen = false), Step(), now)
+        if (d.result == "ask" && (job.changeable || job.filesOpen || job.filesWrote != 0L)) {
+            val was = Decide.decide(t, list, job.copy(changeable = false, filesOpen = false, filesWrote = 0), Step(), now)
             if (was.result == "allow" && was.via == "standing") {
-                // One note of the kind is enough: Termux's files first, as on every phone.
+                // One note of the kind is enough: Termux's files first, as on every phone, then Files writing now.
                 val word = words?.firstOrNull()
-                return if (Decide.decide(t, list, job.copy(filesOpen = false), Step(), now).result == "ask") Triple(d, word, null)
-                else Triple(d, null, word)
+                return when {
+                    Decide.decide(t, list, job.copy(filesOpen = false, filesWrote = 0), Step(), now).result == "ask" -> d to AskWhy(planted = word)
+                    Decide.decide(t, list, job.copy(filesWrote = 0), Step(), now).result == "ask" -> d to AskWhy(filesOpen = word)
+                    else -> d to AskWhy(filesWrote = word)
+                }
             }
         }
-        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Triple(Decision.ASK, null, null)
-        return Triple(d, null, null)
+        if (d.result == "allow" && d.via == "standing" && !phone.notifies()) return Decision.ASK to AskWhy()
+        return d to AskWhy()
     }
 
-    /** Whether Files may write on this phone now without a question in some chat: by a standing grant, or a chat grant of any chat (the server names a job's chat). */
-    private fun filesUnasked(t: Terms, now: Long): Boolean =
-        Decide.decide(t, emptyList(), Job(Kind.FILES), Step(), now).result == "allow" ||
-            (t.files.scope != Scope.OFF && grants.list(now).any { it.kind == Kind.FILES && it.until > now })
+    /**
+     * Whether Files may write on this phone now without a question in some chat: by a standing grant, or a chat grant of any
+     * chat (the server names a job's chat). With no folder chosen Files can write nothing, and it does not count.
+     */
+    private fun filesUnasked(t: Terms, folders: List<Folder>, now: Long): Boolean =
+        folders.isNotEmpty() && (Decide.decide(t, emptyList(), Job(Kind.FILES), Step(), now).result == "allow" ||
+            (t.files.scope != Scope.OFF && grants.list(now).any { it.kind == Kind.FILES && it.until > now }))
 
-    private fun ask(j: ServerJob, s: Settings, planted: String?, filesOpen: String?): Pair<Answer, Boolean> {
+    /**
+     * Keeps, with the terms, that Files writes on this phone now without a question: what it writes is still there once Files
+     * asks again, so a grant of some commands set before now asks until the person gives it again. Kept before the file is
+     * written, so that an app that ends in the middle still knows.
+     */
+    private fun wroteUnasked() = synchronized(lock) { st = st.copy(filesWrote = clock()); saveLocked() }
+
+    private fun ask(j: ServerJob, s: Settings, why: AskWhy): Pair<Answer, Boolean> {
         postState(j.id, "asking")
-        val q = Questions.command(JobInfo(j.chatTitle, j.to, j.from, j.tainted), host(), j.command, s, planted, filesOpen)
+        val q = Questions.command(JobInfo(j.chatTitle, j.to, j.from, j.tainted), host(), j.command, s, why.planted, why.filesOpen, why.filesWrote)
         val stop = stopFor(j.id)
         synchronized(lock) { asking = true }
         pushStatus()
@@ -588,6 +607,9 @@ class Agent(
             decideFiles(j).takeIf { it.result == "refuse" }?.let { return refuse(j, it.reason!!, Kind.FILES) }
         }
         postState(j.id, "running")
+        // A write nobody was asked about is kept with the terms before it is done: what it writes stays once Files asks again,
+        // and can change what a granted command does. A write the person allowed at its question showed what it writes.
+        if (!asked && todo.any { items[it].op == "write" }) wroteUnasked()
         // The folders as they are now: one taken away while the question was open is no longer there to read or write in.
         val now = settings()
         val disk = disk(now)

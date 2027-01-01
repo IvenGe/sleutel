@@ -56,11 +56,12 @@ data class TermsFile(val terms: Terms, val settings: Settings) {
 /**
  * A job as decide reads it (PROTOCOL.md, Deciding). changeable: the file the command's first word runs is one other commands
  * can change. filesOpen: Files may write on this phone without a question now (a standing grant of Files, or a chat grant of
- * Files in any chat).
+ * Files in any chat, with a folder chosen). filesWrote: when Files last wrote on this phone without a question (ms; 0: never;
+ * the app keeps it with its terms).
  */
 data class Job(
     val kind: Kind, val command: String = "", val shell: String = "bash", val chat: String = "",
-    val tainted: List<String> = emptyList(), val changeable: Boolean = false, val filesOpen: Boolean = false,
+    val tainted: List<String> = emptyList(), val changeable: Boolean = false, val filesOpen: Boolean = false, val filesWrote: Long = 0,
 )
 
 /** What the phone found for one step: the app there, a terminal and the text typed into it, the lock, a blanked app, the app itself. */
@@ -149,9 +150,12 @@ object Decide {
         var standing = standingHolds(g, job.kind, job.shell, now) && job.tainted.isEmpty() && !flagged
         // While Files may write without asking, a file it wrote can change what any granted command does (its Makefile, the
         // script it is given, the program itself in a chosen folder), whatever the first word names: a grant of some
-        // commands would then be one of any command, so it allows nothing without a question.
+        // commands would then be one of any command, so it allows nothing without a question. So too once Files wrote
+        // without a question at or after the grant was set: what it wrote is still there when Files asks again, until the
+        // person gives the grant again, which sets it anew, on the app's own screen.
         if (standing && job.kind == Kind.COMMANDS && !g.prefixes.isNullOrEmpty()) {
-            standing = g.prefixes.any { Plain.grantable(it, job.shell) && Plain.matches(it, job.command, job.shell) } && !planted(job) && !job.filesOpen
+            val wroteSince = job.filesWrote != 0L && job.filesWrote >= g.set
+            standing = g.prefixes.any { Plain.grantable(it, job.shell) && Plain.matches(it, job.command, job.shell) } && !planted(job) && !job.filesOpen && !wroteSince
         }
         if (standing && step.terminal) standing = standingHolds(cmd, Kind.COMMANDS, job.shell, now) && cmd.prefixes.isNullOrEmpty()
         if (standing) return Decision("allow", via = "standing")

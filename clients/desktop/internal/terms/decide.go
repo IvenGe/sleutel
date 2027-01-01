@@ -12,8 +12,10 @@ type ChatGrant struct {
 // A Job, as decide reads it: its kind, for commands the command and the shell it runs in, the chat, what the chat has
 // read from outside this device (tainted: sandbox, device, web, files), whether the file the command's first word
 // runs, as the shell finds it, is one that commands can change (Changeable: in the home folder or the working folder, or
-// the person's to write; the platform finds it, shell.Runner.Program on Linux), and whether Files may write on this
-// device without a question now (FilesOpen: by a standing grant of Files, or a chat grant of Files in any chat).
+// the person's to write; the platform finds it, shell.Runner.Program on Linux), whether Files may write on this
+// device without a question now (FilesOpen: by a standing grant of Files, or a chat grant of Files in any chat, with a
+// folder chosen), and when Files last wrote here without a question (FilesWrote, ms; 0: never; the client keeps it with
+// its terms).
 type Job struct {
 	Kind       string   `json:"kind"`
 	Command    string   `json:"command"`
@@ -22,6 +24,7 @@ type Job struct {
 	Tainted    []string `json:"tainted"`
 	Changeable bool     `json:"changeable"`
 	FilesOpen  bool     `json:"filesOpen"`
+	FilesWrote int64    `json:"filesWrote"`
 }
 
 // A Step is what the platform found for one step of the mouse and keyboard (or the screen): the app at the point or in
@@ -84,6 +87,13 @@ func planted(job Job) bool {
 	return job.Changeable && len(words) > 0 && !hasFolder(words[0], job.Shell)
 }
 
+// wroteSince says whether Files wrote here without a question at or after the grant was set: a file it wrote then is
+// still there once Files asks again (a Makefile, conftest.py), and can change what the granted command does. The grant
+// holds again once the person gives it again, which sets it anew, in the client's own window (a later Set widens).
+func wroteSince(g Grant, job Job) bool {
+	return job.FilesWrote != 0 && job.FilesWrote >= g.Set
+}
+
 func standingHolds(g Grant, kind, shell string, now int64) bool {
 	return g.Scope == Allow && g.Until > now && g.Until-g.Set <= MaxOf(kind, g, shell)
 }
@@ -125,10 +135,11 @@ func Decide(t Terms, grants []ChatGrant, job Job, step Step, now int64) Decision
 	standing := standingHolds(g, job.Kind, job.Shell, now) && len(job.Tainted) == 0 && !isFlagged
 	// While Files may write without asking, a file it wrote can change what any granted command does (its Makefile,
 	// conftest.py, the script it is given, the program itself when it lies in a chosen folder), whatever the first word
-	// names: a grant of some commands would then be one of any command, so it allows nothing without a question. A grant
-	// of any command is that already.
+	// names: a grant of some commands would then be one of any command, so it allows nothing without a question. So too
+	// once Files wrote without a question after the grant was set: what it wrote is still there when Files asks again. A
+	// grant of any command is that already.
 	if standing && job.Kind == Commands && len(g.Prefixes) > 0 {
-		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) }) && !planted(job) && !job.FilesOpen
+		standing = slices.ContainsFunc(g.Prefixes, func(p string) bool { return Grantable(p, job.Shell) && Matches(p, job.Command, job.Shell) }) && !planted(job) && !job.FilesOpen && !wroteSince(g, job)
 	}
 	if standing && step.Terminal {
 		standing = standingHolds(cmd, Commands, job.Shell, now) && len(cmd.Prefixes) == 0

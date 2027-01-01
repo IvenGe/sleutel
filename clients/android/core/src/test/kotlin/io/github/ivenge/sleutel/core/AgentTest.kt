@@ -128,11 +128,13 @@ class AgentTest {
     // Files allowed without asking can write what a granted command reads: the AI writes a Makefile in Documents, then
     // runs the granted "…/usr/bin/make build -C Documents", which names make by its folder. Before, that ran under the
     // grant without a question, as whatever the Makefile said; now a grant of some commands holds only while Files asks.
+    // A folder is chosen: with none, Files can write nothing, and the grant stands (FilesWroteTest).
     @Test fun aGrantOfAProgramNamedByItsFolderIsAskedAboutWhileFilesMayWriteWithoutAsking() {
         val now = FakeClock().now
         val make = "/data/data/com.termux/files/usr/bin/make"
         val f = Fixture(Terms(commands = Grant(Scope.ALLOW, set = now, until = now + hour, prefixes = listOf("$make build")),
-            files = Grant(Scope.ALLOW, set = now, until = now + 20 * 24 * hour)))
+            files = Grant(Scope.ALLOW, set = now, until = now + 20 * 24 * hour)),
+            Settings(folders = listOf(Folder("Documents", "content://com.android.externalstorage.documents/tree/primary%3ADocuments", "/storage/emulated/0/Documents"))))
         f.asker.answer = Answer.NO
         f.run(job(command = "$make build -C /storage/emulated/0/Documents"))
         assertEquals("denied", f.server.last()["status"])

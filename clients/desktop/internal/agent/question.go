@@ -25,6 +25,9 @@ type Where struct {
 	// FilesOpen: a standing grant would allow the command but that Files may write without asking now, which can change
 	// what the command reads.
 	FilesOpen bool
+	// FilesWrote: a standing grant would allow the command but that Files wrote without asking after the grant was set,
+	// and what it wrote is still there.
+	FilesWrote bool
 	// Windows: the question names the shell as Windows people know it (PowerShell) and says beforehand that Windows
 	// asks for administrator rights itself (§1.6, §2.7).
 	Windows bool
@@ -81,10 +84,19 @@ func QuestionFor(j proto.Job, w Where) ui.Question {
 		name := OneLine(words[0])
 		q.Notes = append(q.Notes, "Sleutel asks although you allowed commands that start with “"+name+"”, because Files may write in your folders without asking now, and a file there can change what “"+name+"” does.")
 	}
+	if words := terms.Plain(j.Act.Command, w.Shell); w.FilesWrote && len(words) > 0 {
+		q.Notes = append(q.Notes, FilesWroteNote(OneLine(words[0])))
+	}
 	if line := taintLine(j); line != "" {
 		q.Notes = append(q.Notes, line)
 	}
 	return q
+}
+
+// FilesWroteNote is the question's note when a grant of some commands asks because Files wrote without a question after
+// the grant was set: what lets the grant hold again is a new end time, which sets it anew (in the client's own window).
+func FilesWroteNote(word string) string {
+	return "Sleutel asks although you allowed commands that start with “" + word + "”, because Files wrote in your folders without asking after you allowed them, and a file there can change what “" + word + "” does. Give that grant a new end time in Terms to let it hold again."
 }
 
 // taintLine says what the chat has read from outside this computer (§2.6), or nothing.

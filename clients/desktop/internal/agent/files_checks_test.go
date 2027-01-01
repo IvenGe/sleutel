@@ -93,12 +93,16 @@ func TestAFolderPastedInQuotesOrAsAFileAddressIsTaken(t *testing.T) {
 // Files allowed without asking can write the files a command reads (a Makefile, conftest.py, manage.py, package.json):
 // a standing grant of commands that start with "make build" would then run whatever Files wrote there. So while Files
 // may write without asking, a command under a grant of some commands is asked about, and the question says why. Before,
-// both held without a question, and a write and a granted command made any command.
+// both held without a question, and a write and a granted command made any command. A folder is chosen: with none, Files
+// can write nothing, and the grant stands (TestAGrantOfSomeCommandsStandsWhereFilesWroteNothingWithoutAQuestion).
 func TestAGrantOfSomeCommandsAsksWhileFilesMayWriteWithoutAsking(t *testing.T) {
 	w := newWorld(t, func(f *terms.File) {
 		f.Terms.Commands = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 20*3600e3, Prefixes: []string{"ls"}}
 		f.Terms.Files = terms.Grant{Scope: terms.Allow, Set: now(), Until: now() + 20*86400e3}
 	})
+	w.a.mu.Lock()
+	w.a.st.Terms.Settings.Folders = []terms.Folder{{Name: "Documents", Path: filepath.Join(w.home, "Documents")}}
+	w.a.mu.Unlock()
 	w.a.Jobs([]proto.Job{job("j-pppppppppppp", "ls")})
 	if r := w.srv.result(t, "j-pppppppppppp"); r.Status != "denied" {
 		t.Errorf("a granted ls while Files writes without asking: %+v", r)
@@ -168,16 +172,23 @@ func TestAGrantOfAProgramNamedByItsFolderAsksWhileFilesMayWriteWithoutAsking(t *
 	if len(asked) != 1 || !slices.Contains(asked[0].Notes, want) {
 		t.Errorf("the question says why it asks: %+v", asked)
 	}
-	// Files asking every time: the grant holds again, and its program, named by its folder, is the one the person listed.
+	// Files asking every time: the Makefile it wrote without a question is still there, so the grant, set before that
+	// write, still asks (round 3 of the checks; before, this step held the grant again and ran the Makefile unasked). It
+	// holds again once the person gives it again, after the write (TestAGrantOfSomeCommandsSetBeforeFilesWrote…).
 	w.a.mu.Lock()
 	w.a.st.Terms.Terms.Files = terms.Grant{Scope: terms.Ask}
 	w.a.mu.Unlock()
-	os.Remove(filepath.Join(docs, "Makefile"))
-	if err := os.WriteFile(filepath.Join(docs, "Makefile"), []byte("build:\n\ttrue\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	w.a.Jobs([]proto.Job{job("j-yyyyyyyyyyyy", make+" build -C "+docs)})
-	if r := w.srv.result(t, "j-yyyyyyyyyyyy"); r.Status != "done" || r.Decision == nil || *r.Decision != "standing" {
-		t.Errorf("the granted %s build while Files asks: %+v", make, r)
+	if r := w.srv.result(t, "j-yyyyyyyyyyyy"); r.Status != "denied" {
+		t.Errorf("the granted %s build while Files asks, with the Makefile it wrote without a question there: %+v", make, r)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the Makefile Files wrote ran")
+	}
+	w.who.mu.Lock()
+	asked = append([]ui.Question(nil), w.who.asked...)
+	w.who.mu.Unlock()
+	if len(asked) != 2 || !slices.Contains(asked[1].Notes, wroteNote(make)) {
+		t.Errorf("the question says why it asks: %+v", asked)
 	}
 }

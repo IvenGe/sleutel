@@ -105,6 +105,12 @@ func (a *Agent) filesJob(ctx context.Context, j proto.Job) {
 	if cancels, err := a.Server.State(ctx, j.ID, "running"); err == nil && len(cancels) > 0 {
 		go a.Cancel(cancels)
 	}
+	// A write nobody was asked about is kept with the terms before it is done: what it writes stays once Files asks
+	// again, and can change what a granted command does (askWhy.filesWrote). A write the person allowed at its question
+	// showed what it writes.
+	if !asked && slices.ContainsFunc(todo, func(i int) bool { return items[i].Op == "write" }) {
+		a.wroteUnasked()
+	}
 	// The folders as they are now: one removed while the question was open is no longer there to write in.
 	now := a.State().Terms.Settings
 	disk = a.disk(now)

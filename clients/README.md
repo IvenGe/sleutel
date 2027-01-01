@@ -1127,10 +1127,15 @@ read “notes.md” in Documents.`, `Sleutel wants to write “report.md” (12 
 in a box, `Sleutel wants to list the folder Documents › Projects.`, or, for several files at once, each as a numbered
 line. A file that is there already says `It replaces the file “report.md” that is there now (9 bytes).` **Allow without
 asking** lasts at most 30 days and never covers a chat that has read text from outside this computer (the web, the
-sandbox, another computer). While Files may write without asking, a grant of **Only commands that start with** asks
-again, whatever the command names, also a program named by its folder (`/usr/bin/make build`), on a phone as on a
-computer: Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question
-says so.
+sandbox, another computer). While Files may write without asking (with a folder chosen), a grant of **Only commands
+that start with** asks again, whatever the command names, also a program named by its folder (`/usr/bin/make build`):
+Files could change what such a command reads (a Makefile, conftest.py, the script it runs), and the question says so.
+It keeps asking once Files asks again, if Files wrote a file without a question after the grant was given (in a chat
+you allowed for 15 minutes, or while Files was allowed without asking): that file is still there. The client keeps,
+with its terms, when Files last did so; give the grant a new end time in Terms, and it holds again, as a grant given
+after that write does. A write you allowed at its question does not count, and with Files never allowed without asking
+nothing changes. A phone does all of this as a computer does, for a program named by its folder (one found through
+the PATH is asked about there anyway).
 
 What the client never does, whatever the terms say: follow a path out of the folder (`..`, a whole path, a symlink, a
 junction or an alias that leads elsewhere: the real path is checked after every link, and the file is then opened part

@@ -355,8 +355,10 @@ function decide(c, risk, ra) {
   // put there by another command: the prefix that names it holds only when it names the file by its folder.
   const planted = !!job.changeable && (plain(job.command, job.shell) || []).length > 0 && !hasFolder(plain(job.command, job.shell)[0], job.shell);
   // While Files may write on the device without a question (job.filesOpen), a file it wrote can change what any granted
-  // command does, whatever its first word names: a grant of some commands allows nothing without asking then.
-  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell)) && !planted && !job.filesOpen;
+  // command does, whatever its first word names: a grant of some commands allows nothing without asking then. So too
+  // once Files wrote without a question at or after the grant was set (job.filesWrote): what it wrote is still there.
+  const wroteSince = !!job.filesWrote && job.filesWrote >= (t.set || 0);
+  if (standing && kind === 'commands' && t.prefixes && t.prefixes.length) standing = t.prefixes.some(p => grantable(p, job.shell, ra) && matches(p, job.command, job.shell)) && !planted && !job.filesOpen && !wroteSince;
   if (standing && step.terminal) standing = standingHolds(cmd, 'commands') && !(cmd.prefixes && cmd.prefixes.length);
   if (standing) return { result: 'allow', via: 'standing' };
   const chatGrant = k => grants.some(g => g.chat === job.chat && g.kind === k && g.until > now);
@@ -648,7 +650,12 @@ test('every row of decide.json gives what decide() of §2.3 gives, and covers ea
     // whose program is named by its folder, but not a grant of any command or a chat grant.
     ['a grant of some commands while Files may write without asking asks, whatever the first word names', c => c.job.filesOpen && (c.terms.commands.prefixes || []).length && c.job.changeable === false && /^\//.test(c.job.command) && c.out.result === 'ask'],
     ['a grant of any command while Files may write without asking', c => c.job.filesOpen && c.terms.commands.scope === 'allow' && !(c.terms.commands.prefixes || []).length && c.out.via === 'standing'],
-    ['a chat grant while Files may write without asking', c => c.job.filesOpen && c.out.via === 'chat']])
+    ['a chat grant while Files may write without asking', c => c.job.filesOpen && c.out.via === 'chat'],
+    // A file Files wrote without a question is still there once Files asks again: a grant of some commands set before that
+    // write asks, also with Files asking now, until the person gives it again; one given after the write holds.
+    ['a grant of some commands set before Files last wrote without a question asks, with Files asking now', c => c.job.filesWrote && !c.job.filesOpen && (c.terms.commands.prefixes || []).length && c.job.filesWrote >= c.terms.commands.set && c.out.result === 'ask'],
+    ['a grant of some commands given again after Files last wrote without a question holds', c => c.job.filesWrote && (c.terms.commands.prefixes || []).length && c.job.filesWrote < c.terms.commands.set && c.out.via === 'standing'],
+    ['a grant of some commands where Files never wrote without a question holds', c => c.job.filesWrote === 0 && (c.terms.commands.prefixes || []).length && c.out.via === 'standing']])
     assert.ok(d.decide.some(test), what);
 });
 

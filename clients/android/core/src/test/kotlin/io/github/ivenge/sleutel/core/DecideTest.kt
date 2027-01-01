@@ -109,7 +109,7 @@ class DecideTest {
         @Suppress("UNCHECKED_CAST")
         fun grantsOf(v: Any?): List<ChatGrant> = (v as List<Map<String, Any?>>?).orEmpty().map { ChatGrant(it.str("chat"), Kind.of(it.str("kind")), it.long("until")) }
 
-        fun jobOf(m: Map<String, Any?>) = Job(Kind.of(m.str("kind")), m.str("command"), m.str("shell"), m.str("chat"), m.strings("tainted"), m.bool("changeable"), m.bool("filesOpen"))
+        fun jobOf(m: Map<String, Any?>) = Job(Kind.of(m.str("kind")), m.str("command"), m.str("shell"), m.str("chat"), m.strings("tainted"), m.bool("changeable"), m.bool("filesOpen"), m.long("filesWrote"))
 
         @Suppress("UNCHECKED_CAST")
         fun stepOf(v: Any?): Step {
@@ -125,7 +125,7 @@ class DecideTest {
         for (r in Vectors.cases("decide.json", "decide")) assertTrue(r.str("name"), known.containsAll(r.keys))
         // And every key of a job and a step: filesOpen was passed over before this reader read it, and its rows decided
         // here as if it were not there.
-        val jobKeys = setOf("kind", "command", "shell", "chat", "tainted", "changeable", "filesOpen")
+        val jobKeys = setOf("kind", "command", "shell", "chat", "tainted", "changeable", "filesOpen", "filesWrote")
         val stepKeys = setOf("app", "terminal", "typed", "locked", "secureDesktop", "elevated", "blanked", "own", "asked")
         for (r in Vectors.cases("decide.json", "decide")) {
             assertTrue(r.str("name"), jobKeys.containsAll(r.map("job").keys))
