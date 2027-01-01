@@ -49,11 +49,16 @@ function refusalOf(c) {
   if (c.messages.some(m => !m || typeof m !== 'object')) return 'Every message of a shared chat has to be an object.';
   return null;
 }
-// What a copy keeps of the chat the browser sent: only what the page shows, each part cut to size. Of a chat of more than
-// 500 messages it keeps the last 500, so that the link shows how the chat goes on now, and left: how many came before
-// them, which the page says (sharepage.js; only when there were some). A message longer than 200,000 characters keeps
-// its first 200,000 and a line that says the rest is not in the copy.
-const MOST_MESSAGES = 500, MOST_TEXT = 200000, REST = '\n\n[The rest of this message is not in the shared copy.]';
+// What a copy keeps of the chat the browser sent: only what the page shows, each part cut to size. It keeps the last
+// messages, so that the link shows how the chat goes on now: at most 500 of them and at most 8,000,000 characters of
+// text in all, each text counted as the copy keeps it (textOf). Walking back from the last message, a message that would
+// take the total past 8,000,000 ends the copy; the last message is always kept. So one view of the largest copy holds a
+// few tens of MB, not the half a gigabyte 500 messages of 200,000 characters took. left: how many messages came before
+// the ones kept, which the page says (sharepage.js; only when there were some): those the page left out itself before
+// it sent the copy (before, from 0 to a billion; web/app/features/shares.js copyOf keeps the same rules), and those
+// left out here. A message longer than 200,000 characters keeps its first 200,000 and a line that says the rest is not
+// in the copy. A copy made before these rules is shown as it is.
+const MOST_MESSAGES = 500, MOST_TEXT = 200000, MOST_CHARS = 8000000, MOST_BEFORE = 1e9, REST = '\n\n[The rest of this message is not in the shared copy.]';
 // Whether a text ends inside a code block, as the share page reads code blocks (sharepage.js mdHtml: a line that starts
 // with ``` opens one, a line of ``` alone closes it).
 const FENCE = '`'.repeat(3), OPENS = /^`{3}/, CLOSES = /^`{3}\s*$/;
@@ -66,10 +71,17 @@ const textOf = m => {
   const head = t.slice(0, MOST_TEXT);
   return head + (m.role !== 'user' && inCode(head) ? '\n' + FENCE : '') + REST;
 };
-const cleanOf = c => {
-  const left = Math.max(0, c.messages.length - MOST_MESSAGES);
-  return { title: String(c.title || '').slice(0, 120), messages: c.messages.slice(-MOST_MESSAGES).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', text: textOf(m), files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' })),
-    ...(left ? { left } : {}) };
+const beforeOf = n => (Number.isSafeInteger(n) && n >= 0 && n <= MOST_BEFORE ? n : 0);
+const cleanOf = (c, before) => {
+  const kept = []; let chars = 0;
+  for (let i = c.messages.length - 1; i >= 0 && kept.length < MOST_MESSAGES; i--) {
+    const m = c.messages[i], text = textOf(m);
+    if (kept.length && chars + text.length > MOST_CHARS) break;
+    chars += text.length;
+    kept.push({ role: m.role === 'user' ? 'user' : 'assistant', text, files: Array.isArray(m.files) ? m.files.slice(0, 20).map(f => String(f).slice(0, 200)) : [], model: m.model ? String(m.model).slice(0, 80) : '' });
+  }
+  const left = beforeOf(before) + c.messages.length - kept.length;
+  return { title: String(c.title || '').slice(0, 120), messages: kept.reverse(), ...(left ? { left } : {}) };
 };
 // What the answer of a new or updated link adds when the copy left messages out: how many (cut), so that the page says so.
 const cutOf = clean => (clean.left ? { cut: clean.left } : {});
@@ -302,7 +314,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       const b = await body(), c = b.chat || {}, refused = refusalOf(c);
       if (refused) return reply(400, { error: refused });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });
-      const clean = cleanOf(c);
+      const clean = cleanOf(c, b.before);
       // the list is read before the copy is written: a copy without a line in the list could never be taken back. A link
       // until stopped keeps no end at all, as the links of before. The copy names its owner and its chat, so that its line
       // can be made again from it (listToAdd).
@@ -331,7 +343,7 @@ module.exports = function createShares({ dir: sharesDir, files, now, log = () =>
       if (!line.chatId) return reply(409, { error: 'This link belongs to no chat, so it cannot be updated.' });
       if (c.id !== line.chatId) return reply(409, { error: 'This link is of another chat.' });
       if (deleted(a, c.id)) return reply(409, { error: DELETED });
-      const clean = cleanOf(c), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
+      const clean = cleanOf(c, b.before), end = Object.hasOwn(line, 'endsAt') ? { endsAt: line.endsAt } : {};
       const copy = { at: line.at, updatedAt: t, ...end, owner: path.basename(a.dir), chatId: line.chatId, chat: clean };
       if (noRoom(free, a.dir, Buffer.byteLength(JSON.stringify(copy)), minFree)) return reply(507, { error: 'disk' });      // as POST
       // As POST: the copy first, then its line, which says when it was brought up to date.

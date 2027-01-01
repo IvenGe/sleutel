@@ -435,3 +435,191 @@ test('a link the server has no room for says so, on Create link and on Update li
   } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, full); }
   assert.equal((await links()).filter(x => x.title === 'Full disk').length, 1, 'no second link');
 });
+
+/* ================= IMPROVE3 part 2: long chats, refusals and a list that cannot be had ================= */
+
+// IMPROVE3 (c7, recent-5): the page keeps to the rules of a copy (features/shares.js copyOf, api/lib/shares.js cleanOf):
+// the last messages of the chat, at most 500 and at most 8,000,000 characters of text. It sends only those, with how
+// many came before them, so a long chat is no longer refused as too large; and it says how many go into the copy.
+// 700 messages of 64,000 characters: 8,000,000 / 64,000 = 125 go, the 575 before them do not. The chat is kept in this
+// tab only (it is far larger than a chat the browser or the sync keeps), and it goes again at the end.
+test('a chat of 700 messages of 64,000 characters shares its last 125, and the question, the request and the words say so', async () => {
+  await ui.sl(() => {
+    const sl = window.__sl, part = 'The roof needs new tiles along the north side. '.repeat(1362).slice(0, 64000), now = Date.now();
+    sl.app.chats.unshift({ id: 'c-roof', title: 'Roof diary', createdAt: now, updatedAt: now, messages: Array.from({ length: 700 }, (_, i) => (i % 2
+      ? { role: 'assistant', content: [{ type: 'text', text: part }], provider: 'anthropic', model: 'claude-sonnet-5' } : { role: 'user', content: [{ type: 'text', text: part }] })) });
+  });
+  try {
+    const shareIt = () => ui.sl(async () => { const m = await import('/app/features/shares.js'); m.shareChat(window.__sl.app.chats.find(c => c.id === 'c-roof')); });
+    await shareIt(); await page.waitForSelector('#editor[open]');
+    assert.equal((await question()).text, 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents). Only its last 125 messages go into the copy. You can stop sharing at any time.');
+    const sent = page.waitForRequest(r => /\/api\/share$/.test(r.url()) && r.method() === 'POST'), statuses = [];
+    const onResponse = r => { if (/\/api\/share$/.test(r.url())) statuses.push(r.status()); };
+    page.on('response', onResponse);
+    try {
+      await page.click('#edSave');
+      await toast(/^Link copied\. Anyone with it can read the last 125 messages of this chat; the 575 before them are not in the copy\.$/);
+    } finally { page.off('response', onResponse); }
+    const body = JSON.parse((await sent).postData());
+    assert.equal(body.chat.messages.length, 125); assert.equal(body.before, 575); assert.deepEqual(statuses, [200]);
+    assert.deepEqual(Object.keys(body.chat), ['id', 'title', 'messages']);
+    const mine = (await links()).find(x => x.title === 'Roof diary');
+    assert.ok((await (await fetch(app.url + 'share/' + mine.id)).text()).includes('The first 575 messages of this chat are not in this copy.'));
+    await lineOf('Roof diary');
+    const put = page.waitForRequest(r => /\/api\/share\//.test(r.url()) && r.method() === 'PUT');
+    await rowOptions('Roof diary', 'Update link');
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(/^Link updated\. It shows the last 125 messages of the chat as it is now\.$/);
+    const again = JSON.parse((await put).postData());
+    assert.equal(again.chat.messages.length, 125); assert.equal(again.before, 575);
+    await closeSettings();
+  } finally {
+    await ui.sl(() => { const sl = window.__sl, i = sl.app.chats.findIndex(c => c.id === 'c-roof'); if (i >= 0) sl.app.chats.splice(i, 1); });
+  }
+});
+
+// A refusal of the server says what it means: a chat too large for this server cannot be shared by trying again, so the
+// words do not say to; any other failure says what the Sleutel server did (core/server.js serverWords).
+test('a chat the server finds too large says so without Try again, and a failure of the server says what it did', async () => {
+  await put(chat('c-refused', 'Refused chat'));
+  await shareOf('c-refused', 'Refused chat');
+  const answers = [[413, { error: 'too large' }, 'This chat is too large to share on this server.'],
+    [500, { error: 'Server error' }, 'The Sleutel server did not answer properly (error 500). Try again in a moment.']];
+  let answer = null;
+  const refuse = r => (['POST', 'PUT'].includes(r.request().method()) ? r.fulfill({ status: answer[0], contentType: 'application/json', body: JSON.stringify(answer[1]) }) : r.fallback());
+  await page.route(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, refuse);
+  try {
+    await menu('Refused chat', 'Share link'); await page.waitForSelector('#editor[open]');
+    for (const a of answers) {
+      answer = a;
+      await page.click('#edSave');
+      await seen(`the words for ${a[0]} under the question`, t => { const l = document.querySelector('#edBody [role=alert]'); return !!l && l.textContent === t; }, a[2]);
+      assert.equal(await page.evaluate(() => document.getElementById('editor').open), true);
+      if (a[0] === 413) assert.doesNotMatch(await page.locator('#editor').innerText(), /Try again/);
+    }
+    await page.click('#edCancel');
+    await seen('the question to close', () => !document.getElementById('editor').open);
+    await lineOf('Refused chat');
+    for (const a of answers) {
+      answer = a;
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await rowOptions('Refused chat', 'Update link');
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await toast(new RegExp('^' + a[2].replace(/[.()]/g, '\\$&') + '$'));
+    }
+    await closeSettings();
+  } finally { await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, refuse); }
+  assert.equal((await links()).filter(x => x.title === 'Refused chat').length, 1, 'no second link');
+});
+
+// IMPROVE3 (errors-1): a list of links that cannot be had says so, with Try again, and never 'No shared chats': the person
+// has links that still work. A list known before in this page load stays under the line. Stop sharing that fails says
+// that sharing was not stopped and why.
+test('the list of shared links says when it could not be loaded, with Try again, and never that there are none', async () => {
+  await put(chat('c-kept', 'Kept link'));
+  await shareOf('c-kept', 'Kept link');
+  const note = () => page.evaluate(() => { const n = document.querySelector('#setShares .data-note[role=status]'); return n ? n.textContent : null; });
+  const heading = () => page.evaluate(() => document.activeElement && document.activeElement.id);
+  for (const [down, words] of [[r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }), 'The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+    [r => r.abort('connectionrefused'), 'The Sleutel server could not be reached. Try again in a moment.']]) {
+    await page.route('**/api/shares', down);
+    try {
+      await ui.reload();
+      await ui.sl(() => window.__sl.openSettingsTab('data'));
+      await seen('the line that the list could not be loaded', () => !!document.querySelector('#setShares .data-note[role=status]'));
+      assert.equal(await note(), 'Your shared links could not be loaded. ' + words);
+      assert.doesNotMatch(await page.locator('#setShares').innerText(), /No shared chats/);
+      const again = page.locator('#setShares button', { hasText: /^Try again$/ });
+      assert.match(await again.getAttribute('class'), /^btn btn-small\b/);
+      // Try again while the list still cannot be had: the focus goes to the line that says so, drawn anew, so that a
+      // reader hears that it failed again (the heading alone would sound the same as a list that came).
+      await again.click();
+      await seen('the focus on the line that the list could not be loaded', () => { const a = document.activeElement; return !!a && a.matches('#setShares .data-note[role=status]'); });
+      assert.equal(await note(), 'Your shared links could not be loaded. ' + words);
+      await page.unroute('**/api/shares', down);
+      await again.click();
+      await named('Kept link').waitFor();
+      assert.equal(await note(), null, 'the line goes once the list came');
+      await seen('the focus on the heading of Shared links', () => document.activeElement && document.activeElement.id === 'ss-setShares');
+      assert.equal(await heading(), 'ss-setShares');
+      // A list known before in this page load stays under the line when the next load fails.
+      await closeSettings();
+      await page.route('**/api/shares', down);
+      await ui.sl(() => window.__sl.openSettingsTab('data'));
+      await seen('the line again', () => !!document.querySelector('#setShares .data-note[role=status]'));
+      assert.equal(await note(), 'Your shared links could not be loaded. ' + words);
+      assert.equal(await named('Kept link').count(), 1, 'the row of the list known before stays');
+    } finally { await page.unroute('**/api/shares', down); }
+    await closeSettings();
+  }
+  // Stop sharing that fails says that sharing was not stopped only when the page knows: the device is offline, or the
+  // server refused it (4xx). The server takes the copy away before it writes the list, so a full disk (507), a failure of
+  // 500 and more, or a connection that broke may each have left the link stopped: those say that it may not have
+  // stopped, and a full disk says what to do, without two sentences that repeat each other.
+  await lineOf('Kept link');
+  const OFFLINE = 'offline';
+  const answers = [[r => r.fulfill({ status: 507, contentType: 'application/json', body: JSON.stringify({ error: 'disk' }) }),
+    'Sharing may not have stopped. The Sleutel server has no room left on its disk. Whoever runs the server can free some space; then choose Stop sharing again.'],
+  [r => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Server error' }) }),
+    'Sharing may not have stopped. The Sleutel server did not answer properly (error 500). Try again in a moment.'],
+  [r => r.abort('connectionrefused'), 'Sharing may not have stopped. The Sleutel server could not be reached. Try again in a moment.'],
+  [r => r.fulfill({ status: 429, contentType: 'text/html', body: '<html><body>429 Too Many Requests</body></html>' }),
+    'Sharing was not stopped. The Sleutel server did not answer properly (error 429). Try again in a moment.'],
+  [OFFLINE, 'Sharing was not stopped. This device is offline. Try again once it is back online.']];
+  for (const [answer, words] of answers) {
+    const lost = r => (r.request().method() === 'DELETE' ? answer(r) : r.fallback());
+    if (answer === OFFLINE) await ui.ctx.setOffline(true); else await page.route(/\/api\/share\/[A-Za-z0-9_-]+$/, lost);
+    try {
+      await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+      await named('Kept link').getByRole('button', { name: 'Stop sharing Kept link' }).click();
+      await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+      await toast(new RegExp('^' + words.replace(/[.()]/g, '\\$&') + '$'));
+      assert.equal(await named('Kept link').count(), 1, 'the link stays in the list');
+    } finally { if (answer === OFFLINE) await ui.ctx.setOffline(false); else await page.unroute(/\/api\/share\/[A-Za-z0-9_-]+$/, lost); }
+  }
+  await closeSettings();
+  assert.equal((await links()).filter(x => x.title === 'Kept link').length, 1, 'the link still works');
+});
+
+// IMPROVE3 fix round: a sign-in to this site that ran out is renewed in another tab, which keeps this page and a private
+// chat that is open (core/server.js SIGNED_OUT_ELSEWHERE, as a compared answer and an agent say). Shared links, Create
+// link, Update link and Stop sharing have no Reload of their own, and a reload would end the private chat without asking;
+// and Try again helps once the person signed in from the other tab.
+test('signed out of this site while a private chat is open, the shared links say to sign in from another tab, never to reload', async () => {
+  const ELSEWHERE = 'You are signed out of this site. Open this site in another tab to sign in again.';
+  const exactly = t => new RegExp('^' + t.replace(/[.()]/g, '\\$&') + '$');
+  await put(chat('c-signed', 'Signed out chat'));
+  await shareOf('c-signed', 'Signed out chat');
+  await lineOf('Signed out chat'); await closeSettings();
+  await page.click('#newChat'); await page.click('#privBtn');
+  await ui.say('say: my private notes about the trip'); await ui.reply(/my private notes about the trip/);
+  const priv = await ui.sl(() => { const c = window.__sl.current(); return { id: c.id, private: !!c.private, n: c.messages.length }; });
+  assert.equal(priv.private, true);
+  const SIGN_IN = r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' });
+  await page.route('**/api/shares', SIGN_IN); await page.route(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, SIGN_IN);
+  try {
+    await ui.sl(() => window.__sl.openSettingsTab('data'));
+    await seen('the line that the list could not be loaded', () => !!document.querySelector('#setShares .data-note[role=status]'));
+    assert.equal(await page.evaluate(() => document.querySelector('#setShares .data-note[role=status]').textContent), 'Your shared links could not be loaded. ' + ELSEWHERE);
+    assert.doesNotMatch(await page.locator('#setShares').innerText(), /Reload/);
+    await rowOptions('Signed out chat', 'Update link');
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    await toast(exactly(ELSEWHERE));
+    await page.evaluate(() => { const t = document.getElementById('toast'); t.classList.remove('is-on'); t.textContent = ''; });
+    await named('Signed out chat').getByRole('button', { name: 'Stop sharing Signed out chat' }).click();
+    await page.waitForSelector('#confirm[open]'); await page.click('#cfYes');
+    // The sign-in page answered in the API's place: the request never reached it, so the link still works.
+    await toast(exactly('Sharing was not stopped. ' + ELSEWHERE));
+    await closeSettings();
+    await menu('Signed out chat', 'Share link'); await page.waitForSelector('#editor[open]');
+    await page.click('#edSave');
+    await seen('the words under the question', t => { const l = document.querySelector('#edBody [role=alert]'); return !!l && l.textContent === t; }, ELSEWHERE);
+    await page.click('#edCancel');
+    assert.deepEqual(await ui.sl(() => { const c = window.__sl.current(); return { id: c.id, private: !!c.private, n: c.messages.length }; }), priv, 'the private chat is still open');
+  } finally {
+    await page.unroute('**/api/shares', SIGN_IN).catch(() => {}); await page.unroute(/\/api\/share(\/[A-Za-z0-9_-]+)?$/, SIGN_IN).catch(() => {});
+    await page.evaluate(() => { for (const id of ['editor', 'settings']) { const d = document.getElementById(id); if (d.open) d.close(); } });
+    await page.click('#newChat');
+  }
+  assert.equal((await links()).filter(x => x.title === 'Signed out chat').length, 1, 'the link still works');
+});

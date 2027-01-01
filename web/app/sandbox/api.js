@@ -43,7 +43,10 @@ export async function sbxCall(route, body, signal) {
   // be made): the request never went, so nothing ran. Its 530 comes with a 1xxx error, some of which (that of a worker)
   // may come after the request went, so it may have run.
   const gateway = notJson && res.status >= 500 && !NEVER_REACHED.includes(res.status);
-  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
+  // said: the server's own words of a failure, as api() gives them (core/server.js serverWords reads them); an answer that
+  // is no JSON (a page of nginx or Cloudflare) has none, and is a page.
+  const said = notJson ? { page: true } : j && typeof j.error === 'string' ? { said: j.error } : {};
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status, ...said, ...(j.lost === true ? { lost: true } : gateway ? { lost: true, why: `the Sleutel server answered ${res.status} instead` } : {}) });
   return j;
 }
 // Whether the failed request err of a command (a run) may have reached the sandbox, and why its answer was lost: a
