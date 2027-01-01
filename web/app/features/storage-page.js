@@ -6,6 +6,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { ACCT, LS_CHATS } from '../core/storage.js';
 import { SYNC } from '../core/sync.js';
+import { serverWords } from '../core/server.js';
 import { filesByChat } from '../core/stored-rules.js';
 import { goneIds, moveState, remove as removeFile, removeChat, serverFiles, unusedOnServer } from '../core/stored.js';
 import { confirmDialog, toast } from '../ui/toast.js';
@@ -14,7 +15,7 @@ import { deleteEntry } from '../ui/chat-menu.js';
 import { closeTo } from '../ui/dialog.js';
 import { openChat } from '../ui/navigation.js';
 import { chatToMarkdown, saveFile, slug } from '../files/save.js';
-import { kbHeld } from './kb.js';
+import { kbForget, kbHeld, kbListed, kbNoted } from './kb.js';
 import { dayOf, drawAgain, linksNote, loadShares, placeIn } from './shares.js';
 
 // What this feature has in Settings: a box filled every time its page is shown, which draws its own sections.
@@ -202,20 +203,29 @@ async function remove(id, box) {
 // What the server keeps against the quota of the account, how far the move of the attachments still in the chats is,
 // the files no chat uses, and the chats with files, the largest first, to open or to take the files of. Drawn from the
 // server's list (GET /api/files) each time the page is shown; a server that keeps no files, or cannot be reached, says
-// so in its place.
+// so in its place. Under the attachments (or the line in their place), what the project files take on the server and the
+// project files no project lists (kbRows).
 const NO_STORE = 'This server keeps no files: attachments stay in this browser.';
 const AWAY = { signedout: 'You are signed out of the Sleutel server. Sign in again to see what it keeps.' };
+// The words of the Sleutel server (core/server.js serverWords) for a failure of core/stored.js, whose errors say by a word
+// of their own (kind) what went wrong: a sign-in that ran out is said as serverWords says one.
+const words = e => serverWords(e && e.kind === 'signedout' ? { auth: true } : e);
+// What a removal of files did: all of them, some, or none (the server could not take them).
+const removedWords = (removed, failed, e) => !failed ? `${many(removed, 'file')} removed`
+  : removed ? `${many(removed, 'file')} removed. The others could not be removed. ${words(e)}` : `The files could not be removed. ${words(e)}`;
 async function serverPart(box) {
   const sec = settingSection({ id: 'storServer', title: 'On the server' });
   let list = null, why = '';
+  const kbAsked = kbList();
   try { list = await serverFiles(); } catch (e) { why = AWAY[e.kind] || 'The Sleutel server could not be reached. What it keeps shows here once it can be.'; }
-  if (!list) { sec.appendChild(settingRow({ name: 'Attachments', desc: why || NO_STORE }).row); return sec; }
+  const kb = await kbAsked;
+  if (!list) { sec.append(settingRow({ name: 'Attachments', desc: why || NO_STORE }).row, ...kbRows(kb, sec, box)); return sec; }
   const { used = 0, limits } = list, quota = limits.quota || 0;
   const top = settingRow({ name: 'Attachments', desc: `${sizeOf(used)} of ${sizeOf(quota)}`, stacked: true, status: 'storMoving',
     control: meterEl({ label: 'Attachments on the server', value: used, max: quota, warnAt: 0.8 * quota }) });
   top.status.dataset.full = used >= 0.8 * quota ? '1' : '';
   paintMoving(moveState(), top.status);
-  sec.appendChild(top.row);
+  sec.append(top.row, ...kbRows(kb, sec, box));
   const unused = unusedOnServer(list.files);
   if (unused && unused.length) {
     const total = unused.reduce((n, f) => n + (Number(f.size) || 0), 0);
@@ -271,7 +281,7 @@ async function removeFiles(x, { name, here, deleted, trash }, sec, box) {
   if (!await confirmDialog('Remove the files of this chat?', `${what} This can't be undone.`, 'Remove files', { danger: true })) return;
   const at = [...sec.querySelectorAll('.pn-row')].filter(r => !r.closest('[hidden]')).findIndex(r => r.dataset.key === 'srv-' + x.chat);
   let r;
-  try { r = await removeChat(x.chat); } catch { toast('The files could not be removed: the Sleutel server could not be reached. Try again later.'); return; }
+  try { r = await removeChat(x.chat); } catch (e) { toast(`The files could not be removed. ${words(e)}`); return; }
   toast(r.busy ? `${many(r.removed, 'file')} removed. ${many(r.busy, 'file')} still being sent from another device ${r.busy === 1 ? 'stays' : 'stay'}.` : 'Files removed');
   await serverAgain(sec, box, at);
 }
@@ -282,11 +292,71 @@ async function removeUnused(list, sec, box, b) {
   if (!await confirmDialog('Remove files no chat uses?', `No message of your chats refers to ${n === 1 ? 'this file' : `these ${n} files`} on the Sleutel server. Files made in the last day stay: they may belong to a chat still being made on another device. This can't be undone.`,
     `Remove ${many(n, 'file')}`, { danger: true })) return;
   b.disabled = true;
-  let now = null;
-  try { const fresh = await serverFiles(); now = fresh && unusedOnServer(fresh.files); } catch {}
+  let now = null, err = null;
+  try { const fresh = await serverFiles(); now = fresh && unusedOnServer(fresh.files); } catch (e) { err = e; }
   const still = new Set((now || []).map(f => f.chat + '/' + f.fid)), go = list.filter(f => still.has(f.chat + '/' + f.fid));
   let removed = 0, failed = 0;
-  for (const f of go) { try { if (await removeFile(f.chat, f.fid)) removed++; } catch { failed++; } }
-  toast(failed || !now ? `${many(removed, 'file')} removed. ${now ? `${many(failed, 'file')} could not be removed` : 'The Sleutel server could not be reached'}: try again later.` : `${many(removed, 'file')} removed`);
+  for (const f of go) { try { if (await removeFile(f.chat, f.fid)) removed++; } catch (e) { failed++; err = e; } }
+  toast(removedWords(removed, failed || !now, err));
+  await serverAgain(sec, box, null);
+}
+
+/* ---- On the server: the project files (features/kb.js; GET /api/kb) ---- */
+// What the server says of the project files: { docs: [{ id, rev, size, bytes, at }], quota, most }, or { error } when it
+// could not be had. Asked each time the page is shown, and for at most 10 seconds, as the list of the attachments is. A
+// server from before IMPROVE4 gives docs only ({ id, rev, size }): neither bytes nor at, quota nor most.
+async function kbList() {
+  try {
+    const r = await SYNC.api('GET', '/kb', undefined, AbortSignal.timeout(10000));
+    const n = v => (Number.isFinite(v) && v > 0 ? v : null);
+    return { docs: Array.isArray(r && r.docs) ? r.docs.filter(d => d && typeof d.id === 'string') : [], quota: n(r && r.quota), most: n(r && r.most) };
+  } catch (e) { return { error: e && (e.name === 'TimeoutError' || e.name === 'AbortError') ? { timedOut: true } : e }; }
+}
+// The size of a project file on the server: on its disk (bytes, what the quota counts), or else the length of its record.
+const kbBytes = d => (Number.isFinite(d.bytes) ? d.bytes : Number(d.size) || 0);
+const DAY = 86400e3, count = n => n.toLocaleString('en');
+// The row of the project files on the server: what they take of what the server keeps for one person, and how many of the
+// most files it keeps, with a meter, and a warning from 80% of either. Under it, the files no project lists, which adding
+// files that did not finish left on the server (a page closed while one was on its way): offered only when the projects
+// here are known to be the server's (the last round of sync ended well, the test features/kb.js kbSweep uses) and can be
+// read (not while Sleutel is locked), without a file whose delete a note of this browser waits to send, and only for one
+// sent more than a day ago: a younger one may belong to a project still being saved on another device. A server that
+// gives no time for its files offers none. Nothing goes from the server by itself.
+function kbRows(kb, sec, box) {
+  if (kb.error) return [settingRow({ name: 'Project files', desc: `The project files could not be counted. ${serverWords(kb.error)}` }).row];
+  const { docs, quota, most } = kb, total = docs.reduce((t, d) => t + kbBytes(d), 0), n = docs.length;
+  const full = (!!quota && total >= 0.8 * quota) || (!!most && n >= 0.8 * most);
+  const desc = `${sizeOf(total)}${quota ? ` of ${sizeOf(quota)}` : ''} · ${most ? `${count(n)} of ${count(most)} files` : `${count(n)} file${n === 1 ? '' : 's'}`}`;
+  const top = settingRow({ name: 'Project files', desc, stacked: !!quota, status: full,
+    control: quota ? meterEl({ label: 'Project files on the server', value: total, max: quota, warnAt: 0.8 * quota }) : undefined });
+  if (full) setStatus(top.status, 'warn', 'Almost full. Remove files you no longer need from your projects.');
+  const rows = [top.row];
+  if (SYNC.state() !== 'ok' || SYNC.paused()) return rows;
+  const listed = kbListed(), noted = kbNoted(), old = Date.now() - DAY;
+  const left = docs.filter(d => !listed.has(d.id) && !noted.has(d.id) && Number.isFinite(d.at) && d.at < old);
+  if (left.length) {
+    rows.push(settingRow({ name: 'Project files no project lists', desc: `${sizeOf(left.reduce((t, d) => t + kbBytes(d), 0))} · ${many(left.length, 'file')} sent more than a day ago`, danger: true,
+      control: { label: 'Remove', id: 'storKbLeft', ariaLabel: 'Remove project files no project lists', run: b => removeLeftovers(left, sec, box, b) } }).row);
+  }
+  return rows;
+}
+// The project files no project lists go, after a question. The server is asked again first, and each file still there
+// that no project here lists goes as a removed project file goes (features/kb.js kbForget, which looks at the projects
+// once more in its turn, and sends the delete again later when the server does not take it now).
+async function removeLeftovers(left, sec, box, b) {
+  const n = left.length;
+  if (!await confirmDialog('Remove project files no project lists?', `No project lists ${n === 1 ? 'this file' : `these ${n} files`}: ${n === 1 ? 'it was' : 'they were'} left on the Sleutel server by adding files that did not finish. Files sent in the last day stay: they may belong to a project still being saved on another device. This can't be undone.`,
+    `Remove ${many(n, 'file')}`, { danger: true })) return;
+  b.disabled = true;
+  const fresh = await kbList();
+  let removed = 0, failed = 0, err = fresh.error || null;
+  if (!fresh.error) {
+    const there = new Set(fresh.docs.map(d => d.id)), listed = kbListed();
+    for (const d of left.filter(x => there.has(x.id) && !listed.has(x.id))) {
+      const told = {};
+      if (await kbForget(d.id, told)) removed++; else { failed++; err = told.error || err; }
+    }
+  }
+  toast(removedWords(removed, failed || !!fresh.error, err));
   await serverAgain(sec, box, null);
 }

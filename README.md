@@ -332,7 +332,9 @@ takes no room there, but the quota counts it as a file of its own; each stays wh
 - `FILES_GRACE_DAYS`: how long the files of a chat the server deleted stay, default 7, 0 (at once) to 3650.
 
 The server refuses a project file when its disk is down to FILES_MIN_FREE_MB, as it refuses server files, and keeps at
-most FILES_QUOTA_MB of project files (2,048 MB when the file store is off) and 1,000 of them for each person. Chats and
+most FILES_QUOTA_MB of project files (2,048 MB when the file store is off) and 1,000 of them for each person. Settings ›
+Storage shows how much of it your project files take, and removes files that no project lists (left on the server by
+adding files that did not finish). Chats and
 settings are refused only when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB if that is lower. Shared links
 and scheduled tasks are refused like chats and settings: when the disk is down to its last 64 MB, or to FILES_MIN_FREE_MB
 if that is lower. A change of the tasks that takes no more room, such as pausing or deleting one, still goes through, so

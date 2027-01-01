@@ -122,6 +122,10 @@ const loose = async id => { const k = !KBDB.mem(id) && await KBDB.kept(id); retu
 const listedIds = () => new Set((app.projects || []).flatMap(p => (p.kb || []).map(d => d.id)));
 // The ids of the files whose text this browser keeps, for Settings › Storage; null when they cannot be read.
 export const kbHeld = () => KBDB.ids();
+// The ids of the files the projects here list, and of those whose delete a note of this browser waits to send (below), for
+// the files no project lists in Settings › Storage.
+export const kbListed = () => listedIds();
+export const kbNoted = () => new Set(kbNotes().map(n => n.id));
 // A file sent up, as the lock is now (sealed while encryption is on). Gives null once the server has it, else {why, later,
 // refused, unanswered}: why it could not be sent, in sentences that follow "it could not be sent to the server."
 // (seal-fails-above-125kb: a seal or an upload that failed was taken for one that went), later when trying again later can
@@ -296,8 +300,9 @@ on('encryption-off-elsewhere', kbOpenAgain);
 // the file stays, here and on the server, as the sweep leaves a listed file. Seen failing before: each such round queued
 // the delete once more, and one that came after a restore of the file under the same id took the restored file from the
 // server.
+// told (optional) gets the error of a delete the server did not take (told.error), for the words of the caller.
 const forgetting = new Map();
-export async function kbForget(id) {
+export async function kbForget(id, told = null) {
   KBDB.del(id); kbIndex.delete(id);
   if (!SYNC.on()) { kbUnnote([id]); return true; }
   kbNote([id], true);
@@ -306,6 +311,7 @@ export async function kbForget(id) {
     if (listedIds().has(id)) { kbUnnote([id]); return true; }
     try { await SYNC.api('DELETE', '/kb/' + id, {}); kbUnnote([id]); return true; }
     catch (e) {
+      if (told) told.error = e;
       const status = e && !e.paused && !e.auth && Number.isFinite(e.status) ? e.status : null;
       if (status === 404) { kbUnnote([id]); return true; }
       if (status >= 400 && status < 500) kbUnnote([id]);

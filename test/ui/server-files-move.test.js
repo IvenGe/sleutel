@@ -381,9 +381,37 @@ test('when the server keeps no files (FILES_QUOTA_MB=0) nothing moves, and Stora
     assert.deepEqual(mine.filter(([m]) => m !== 'GET'), [], 'nothing was sent to a store');
     await three.sl(() => window.__sl.openSettingsTab('storage'));
     const rows = await three.page.evaluate(sel => [...document.querySelectorAll(`${sel} .set-row`)].map(r => [r.querySelector('.set-row-name').textContent, (r.querySelector('.set-row-desc') || {}).textContent]), SERVER);
-    assert.deepEqual(rows, [['Attachments', 'This server keeps no files: attachments stay in this browser.']]);
+    // Under it, since IMPROVE4 (c2), what the project files take on the server, which keeps them also without a file store:
+    // changed on purpose.
+    assert.deepEqual(rows, [['Attachments', 'This server keeps no files: attachments stay in this browser.'], ['Project files', '0 KB of 2.0 GB · 0 of 1,000 files']]);
     assert.deepEqual(three.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await three.close(); await off.stop(); }
+});
+
+// The files of a chat that the Sleutel server does not remove say why, in its words (IMPROVE4, errors-4, core/server.js
+// serverWords): a sign-in to this site that ran out, and a refusal of the server. Seen failing before: every failure said
+// that the Sleutel server could not be reached.
+test('Remove files that the server does not take says why, in the words of the Sleutel server', async () => {
+  await storage();
+  await until('a chat with files on the server', async () => (await serverList()).length > 0);
+  const [name] = (await serverList())[0];
+  const FILES = /\/api\/files\/[^?]+$/;
+  for (const [reply, words] of [
+    [{ status: 401, contentType: 'application/json', body: '{}' }, 'The files could not be removed. You are signed out of this site. Reload the page to sign in again.'],
+    [{ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden' }) }, 'The files could not be removed. The Sleutel server refused this (error 403).'],
+  ]) {
+    const r = route => (route.request().method() === 'DELETE' ? route.fulfill(reply) : route.fallback());
+    await page.route(FILES, r);
+    try {
+      await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+      await page.locator(`${SERVER} [aria-label="Options for ${name}"]`).click(); await page.waitForSelector('.menu');
+      await page.locator('.menu [role^=menuitem]', { hasText: /^Remove files$/ }).click();
+      await question(); await answer(true);
+      await page.waitForFunction(t => document.getElementById('toast').textContent === t, words, { timeout: 20000 });
+    } finally { await page.unroute(FILES, r); }
+  }
+  assert.ok((await serverList()).some(([n]) => n === name), 'the chat keeps its files on the server');
+  await closeSettings();
 });
 
 test('the page logged no errors', () => { assert.deepEqual(ui.errors.filter(e => !/Failed to load resource/.test(e)), []); });
