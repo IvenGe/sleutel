@@ -182,3 +182,42 @@ test('the button to the latest message follows a window that gets short and tall
     noErrors(ui);
   } finally { await ui.close(); }
 });
+
+// IMPROVE4 note 20 (gui-2 of the review of 0cd4726): many attachments no longer push the message box out of the window.
+// The chips scroll within a strip of their own (at most 30 % of the window and 168 px, 66 px in a window no higher than
+// 500 px), so the conversation keeps its room, the box and Send stay in sight, and Tab still reaches every Remove, which
+// scrolls into view. Seen failing at 5a0c459: ten chips took 472 px, the conversation had 0 px at 390x450, and the box
+// and Send were out of the window (probe z20 of the review). In the fix round of the step the strip of a short window
+// shows one row and the top of the next, so that it is seen that there are more: with two whole rows (88 px) nothing
+// showed that eight more files were there (probe p2 of the check of the step: {wholeChips:2, chipsCutAtBottom:0}).
+test('ten attachments scroll within their strip: the conversation keeps its room and the box and Send stay in sight', async () => {
+  for (const vp of [{ width: 390, height: 450 }, { width: 844, height: 390 }]) {
+    const ui = await open(app, { viewport: vp, context: TOUCH }), page = ui.page;
+    try {
+      await chatWith(ui, 2);
+      await page.setInputFiles('#file', Array.from({ length: 10 }, (_, i) => ({ name: `attached-file-${i + 1}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`File ${i + 1}.`) })));
+      await page.waitForFunction(() => document.querySelectorAll('#chips .chip').length === 10);
+      await page.focus('#input'); await sleep(200);
+      const m = await page.evaluate(() => { const c = document.getElementById('chips'); return { scrolls: c.scrollHeight > c.clientHeight, chips: c.clientHeight, thread: document.getElementById('scroll').clientHeight }; });
+      assert.ok(m.scrolls, `${vp.width}x${vp.height}: the chips scroll within themselves ${JSON.stringify(m)}`);
+      // A chip shows in part at the foot of the strip: there are more below it.
+      const cut = await page.evaluate(() => { const c = document.getElementById('chips'), b = c.getBoundingClientRect().bottom - c.clientTop;
+        return [...c.querySelectorAll('.chip')].filter(x => { const r = x.getBoundingClientRect(); return r.top < b - 4 && r.bottom > b + 1; }).length; });
+      assert.ok(cut > 0, `${vp.width}x${vp.height}: a chip shows in part at the foot of the strip, so it is seen that there are more`);
+      assert.ok(m.thread >= 80, `${vp.width}x${vp.height}: the conversation has ${m.thread} px`);
+      assert.ok(await inWindow(page, '#input') && await inWindow(page, '#send'), `${vp.width}x${vp.height}: the message box and Send are in the window`);
+      // Tab from the first Remove reaches each of them, and each comes into view in the strip as it gets the focus.
+      await page.focus('#chips .chip button[aria-label^="Remove "]');
+      const seen = [];
+      for (let i = 0; i < 10; i++) {
+        const at = await page.evaluate(() => { const a = document.activeElement, c = document.getElementById('chips').getBoundingClientRect(), r = a.getBoundingClientRect();
+          return { name: a.getAttribute('aria-label'), shown: r.top >= c.top - 1 && r.bottom <= c.bottom + 1 && r.top >= 0 && r.bottom <= innerHeight }; });
+        seen.push(at.name);
+        assert.ok(at.shown, `${vp.width}x${vp.height}: ${at.name} is in view when it has the focus`);
+        await page.keyboard.press('Tab');
+      }
+      assert.deepEqual(seen, Array.from({ length: 10 }, (_, i) => `Remove attached-file-${i + 1}.txt`));
+      noErrors(ui);
+    } finally { await ui.close(); }
+  }
+});

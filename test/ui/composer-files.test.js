@@ -327,6 +327,53 @@ test('a picture whose bytes are none of the four types is drawn anew, whatever i
   for (const n of ['bitmap-named.png', 'bitmap-named.jpg']) assert.ok(said.includes(`${n} was made smaller so the AI services accept it.`), said.join(' | '));
 });
 
+// IMPROVE4 note 20 (gui-4 of the review of 0cd4726): the × of a chip gives the focus to the Remove of the chip now in its
+// place, else of the one before, else to the message box where the pointer is fine and to the + button where it is
+// coarse (no keyboard opens by itself on a phone); a chip still being read as well. Seen failing at 5a0c459: the focus
+// fell to <body> after each Remove (probe z16 of the review).
+const focusName = (p = page) => p.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'BODY' : a.getAttribute('aria-label') && a.closest('#chips') ? a.getAttribute('aria-label') : a.id || a.tagName; });
+test('the × of a chip gives the focus to the next Remove, else the one before, else the message box', async () => {
+  await fresh();
+  await page.setInputFiles('#file', ['notes-one.txt', 'notes-two.txt', 'notes-three.txt'].map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(`The file ${name}.`) })));
+  await until('the three files', async () => (await state()).files.length === 3);
+  await page.focus('#chips button[aria-label="Remove notes-one.txt"]');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await order(), ['notes-two.txt', 'notes-three.txt']);
+  assert.equal(await focusName(), 'Remove notes-two.txt', 'the Remove of the chip in its place');
+  await page.focus('#chips button[aria-label="Remove notes-three.txt"]');
+  await page.keyboard.press('Enter');
+  assert.equal(await focusName(), 'Remove notes-two.txt', 'the last one gives it to the one before');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await order(), []);
+  assert.equal(await focusName(), 'input', 'with no chip left, the message box');
+  // A chip still being read: its Remove does the same.
+  await page.evaluate(() => window.__hold());
+  await page.setInputFiles('#file', ['wait-a.txt', 'wait-b.txt'].map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })));
+  await until('two chips being read', async () => (await order()).length === 2, 3000);
+  await page.focus('#chips button[aria-label="Remove wait-a.txt"]');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await order(), ['reading wait-b.txt']);
+  assert.equal(await focusName(), 'Remove wait-b.txt');
+  await page.keyboard.press('Enter');
+  assert.equal(await focusName(), 'input');
+  await page.evaluate(() => window.__go());
+  await sleep(300);
+  assert.deepEqual(await state(), { files: [], reading: 0 });
+});
+
+test('on a phone the last Remove leaves the focus on the + button, so that no keyboard opens by itself', async () => {
+  const phone = await open(app, { viewport: { width: 390, height: 844 }, context: { isMobile: true, hasTouch: true } });
+  try {
+    await phone.page.setInputFiles('#file', ['notes-one.txt', 'notes-two.txt'].map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(`The file ${name}.`) })));
+    await phone.page.locator('#chips .chip').nth(1).waitFor();
+    await phone.page.tap('#chips button[aria-label="Remove notes-one.txt"]');
+    assert.equal(await focusName(phone.page), 'Remove notes-two.txt');
+    await phone.page.tap('#chips button[aria-label="Remove notes-two.txt"]');
+    assert.equal(await phone.page.locator('#chips > *').count(), 0);
+    assert.equal(await focusName(phone.page), 'attach', 'the + button, not the message box');
+  } finally { await phone.close(); }
+});
+
 test('the page logged no errors', () => {
   assert.deepEqual(ui.errors, []);
 });

@@ -38,7 +38,7 @@ import './ui/search.js';
 import { branchCommand, renderThread } from './ui/thread.js';
 import { newCommand, renderAll, renderNews, setPainters } from './ui/navigation.js';
 import { filesEntry, pictureThumb } from './ui/attachments.js';
-import { renderChips, syncSend } from './ui/composer.js';
+import { enterRow, renderChips, syncSend } from './ui/composer.js';
 import { editing } from './ui/versions.js';
 import { dropPrivate, paintPrivate, privateCommand, wirePrivateButton } from './features/private.js';
 import { projectEntry, projectPill } from './features/projects.js';
@@ -76,6 +76,7 @@ import { secretsSettings } from './sandbox/secrets.js';
 import { foundSettings, serviceListSettings, servicesSettings } from './features/services.js';
 import { glanceSettings } from './features/glance.js';
 import { notifyReplyDone, notifySettings, notifyTaskResults, wireNotify } from './features/notify.js';
+import { awakeRow, watchAwake } from './features/awake.js';
 import { archivedSettings } from './features/archived.js';
 import { asidesSettings } from './ui/asides.js';
 import { trashSettings } from './features/trash.js';
@@ -145,10 +146,14 @@ setSlashCommands([newCommand, promptsCommand, branchCommand, shortcutsCommand, p
 // The pages of Settings, in the rail under the headings of their groups, and what stands on each, section by section
 // (ui/settings-pages.js says how a page is given). Every change is saved as it is made.
 const APP = 'App', AI = 'AI', AUTO = 'Automation', DATA = 'Data & privacy';
+// General › On this device: what is kept in this browser only, never synced: what Enter does in the message box, and
+// whether the screen stays on while Sleutel works.
+const deviceSettings = { box: 'setDevice', holds: ['enterKey', 'keepAwake'], fill: box => { box.textContent = ''; box.append(enterRow(), awakeRow()); } };
 setSettingsPages([
   { id: 'general', group: APP, label: 'General', icon: I.gear, desc: 'At a glance, replies, install',
     intro: 'What is set up at a glance, how replies are made, and this app.',
-    sections: [{ heading: 'At a glance', parts: [glanceSettings] }, { heading: 'Replies', parts: ['fMax', 'fFiles'] }, { heading: 'This app', parts: [installSettings, versionSettings] }] },
+    sections: [{ heading: 'At a glance', parts: [glanceSettings] }, { heading: 'Replies', parts: ['fMax', 'fFiles'] },
+      { heading: 'On this device', desc: 'Kept in this browser only.', parts: [deviceSettings] }, { heading: 'This app', parts: [installSettings, versionSettings] }] },
   { id: 'personal', group: APP, label: 'Personalization', icon: I.brain, desc: 'Your name, instructions, memory',
     intro: 'What Sleutel knows about you: your name, your instructions and what it remembers.',
     sections: [{ heading: 'About you', parts: [{ field: 'fName', maxWidth: '420px' }, 'fSystem'] }, { heading: 'Memory', parts: [memorySettings] }] },
@@ -218,6 +223,7 @@ wirePlanButton(); wireMic(); wireSlash(); wirePrivateButton();
 wirePage(); wireKeyFields(); wireModelButton(); wireShortcuts(slashOpen);
 wireNotify(); wireIdleLock();
 wireQuote();                                    // Quote by a selection in a reply, and Ctrl+Shift+Q (ui/quote.js)
+watchAwake();                                   // the screen stays on while the thread is busy (features/awake.js)
 // ---- The conversation on screen and the list of chats: what the features and the sandbox add to them ----
 import { setCommandAsk, setCommandMore, startStepClock } from './ui/steps.js';
 import { setBranchFields } from './chat/versions.js';

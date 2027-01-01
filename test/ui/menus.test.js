@@ -133,7 +133,7 @@ test('the / list: the saved prompts first, then the commands in their order', as
 // is closed without them.
 test('picking a line of the / list: a command, the start of a request, a saved prompt with words to fill in', async () => {
   const box = () => page.evaluate(() => { const i = document.querySelector('#input');
-    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: !document.querySelector('#send').disabled }; });
+    return { text: i.value, focus: document.activeElement === i, caretAtEnd: i.selectionStart === i.value.length && i.selectionEnd === i.value.length, send: document.querySelector('#send').getAttribute('aria-disabled') !== 'true' }; });      // an empty Send is marked aria-disabled, not disabled, since IMPROVE4 note 20 (on purpose)
   const form = () => page.evaluate(() => ({ title: document.querySelector('#edTitle').textContent, save: document.querySelector('#edSave').textContent,
     fields: [...document.querySelectorAll('#edBody .field')].map(f => `${f.querySelector('label').textContent}: ${f.querySelector('input, textarea').tagName.toLowerCase()}`) }));
   try {
@@ -181,7 +181,8 @@ test('Settings: the pages in their groups and what stands on each', async () => 
   const foot = 'Done — Changes are saved as you make them.';
   assert.deepEqual(pages, [
     ['App › {gear} General', 'General: What is set up at a glance, how replies are made, and this app.', '## At a glance: #setGlance',
-      '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## This app: #setInstall, #setVersion', foot],
+      // General › On this device (what Enter does in the message box) since IMPROVE4 note 21, on purpose.
+      '## Replies: .set-rows #fTitles-n #fTitles-d, .set-row #fFiles-n #fFiles-d', '## On this device (Kept in this browser only.): #setDevice', '## This app: #setInstall, #setVersion', foot],
     ['App › {brain} Personalization', 'Personalization: What Sleutel knows about you: your name, your instructions and what it remembers.', '## About you: [420px] .set-row is-stacked #fName-n #fName-d, .set-row is-stacked #fSystem-n #fSystem-d', '## Memory: #setMemory', foot],
     ['App › {palette} Appearance', 'Appearance: Theme, colour, text size and motion. Saved with your settings, so your other devices look the same.', '## Look: #setLook',
       '## Accessibility: #setAccess', foot],
