@@ -13,9 +13,15 @@ function unframe(buf) {
   return Buffer.concat(out).toString('utf8');
 }
 
-// SOCK is the path of Docker's socket. Returns { docker, exec }.
-function createDocker({ SOCK }) {
-  function call(method, fullPath, body, raw) {
+// How long a request may go without a byte from Docker, in words: 'Docker did not answer within 60 seconds'.
+const lateFor = ms => { const s = ms / 1000; return Object.assign(new Error(`Docker did not answer within ${s} second${s === 1 ? '' : 's'}`), { status: 504 }); };
+
+// SOCK is the path of Docker's socket. DOCKER_MS: how long a request may go without a byte from Docker before it
+// ends with an error of status 504 (config.js, DOCKER_TIMEOUT_S): a Docker that is busy or stuck takes a request and
+// never answers, and nothing of the runner may wait for it for good. Returns { docker, exec }.
+function createDocker({ SOCK, DOCKER_MS = 60000 }) {
+  // ms: how long this request may go without a byte from Docker.
+  function call(method, fullPath, body, raw, ms = DOCKER_MS) {
     return new Promise((resolve, reject) => {
       const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
       const req = http.request({ socketPath: SOCK, method, path: fullPath, headers: { host: 'docker', ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, res => {
@@ -27,6 +33,7 @@ function createDocker({ SOCK }) {
           try { resolve(buf.length ? JSON.parse(buf) : {}); } catch { resolve({}); }
         });
       });
+      req.setTimeout(ms, () => req.destroy(lateFor(ms)));
       req.on('error', reject); if (data) req.write(data); req.end();
     });
   }
@@ -36,8 +43,10 @@ function createDocker({ SOCK }) {
     if (!ver) ver = call('GET', '/version').then(v => '/v' + (/^\d+\.\d+$/.test(v.ApiVersion || '') ? v.ApiVersion : '1.41'), e => { ver = null; throw e; });
     return ver;
   }
-  // One request: the answer as an object (or as bytes with raw), or an error that carries Docker's status.
-  const docker = async (method, p, body, raw) => call(method, (await version()) + p, body, raw);
+  // One request: the answer as an object (or as bytes with raw), or an error that carries Docker's status (504 when
+  // Docker did not answer in time). opts.ms: a time of its own for a call that is slow by nature (the /commit of an
+  // image, /system/df), instead of DOCKER_MS.
+  const docker = async (method, p, body, raw, opts = {}) => call(method, (await version()) + p, body, raw, opts.ms);
 
   // Attaches to a started exec and returns { stdout, stderr } (Buffers). stdin (Buffer) is written and closed.
   // sink: a stream that takes stdout as it comes instead of keeping it (a file on its way to the one who asked), at
@@ -92,13 +101,15 @@ function createDocker({ SOCK }) {
   // Runs a program in a container. what: the program as Docker wants it (Cmd, User, WorkingDir, Env). Returns
   // { stdout, stderr (Buffers, at most limit bytes each), cut, late (it took longer than timeoutMs), exit }.
   // With detach it only starts the program and does not wait for it. With stdout (a stream) its output goes
-  // there as it comes, and the answer says how much did (sent); see execStream.
+  // there as it comes, and the answer says how much did (sent); see execStream. Making the program and asking how it
+  // ended wait for Docker no longer than the program may take (at most DOCKER_MS): a program Docker never made fails
+  // with status 504 and never ran; one whose end Docker does not tell keeps its output and has no exit code.
   async function exec(id, what, { stdin, timeoutMs = 120000, limit = Infinity, detach, stdout } = {}) {
-    const v = await version();
-    const e = await docker('POST', `/containers/${id}/exec`, { AttachStdin: !!stdin && !detach, AttachStdout: !detach, AttachStderr: !detach, Tty: false, ...what });
-    if (detach) { await docker('POST', `/exec/${e.Id}/start`, { Detach: true, Tty: false }); return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 }; }
+    const v = await version(), ms = { ms: Math.min(timeoutMs, DOCKER_MS) };
+    const e = await docker('POST', `/containers/${id}/exec`, { AttachStdin: !!stdin && !detach, AttachStdout: !detach, AttachStderr: !detach, Tty: false, ...what }, false, ms);
+    if (detach) { await docker('POST', `/exec/${e.Id}/start`, { Detach: true, Tty: false }, false, ms); return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exit: 0 }; }
     const r = await execStream(v, e.Id, stdin, limit, timeoutMs, stdout);
-    const info = await docker('GET', `/exec/${e.Id}/json`).catch(() => ({}));
+    const info = await docker('GET', `/exec/${e.Id}/json`, undefined, false, ms).catch(() => ({}));
     return { ...r, exit: info.ExitCode };
   }
   return { docker, exec };

@@ -8,7 +8,7 @@ const readConfig = require('../../lib/config');
 // A server on which nothing is set.
 const DEFAULTS = { PORT: 8790, SOCK: '/var/run/docker.sock', TOKEN: '', IMAGE: 'sleutel-sandbox', NET: 'sleutel_sandbox', ALLOW_OPEN: true, EGRESS_DIR: '/egress', EGRESS_HOST: '',
   IDLE_MIN: 60, MAX_IDLE: 720, MAX_PER_USER: 3, MEM: 1024, CPUS: 1, MAX_CPUS: 2, MAX_PIDS: 1024, MAX_MEM: null, TOTAL_MEM: null, MAX_DISK: 10240, MAX_USER_DISK: 30720,
-  MAX_STORED: 8, MIN_FREE: 5120, PROBE: '/probe', SETUP_MAX_MIN: 30, JOB_MAX_MIN: 120, MAX_BUILT: 12, BUILD_MAX_MIN: 20, BUILT_KEEP_DAYS: 30 };
+  MAX_STORED: 8, MIN_FREE: 5120, PROBE: '/probe', SETUP_MAX_MIN: 30, JOB_MAX_MIN: 120, MAX_BUILT: 12, BUILD_MAX_MIN: 20, BUILT_KEEP_DAYS: 30, DOCKER_MS: 60000 };
 // Every variable the runner listens to, with a value that is not its default, and the setting it becomes.
 const VARIABLES = [['PORT', '9001', 'PORT', 9001], ['DOCKER_SOCK', '/run/other.sock', 'SOCK', '/run/other.sock'], ['RUNNER_TOKEN', 'secret', 'TOKEN', 'secret'],
   ['SANDBOX_IMAGE', 'ghcr.io/acme/box:2', 'IMAGE', 'ghcr.io/acme/box:2'], ['SANDBOX_NETWORK', 'boxes', 'NET', 'boxes'], ['ALLOW_OPEN_NET', '0', 'ALLOW_OPEN', false],
@@ -17,7 +17,8 @@ const VARIABLES = [['PORT', '9001', 'PORT', 9001], ['DOCKER_SOCK', '/run/other.s
   ['MAX_CPUS', '4', 'MAX_CPUS', 4], ['MAX_PIDS', '512', 'MAX_PIDS', 512], ['MAX_MEM_MB', '2048', 'MAX_MEM', 2048], ['TOTAL_MEM_MB', '6000', 'TOTAL_MEM', 6000],
   ['MAX_DISK_MB', '2048', 'MAX_DISK', 2048], ['MAX_USER_DISK_MB', '5000', 'MAX_USER_DISK', 5000], ['MAX_WORKSPACES', '2', 'MAX_STORED', 2], ['MIN_FREE_MB', '100', 'MIN_FREE', 100],
   ['DISK_PROBE', '/var/lib/docker', 'PROBE', '/var/lib/docker'], ['SETUP_MAX_MIN', '10', 'SETUP_MAX_MIN', 10], ['JOB_MAX_MIN', '45', 'JOB_MAX_MIN', 45],
-  ['MAX_BUILT_IMAGES', '0', 'MAX_BUILT', 0], ['BUILD_MAX_MIN', '5', 'BUILD_MAX_MIN', 5], ['BUILT_KEEP_DAYS', '7', 'BUILT_KEEP_DAYS', 7]];
+  ['MAX_BUILT_IMAGES', '0', 'MAX_BUILT', 0], ['BUILD_MAX_MIN', '5', 'BUILD_MAX_MIN', 5], ['BUILT_KEEP_DAYS', '7', 'BUILT_KEEP_DAYS', 7],
+  ['DOCKER_TIMEOUT_S', '90', 'DOCKER_MS', 90000]];
 
 test('a server on which nothing is set', () => {
   assert.deepEqual(readConfig({}), DEFAULTS);
@@ -45,6 +46,13 @@ test('a number that is empty or cannot be read is the default; zero and numbers 
 test('a text that is empty is the default', () => {
   const c = readConfig({ DOCKER_SOCK: '', RUNNER_TOKEN: '', SANDBOX_IMAGE: '', SANDBOX_NETWORK: '', EGRESS_DIR: '', EGRESS_HOST_DIR: '', DISK_PROBE: '' });
   assert.deepEqual(c, DEFAULTS);
+});
+
+// How long a call to Docker may go without an answer (lib/docker.js), in seconds: a minute unless the server says
+// otherwise, and never less than five seconds; nothing, zero or what cannot be read is the minute.
+test('a call to Docker waits a minute for an answer, or what the server says, but never less than five seconds', () => {
+  for (const value of [undefined, '', '0', '-3', 'many', 'Infinity']) assert.equal(readConfig({ DOCKER_TIMEOUT_S: value }).DOCKER_MS, 60000, String(value));
+  for (const [value, ms] of [['3', 5000], ['5', 5000], ['30', 30000], ['600', 600000], ['7.5', 7500]]) assert.equal(readConfig({ DOCKER_TIMEOUT_S: value }).DOCKER_MS, ms, value);
 });
 
 test('the open network is only off when the server says 0', () => {

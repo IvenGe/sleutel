@@ -61,7 +61,7 @@ module.exports = function createDisk({ docker, exec, volumes, freeMb, busy, disk
   // it, but it adds up the sizes of the files rather than the room they take, and it reads every volume of the server
   // to say it: so it is only asked when du is in doubt, and one question serves every sandbox that asks meanwhile.
   let df = null;
-  const volumeSizes = () => df || (df = docker('GET', '/system/df?type=volume').finally(() => { df = null; }));
+  const volumeSizes = () => df || (df = docker('GET', '/system/df?type=volume', undefined, false, { ms: 300000 }).finally(() => { df = null; }));   // it can take minutes
   async function dockerMb(name) {
     const unknown = e => Object.assign(new Error('The size of the workspace could not be measured.'), { status: e && e.status });
     const mine = ((await docker('GET', `/containers/${name}/json`).catch(e => { throw unknown(e); })).Mounts || []).filter(m => m.Type === 'volume').map(m => m.Name);

@@ -89,7 +89,7 @@ module.exports = function createSoftware({ docker, images, memLimits, freeMb, NE
       }
       if (info.State.ExitCode !== 0) { Object.assign(st, { state: 'failed', code: info.State.ExitCode, at: clock() }); return; }
       const changes = [`USER ${USER}`, 'WORKDIR /workspace', 'CMD ["sleep","infinity"]', 'LABEL sleutel.built=1', `LABEL sleutel.base=${b.basePrint}`].map(c => 'changes=' + encodeURIComponent(c)).join('&');
-      await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {});
+      await docker('POST', `/commit?container=${name}&repo=${BUILT}&tag=${b.hash}&${changes}`, {}, false, { ms: BUILD_MAX_MIN * 60000 });   // a large image takes a while
       await forRoom(() => { coming--; counted = false; });           // the image is there now: it counts as one of them
       builds.delete(b.hash);
     } catch (e) {

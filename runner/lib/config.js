@@ -6,7 +6,7 @@
 module.exports = function readConfig(env) {
   const envNum = (name, dflt) => { const v = env[name]; const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? n : dflt; };
   const IDLE_MIN = envNum('IDLE_MIN', 60), MEM = envNum('SANDBOX_MEM_MB', 1024), CPUS = envNum('SANDBOX_CPUS', 1);
-  const MAX_DISK = envNum('MAX_DISK_MB', 10240);
+  const MAX_DISK = envNum('MAX_DISK_MB', 10240), DOCKER_S = envNum('DOCKER_TIMEOUT_S', 60);
   return {
     PORT: envNum('PORT', 8790),
     SOCK: env.DOCKER_SOCK || '/var/run/docker.sock',
@@ -32,5 +32,8 @@ module.exports = function readConfig(env) {
     // Images with the extra packages of environments: how many the server keeps (0 turns extra packages off), how
     // long installing may take, and after how many days without use one is removed.
     MAX_BUILT: envNum('MAX_BUILT_IMAGES', 12), BUILD_MAX_MIN: envNum('BUILD_MAX_MIN', 20), BUILT_KEEP_DAYS: envNum('BUILT_KEEP_DAYS', 30),
+    // How long a call to Docker may go without an answer before it ends (docker.js), in ms: DOCKER_TIMEOUT_S seconds,
+    // a minute when it is not set or not above zero, and never less than five seconds.
+    DOCKER_MS: (DOCKER_S > 0 ? Math.max(5, DOCKER_S) : 60) * 1000,
   };
 };

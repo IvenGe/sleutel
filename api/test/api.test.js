@@ -2361,3 +2361,15 @@ test('a full disk by FILES_MIN_FREE_MB refuses project files, and sync goes on u
     assert.equal((await p.put('/settings', { data: { theme: 'dark' } })).status, 200);
   } finally { await app.stop(); }
 });
+
+// IMPROVE3: a runner whose Docker did not answer in time says that the command did not run (runner/lib/run.js, 504 with
+// its words). The API passes that on as it passes on any answer of the runner, not as one it lost: the page then says
+// what the runner said, never that the command may have run.
+test('a command the runner says did not run, because its Docker did not answer, reaches the page as the runner said it', async () => {
+  const p = who(), NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
+  try {
+    runner.answer = seen => (seen.route === '/run' ? { status: 504, json: { error: NOT_RUN } } : null);
+    const r = await sandbox(p, 'run', { session: 'chat-0001', command: 'ls' });
+    assert.deepEqual([r.status, r.json], [504, { error: NOT_RUN }]);
+  } finally { runner.answer = null; }
+});

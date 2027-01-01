@@ -27,7 +27,7 @@ const frame = (stream, text) => { const b = Buffer.from(text), h = Buffer.alloc(
 // open afterwards, never: write nothing and do not end }.
 // Gives { docker, exec, requests: every request as { method, url, headers, body }, started: exec id -> what the
 // program got: { body, stdin } }.
-async function pretend(t, { version = { ApiVersion: '1.45' }, answers = {}, programs = {} } = {}) {
+async function pretend(t, { version = { ApiVersion: '1.45' }, answers = {}, programs = {}, DOCKER_MS } = {}) {
   const sock = `docker-${++sockets}.sock`, requests = [], started = {}, open = new Set();
   const server = http.createServer((req, res) => {
     const chunks = []; req.on('data', c => chunks.push(c));
@@ -59,7 +59,7 @@ async function pretend(t, { version = { ApiVersion: '1.45' }, answers = {}, prog
   });
   await new Promise(done => server.listen(sock, done));
   t.after(() => new Promise(done => { for (const s of open) s.destroy(); server.closeAllConnections(); server.close(done); }));
-  return { ...createDocker({ SOCK: sock }), requests, started };
+  return { ...createDocker({ SOCK: sock, ...(DOCKER_MS ? { DOCKER_MS } : {}) }), requests, started, sock };
 }
 const asked = r => r.requests.map(q => `${q.method} ${q.url}`);
 
@@ -224,4 +224,97 @@ test('a program that ended while something it started keeps its output open is n
   const t0 = Date.now(), got = await r.exec('sbx-1', WHAT, { timeoutMs: 20000 });
   assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['server started\n', false, 0]);
   assert.ok(Date.now() - t0 < 5000, 'about a second, not the twenty it was given');
+});
+
+/* ---------------- a Docker that takes a request and never answers ---------------- */
+
+// A Docker that is busy or stuck takes a request and sends nothing back. A call that gets no byte for DOCKER_MS (a
+// minute, DOCKER_TIMEOUT_S) ends with an error of status 504, so that no command, and no place of a chat in the line of
+// its sandbox, is held for good. A slow call (the /commit of an image, /system/df) is given a time of its own.
+const hang = () => new Promise(() => {});
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const timed = async p => { const t0 = Date.now(); const e = await p.then(() => null, x => x); return { e, ms: Date.now() - t0 }; };
+
+test('a request that Docker takes and never answers ends after DOCKER_MS with status 504', async t => {
+  const r = await pretend(t, { DOCKER_MS: 2000, answers: { 'GET /info': hang } });
+  const { e, ms } = await timed(r.docker('GET', '/info'));
+  assert.deepEqual([e && e.status, e && e.message], [504, 'Docker did not answer within 2 seconds']);
+  assert.ok(ms >= 1900 && ms < 3500, `after about two seconds, not after ${ms} ms`);
+});
+
+test('an answer that comes in time is read as before, also one that takes longer than DOCKER_MS in all but keeps coming', async t => {
+  const r = await pretend(t, { DOCKER_MS: 1000, answers: { 'GET /info': async () => { await pause(600); return [200, { MemTotal: 7 }]; } } });
+  assert.deepEqual(await r.docker('GET', '/info'), { MemTotal: 7 });
+  // An answer that comes in pieces, the last one two seconds after the request: no piece is a second late.
+  const sock = `docker-${++sockets}.sock`;
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/version') return res.end(JSON.stringify({ ApiVersion: '1.45' }));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    for (const piece of ['[{"Id":', '"a"},', '{"Id":', '"b"}]']) { res.write(piece); await pause(500); }
+    res.end();
+  });
+  await new Promise(done => server.listen(sock, done));
+  t.after(() => new Promise(done => { server.closeAllConnections(); server.close(done); }));
+  const slow = createDocker({ SOCK: sock, DOCKER_MS: 1000 });
+  assert.deepEqual(await slow.docker('GET', '/containers/json'), [{ Id: 'a' }, { Id: 'b' }]);
+});
+
+test('a slow call can be given a time of its own', async t => {
+  const r = await pretend(t, { DOCKER_MS: 1000, answers: { 'POST /commit': async () => { await pause(1500); return [201, { Id: 'sha256:made' }]; } } });
+  assert.deepEqual(await r.docker('POST', '/commit?container=sbx-build-1&repo=x&tag=y', {}, false, { ms: 3000 }), { Id: 'sha256:made' });
+  const { e } = await timed(r.docker('POST', '/commit?container=sbx-build-1&repo=x&tag=y', {}));
+  assert.deepEqual([e && e.status, e && e.message], [504, 'Docker did not answer within 1 second'], 'without it, the time of every call');
+});
+
+test('a command with a time limit of a second never waits longer for a Docker that takes the request and never answers', async t => {
+  const r = await pretend(t, { answers: { 'POST /containers/sbx-1/exec': hang } });       // DOCKER_MS is its minute
+  const { e, ms } = await timed(r.exec('sbx-1', { Cmd: ['true'] }, { timeoutMs: 1000 }));
+  assert.equal(e && e.status, 504);
+  assert.ok(ms < 3000, `within three seconds, not after ${ms} ms`);
+});
+
+test('when Docker does not answer what became of a program that ran, its output is kept and it has no exit code', async t => {
+  const r = await pretend(t, { answers: { ...made('h1'), 'GET /exec/h1/json': hang }, programs: { h1: { frames: [frame(1, 'done\n')] } } });
+  const t0 = Date.now(), got = await r.exec('sbx-1', WHAT, { timeoutMs: 1000 });
+  assert.deepEqual([got.stdout.toString(), got.late, got.exit], ['done\n', false, undefined]);
+  assert.ok(Date.now() - t0 < 3000, 'within the time of the command');
+});
+
+// The whole way of a command (run.js in its line, queue.js) with this client: Docker never made the program, so it did
+// not run, and the answer says so; the next command of the same chat gets its turn.
+test('a run whose command Docker never made answers that it did not run, and the next command of its chat gets its turn', async t => {
+  const createRun = require('../../lib/run'), createQueue = require('../../lib/queue'), createExec = require('../../lib/exec');
+  const createNets = require('../../lib/nets'), createNotes = require('../../lib/notes'), { boxName } = require('../../lib/sandbox');
+  const { fakeEgress, aSpec } = require('./fakes');
+  const NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
+  const OWNER = 'aaaaaaaa1111', spec = aSpec(), name = boxName(OWNER, spec, 'chat-1');
+  const r = await pretend(t, { DOCKER_MS: 1000, answers: { [`POST /containers/${name}/exec`]: hang, [`GET /containers/${name}/json`]: hang } });
+  const { exec } = createExec({ dockerExec: r.exec }), notes = createNotes(), did = [];
+  let ensure = async () => ({ name, gen: 'g1', up: 'u1' }), report = async () => null;
+  const run = createRun({ exec, ensure: (...a) => ensure(...a), builtReady: async () => null, bootState: async () => ({ state: 'ok' }), waitBoot: async () => ({ state: 'ok' }),
+    putFiles: async () => '', outFiles: async () => ({ files: [] }), diskReport: w => report(w), diskWhy: () => '', crowded: async () => { did.push('crowded'); return false; },
+    sweep: async () => { did.push('sweep'); }, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress: fakeEgress() }), userEnv: () => [],
+    disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock: Date.now, randomHex: n => 'ab'.repeat(n) });
+  const { queued } = createQueue({ sleep: pause });
+  const b = { owner: OWNER, session: 'chat-1', command: 'echo hi', timeout: 30 };
+  const t0 = Date.now();
+  const first = queued(name, () => run({ ...b }, spec));
+  const next = queued(name, async () => 'its turn came', { waitMs: 5000, late: () => 'Another command is still running in this sandbox.' });
+  await assert.rejects(first, e => { assert.deepEqual([e.code, e.message], [504, NOT_RUN]); return true; });
+  assert.equal(await next, 'its turn came');
+  assert.ok(Date.now() - t0 < 4000, 'within a few seconds');
+  assert.deepEqual(did, [], 'a sandbox that does not answer is not asked whether it is out of processes');
+  // The same when its sandbox could not be made or started in time.
+  ensure = () => r.docker('GET', `/containers/${name}/json`);
+  await assert.rejects(run({ ...b }, spec), e => { assert.deepEqual([e.code, e.message], [504, NOT_RUN]); return true; });
+  // Once the command ran, a Docker that stops answering is no proof that it did not: that error goes on as it was.
+  ensure = async () => ({ name, gen: 'g1', up: 'u1' });
+  const ran = await pretend(t, { DOCKER_MS: 1000, answers: { ...made('r1'), 'GET /exec/r1/json': [200, { ExitCode: 0 }] }, programs: { r1: { frames: [frame(1, 'hi\n')] } } });
+  const late = Object.assign(new Error('Docker did not answer within 1 second'), { status: 504 });
+  notes.disks.set('sbx-1', { quota: 100, used: 1 }); report = async () => { throw late; };
+  const run2 = createRun({ exec: createExec({ dockerExec: ran.exec }).exec, ensure: async () => ({ name: 'sbx-1', gen: 'g1', up: 'u1' }), builtReady: async () => null,
+    bootState: async () => ({ state: 'ok' }), waitBoot: async () => ({ state: 'ok' }), putFiles: async () => '', outFiles: async () => ({ files: [] }), diskReport: w => report(w),
+    diskWhy: () => '', crowded: async () => false, sweep: async () => {}, nets: createNets({ ALLOW_OPEN: true, NET: 'sleutel_sandbox', egress: fakeEgress() }), userEnv: () => [],
+    disks: notes.disks, started: notes.started, lastUse: notes.lastUse, replaced: notes.replaced, clock: Date.now, randomHex: n => 'ab'.repeat(n) });
+  await assert.rejects(run2({ ...b }, spec), e => { assert.equal(e, late); return true; });
 });

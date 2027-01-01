@@ -61,7 +61,7 @@ const createHttp = require('./lib/http');
 const { boxName } = require('./lib/sandbox');
 
 const { PORT, SOCK, TOKEN, IMAGE, NET, ALLOW_OPEN, EGRESS_DIR, EGRESS_HOST, IDLE_MIN, MAX_IDLE, MAX_PER_USER, MEM, CPUS, MAX_CPUS, MAX_PIDS, MAX_MEM, TOTAL_MEM,
-  MAX_DISK, MAX_USER_DISK, MAX_STORED, MIN_FREE, PROBE, SETUP_MAX_MIN, JOB_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS } = readConfig(process.env);
+  MAX_DISK, MAX_USER_DISK, MAX_STORED, MIN_FREE, PROBE, SETUP_MAX_MIN, JOB_MAX_MIN, MAX_BUILT, BUILD_MAX_MIN, BUILT_KEEP_DAYS, DOCKER_MS } = readConfig(process.env);
 if (!TOKEN && require.main === module) { console.error('RUNNER_TOKEN is required'); process.exit(1); }
 
 // The world outside, as the parts get it. Each is looked up at the moment it is used.
@@ -71,7 +71,7 @@ const log = (...a) => console.error(...a);
 const randomHex = n => crypto.randomBytes(n).toString('hex');
 
 const { lastUse, idleMin, started, usage, disks, making, replaced } = createNotes();
-const { docker, exec: dockerExec } = createDocker({ SOCK });
+const { docker, exec: dockerExec } = createDocker({ SOCK, DOCKER_MS });
 const { exec, put } = createExec({ dockerExec });
 const { list, volumes, owned } = createInventory({ docker });
 const { queued, busy } = createQueue({ sleep });

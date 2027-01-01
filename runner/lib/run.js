@@ -49,6 +49,11 @@ const PLAIN_PATH_SH = plainSh();
 // Variables that make a program load or run other files than its own: a plain run starts without them, whoever set them
 // (the environment's Variables). LD_PRELOAD works on the first program already, so they go before /bin/sh starts.
 const NOT_PLAIN = /^(?:LD_[A-Za-z0-9_]*|GCONV_PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|BASH_XTRACEFD|IFS)=/;
+// Docker did not answer in time (docker.js: status 504) before the command started: its sandbox or the program itself
+// was never made, so the command did not run, and the answer says so (the page then never says it may have run). Once
+// the command started, a Docker that stops answering proves nothing of the kind: that error goes on as it is.
+const NOT_RUN = 'The sandbox computer did not answer in time (Docker is busy or stuck), so the command did not run. Try again in a moment.';
+const notRun = (e, at) => (e && e.status === 504 && !Number.isInteger(e.code) && !at.ran ? fail(504, NOT_RUN) : e);
 module.exports = function createRun({ exec, ensure, builtReady, bootState, waitBoot, putFiles, outFiles, diskReport, diskWhy, crowded, sweep, nets, userEnv,
   boxEnv = async () => [], boot = async () => '', disks, started, lastUse, replaced, clock, randomHex }) {
   // The one who asked can leave while a command waits or runs (the user pressed Stop, the page was closed). ctl says
@@ -75,17 +80,19 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       const st = await builtReady(spec, b.owner);
       if (st) return { env: spec.id, step: 'image', setup: st.state === 'failed' ? 'failed' : 'running', ...(st.state === 'failed' ? { code: st.code } : {}), ...(st.place ? { place: st.place } : {}), log: st.log };
     }
-    try { return told(name, await runOnce(b, spec, false, ctl), ctl); }
+    const at = { ran: false };                                  // whether the command started (notRun)
+    try { return told(name, await runOnce(b, spec, false, ctl, at), ctl); }
     catch (e) {
       const w = disks.get(name);
       if (w && w.killed) throw fail(507, `The sandbox was stopped because ${diskWhy(w)}. The files in it are kept.`);
+      e = notRun(e, at);
       if (Number.isInteger(e.code) || !(await crowded(name))) throw e;
       await sweep(name, spec, { plain: b.plain === true });     // the command had not started yet
-      const a = await runOnce(b, spec, true, ctl);
+      const a = await runOnce(b, spec, true, ctl, at).catch(x => { throw notRun(x, at); });
       return told(name, a.ask ? { ...a, swept: true } : a, ctl);   // asked to be asked about: it still says it swept
     }
   }
-  async function runOnce(b, spec, swept, ctl) {
+  async function runOnce(b, spec, swept, ctl, at) {
     const plain = b.plain === true;
     const began = (ctl && ctl.came) || clock(), { name, gen, up } = await ensure(b.owner, b.session, spec, { plain });
     const about = { box: name, env: spec.id, gen, up }, w = disks.get(name);
@@ -135,7 +142,7 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       : ['sh', '-c', `{ echo "${mark} $$" > ${pidFile}; } 2>/dev/null; exec timeout -k 3 "$0" bash -lc "$1"`];
     const env = plain ? userEnv(spec).filter(x => !NOT_PLAIN.test(x)) : userEnv(spec);
     const args = plain ? [String(t), script, plainPathOf(await boxEnv(name).catch(() => []))] : [String(t), script];
-    const go = () => { from = clock(); return exec(name, [...shell, ...args], { timeoutMs: (t + 15) * 1000, env }); };
+    const go = async () => { from = clock(); const x = await exec(name, [...shell, ...args], { timeoutMs: (t + 15) * 1000, env }); at.ran = true; return x; };
     cancelled(ctl);
     if (ctl) ctl.stop = () => { ctl.stop = null; exec(name, ['sh', '-c', STOP_SH, '_', pidFile, mark], { limit: 256, timeoutMs: 15000 }).catch(() => {}); };
     let r;
@@ -146,7 +153,7 @@ module.exports = function createRun({ exec, ensure, builtReady, bootState, waitB
       // A plain command that never started, in a sandbox whose scripts the sweep left due (sweep.js): it waits for
       // them like any command, and they start only for one that was asked about.
       if (untouched && plain && st && st.bootDue) return { ...about, ask: 'scripts', swept: true };
-      if (untouched && !(ctl && ctl.gone)) r = await go();
+      if (untouched && !(ctl && ctl.gone)) { at.ran = false; r = await go(); }
     }
     // A command that ignores TERM is killed three seconds after its time was up, and then ends with 137, as one that was
     // killed because it needed more memory than the sandbox has. Only the first ran for its whole time.
