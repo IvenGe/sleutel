@@ -138,7 +138,7 @@ func TestTheTermsPageSaysWhatEachDesktopDoes(t *testing.T) {
 		t.Errorf("Sway without a portal: %q", wlr)
 	}
 	other := Decide(Env{Wayland: "wayland-1", CurrentDesktop: "COSMIC"}, portalNames, current()).Lines()
-	if len(other) != 1 || other[0] != "Sleutel sees the screen only on GNOME, KDE, Sway and Hyprland, so on this desktop it only runs commands." {
+	if len(other) != 1 || other[0] != "Sleutel sees the screen only on GNOME, KDE and wlroots desktops such as Sway, Hyprland, river, Wayfire and labwc, so on this desktop it only runs commands." {
 		t.Errorf("another desktop: %q", other)
 	}
 	if l := Decide(Env{Display: ":0"}, portalNames, current()).Lines(); len(l) != 0 {
@@ -192,6 +192,29 @@ func TestTheTermsPageSaysHowTheMouseAndKeyboardWorkOnEachDesktop(t *testing.T) {
 		l := Decide(env, portalNames, all).Lines()
 		if !slices.Contains(l, WLRootsText) || slices.Contains(l, BlindText) || slices.Contains(l, TakeoverText("")) || slices.Contains(l, NoRemoteText) {
 			t.Errorf("%s: %q", env.CurrentDesktop, l)
+		}
+	}
+}
+
+// A wlroots desktop without its portal is told the portal of its own: Hyprland's is xdg-desktop-portal-hyprland, the
+// others' xdg-desktop-portal-wlr. A desktop the client does not know is told which ones see the screen.
+func TestEachWlrootsDesktopIsToldItsOwnPortal(t *testing.T) {
+	for env, want := range map[Env]string{
+		{Wayland: "wayland-1", CurrentDesktop: "Hyprland"}:                   "xdg-desktop-portal-hyprland",
+		{Wayland: "wayland-1", Hyprland: "abc_123"}:                          "xdg-desktop-portal-hyprland",
+		{Wayland: "wayland-1", CurrentDesktop: "sway"}:                       "xdg-desktop-portal-wlr",
+		{Wayland: "wayland-1", CurrentDesktop: "river"}:                      "xdg-desktop-portal-wlr",
+		{Wayland: "wayland-1", CurrentDesktop: "labwc:wlroots"}:              "xdg-desktop-portal-wlr",
+		{Wayland: "wayland-1", CurrentDesktop: "GNOME", Hyprland: "abc_123"}: "xdg-desktop-portal-hyprland",
+	} {
+		l := Decide(env, nil, nil).Lines()
+		if !slices.Contains(l, NoPortalText(want)) {
+			t.Errorf("%+v: %q, want %q", env, l, NoPortalText(want))
+		}
+	}
+	for _, name := range []string{"GNOME", "KDE", "Sway", "Hyprland", "river", "Wayfire", "labwc"} {
+		if !strings.Contains(OtherText, name) {
+			t.Errorf("the line of another desktop leaves out %s: %q", name, OtherText)
 		}
 	}
 }

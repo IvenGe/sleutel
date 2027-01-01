@@ -112,7 +112,7 @@ const (
 	// The stop key is an X key grab, which XWayland gets only while an X window (one of the client's own) has the
 	// keyboard; a key for the whole desktop needs the GlobalShortcuts portal.
 	StopKeyText = "On this desktop Ctrl+Alt+Shift+Esc reaches Sleutel only while one of its own windows has the keyboard, so stop it in the tray menu."
-	OtherText   = "Sleutel sees the screen only on GNOME, KDE, Sway and Hyprland, so on this desktop it only runs commands."
+	OtherText   = "Sleutel sees the screen only on GNOME, KDE and wlroots desktops such as Sway, Hyprland, river, Wayfire and labwc, so on this desktop it only runs commands."
 	// The desktop names no app at the point or with the keyboard: every step is decided as a command too (§2.2).
 	BlindText = "Your desktop does not tell Sleutel which app is under the pointer or has the keyboard, so here every click and every key counts as typed into a terminal: Sleutel uses the mouse and keyboard only where Run commands allows it too."
 	// RemoteDesktop older than 2 keeps no choice of the person's (no restore token), or there is no ScreenCast.
@@ -133,6 +133,14 @@ func TakeoverText(trigger string) string {
 // NoPortalText says why a desktop the client knows shows it no screen: its portal (named) is not there.
 func NoPortalText(portal string) string {
 	return "This desktop has no portal through which Sleutel may see the screen (" + portal + "), so it only runs commands here."
+}
+
+// wlrPortalOf is the portal a wlroots desktop shows the screen through: Hyprland has one of its own.
+func wlrPortalOf(name string) string {
+	if name == "Hyprland" {
+		return "xdg-desktop-portal-hyprland"
+	}
+	return "xdg-desktop-portal-wlr"
 }
 
 // stopKeyLine adds the stop key's line while the desktop has not bound the key for the client.
@@ -159,7 +167,7 @@ func (d Desktop) Lines() []string {
 		return d.stopKeyLine(lines)
 	case WLRoots:
 		if !d.Screen {
-			return []string{NoPortalText("xdg-desktop-portal-wlr"), WLRootsText}
+			return []string{NoPortalText(wlrPortalOf(d.Name)), WLRootsText}
 		}
 		return d.stopKeyLine([]string{WLRootsText, NoBlankText})
 	case OtherWayland:

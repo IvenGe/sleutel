@@ -1,10 +1,11 @@
 //go:build linux
 
 // The screen of a Wayland desktop (DESIGN device-control §5.4, §6.2, step P9): a still of the whole screen through the
-// desktop's Screenshot portal (GNOME, KDE, and xdg-desktop-portal-wlr on Sway and Hyprland), after the desktop's own
-// dialog the first time. The desktop writes the picture to a file and answers its address; the client reads that
-// file and removes it at once, so that no picture of the screen stays on the disk. Only a plain file of the person's,
-// written just now, is read or removed: the address comes over the bus.
+// desktop's Screenshot portal (GNOME, KDE, xdg-desktop-portal-wlr on Sway and the other wlroots desktops,
+// xdg-desktop-portal-hyprland on Hyprland), after the desktop's own dialog the first time. The desktop writes the
+// picture to a file and answers its address; the client reads that file and removes it at once, so that no picture of
+// the screen stays on the disk. Only a plain file of the person's, written just now, is read or removed: the address
+// comes over the bus.
 package screen
 
 import (
@@ -93,8 +94,8 @@ func (w *Wayland) Still(stop context.Context) (*image.RGBA, error) {
 	return img, nil
 }
 
-// DeniedShotWords are the desktop's no to a screenshot, as a job's answer says it (refused-by-os, §2.7), with the way to
-// allow it again.
+// DeniedShotWords are the desktop's no to a screenshot, as a job's answer says it (refused-by-os, §2.7), with the way
+// to allow it again.
 const DeniedShotWords = "refused by your desktop: it did not let Sleutel client take a screenshot (you said no in its dialog, now or earlier, or closed it). To allow it, turn on screenshots for Sleutel client in your desktop's privacy settings."
 
 // stillError says why the desktop gave no picture, in the words a job's answer carries.
