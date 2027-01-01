@@ -656,3 +656,157 @@ test('Stop sharing a chat of two links whose second one fails says that one of t
     assert.equal(await named(title).count(), 1, 'only the link that still works is listed');
   }
 });
+
+// IMPROVE4 note 16 (recent-3): the page asks the server for the list of shared links four seconds after it loads. When
+// that one answer failed (nginx restarting, a slow server), nothing asked again in that page load: the menu of a shared
+// chat had only Share link, no Stop sharing, and its Delete kept silent about the link. Now, while no list came, the list
+// is asked again after each round of sync that ends well, at most once a minute, and when the device comes back online,
+// until one answers; and until then Delete says that any shared links stop working too. Seen failing at the base
+// (569a6c8): GET /api/shares was asked once in 12 s, the menu had only Share link and Delete added nothing (the probe
+// recent/shares-first-load of the review of 0cd4726).
+const NGINX_502 = '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
+// The page's clock s seconds ahead (Date.now only), and back.
+const ahead = s => page.evaluate(s => { if (!window.__realNow) window.__realNow = Date.now.bind(Date); Date.now = () => window.__realNow() + s * 1000; }, s);
+const clockBack = () => page.evaluate(() => { if (window.__realNow) { Date.now = window.__realNow; delete window.__realNow; } });
+// What the menu of a chat offers of sharing, and what its Delete adds about links.
+const sharing = id => ui.sl(async id => { const m = await import('/app/features/shares.js'), c = window.__sl.chats.find(x => x.id === id); return { menu: m.shareEntries(c).map(e => e.label), note: m.linksNote(id) }; }, id);
+const round = () => ui.sl(() => window.__sl.sync.push());
+const UNKNOWN = 'If it has shared links, they stop working too.';
+test('a list of shared links that failed at the load is asked again after a round of sync, at most once a minute, until one comes', async () => {
+  await put(chat('c-late', 'Late list'));
+  await shareOf('c-late', 'Late list');
+  let asked = 0, fail = true;
+  const gate = r => { if (r.request().method() !== 'GET') return r.fallback(); asked++; return fail ? r.fulfill({ status: 502, contentType: 'text/html', body: NGINX_502 }) : r.fallback(); };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list, four seconds after the load');
+    await sleep(300);
+    assert.deepEqual(await sharing('c-late'), { menu: ['Share link'], note: UNKNOWN }, 'no list yet: Delete cannot know of a link, and says so');
+    // The Delete of the chat says it, and Undo puts the chat back.
+    await menu('Late list', 'Delete');
+    await toast(new RegExp('^Chat deleted\\. ' + UNKNOWN.replace(/\./g, '\\.') + '$'));
+    await page.locator('#toast button', { hasText: 'Undo' }).click();
+    await until(() => ui.sl(() => window.__sl.chats.some(c => c.id === 'c-late')), 'the chat back after Undo');
+    // Rounds of sync that end well within the minute of the last ask do not ask again.
+    for (let k = 0; k < 3; k++) await round();
+    await sleep(300);
+    assert.equal(asked, 1, 'not asked again within the minute');
+    // A minute on, the next round that ends well asks again (it still fails), and one more round right after it does not.
+    await ahead(61); await round();
+    await until(() => asked === 2, 'the list asked again after a round a minute later');
+    await round(); await sleep(300);
+    assert.equal(asked, 2, 'at most once a minute');
+    assert.equal((await sharing('c-late')).note, UNKNOWN);
+    // Another minute on the list comes: the menu offers Stop sharing, and Delete names the link.
+    fail = false;
+    await ahead(122); await round();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+    assert.equal((await sharing('c-late')).note, 'Its shared link stops working too.');
+    // A list that came stops the asking: neither a round a minute later nor coming back online asks again.
+    await ahead(300); await round();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await sleep(500);
+    assert.equal(asked, 3, 'asked no more once a list came');
+  } finally { await page.unroute('**/api/shares', gate); await clockBack(); }
+});
+
+test('a list of shared links that failed at the load is asked again when the device comes back online', async () => {
+  let asked = 0, fail = true;
+  const gate = r => { if (r.request().method() !== 'GET') return r.fallback(); asked++; return fail ? r.abort('connectionrefused') : r.fallback(); };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list');
+    await sleep(300);
+    assert.deepEqual(await sharing('c-late'), { menu: ['Share link'], note: UNKNOWN });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(() => asked === 2, 'the list asked again when the device came back online');
+    fail = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+  } finally { await page.unroute('**/api/shares', gate); }
+});
+
+// The sign-in check (GET /api/me) of the load failed, as it does while nginx answers 502 during the restart of the API at
+// every update: sync is not on yet at the first ask of the list, four seconds after the load, so that ask cannot be made.
+// It is not lost: the first round of sync that ends well once sync is on (core/sync.js asks /api/me again 20 s later)
+// asks for the list. Seen failing before the repair (the probe p4-shares of the person's check of IMPROVE4 step 4):
+// GET /api/shares was never asked in that page load, the menu had only Share link, and every Delete said it could not
+// know of a link.
+test('a list of shared links that could not be asked at the load, as the sign-in check failed, is asked once sync is on', async () => {
+  let asked = 0, me = 1;
+  const count = r => { if (r.request().method() === 'GET') asked++; return r.fallback(); };
+  const sign = r => (me-- > 0 ? r.fulfill({ status: 502, contentType: 'text/html', body: NGINX_502 }) : r.fallback());
+  await page.route('**/api/shares', count);
+  await page.route('**/api/me', sign);
+  try {
+    await page.reload();
+    await sleep(6000);
+    assert.equal(await ui.sl(() => window.__sl.sync.on()), false, 'sync is not on: the sign-in check failed');
+    assert.equal(asked, 0, 'no list can be asked without the server');
+    await until(() => ui.sl(() => window.__sl.sync.on() && window.__sl.sync.fresh()), 'sync on, after the sign-in check was asked again', 60000);
+    await round();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 1, 'asked once');
+    assert.equal((await sharing('c-late')).note, 'Its shared link stops working too.');
+  } finally { await page.unroute('**/api/shares', count); await page.unroute('**/api/me', sign); }
+});
+
+// A text pasted into a question (an attachment of its own since IMPROVE3, core/message.js pastedText) goes whole into the
+// copy, in the text of the question (shownOf), although the thread shows it under a file chip: the questions of Share
+// link and Update link say so, so that nobody takes '(no file contents)' for it. A chat without one reads as before.
+const PASTED = Array.from({ length: 120 }, (_, i) => `row ${i + 1}: order 4417 shipped`).join('\n');
+const pastedChat = (id, title) => ({ ...chat(id, title), messages: [
+  { role: 'user', content: [{ type: 'text', fileName: 'Pasted text.txt', text: `<file name="Pasted text.txt">\n${PASTED}\n</file>`, pasted: true }, { type: 'text', text: 'Which orders shipped?' }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'All of them.' }], provider: 'anthropic', model: 'claude-sonnet-5' }] });
+test('Share link and Update link say that the texts pasted into the questions are in the copy', async () => {
+  await put(pastedChat('c-pasted', 'Orders'));
+  await menu('Orders', 'Share link'); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, 'Anyone with the link can read a copy of this chat as it is now (file names, no file contents; the texts you pasted into your messages are in it). You can stop sharing at any time.');
+  let body = null;
+  const seeBody = r => { if (r.request().method() === 'POST') body = r.request().postDataJSON(); return r.fallback(); };
+  await page.route('**/api/share', seeBody);
+  try { await createLink(); await toast(/^Link copied\./); } finally { await page.unroute('**/api/share', seeBody); }
+  assert.ok(body.chat.messages[0].text.includes('row 120: order 4417 shipped'), 'the pasted text is in the copy');
+  await lineOf('Orders');
+  await rowOptions('Orders', 'Update link'); await page.waitForSelector('#confirm[open]');
+  const { text } = await asked();
+  assert.ok(text.startsWith('Anyone with the link will see “Orders” as it is now, with what was added since it was shared. The texts you pasted into your messages are in it. The address stays the same'), text);
+  await page.click('#cfNo'); await seen('the question to close', () => !document.getElementById('confirm').open);
+  await closeSettings();
+  // A chat without a pasted text: the words of before.
+  await menu('Late list', 'Share link'); await page.waitForSelector('#editor[open]');
+  assert.equal((await question()).text, ABOUT);
+  await page.evaluate(() => document.getElementById('editor').close());
+});
+
+// A reason to ask that comes while an ask is still on its way is not lost: the device comes back online while the ask
+// made before is still failing, and the list is asked once more after it. Seen failing before the repair: the 'online'
+// was dropped while an ask was on its way, so the menu kept only Share link (the flaky run of the test before this one).
+test('coming back online while an ask of the list is still failing asks once more after it', async () => {
+  let asked = 0, fail = true, slow = null;
+  const gate = async r => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    asked++;
+    if (!fail) return r.fallback();
+    if (asked === 2) await new Promise(ok => { slow = ok; });      // the second ask hangs until the test lets it fail
+    return r.abort('connectionrefused');
+  };
+  await page.route('**/api/shares', gate);
+  try {
+    await ui.reload();
+    await until(() => asked === 1, 'the first ask of the list');
+    await sleep(300);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await until(() => asked === 2 && slow, 'the second ask, on its way');
+    fail = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));     // while the second ask is on its way
+    await sleep(300);
+    slow();
+    await until(async () => (await sharing('c-late')).menu.includes('Stop sharing'), 'the menu to offer Stop sharing');
+    assert.equal(asked, 3);
+  } finally { if (slow) slow(); await page.unroute('**/api/shares', gate); }
+});

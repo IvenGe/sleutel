@@ -3,7 +3,8 @@
 import { $, el } from '../core/dom.js';
 import { app } from '../core/app.js';
 import { on } from '../core/events.js';
-import { answerOf, plainText } from '../core/chats.js';
+import { answerOf } from '../core/chats.js';
+import { ownText } from '../core/message.js';
 import { saveChats } from '../core/save.js';
 import { findChats, foldCache, labelsFrom, labelsOf, markHtml, noFilters } from './find.js';
 import { renderList } from './sidebar.js';
@@ -23,8 +24,9 @@ on('chats-deleted', () => folds.clear());
 on('leaving', () => folds.clear());
 // How many messages were folded since the page loaded (for the tests).
 export const searchFolds = () => folds.folds;
-// The search box looks in the title of a chat and in what was said: of a reply the answer itself, without its thinking.
-export function searchChats(list, raw) { return findChats(list, raw, m => m.role === 'assistant' ? answerOf(m) : plainText(m), folds); }
+// The search box looks in the title of a chat and in what was said: of a reply the answer itself, without its thinking;
+// of a question what was typed and the texts pasted into it (core/message.js ownText), not the files attached.
+export function searchChats(list, raw) { return findChats(list, raw, m => m.role === 'assistant' ? answerOf(m) : ownText(m), folds); }
 export function decorateItem(row, c, found) {
   const link = row.querySelector('.chat-link'); if (!link) return row;
   const snip = found.snips.get(c.id);

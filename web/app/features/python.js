@@ -6,7 +6,7 @@ import { answerOf, current } from '../core/chats.js';
 import { saveChats } from '../core/save.js';
 import { toast } from '../ui/toast.js';
 import { pbtn } from '../ui/panel.js';
-import { submit } from '../chat/send.js';
+import { submit, tellNews } from '../chat/send.js';
 import { openChat } from '../ui/navigation.js';
 import { parseInfo } from '../ui/block-names.js';
 import { keptBytes } from '../ui/attachments.js';
@@ -413,4 +413,17 @@ async function runPython(chat, m, key, code) {
   // Each box shows its own message's result again. The new one goes under the boxes of the message it was kept in, or,
   // while that message is not drawn (a pull put a new copy of the chat in place), under those of the block it ran from.
   paintRun(id, key, code, { m: (RUN_EL.get(id) || []).some(x => x.m === into) ? into : m, r });
+  if (app.currentId === chat.id) tellNews(chat.id, runNews(r));
+}
+// How a run in the open chat ended, in the status line for screen readers outside the thread (chat/send.js tellNews), as
+// the thread is no live region: what it printed first ('Ran in your browser: …', at most 300 characters), the last line
+// of its error, or why it did not end by itself, in the words of its box (ENDS).
+const NEWS_MOST = 300;
+const newsText = t => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > NEWS_MOST ? s.slice(0, NEWS_MOST).trimEnd() + '…' : s; };
+function runNews(r) {
+  const end = endOf(r);
+  if (end) return ENDS[end]();
+  if (r.err) { const last = newsText(r.err.split('\n').filter(l => l.trim()).pop()); return 'Stopped with an error in your browser' + (last ? ': ' + last : '.'); }
+  const out = newsText(r.out);
+  return out ? 'Ran in your browser: ' + out : 'Ran in your browser.';
 }

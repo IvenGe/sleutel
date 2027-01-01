@@ -95,6 +95,13 @@ async function fromMenu(name, line) {
   await page.getByRole('menuitem', { name: line, exact: true }).click();
 }
 const names = box => page.$$eval(`#${box} .pn-row`, rs => rs.filter(r => r.getClientRects().length).map(r => r.querySelector('.pn-main b').textContent));
+// The page has its list of shared links (features/shares.js asks for it four seconds after a load): until then the Delete
+// of a chat also says that any shared links stop working too (IMPROVE4 note 16), so a test of the words of a Delete right
+// after a reload waits for it.
+async function sharesKnown() {
+  await page.evaluate(async () => { window.__shares = await import('/app/features/shares.js'); });
+  await page.waitForFunction(() => window.__shares.linksNote('') === '', null, { timeout: 20000 });
+}
 // A delete, then no question: the toast with the label and its two buttons.
 async function deletedWith(label, act) {
   await page.evaluate(() => { const t = document.getElementById('toast'); t.textContent = ''; t.classList.remove('is-on'); });
@@ -462,6 +469,7 @@ test('a reload while a chat delete can be undone leaves the chat deleted, here a
 });
 
 test('Undo after another device changed the chat meanwhile keeps that change; after another device deleted it too, it says so and the chat stays away', async () => {
+  await sharesKnown();                                      // the test before reloaded the page
   const B = await open(app);
   try {
     await chatsHere([['ux-fig', 'Fig'], ['ux-gooseberry', 'Gooseberry']]);
@@ -514,6 +522,7 @@ test('Undo while offline after another device changed the chat still brings that
 });
 
 test('the chat whose reply is being written: Delete stops the reply, Undo brings the chat back with what came, and Send sends again', async () => {
+  await sharesKnown();                                      // the test before reloaded the page
   await page.click('#newChat');
   await ui.say('slow: Answer for Hawthorn ' + Array.from({ length: 40 }, (_, i) => 'word' + i).join(' '));
   await page.waitForFunction(() => /Answer for Hawthorn/.test(([...document.querySelectorAll('.msg-assistant')].pop() || {}).innerText || ''));

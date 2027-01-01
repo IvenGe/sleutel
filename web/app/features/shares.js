@@ -4,7 +4,8 @@ import { el } from '../core/dom.js';
 import { emit, on } from '../core/events.js';
 import { S } from '../core/settings.js';
 import { app } from '../core/app.js';
-import { answerOf, plainText } from '../core/chats.js';
+import { answerOf } from '../core/chats.js';
+import { ownText, pastedText } from '../core/message.js';
 import { SYNC } from '../core/sync.js';
 import { serverWords } from '../core/server.js';
 import { confirmDialog, toast } from '../ui/toast.js';
@@ -25,15 +26,35 @@ const deletedChats = new Set();
 // The server's list of links, also those made on another device. Gives whether the server answered it. A list that
 // cannot be had leaves the last one, and Settings says so (loadFailed: the error of the last load, for its words; known:
 // a list came in this page load, so that 'No shared chats' is said only when the server said so).
-let loadFailed = null, known = false;
+let loadFailed = null, known = false, askedAt = 0;
 export async function loadShares() {
   if (!SYNC.on()) return false;
+  askedAt = Date.now();
   try { keep(((await SYNC.api('GET', '/shares')).shares || []).filter(x => !deletedChats.has(x.chatId))); loadFailed = null; known = true; return true; }
   catch (e) { loadFailed = e; return false; }
 }
-setTimeout(loadShares, 4000);
-// A deleted chat takes its links along (the server takes them back), so the question of a delete says so.
-export const linksNote = id => { const n = sharesOf(id).length; return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : ''; };
+// The list is first asked for four seconds after the load. While no list came in this page load (that ask failed:
+// nginx restarting, a slow server; or it could not be made, as sync was not on yet because the sign-in check of the load
+// failed too), it is asked again, once at a time: after a round of sync that ended well (core/sync.js tells 'ok' at the
+// end of each), at most once a minute after the last ask (at once after the first round when none was made), and when
+// the device comes back online. Not before those four seconds. A reason to ask that comes while an ask is on its way
+// (the device came back online while that one was failing) asks once more after it.
+let asking = null, started = false, more = false;
+const askAgain = () => {
+  if (known || !started || !SYNC.on()) return;
+  if (asking) { more = true; return; }
+  asking = loadShares().finally(() => { asking = null; if (more) { more = false; askAgain(); } });
+};
+setTimeout(() => { started = true; askAgain(); }, 4000);
+on('sync-state-changed', s => { if (s === 'ok' && Date.now() - askedAt >= 60000) askAgain(); });
+addEventListener('online', askAgain);
+// A deleted chat takes its links along (the server takes them back), so the question of a delete says so; while the list
+// is not known (it could not be had yet), it says so of any links the chat may have.
+export const linksNote = id => {
+  const n = sharesOf(id).length;
+  if (!n && !known && SYNC.on()) return 'If it has shared links, they stop working too.';
+  return n > 1 ? `Its ${n} shared links stop working too.` : n ? 'Its shared link stops working too.' : '';
+};
 // Chats were deleted here (from a list in Settings, from the menu of a chat, or all at once), or on another device and
 // its news has come: the server takes their links back once the delete reaches it, and the list of links follows at
 // once, also where it shows in Settings (unless the focus is in it).
@@ -48,10 +69,17 @@ export function chatsDeleted(ids) {
 on('chats-deleted', chatsDeleted);
 const shareUrl = x => location.origin + '/share/' + x.id;
 // What a copy shows of the chat as the page shows it now: the file names but not their contents, and nothing else (no
-// reasoning, steps, sources, memory blocks, or a message that is still being written).
+// reasoning, steps, sources, memory blocks, or a message that is still being written). A text pasted into a question is
+// part of what the person wrote (core/message.js ownText), as it was before a long paste became an attachment: it is in
+// the text of the question, and its name is not among the files.
+// A question that holds such a text is marked (PASTED, a key that is not sent: JSON leaves out a symbol), so that the
+// questions of Share link and Update link say that those texts are in the copy.
+const PASTED = Symbol('pasted');
 const shownOf = c => c.messages.filter(m => !m.pending).map(m => m.role === 'user'
-  ? { role: 'user', text: plainText(m), files: (m.content || []).filter(b => b.fileName).map(b => b.fileName) }
+  ? { role: 'user', text: ownText(m), files: (m.content || []).filter(b => b.fileName && pastedText(b) === null).map(b => b.fileName),
+    ...((m.content || []).some(b => pastedText(b) !== null) ? { [PASTED]: true } : {}) }
   : { role: 'assistant', text: stripMemory(answerOf(m)), model: modelName(m.provider || 'anthropic', m.model) }).filter(m => m.text || (m.files && m.files.length));
+const PASTES = 'the texts you pasted into your messages are in it', PASTES_LINE = ' The texts you pasted into your messages are in it.';
 // The rules of a copy, the same numbers as the server's (api/lib/shares.js cleanOf, which applies them again): the last
 // messages of the chat, at most 500 of them and at most 8,000,000 characters of text in all, each text counted as the
 // copy keeps it (cut to 200,000 characters and a line that says the rest is not in it, a code block of a reply closed
@@ -77,7 +105,7 @@ function copyOf(c) {
     if (kept.length && chars + text.length > MOST_CHARS) break;
     chars += text.length; kept.push({ ...m, text });
   }
-  return { chat: { id: c.id, title: c.title, messages: kept.reverse() }, before: all.length - kept.length, total: all.length };
+  return { chat: { id: c.id, title: c.title, messages: kept.reverse() }, before: all.length - kept.length, total: all.length, pasted: kept.some(m => m[PASTED]) };
 }
 // How many messages the copy holds, by the answer of the server: those sent, less any it left out itself (its cut counts
 // those of before too).
@@ -106,7 +134,7 @@ export function shareChat(c) {
   if (c._slim) { toast(SLIM); return; }
   const copy = copyOf(c), kept = copy.chat.messages.length;
   const only = kept < copy.total ? `. Only ${kept === 1 ? 'its last message goes' : `its last ${kept} messages go`} into the copy` : '';
-  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents)${only}${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
+  const about = `Anyone with the link can read a copy of this chat as it is now (file names, no file contents${copy.pasted ? '; ' + PASTES : ''})${only}${S.lock ? '. The copy is not encrypted' : ''}${maskOnAny(c) ? '. The copy shows the real names, not the masked ones' : ''}. You can stop sharing at any time.`;
   openEditor({ title: 'Share this chat?', size: 's', saveLabel: 'Create link', values: { ttl: 'week' },
     fields: [{ id: 'about', type: 'note', label: about }, { id: 'ttl', type: 'select', label: 'Link works for', options: TTLS }],
     onSave: v => makeLink(c, v.ttl) });
@@ -264,7 +292,7 @@ async function updateLink(x, box) {
   const c = (app.chats || []).find(y => y.id === x.chatId);
   if (!c || c.private) { toast(ELSEWHERE); return; }
   if (c._slim) { toast(SLIM); return; }
-  const text = `Anyone with the link will see “${c.title || 'Chat'}” as it is now, with what was added since it was shared.${S.lock ? ' The copy is not encrypted.' : ''}` +
+  const text = `Anyone with the link will see “${c.title || 'Chat'}” as it is now, with what was added since it was shared.${copyOf(c).pasted ? PASTES_LINE : ''}${S.lock ? ' The copy is not encrypted.' : ''}` +
     `${maskOnAny(c) ? ' The copy shows the real names, not the masked ones.' : ''}${endOf(x) ? ` The address stays the same, and the link still ends ${endOf(x)}.` : ' The address stays the same.'}`;
   if (!(await confirmDialog('Update the shared copy?', text, 'Update link'))) return;
   const at = placeIn(box, x.id), copy = copyOf(c);

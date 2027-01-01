@@ -5,6 +5,7 @@ import { app } from '../core/app.js';
 import { S } from '../core/settings.js';
 import { binaryLine, INLINE_MAX, MAX_FILE as STORE_MAX, newFid, plainSize, sizeTxt } from '../core/stored-rules.js';
 import { holdFile, letGo } from '../core/stored.js';
+import { PASTED_NAME } from '../core/message.js';
 import { imageSize, imageType } from '../files/image-size.js';
 import { readOffice } from '../files/office-read.js';
 import { toast } from './toast.js';
@@ -137,7 +138,9 @@ export const filesEntry = () => ({ label: 'Add files or photos', icon: I.clip, k
 // it is there. Then they are read one by one: a file that is read goes into the list of the box it was attached in, also
 // when that box went to another chat meanwhile (ui/drafts.js keeps the list as that chat's draft, and is told); one whose
 // chip was removed meanwhile adds nothing and lets go of what was held for it. pasted: the files are texts pasted into the
-// box (ui/events.js pasted); their entries say so and keep the count of their lines, which their chips show.
+// box (ui/events.js pasted); their entries say so and keep the count of their lines, which their chips show, and their
+// blocks say so too (pasted: true), so that the question keeps the text as the person's own once it is sent (core/
+// message.js pastedText: the downloads, the search, a shared link and the fold under the question read it).
 export async function addFiles(fileList, { pasted = false } = {}) {
   const files = [...fileList], list = app.pendingFiles, entries = files.map(f => ({ name: f.name || 'file', list, gone: false }));
   if (!files.length) return;
@@ -154,7 +157,11 @@ export async function addFiles(fileList, { pasted = false } = {}) {
       // (forgetKept), and says nothing of the file over the unlock dialog.
       const locked = !!S.lock && !app.vaultKey;
       if (got.item && got.item.block.fileRef && locked) KEPT.delete(got.item.block.fileRef);
-      if (got.item && pasted) { const p = pastedOf({ ...got.item, pasted: true }); if (p) Object.assign(got.item, { pasted: true, lines: p.lines }); }
+      if (got.item && pasted) { const p = pastedOf({ ...got.item, pasted: true }); if (p) { Object.assign(got.item, { pasted: true, lines: p.lines }); got.item.block.pasted = true; } }
+      // A text attached as a file under the name of a paste ('Pasted text 2.txt', as the chip of a pasted text downloads
+      // it) says it was not pasted, so that it is never taken for a question sent before the block said pasted.
+      const b = got.item && got.item.block;
+      if (b && b.type === 'text' && b.pasted !== true && PASTED_NAME.test(b.fileName || '')) b.pasted = false;
       if (got.item) { e.list.push(got.item); filesChanged(e.list); }
       if (got.say && !locked) toast(got.say);
     }

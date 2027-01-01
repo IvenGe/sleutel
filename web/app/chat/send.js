@@ -1,6 +1,6 @@
 // Sending a message and receiving the reply as it is written.
 import { $, uid } from '../core/dom.js';
-import { emit } from '../core/events.js';
+import { emit, on } from '../core/events.js';
 import { capEffort, goesTo, PROVIDERS, tierOf, toolsOk } from '../core/providers.js';
 import { app, holdChat } from '../core/app.js';
 import { baseOf, keyOf, ready, S } from '../core/settings.js';
@@ -165,8 +165,9 @@ export async function runAssistant(chat, opts = {}) {
   Object.defineProperty(msg, 'toJSON', { configurable: true, value: () => keptAs(chat, msg) });     // until the end below
   chat.messages.push(msg); chat.updatedAt = Date.now(); keepSoFar(chat);
   const controller = new AbortController();
+  let heard = '';                        // what the status line said before the last drawing of the reply (replyNews)
   app.streaming = { controller, chatId: chat.id };
-  // The thread is busy while the reply is written, so that a screen reader reads the finished reply once. Sending
+  // The thread is busy while the reply is written; its end is said in the status line outside it (replyNews). Sending
   // scrolls to the new message, unless Settings › Appearance says to keep the place in the chat.
   $('thread').setAttribute('aria-busy', 'true');
   renderAll(); if (S.look?.scrollOnSend !== false) toBottom();
@@ -596,12 +597,77 @@ export async function runAssistant(chat, opts = {}) {
     const stick = nearBottom();
     // A chat that was deleted or left (a private one) while its reply was written is not drawn again: the send button
     // is set back on its own.
+    heard = $('replyNews') ? $('replyNews').textContent : '';
     if (app.chats.includes(chat)) { renderAll(); if (stick) toBottom(); } else syncSend();
   }
+  if (app.currentId === chat.id && app.chats.includes(chat)) replyNews(chat, msg, heard);
   if (S.voice && S.voice.autoRead && !msg.error && !msg.stopped && answerOf(msg) && app.currentId === chat.id) speak(msg, true);
   if (!chat.titled && !msg.error && answerOf(msg) && app.chats.includes(chat)) nameChat(chat);
   emit('reply-done', chat.id);           // last, so that what hears it comes after the rest of the reply
 }
+// What a screen reader is told once a reply in the open chat has ended, in #replyNews, the status line outside the thread
+// (index.html): the thread itself is no live region, as it is drawn anew whole when a chat opens. 'Reply finished: ' and
+// the start of the reply as it is drawn (its text, spaces joined, at most NEWS_MOST characters), 'Reply stopped.' after a
+// Stop, or 'Reply failed. ' and the words of the note under it. The news of steps and of the question of a command
+// (ui/steps.js, sandbox/tool.js) use the same line; what the last drawing of the reply told there (how a discussion of
+// agents ended) goes first, in the same words: set in the same moment, only the last words of the line would be said.
+// Nothing is stored or sent.
+const NEWS_MOST = 300, NOT_READ = 'button, .code-head, .code-tools, .katex, .sr, [hidden], [aria-hidden="true"], script, style';
+const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, td, th, dt, dd, div, br';
+function shownText(root) {
+  let out = '';
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    { acceptNode: n => n.nodeType === 1 && n.matches(NOT_READ) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  for (let n = walk.nextNode(); n && out.length < 4 * NEWS_MOST; n = walk.nextNode()) out += n.nodeType === 3 ? n.data : n.matches(BLOCK) ? ' ' : '';
+  return out;
+}
+function replyNews(chat, msg, heard = '') {
+  const line = $('replyNews'), box = $('thread').children[chat.messages.indexOf(msg)];
+  if (!line) return;
+  const told = line.textContent;
+  let words;
+  if (msg.stopped) words = 'Reply stopped.';
+  else if (msg.error) { const note = box && box.querySelector('.msg-error'); words = 'Reply failed. ' + ((note && note.textContent.trim()) || msg.error); }
+  else {
+    const prose = box && (box._prose || box.querySelector(':scope > .prose'));
+    const text = (prose ? shownText(prose) : answerOf(msg)).replace(/\s+/g, ' ').trim();
+    words = !text ? 'Reply finished.' : 'Reply finished: ' + (text.length > NEWS_MOST ? text.slice(0, NEWS_MOST).trimEnd() + '…' : text);
+  }
+  if (told && told !== heard) words = told.replace(/[.…]?$/, '.') + ' ' + words;
+  tellNews(chat.id, words);
+}
+// Puts words in the status line for the chat shown (chatId): the end of a reply (replyNews), how a Python run of a reply
+// ended (features/python.js), and the like. The same words as the line holds are put in a moment after it was emptied,
+// so that they are said again. What the line says, whoever put it there (the question of a command, sandbox/tool.js, too),
+// stays only while the thread shows the chat it was said of (ui/thread.js sets its data-chat): it goes when another chat
+// or the start screen is drawn there, so that nothing of a private chat that was left stays in the page, and at a lock and
+// a sign-out, when the page forgets what it drew (ui/message.js).
+let newsChat = null, newsTimer = 0, newsWatch = null, newsShown = null;
+function watchNews() {
+  const th = $('thread');
+  if (newsWatch || !th) return;
+  newsShown = th.dataset.chat || '';
+  newsWatch = new MutationObserver(() => { const now = th.dataset.chat || ''; if (now !== newsShown) { newsShown = now; quietNews(); } });
+  newsWatch.observe(th, { attributes: true, attributeFilter: ['data-chat'] });
+}
+if (typeof document !== 'undefined') watchNews();
+export function tellNews(chatId, words) {
+  const line = $('replyNews'), th = $('thread');
+  if (!line || !th || !words) return;
+  watchNews();
+  newsShown = th.dataset.chat || '';
+  clearTimeout(newsTimer); newsTimer = 0; newsChat = chatId;
+  if (line.textContent !== words) { line.textContent = words; return; }
+  line.textContent = '';
+  newsTimer = setTimeout(() => { newsTimer = 0; if (newsChat === chatId && !line.textContent) line.textContent = words; }, 100);
+}
+function quietNews() {
+  clearTimeout(newsTimer); newsTimer = 0; newsChat = null;
+  const line = $('replyNews');
+  if (line) line.textContent = '';
+}
+on('keys-emptied', quietNews);
+on('leaving', quietNews);
 // The reply m in a chat as the chat holds it now: m itself, or the copy of it that Retry or a switch of versions keeps in
 // the versions of its answer (chat/versions.js stripV keeps the same blocks); null when it is no longer there.
 function replyIn(chat, m) {

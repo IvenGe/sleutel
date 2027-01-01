@@ -1975,6 +1975,21 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 @media (prefers-reduced-motion:reduce){.list-head .list-fold svg{transition:none}}
 .chat-item.proj-more .chat-link{color:var(--muted);font-size:13px}
 .chat-item.proj-more .chat-link:hover{color:var(--text)}
+/* A text pasted into a question (ui/message.js pastedEl) is a fold of its own under the bubble, as wide as a bubble can
+   be and at the right like it: closed, a line that names it as its chip did (40 px on touch); open, the text as it was
+   pasted, at most 24em high with its own scroll, and at most 55 % of the window's height (45 % in a window no higher
+   than 500 px: a phone held sideways, the keyboard up, a large zoom), and there never more than the window less the
+   top bar and the message box (about 160 px) and a strip of 30 px of the chat, so that a swipe beside it still scrolls
+   the chat; at least 4em (three lines), where even that leaves no room. */
+.pasted-fold{max-width:85%;min-width:0;margin-top:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.pasted-fold > summary{padding:6px 14px;line-height:20px;font-size:13px;color:var(--muted);cursor:pointer;border-radius:12px}
+.pasted-fold > summary:hover{color:var(--text)}
+.pasted-fold > summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pasted-fold[open] > summary{border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.pasted-text{margin:0;padding:8px 14px 10px;max-height:min(24em,55dvh);overflow:auto;overscroll-behavior:contain;font:12.5px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+@media (pointer:coarse){.pasted-fold > summary{padding:10px 14px}}
+@media (max-height:500px){.pasted-text{max-height:max(4em,min(24em,45dvh,100dvh - 190px))}}
+@media (forced-colors:active){.pasted-fold > summary:focus-visible{outline-color:Highlight}}
 </style>
 </head>
 <body>
@@ -2011,7 +2026,7 @@ body:has(.vis.is-max) .voice-bar{z-index:61}
 
     <section class="home" id="home"><h1 class="greet"><span id="greetMark"></span><span id="greetText"></span></h1><p class="home-sub" id="homeSub">This chat is not saved in your history and is not synced to your other devices. It is gone as soon as you leave it.</p></section>
 
-    <div class="scroll" id="scroll"><div class="thread" id="thread" aria-live="polite"></div></div>
+    <div class="scroll" id="scroll"><div class="thread" id="thread"></div></div>
     <button class="jump-down" id="jumpDown" type="button" hidden aria-label="Jump to the latest message" title="Jump to the latest message"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 
     <div class="composer-wrap">

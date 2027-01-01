@@ -297,11 +297,14 @@ test('a screen reader is told who is answering, each round and how the discussio
   await until(() => final.count() === 1, 'the final answer');
   await final.release();
   await ui.reply(/The final answer\./);
-  await until(async () => (await told()).pop() === '3 agents discussed in 2 rounds', 'the news of the end');
+  // How the discussion ended, then (IMPROVE4 note 17) that the reply in the open chat has ended, with its start: both in
+  // the last words of the line, as the two are set in the same moment and a screen reader says only the last of them.
+  await until(async () => (await told()).pop() === '3 agents discussed in 2 rounds. Reply finished: The final answer.', 'the news of the end');
   const all = await told(), at = t => all.indexOf(t);
   assert.equal(all[0], 'Round 1 of 2 · Analyst, Critic and Pragmatist are answering…');
   assert.ok(at('Round 1 of 2 · Critic is still answering…') < at('Round 2 of 2 · Critic is still answering…'), JSON.stringify(all));
-  assert.deepEqual(all.slice(-2), ['Writing the final answer with Claude Sonnet 5…', '3 agents discussed in 2 rounds']);
+  assert.deepEqual(all.slice(-3), ['Writing the final answer with Claude Sonnet 5…', '3 agents discussed in 2 rounds', '3 agents discussed in 2 rounds. Reply finished: The final answer.']);
+  assert.equal(await ui.page.locator('#replyNews').textContent(), '3 agents discussed in 2 rounds. Reply finished: The final answer.');
   assert.deepEqual(all.filter((t, i) => t === all[i - 1]), [], 'each news is told once');
   assert.deepEqual(all.filter(t => /\d:\d\d|Stop/.test(t)), [], 'neither the clock nor Stop');
   // the thread drawn again later tells nothing more

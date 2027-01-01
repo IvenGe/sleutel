@@ -5,7 +5,9 @@ import { I } from '../core/icons.js';
 import { el, uid } from '../core/dom.js';
 import { on } from '../core/events.js';
 import { answerOf, plainText } from '../core/chats.js';
+import { pastedText } from '../core/message.js';
 import { stepsEl } from './steps.js';
+import { linesOf } from './composer.js';
 import { renderProse } from './markdown.js';
 
 // What main.js hands over: the row under a message, left to right ({ user: [...], assistant: [...] }), what stands
@@ -64,12 +66,15 @@ const longText = t => t.length > FOLD_CHARS || t.split('\n').length > FOLD_LINES
 // the chat have the same text, so that a newer copy of the chat, whose messages are new objects (a pull, core/sync.js),
 // keeps it open as a redraw does, a message deleted above it does not fold it again, and two questions with the same
 // text fold on their own; a text that was edited folds again. A lock and a sign-out forget all of it, as they forget what was drawn.
-const foldKey = (chat, i, text) => {
+const hashOf = text => {
   let h = 2166136261;
   for (let k = 0; k < text.length; k++) h = Math.imul(h ^ text.charCodeAt(k), 16777619);
+  return (h >>> 0).toString(36);
+};
+const foldKey = (chat, i, text) => {
   let same = 0;
   for (let k = 0; k < i; k++) { const o = chat.messages[k]; if (o && o.role === 'user' && plainText(o) === text) same++; }
-  return `${chat.id}:${same}:${(h >>> 0).toString(36)}`;
+  return `${chat.id}:${same}:${hashOf(text)}`;
 };
 on('keys-emptied', () => opened.clear());
 on('leaving', () => opened.clear());
@@ -90,10 +95,28 @@ function foldEl(b, m) {    // m: the key of the question (foldKey)
   });
   return more;
 }
-// Opens the fold of the bubble that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js
-// toView); it counts as opened, as a click on Show more does. Says whether it opened one.
+// A text pasted into a question (core/message.js pastedText: an attachment of its own since IMPROVE3) shows under the
+// bubble, in its place when nothing was typed: a fold of its own, closed, whose line names it as its chip did ('Pasted
+// text · 600 lines'), with the whole text in it (index.html .pasted-fold: at most 24em high, scrolling within). What was
+// opened is kept in this page only, by the key of the question and a hash of the text, as the bubble's Show more is.
+// The chip of its file above the bubble (ui/message-parts.js) still downloads it.
+function pastedEl(b, text, key) {
+  const d = el('details', 'pasted-fold'), s = el('summary'), pre = el('pre', 'pasted-text'), n = linesOf(text);
+  s.textContent = `${b.fileName.replace(/\.txt$/, '')} · ${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}`;
+  pre.textContent = text;
+  d.append(s, pre);
+  d.open = opened.has(key);
+  d.addEventListener('toggle', () => { if (d.open) opened.add(key); else opened.delete(key); });
+  return d;
+}
+// Opens the fold that holds this node, when it is folded (Find in the chat shows a match in it, ui/findbar.js toView): a
+// closed fold of a pasted text around it, or the bubble behind Show more; it counts as opened, as a click on it does.
+// Says whether it opened one.
 export function unfold(node) {
-  const b = node && (node.nodeType === 1 ? node : node.parentElement), bubble = b && b.closest('.bubble.is-folded'), open = bubble && folds.get(bubble);
+  const b = node && (node.nodeType === 1 ? node : node.parentElement);
+  const pasted = b && b.closest('details.pasted-fold');
+  if (pasted && !pasted.open) { pasted.open = true; return true; }
+  const bubble = b && b.closest('.bubble.is-folded'), open = bubble && folds.get(bubble);
   if (!open) return false;
   open(); return true;
 }
@@ -103,11 +126,15 @@ export function unfold(node) {
 function questionEl(chat, m, i) {
   const box = el('div', ['msg msg-user', ...questionClasses.map(cls => cls(m))].filter(Boolean).join(' '));
   const sent = filesPart({ chat, m, i }); if (sent) box.appendChild(sent);
+  // The key of what is folded here is made only for a question that has a fold: it reads the questions before this one.
   const text = plainText(m);
+  let key = null;
+  const keyOf = () => (key === null ? (key = foldKey(chat, i, text)) : key);
   if (text) {
     const b = el('div', 'bubble'); b.textContent = text; box.appendChild(b);
-    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, foldKey(chat, i, text)));
+    if (longText(text) && !box.classList.contains('is-step')) box.appendChild(foldEl(b, keyOf()));
   }
+  (Array.isArray(m.content) ? m.content : []).forEach((b, k) => { const p = pastedText(b); if (p !== null) box.appendChild(pastedEl(b, p, `${keyOf()}:p${k}:${hashOf(p)}`)); });
   box._tailFrom = box.children.length; box._files = [];
   box.appendChild(actionsEl(actions.user, { chat, m, i, text, files: [], box, isLast: i === chat.messages.length - 1 }));
   return box;
