@@ -29,8 +29,8 @@ type still struct {
 
 func (s *still) Bounds() image.Rectangle                   { return image.Rect(0, 0, 64, 40) }
 func (s *still) Windows() ([]screen.Window, error)         { return nil, screen.ErrNoWindowList }
-func (s *still) Grab(image.Rectangle) (*image.RGBA, error) { return s.Still() }
-func (s *still) Still() (*image.RGBA, error) {
+func (s *still) Grab(image.Rectangle) (*image.RGBA, error) { return s.Still(context.Background()) }
+func (s *still) Still(context.Context) (*image.RGBA, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.shots++

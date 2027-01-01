@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,5 +242,54 @@ func TestAScreenshotThroughThePretendPortalOnAPrivateBus(t *testing.T) {
 	}
 	if m := fake.Methods(); m[0] != testbus.RegistryIface+".Register" {
 		t.Errorf("calls %v", m)
+	}
+}
+
+// A capture that the job stops while the desktop's dialog is still open closes the desktop's request at once, and the
+// dialog with it: the person's stop is not left waiting for the desktop (§1.8).
+func TestAStoppedCaptureClosesTheDesktopsRequestAndItsDialog(t *testing.T) {
+	b, err := testbus.Start()
+	if errors.Is(err, testbus.ErrNoDaemon) {
+		t.Skip("no dbus-daemon here (apt install dbus)")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Stop()
+	fake, err := testbus.ServePortal(b.Addr, nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fake.Close()
+	conn, err := dbus.Connect(b.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := portal.Open(conn, "io.github.ivenge.sleutel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	fake.Answer(testbus.ScreenshotIf+".Screenshot", testbus.PortalAnswer{Never: true}) // the dialog stays open
+	w := &Wayland{Shot: p.Shot}
+	ctx, stop := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, stop)
+	start := time.Now()
+	_, err = (&Shooter{Src: w}).TakeWithin(ctx, image.Rectangle{}, Private{})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("a stopped capture: %v after %v", err, time.Since(start))
+	}
+	var handle dbus.ObjectPath
+	for _, c := range fake.Calls() {
+		if c.Method == testbus.ScreenshotIf+".Screenshot" {
+			handle = c.Handle
+		}
+	}
+	closed := false
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !closed; time.Sleep(10 * time.Millisecond) {
+		closed = slices.Contains(fake.Methods(), testbus.RequestIface+".Close") && !fake.Open(handle)
+	}
+	if !closed {
+		t.Errorf("the desktop's request is still open: %v", fake.Methods())
 	}
 }

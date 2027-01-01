@@ -1224,7 +1224,12 @@ func (a *Agent) doStep(ctx context.Context, j proto.Job, s step, f facts, shot *
 	failed := func(err error) proto.Step { return proto.Step{Status: "failed", Words: err.Error()} }
 	done := proto.Step{Status: "done"}
 	picture := func(r image.Rectangle) proto.Step {
-		img, err := a.Screen.Take(r, p)
+		img, err := a.Screen.TakeWithin(ctx, r, p)
+		if ctx.Err() != nil {
+			// Stopped while the desktop took it (its portal can take long): a picture it gave all the same is not
+			// sent, and the batch's loop says why it stopped.
+			return proto.Step{Status: "stopped"}
+		}
 		var refused *screen.Refused
 		if errors.As(err, &refused) { // the desktop's no ends the batch: it is asked nothing more in it (§2.7)
 			return proto.Step{Status: "refused", Reason: "refused-by-os", Words: refused.Words}

@@ -59,7 +59,7 @@ func (w *Wayland) Windows() ([]Window, error) { return nil, ErrNoWindowList }
 
 // Grab is a part of a fresh still.
 func (w *Wayland) Grab(r image.Rectangle) (*image.RGBA, error) {
-	img, err := w.Still()
+	img, err := w.Still(context.Background())
 	if err != nil || r.Empty() {
 		return img, err
 	}
@@ -69,13 +69,14 @@ func (w *Wayland) Grab(r image.Rectangle) (*image.RGBA, error) {
 	return out, nil
 }
 
-// Still asks the desktop for a picture of the whole screen and reads it; the desktop's no is a Refused.
-func (w *Wayland) Still() (*image.RGBA, error) {
+// Still asks the desktop for a picture of the whole screen and reads it; the desktop's no is a Refused. It waits for
+// the desktop until ctx ends (a stop of the job): the request is then closed, and the desktop's dialog with it.
+func (w *Wayland) Still(stop context.Context) (*image.RGBA, error) {
 	timeout := w.Timeout
 	if timeout <= 0 {
 		timeout = portal.DefaultTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(stop, timeout)
 	defer cancel()
 	asked := time.Now()
 	uri, err := w.Shot(ctx)
@@ -103,6 +104,8 @@ func stillError(err error, timeout time.Duration) error {
 		return fmt.Errorf("your desktop did not answer within %d seconds, so no screenshot was taken", int(timeout.Seconds()))
 	case errors.Is(err, portal.ErrMissing):
 		return errors.New("your desktop has no Screenshot portal, so the client cannot see the screen")
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("the screenshot was stopped before your desktop gave it: %w", err)
 	}
 	return fmt.Errorf("your desktop gave no screenshot: %w", err)
 }
