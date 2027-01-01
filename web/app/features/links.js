@@ -2,6 +2,7 @@
 import { I } from '../core/icons.js';
 import { S } from '../core/settings.js';
 import { SYNC } from '../core/sync.js';
+import { ACCT } from '../core/storage.js';
 import { plainText } from '../core/chats.js';
 import { saveChats, saveSettings } from '../core/save.js';
 import { toast } from '../ui/toast.js';
@@ -32,17 +33,20 @@ export function htmlToText(html) {
   if (text.length < 400 && d.body) text = conv(d.body);
   return { title, text: (desc && !text.includes(desc.slice(0, 40)) ? desc + '\n\n' : '') + text };
 }
-// The page is read by the Sleutel server (/api/fetch). Only a page without one (SYNC off: opened as a file, or without an
-// account) reads a site straight from the browser, where the site allows that: with a server, a failure of the server
-// says why (the reason of the step, 'Could not read <host>: <reason>', in the words of core/server.js serverWords), and
-// the linked site gets no request from the browser, which would tell it who reads it and fail anyway. A sign-in to this
+// The page is read by the Sleutel server (/api/fetch). Only a page without one (opened as a file, or without an account
+// in this browser and in sync with none) reads a site straight from the browser, where the site allows that. A page of
+// an account (core/storage.js ACCT: this browser signed in to its server before) has that server also while it is not in
+// sync, as when the start check of /api/me failed (the server not reached, a page of nginx, a sign-in that ran out;
+// core/sync.js init tries again). With a server, a failure of the server says why (the reason of the step, 'Could not
+// read <host>: <reason>', in the words of core/server.js serverWords), and the linked site gets no request from the
+// browser, which would tell it who reads it and fail anyway. A sign-in to this
 // site that ran out, read as core/server.js api() reads it (a redirect to the sign-in page of Cloudflare Access, which
 // comes back unfollowed, or the API's 401 with no type of error), is said so also where the page did not get in sync.
 const shown = why => Object.assign(new Error(why), { shown: true });
 async function getPage(u, signal) {
   let j = null;
   if (/^https?:$/.test(location.protocol)) {
-    const server = SYNC.on();
+    const server = SYNC.on() || !!ACCT;
     try {
       const r = await fetch('/api/fetch', { method: 'POST', credentials: 'same-origin', redirect: 'manual', signal, headers: { 'content-type': 'application/json', 'x-sleutel': '1' }, body: JSON.stringify({ url: u }) });
       const json = (r.headers.get('content-type') || '').includes('application/json');

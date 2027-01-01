@@ -94,24 +94,65 @@ test('a link the Sleutel server cannot read now says why, and is never read stra
       await page.unroute('**/api/fetch');
     }
   } finally { await page.unroute('**/api/fetch').catch(() => {}); await page.unroute('https://example.test/**'); }
-  // A page without a Sleutel server (the API is not there): the site is read straight from the browser, where it lets
-  // a browser read it.
+  // A page without a Sleutel server (no account in this browser, and the server names nobody: the page is local): the
+  // site is read straight from the browser, where it lets a browser read it. The page is loaded so, rather than told
+  // that sync is off: a page of an account has a server also while sync is off (the next test; the fix round of
+  // IMPROVE3 part 3 changed this half on purpose).
+  const acct = await ui.sl(() => localStorage.getItem('sleutel.account'));
+  await page.route('**/api/me', r => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
+  await ui.sl(() => localStorage.removeItem('sleutel.account'));
+  await page.reload();
+  await page.waitForFunction(() => window.__sl && window.__sl.S, null, { timeout: 20000 });
   await page.route('**/api/fetch', r => r.abort('connectionrefused'));
   await page.route('https://example.test/**', r => { direct++; return r.fulfill({ status: 200, contentType: 'text/html', headers: { 'access-control-allow-origin': '*' }, body: page0('<h1>Notes</h1><p>The notes of the meeting are here.</p>') }); });
   try {
     const got = await ui.sl(async () => {
       const { SYNC } = await import('/app/core/sync.js'), { readLinks } = await import('/app/features/links.js');
-      const on = SYNC.on; SYNC.on = () => false;
-      try {
-        const last = { role: 'user', content: [{ type: 'text', text: 'What is on https://example.test/b?' }] }, steps = [];
-        await readLinks({ id: 'no-server' }, [last], s => { steps.push(s); return s; }, () => {}, new AbortController().signal);
-        return { steps: steps.map(s => `${s.label} | ${s.reason}`), read: last.content.map(b => b.fileName || '').filter(Boolean), text: last.content[0].text };
-      } finally { SYNC.on = on; }
+      const last = { role: 'user', content: [{ type: 'text', text: 'What is on https://example.test/b?' }] }, steps = [];
+      await readLinks({ id: 'no-server' }, [last], s => { steps.push(s); return s; }, () => {}, new AbortController().signal);
+      return { on: SYNC.on(), account: localStorage.getItem('sleutel.account'), steps: steps.map(s => `${s.label} | ${s.reason}`), read: last.content.map(b => b.fileName || '').filter(Boolean), text: last.content[0].text };
     });
+    assert.deepEqual([got.on, got.account], [false, null], 'a page without a server');
     assert.deepEqual(got.steps, ['Read example.test | Notes - Example']);
     assert.deepEqual(got.read, ['https://example.test/b']);
     assert.match(got.text, /The notes of the meeting are here\./);
     assert.equal(direct, 1);
-  } finally { await page.unroute('**/api/fetch'); await page.unroute('https://example.test/**'); }
+  } finally {
+    await page.unroute('**/api/fetch'); await page.unroute('https://example.test/**'); await page.unroute('**/api/me');
+    await ui.sl(a => localStorage.setItem('sleutel.account', a), acct);
+    await ui.reload();
+  }
+});
+
+// The fix round of IMPROVE3 part 3: sync is on only once the start check of the server (/api/me) answered. A page of an
+// account (this browser signed in to its server before) whose start check failed (the server not reached, a page of
+// nginx in its place, or the sign-in page of Cloudflare Access) still has that server: a link is read through it only,
+// the step says why it could not be, and the linked site gets no request from the browser.
+test('a page of an account whose server did not answer at the load never reads a link straight from the browser', async () => {
+  const page = ui.page;
+  let direct = 0;
+  await page.route('https://example.test/**', r => { direct++; return r.fulfill({ status: 200, contentType: 'text/html', headers: { 'access-control-allow-origin': '*' }, body: page0('<p>The text of the page is here and long enough.</p>') }); });
+  try {
+    for (const [what, me] of [['the server not reached', r => r.abort('connectionrefused')],
+      ['a page of nginx', r => r.fulfill({ status: 502, contentType: 'text/html', body: '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center></body></html>' })],
+      ['the sign-in page', r => r.fulfill({ status: 302, headers: { location: 'http://localhost:9/cdn-cgi/access/login' }, body: '' })]]) {
+      await page.route('**/api/me', me);
+      await page.reload();
+      await page.waitForFunction(() => window.__sl && window.__sl.S, null, { timeout: 20000 });
+      await page.route('**/api/fetch', r => r.abort('connectionrefused'));
+      try {
+        const got = await ui.sl(async () => {
+          const { SYNC } = await import('/app/core/sync.js'), { readLinks } = await import('/app/features/links.js');
+          const last = { role: 'user', content: [{ type: 'text', text: 'What is on https://example.test/c?' }] }, steps = [];
+          await readLinks({ id: 'account-page' }, [last], s => { steps.push(s); return s; }, () => {}, new AbortController().signal);
+          return { on: SYNC.on(), account: !!localStorage.getItem('sleutel.account'), steps: steps.map(s => `${s.label} | ${s.reason}`), text: last.content[0].text };
+        });
+        assert.deepEqual([got.on, got.account], [false, true], what + ': a page of an account, not in sync');
+        assert.deepEqual(got.steps, ['Could not read example.test | the Sleutel server could not be reached'], what);
+        assert.doesNotMatch(got.text, /The text of the page is here/, what);
+        assert.equal(direct, 0, what + ': no request to the linked site');
+      } finally { await page.unroute('**/api/fetch'); await page.unroute('**/api/me'); }
+    }
+  } finally { await page.unroute('https://example.test/**'); await ui.reload(); }
 });
 const page0 = body => `<!DOCTYPE html><html><head><title>Notes - Example</title></head><body>${body}</body></html>`;
