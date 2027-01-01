@@ -236,8 +236,9 @@ export function undoNow() {
 // and a toast after it takes its place, as one does today. Sleutel locking ends it: what it offered may not outlast the
 // lock. gone runs once when it ends without its step (closed, replaced, its time over, the lock), never when the step is
 // used: what the step would have used can go with it (features/voice.js lets the recording go). It runs just after the
-// toast ended, so it may not show a toast of its own. A toast that ends keeps no button of its step, nor what its
-// closure holds. Gives { close }, which closes it while it is still the one that shows.
+// toast ended, also when another toast took its place, so it shows no toast of its own. A toast that ended keeps no
+// button of its step, nor what that button's step holds. Gives { close }, which closes it while it is still the one
+// that shows.
 const ACT_MOST = 120000;
 let acting = null;             // { left, until, timer, gone }
 function endAction(used = false) {

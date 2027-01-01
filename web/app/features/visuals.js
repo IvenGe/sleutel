@@ -303,6 +303,8 @@ async function makeImage(chat, m, key, prompt, size) {
   if (imgBusy.has(key)) return; imgBusy.add(key);
   // Lock when idle (ui/lock.js) waits for the picture: a lock would drop a picture that is paid for.
   app.asking++;
+  // What could not be made says why in the words of a reply, without its advice to choose Retry: the block has Try again
+  // (chat/api.js withoutRetry).
   let out;
   try {
     if (!ready('openai')) throw Object.assign(new Error(NEED_KEY), { needKey: true });
@@ -320,7 +322,6 @@ async function makeImage(chat, m, key, prompt, size) {
     const j = await res.json(), d = j.data && j.data[0];
     if (!d || !d.b64_json) throw new Error('The image service sent no picture.');
     out = { data: d.b64_json, mime: 'image/png', model, size: sz, masked: sent !== prompt, at: Date.now() };
-  // The block has Try again, not the Retry of a reply: its words name none (chat/api.js withoutRetry).
   } catch (e) { out = { error: e.needKey ? e.message : withoutRetry(explain(e, 'openai')), needKey: !!e.needKey, at: Date.now() }; }
   finally {
     // Into the message as it is kept now: a picture written into a copy that a pull replaced would be lost, and its
