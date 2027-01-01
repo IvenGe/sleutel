@@ -1,7 +1,9 @@
 'use strict';
 // Settings › Storage › On the server: what the project files take on the Sleutel server (GET /api/kb, IMPROVE4 step 1:
 // their sizes on the disk, the quota of one person and the most files), and the files no project lists, to remove once
-// they were sent more than a day ago (IMPROVE4, c2 and c1). Seen failing before: the page said nothing of what the project
+// they were sent more than 7 days ago (IMPROVE4, c2 and c1; a day before the fix round of step 6, which made the wait as
+// long as the one of the files of a deleted chat, FILES_GRACE_DAYS: a device that has not synced since may still list
+// such a file, and it never sends a file up again once it is on the server). Seen failing before: the page said nothing of what the project
 // files take on the server, and a file left there by adding files that did not finish stayed for good, counted against
 // the quota.
 const { test, before, after, beforeEach } = require('node:test');
@@ -46,9 +48,11 @@ function age(id, days) {
 const roundOk = () => ui.sl(() => new Promise(ok => { import('/app/core/events.js').then(({ on }) => { const off = on('sync-state-changed', s => { if (s === 'ok') { if (typeof off === 'function') off(); ok(); } }); window.__sl.sync.push(); }); }));
 // Settings › Storage, once the server's part is drawn, and its rows: [name, second line, status line].
 const SERVER = '#setStorage section:has(> .set-section-head #ss-storServer)';
+// The page as drawn before is taken out first: only the part drawn now is read.
 async function storage() {
+  await page.evaluate(() => { document.getElementById('setStorage').textContent = ''; });
   await ui.sl(() => window.__sl.openSettingsTab('storage'));
-  await page.waitForFunction(sel => { const s = document.querySelector(sel); return !!s && !/Asking the Sleutel server/.test(s.textContent); }, SERVER, { timeout: 20000 });
+  await page.waitForFunction(sel => { const s = document.querySelector(sel); return !!s && !/Asking the Sleutel server|Counting the project files/.test(s.textContent); }, SERVER, { timeout: 20000 });
 }
 const serverRows = () => page.evaluate(sel => [...document.querySelectorAll(`${sel} .set-row`)].map(r => [r.querySelector('.set-row-name').textContent,
   (r.querySelector('.set-row-desc') || {}).textContent || '', (r.querySelector('.key-status') || {}).textContent || '']), SERVER);
@@ -80,27 +84,30 @@ test('Project files shows what they take on the server, of what it keeps for one
   assert.deepEqual(meter, [total, kb.quota, false]);
 });
 
-test('a file no project lists, sent more than a day ago, is offered for removal, and Remove takes it from the server', async () => {
+// The wait of a week, and the question that says a device offline since may still list the file, changed on purpose in
+// the fix round of IMPROVE4 step 6 (a day before).
+test('a file no project lists, sent more than 7 days ago, is offered for removal, and Remove takes it from the server', async () => {
   await leftover('leftoverold1');
-  age('leftoverold1', 2);
-  await leftover('leftovernew1');                                                  // sent in the last day: it stays
+  age('leftoverold1', 8);
+  await leftover('leftovernew1');                                                  // sent in the last days: it stays
+  await leftover('leftovermid1'); age('leftovermid1', 3);                          // so does one of three days ago
   const listed = await ui.sl(() => window.__sl.projects.find(p => p.id === 'p-thesis').kb.map(d => d.id));
-  age(listed[0], 3);                                                                 // listed: never offered, however old
+  age(listed[0], 10);                                                                // listed: never offered, however old
   await roundOk();
   const kb = await serverKb(), old = kb.docs.find(d => d.id === 'leftoverold1');
   await storage();
   assert.deepEqual((await serverRows()).map(([name]) => name), ['Attachments', 'Project files', LEFT]);
-  assert.deepEqual(await rowOf(LEFT), [LEFT, `${sizeOf(bytesOf(old))} · 1 file sent more than a day ago`, '']);
+  assert.deepEqual(await rowOf(LEFT), [LEFT, `${sizeOf(bytesOf(old))} · 1 file sent more than 7 days ago`, '']);
   await page.getByRole('button', { name: 'Remove project files no project lists' }).click();
   assert.deepEqual(await question(), { title: 'Remove project files no project lists?',
-    text: 'No project lists this file: it was left on the Sleutel server by adding files that did not finish. Files sent in the last day stay: they may belong to a project still being saved on another device. This can\'t be undone.',
+    text: 'No project lists this file: it was left on the Sleutel server by adding files that did not finish. Files sent in the last 7 days stay: they may belong to a project still being saved on another device. If a device has been offline since it was sent, a project there may still list it. This can\'t be undone.',
     yes: 'Remove 1 file' });
   assert.ok(await page.evaluate(() => document.getElementById('cfYes').classList.contains('btn-danger-solid')), 'a button that removes for good');
   await page.click('#cfYes');
   await toastIs('1 file removed');
   const after = (await serverKb()).docs.map(d => d.id);
   assert.ok(!after.includes('leftoverold1'), 'the old file went from the server');
-  assert.ok(after.includes('leftovernew1'), 'the one sent in the last day stays');
+  assert.ok(after.includes('leftovernew1') && after.includes('leftovermid1'), 'the ones sent in the last 7 days stay');
   for (const id of listed) assert.ok(after.includes(id), 'the files the project lists stay');
   await until(async () => !(await rowOf(LEFT)), 'the part drawn again without the row');
   assert.ok(await rowOf('Project files'), 'the rest of the part is there');
@@ -142,12 +149,113 @@ test('project files that take 80% of what the server keeps, in bytes or in files
   assert.equal(row[2], 'Almost full. Remove files you no longer need from your projects.');
 });
 
+/* ================= the fix round of IMPROVE4 step 6 ================= */
+
+// Remove asks the server again, and removes only what is still a file no project lists, sent more than 7 days ago, and
+// without a delete that waits: one sent again while the question was open (another device kept it anew, a restore under
+// the same id) stays. Seen failing before (check-server-and-privacy probe-kb.out P1): '1 file removed', and the file just
+// sent was gone from the server; and when nothing was left to remove, '0 files removed'.
+test('a file sent again while the question of Remove is open stays on the server, and Remove says that nothing was removed', async () => {
+  await leftover('racefile1'); age('racefile1', 8);
+  await roundOk();
+  await storage();
+  assert.deepEqual(await rowOf(LEFT), [LEFT, `${sizeOf(bytesOf((await serverKb()).docs.find(d => d.id === 'racefile1')))} · 1 file sent more than 7 days ago`, '']);
+  await page.getByRole('button', { name: 'Remove project files no project lists' }).click();
+  await question();
+  await leftover('racefile1');                                                     // sent again, while the question is open
+  await page.click('#cfYes');
+  await toastIs('Nothing was removed: meanwhile this file was put in a project, sent to the Sleutel server again, or taken from it.');
+  assert.ok((await serverKb()).docs.some(d => d.id === 'racefile1'), 'the file sent again stays');
+  await until(async () => !(await rowOf(LEFT)), 'the part drawn again, without the row: the file is new now');
+});
+
+// A delete the server does not take now (no answer, an error of the server, a sign-in that ran out) is noted in this
+// browser and sent again after the next round of sync that ends well (features/kb.js kbForget): the toast says so, and
+// does not ask to try again, as the row with its Remove is gone. Seen failing before (check-person a-storage2.out,
+// b-rest.out): 'The files could not be removed. The Sleutel server did not answer properly (error 503). Try again in a
+// moment.', with no Remove left to try again with.
+const NGINX_503 = { status: 503, contentType: 'text/html', body: '<html><body><center><h1>503 Service Temporarily Unavailable</h1></center><hr><center>nginx</center></body></html>' };
+test('Remove whose deletes the server does not take now says that Sleutel removes them once it can, and it does', async () => {
+  for (const id of ['waitfile1', 'waitfile2', 'waitfile3']) { await leftover(id); age(id, 8); }
+  await roundOk();
+  await storage();
+  assert.match((await rowOf(LEFT))[1], / · 3 files sent more than 7 days ago$/);
+  let deletes = 0;
+  const h = r => (r.request().method() === 'DELETE' && ++deletes > 1 ? r.fulfill(NGINX_503) : r.fallback());
+  await page.route(/\/api\/kb\/[^/?]+$/, h);
+  await page.getByRole('button', { name: 'Remove project files no project lists' }).click();
+  await question(); await page.click('#cfYes');
+  await toastIs('1 file removed. 2 files were not removed yet. The Sleutel server did not answer properly (error 503). Sleutel removes them from the server once it can.');
+  await until(async () => !(await rowOf(LEFT)), 'the part drawn again, without the row');
+  assert.equal((await serverKb()).docs.filter(d => /^waitfile/.test(d.id)).length, 2, 'two are still there for now');
+  await page.unroute(/\/api\/kb\/[^/?]+$/, h);
+  await roundOk();
+  await until(async () => !(await serverKb()).docs.some(d => /^waitfile/.test(d.id)), 'the two gone from the server after the next round');
+});
+
+// A delete the server refuses (4xx) is not sent again: the row stays, to try again, and of several files the words say
+// how many went and that the other did not, in the singular. Seen failing before (check-person a-storage2.out): 'The
+// others could not be removed.' when one of them could not be.
+test('a delete the server refuses says that the other file could not be removed, and the row stays to try again', async () => {
+  for (const id of ['refusefile1', 'refusefile2', 'refusefile3']) { await leftover(id); age(id, 8); }
+  await roundOk();
+  await storage();
+  let deletes = 0;
+  const h = r => (r.request().method() === 'DELETE' && ++deletes === 2 ? r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Forbidden' }) }) : r.fallback());
+  await page.route(/\/api\/kb\/[^/?]+$/, h);
+  await page.getByRole('button', { name: 'Remove project files no project lists' }).click();
+  await question(); await page.click('#cfYes');
+  await toastIs('2 files removed. The other could not be removed. The Sleutel server refused this (error 403).');
+  await page.unroute(/\/api\/kb\/[^/?]+$/, h);
+  await until(async () => /· 1 file sent more than 7 days ago$/.test(((await rowOf(LEFT)) || [])[1] || ''), 'the row with the file that stayed');
+  await page.getByRole('button', { name: 'Remove project files no project lists' }).click();
+  await question(); await page.click('#cfYes');
+  await toastIs('1 file removed');
+  assert.ok(!(await serverKb()).docs.some(d => /^refusefile/.test(d.id)));
+});
+
+// The attachments do not wait for the project files: while GET /api/kb has not answered, their row says so, and it is
+// drawn once it answers. Seen failing before (check-person a-storage.out): the whole part said 'Asking the Sleutel server
+// what it keeps…' for the 10 seconds a stalled GET /api/kb is waited for.
+test('the attachments show while the project files are still being counted', async () => {
+  let letGo; const held = new Promise(r => { letGo = r; });
+  const h = async r => { if (r.request().method() !== 'GET') return r.fallback(); await held; return r.fallback().catch(() => {}); };
+  await page.route(KB_LIST, h);
+  try {
+    await page.evaluate(() => { document.getElementById('setStorage').textContent = ''; });
+    await ui.sl(() => { window.__sl.openSettingsTab('storage'); });
+    await page.waitForFunction(sel => [...document.querySelectorAll(`${sel} .set-row`)].some(r => r.querySelector('.set-row-name').textContent === 'Attachments' && / of /.test((r.querySelector('.set-row-desc') || {}).textContent || '')), SERVER, { timeout: 5000 });
+    assert.deepEqual(await rowOf('Project files'), ['Project files', 'Counting the project files…', '']);
+    letGo();
+    await until(async () => / of 2\.0 GB · /.test(((await rowOf('Project files')) || [])[1] || ''), 'the project files counted');
+  } finally { letGo(); await page.unroute(KB_LIST, h); }
+});
+
+// The two rows give one reason for one failure of the Sleutel server, in its words (core/server.js serverWords). Seen
+// failing before (check-person p2-storage.out, a-storage.out): 'The Sleutel server could not be reached. What it keeps
+// shows here once it can be.' next to 'did not answer properly (error 502)', and 'You are signed out of the Sleutel
+// server. Sign in again to see what it keeps.' next to 'You are signed out of this site. Reload the page to sign in again.'
+test('when the Sleutel server fails, the attachments and the project files say the same, in its words', async () => {
+  for (const [answer, why] of [
+    [{ status: 502, contentType: 'text/html', body: '<html><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>' }, 'The Sleutel server did not answer properly (error 502). Try again in a moment.'],
+    [{ status: 401, contentType: 'application/json', body: '{}' }, 'You are signed out of this site. Reload the page to sign in again.'],
+  ]) {
+    const h = r => (r.request().method() === 'GET' ? r.fulfill(answer) : r.fallback());
+    await page.route(/\/api\/(files|kb)$/, h);
+    try {
+      await page.evaluate(() => { const d = document.getElementById('settings'); if (d.open) d.close(); });
+      await storage();
+      assert.deepEqual((await serverRows()).map(([name, desc]) => [name, desc]), [['Attachments', `The attachments could not be counted. ${why}`], ['Project files', `The project files could not be counted. ${why}`]]);
+    } finally { await page.unroute(/\/api\/(files|kb)$/, h); }
+  }
+});
+
 // Last of the file: encryption stays on after it. While the last round of sync did not end well the projects here may
 // not be the server's, and while Sleutel is locked the projects cannot be read here at all: a file could look unlisted
 // that a project lists, so nothing is offered then.
 const PASS = 'correct horse battery staple';
 test('nothing is offered while the last round of sync did not end well, nor while Sleutel is locked', async () => {
-  await leftover('leftoverold3'); age('leftoverold3', 2);
+  await leftover('leftoverold3'); age('leftoverold3', 8);
   await roundOk();
   await storage();
   assert.ok(await rowOf(LEFT), 'offered after a round that ended well');
@@ -183,6 +291,6 @@ test('nothing is offered while the last round of sync did not end well, nor whil
 });
 
 test('the page logged no errors', () => {
-  // The refusals the tests make on purpose: a Sleutel server that fails (502).
-  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of 502 \(Bad Gateway\)$/.test(e)), []);
+  // The refusals the tests make on purpose: a Sleutel server that fails (502, 503), refuses (403), or signs out (401).
+  assert.deepEqual(ui.errors.filter(e => !/^Failed to load resource: the server responded with a status of (502 \(Bad Gateway\)|503 \(Service Unavailable\)|403 \(Forbidden\)|401 \(Unauthorized\))$/.test(e)), []);
 });

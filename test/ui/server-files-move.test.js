@@ -382,8 +382,9 @@ test('when the server keeps no files (FILES_QUOTA_MB=0) nothing moves, and Stora
     await three.sl(() => window.__sl.openSettingsTab('storage'));
     const rows = await three.page.evaluate(sel => [...document.querySelectorAll(`${sel} .set-row`)].map(r => [r.querySelector('.set-row-name').textContent, (r.querySelector('.set-row-desc') || {}).textContent]), SERVER);
     // Under it, since IMPROVE4 (c2), what the project files take on the server, which keeps them also without a file store:
-    // changed on purpose.
-    assert.deepEqual(rows, [['Attachments', 'This server keeps no files: attachments stay in this browser.'], ['Project files', '0 KB of 2.0 GB · 0 of 1,000 files']]);
+    // changed on purpose; and so the line of the attachments no longer says that the server keeps no files at all (the fix
+    // round of IMPROVE4 step 6).
+    assert.deepEqual(rows, [['Attachments', 'This server keeps no attachments: they stay in this browser.'], ['Project files', '0 KB of 2.0 GB · 0 of 1,000 files']]);
     assert.deepEqual(three.errors.filter(e => !/Failed to load resource/.test(e)), []);
   } finally { await three.close(); await off.stop(); }
 });
